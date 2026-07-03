@@ -13058,6 +13058,113 @@ mod tests {
         }
     }
 
+    // --- ThickenAsymmetric IR + kernel execute tests (task-4194, step-3) ---
+
+    /// `GeometryOp::ThickenAsymmetric` execute → asymmetric slab: result is a
+    /// Solid, volume ≈ area·(above+below), and bbox z ∈ [-below, +above].
+    ///
+    /// Rectangle w=0.020, h=0.010 (area=2.0e-4 m²), above=0.001, below=0.002 →
+    /// V = 2.0e-4·0.003 = 6.0e-7 m³; bbox z ∈ [-0.002, +0.001] within 1e-6
+    /// (planar-face exactness, mirrors zone_slab).
+    ///
+    /// RED until step-4 adds GeometryOp::ThickenAsymmetric.
+    #[test]
+    fn thicken_asymmetric_execute_produces_asymmetric_slab() {
+        if !crate::OCCT_AVAILABLE {
+            eprintln!("skipping: OCCT not available");
+            return;
+        }
+        let mut kernel = OcctKernel::new();
+        let profile_h = kernel
+            .execute(&GeometryOp::RectangleProfile {
+                width: Value::Real(0.020),
+                height: Value::Real(0.010),
+            })
+            .expect("RectangleProfile execute should succeed");
+        let solid_h = kernel
+            .execute(&GeometryOp::ThickenAsymmetric {
+                target: profile_h.id,
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
+            })
+            .expect("ThickenAsymmetric execute should succeed");
+
+        assert_eq!(
+            kernel.repr_of(solid_h.id),
+            Some(BRepKind::Solid),
+            "ThickenAsymmetric result must be registered as a Solid"
+        );
+
+        let vol = kernel
+            .query(&GeometryQuery::Volume(solid_h.id))
+            .expect("Volume query should succeed")
+            .as_f64()
+            .expect("Volume should be numeric");
+        let expected_vol = 0.020_f64 * 0.010 * (0.001 + 0.002); // area·(above+below) = 6.0e-7 m³
+        let rel_err = (vol - expected_vol).abs() / expected_vol;
+        assert!(
+            rel_err < 0.03,
+            "ThickenAsymmetric volume: expected ≈ {expected_vol:.3e}, got {vol:.3e} (rel_err={rel_err:.4})"
+        );
+
+        let shape = kernel
+            .get_shape(solid_h.id)
+            .expect("resulting solid shape should be retrievable");
+        let bbox = ffi::ffi::query_bbox(shape).expect("query_bbox should succeed");
+        assert!(
+            (bbox.zmin - (-0.002)).abs() < 1e-6,
+            "ThickenAsymmetric bbox zmin should be ≈ -0.002, got {}",
+            bbox.zmin
+        );
+        assert!(
+            (bbox.zmax - 0.001).abs() < 1e-6,
+            "ThickenAsymmetric bbox zmax should be ≈ 0.001, got {}",
+            bbox.zmax
+        );
+    }
+
+    /// Degenerate input: `above`/`below` must be finite and positive — zero,
+    /// negative, or non-finite offsets return `GeometryError::OperationFailed`
+    /// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
+    ///
+    /// RED until step-4 adds GeometryOp::ThickenAsymmetric.
+    #[test]
+    fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
+        if !crate::OCCT_AVAILABLE {
+            eprintln!("skipping: OCCT not available");
+            return;
+        }
+        let mut kernel = OcctKernel::new();
+        let profile_h = kernel
+            .execute(&GeometryOp::RectangleProfile {
+                width: Value::Real(0.020),
+                height: Value::Real(0.010),
+            })
+            .expect("RectangleProfile execute should succeed");
+
+        let zero_above = kernel.execute(&GeometryOp::ThickenAsymmetric {
+            target: profile_h.id,
+            above: Value::Real(0.0),
+            below: Value::Real(0.002),
+        });
+        assert!(
+            matches!(zero_above, Err(GeometryError::OperationFailed(_))),
+            "above=0 should return GeometryError::OperationFailed, got {:?}",
+            zero_above
+        );
+
+        let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
+            target: profile_h.id,
+            above: Value::Real(0.001),
+            below: Value::Real(f64::NAN),
+        });
+        assert!(
+            matches!(non_finite_below, Err(GeometryError::OperationFailed(_))),
+            "below=NaN should return GeometryError::OperationFailed, got {:?}",
+            non_finite_below
+        );
+    }
+
     /// Degenerate input: CircleProfile with negative radius returns GeometryError::OperationFailed.
     ///
     /// Export a 10×10×10 box to 3MF via the OCCT kernel and assert valid OPC

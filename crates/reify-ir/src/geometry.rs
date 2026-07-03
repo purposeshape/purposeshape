@@ -11450,6 +11450,38 @@ mod tests {
         }
     }
 
+    /// `GeometryOp::ThickenAsymmetric` records all three fields: `target` and
+    /// the two distinct setbacks `above`/`below`. Unlike `ChamferAsymmetric`
+    /// it carries no `edges` selector — thicken applies to the whole target
+    /// face, not a curated sub-selection. κ (task 4194).
+    ///
+    /// RED until step-4 adds the `ThickenAsymmetric` variant.
+    #[test]
+    fn thicken_asymmetric_records_fields() {
+        let op = GeometryOp::ThickenAsymmetric {
+            target: GeometryHandleId(1),
+            above: Value::Real(0.001),
+            below: Value::Real(0.002),
+        };
+        assert_eq!(
+            op.kind_name(),
+            "ThickenAsymmetric",
+            "kind_name() must return the stable token \"ThickenAsymmetric\""
+        );
+        match op {
+            GeometryOp::ThickenAsymmetric {
+                target,
+                above,
+                below,
+            } => {
+                assert_eq!(target, GeometryHandleId(1), "target must round-trip");
+                assert_eq!(above, Value::Real(0.001), "above setback must round-trip");
+                assert_eq!(below, Value::Real(0.002), "below setback must round-trip");
+            }
+            _ => panic!("expected GeometryOp::ThickenAsymmetric"),
+        }
+    }
+
     /// δ / contract: `GeometryOp::Draft` records a curated `faces` selection
     /// alongside `target`/`angle`/`plane`. A non-empty list names the specific
     /// faces to draft; an empty list is the all-draftable back-compat path
