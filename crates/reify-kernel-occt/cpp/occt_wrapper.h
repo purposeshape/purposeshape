@@ -802,6 +802,18 @@ std::unique_ptr<OcctShape> thicken_shape(const OcctShape& shape, double offset);
 
 std::unique_ptr<OcctShape> zone_slab_shape(const OcctShape& face, double width);
 
+/// Offset a planar face by distinct `above`/`below` setbacks along its normal
+/// and cap into an asymmetric slab solid (the asymmetric generalisation of
+/// `zone_slab_shape`'s centered ±width/2 slab).
+///
+/// Algorithm: translate the face by `-below` along its normal, then extrude by
+/// `(above + below)` via `BRepPrimAPI_MakePrism`. For a planar face the result
+/// is a right prism: bbox spans exactly `[-below, +above]` along the normal
+/// and volume = face_area·(above+below) (GProp-analytic), mirroring
+/// `zone_slab_shape`'s planar-exactness guarantee. Both `above` and `below`
+/// must be finite and positive.
+std::unique_ptr<OcctShape> make_thicken_asymmetric(const OcctShape& face, double above, double below);
+
 std::unique_ptr<OcctShape> shell_shape(const OcctShape& shape, double thickness,
     const rust::Vec<uint32_t>& face_indices);
 

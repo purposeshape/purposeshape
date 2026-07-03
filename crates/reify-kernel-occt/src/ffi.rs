@@ -690,6 +690,14 @@ pub mod ffi {
         fn offset_solid_shape(shape: &OcctShape, distance: f64) -> Result<UniquePtr<OcctShape>>;
         fn thicken_shape(shape: &OcctShape, offset: f64) -> Result<UniquePtr<OcctShape>>;
         fn zone_slab_shape(face: &OcctShape, width: f64) -> Result<UniquePtr<OcctShape>>;
+        /// Asymmetric slab: extrudes `above` on one side and `below` on the
+        /// other of a planar face's plane (generalizes `zone_slab_shape`'s
+        /// centered ±width/2 slab to independent offsets).
+        fn make_thicken_asymmetric(
+            face: &OcctShape,
+            above: f64,
+            below: f64,
+        ) -> Result<UniquePtr<OcctShape>>;
         fn shell_shape(
             shape: &OcctShape,
             thickness: f64,
