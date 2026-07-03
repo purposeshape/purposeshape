@@ -12890,6 +12890,81 @@ mod tests {
         );
     }
 
+    // --- ThickenAsymmetric FFI tests (task-4194, step-1) ---
+
+    /// FFI-level test: make_thicken_asymmetric produces an asymmetric slab
+    /// solid from a planar rectangle face, mirroring zone_slab_shape but with
+    /// distinct above/below setbacks instead of a single centered width.
+    ///
+    /// Rectangle w=0.020 m, h=0.010 m (area = 2.0e-4 m²), above=0.001 m,
+    /// below=0.002 m → V = area·(above+below) = 2.0e-4 · 0.003 = 6.0e-7 m³
+    /// (exact right-prism volume for a planar face). bbox z ∈ [-below, +above]
+    /// = [-0.002, +0.001] within 1e-6 (query_bbox's documented tolerance).
+    ///
+    /// RED until step-2 implements ffi::ffi::make_thicken_asymmetric.
+    #[test]
+    fn make_thicken_asymmetric_ffi_contract() {
+        let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+            .expect("make_rectangle_face(0.020, 0.010, 0.0) should succeed");
+
+        let above = 0.001;
+        let below = 0.002;
+        let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+            .expect("make_thicken_asymmetric should succeed for a planar rectangle face");
+
+        // V = area·(above+below) = (0.020·0.010)·(0.001+0.002) = 6.0e-7 m³
+        let expected_vol = 0.020_f64 * 0.010 * (above + below);
+        let vol = ffi::ffi::query_volume(&slab).expect("query_volume should succeed");
+        let rel_err = (vol - expected_vol).abs() / expected_vol;
+        assert!(
+            rel_err < 0.03,
+            "thicken_asymmetric volume: expected ≈ {expected_vol:.3e}, got {vol:.3e} (rel_err={rel_err:.4})"
+        );
+
+        // bbox z ∈ [-below, +above] = [-0.002, +0.001] within 1e-6 (planar-face exactness).
+        let bbox = ffi::ffi::query_bbox(&slab).expect("query_bbox should succeed");
+        assert!(
+            (bbox.zmin - (-below)).abs() < 1e-6,
+            "thicken_asymmetric bbox zmin should be ≈ {}, got {}",
+            -below,
+            bbox.zmin
+        );
+        assert!(
+            (bbox.zmax - above).abs() < 1e-6,
+            "thicken_asymmetric bbox zmax should be ≈ {}, got {}",
+            above,
+            bbox.zmax
+        );
+    }
+
+    /// Degenerate input: above=0 must return Err (not panic).
+    ///
+    /// RED until step-2 implements ffi::ffi::make_thicken_asymmetric.
+    #[test]
+    fn make_thicken_asymmetric_ffi_zero_above_returns_err() {
+        let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+            .expect("make_rectangle_face should succeed");
+        let result = ffi::ffi::make_thicken_asymmetric(&face, 0.0, 0.002);
+        assert!(
+            result.is_err(),
+            "make_thicken_asymmetric with above=0 should return Err, got Ok"
+        );
+    }
+
+    /// Degenerate input: negative below must return Err (not panic).
+    ///
+    /// RED until step-2 implements ffi::ffi::make_thicken_asymmetric.
+    #[test]
+    fn make_thicken_asymmetric_ffi_negative_below_returns_err() {
+        let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+            .expect("make_rectangle_face should succeed");
+        let result = ffi::ffi::make_thicken_asymmetric(&face, 0.001, -0.002);
+        assert!(
+            result.is_err(),
+            "make_thicken_asymmetric with below=-0.002 should return Err, got Ok"
+        );
+    }
+
     // --- Profile IR → kernel execute tests (task-4160, step-3) ---
     // These exercise OcctKernel::execute() for the new GeometryOp::RectangleProfile
     // and GeometryOp::CircleProfile variants.  RED until step-4 adds those variants.
