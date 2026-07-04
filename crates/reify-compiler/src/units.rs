@@ -35,6 +35,7 @@ pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
     "shell",
     "shell_open",
     "thicken",
+    "thicken_asymmetric",
     "offset_solid",
     "offset_curve",
     "draft",

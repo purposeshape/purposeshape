@@ -26078,6 +26078,7 @@
             K::Shell => 3,
             K::Draft => 4,
             K::Thicken => 5,
+            K::ThickenAsymmetric => 9,
             K::ZoneSlab => 6,
             K::OffsetSolid => 7,
             K::OffsetCurve => 8,

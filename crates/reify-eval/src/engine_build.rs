@@ -2329,6 +2329,9 @@ fn compiled_geometry_op_to_operation(op: &CompiledGeometryOp) -> Operation {
             ModifyKind::Shell => Operation::ModifyShell,
             ModifyKind::Draft => Operation::ModifyDraft,
             ModifyKind::Thicken => Operation::ModifyThicken,
+            // Asymmetric thicken shares the symmetric thicken's BRep kernel
+            // capability (BRepPrimAPI_MakePrism slab) — same Operation (κ, task 4194).
+            ModifyKind::ThickenAsymmetric => Operation::ModifyThicken,
             ModifyKind::ZoneSlab => Operation::ModifyZoneSlab,
             ModifyKind::OffsetSolid => Operation::ModifyOffsetSolid,
             ModifyKind::OffsetCurve => Operation::ModifyOffsetCurve,

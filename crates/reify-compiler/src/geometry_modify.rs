@@ -82,6 +82,33 @@ pub(crate) fn compile_modify_op(
             diagnostics,
             sub_ops,
         ),
+        // thicken_asymmetric(surface, above, below) — 3-arg asymmetric thicken
+        // (κ, task 4194). Unlike chamfer_asymmetric there is no edges selector:
+        // the whole target surface is thickened, so this is an exact-3-arg
+        // form rather than a variant on an existing 2-arg back-compat arm.
+        "thicken_asymmetric" => {
+            if !check_arg_count_exact(
+                "thicken_asymmetric",
+                compiled_args.len(),
+                3,
+                expr_span,
+                diagnostics,
+            ) {
+                return None;
+            }
+            let mut it = compiled_args.into_iter();
+            let op = CompiledGeometryOp::Modify {
+                kind: ModifyKind::ThickenAsymmetric,
+                target,
+                args: vec![
+                    ("target".to_string(), it.next().unwrap()),
+                    ("above".to_string(), it.next().unwrap()),
+                    ("below".to_string(), it.next().unwrap()),
+                ],
+            };
+            sub_ops.push(op);
+            Some(sub_ops)
+        }
         // zone_slab(face, width) — offset face ±w/2 and cap into a centered slab solid
         "zone_slab" => compile_modify_2arg(
             "zone_slab",
@@ -1092,6 +1119,7 @@ mod tests {
             ),
             (ModifyKind::Fillet, "fillet", &["radius"]),
             (ModifyKind::Thicken, "thicken", &["offset"]),
+            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric", &["above", "below"]),
             (ModifyKind::Shell, "shell", &["thickness"]),
             (ModifyKind::Draft, "draft", &["angle", "plane"]),
             (ModifyKind::ZoneSlab, "zone_slab", &["width"]),
@@ -1112,6 +1140,7 @@ mod tests {
             | ModifyKind::ChamferAsymmetric
             | ModifyKind::Fillet
             | ModifyKind::Thicken
+            | ModifyKind::ThickenAsymmetric
             | ModifyKind::Shell
             | ModifyKind::Draft
             | ModifyKind::ZoneSlab

@@ -832,7 +832,7 @@ pub fn try_infer_traits_for_function_call_in_env(
         // identical InferredTraits for any solid input, but grouping by lowering semantics
         // keeps the arm comments accurate.
         "fillet" | "fillet_all" | "chamfer" | "chamfer_asymmetric" | "shell" | "shell_open"
-        | "draft" | "thicken" | "offset_solid" | "zone_slab" | "zone_profile" => {
+        | "draft" | "thicken" | "thicken_asymmetric" | "offset_solid" | "zone_slab" | "zone_profile" => {
             let t = first_geometry_arg_in_env(args, env);
             Some(combine_modify(t))
         }

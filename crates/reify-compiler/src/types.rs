@@ -1457,6 +1457,14 @@ pub enum ModifyKind {
     Shell,
     Draft,
     Thicken,
+    /// Asymmetric thicken `thicken_asymmetric(surface, above, below)` (κ,
+    /// task 4194). Distinct from `Thicken` because it carries two independent
+    /// setbacks (`above`/`below`) rather than a single symmetric offset —
+    /// mirrors `ChamferAsymmetric`'s relationship to `Chamfer`. Unlike
+    /// `ChamferAsymmetric` it has no `edges` selector: the whole target
+    /// surface is thickened. Collapses to `Operation::ModifyThicken` (same
+    /// BRep kernel capability as `Thicken`).
+    ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,
     /// Planar/spatial curve offset `offset_curve(curve, distance[, reference|direction])`
@@ -1481,13 +1489,14 @@ impl ModifyKind {
     /// `const _: () = assert!(CASES.len() == ModifyKind::VARIANT_COUNT, ...)` in
     /// `geometry_modify::single_geom_target_kinds()` fires at `cargo check`, forcing the
     /// matching `CASES` row to be added.
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Fillet,
         Self::Chamfer,
         Self::ChamferAsymmetric,
         Self::Shell,
         Self::Draft,
         Self::Thicken,
+        Self::ThickenAsymmetric,
         Self::ZoneSlab,
         Self::OffsetSolid,
         Self::OffsetCurve,
@@ -1510,6 +1519,7 @@ impl std::fmt::Display for ModifyKind {
             ModifyKind::Shell => f.write_str("shell"),
             ModifyKind::Draft => f.write_str("draft"),
             ModifyKind::Thicken => f.write_str("thicken"),
+            ModifyKind::ThickenAsymmetric => f.write_str("thicken_asymmetric"),
             ModifyKind::ZoneSlab => f.write_str("zone_slab"),
             ModifyKind::OffsetSolid => f.write_str("offset_solid"),
             ModifyKind::OffsetCurve => f.write_str("offset_curve"),
