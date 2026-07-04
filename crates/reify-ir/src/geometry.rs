@@ -944,6 +944,17 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         offset: Value,
     },
+    /// Thicken a planar surface asymmetrically: `above` on the +normal side,
+    /// `below` on the -normal side (κ, task 4194). Distinct from `Thicken`
+    /// because it carries two independent setbacks rather than a single
+    /// symmetric offset — mirrors `ChamferAsymmetric`'s relationship to
+    /// `Chamfer`. Unlike `ChamferAsymmetric` it has no `edges` selector: the
+    /// whole target surface is thickened.
+    ThickenAsymmetric {
+        target: GeometryHandleId,
+        above: Value,
+        below: Value,
+    },
     /// Offset a planar curve (wire) by `distance`, producing a fresh curve.
     ///
     /// Three overloads share this single variant; the optional `reference`
@@ -1307,6 +1318,13 @@ pub static GEOMETRY_OP_DESCRIPTORS: &[OpDescriptor] = &[
         parent_role: ParentRole::SingleTarget,
         kind_token: "Thicken",
         names: &["thicken"],
+    },
+    OpDescriptor {
+        disc: GeometryOpDiscriminants::ThickenAsymmetric,
+        operation: Some(Operation::ModifyThicken),
+        parent_role: ParentRole::SingleTarget,
+        kind_token: "ThickenAsymmetric",
+        names: &["thicken_asymmetric"],
     },
     OpDescriptor {
         disc: GeometryOpDiscriminants::OffsetCurve,
@@ -9930,6 +9948,14 @@ mod tests {
                 GeometryOp::Thicken {
                     target: GeometryHandleId(1),
                     offset: Value::Real(0.001),
+                },
+            ),
+            (
+                "ThickenAsymmetric",
+                GeometryOp::ThickenAsymmetric {
+                    target: GeometryHandleId(1),
+                    above: Value::Real(0.001),
+                    below: Value::Real(0.002),
                 },
             ),
             (

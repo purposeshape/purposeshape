@@ -6347,6 +6347,15 @@ structure Assembly {
                 label: "Thicken → [target]",
             },
             Case {
+                op: GeometryOp::ThickenAsymmetric {
+                    target: GeometryHandleId(86),
+                    above: Value::Real(0.001),
+                    below: Value::Real(0.002),
+                },
+                expected: vec![GeometryHandleId(86)],
+                label: "ThickenAsymmetric → [target]",
+            },
+            Case {
                 op: GeometryOp::OffsetSolid {
                     target: GeometryHandleId(85),
                     distance: Value::Real(0.002),
@@ -7045,6 +7054,10 @@ structure Assembly {
             10, 110, "Thicken"
         );
         check_single_target!(
+            GeometryOp::ThickenAsymmetric { target: h(10), above: Value::Real(0.001), below: Value::Real(0.002) },
+            10, 110, "ThickenAsymmetric"
+        );
+        check_single_target!(
             GeometryOp::OffsetSolid { target: h(10), distance: Value::Real(0.002) },
             10, 110, "OffsetSolid"
         );
@@ -7488,6 +7501,15 @@ structure Assembly {
                 },
                 expected: Operation::ModifyThicken,
                 label: "Thicken → ModifyThicken",
+            },
+            Case {
+                op: GeometryOp::ThickenAsymmetric {
+                    target: h(1),
+                    above: r(0.001),
+                    below: r(0.002),
+                },
+                expected: Operation::ModifyThicken,
+                label: "ThickenAsymmetric → ModifyThicken",
             },
             Case {
                 op: GeometryOp::ZoneSlab {

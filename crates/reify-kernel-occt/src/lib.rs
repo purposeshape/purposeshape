@@ -2940,6 +2940,22 @@ impl OcctKernel {
                 ffi::ffi::thicken_shape(shape, off)
                     .map_err(|e| GeometryError::OperationFailed(e.to_string()))?
             }
+            GeometryOp::ThickenAsymmetric {
+                target,
+                above,
+                below,
+            } => {
+                let shape = self.get_shape(*target)?;
+                let above = extract_f64(above)?;
+                let below = extract_f64(below)?;
+                if !(above.is_finite() && above > 0.0 && below.is_finite() && below > 0.0) {
+                    return Err(GeometryError::OperationFailed(
+                        "asymmetric thicken offsets must be finite positive values".into(),
+                    ));
+                }
+                ffi::ffi::make_thicken_asymmetric(shape, above, below)
+                    .map_err(|e| GeometryError::OperationFailed(e.to_string()))?
+            }
             GeometryOp::OffsetCurve {
                 target,
                 distance,

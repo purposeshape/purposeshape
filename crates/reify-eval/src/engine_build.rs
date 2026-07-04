@@ -1924,6 +1924,7 @@ fn parent_handles_for_op(op: &GeometryOp) -> ParentHandles<'_> {
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::Shell { target, .. }
@@ -2036,6 +2037,7 @@ fn substitute_op_parents(
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::Shell { target, .. }
