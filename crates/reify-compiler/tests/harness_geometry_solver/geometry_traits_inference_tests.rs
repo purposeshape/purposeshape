@@ -185,6 +185,7 @@ fn name_dispatch_assigns_solid_to_primitives_and_combinators() {
         "chamfer",
         "draft",
         "thicken",
+        "thicken_asymmetric",
         "offset_solid",
     ] {
         let t = try_infer_traits_for_function_call(name, &[box_g()]).unwrap();
