@@ -26213,14 +26213,15 @@
             assert!(lookup_primitive(k).is_some(), "no Primitive entry: {:?}", k);
         }
 
-        // Modify (9 variants) — VARIANT_COUNT cross-check (ALL is crate-private)
-        const ALL_MODIFY: [ModifyKind; 9] = [
+        // Modify (10 variants) — VARIANT_COUNT cross-check (ALL is crate-private)
+        const ALL_MODIFY: [ModifyKind; 10] = [
             ModifyKind::Fillet,
             ModifyKind::Chamfer,
             ModifyKind::ChamferAsymmetric,
             ModifyKind::Shell,
             ModifyKind::Draft,
             ModifyKind::Thicken,
+            ModifyKind::ThickenAsymmetric,
             ModifyKind::ZoneSlab,
             ModifyKind::OffsetSolid,
             ModifyKind::OffsetCurve,
