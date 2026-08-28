@@ -39,12 +39,14 @@
 //! | primitive | `box` width/height/depth, `cylinder` radius/height, `sphere` radius, `tube` outer_r/inner_r/height, `cone` bottom_radius/top_radius/height, `wedge` width/depth/height/top_width, `torus` major/minor_radius, `half_space` POINT `px`/`py`/`pz` (21 fields) | 5743 |
 //! | profile   | `rectangle` width/height, `circle` radius, `ellipse` semi_major/semi_minor (5 fields) | 5743 |
 //! | modify    | `fillet` radius, `chamfer` distance, `chamfer_asymmetric` `d1`/`d2`, `shell` thickness, `thicken` offset, `zone_slab` width, `offset_solid`/`offset_curve` distance (9 fields) | 5744 |
+//! | modify    | `thicken_asymmetric` `above`/`below` (2 fields)      | 4194 |
 //! | sweep     | `extrude`/`extrude_symmetric` distance, `pipe` radius (3 fields) | 5744 |
 //! | decoded value | `decode_plane` / `decode_axis` ORIGINS `ox`/`oy`/`oz`; the `nurbs_surface` control-point GRID (the SURFACE sibling of the curve poles 5658 gated) — via the decoded-value route | 5745 |
 //!
-//! The two **5743** rows (`primitive` + `profile`) and the two **5744** rows
-//! (`modify` + `sweep`) are the R7 **raw-`Value`** positions: unlike the
-//! named-arg rows above them, these 38 are stored into their `GeometryOp`
+//! The two **5743** rows (`primitive` + `profile`), the two **5744** rows
+//! (`modify` + `sweep`) and the **4194** `modify` row (`thicken_asymmetric`)
+//! are the R7 **raw-`Value`** positions: unlike the
+//! named-arg rows above them, these 40 are stored into their `GeometryOp`
 //! field as a `Value` and read by the kernel via `as_f64`, never through a
 //! named-arg `f64` helper. (The **5745** `decoded value` row below them is a
 //! THIRD route, not a raw-`Value` one: its coordinates are already assembled
@@ -52,7 +54,7 @@
 //! `point3_components`, so it reaches the chokepoint via `accept_length_point3`
 //! rather than via `required_length_value`.)
 //!
-//! Those 38 reach the chokepoint through `geometry_ops`' `required_length_values`
+//! Those 40 reach the chokepoint through `geometry_ops`' `required_length_values`
 //! (and its `N == 1` wrapper `required_length_value`), which layers over the
 //! named-arg route (`required_length_args` → `required_length_arg` →
 //! `eval_named_arg_length`) and re-wraps each ACCEPTED SI f64 back into a
@@ -225,8 +227,9 @@ pub fn density_spec() -> ArgSpec {
 ///   `rectangle`/`circle`/`ellipse`; task 5743), and the modify + sweep
 ///   MAGNITUDES — `fillet` radius, `chamfer` distance,
 ///   `chamfer_asymmetric`'s `d1`/`d2`, `shell` thickness, `thicken` offset,
-///   `zone_slab` width, `offset_solid`/`offset_curve` distance,
-///   `extrude`/`extrude_symmetric` distance and `pipe` radius (task 5744).
+///   `thicken_asymmetric`'s `above`/`below` (task 4194), `zone_slab` width,
+///   `offset_solid`/`offset_curve` distance, `extrude`/`extrude_symmetric`
+///   distance and `pipe` radius (task 5744).
 ///
 /// A bare `Value::Real`/`Int` in one of these positions is silently read as SI
 /// **metres** by `Value::as_f64` (the `10` vs `10mm` = 1000× hazard); this spec

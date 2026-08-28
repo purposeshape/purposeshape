@@ -2147,15 +2147,110 @@ fn modify_golden(k: ModifyKind) -> &'static str {
         },
     },
 )"#,
-        // Placeholder golden (κ, task 4194, step 6): no MODIFY_COMPILERS entry
-        // exists yet for ThickenAsymmetric — that lands in step 8, alongside the
-        // real `modify_thicken_asymmetric` eval fn. Until then `lookup_modify`
-        // returns `None` and `compile_geometry_op` short-circuits via
-        // `.ok_or_else(|| format!("no registered compiler for {:?}", kind))?`
-        // before ever evaluating `above`/`below`. Replace with the real `Ok(
-        // ThickenAsymmetric { .. })` snapshot once step 8 registers the compiler.
-        ModifyKind::ThickenAsymmetric => r#"Err(
-    "no registered compiler for ThickenAsymmetric",
+        // κ (task 4194): `modify_thicken_asymmetric` reads `above`/`below` through
+        // the R7 LENGTH group chokepoint, so both arrive as LENGTH `Scalar`s —
+        // byte-identical in shape to `ChamferAsymmetric`'s `d1`/`d2`, minus the
+        // `edges` selector this kind does not carry.
+        ModifyKind::ThickenAsymmetric => r#"Ok(
+    ThickenAsymmetric {
+        target: GeometryHandleId(
+            50,
+        ),
+        above: Scalar {
+            si_value: 0.001,
+            dimension: DimensionVector(
+                [
+                    Rational {
+                        num: 1,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                ],
+            ),
+        },
+        below: Scalar {
+            si_value: 0.002,
+            dimension: DimensionVector(
+                [
+                    Rational {
+                        num: 1,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                ],
+            ),
+        },
+    },
 )"#,
         ModifyKind::ZoneSlab => r#"Ok(
     ZoneSlab {
