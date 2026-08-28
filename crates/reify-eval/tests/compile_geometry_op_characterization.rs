@@ -2421,7 +2421,7 @@ fn modify_golden(k: ModifyKind) -> &'static str {
 
 /// Golden snapshot for the 3-arg (edges-selector) form. Only the
 /// `MODIFY_EDGES_VARIANTS` kinds reach this; the others are `unreachable!` (the
-/// base-form coverage tripwire is `modify_golden`, which is exhaustive over 9).
+/// base-form coverage tripwire is `modify_golden`, which is exhaustive over 10).
 fn modify_edges_golden(k: ModifyKind) -> &'static str {
     match k {
         ModifyKind::Fillet => r#"Err(
