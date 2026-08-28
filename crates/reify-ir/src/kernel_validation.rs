@@ -78,8 +78,8 @@
 //!
 //! ## (e) The five deliberately ungated OCCT fields
 //!
-//! `OcctKernel::execute` has 46 numeric-extraction sites, split 46 = 41 + 3 + 2.
-//! The 41 LENGTH-semantic ones go through the kernel's `extract_length_f64`;
+//! `OcctKernel::execute` has 48 numeric-extraction sites, split 48 = 43 + 3 + 2.
+//! The 43 LENGTH-semantic ones go through the kernel's `extract_length_f64`;
 //! these five stay on the context-free `extract_f64`, each marked at its call
 //! site with a `// not length-semantic:` comment:
 //!
@@ -92,8 +92,8 @@
 //! LENGTH-semantic, so it has no ungated site.
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
-//! keeps a blanket conversion of all 46 sites from passing, and
-//! `occt_every_length_field_is_gated` is the completeness check over all 41
+//! keeps a blanket conversion of all 48 sites from passing, and
+//! `occt_every_length_field_is_gated` is the completeness check over all 43
 //! gated pairs.
 //!
 //! ## Contract

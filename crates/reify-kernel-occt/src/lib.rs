@@ -256,8 +256,8 @@ fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// `OcctKernel::execute`'s 46 numeric-extraction sites split 46 = 41 + 3 + 2:
-/// the 41 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
+/// `OcctKernel::execute`'s 48 numeric-extraction sites split 48 = 43 + 3 + 2:
+/// the 43 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
 /// (dimensionless unit-normal components) and `CircularPattern.angle` /
 /// `Draft.angle` (ANGLE — PRD 3's surface) stay on the context-free
 /// [`extract_f64`], each marked at its call site with a
@@ -2946,8 +2946,8 @@ impl OcctKernel {
                 below,
             } => {
                 let shape = self.get_shape(*target)?;
-                let above = extract_f64(above)?;
-                let below = extract_f64(below)?;
+                let above = extract_length_f64(above, op, "above")?;
+                let below = extract_length_f64(below, op, "below")?;
                 if !(above.is_finite() && above > 0.0 && below.is_finite() && below > 0.0) {
                     return Err(GeometryError::OperationFailed(
                         "asymmetric thicken offsets must be finite positive values".into(),
@@ -13828,13 +13828,13 @@ mod tests {
 
     /// The anti-over-reach control: the FIVE deliberately ungated OCCT fields.
     ///
-    /// The PRD's split is 46 = 41 + 3 + 2. The 3 are `HalfSpace`'s `nx`/`ny`/`nz`
+    /// The PRD's split is now 48 = 43 + 3 + 2. The 3 are `HalfSpace`'s `nx`/`ny`/`nz`
     /// — dimensionless unit-normal components, not lengths. The 2 are
     /// `CircularPattern.angle` and `Draft.angle` — ANGLE, which is PRD 3's
     /// surface, not this one. All five must stay on the plain, context-free
     /// `extract_f64`.
     ///
-    /// Without this control a blanket conversion of all 46 sites would pass
+    /// Without this control a blanket conversion of all 48 sites would pass
     /// every other test in this module.
     #[test]
     fn occt_non_length_fields_stay_ungated() {
@@ -13947,11 +13947,11 @@ mod tests {
         }
     }
 
-    /// **Full 41-field enumeration (step-9B).**
+    /// **Full 43-field enumeration (step-9B).**
     ///
-    /// The completeness check for the PRD's 46 = 41 + 3 + 2 split, proved by
+    /// The completeness check for the PRD's 48 = 43 + 3 + 2 split, proved by
     /// OBSERVATION rather than by asserting a table against itself: every one of
-    /// the 41 LENGTH-semantic `(op, field)` pairs is driven through
+    /// the 43 LENGTH-semantic `(op, field)` pairs is driven through
     /// `OcctKernel::execute` with a bare `Value::Real` in the field under test
     /// and a properly dimensioned value in every other length field of the same
     /// op, so exactly ONE diagnostic is expected and it must name that exact op
@@ -13968,9 +13968,10 @@ mod tests {
         reify_test_support::prime_tracing_callsite_cache();
 
         let mut kernel = OcctKernel::new();
-        // Ops taking a target/profile/path handle get one real Box. Five arms
-        // (LinearPattern, Thicken, ZoneSlab, OffsetSolid, LinearPattern2D)
-        // resolve the handle BEFORE extraction, so it must be valid.
+        // Ops taking a target/profile/path handle get one real Box. Six arms
+        // (LinearPattern, Thicken, ThickenAsymmetric, ZoneSlab, OffsetSolid,
+        // LinearPattern2D) resolve the handle BEFORE extraction, so it must be
+        // valid.
         let target = make_box_20_10_5(&mut kernel);
 
         let cases: Vec<(GeometryOp, &str, &str)> = vec![
@@ -14227,6 +14228,24 @@ mod tests {
                 "offset",
             ),
             (
+                GeometryOp::ThickenAsymmetric {
+                        target,
+                        above: Value::Real(0.1),
+                        below: Value::length(0.2),
+                },
+                "ThickenAsymmetric",
+                "above",
+            ),
+            (
+                GeometryOp::ThickenAsymmetric {
+                        target,
+                        above: Value::length(0.1),
+                        below: Value::Real(0.2),
+                },
+                "ThickenAsymmetric",
+                "below",
+            ),
+            (
                 GeometryOp::OffsetCurve {
                         target,
                         reference: None,
@@ -14354,8 +14373,8 @@ mod tests {
         ];
         assert_eq!(
             cases.len(),
-            41,
-            "the PRD's 46 = 41 + 3 + 2 split: 41 LENGTH-semantic (op, field) pairs"
+            43,
+            "the PRD's 48 = 43 + 3 + 2 split: 43 LENGTH-semantic (op, field) pairs"
         );
 
         for (op, op_kind, field) in cases {
