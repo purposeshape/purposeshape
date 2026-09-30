@@ -1,4 +1,5 @@
 use super::*;
+use crate::type_arg_bounds::{TypeArgBoundRegistries, TypeArgSource, type_arg_bound_violations};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -4658,13 +4659,11 @@ pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str
 /// so that bound checking proceeds even when arity is wrong (reporting both kinds of
 /// error independently).  For each (arg, type_param) pair:
 ///
-/// - Skips `Type::TypeParam(_)` args — bounds are enforced at the concrete
-///   instantiation site (mirrors `check_type_param_bounds`, entity.rs:3897).
-/// - Skips non-named/builtin args where `as_name()` returns `None` — they cannot
-///   violate a structure-trait bound.
-/// - For each bound declared on the type parameter, calls `satisfies_trait_bound`
-///   (entity.rs:3937) with the arg structure's `trait_bounds`; a false result
-///   pushes `DiagnosticCode::TypeArgBound`.
+/// - The arg is judged by the shared `type_arg_bound_violations` as a written
+///   arg: forwarded type params are skipped, a user-declared type must declare
+///   conformance to every bound, and a builtin type is rejected against every
+///   bound that names a trait.
+/// - This site adds `DiagnosticCode::TypeArgBound` to each resulting diagnostic.
 ///
 /// PRD mnemonic: E_TYPE_ARG_ARITY / E_TYPE_ARG_BOUND.
 pub(crate) fn check_applied_type_arg_bounds(
@@ -4709,45 +4708,16 @@ pub(crate) fn check_applied_type_arg_bounds(
 
     // Per-arg bound check — runs over the overlapping prefix even when arity
     // is wrong, so both TypeArgArity and TypeArgBound can be reported.
-    let check_len = args.len().min(target.type_params.len());
-    for i in 0..check_len {
-        let arg = &args[i];
-        let tp = &target.type_params[i];
-
-        // Skip forwarded type-param args — their bounds are enforced at the
-        // concrete instantiation site (mirrors entity.rs:3897).
-        if matches!(arg, Type::TypeParam(_)) {
-            continue;
-        }
-
-        // Skip builtin/non-named args — they cannot violate a structure bound.
-        let arg_name = match arg.as_name() {
-            Some(n) => n,
-            None => continue,
-        };
-
-        let arg_template = template_registry.get(arg_name);
-
-        for bound in &tp.bounds {
-            let bound_name = &bound.trait_ref.name;
-            let satisfied = arg_template.is_some_and(|t| {
-                satisfies_trait_bound(&t.trait_bounds, bound_name, trait_registry)
-            });
-
-            if !satisfied {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type argument '{}' does not satisfy bound '{}' on type parameter '{}' of '{}'",
-                        arg_name, bound_name, tp.name, name,
-                    ))
-                    .with_code(DiagnosticCode::TypeArgBound)
-                    .with_label(DiagnosticLabel::new(
-                        span,
-                        format!("'{}' does not implement '{}'", arg_name, bound_name),
-                    )),
-                );
-            }
-        }
+    let registries = TypeArgBoundRegistries {
+        templates: template_registry,
+        traits: trait_registry,
+    };
+    for (arg, tp) in args.iter().zip(&target.type_params) {
+        diagnostics.extend(
+            type_arg_bound_violations(arg, tp, name, TypeArgSource::Written, registries, span)
+                .into_iter()
+                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
+        );
     }
 }
 
