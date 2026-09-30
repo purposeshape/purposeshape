@@ -4665,6 +4665,10 @@ pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str
 ///   bound that names a trait.
 /// - This site adds `DiagnosticCode::TypeArgBound` to each resulting diagnostic.
 ///
+/// The caller walks every value cell, so an un-annotated `let` reaches here with
+/// an inferred `cell_type` (`let c = couple(a, 2.0)` types to `Coupling<A>`).
+/// Judging that as written is intended: a builtin `A` there is a real violation.
+///
 /// PRD mnemonic: E_TYPE_ARG_ARITY / E_TYPE_ARG_BOUND.
 pub(crate) fn check_applied_type_arg_bounds(
     name: &str,

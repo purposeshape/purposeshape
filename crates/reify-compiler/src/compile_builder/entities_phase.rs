@@ -958,13 +958,12 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     }
 
     // Task 4603 γ: arity/bound walk for Type::Applied nodes in structure
-    // value-cell type annotations.
+    // value-cell types (annotated, or inferred for an un-annotated `let`).
     //
     // After the pending-check drain above, iterate every locally-compiled
     // structure template's value_cells.  For each cell_type, recursively
     // enumerate any `Type::Applied{name, args}` nodes and call
-    // `check_applied_type_arg_bounds` — which currently (step-6) checks
-    // arity; step-8 will extend it with per-arg bound checking.
+    // `check_applied_type_arg_bounds`, which checks arity and per-arg bounds.
     //
     // The `template_registry` and `trait_registry` built above are reused;
     // diagnostics are collected into a local vec first so that the shared
