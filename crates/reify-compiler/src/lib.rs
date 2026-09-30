@@ -65,6 +65,7 @@ pub(crate) mod stdlib_topo;
 mod termination;
 mod trait_requirements;
 mod traits;
+mod type_arg_bounds;
 mod type_compat;
 mod type_resolution;
 mod types;

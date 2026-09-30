@@ -40,11 +40,11 @@ use crate::conformance::{
 };
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{
-    AutoResolutionRequest, EntityDefRef, PendingBoundCheck, PendingSubOverrideAuto,
-    check_type_param_bounds, compile_entity,
+    AutoResolutionRequest, EntityDefRef, PendingBoundCheck, PendingSubOverrideAuto, compile_entity,
 };
 use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
+use crate::type_arg_bounds::check_type_param_bounds;
 use crate::type_compat::{
     OverloadResolution, resolve_function_overload, type_carries_trait_object,
     type_carries_type_param, unify,
