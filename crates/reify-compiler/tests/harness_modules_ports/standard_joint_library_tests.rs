@@ -504,10 +504,11 @@ fn gear_in_relate_block_draws_relate_expects_relation() {
 /// `couple()` types to `StructureRef("Coupling")` (not `Type::Relation`) — NOT
 /// because the constructor fails to resolve for some unrelated reason.
 ///
-/// Joint constructors return a fixed `StructureRef` regardless of argument
-/// types (no arg-type enforcement for joint builtins at compile time, §13). So
-/// `couple(a, b)` with `a: Axis, b: Axis` is a valid expression that the
-/// compiler accepts, typing it to `Coupling` without error.
+/// `couple(j, ratio)` types to `Coupling<P>` with `P` the first argument's
+/// type, and `Coupling`'s `P: DrivingJoint + HasMotion` bound is checked on
+/// that inferred argument (task 7838). The parent is therefore a real driving
+/// joint (`prismatic(..)`), not an `Axis` stand-in — `Coupling<Axis>` is a
+/// genuine bound violation.
 ///
 /// Without this companion, a future arity/scope regression that breaks
 /// `couple` resolution could cause a *different* error whose type is still not
@@ -516,8 +517,8 @@ fn gear_in_relate_block_draws_relate_expects_relation() {
 #[test]
 fn couple_constructor_outside_relate_is_healthy() {
     let module = compile_source_with_stdlib(
-        "structure S {\n    param a : Axis\n    param b : Axis\n    \
-         let c = couple(a, b)\n}",
+        "structure S {\n    let j = prismatic(vec3(1, 0, 0), 0mm .. 10mm)\n    \
+         let c = couple(j, 2.0)\n}",
     );
     let errors: Vec<&Diagnostic> = module
         .diagnostics
@@ -526,7 +527,7 @@ fn couple_constructor_outside_relate_is_healthy() {
         .collect();
     assert!(
         errors.is_empty(),
-        "couple(a, b) as a bare `let` binding must compile without Error diagnostics \
+        "couple(j, 2.0) as a bare `let` binding must compile without Error diagnostics \
          (the constructor is healthy and returns Coupling outside relate); got: {errors:#?}",
     );
 }
