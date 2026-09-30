@@ -7,7 +7,7 @@
 //! arguments that already failed to resolve.
 
 use reify_compiler::CompiledModule;
-use reify_core::{Diagnostic, Severity};
+use reify_core::{Diagnostic, Severity, diagnostics::DiagnosticCode};
 use reify_test_support::{compile_source, compile_source_with_stdlib};
 
 fn bound_errors(module: &CompiledModule) -> Vec<&Diagnostic> {
@@ -218,5 +218,64 @@ fn malformed_type_arg_does_not_cascade_into_bound_error() {
     assert!(
         errs.is_empty(),
         "expected no cascading bound error, got: {errs:#?}"
+    );
+}
+
+// ── Value-cell annotations (coded `TypeArgBound` path) ─────────────
+
+#[test]
+fn applied_annotation_builtin_arg_violates_trait_bound() {
+    let source = format!("{SEAL_HOUSING}\nstructure def Bad {{ param c : Housing<Bool> }}\n");
+    let module = compile_source(&source);
+    let coded: Vec<&Diagnostic> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::TypeArgBound))
+        .collect();
+    assert_eq!(
+        coded.len(),
+        1,
+        "expected exactly one TypeArgBound diagnostic, got: {coded:#?}"
+    );
+
+    let err = coded[0];
+    assert_eq!(err.severity, Severity::Error);
+    for needle in ["'Bool'", "'Seal'"] {
+        assert!(
+            err.message.contains(needle),
+            "bound error must name {needle}, got: {}",
+            err.message
+        );
+    }
+    assert!(
+        label_messages(err).contains(&"builtin type 'Bool' cannot satisfy trait bound 'Seal'"),
+        "expected the builtin-type label, got: {:?}",
+        label_messages(err)
+    );
+    assert!(
+        !module
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::TypeArgArity)),
+        "arity is correct, expected no TypeArgArity diagnostic, got: {:#?}",
+        module.diagnostics
+    );
+}
+
+#[test]
+fn applied_annotation_builtin_arg_against_dimension_kind_bound_stays_clean() {
+    let source = r#"
+        structure def Box2<T: Dimension> { param x : Real = 1.0 }
+        structure def Ok { param c : Box2<Length> }
+    "#;
+    let module = compile_source(source);
+    let coded: Vec<&Diagnostic> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::TypeArgBound))
+        .collect();
+    assert!(
+        coded.is_empty(),
+        "expected no TypeArgBound diagnostics, got: {coded:#?}"
     );
 }
