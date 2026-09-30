@@ -7,21 +7,162 @@ use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
 use crate::entity::satisfies_trait_bound;
 use crate::types::{CompiledTrait, TopologyTemplate};
 
+/// Where a type argument's `Type` came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypeArgSource {
+    /// Spelled as a type expression, so its `Type` is exactly what the user named.
+    Written,
+    /// Unified from a compiled `result_type` (generic fn call), which can be a
+    /// placeholder — see test
+    /// `builtin_type_arg_bound_tests::fn_path_geometry_arg_to_geometry_trait_bound_stays_clean`.
+    Inferred,
+}
+
+/// The registries a bound verdict reads.
+#[derive(Clone, Copy)]
+pub(crate) struct TypeArgBoundRegistries<'a> {
+    pub templates: &'a HashMap<String, &'a TopologyTemplate>,
+    pub traits: &'a HashMap<String, &'a CompiledTrait>,
+}
+
+/// What a type argument can be judged as.
+enum BoundSubject<'a> {
+    Unjudged,
+    /// A user-declared type, judged by its declared trait conformance.
+    Nominal(&'a str),
+    /// A builtin type, which can never declare conformance to a trait.
+    Builtin,
+}
+
+fn bound_subject(arg: &Type) -> BoundSubject<'_> {
+    match arg {
+        // Forwarded or projected: judged at the concrete instantiation site.
+        Type::TypeParam(_) | Type::Projection { .. } => BoundSubject::Unjudged,
+        // Already diagnosed where it failed to resolve.
+        Type::Error => BoundSubject::Unjudged,
+        // Geometry-trait membership is inferred from kernel results, not
+        // declared; `Solid`/`Geometry`/`DatumRef` all resolve here.
+        Type::Geometry => BoundSubject::Unjudged,
+        // Not classified by this checker.
+        Type::Applied { .. } | Type::Union(_) => BoundSubject::Unjudged,
+
+        Type::StructureRef(name) | Type::TraitObject(name) | Type::Enum(name) => {
+            BoundSubject::Nominal(name)
+        }
+
+        Type::Bool
+        | Type::Int
+        | Type::String
+        | Type::Scalar { .. }
+        | Type::ScalarParam(_)
+        | Type::List(_)
+        | Type::Set(_)
+        | Type::Map(_, _)
+        | Type::Keyed(_)
+        | Type::Option(_)
+        | Type::Complex(_)
+        | Type::Range(_)
+        | Type::Field { .. }
+        | Type::Function { .. }
+        | Type::Point { .. }
+        | Type::Vector { .. }
+        | Type::Tensor { .. }
+        | Type::Matrix { .. }
+        | Type::Feature
+        | Type::Orientation(_)
+        | Type::Frame(_)
+        | Type::Transform(_)
+        | Type::AffineMap(_)
+        | Type::Plane
+        | Type::Axis
+        | Type::Direction
+        | Type::Relation
+        | Type::BoundingBox
+        | Type::Selector(_)
+        | Type::AnySelector => BoundSubject::Builtin,
+    }
+}
+
+/// Why a type argument fails a bound.
+#[derive(Clone, Copy)]
+enum Unsatisfied {
+    NotImplemented,
+    BuiltinType,
+}
+
+fn bound_violation(
+    arg_text: &str,
+    bound: &str,
+    type_param: &str,
+    target_name: &str,
+    why: Unsatisfied,
+    span: SourceSpan,
+) -> Diagnostic {
+    let reason = match why {
+        Unsatisfied::NotImplemented => format!("'{arg_text}' does not implement '{bound}'"),
+        Unsatisfied::BuiltinType => {
+            format!("builtin type '{arg_text}' cannot satisfy trait bound '{bound}'")
+        }
+    };
+    Diagnostic::error(format!(
+        "type argument '{arg_text}' does not satisfy bound '{bound}' on type parameter '{type_param}' of '{target_name}'"
+    ))
+    .with_label(DiagnosticLabel::new(span, reason))
+}
+
+/// Judge one type argument against every bound of the type parameter it fills.
+pub(crate) fn type_arg_bound_violations(
+    arg: &Type,
+    type_param: &reify_ir::TypeParam,
+    target_name: &str,
+    source: TypeArgSource,
+    registries: TypeArgBoundRegistries<'_>,
+    span: SourceSpan,
+) -> Vec<Diagnostic> {
+    let bounds = type_param.bounds.iter().map(|b| b.trait_ref.name.as_str());
+    let violation = |arg_text: &str, bound: &str, why: Unsatisfied| {
+        bound_violation(arg_text, bound, &type_param.name, target_name, why, span)
+    };
+    match (bound_subject(arg), source) {
+        (BoundSubject::Unjudged, _) | (BoundSubject::Builtin, TypeArgSource::Inferred) => {
+            Vec::new()
+        }
+        (BoundSubject::Nominal(name), _) => {
+            let declared = registries
+                .templates
+                .get(name)
+                .map(|t| t.trait_bounds.as_slice())
+                .unwrap_or_default();
+            bounds
+                .filter(|bound| !satisfies_trait_bound(declared, bound, registries.traits))
+                .map(|bound| violation(name, bound, Unsatisfied::NotImplemented))
+                .collect()
+        }
+        (BoundSubject::Builtin, TypeArgSource::Written) => {
+            let arg_text = arg.to_string();
+            bounds
+                .filter(|bound| registries.traits.contains_key(*bound))
+                .map(|bound| violation(&arg_text, bound, Unsatisfied::BuiltinType))
+                .collect()
+        }
+    }
+}
+
 /// Check that type arguments satisfy the bounds on type parameters.
 ///
-/// For each type param with bounds, verify that the corresponding type arg
-/// declares conformance to all required traits. Forwarded type params
-/// (Type::TypeParam) are skipped — their bounds are enforced at the concrete
-/// instantiation site.
+/// Each argument is judged by [`type_arg_bound_violations`]: forwarded, projected,
+/// geometry and already-errored arguments are skipped; a user-declared type must
+/// declare conformance to every bound; a builtin type is rejected against every
+/// bound that names a trait, but only when `source` is `Written`.
 /// When type_args are fewer than type_params, fill in defaults from TypeParam.default.
 /// If a type_param has no default and no arg is provided, emit an error.
 /// If type_args exceed type_params, emit an arity error.
 pub(crate) fn check_type_param_bounds(
     type_params: &[reify_ir::TypeParam],
     type_args: &[Type],
-    target_structure_name: &str,
-    template_registry: &HashMap<String, &TopologyTemplate>,
-    trait_registry: &HashMap<String, &CompiledTrait>,
+    target_name: &str,
+    source: TypeArgSource,
+    registries: TypeArgBoundRegistries<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
@@ -30,7 +171,7 @@ pub(crate) fn check_type_param_bounds(
         diagnostics.push(
             Diagnostic::error(format!(
                 "too many type arguments for '{}': expected {}, got {}",
-                target_structure_name,
+                target_name,
                 type_params.len(),
                 type_args.len()
             ))
@@ -38,7 +179,7 @@ pub(crate) fn check_type_param_bounds(
                 span,
                 format!(
                     "'{}' declares {} type parameter(s)",
-                    target_structure_name,
+                    target_name,
                     type_params.len()
                 ),
             )),
@@ -54,52 +195,26 @@ pub(crate) fn check_type_param_bounds(
             diagnostics.push(
                 Diagnostic::error(format!(
                     "missing type argument for type parameter '{}' of '{}' (no default provided)",
-                    tp.name, target_structure_name
+                    tp.name, target_name
                 ))
                 .with_label(DiagnosticLabel::new(
                     span,
                     format!(
                         "'{}' requires a type argument for '{}'",
-                        target_structure_name, tp.name
+                        target_name, tp.name
                     ),
                 )),
             );
             continue;
         };
 
-        // Skip bound checking for forwarded type params — bounds are
-        // enforced at the concrete instantiation site.
-        if matches!(effective_arg, Type::TypeParam(_)) {
-            continue;
-        }
-
-        let arg_name = match effective_arg.as_name() {
-            Some(name) => name,
-            None => continue, // builtin types don't need bound checking
-        };
-
-        let arg_template = template_registry.get(arg_name);
-
-        for bound in &tp.bounds {
-            let bound_name = &bound.trait_ref.name;
-            let satisfies = if let Some(tmpl) = arg_template {
-                satisfies_trait_bound(&tmpl.trait_bounds, bound_name, trait_registry)
-            } else {
-                false
-            };
-
-            if !satisfies {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type argument '{}' does not satisfy bound '{}' on type parameter '{}' of '{}'",
-                        arg_name, bound_name, tp.name, target_structure_name
-                    ))
-                    .with_label(DiagnosticLabel::new(
-                        span,
-                        format!("'{}' does not implement '{}'", arg_name, bound_name),
-                    )),
-                );
-            }
-        }
+        diagnostics.extend(type_arg_bound_violations(
+            effective_arg,
+            tp,
+            target_name,
+            source,
+            registries,
+            span,
+        ));
     }
 }

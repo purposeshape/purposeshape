@@ -44,7 +44,7 @@ use crate::entity::{
 };
 use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
-use crate::type_arg_bounds::check_type_param_bounds;
+use crate::type_arg_bounds::{TypeArgBoundRegistries, TypeArgSource, check_type_param_bounds};
 use crate::type_compat::{
     OverloadResolution, resolve_function_overload, type_carries_trait_object,
     type_carries_type_param, unify,
@@ -902,8 +902,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     type_params,
                     &type_args,
                     &target_name,
-                    &template_registry,
-                    &trait_registry,
+                    TypeArgSource::Written,
+                    TypeArgBoundRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                    },
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -918,8 +921,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     &type_params,
                     &type_args,
                     &target_name,
-                    &template_registry,
-                    &trait_registry,
+                    TypeArgSource::Written,
+                    TypeArgBoundRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                    },
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -1588,8 +1594,8 @@ fn check_expr_fn_calls(
             }
 
             // Build declaration-ordered type_args: unbound params self-fill as
-            // Type::TypeParam(name) so check_type_param_bounds' TypeParam guard
-            // (entity.rs:3692) skips them — delivering "unbound → not checked".
+            // Type::TypeParam(name), which check_type_param_bounds leaves
+            // unjudged — delivering "unbound → not checked".
             let type_args: Vec<Type> = f
                 .type_params
                 .iter()
@@ -1608,8 +1614,11 @@ fn check_expr_fn_calls(
                 &f.type_params,
                 &type_args,
                 function_name,
-                registries.templates,
-                registries.traits,
+                TypeArgSource::Inferred,
+                TypeArgBoundRegistries {
+                    templates: registries.templates,
+                    traits: registries.traits,
+                },
                 diagnostics,
                 representative_span,
             );
