@@ -25,6 +25,8 @@
 //! fixture consumers climb to `../fixtures/` from the subdir.
 #[path = "harness_traits/assoc_type_projection_reduction_tests.rs"]
 mod assoc_type_projection_reduction_tests;
+#[path = "harness_traits/builtin_type_arg_bound_tests.rs"]
+mod builtin_type_arg_bound_tests;
 #[path = "harness_traits/euler_convention_arg_types.rs"]
 mod euler_convention_arg_types;
 #[path = "harness_traits/fn_arg_trait_conformance_tests.rs"]
