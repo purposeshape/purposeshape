@@ -306,7 +306,7 @@ pub(crate) fn phase_auto_type_param_resolution(
                     // When the position carries NO type-arg at all, fall back
                     // to the type parameter's DECLARED DEFAULT (shape D,
                     // #6854 review round 3). This mirrors `effective_arg` in
-                    // `check_type_param_bounds` (entity.rs), which treats an
+                    // `check_type_param_bounds` (type_arg_bounds.rs), which treats an
                     // omitted arg with a default as supplied rather than
                     // missing — `TypeParam::default` is a supported language
                     // feature, so `Widget<U: Gasket, T: Seal = SealA>`

@@ -1485,7 +1485,7 @@ fn shape_a_and_shape_b_partial_resolution_emit_no_additional_diagnostic() {
 /// whose type-arg the use-site legitimately OMITS.
 ///
 /// `reify_ir::TypeParam::default` is a supported language feature, and
-/// `check_type_param_bounds` (entity.rs) honours it via its `effective_arg`
+/// `check_type_param_bounds` (type_arg_bounds.rs) honours it via its `effective_arg`
 /// fallback: when `type_args.get(i)` is `None` it uses `tp.default` rather
 /// than reporting a missing type-argument. The α-phase seeding loop must
 /// mirror that fallback, or a use-site that omits a defaulted trailing
