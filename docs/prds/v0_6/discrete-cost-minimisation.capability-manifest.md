@@ -10,7 +10,7 @@ PASS verdict; any FAIL blocks the batch. Authored at decompose time, 2026-07-24.
 **Probe environment:** `target/debug/reify` (debug binary built 2026-07-22 —
 solver/eval anchors re-verified unchanged on main `0d70ef1d5b` 2026-07-24);
 `tree-sitter` from `tree-sitter-reify/`; committed fixtures under
-`docs/prds/v0_6/fixtures/discrete_*.ri`.
+`tests/prd-gate/fixtures/discrete_*.ri` (moved there by #6431).
 
 ---
 
@@ -58,7 +58,7 @@ v1 scopes catalogs to the stdlib surface (PRD §2.3/§3.7/§9).
 |---|---|---|
 | Transitive-closure builder exists & is production-wired | `grep`: `fn build_dependent_cells` `engine_eval.rs:1553`; called from `build_solver_problem` paths `engine_eval.rs:1842/2179` (not test-only) | **PASS** |
 | `ResolutionProblem.dependent_cells` field + post-solve consumer exist (#5188) | `grep`: `materialize_dependent_cells` `engine_eval.rs:1684`; delivered_check `registry-threads-real-dependent-cells`: `grep:dependent_cells:\s*sub_dependent_cells` → `present` in `crates/reify-constraints/src/registry.rs` (the per-component slice in `SolverRegistry::solve_inner`). Accepted gap: proves the field init, not the fold contents; behavioural cover: `crates/reify-constraints/tests/joint_drive_per_trial_recompute.rs` | **PASS** |
-| Baseline bug is real (signal premise): let-indirected constraints dropped | probe `reify eval fixtures/discrete_let_cont.ri` → exit 0, `W_UNDERDETERMINED … not touched by any constraint`, all values `undef` (captured 2026-07-24) | **PASS** (bug confirmed) |
+| Baseline bug is real (signal premise): let-indirected constraints dropped | probe `reify eval tests/prd-gate/fixtures/discrete_let_cont.ri` → exit 0, `W_UNDERDETERMINED … not touched by any constraint`, all values `undef` (captured 2026-07-24) | **PASS** (bug confirmed) |
 | 2-var linear resolve capability (post-fix values `a=6, b=4`) | shipped `DimensionalSolver` precedent (`objective_set_weighted.ri` calibration, PRD 1 §4); within-tolerance assertion, no new bound | **PASS** |
 
 ### β — CP-SAT honest enumeration core (`solve_all` + cap-2 unique + `solve_ranked` argmin)
@@ -143,7 +143,7 @@ failures**. Dispositions:
    confirmed the baseline byte-exact (`eval` exit 0, both `W_UNDERDETERMINED`
    lines, all-undef) and supplied the harness-expressible corrected binding:
    **probe_kind=`check`, observation=present** — `reify check
-   fixtures/discrete_let_cont.ri` emits `W_UNDERDETERMINED` at exit 0 today
+   tests/prd-gate/fixtures/discrete_let_cont.ri` emits `W_UNDERDETERMINED` at exit 0 today
    and **flips red when α lands** (the ir-kind binding was structurally
    unsatisfiable: ir maps exit 0 → ABSENT). Adopted as α's baseline tripwire.
 3. **γ/δ "fixtures untracked" — timing, resolved by landing.** True at probe

@@ -5,7 +5,7 @@ Status: contract. Authored 2026-07-24 in an autonomous `/prd` session spawned fr
 two-phase static-N → dynamic-N split pre-approved by Leo in the spawn brief. Gates
 G1–G7+META walked; substrate claims probe-verified against the 2026-07-22 debug binary
 and `tree-sitter parse` (fixtures quoted in §2, target-surface fixture committed at
-`docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri`).
+`tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri`).
 
 ---
 
@@ -186,7 +186,7 @@ rows 1–2 and §7 σ2 (count-language, no range literal), §7 β "3-element" an
 (both now match their `..<` declarations).
 
 **The committed target-surface fixture keeps `..` on purpose.**
-`docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri:34,37` still reads
+`tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri:34,37` still reads
 `sub idlers[i in 0..4]` / `forall i in 0..3`. That is deliberate and must not be
 "fixed" to `..<`: the fixture is `include_str!`'d by α's landed parser test, which
 asserts `(lower_inclusive, upper_inclusive) == (true, true)` **on that literal** — it is
@@ -391,7 +391,7 @@ registrations in its own diff per CLAUDE.md.
 - **α — Grammar + parsers: indexer clause on the instantiation arm.**
   tree-sitter production (§3.1 delta), hand-parser (reify-syntax) support, AST
   `SubDecl` binder/domain fields. Signal: committed fixture
-  `docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri` parses
+  `tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri` parses
   (`tree-sitter parse --quiet` exit 0, 0 ERROR nodes) — it fails today (probe #4);
   corpus test pins the CST; the three existing sub arms unaffected (regression corpus
   green). `grammar_confirmed=false` (this IS the grammar work). Crates:

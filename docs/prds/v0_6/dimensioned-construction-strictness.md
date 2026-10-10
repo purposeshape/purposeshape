@@ -814,7 +814,7 @@ structure def Root {
 
 Both the compound-unit and compositional spellings parse (D4-9 concerns *compilation* scope,
 not grammar). Fixture committed at
-`docs/prds/v0_6/fixtures/dimensioned_construction_strictness.ri`.
+`tests/prd-gate/fixtures/dimensioned_construction_strictness.ri`.
 
 **Substrate, verified present on main (not merely declared):**
 

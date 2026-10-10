@@ -9,7 +9,7 @@ merge-base, findings re-derived empirically 2026-08-19/20). Shape: **B+H-lite** 
 > #5429's merge `bc8f74a4d4`. Cite-by-symbol is the default; re-locate at implementation
 > time. Every "probe"-marked claim was measured 2026-08-19/20 with throwaway harness probes
 > against branch tip `22b45744aa` (= the merged content) and merge-base `5df2f9f1f1`; the
-> four committed `docs/prds/v0_6/fixtures/shadow_*.ri` fixtures re-observe the pre-state.
+> four committed `tests/prd-gate/fixtures/shadow_*.ri` fixtures re-observe the pre-state.
 
 ---
 

@@ -473,7 +473,7 @@ resolve #5387 relationship per its live status (§6 row 2).
      (`examples/m8_tolerancing.ri`, `examples/io_export.ri`,
      `examples/gdt_conformance_{satisfied,violated}.ri`,
      `examples/tolerancing/gdt_pass_weave.ri`,
-     `docs/prds/v0_6/fixtures/surface_finish_functional.ri`) did carry the pattern
+     `tests/prd-gate/fixtures/surface_finish_functional.ri`) did carry the pattern
      but sat outside α's declared `examples/stdlib/` scope, so α deferred it rather
      than blind-sweeping it. That caution was warranted:
      `gdt_conformance_violated.ri` cited a *distinct* rationale (the η pass resolves

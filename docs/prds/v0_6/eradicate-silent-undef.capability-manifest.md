@@ -25,7 +25,7 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
   (`crates/reify-eval/src/engine_admin.rs:2334`); tracer + formatter
   (`crates/reify-eval/src/undef_tracer.rs:50`, `format_undef_cause`).
 - `silent-baseline-real` (signal premise) → PASS. Probe: `reify eval` on
-  `fixtures/silent_undef_generate_geometry.ri` → `P.holes = [undef, undef,
+  `tests/prd-gate/fixtures/silent_undef_generate_geometry.ri` → `P.holes = [undef, undef,
   undef, undef]`, **no note**, exit 0; `reify check` → `All constraints
   satisfied.`, exit 0.
 - `census-gap-real` → PASS. `Value::is_undef` exists
@@ -43,7 +43,7 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 - `check-capture-gap-real` (signal premise) → PASS. grep: zero
   `set_capture_undef_causes` calls in `cmd_check` (only `cmd_eval`
   `main.rs:1570/1588`, LSP `analysis.rs:106`); probe: `reify check` on
-  `fixtures/silent_undef_unbound_param.ri` prints no undef information while
+  `tests/prd-gate/fixtures/silent_undef_unbound_param.ri` prints no undef information while
   `reify eval` prints `note: P.d is undef (because: P.w unbound)`.
 - `notes-machinery-upstream` → PASS. DAG-direction: α (backstop + census
   helper) is a hard prereq of β; the tracer/formatter substrate is landed.

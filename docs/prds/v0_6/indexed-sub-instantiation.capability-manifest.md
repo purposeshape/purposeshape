@@ -8,7 +8,7 @@ Machine-readable twin: `indexed-sub-instantiation.capability-manifest.yaml`
 
 **Probe provenance.** Authoring-time probes 2026-07-24 (PRD §2, 13 premises,
 fixtures quoted there; target-surface fixture committed at
-`fixtures/indexed_sub_instantiation_surface.ri`). Re-verified at decompose
+`tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri`). Re-verified at decompose
 2026-07-25 by the D3 workflow (`scripts/prd-decompose-verify.mjs`, run
 `wf_1783a58f-6ff`) against a fresh `target/debug/reify` (rebuilt this
 session, main `94e1631111` + docs; code drift since the authoring binary:
@@ -113,7 +113,7 @@ diagnostics carry codes by construction (§3.6).
 ## α — grammar + parsers: indexer clause (§7 α)
 
 - `target-surface-fails-today` (signal premise, probe #4) → PASS. The
-  committed fixture `fixtures/indexed_sub_instantiation_surface.ri` FAILS
+  committed fixture `tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri` FAILS
   `tree-sitter parse` today (ERROR at `[`); α is the grammar producer
   (`grammar_confirmed=false` — this IS the grammar work; the only G3
   grammar prerequisite in the batch, all downstream tasks gate on α).

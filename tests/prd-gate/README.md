@@ -12,8 +12,8 @@ here, in `tests/prd-gate/fixtures/`.** Cite it by **full repo-relative path**
 PRD prose and task `metadata.files`. Bare `fixtures/<name>.ri` and bare stems are
 unresolvable by machine and must not be used.
 
-`docs/prds/**/fixtures/` is **DEPRECATED**. It grew as a parallel convention and is
-being emptied by task #6431; do not add files there.
+`docs/prds/**/fixtures/` is **DEPRECATED**. It grew as a parallel convention and
+was emptied by task #6431; do not add files there.
 
 The other **four** tiers, keyed on *who consumes the file* rather than who motivated it:
 

@@ -45,7 +45,7 @@ Three CI-testable user surfaces, all reusing shipped consumers:
 1. **The functional vocabulary parses + type-checks.** A `.ri` instantiating `Coating`/`CoatingProcess`/
    `FinishProcess`/`Treatment`/`TreatmentProcess` + a `Part : SurfaceTreated` carrying a coating with a
    real RAL/MIL spec passes `reify check` (exit 0; **zero** `unresolved type`/`unresolved name`). The
-   committed gate fixture `docs/prds/v0_6/fixtures/surface_finish_functional.ri` demonstrates this (§3).
+   committed gate fixture `tests/prd-gate/fixtures/surface_finish_functional.ri` demonstrates this (§3).
 2. **A real coating drives the cosmetic look on BOTH egress surfaces (the subsumption).**
    - **Export:** `reify build part.ri -o part.3mf` for a body whose part has a `Coating(process: Anodize,
      color: Color(named:"RAL9005", …))` writes the **coating-derived** RGB (anodize-black) into the 3MF
@@ -116,12 +116,12 @@ coating** (the third producer); no part-level attachment trait ties them to a bo
 
 Validated 2026-06-29 against `target/release/reify` + `tree-sitter-reify`. Two committed fixtures:
 
-**`docs/prds/v0_6/fixtures/surface_finish_functional.ri`** (the vocabulary + flat-cost BOM) →
+**`tests/prd-gate/fixtures/surface_finish_functional.ri`** (the vocabulary + flat-cost BOM) →
 `tree-sitter parse --quiet` exit 0 (0 ERROR nodes) **and** `reify check` exit 0 ("All constraints
 satisfied.", zero `unresolved type`/`unresolved name`) **and** `reify eval` →
 `AssemblyBOM.total_finishing_cost = 24 USD` (= `Plate` 16 + `Bracket` 8, nested `sub`→`let` `.sum`).
 
-**`docs/prds/v0_6/fixtures/surface_finish_area_cost.ri`** (realized area-based cost + mass) →
+**`tests/prd-gate/fixtures/surface_finish_area_cost.ri`** (realized area-based cost + mass) →
 parse exit 0 **and** `reify eval` → `CoatedPlate.coat_cost = 1.2 USD` (50USD/m² × 0.024 m²),
 `CoatedPlate.coat_mass = 0.0018 kg` (3000kg/m³ × 0.024 m² × 25um).
 
@@ -380,7 +380,7 @@ third-producer subsumption end-to-end before γ (cost breadth) and ε (the secon
   `tolerancing`). *Intermediate* (unlocks β, γ, δ, ε). *Signal:* a committed
   `examples/surface_finish_functional.ri` (auto-discovered by `examples_smoke`) instantiating the full
   vocabulary + a `Part : SurfaceTreated` passes `reify check` exit 0, **zero** `unresolved type`/
-  `unresolved name` (mirrors `docs/prds/v0_6/fixtures/surface_finish_functional.ri`, §3). *Prereqs:* —.
+  `unresolved name` (mirrors `tests/prd-gate/fixtures/surface_finish_functional.ri`, §3). *Prereqs:* —.
   `grammar_confirmed = true`.
 - **β — Appearance-derivation seam (third producer, Rust — the H contract).** *Modules:*
   `crates/reify-eval/src/appearance.rs` (`coating_appearance`, `finish_modulation`, extend
