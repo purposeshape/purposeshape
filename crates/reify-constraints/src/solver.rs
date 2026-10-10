@@ -10168,8 +10168,8 @@ mod tests {
     }
 
     /// CONTROL — green today and must STAY green. An INLINE far operand naming
-    /// an auto (`docs/prds/v0_6/fixtures/discrete_mixed.ri`'s
-    /// `constraint t >= (if up then 3.0 else 5.0)`) is already rejected,
+    /// an auto (`constraint t >= (if up then 3.0 else 5.0)` in
+    /// `tests/prd-gate/fixtures/discrete_mixed.ri`; pg-drift:allow — prose only; nothing compiled reads it) is already rejected,
     /// because `collect_value_refs` recurses into `Conditional`. The hole is
     /// the dependent-cell INDIRECTION specifically, not inline expressions.
     #[test]

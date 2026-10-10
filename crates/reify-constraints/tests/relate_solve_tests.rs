@@ -1499,7 +1499,7 @@ fn tangent_measured_rank_matches_the_published_delta_dof_table() {
 
 /// The `dic_relate_static_violated` offset, in metres — the plate's datums sit
 /// here while the bushing's sit at the origin. Taken from the committed fixture
-/// `docs/prds/v0_6/fixtures/dic_relate_static_violated.ri` (`30mm, 20mm, 5mm`),
+/// `tests/prd-gate/fixtures/dic_relate_static_violated.ri` (`30mm, 20mm, 5mm`),
 /// not invented for the test.
 const VIOLATED_OFFSET: (f64, f64, f64) = (0.030, 0.020, 0.005);
 

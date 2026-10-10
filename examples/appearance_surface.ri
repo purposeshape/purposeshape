@@ -5,7 +5,7 @@ module appearance_surface
 // Uses Color / Finish / Appearance / Visual from the stdlib prelude
 // (std.materials.appearance) WITHOUT inline redeclaration — mirrors the
 // drivebelt_trait_bounds.ri pattern.  The gate fixture
-// (docs/prds/v0_6/fixtures/appearance_surface.ri) predates the stdlib module
+// (tests/prd-gate/fixtures/appearance_surface.ri) predates the stdlib module
 // and redeclares the types inline for standalone validation; this committed
 // example is compiled WITH the new prelude so it omits the redeclarations.
 //

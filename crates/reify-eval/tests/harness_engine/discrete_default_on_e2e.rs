@@ -14,7 +14,7 @@ use reify_ir::Value;
 use crate::underdetermined_support::{eval_through_production_registry, workspace_root};
 
 /// Repo-relative path of the PRD2 fixture.
-const BALANCE_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/discrete_balance_lets.ri";
+const BALANCE_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/discrete_balance_lets.ri";
 
 const WHAT: &str = "discrete_balance_lets";
 
@@ -23,8 +23,9 @@ fn balance_fixture_source() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "the PRD2 fixture must be readable at {} ({e}). It is read from disk \
-             on purpose; a docs-only move of it lands without running this suite. \
-             Restore the path or update `BALANCE_FIXTURE_PATH` — do not inline a copy.",
+             on purpose. Restore the path, or update `BALANCE_FIXTURE_PATH` AND keep \
+             the basename registered in `scripts/verify.sh`'s \
+             `_RUST_COUPLED_RI_FIXTURES` — do not inline a copy.",
             path.display()
         )
     })

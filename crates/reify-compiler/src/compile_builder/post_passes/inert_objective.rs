@@ -893,9 +893,10 @@ mod inert_objective_tests {
 
     // ── POSITIVE: the two target fixtures ───────────────────────────────────
 
-    /// `docs/prds/v0_6/fixtures/dic_min_no_autos.ri` — a declared objective in a
-    /// scope with NO auto params at all. Every cell it reads is a literal-backed
-    /// `param`, so no solver variable can ever move the cost: structurally inert.
+    /// `tests/prd-gate/fixtures/dic_min_no_autos.ri` (pg-drift:allow — prose only; nothing compiled reads it)
+    /// — a declared objective in a scope with NO auto params at all. Every cell
+    /// it reads is a literal-backed `param`, so no solver variable can ever move
+    /// the cost: structurally inert.
     #[test]
     fn objective_over_literal_param_with_no_autos_is_inert() {
         let t = no_autos_template();
@@ -919,8 +920,9 @@ mod inert_objective_tests {
         );
     }
 
-    /// `docs/prds/v0_6/fixtures/dic_min_unread.ri` — the scope HAS an auto (`a`,
-    /// bounded by constraints), but the objective reads only the concrete `k`.
+    /// `tests/prd-gate/fixtures/dic_min_unread.ri` (pg-drift:allow — prose only; nothing compiled reads it)
+    /// — the scope HAS an auto (`a`, bounded by constraints), but the objective
+    /// reads only the concrete `k`.
     /// The presence of an unrelated auto must NOT rescue the objective: the
     /// question is reachability from the objective, not scope-level auto count.
     #[test]

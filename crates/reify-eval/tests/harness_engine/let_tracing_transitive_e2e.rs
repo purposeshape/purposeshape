@@ -6,7 +6,7 @@
 //!
 //! This is the user-observable LEAF SIGNAL for PRD2 α (§8, B1). The fixture is
 //! read FROM DISK rather than paraphrased inline, so the test is bound to the
-//! PRD's literal artifact: if `docs/prds/v0_6/fixtures/discrete_let_cont.ri`
+//! PRD's literal artifact: if `tests/prd-gate/fixtures/discrete_let_cont.ri`
 //! changes, this test moves with it instead of silently pinning a stale copy.
 //!
 //! LOAD-BEARING — the solver MUST be `SolverRegistry::production()`, never a
@@ -45,46 +45,15 @@ const SOLVER_TOL: f64 = 1e-6;
 
 /// Repo-relative path of the PRD α fixture. Named so the panic below and this
 /// module's header cannot drift apart from the actual `read_to_string`.
-const ALPHA_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/discrete_let_cont.ri";
+const ALPHA_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/discrete_let_cont.ri";
 
 /// The PRD α fixture source, read from disk.
 ///
-/// # The coupling to `docs/` is ONE-DIRECTIONAL and ungated
-///
-/// Binding this test to the PRD's literal artifact is deliberate (see the
-/// module header), but the gate is asymmetric: per CLAUDE.md, docs-only changes
-/// land via a `hooks/pre-commit` run on `main` that scopes `docs/` to
-/// no-heavy-checks, so an edit, rename or move of this `.ri` can land WITHOUT
-/// the Rust suite ever running. The next unrelated build then fails here, in a
-/// crate that has nothing to do with the change that broke it.
-///
-/// Closing that properly means either relocating the fixture under
-/// `crates/reify-eval/tests/fixtures/` (and having the PRD reference it) or
-/// adding it to `scripts/verify-pipeline-paths.txt`. Re-raised by review and
-/// re-deferred deliberately: BOTH repairs edit files outside this task's lock
-/// set — the first needs `docs/prds/v0_6/discrete-cost-minimisation.md` and the
-/// deletion of the `docs/` original, the second a verify-pipeline manifest —
-/// and a half-done relocation that leaves a copy behind is strictly WORSE than
-/// today, because it reintroduces exactly the stale-paraphrase failure the
-/// disk read exists to prevent.
-///
-/// The deferral is no longer prose-only: it is FILED as backlog ticket
-/// `tkt_0RSPTRG9VG11ABAA06RJV904VB` (spawned from task #5467), which carries
-/// both sanctioned repairs, the exact file list, and the
-/// do-not-leave-a-copy-behind constraint, so the follow-up is scheduled rather
-/// than left for a reader of this comment to rediscover. Deliberately NOT
-/// written as a `TODO` marker carrying a `#NNNN` cite: the curator assigns the
-/// task id asynchronously, and the house PTODO grammar requires a cite to
-/// resolve to a LIVE task — a placeholder would land as `malformed-cite` and
-/// fail `reify-audit --pattern PTODO`. The spelling just used is deliberate
-/// too: §8.1's marker grammar keys on the keyword being immediately followed
-/// by `(` or `:`, so writing the marker form even in this explanation would
-/// itself land as an `untracked` finding — please do not "fix" it back.
-///
-/// What IS done here is making the failure self-describing: the panic names the
-/// missing path, the two sanctioned repairs, and the fact that a docs-only
-/// commit is the likely cause, so whoever hits it does not have to re-derive
-/// any of that.
+/// The fixture lives under `tests/prd-gate/fixtures/` and its basename is
+/// registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`, so an edit
+/// to it escalates the pre-commit hook to the Rust suite;
+/// `tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario keeps that
+/// registration honest.
 ///
 /// # MEMOIZED
 ///
@@ -102,14 +71,12 @@ fn alpha_fixture_source() -> &'static str {
                 "the PRD α fixture must be readable at {} ({e}).\n\
              This test reads `{ALPHA_FIXTURE_PATH}` from disk on purpose, so \
              that it tracks the PRD's literal artifact instead of pinning a \
-             stale paraphrase. Nothing in the docs-only landing path runs the \
-             Rust suite, so a rename/move/delete of that file lands green and \
-             surfaces HERE. Repair by restoring the path, or — if the move was \
-             intended — relocate the fixture under \
-             `crates/reify-eval/tests/fixtures/`, point the PRD at the new \
-             location, and update `ALPHA_FIXTURE_PATH`. Do NOT paper over it \
-             by inlining a copy of the source: the whole point of this read is \
-             that the PRD and the acceptance test cannot diverge.",
+             stale paraphrase. Repair by restoring the path, or — if the move \
+             was intended — update `ALPHA_FIXTURE_PATH` AND keep the basename \
+             registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`. \
+             Do NOT paper over it by inlining a copy of the source: the whole \
+             point of this read is that the PRD and the acceptance test cannot \
+             diverge.",
                 path.display()
             )
         })

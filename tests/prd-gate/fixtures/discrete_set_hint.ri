@@ -2,8 +2,10 @@ module discrete_set_hint
 
 // The SUPPORTED @solver_hint("discrete_set", ...) surface (examples/m11_annotations.ri
 // shape): registered stdlib collection ident. NOTE (probe 2026-07-24): a LOCAL
-// let-bound catalog ident is compile-REJECTED today ("unknown selector kind
-// '@solver_hint'", exit 1) — v1 catalogs are stdlib collections only.
+// let-bound catalog was rejected ("unknown selector kind '@solver_hint'"), but
+// that was the `@` port-selector parse join (#8300), not a catalog rule: a let or
+// param catalog compiles clean when the annotation leads the body. Restriction
+// lifted (esc-5470-5; docs/prds/v0_6/catalog-membership-constraint.md §2.2).
 structure def DiscreteSetHint {
     @solver_hint("discrete_set", standard_bolt_lengths)
     param bolt_length : Length = auto

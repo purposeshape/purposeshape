@@ -64,7 +64,7 @@ pub enum ObjectiveConsumption {
     /// produced zero components (no constraint references any auto param), so
     /// `solve_inner` returns at the `components.is_empty()` early exit. This is
     /// the pure-unconstrained-optimisation shape
-    /// (`docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`).
+    /// (`tests/prd-gate/fixtures/dic_min_unconstrained.ri`; pg-drift:allow — prose only; nothing compiled reads it).
     NoComponents,
     /// Components exist but the objective's value-refs match **no** component's
     /// auto params, so `solve_inner` silently attaches it to component 0. The
@@ -1450,9 +1450,9 @@ mod objective_consumption_tests {
 
     /// (3) Objective present, one auto, ZERO constraints ⇒ `NoComponents` —
     /// the `solve_inner` `components.is_empty()` shape. This is exactly
-    /// `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`: the objective
-    /// reaches auto `a`, the decomposition builds no components, and the
-    /// registry drops the objective silently.
+    /// `tests/prd-gate/fixtures/dic_min_unconstrained.ri` (pg-drift:allow — prose only; nothing compiled reads it):
+    /// the objective reaches auto `a`, the decomposition builds no components,
+    /// and the registry drops the objective silently.
     #[test]
     fn objective_over_unconstrained_auto_reports_no_components() {
         let p = problem(vec![auto("P", "a")], vec![], Some(minimize_ref("P", "a")));

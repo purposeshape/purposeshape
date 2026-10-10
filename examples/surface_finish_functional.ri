@@ -6,7 +6,7 @@ module surface_finish_functional
 // FinishProcess, TreatmentProcess, Treatment, SurfaceTreated, ArealCostRate)
 // using REAL stdlib types from the prelude — Color comes from std.materials.appearance,
 // all finish/treatment types come from std.surface_finish.  No self-contained
-// redeclarations (unlike the G3 gate fixture docs/prds/v0_6/fixtures/surface_finish_functional.ri,
+// redeclarations (unlike the G3 gate fixture tests/prd-gate/fixtures/surface_finish_functional.ri,
 // which was registry-free).
 //
 // Auto-discovered and verified by

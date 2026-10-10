@@ -68,14 +68,14 @@ use reify_test_support::{
 
 /// The committed PRD fixture: `enum Fit` + `structure def Hole { param fit: Fit }`
 /// + `Hole(fit: Fit.Close, nominal: 4mm)`. Landed by dep #5433.
-const FIXTURE: &str = include_str!("../../../../docs/prds/v0_6/fixtures/member_enum_ctor.ri");
+const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/member_enum_ctor.ri");
 
 /// The committed PRD fixture for the payload axis: `enum Fit` (shadowing the
 /// prelude's `structure def Fit`) + `enum Boxed { B { f: Fit } }` +
 /// `fn use_fit(f: Fit)`, with a `match` arm handing the payload binder to the
 /// fn. Landed with PRD `docs/prds/v0_6/enum-shadow-coherence.md`.
 const PAYLOAD_FIXTURE: &str =
-    include_str!("../../../../docs/prds/v0_6/fixtures/shadow_payload_binder.ri");
+    include_str!("../../../../tests/prd-gate/fixtures/shadow_payload_binder.ri");
 
 /// The lowered `cell_type` of `<template>.<member>`, or a panic naming what was
 /// actually available (a silently-renamed template/member would otherwise make
@@ -253,7 +253,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
 }
 
 /// The LEAF user-observable signal: `reify check
-/// docs/prds/v0_6/fixtures/shadow_payload_binder.ri` exits 0.
+/// tests/prd-gate/fixtures/shadow_payload_binder.ri` exits 0.
 ///
 /// Asserted in-process rather than by shelling out to the CLI: INV-SF-2
 /// (`error-severity-exits-nonzero`) makes "zero Error-severity diagnostics" and

@@ -317,25 +317,10 @@ fn geometry_list_literal_yields_evaluable_geometry_list() {
 /// Probed 2026-07-24: `P.holes = [undef, undef, undef, undef]`, no diagnostic,
 /// `reify check` green. That is the user-observable defect this task closes.
 ///
-/// Source INLINED rather than read from
-/// `docs/prds/v0_6/fixtures/silent_undef_generate_geometry.ri` (review
-/// esc-5385-4). Two reasons, both about build coupling:
-///
-/// 1. `docs/prds/**/fixtures/` is the DEPRECATED fixture tier being emptied by
-///    task #6431 (`tests/prd-gate/README.md` → "Where fixtures live"). A
-///    `read_to_string` of a path on that tier hard-panics the moment the move
-///    lands.
-/// 2. The escalation that makes a Rust-read `.ri` fixture count as source
-///    (`_RUST_COUPLED_RI_FIXTURES`, `scripts/verify.sh`) covers only
-///    `tests/prd-gate/fixtures/`. A compiled test reading from `docs/` is
-///    therefore coupled to a file the docs fast-path scopes to no-heavy-checks
-///    — a docs-only edit could break this test with the gate none the wiser.
-///
+/// Source INLINED (review esc-5385-4) from
+/// `tests/prd-gate/fixtures/silent_undef_generate_geometry.ri` (pg-drift:allow — source inlined; the file is never read).
 /// The `.ri` file remains the PRD's documenting artifact; this const is the
-/// pinned signal. Keeping the two in step is manual — the alternative (move the
-/// fixture to `tests/prd-gate/fixtures/` and register its basename in
-/// `_RUST_COUPLED_RI_FIXTURES`) spans `docs/`, `tests/prd-gate/` and the verify
-/// pipeline, so it is filed rather than done here.
+/// pinned signal. Keeping the two in step is manual.
 const PRD_FIXTURE_SILENT_UNDEF_GENERATE_GEOMETRY: &str = r#"module silent_undef_generate_geometry
 
 structure def P {

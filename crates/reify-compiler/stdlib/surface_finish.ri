@@ -22,7 +22,7 @@
 // - Use ASCII `um` (not µm micro-sign — U+00B5) for the 0um default literal.
 //
 // Reference: docs/prds/v0_6/surface-finish-functional.md §4.1 (task α).
-//            docs/prds/v0_6/fixtures/surface_finish_functional.ri (G3 gate fixture).
+//            tests/prd-gate/fixtures/surface_finish_functional.ri (G3 gate fixture).
 
 // ── ArealCostRate type alias ──────────────────────────────────────────────────
 

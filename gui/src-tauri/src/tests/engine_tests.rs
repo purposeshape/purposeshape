@@ -17132,7 +17132,7 @@ fn gui_state_deserialises_without_display_panes_field() {
 
 // ── PRD-3 γ: collect_display_routing walk happy-path ─────────────────────────
 
-/// Inline multi-pane fixture — mirrors `docs/prds/v0_6/fixtures/multi_pane_surface.ri`.
+/// Inline multi-pane fixture — mirrors `tests/prd-gate/fixtures/multi_pane_surface.ri`. (pg-drift:allow — inline mirror; the file is never read)
 ///
 /// Four DisplayOutput subs over three box geometries:
 ///   da → pane 0, db → pane 1, dc → pane 1, dd → pane 0 (default).

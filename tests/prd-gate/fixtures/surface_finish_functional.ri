@@ -23,7 +23,7 @@ module surface_finish_functional
 // docs/prds/v0_6/surface-finish-functional.capability-manifest.md, from a point
 // when the stdlib modules did not exist, so rewriting it would invalidate
 // historical gate evidence. The identical arrangement holds for the sibling
-// fixture docs/prds/v0_6/fixtures/appearance_surface.ri, whose stdlib-consuming
+// fixture tests/prd-gate/fixtures/appearance_surface.ri, whose stdlib-consuming
 // twin examples/appearance_surface.ri states it outright: "The gate fixture
 // [...] predates the stdlib module and redeclares the types inline for
 // standalone validation; this committed example is compiled WITH the new

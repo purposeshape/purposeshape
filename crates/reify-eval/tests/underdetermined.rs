@@ -362,7 +362,7 @@ fn check_propagates_underdetermined_diagnostic() {
 // `reify check` INDETERMINATE tripwire.
 //
 // Probe-verified baseline (release binary, HEAD=20abfe0103, on
-// `docs/prds/v0_6/fixtures/discrete_let_cont.ri`): TWO W_UNDERDETERMINED lines.
+// `tests/prd-gate/fixtures/discrete_let_cont.ri`): TWO W_UNDERDETERMINED lines.
 // ---------------------------------------------------------------------------
 
 /// (h) THE α FIX — an auto pinned by a constraint only THROUGH a `let` must not

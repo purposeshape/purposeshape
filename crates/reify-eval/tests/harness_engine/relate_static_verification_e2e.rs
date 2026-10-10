@@ -58,35 +58,18 @@ fn workspace_root() -> std::path::PathBuf {
 /// Repo-relative path of the PRD's VIOLATED fixture (B1). Named so the panic in
 /// [`fixture_source`] and this module's header cannot drift apart from the
 /// actual `read_to_string`.
-const VIOLATED_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/dic_relate_static_violated.ri";
+const VIOLATED_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/dic_relate_static_violated.ri";
 
 /// Repo-relative path of the PRD's SATISFIED fixture (B2).
-const OK_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/dic_relate_static_ok.ri";
+const OK_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/dic_relate_static_ok.ri";
 
 /// Read one of this module's PRD fixtures from disk.
 ///
-/// # The coupling to `docs/` is ONE-DIRECTIONAL and ungated
-///
-/// Binding these tests to the PRD's literal artifacts is deliberate — the
-/// fixtures were authored as the PRD's own INV-SF-3 probe and this is the first
-/// test to consume them, so until now nothing in the tree would have caught a
-/// rename. But the gate is asymmetric: per CLAUDE.md, docs-only changes land via
-/// a `hooks/pre-commit` run on `main` that scopes `docs/` to no-heavy-checks, so
-/// an edit, rename or move of either `.ri` can land WITHOUT the Rust suite ever
-/// running. The next unrelated build then fails here, in a crate that has
-/// nothing to do with the change that broke it.
-///
-/// This is the same standing gap `let_tracing_transitive_e2e.rs` documents for
-/// `discrete_let_cont.ri`, with the same two sanctioned repairs (relocate under
-/// `crates/reify-eval/tests/fixtures/` and point the PRD at the new location, or
-/// add the path to `scripts/verify-pipeline-paths.txt`) and the same reason not
-/// to half-do it here: both edit files outside this task's lock set, and a
-/// relocation that leaves a copy behind is strictly WORSE than today because it
-/// reintroduces the stale-paraphrase failure the disk read exists to prevent.
-///
-/// What IS done is making the failure self-describing: the panic names the
-/// missing path, the sanctioned repairs, and the fact that a docs-only commit is
-/// the likely cause.
+/// Both fixtures live under `tests/prd-gate/fixtures/` and their basenames are
+/// registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`, so an edit
+/// to either escalates the pre-commit hook to the Rust suite;
+/// `tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario keeps that
+/// registration honest.
 ///
 /// # MEMOIZED
 ///
@@ -103,16 +86,12 @@ fn fixture_source(rel_path: &'static str, cache: &'static std::sync::OnceLock<St
                 "the DIC α fixture must be readable at {} ({e}).\n\
                  This test reads `{rel_path}` from disk on purpose, so that it \
                  tracks the PRD's literal artifact instead of pinning a stale \
-                 paraphrase. Nothing in the docs-only landing path runs the Rust \
-                 suite, so a rename/move/delete of that file lands green and \
-                 surfaces HERE. Repair by restoring the path, or — if the move \
-                 was intended — relocate the fixture under \
-                 `crates/reify-eval/tests/fixtures/`, point \
-                 `docs/prds/v0_6/declared-intent-consumption-accounting.md` at \
-                 the new location, and update the path constant. Do NOT paper \
-                 over it by inlining a copy of the source: the whole point of \
-                 this read is that the PRD and the acceptance test cannot \
-                 diverge.",
+                 paraphrase. Repair by restoring the path, or — if the move \
+                 was intended — update the path constant AND keep the basename \
+                 registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`. \
+                 Do NOT paper over it by inlining a copy of the source: the \
+                 whole point of this read is that the PRD and the acceptance \
+                 test cannot diverge.",
                 path.display()
             )
         })
