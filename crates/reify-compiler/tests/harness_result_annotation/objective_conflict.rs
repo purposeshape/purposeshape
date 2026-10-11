@@ -640,7 +640,7 @@ structure Root { sub a : Assembly {} }
 
 // ── POSITIVE: the two structurally-inert fixtures ────────────────────────────
 
-/// Byte-mirror of `tests/prd-gate/fixtures/dic_min_no_autos.ri`. (pg-drift:allow — byte-mirror; no compiled target reads the file)
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_no_autos.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// A declared objective in a scope with **no autos at all**. `k` is a
 /// literal-backed `param`, so `k * k` is a constant the solver cannot move:
@@ -664,7 +664,7 @@ structure DicMinNoAutos {
     );
 }
 
-/// Byte-mirror of `tests/prd-gate/fixtures/dic_min_unread.ri`. (pg-drift:allow — byte-mirror; no compiled target reads the file)
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_unread.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// The scope *does* have an auto (`a`, bracketed by two constraints), but the
 /// objective reads only `k`. Scope-level auto count is the wrong question —
@@ -693,7 +693,7 @@ structure DicMinUnread {
 
 // ── NEGATIVE: the objective genuinely reaches an auto ────────────────────────
 
-/// Byte-mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — byte-mirror; no compiled target reads the file)
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// The objective reads `a` directly, so it is well-posed at compile time and
 /// must stay compile-clean. That the solver then *drops* it (zero components,
@@ -1318,8 +1318,8 @@ structure C {
 /// This is also the one fixture carrying a deliberately distinctive param name:
 /// `bore_q` appears nowhere in the diagnostic's static prose, so
 /// `assert_one_inert_error` cannot be satisfied here by accident. The
-/// other positive fixtures keep `k` because two of them are byte-mirrors of the
-/// PRD's B6 probes under `tests/prd-gate/fixtures/`.
+/// other positive fixtures keep `k` because two of them are comment-stripped
+/// mirrors of the PRD's B6 probes under `tests/prd-gate/fixtures/`.
 #[test]
 fn inert_objective_on_a_template_with_no_subs_still_errors() {
     let src = r#"module inert_no_subs

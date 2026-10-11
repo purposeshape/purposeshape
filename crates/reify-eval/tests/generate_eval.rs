@@ -316,16 +316,8 @@ fn geometry_list_literal_yields_evaluable_geometry_list() {
 ///
 /// Probed 2026-07-24: `P.holes = [undef, undef, undef, undef]`, no diagnostic,
 /// `reify check` green. That is the user-observable defect this task closes.
-///
-/// Source INLINED (review esc-5385-4) from
-/// `tests/prd-gate/fixtures/silent_undef_generate_geometry.ri` (pg-drift:allow — source inlined; the file is never read).
-/// The `.ri` file remains the PRD's documenting artifact; this const is the
-/// pinned signal. Keeping the two in step is manual.
-const PRD_FIXTURE_SILENT_UNDEF_GENERATE_GEOMETRY: &str = r#"module silent_undef_generate_geometry
-
-structure def P {
-    let holes = generate(4, |i| cylinder(5mm, 20mm))
-}"#;
+const PRD_FIXTURE_SILENT_UNDEF_GENERATE_GEOMETRY: &str =
+    include_str!("../../../tests/prd-gate/fixtures/silent_undef_generate_geometry.ri");
 
 /// ELEMENT ORDER: item `k` of the assembled list must be the element the
 /// compiler unrolled at `list_binding.index == k` — not merely *some*

@@ -5474,6 +5474,7 @@ const EXPECTED_CLEAN = [
   'tests/prd-gate/fixtures/shear_angles_field_decl_pre.ri',
   'tests/prd-gate/fixtures/shift_invert_modal_shifted.ri',
   'tests/prd-gate/fixtures/shift_invert_modal_unshifted.ri',
+  'tests/prd-gate/fixtures/silent_undef_generate_geometry.ri',
   'tests/prd-gate/fixtures/single_sub_pose_resolves.ri',
   'tests/prd-gate/fixtures/sketch_auto_seed_target.ri',
   'tests/prd-gate/fixtures/sketch_aux_let_premise.ri',

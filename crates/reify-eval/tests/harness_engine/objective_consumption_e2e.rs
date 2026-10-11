@@ -27,8 +27,8 @@
 //! no code of their own, so matching their prose is the only way to pin that the
 //! failure survives.
 //!
-//! The sources are byte-mirrors of the committed PRD fixtures so the tests track
-//! the same user-observable signal the PRD measured.
+//! The sources are comment-stripped mirrors of the committed PRD fixtures so
+//! the tests track the same user-observable signal the PRD measured.
 //!
 //! Written RED in step-9: nothing emits `ObjectiveUnconsumed` until step-10.
 //!
@@ -213,7 +213,7 @@ fn assert_merged_cluster_spanned(engine: &Engine, expected_members: &[&str]) {
 
 // ── (B7) the target: a well-posed objective the solver drops ────────────────
 
-/// Byte-mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — byte-mirror; no compiled target reads the file)
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// `minimize (a-3)*(a-3)` genuinely reaches the auto `a`, so it passes the
 /// compile half. But with no constraints the decomposition builds zero
