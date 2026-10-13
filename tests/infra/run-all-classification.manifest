@@ -132,6 +132,7 @@ test_jobserver_balancer.sh pool
 test_jobserver_canary.sh pool
 test_jobserver_role_fifo.sh pool
 test_jobserver_tuning_harness.sh pool
+test_kinematics_typed_dispatch_ratchet.sh pool
 test_land_script.sh pool
 test_landlock_exec_refer.sh pool
 test_lane_lock_probe.sh pool
