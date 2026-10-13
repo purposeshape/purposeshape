@@ -11,12 +11,14 @@ counts.
 """
 
 import bisect
+import functools
 import os
 import posixpath
 import re
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum
 from itertools import accumulate
@@ -331,6 +333,310 @@ def scan_tree(root, lexer_lib=LEXER_LIB):
         for rel in paths))
 
 
+# --- row patterns: (SourceFile, View) -> iterable of (offset, label) ---------------
+
+JOINT_KIND_COUNT = len(JOINT_KIND_LITERALS)
+RELATION_INDICES = frozenset(NEEDLE_INDEX[name] for name in RELATION_LITERALS)
+RECORD_KEY_INDICES = frozenset(NEEDLE_INDEX[key] for key in RECORD_KEYS)
+
+FN_HEAD_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
+VALUE_ITEM_HEAD_RE = re.compile(r"(?<!')\b(const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:(?!:)")
+SIGNATURE_TOKEN_RE = re.compile(r"[()\[\]{};]")
+VALUE_ITEM_TOKEN_RE = re.compile(r"[()\[\]{}<>,;=]")
+
+
+def fn_item(text, head):
+    """The [start, end) of a `fn NAME` from its keyword to the close of its
+    body, or None when it has no body (a `;` comes first)."""
+    depth = 0
+    for token in SIGNATURE_TOKEN_RE.finditer(text, head.end()):
+        char = token.group()
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif depth == 0:
+            close = matching_close(text, token.start()) if char == "{" else None
+            return None if close is None else (head.start(), close + 1)
+    return None
+
+
+def value_item(text, head):
+    """The [start, end) of a `const|static NAME: T = …;` item, or None for a
+    const-generic parameter (a depth-0 `>`, `,` or `{` before any `=`)."""
+    depth, initialised = 0, False
+    for token in VALUE_ITEM_TOKEN_RE.finditer(text, head.end()):
+        char = token.group()
+        if char in "([{" or (char == "<" and not initialised):
+            if char == "{" and depth == 0 and not initialised:
+                return None
+            depth += 1
+        elif char in ")]}" or (char == ">" and not initialised):
+            if depth == 0:
+                return None
+            depth -= 1
+        elif depth == 0 and not initialised:
+            if char != "=":
+                return None
+            initialised = True
+        elif depth == 0 and char == ";":
+            return (head.start(), token.end())
+    return None
+
+
+def rust_items(text):
+    """Every fn, const and static item of a file as (start, end, label)."""
+    found = []
+    for head in FN_HEAD_RE.finditer(text):
+        if (span := fn_item(text, head)) is not None:
+            found.append((*span, f"fn {head.group(1)}"))
+    for head in VALUE_ITEM_HEAD_RE.finditer(text):
+        if (span := value_item(text, head)) is not None:
+            found.append((*span, f"{head.group(1)} {head.group(2)}"))
+    return found
+
+
+def innermost(spans, offset):
+    containing = [span for span in spans if span[0] <= offset < span[1]]
+    return max(containing, default=None)
+
+
+def joint_kind_dispatch_items(source, view):
+    """One hit per innermost fn/const/static item holding >= 2 distinct joint
+    kinds (case-folded); literals outside any item form one pseudo-item."""
+    text = source.text(view)
+    kinds = [(match.start(), NEEDLES[int(match.group(1))].lower())
+             for match in TAGGED_RE.finditer(text) if int(match.group(1)) < JOINT_KIND_COUNT]
+    if len({kind for _, kind in kinds}) < 2:
+        return []
+    spans = rust_items(text)
+    held = {}
+    for offset, kind in kinds:
+        owner = innermost(spans, offset) or (kinds[0][0], None, "<module scope>")
+        held.setdefault((owner[0], owner[2]), set()).add(kind)
+    return [(start, f"{label} {{{', '.join(sorted(found))}}}")
+            for (start, label), found in sorted(held.items()) if len(found) >= 2]
+
+
+JOINT_KIND_SET_RE = re.compile(r"\b(JOINT_KINDS|DRIVING_JOINT_KINDS|MULTI_DOF_KINDS)\b")
+NAMED_EVAL_BUILTIN_RE = re.compile(r'\beval_builtin\s*\(\s*""')
+STRIP_WORLD_SENTINEL_RE = re.compile(r"\bfn\s+strip_world_sentinel\b")
+
+
+def joint_kind_set_uses(source, view):
+    return [(match.start(), match.group(1))
+            for match in JOINT_KIND_SET_RE.finditer(source.text(view))]
+
+
+def named_eval_builtin_calls(source, view):
+    return [(match.start(), "eval_builtin(\"…\")")
+            for match in NAMED_EVAL_BUILTIN_RE.finditer(source.text(view))]
+
+
+def strip_world_sentinel_defs(source, view):
+    return [(match.start(), "fn strip_world_sentinel")
+            for match in STRIP_WORLD_SENTINEL_RE.finditer(source.text(view))]
+
+
+def tagged_literals(source, view, indices):
+    return [(match.start(), f'"{NEEDLES[int(match.group(1))]}"')
+            for match in TAGGED_RE.finditer(source.text(view))
+            if int(match.group(1)) in indices]
+
+
+def record_key_literals(source, view):
+    return tagged_literals(source, view, RECORD_KEY_INDICES)
+
+
+DISPATCH_AFTER_RE = re.compile(r"\s*(?:=>|\|(?!\|)|if\b|[=!]=)")
+DISPATCH_BEFORE_RE = re.compile(r"(?:(?<!\|)\||[=!]=)\s*\Z")
+CONTAINS_BEFORE_RE = re.compile(r"\bcontains\s*\(\s*\Z")
+CLOSE_PAREN_RE = re.compile(r"\s*\)")
+BEFORE_WINDOW = 64
+
+
+def in_dispatch_position(text, start, end):
+    """A literal that is a match arm (`=>`, `|`, guard `if`), an operand of
+    `==`/`!=`, or the sole argument of `contains(…)`."""
+    window = max(0, start - BEFORE_WINDOW)
+    return bool(DISPATCH_AFTER_RE.match(text, end)
+                or DISPATCH_BEFORE_RE.search(text, window, start)
+                or (CONTAINS_BEFORE_RE.search(text, window, start)
+                    and CLOSE_PAREN_RE.match(text, end)))
+
+
+def relation_name_dispatch(source, view):
+    text = source.text(view)
+    return [(match.start(), f'"{NEEDLES[int(match.group(1))]}"')
+            for match in TAGGED_RE.finditer(text)
+            if int(match.group(1)) in RELATION_INDICES
+            and in_dispatch_position(text, match.start(), match.end())]
+
+
+# --- rows, measurement, verdict ------------------------------------------------------
+
+class Status(Enum):
+    OK = "ok"
+    GREW = "grew"
+    STALE = "stale"
+    VACUOUS_SCOPE = "vacuous scope"
+
+
+@dataclass(frozen=True)
+class Row:
+    """One C10 row: what it counts, where, and the count it holds today."""
+    row_id: str
+    scope: tuple[str, ...] | None
+    exempt: tuple[str, ...]
+    view: View
+    pattern: Callable[[SourceFile, View], Iterable[tuple[int, str]]]
+    baseline: int
+    target: int
+    lowered_by: str
+
+    def __post_init__(self):
+        if not self.row_id or not self.lowered_by:
+            raise ValueError(f"row {self.row_id!r}: row_id and lowered_by must be "
+                             f"non-empty (lowered_by={self.lowered_by!r})")
+        if not 0 <= self.target <= self.baseline:
+            raise ValueError(f"row {self.row_id!r}: need 0 <= target <= baseline, "
+                             f"got target={self.target} baseline={self.baseline}")
+
+
+@dataclass(frozen=True)
+class Measurement:
+    hits: tuple[str, ...]
+    files_in_scope: int
+
+
+@dataclass(frozen=True)
+class RowVerdict:
+    status: Status
+    count: int
+    message: str
+
+
+def files_in_scope(row, tree):
+    scanned = {source.path: source for source in tree.files}
+    if row.scope is None:
+        paths = set(scanned)
+    else:
+        paths = {path.relative_to(tree.root).as_posix()
+                 for pattern in row.scope for path in tree.root.glob(pattern)}
+    return [scanned[path] for path in sorted((paths & set(scanned)) - set(row.exempt))]
+
+
+def measure(row, tree):
+    sources = files_in_scope(row, tree)
+    hits = tuple(f"{source.path}:{source.line_of(offset)} {label}"
+                 for source in sources
+                 for offset, label in sorted(row.pattern(source, row.view)))
+    return Measurement(hits, len(sources))
+
+
+def verdict(row, measurement):
+    count = len(measurement.hits)
+    listing = "".join(f"\n  {hit}" for hit in measurement.hits)
+    if measurement.files_in_scope == 0:
+        return RowVerdict(Status.VACUOUS_SCOPE, count,
+                          f"{row.row_id}: no scanned file is in its scope {row.scope}; "
+                          "re-point the scope at the renamed or split files")
+    if count > row.baseline:
+        return RowVerdict(Status.GREW, count,
+                          f"{row.row_id}: {count} hits, above its baseline {row.baseline} "
+                          f"(target {row.target}, lowered by {row.lowered_by}):{listing}")
+    if count < row.baseline:
+        return RowVerdict(Status.STALE, count,
+                          f"{row.row_id}: {count} hits, below its baseline {row.baseline}; "
+                          f"set baseline to {count} in this diff:{listing}")
+    return RowVerdict(Status.OK, count, f"{row.row_id}: {count} hits{listing}")
+
+
+STDLIB = "crates/reify-stdlib/src"
+
+ROWS = (
+    Row(
+        row_id="joint-kind-string-dispatch",
+        scope=None,
+        exempt=("crates/reify-ir/src/joint_kind.rs", f"{STDLIB}/joints/joint.rs"),
+        view=View.PRODUCTION,
+        pattern=joint_kind_dispatch_items,
+        baseline=20,
+        target=0,
+        lowered_by="β#8829 δ#8831 ι#8836 λ₀#8838 μ#8840 ο#8843 σ#8847 ψ₁#8852",
+    ),
+    Row(
+        row_id="joint-kinds-const",
+        scope=None,
+        exempt=(),
+        view=View.ALL,
+        pattern=joint_kind_set_uses,
+        baseline=30,
+        target=0,
+        lowered_by="ι#8836 ψ₁#8852",
+    ),
+    Row(
+        row_id="internal-eval-builtin",
+        scope=tuple(f"{STDLIB}/{module}" for module in (
+            "joints.rs", "joints/**/*.rs", "loop_closure.rs", "loop_closure_solver.rs",
+            "loop_closure_record.rs", "newton.rs", "snapshot.rs", "snapshot_queries.rs",
+            "bindings.rs", "sweep.rs", "dynamics/eval.rs", "dynamics/tree.rs",
+            "dynamics/com.rs")),
+        exempt=(),
+        view=View.PRODUCTION,
+        pattern=named_eval_builtin_calls,
+        baseline=26,
+        target=0,
+        lowered_by="ζ#8833 ι#8836 λ#8839 μ#8840 ξ#8842 σ#8847 ψ₁#8852",
+    ),
+    Row(
+        row_id="relation-name-match",
+        scope=("crates/reify-constraints/src/relate_solve.rs",
+               "crates/reify-constraints/src/solvespace.rs",
+               "crates/reify-constraints/src/classifier.rs",
+               "crates/reify-eval/src/relate_solve.rs"),
+        exempt=(),
+        view=View.PRODUCTION,
+        pattern=relation_name_dispatch,
+        baseline=38,
+        target=0,
+        lowered_by="γ#8830",
+    ),
+    Row(
+        row_id="record-key-literal",
+        scope=None,
+        exempt=(f"{STDLIB}/loop_closure_record.rs", f"{STDLIB}/mechanism.rs"),
+        view=View.PRODUCTION,
+        pattern=record_key_literals,
+        baseline=16,
+        target=0,
+        lowered_by="κ#8837 ρ#8845",
+    ),
+    Row(
+        row_id="strip-world-sentinel",
+        scope=None,
+        exempt=(),
+        view=View.PRODUCTION,
+        pattern=strip_world_sentinel_defs,
+        baseline=2,
+        target=1,
+        lowered_by="κ#8837",
+    ),
+)
+ROW_BY_ID = {entry.row_id: entry for entry in ROWS}
+if len(ROW_BY_ID) != len(ROWS):
+    raise ValueError(f"duplicate row id in {[entry.row_id for entry in ROWS]}")
+
+
+def row(row_id):
+    return ROW_BY_ID[row_id]
+
+
+@functools.cache
+def real_tree():
+    return scan_tree(REPO_ROOT)
+
+
 # --- tests ------------------------------------------------------------------------
 
 class FixtureTree(unittest.TestCase):
@@ -575,8 +881,9 @@ class SeededFixtures(FixtureTree):
                 with self.subTest(independent_of=other.row_id):
                     self.assertEqual(measure(other, tree).hits, ())
         real = measure(row(row_id), real_tree())
-        grown = Measurement(real.hits + seeded.hits, real.files_in_scope)
-        self.assertIs(verdict(row(row_id), grown).status, Status.GREW)
+        grown = verdict(row(row_id), Measurement(real.hits + seeded.hits,
+                                                  real.files_in_scope))
+        self.assertIs(grown.status, Status.GREW, grown.message)
 
     def assert_clear(self, row_id, twins):
         for name, files in twins.items():
