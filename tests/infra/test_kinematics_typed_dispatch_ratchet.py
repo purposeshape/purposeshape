@@ -486,5 +486,227 @@ class ScanRule(FixtureTree):
             scan_tree(self.root)
 
 
+C10_ROW_IDS = frozenset({
+    "joint-kind-string-dispatch", "joint-kinds-const", "internal-eval-builtin",
+    "relation-name-match", "record-key-literal", "strip-world-sentinel",
+})
+
+
+def synthetic_row(**fields):
+    defaults = dict(row_id="synthetic", scope=None, exempt=(), view=View.PRODUCTION,
+                    pattern=lambda source, view: (), baseline=2, target=0,
+                    lowered_by="the test")
+    return Row(**{**defaults, **fields})
+
+
+class RowContract(unittest.TestCase):
+    """Row invariants, and the verdict each measurement earns."""
+
+    def test_a_row_rejects_an_unreachable_or_unowned_target(self):
+        for fields in (dict(baseline=1, target=2), dict(target=-1),
+                       dict(lowered_by="")):
+            with self.subTest(**{key: str(value) for key, value in fields.items()}):
+                with self.assertRaises(ValueError) as caught:
+                    synthetic_row(**fields)
+                self.assertIn("synthetic", str(caught.exception))
+
+    def test_rows_are_exactly_the_six_c10_rows(self):
+        ids = [entry.row_id for entry in ROWS]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(set(ids), C10_ROW_IDS)
+        for row_id in C10_ROW_IDS:
+            self.assertEqual(row(row_id).row_id, row_id)
+
+    def test_verdicts(self):
+        subject = synthetic_row(baseline=2)
+        hits = ("a.rs:1 one", "b.rs:2 two", "c.rs:3 three")
+        ok = verdict(subject, Measurement(hits[:2], files_in_scope=3))
+        self.assertIs(ok.status, Status.OK)
+        self.assertEqual(ok.count, 2)
+        grew = verdict(subject, Measurement(hits, files_in_scope=3))
+        self.assertIs(grew.status, Status.GREW)
+        self.assertEqual(grew.count, 3)
+        for hit in hits:
+            self.assertIn(hit, grew.message)
+        stale = verdict(subject, Measurement(hits[:1], files_in_scope=3))
+        self.assertIs(stale.status, Status.STALE)
+        self.assertEqual(stale.count, 1)
+        vacuous = verdict(subject, Measurement((), files_in_scope=0))
+        self.assertIs(vacuous.status, Status.VACUOUS_SCOPE)
+
+
+JOINT_DISPATCH_FN = (
+    'fn kind_code(tag: &str) -> u8 {\n'
+    '    match tag {\n'
+    '        "prismatic" => 1,\n'
+    '        "Revolute" => 2,\n'
+    '        _ => 0,\n'
+    '    }\n'
+    '}\n')
+
+
+def in_test_module(text):
+    return "#[cfg(test)]\nmod tests {\n" + text + "}\n"
+
+
+class SeededFixtures(FixtureTree):
+    """Per row: a seeded construct is exactly one hit, for that row only, and
+    reds the row on top of the real tree; each clear twin is no hit."""
+
+    def scan_files(self, files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for rel, text in files.items():
+            path = Path(tmp.name) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return scan_tree(Path(tmp.name))
+
+    def count(self, row_id, files):
+        return len(measure(row(row_id), self.scan_files(files)).hits)
+
+    def assert_seeded(self, row_id, rel, text, line):
+        tree = self.scan_files({rel: text})
+        seeded = measure(row(row_id), tree)
+        self.assertEqual(len(seeded.hits), 1, seeded.hits)
+        self.assertTrue(seeded.hits[0].startswith(f"{rel}:{line} "), seeded.hits)
+        for other in ROWS:
+            if other.row_id != row_id:
+                with self.subTest(independent_of=other.row_id):
+                    self.assertEqual(measure(other, tree).hits, ())
+        real = measure(row(row_id), real_tree())
+        grown = Measurement(real.hits + seeded.hits, real.files_in_scope)
+        self.assertIs(verdict(row(row_id), grown).status, Status.GREW)
+
+    def assert_clear(self, row_id, twins):
+        for name, files in twins.items():
+            with self.subTest(twin=name):
+                self.assertEqual(self.count(row_id, files), 0)
+
+    def test_joint_kind_string_dispatch(self):
+        row_id = "joint-kind-string-dispatch"
+        self.assert_seeded(row_id, "crates/reify-stdlib/src/fixture.rs",
+                           JOINT_DISPATCH_FN, 1)
+        with self.subTest(seed="const array"):
+            self.assertEqual(self.count(row_id, {
+                "crates/reify-stdlib/src/fixture.rs":
+                    'const KINDS: [&str; 2] = ["planar", "spherical"];\n'}), 1)
+        self.assert_clear(row_id, {
+            "one kind, two spellings": {
+                "crates/reify-stdlib/src/fixture.rs":
+                    'fn f(t: &str) -> bool { t == "prismatic" || t == "Prismatic" }\n'},
+            "one kind per fn": {
+                "crates/reify-stdlib/src/fixture.rs":
+                    'fn f() -> &\'static str { "prismatic" }\n'
+                    'fn g() -> &\'static str { "revolute" }\n'},
+            "reify-ir joint_kind.rs home": {
+                "crates/reify-ir/src/joint_kind.rs": JOINT_DISPATCH_FN},
+            "stdlib Joint home": {
+                "crates/reify-stdlib/src/joints/joint.rs": JOINT_DISPATCH_FN},
+            "test module": {
+                "crates/reify-stdlib/src/fixture.rs": in_test_module(JOINT_DISPATCH_FN)},
+        })
+
+    def test_joint_kinds_const(self):
+        row_id = "joint-kinds-const"
+        self.assert_seeded(row_id, "crates/reify-stdlib/src/fixture.rs", in_test_module(
+            'fn every() -> usize { DRIVING_JOINT_KINDS.len() }\n'), 3)
+        self.assert_clear(row_id, {
+            "comment": {"crates/reify-stdlib/src/fixture.rs": '// JOINT_KINDS\nfn f() {}\n'},
+            "string": {"crates/reify-stdlib/src/fixture.rs":
+                           'const S: &str = "JOINT_KINDS";\n'},
+        })
+
+    def test_internal_eval_builtin(self):
+        row_id = "internal-eval-builtin"
+        seeded_call = ('fn f() {\n'
+                       '    eval_builtin(\n'
+                       '        "snapshot", &[]);\n'
+                       '}\n')
+        self.assert_seeded(row_id, "crates/reify-stdlib/src/sweep.rs", seeded_call, 2)
+        self.assert_clear(row_id, {
+            "builtin named by a variable": {
+                "crates/reify-stdlib/src/sweep.rs":
+                    'fn f(name: &str) { eval_builtin(name, &[]); }\n'},
+            "out-of-scope module": {"crates/reify-stdlib/src/geometry.rs": seeded_call},
+            "test module": {"crates/reify-stdlib/src/sweep.rs": in_test_module(seeded_call)},
+        })
+
+    def test_relation_name_match(self):
+        row_id = "relation-name-match"
+        rel = "crates/reify-constraints/src/solvespace.rs"
+        self.assert_seeded(row_id, rel,
+                           'fn f(qn: &str) -> bool {\n'
+                           '    qn.contains("antiparallel")\n'
+                           '}\n', 2)
+        with self.subTest(seed="alternation arm"):
+            self.assertEqual(self.count(row_id, {rel:
+                'fn g(name: &str) -> u8 {\n'
+                '    match name {\n'
+                '        "coincident" | "std::on" => 1,\n'
+                '        _ => 0,\n'
+                '    }\n'
+                '}\n'}), 2)
+        with self.subTest(seed="equality"):
+            self.assertEqual(self.count(row_id, {rel:
+                'fn h(name: &str) -> bool { name == "fasten" }\n'}), 1)
+        self.assert_clear(row_id, {
+            "phrase output": {rel: 'fn p() -> String { "parallel".to_string() }\n'},
+            "not a relation name": {rel:
+                'fn f(qn: &str) -> bool { qn.contains("pt_pt_distance") }\n'},
+            "out-of-scope file": {"crates/reify-constraints/src/other.rs":
+                'fn f(qn: &str) -> bool { qn.contains("antiparallel") }\n'},
+        })
+
+    def test_record_key_literal(self):
+        row_id = "record-key-literal"
+        seeded_get = ('fn f(m: &Map) -> Option<&Value> {\n'
+                      '    m.get("chain_a")\n'
+                      '}\n')
+        self.assert_seeded(row_id, "crates/reify-eval/src/modal_ops.rs", seeded_get, 2)
+        self.assert_clear(row_id, {
+            "mechanism.rs home": {"crates/reify-stdlib/src/mechanism.rs": seeded_get},
+            "loop_closure_record.rs home": {
+                "crates/reify-stdlib/src/loop_closure_record.rs": seeded_get},
+            "comment": {"crates/reify-eval/src/modal_ops.rs":
+                            'fn f() {}\n// "chain_a"\n'},
+        })
+
+    def test_strip_world_sentinel(self):
+        row_id = "strip-world-sentinel"
+        definition = 'fn strip_world_sentinel() {}\n'
+        self.assert_seeded(row_id, "crates/reify-stdlib/src/snapshot.rs", definition, 1)
+        self.assert_clear(row_id, {
+            "test module": {"crates/reify-stdlib/src/snapshot.rs": in_test_module(definition)},
+        })
+
+
+class RealTreeRows(unittest.TestCase):
+    """The six gate cases: each row's count on the real tree is its baseline."""
+
+    def assert_row_ok(self, row_id):
+        subject = row(row_id)
+        outcome = verdict(subject, measure(subject, real_tree()))
+        self.assertIs(outcome.status, Status.OK, outcome.message)
+
+    def test_joint_kind_string_dispatch(self):
+        self.assert_row_ok("joint-kind-string-dispatch")
+
+    def test_joint_kinds_const(self):
+        self.assert_row_ok("joint-kinds-const")
+
+    def test_internal_eval_builtin(self):
+        self.assert_row_ok("internal-eval-builtin")
+
+    def test_relation_name_match(self):
+        self.assert_row_ok("relation-name-match")
+
+    def test_record_key_literal(self):
+        self.assert_row_ok("record-key-literal")
+
+    def test_strip_world_sentinel(self):
+        self.assert_row_ok("strip-world-sentinel")
+
+
 if __name__ == "__main__":
     unittest.main()
