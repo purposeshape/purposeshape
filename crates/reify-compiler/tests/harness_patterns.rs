@@ -17,6 +17,9 @@
 //! Task #5695 (leaf CMP-5) added `generic_enum_pattern_binder_tests` (match-arm binder
 //! substitution and exhaustiveness over generic enums) and `variant_construction_check_tests`
 //! (named-field enum-variant construction), both by subject.
+//!
+//! Task #8879 added `variant_head_resolution_tests` (which enum an unqualified variant head
+//! binds to when a module-local and a prelude enum both declare it), by subject.
 #[path = "common/mod.rs"]
 mod common;
 
@@ -40,3 +43,5 @@ mod match_block_decl_lowering_tests;
 mod match_compile_tests;
 #[path = "harness_patterns/variant_construction_check_tests.rs"]
 mod variant_construction_check_tests;
+#[path = "harness_patterns/variant_head_resolution_tests.rs"]
+mod variant_head_resolution_tests;

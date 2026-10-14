@@ -1,0 +1,13 @@
+// #8879: module-local variants named like prelude ones (`Converged`, `Ok`) must
+// bind to the local `Mine`, not to the prelude's `ConvergenceStatus` / `Result`.
+enum Mine {
+    Converged { x: Length },
+    Ok { value: Length },
+    Other,
+}
+
+structure Widget {
+    let c = Converged { x: 1mm }
+    let r : Mine = Ok { value: 3mm }
+    let v = match r { Ok { value: v } => v, Converged { x: x } => x, Other => 0mm }
+}

@@ -1,0 +1,128 @@
+//! Which enum an unqualified brace-form variant head `V { … }` binds to when
+//! more than one enum in scope declares a variant named `V` (task #8879).
+//!
+//! NS-P1 (docs/prds/v0_6/stdlib-namespace.md §3.1): the module-local
+//! declaration wins over a same-named PRELUDE one, while a prelude variant the
+//! local enums do not declare stays reachable.
+//!
+//! Every source is compiled with the full prelude, and the contract is read
+//! off the compiled `Value::Enum` literal: its enum name, variant, and payload
+//! field names.
+
+use reify_compiler::CompiledModule;
+use reify_core::ty::Type;
+use reify_ir::{CompiledExprKind, Value};
+use reify_test_support::{compile_source_with_stdlib, errors_only, get_value_cell_in};
+
+/// `(enum name, variant, payload field names)` of the `Value::Enum` literal
+/// that `Widget.<cell>` defaults to.
+///
+/// Panics with the actual expression on any other shape, and if the literal's
+/// `result_type` disagrees with the enum name it carries.
+fn constructed_enum<'a>(
+    module: &'a CompiledModule,
+    cell: &str,
+) -> (&'a str, &'a str, Vec<&'a str>) {
+    let expr = get_value_cell_in(module, "Widget", cell)
+        .default_expr
+        .as_ref()
+        .unwrap_or_else(|| panic!("Widget.{cell} has no default expression"));
+    match &expr.kind {
+        CompiledExprKind::Literal(Value::Enum {
+            type_name,
+            variant,
+            payload,
+        }) => {
+            assert_eq!(
+                expr.result_type,
+                Type::Enum(type_name.clone()),
+                "Widget.{cell}: the literal's result_type disagrees with its enum name"
+            );
+            let fields = payload.iter().map(|(name, _)| name.as_str()).collect();
+            (type_name.as_str(), variant.as_str(), fields)
+        }
+        _ => panic!("Widget.{cell}: expected a Literal(Value::Enum {{ .. }}), got {expr:?}"),
+    }
+}
+
+const MINE_WITH_CONVERGED: &str = "enum Mine {\n    Converged { x: Length },\n    Other,\n}\n";
+
+const MINE_WITH_OK: &str = "enum Mine {\n    Ok { value: Length },\n    Other,\n}\n";
+
+/// The prelude's `ConvergenceStatus::Converged` must not capture the local
+/// `Mine::Converged`: the construction supplies the LOCAL variant's fields.
+#[test]
+fn local_converged_variant_wins_over_prelude_convergence_status() {
+    let source = format!(
+        "{MINE_WITH_CONVERGED}\nstructure def Widget {{\n    let r = Converged {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(
+        constructed_enum(&module, "r"),
+        ("Mine", "Converged", vec!["x"])
+    );
+}
+
+/// The local `Mine::Ok` wins over the prelude `Result::Ok`, so the match on
+/// `r` is exhaustive over `Mine`, not `Result`.
+#[test]
+fn local_ok_variant_wins_over_prelude_result_under_local_annotation() {
+    let source = format!(
+        "{MINE_WITH_OK}\nstructure def Widget {{\n    \
+         let r : Mine = Ok {{ value: 3mm }}\n    \
+         let v = match r {{ Ok {{ value: v }} => v, Other => 0mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum(&module, "r").0, "Mine");
+}
+
+/// Same as the annotated case: the local variant wins without the `: Mine`
+/// annotation too.
+#[test]
+fn local_ok_variant_wins_over_prelude_result_unannotated() {
+    let source = format!(
+        "{MINE_WITH_OK}\nstructure def Widget {{\n    \
+         let r = Ok {{ value: 3mm }}\n    \
+         let v = match r {{ Ok {{ value: v }} => v, Other => 0mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum(&module, "r").0, "Mine");
+}
+
+/// Local-first precedence must not hide a prelude variant that no local enum
+/// declares: `Err` still resolves to the prelude `Result`.
+#[test]
+fn prelude_variant_the_local_enum_does_not_declare_stays_reachable() {
+    let source = format!(
+        "{MINE_WITH_OK}\nstructure def Widget {{\n    let e = Err {{ error: \"bad\" }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(
+        constructed_enum(&module, "e"),
+        ("Result", "Err", vec!["error"])
+    );
+}
