@@ -7,11 +7,16 @@
 //! Reify structures and functions are instantiated/called with PARENS
 //! (`Name(field: value)` / `Name(args)`), so `Name { field: value }` is
 //! unambiguously a variant construction — there is no structure/fn collision to
-//! disambiguate. The head therefore resolves to the first enum in `enum_defs`
-//! that declares a variant named `name`. `enum_defs` arrives in NS-P1 order
-//! (see `enums_phase::build_resolution_enums_from_cache`), so a module-local
-//! variant shadows a same-named prelude variant (#8879); within one tier the
-//! first-declared enum wins (§11 Q3).
+//! disambiguate. The head therefore resolves by variant name alone, in two
+//! rules (`resolve_variant_head`):
+//!
+//! 1. An annotation on the binding (`expected_type`) naming an enum that
+//!    declares the variant selects that enum (#8879).
+//! 2. Otherwise the first enum in `enum_defs` declaring the variant wins;
+//!    `enum_defs` arrives in NS-P1 order (see
+//!    `enums_phase::build_resolution_enums_from_cache`), so a module-local
+//!    variant shadows a same-named prelude one, and within one tier the
+//!    first-declared enum wins (§11 Q3).
 //!
 //! # Checks
 //!
@@ -38,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
-use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, Value, VariantPayload};
+use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, EnumVariantDef, Value, VariantPayload};
 
 use crate::expr::make_poison_literal;
 use crate::type_compat::{
@@ -46,6 +51,37 @@ use crate::type_compat::{
     type_mentions_conflicted_param, unify,
 };
 use crate::type_resolution::substitute_type_params;
+
+/// The enum and variant a brace-form head `variant_name { .. }` binds to: the
+/// annotated enum when `expected_type` names one declaring `variant_name`,
+/// otherwise the first declaring enum in `enum_defs` (see the module doc).
+///
+/// An annotation naming an enum that lacks the variant falls through to the
+/// first-match rule; the binding site's own type check reports the mismatch.
+fn resolve_variant_head<'a>(
+    variant_name: &str,
+    enum_defs: &'a [EnumDef],
+    expected_type: Option<&Type>,
+) -> Option<(&'a EnumDef, &'a EnumVariantDef)> {
+    let declared_variant = |e: &'a EnumDef| {
+        e.variants
+            .iter()
+            .find(|v| v.name == variant_name)
+            .map(|v| (e, v))
+    };
+    let annotated_enum = match expected_type {
+        Some(Type::Enum(name) | Type::Applied { name, .. }) => Some(name.as_str()),
+        _ => None,
+    };
+    annotated_enum
+        .and_then(|name| {
+            enum_defs
+                .iter()
+                .filter(|e| e.name == name)
+                .find_map(declared_variant)
+        })
+        .or_else(|| enum_defs.iter().find_map(declared_variant))
+}
 
 /// Resolve, field-check, and build a brace-form variant construction
 /// `variant_name { compiled_fields }` into a [`CompiledExpr`].
@@ -62,13 +98,7 @@ pub(crate) fn compile_variant_construct(
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
-    // Resolve the enum that declares a variant named `variant_name`.
-    let resolved = enum_defs.iter().find_map(|e| {
-        e.variants
-            .iter()
-            .find(|v| v.name == variant_name)
-            .map(|v| (e, v))
-    });
+    let resolved = resolve_variant_head(variant_name, enum_defs, expected_type);
     let (enum_def, variant_def) = match resolved {
         Some(pair) => pair,
         None => {
