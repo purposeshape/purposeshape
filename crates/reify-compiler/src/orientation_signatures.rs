@@ -21,7 +21,7 @@
 //! The second family is one name, `orient_to_euler`
 //! ([`ORIENTATION_EULER_FN_NAMES`] / [`is_orientation_euler_fn`] /
 //! [`orientation_euler_result_type`]). It is a separate resolver rather than
-//! 19 rows in the first because it answers a different question: the
+//! one more row in the first because it answers a different question: the
 //! constructors map to a fixed NOMINAL type, while the decomposer returns a
 //! `List<Angle>`. Its own doc comment carries the full rationale, including
 //! why the similarly-spelled `orient_euler` belongs to the constructor family
@@ -35,7 +35,7 @@ use reify_core::Type;
 /// recognised by the compiler. Single source of truth — imported into the
 /// `units.rs` test module to pin disjointness from all sibling families.
 ///
-/// **18 names** grouped by target nominal type:
+/// **20 names** grouped by target nominal type:
 /// - **Orientation producers** (10) → `Type::Orientation(3)`: `orient_identity`,
 ///   `orient_quaternion`, `orient_euler`, `orient_basis`, `orient_look_at`,
 ///   `orient_axis_angle`, `orient_exp`, `orient_inverse`, `orient_compose`,
@@ -46,6 +46,13 @@ use reify_core::Type;
 ///   `transform3_identity`, `transform_compose`, `transform_inverse`,
 ///   `transform_exp`, `frame_to_frame`. Eval dispatch:
 ///   `reify_stdlib::geometry::eval_geometry`.
+/// - **Axis-line rotation producers** (2) → `Type::Transform(3)`:
+///   `rotation_about`, `c2_about` — the conjugated rotation
+///   translate(p) ∘ R(dir, angle) ∘ translate(−p) about a line, and its
+///   half-turn. Their pivot POINT is the first argument, so the first-arg
+///   fallback would type them Point3. Eval dispatch:
+///   `reify_stdlib::axis_line_rotation::eval_axis_line_rotation`. Names fixed
+///   by docs/prds/v0_6/assembly-derivation-toolbox.md §8 contract (v).
 ///
 /// # The family is NOT uniform — never replace this list with a prefix rule
 ///
@@ -103,6 +110,9 @@ pub const ORIENTATION_TYPED_FN_NAMES: &[&str] = &[
     // Trap: `frame_` prefix, but returns Value::Transform — see the
     // `"frame_to_frame" =>` arm of geometry.rs's `eval_geometry`.
     "frame_to_frame",
+    // Axis-line rotation producers (2): → Type::Transform(3)
+    "rotation_about",
+    "c2_about",
 ];
 
 /// Is `name` an orientation/transform/frame constructor builtin the compiler
@@ -174,6 +184,10 @@ pub(crate) fn orientation_typed_fn_result_type(name: &str) -> Type {
         | "transform_inverse"
         | "transform_exp"
         | "frame_to_frame" => Type::Transform(3),
+
+        // ── Section (4): Axis-line rotation producers (2) → Transform(3) ─────
+        // Eval: reify_stdlib::axis_line_rotation::eval_axis_line_rotation → Value::Transform.
+        "rotation_about" | "c2_about" => Type::Transform(3),
 
         // Unreachable in practice — the caller gates on is_orientation_typed_fn.
         _ => Type::dimensionless_scalar(),

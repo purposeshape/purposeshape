@@ -3898,11 +3898,13 @@ fn compile_expr_guarded_with_expected_inner(
                         t
                     } else if is_orientation_typed_fn(name) {
                         // Orientation / transform / frame constructor family
-                        // (task 5344) — 18 names, each with a FIXED nominal
+                        // (task 5344) — each name has a FIXED nominal
                         // result type. Eval dispatch is name-based in
                         // reify_stdlib (orientation::eval_orientation for
                         // orient_*, geometry::eval_geometry for the
-                        // frame/transform names); the call STAYS a FunctionCall.
+                        // frame/transform names, and
+                        // axis_line_rotation::eval_axis_line_rotation for
+                        // rotation_about / c2_about); the call STAYS a FunctionCall.
                         //
                         // Set the cell type up-front. This REPLACES the wrong
                         // first-arg fallback below, which mistyped every call
