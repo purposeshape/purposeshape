@@ -2,8 +2,9 @@
 //! resolution during the rest of compilation.
 //!
 //! Only module-local `enum_defs` enter the output `CompiledModule`;
-//! `resolution_enums` is the strictly larger set (prelude ++ local) used
-//! for resolving enum type references from inside the user's decls.
+//! `resolution_enums` is the strictly larger set (local ++ prelude, see
+//! [`build_resolution_enums_from_cache`]) used for resolving enum type
+//! references from inside the user's decls.
 
 use std::collections::HashSet;
 
@@ -49,8 +50,8 @@ use crate::type_resolution::{
 ///
 /// `prelude_enums` carries the prelude's `EnumDef`s (empty under `#no_prelude`)
 /// so a payload field may reference a prelude enum, exactly as a `param` type
-/// can. Together with the module-local enum names this is the same merged
-/// prelude ++ local enum set that `build_resolution_enums_from_cache` produces.
+/// can. Together with the module-local enum names these are the same enums
+/// that [`build_resolution_enums_from_cache`] puts in scope.
 pub(crate) fn resolve_enum_variant_payloads(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
@@ -306,15 +307,23 @@ pub(crate) fn flatten_prelude_enum_defs(prelude: &[&CompiledModule]) -> Vec<Enum
 
 /// Run phase-6 using a pre-built enum list from a [`PreludeContext`].
 ///
-/// Clones the pre-computed `prelude_resolution_enums` into `ctx.resolution_enums`
-/// and then appends the module-local enums, skipping the flat_map over prelude
-/// modules that would otherwise be repeated on every call.
+/// `ctx.resolution_enums` is built in NS-P1 precedence order
+/// (docs/prds/v0_6/stdlib-namespace.md §3.1): the module-local enums in
+/// declaration order, then the pre-computed `prelude_resolution_enums` in
+/// registration order. This function is the single home of that order. Every
+/// first-match consumer of the slice therefore binds the most-local
+/// declaration: brace-form variant heads in `variant_construct`, and the
+/// `.find(|e| e.name == n)` enum-name lookups (task #8879).
+///
+/// Stdlib-namespace α (#5493) adds per-name dedup and the shadowing Warning on
+/// top of this order.
 pub(crate) fn build_resolution_enums_from_cache(
     ctx: &mut CompilationCtx,
     prelude_resolution_enums: &[EnumDef],
 ) {
-    ctx.resolution_enums = prelude_resolution_enums.to_vec();
-    ctx.resolution_enums.extend(ctx.enum_defs.iter().cloned());
+    ctx.resolution_enums = ctx.enum_defs.clone();
+    ctx.resolution_enums
+        .extend_from_slice(prelude_resolution_enums);
 }
 
 /// Build the MODULE-LOCAL enum shadow set installed via

@@ -7,10 +7,11 @@
 //! Reify structures and functions are instantiated/called with PARENS
 //! (`Name(field: value)` / `Name(args)`), so `Name { field: value }` is
 //! unambiguously a variant construction — there is no structure/fn collision to
-//! disambiguate. The enum is therefore resolved purely by searching `enum_defs`
-//! for the (first) enum that declares a variant named `name` (§11 Q3: the rare
-//! two-enum same-variant-name collision resolves first-match; no fixture hits
-//! it).
+//! disambiguate. The head therefore resolves to the first enum in `enum_defs`
+//! that declares a variant named `name`. `enum_defs` arrives in NS-P1 order
+//! (see `enums_phase::build_resolution_enums_from_cache`), so a module-local
+//! variant shadows a same-named prelude variant (#8879); within one tier the
+//! first-declared enum wins (§11 Q3).
 //!
 //! # Checks
 //!

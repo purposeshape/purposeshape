@@ -79,8 +79,9 @@ pub(crate) struct CompilationCtx {
     pub(crate) seen_entity_names: HashMap<String, (SourceSpan, &'static str)>,
     pub(crate) unit_registry: UnitRegistry,
     pub(crate) alias_registry: TypeAliasRegistry,
-    /// Enum defs available for resolution: prelude enum_defs chained with
-    /// module-local `enum_defs`. Populated by `enums_phase::build_resolution_enums_from_cache`.
+    /// Enum defs available for resolution: module-local `enum_defs` followed by
+    /// the prelude's, in NS-P1 precedence order — see
+    /// `enums_phase::build_resolution_enums_from_cache`.
     pub(crate) resolution_enums: Vec<reify_ir::EnumDef>,
     /// Function table available for resolution: user functions merged with
     /// prelude functions via [`crate::merge_prelude_functions`]. Populated by
