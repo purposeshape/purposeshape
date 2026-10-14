@@ -157,6 +157,8 @@ mod cli_report;
 mod cli_representation_within;
 #[path = "harness_cli/cli_reset_per_build_interleaving.rs"]
 mod cli_reset_per_build_interleaving;
+#[path = "harness_cli/cli_rotation_about_placement.rs"]
+mod cli_rotation_about_placement;
 #[path = "harness_cli/cli_run.rs"]
 mod cli_run;
 #[path = "harness_cli/cli_shell_eval.rs"]

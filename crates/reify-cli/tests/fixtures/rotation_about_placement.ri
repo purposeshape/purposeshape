@@ -1,0 +1,36 @@
+// rotation_about_placement.ri — CLI fixture for task #6621 (PRD
+// docs/prds/v0_6/assembly-derivation-toolbox.md, T15).
+//
+// `rotation_about(p, dir, θ)` is translate(p) ∘ R(dir, θ) ∘ translate(−p), and
+// `c2_about(p, dir)` is its half-turn. Each `*_built` cell must print exactly
+// like its hand-conjugated `*_hand` twin, and both must be usable as `at`
+// poses — `flipped` puts `c2_about` inline in the pose itself.
+
+module rotation_about_placement
+
+structure Block {
+    let body = box(10mm, 10mm, 10mm)
+}
+
+structure AxisLineHost {
+    let pivot = point3(10mm, 0mm, 0mm)
+    let axis  = vec3(0, 0, 1)
+
+    let built = rotation_about(pivot, axis, 90deg)
+    let hand  = transform_compose(
+        transform3(orient_identity(), vec3(10mm, 0mm, 0mm)),
+        transform_compose(
+            transform3(orient_axis_angle(axis, 90deg), vec3(0mm, 0mm, 0mm)),
+            transform3(orient_identity(), vec3(-10mm, 0mm, 0mm))))
+
+    let c2_built = c2_about(pivot, axis)
+    let c2_hand  = transform_compose(
+        transform3(orient_identity(), vec3(10mm, 0mm, 0mm)),
+        transform_compose(
+            transform3(orient_axis_angle(axis, 180deg), vec3(0mm, 0mm, 0mm)),
+            transform3(orient_identity(), vec3(-10mm, 0mm, 0mm))))
+
+    sub turned  = Block() at built
+    sub by_hand = Block() at hand
+    sub flipped = Block() at c2_about(pivot, axis)
+}

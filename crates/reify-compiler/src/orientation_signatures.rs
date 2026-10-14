@@ -255,14 +255,15 @@ pub(crate) fn orientation_euler_result_type(name: &str) -> Type {
 mod tests {
     use super::*;
 
-    /// Independent fixture — the 18 expected names in the family. Deliberately
+    /// Independent fixture — the 20 expected names in the family. Deliberately
     /// does NOT reference `ORIENTATION_TYPED_FN_NAMES` so a drift in that slice
     /// is caught against this independent list (mirrors
     /// `joint_signatures::tests::EXPECTED_NAMES`).
     ///
     /// Derived BY HAND, once, from the eval dispatchers
     /// `reify_stdlib::orientation::eval_orientation` (13 arms: 10 producers + 3
-    /// decomposers) and `reify_stdlib::geometry::eval_geometry`. That derivation
+    /// decomposers), `reify_stdlib::geometry::eval_geometry`, and
+    /// `reify_stdlib::axis_line_rotation::eval_axis_line_rotation` (2 arms). That derivation
     /// is NOT enforced by any test: `reify-compiler` does not depend on
     /// `reify-stdlib` (not even at dev scope) and `reify-stdlib` exports no
     /// enumerable list of its dispatch arm names, so a new `orient_*` producer
@@ -270,7 +271,7 @@ mod tests {
     /// module exists to fix. Closing that gap needs a `reify-stdlib` dev-dep and
     /// an exported name list — both outside task 5344's file scope; filed as a
     /// follow-up.
-    const EXPECTED_NAMES: [&str; 18] = [
+    const EXPECTED_NAMES: [&str; 20] = [
         // Orientation producers (10) → Type::Orientation(3)
         "orient_identity",
         "orient_quaternion",
@@ -293,6 +294,9 @@ mod tests {
         "transform_exp",
         // `frame_` prefix, Transform group — trap 1 on ORIENTATION_TYPED_FN_NAMES.
         "frame_to_frame",
+        // Axis-line rotation producers (2) → Type::Transform(3)
+        "rotation_about",
+        "c2_about",
     ];
 
     // ── Name-family contract (step-1 RED / step-2 GREEN) ─────────────────────
@@ -408,11 +412,11 @@ mod tests {
         );
     }
 
-    /// `ORIENTATION_TYPED_FN_NAMES` is exactly the 18 expected names: correct
+    /// `ORIENTATION_TYPED_FN_NAMES` is exactly the 20 expected names: correct
     /// count, every expected name present, and no extra entry. Mirrors
     /// `joint_typed_fn_names_are_exactly_the_17`.
     #[test]
-    fn orientation_typed_fn_names_are_exactly_the_18() {
+    fn orientation_typed_fn_names_are_exactly_the_20() {
         assert_eq!(
             ORIENTATION_TYPED_FN_NAMES.len(),
             EXPECTED_NAMES.len(),
@@ -438,8 +442,8 @@ mod tests {
 
     // ── Result-type resolution (step-3 RED / step-4 GREEN) ───────────────────
 
-    /// All 18 names, pinning the three target types. Looped over the three
-    /// target groups rather than asserted per name; the assert message
+    /// All 20 names, pinning the three target types. Looped over the three
+    /// target types rather than asserted per name; the assert message
     /// interpolates `{name}`, so a wrong mapping still names the exact function
     /// in the failure output.
     #[test]
@@ -471,7 +475,8 @@ mod tests {
                 "{name} must map to Type::Frame(3)"
             );
         }
-        // Transform producers (6) → Type::Transform(3).
+        // Transform producers (6) + axis-line rotation producers (2) →
+        // Type::Transform(3).
         for name in [
             "transform3",
             "transform3_identity",
@@ -479,6 +484,8 @@ mod tests {
             "transform_inverse",
             "transform_exp",
             "frame_to_frame",
+            "rotation_about",
+            "c2_about",
         ] {
             assert_eq!(
                 orientation_typed_fn_result_type(name),
@@ -526,6 +533,26 @@ mod tests {
             Type::Frame(3),
             "frame_to_frame must NOT be grouped with the Frame producers"
         );
+    }
+
+    /// `rotation_about(point, dir, angle)` / `c2_about(point, dir)` take the
+    /// pivot POINT first, so the first-arg fallback would type them as a
+    /// `Point3` — the same trap `orient_axis_angle_result_type_is_orientation_not_vector`
+    /// pins for an axis-first constructor.
+    #[test]
+    fn axis_line_rotations_type_as_transform_not_their_point_argument() {
+        for name in ["rotation_about", "c2_about"] {
+            let ty = orientation_typed_fn_result_type(name);
+            assert_eq!(
+                ty,
+                Type::Transform(3),
+                "{name} must resolve to Transform(3)"
+            );
+            assert!(
+                !matches!(ty, Type::Point { .. }),
+                "{name} must NOT adopt the first-arg (pivot point) Point type"
+            );
+        }
     }
 
     /// The three ZERO-ARG members are the only names in the family that could
