@@ -3,7 +3,9 @@
 //!
 //! NS-P1 (docs/prds/v0_6/stdlib-namespace.md §3.1): the module-local
 //! declaration wins over a same-named PRELUDE one, while a prelude variant the
-//! local enums do not declare stays reachable.
+//! local enums do not declare stays reachable. Within one tier the
+//! first-declared enum wins. A binding's type annotation naming an enum that
+//! declares the variant overrides both rules.
 //!
 //! Every source is compiled with the full prelude, and the contract is read
 //! off the compiled `Value::Enum` literal: its enum name, variant, and payload
@@ -125,4 +127,78 @@ fn prelude_variant_the_local_enum_does_not_declare_stays_reachable() {
         constructed_enum(&module, "e"),
         ("Result", "Err", vec!["error"])
     );
+}
+
+const TWO_LOCAL_ENUMS_SHARING_V: &str =
+    "enum A {\n    V { x: Length },\n}\n\nenum B {\n    V { x: Length },\n}\n";
+
+/// A `Result<…>` annotation reaches the prelude `Result::Ok` even though the
+/// local `Mine` declares `Ok` and would otherwise win.
+#[test]
+fn result_annotation_selects_prelude_ok_over_local_ok() {
+    let source = format!(
+        "{MINE_WITH_OK}\nstructure def Widget {{\n    \
+         param r : Result<Length, String> = Ok {{ value: 3mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(
+        constructed_enum(&module, "r"),
+        ("Result", "Ok", vec!["value"])
+    );
+}
+
+/// A `param` annotation picks the second of two local enums sharing `V`.
+#[test]
+fn param_annotation_selects_the_second_of_two_local_enums() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    param p : B = V {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum(&module, "p").0, "B");
+}
+
+/// A `let` annotation picks the second of two local enums sharing `V`.
+#[test]
+fn let_annotation_selects_the_second_of_two_local_enums() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let p : B = V {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum(&module, "p").0, "B");
+}
+
+/// Without an annotation, a collision between two local enums keeps
+/// first-declared-wins (data-carrying-enums §11 Q3), so local-first precedence
+/// cannot be implemented as a reverse scan.
+#[test]
+fn unannotated_same_tier_collision_keeps_first_declared_enum() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let p = V {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum(&module, "p").0, "A");
 }
