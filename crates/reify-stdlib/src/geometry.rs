@@ -64,7 +64,7 @@ fn decompose_vec3(v: &Value) -> Option<([f64; 3], DimensionVector)> {
 /// and the frame origin) and by `frame_to_frame` (to decode each frame's
 /// origin).  Delegates the length/dimension/finite checks to
 /// [`decompose_xyz3`].
-fn decompose_point3(v: &Value) -> Option<([f64; 3], DimensionVector)> {
+pub(crate) fn decompose_point3(v: &Value) -> Option<([f64; 3], DimensionVector)> {
     let items = match v {
         Value::Point(items) => items,
         _ => return None,

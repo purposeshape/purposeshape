@@ -598,37 +598,41 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 normalize_quaternion(half.cos(), s * vx, s * vy, s * vz).unwrap_or(Value::Undef),
             )
         }
-        "orient_axis_angle" => {
-            if args.len() != 2 {
-                return Some(Value::Undef);
-            }
-            let (comps, _dim) = match tensor_components_f64(&args[0]) {
-                Some(c) if c.0.len() == 3 => c,
-                _ => return Some(Value::Undef),
-            };
-            let theta = match trig_input(&args[1]) {
-                Some(t) => t,
-                None => return Some(Value::Undef),
-            };
-            // Normalize axis
-            let ax = comps[0];
-            let ay = comps[1];
-            let az = comps[2];
-            let axis_norm = vec3_norm(ax, ay, az);
-            if axis_norm == 0.0 || !axis_norm.is_finite() {
-                return Some(Value::Undef);
-            }
-            let nax = ax / axis_norm;
-            let nay = ay / axis_norm;
-            let naz = az / axis_norm;
-            let half = theta / 2.0;
-            let c = half.cos();
-            let s = half.sin();
-            normalize_quaternion(c, s * nax, s * nay, s * naz).unwrap_or(Value::Undef)
-        }
+        "orient_axis_angle" => match args {
+            [axis, angle] => axis_angle_orientation(axis, angle),
+            _ => Value::Undef,
+        },
 
         _ => return None,
     })
+}
+
+/// The unit quaternion turning by `angle` about `axis` (normalised first);
+/// `Value::Undef` for anything `orient_axis_angle` rejects.
+pub(crate) fn axis_angle_orientation(axis: &Value, angle: &Value) -> Value {
+    let (comps, _dim) = match tensor_components_f64(axis) {
+        Some(c) if c.0.len() == 3 => c,
+        _ => return Value::Undef,
+    };
+    let theta = match trig_input(angle) {
+        Some(t) => t,
+        None => return Value::Undef,
+    };
+    // Normalize axis
+    let ax = comps[0];
+    let ay = comps[1];
+    let az = comps[2];
+    let axis_norm = vec3_norm(ax, ay, az);
+    if axis_norm == 0.0 || !axis_norm.is_finite() {
+        return Value::Undef;
+    }
+    let nax = ax / axis_norm;
+    let nay = ay / axis_norm;
+    let naz = az / axis_norm;
+    let half = theta / 2.0;
+    let c = half.cos();
+    let s = half.sin();
+    normalize_quaternion(c, s * nax, s * nay, s * naz).unwrap_or(Value::Undef)
 }
 
 /// Normalize a quaternion (w, x, y, z) to unit length.

@@ -1,0 +1,62 @@
+//! The rigid motions that turn space about a LINE rather than about the origin:
+//! `rotation_about(point, dir, angle)` and its half-turn `c2_about(point, dir)`.
+//! Names fixed by docs/prds/v0_6/assembly-derivation-toolbox.md §8 contract (v);
+//! semantics in docs/reify-stdlib-reference.md ("Axis-line rotations").
+
+use std::f64::consts::PI;
+
+use reify_core::DimensionVector;
+use reify_ir::Value;
+
+use crate::geometry::{compose_transforms, decompose_point3};
+use crate::orientation::axis_angle_orientation;
+
+pub(crate) fn eval_axis_line_rotation(name: &str, args: &[Value]) -> Option<Value> {
+    Some(match (name, args) {
+        ("rotation_about", [point, dir, angle]) => rotation_about(point, dir, angle),
+        ("c2_about", [point, dir]) => rotation_about(point, dir, &Value::angle(PI)),
+        ("rotation_about" | "c2_about", _) => Value::Undef,
+        _ => return None,
+    })
+}
+
+/// translate(p) ∘ R(dir, angle) ∘ translate(−p), composed in exactly the
+/// right-nested order a hand-written `transform_compose` uses, so the result is
+/// bit-identical to that spelling.
+fn rotation_about(point: &Value, dir: &Value, angle: &Value) -> Value {
+    let Some((p, dim)) = decompose_point3(point) else {
+        return Value::Undef;
+    };
+    if dim != DimensionVector::LENGTH {
+        return Value::Undef;
+    }
+    let turn = axis_angle_orientation(dir, angle);
+    if turn.is_undef() {
+        return Value::Undef;
+    }
+    let to_pivot = translation(p);
+    // `0.0 - c`, not `-c`: keeps zero components +0.0 like a user's `0mm`
+    // literal (Value equality is bit-pattern equality).
+    let from_pivot = translation(p.map(|c| 0.0 - c));
+    let rotate = Value::Transform {
+        rotation: Box::new(turn),
+        translation: Box::new(length_vec3([0.0; 3])),
+    };
+    compose_transforms(&to_pivot, &compose_transforms(&rotate, &from_pivot))
+}
+
+fn translation(t: [f64; 3]) -> Value {
+    Value::Transform {
+        rotation: Box::new(Value::Orientation {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        }),
+        translation: Box::new(length_vec3(t)),
+    }
+}
+
+fn length_vec3(t: [f64; 3]) -> Value {
+    Value::Vector(t.map(Value::length).to_vec())
+}

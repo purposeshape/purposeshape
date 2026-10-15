@@ -201,6 +201,7 @@ mod test_macros;
 mod test_fixtures;
 
 mod analysis;
+mod axis_line_rotation;
 mod complex;
 mod construct;
 mod dfm;
@@ -289,6 +290,9 @@ pub fn eval_builtin(name: &str, args: &[Value]) -> Value {
         return v;
     }
     if let Some(v) = geometry::eval_geometry(name, args) {
+        return v;
+    }
+    if let Some(v) = axis_line_rotation::eval_axis_line_rotation(name, args) {
         return v;
     }
     if let Some(v) = matrix::eval_matrix(name, args) {
