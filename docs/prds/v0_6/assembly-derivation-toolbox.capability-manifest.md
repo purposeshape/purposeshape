@@ -83,10 +83,11 @@ Machine-readable twin: `assembly-derivation-toolbox.capability-manifest.yaml`.
 
 ## A-η — rotation builtins
 
-- `builtin-registry` — `crates/reify-compiler/src/builtin_signatures.rs` +
+- `builtin-registry` — `crates/reify-compiler/src/orientation_signatures.rs` +
   eval implementations + `docs/reify-stdlib-reference.md`: the cheapest
   extension class (overlay G3 note: builtin additions are "no new syntax"
-  leaves). Orientation algebra in crates/reify-stdlib/src/orientation.rs.
+  leaves). Eval impl in crates/reify-stdlib/src/axis_line_rotation.rs over
+  orientation.rs's axis-angle helper.
   PASS.
 
 ## A-θ — GUI derived badge
