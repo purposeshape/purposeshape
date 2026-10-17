@@ -27,6 +27,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOL_PATH = REPO_ROOT / "scripts" / "await-merge-landing.py"
 GIT_ENV_SCRUB_LIB = REPO_ROOT / "scripts" / "lib_git_env_scrub.sh"
 
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import escalation_mcp  # noqa: E402  (imported after sys.path manipulation)
+from stub_escalation_mcp import (  # noqa: E402  (imported after sys.path manipulation)
+    STUB_SESSION,
+    STUB_TOOL_FAILURE,
+    StubEscalationServer,
+)
+
 
 def _load_tool():
     spec = importlib.util.spec_from_file_location("await_merge_landing", TOOL_PATH)
@@ -379,7 +388,130 @@ class OptionsAndRearmTests(unittest.TestCase):
         self.assertEqual(aml.parse_options(words[2:]), options)
 
 
-class StubEscalationServer:
+def _rpc_result(result):
+    return {"jsonrpc": "2.0", "id": 1, "result": result}
+
+
+def _text_items(*texts):
+    return [{"type": "text", "text": text} for text in texts]
+
+
+class McpSessionTests(unittest.TestCase):
+    """B16: escalation_mcp.McpSession against the shared stub server."""
+
+    PAYLOAD = {"state": "queued"}
+    ARGUMENTS = {"task_id": "1"}
+    INITIALIZE_PAIR = ["initialize", "notifications/initialized"]
+
+    def _stub(self, **kwargs):
+        stub = StubEscalationServer(**{"payloads": {"merge_status": self.PAYLOAD}, **kwargs})
+        self.addCleanup(stub.close)
+        return stub
+
+    def _call(self, session):
+        return session.call_tool("merge_status", self.ARGUMENTS)
+
+    @staticmethod
+    def _session(url, call_timeout_seconds=10):
+        return escalation_mcp.McpSession(url, "t", call_timeout_seconds=call_timeout_seconds)
+
+    def test_a_reply_trickling_past_the_deadline_times_out_and_drops_the_session(self):
+        stub = self._stub(sse=True, stalled_tools={"merge_status"})
+        session = self._session(stub.url, call_timeout_seconds=0.5)
+        with self.assertRaises(TimeoutError):
+            self._call(session)
+        stub.stalled_tools = frozenset()
+        self.assertEqual(self._call(session), self.PAYLOAD)
+        self.assertEqual(stub.methods().count("initialize"), 2)
+
+    def test_a_restarted_server_fails_one_call_and_the_next_reinitializes(self):
+        stub = self._stub()
+        session = self._session(stub.url)
+        self.assertEqual(self._call(session), self.PAYLOAD)
+        stub.forget_sessions()
+        with self.assertRaises(OSError):
+            self._call(session)
+        self.assertEqual(self._call(session), self.PAYLOAD)
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call",
+                                          *self.INITIALIZE_PAIR, "tools/call"])
+        first, _forgotten, again = (call["session"] for call in stub.tool_calls())
+        self.assertEqual([first, again], [STUB_SESSION, STUB_SESSION])
+
+    def test_an_error_key_payload_is_a_refusal(self):
+        refusal = {"error": "At least one of request_id, branch, or task_id is required"}
+        stub = self._stub(payloads={"merge_status": refusal})
+        with self.assertRaises(escalation_mcp.EscalationError) as caught:
+            self._call(self._session(stub.url))
+        self.assertEqual(caught.exception.tool, "merge_status")
+        self.assertEqual(caught.exception.reason, "refused")
+
+    def test_a_tool_error_names_its_text(self):
+        stub = self._stub(error_tools={"merge_status"})
+        with self.assertRaises(escalation_mcp.EscalationError) as caught:
+            self._call(self._session(stub.url))
+        self.assertEqual(caught.exception.reason, "tool_error")
+        self.assertIn(STUB_TOOL_FAILURE, str(caught.exception))
+
+    def test_call_tool_opens_the_session_lazily_and_once(self):
+        stub = self._stub()
+        session = self._session(stub.url)
+        self._call(session)
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call"])
+        self._call(session)
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call"])
+
+    def test_every_reply_wire_shape_decodes_to_the_payload(self):
+        shapes = {
+            "JSON body, text content only": {},
+            "structuredContent only": {"structured_only": True},
+            "SSE stream held open after its reply": {"sse": True, "hold_open": True},
+        }
+        for label, shape in shapes.items():
+            with self.subTest(label):
+                stub = self._stub(**shape)
+                self.assertEqual(self._call(self._session(stub.url)), self.PAYLOAD)
+
+    def test_nothing_listening_is_an_oserror(self):
+        stub = self._stub()
+        url = stub.url
+        stub.close()
+        with self.assertRaises(OSError):
+            self._call(self._session(url))
+
+    def test_tool_payload_classifies_every_unusable_reply(self):
+        rpc_error = {"jsonrpc": "2.0", "id": 1,
+                     "error": {"code": -32602, "message": "invalid params"}}
+        faults = {
+            "empty body": (None, "empty"),
+            "JSON-RPC error": (rpc_error, "rpc_error"),
+            "content is a string": (_rpc_result({"content": "not-a-list"}), "unparseable"),
+            "content item is not an object": (_rpc_result({"content": [1]}), "unparseable"),
+            "content text is null": (_rpc_result({"content": _text_items(None)}),
+                                     "unparseable"),
+            "content text is not JSON": (_rpc_result({"content": _text_items("{")}),
+                                         "unparseable"),
+            "content text is a JSON list": (_rpc_result({"content": _text_items("[]")}),
+                                            "unparseable"),
+            "no content at all": (_rpc_result({}), "unparseable"),
+        }
+        for label, (reply, reason) in faults.items():
+            with self.subTest(label):
+                with self.assertRaises(escalation_mcp.EscalationError) as caught:
+                    escalation_mcp.tool_payload(reply, "merge_status")
+                self.assertEqual(caught.exception.tool, "merge_status")
+                self.assertEqual(caught.exception.reason, reason)
+
+    def test_tool_payload_joins_every_text_item(self):
+        reply = _rpc_result({"content": _text_items('{"state": ', '"queued"}')})
+        self.assertEqual(escalation_mcp.tool_payload(reply, "merge_status"), self.PAYLOAD)
+
+    def test_tool_payload_prefers_structured_content_over_text(self):
+        reply = _rpc_result({"content": _text_items('{"state": "from-text"}'),
+                             "structuredContent": self.PAYLOAD})
+        self.assertEqual(escalation_mcp.tool_payload(reply, "merge_status"), self.PAYLOAD)
+
+
+class PrivateStubEscalationServer:
     """The escalation MCP endpoint's wire shapes, as measured live 2026-10-01:
     initialize answers SSE plus an `mcp-session-id` header,
     notifications/initialized answers 202, and tools/call merge_status answers
@@ -513,7 +645,7 @@ def _client(url, kind=None, value="7960", timeout_seconds=10):
 class MergeStatusClientTests(unittest.TestCase):
     def test_sse_reply_returns_structured_content(self):
         reply = {"state": "verifying", "request_id": "mr-1"}
-        with StubEscalationServer(reply) as stub:
+        with PrivateStubEscalationServer(reply) as stub:
             self.assertEqual(_client(stub.url).status(), reply)
             self.assertEqual(stub.tool_calls(), [
                 {"name": "merge_status", "arguments": {"task_id": "7960"}},
@@ -522,7 +654,7 @@ class MergeStatusClientTests(unittest.TestCase):
     def test_selector_is_forwarded_under_its_own_argument_name(self):
         for kind, value in ((aml.SelectorKind.REQUEST_ID, "mr-1"),
                             (aml.SelectorKind.BRANCH, "task/7960")):
-            with self.subTest(kind=kind), StubEscalationServer() as stub:
+            with self.subTest(kind=kind), PrivateStubEscalationServer() as stub:
                 _client(stub.url, kind, value).status()
                 self.assertEqual(stub.tool_calls(), [
                     {"name": "merge_status", "arguments": {kind.value: value}},
@@ -530,12 +662,12 @@ class MergeStatusClientTests(unittest.TestCase):
 
     def test_json_text_only_reply_falls_back_to_content_text(self):
         reply = {"state": "gate"}
-        with StubEscalationServer(reply) as stub:
+        with PrivateStubEscalationServer(reply) as stub:
             stub.reply_format = "json-text-only"
             self.assertEqual(_client(stub.url).status(), reply)
 
     def test_tool_error_is_unavailable(self):
-        with StubEscalationServer() as stub:
+        with PrivateStubEscalationServer() as stub:
             stub.is_error = True
             with self.assertRaises(aml.ProbeUnavailable):
                 _client(stub.url).status()
@@ -550,19 +682,19 @@ class MergeStatusClientTests(unittest.TestCase):
             "no content at all": {},
         }
         for label, raw in malformed.items():
-            with self.subTest(label), StubEscalationServer() as stub:
+            with self.subTest(label), PrivateStubEscalationServer() as stub:
                 stub.raw_tool_result = raw
                 with self.assertRaises(aml.ProbeUnavailable):
                     _client(stub.url).status()
 
     def test_sse_stream_held_open_after_the_reply_still_answers(self):
         reply = {"state": "verifying"}
-        with StubEscalationServer(reply) as stub:
+        with PrivateStubEscalationServer(reply) as stub:
             stub.tool_call_stream = "held_open"
             self.assertEqual(_client(stub.url).status(), reply)
 
     def test_stalled_stream_is_cut_off_at_the_call_deadline(self):
-        with StubEscalationServer() as stub:
+        with PrivateStubEscalationServer() as stub:
             stub.tool_call_stream = "stalled"
             with self.assertRaises(aml.ProbeUnavailable) as caught:
                 _client(stub.url, timeout_seconds=0.5).status()
@@ -570,7 +702,7 @@ class MergeStatusClientTests(unittest.TestCase):
 
     def test_lost_session_reinitializes_on_the_next_poll(self):
         reply = {"state": "verifying"}
-        with StubEscalationServer(reply) as stub:
+        with PrivateStubEscalationServer(reply) as stub:
             client = _client(stub.url)
             self.assertEqual(client.status(), reply)
             stub.forget_sessions()
@@ -579,7 +711,7 @@ class MergeStatusClientTests(unittest.TestCase):
             self.assertEqual(client.status(), reply)
 
     def test_nothing_listening_is_unavailable(self):
-        with StubEscalationServer() as stub:
+        with PrivateStubEscalationServer() as stub:
             url = stub.url
         with self.assertRaises(aml.ProbeUnavailable):
             _client(url).status()
@@ -656,7 +788,7 @@ class EndToEndTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="await-merge-landing-")
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
-        self.stub = self.enterContext(StubEscalationServer())
+        self.stub = self.enterContext(PrivateStubEscalationServer())
         self.repo, self.sha_b = self._make_repo(self.tmp / "repo")
 
     def _make_repo(self, repo):
@@ -754,7 +886,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(list(event["probe_errors"]), ["merge_status"])
 
     def test_escalation_server_down_degrades_to_git_only(self):
-        with StubEscalationServer() as stopped:
+        with PrivateStubEscalationServer() as stopped:
             closed_url = stopped.url
         event = self.event(self.run_tool("--commit", self.sha_b, *self.SELECTOR,
                                          "--escalation-url", closed_url), 75)
