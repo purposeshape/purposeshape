@@ -1,43 +1,151 @@
-"""escalation_mcp.py — how a reify script reaches the escalation server's MCP.
+"""escalation_mcp.py — the one MCP client a reify script reaches a server with.
 
-A minimal streamable-HTTP MCP client (McpSession: initialize, then tools/call)
-whose call_tool returns the tool's decoded JSON payload, or raises
-EscalationError when the server answered but did not accept the call; and
-escalation_url_from_mcp_config, which reads the endpoint a checkout declares in
-its .mcp.json. Network failures surface as OSError / ValueError /
-http.client.HTTPException, exactly as urllib raises them.
+McpSession speaks just enough streamable-HTTP MCP (initialize, then
+tools/call); its call_tool returns the tool's decoded JSON payload. Each
+public call (open(), or call_tool together with the initialize it opens
+lazily) finishes within call_timeout_seconds or raises TimeoutError. A
+transport failure drops the session, so the next call_tool re-initializes, as
+a restarted server requires. A server that keeps no sessions (no
+mcp-session-id on its initialize reply) is served as well.
+
+A call fails one of two ways. EscalationError(tool, reason, detail): the
+server answered, but did not accept the call, and reason is a ReplyFault.
+Anything in TRANSPORT_ERRORS: the exchange itself failed. TimeoutError is an
+OSError, so a caller's `except OSError` already covers the deadline.
+
+escalation_url_from_mcp_config reads the endpoint a checkout declares in its
+.mcp.json.
 """
 
+import enum
+import functools
+import http.client
+import itertools
 import json
+import threading
+import time
 import urllib.request
+from dataclasses import dataclass
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_TIMEOUT_SECONDS = 30
+SESSION_HEADER = "mcp-session-id"
+_POST_HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+}
+TRANSPORT_ERRORS = (OSError, ValueError, http.client.HTTPException)
+
+
+class ReplyFault(enum.StrEnum):
+    """Why an answer is not an accepted call: the tool's payload refused it,
+    the server answered a JSON-RPC error, the tool reported isError, the reply
+    carries no JSON object where one belongs, or the reply body was empty."""
+
+    REFUSED = "refused"
+    RPC_ERROR = "rpc_error"
+    TOOL_ERROR = "tool_error"
+    UNPARSEABLE = "unparseable"
+    EMPTY = "empty"
 
 
 class EscalationError(Exception):
-    """The escalation server answered, but did not accept the call."""
+    """The server answered, but did not accept the call."""
+
+    def __init__(self, tool, reason, detail):
+        self.tool = tool
+        self.reason = ReplyFault(reason)
+        self.detail = detail
+        super().__init__(f"{tool} {self.reason}: {detail}")
 
 
 class McpConfigError(Exception):
     """A .mcp.json file does not declare a usable escalation endpoint."""
 
 
-class McpSession:
-    """A minimal streamable-HTTP MCP client: initialize, then tools/call.
+def _bounded(seconds, call):
+    """call() on a daemon thread, abandoned with TimeoutError after `seconds`.
+    urlopen's timeout bounds each socket operation, not the exchange, so a
+    reply that trickles in would outlive it. Unlike an executor's thread, a
+    daemon thread cannot hold the process open at exit."""
+    finished = {}
 
-    Keeps the server's mcp-session-id and sends it on every later post.
+    def run():
+        try:
+            finished["value"] = call()
+        except BaseException as exc:
+            finished["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise TimeoutError(f"no complete reply within {seconds:.1f}s")
+    if "error" in finished:
+        raise finished["error"]
+    return finished["value"]
+
+
+def _exchange(request, timeout, expects_reply):
+    """(reply headers, the JSON-RPC reply or None). It touches no session
+    state, so a worker that _bounded abandons cannot race the next call."""
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.headers, (read_reply(response) if expects_reply else None)
+
+
+@dataclass(frozen=True)
+class _OpenSession:
+    """An initialized session; session_id is None when the server keeps none."""
+
+    session_id: str | None
+
+
+class McpSession:
+    """A streamable-HTTP MCP client: initialize, then tools/call.
+
+    Sends the session id the initialize reply named on every later post.
     Accepts both plain-JSON and SSE (`data:` line) reply bodies.
     """
 
-    def __init__(self, url, client_name):
+    def __init__(self, url, client_name, call_timeout_seconds=MCP_TIMEOUT_SECONDS):
         self.url = url
         self.client_name = client_name
-        self.session_id = None
-        self.next_id = 0
+        self.call_timeout_seconds = call_timeout_seconds
+        self._opened = None
+        self._ids = itertools.count(1)
 
     def open(self):
-        self._post(
+        """Initialize a new session."""
+        self._dropping_on_transport_failure(self._initialize, self._deadline())
+
+    def call_tool(self, name, arguments):
+        """The tool's decoded JSON payload; EscalationError if it was not accepted."""
+        reply = self._dropping_on_transport_failure(
+            functools.partial(self._call_tool, name, arguments), self._deadline()
+        )
+        return tool_payload(reply, name)
+
+    def _deadline(self):
+        return time.monotonic() + self.call_timeout_seconds
+
+    def _dropping_on_transport_failure(self, exchange, deadline):
+        try:
+            return exchange(deadline)
+        except TRANSPORT_ERRORS:
+            self._opened = None
+            raise
+
+    def _call_tool(self, name, arguments, deadline):
+        if self._opened is None:
+            self._initialize(deadline)
+        _, reply = self._post(
+            self._request("tools/call", {"name": name, "arguments": arguments}), deadline
+        )
+        return reply
+
+    def _initialize(self, deadline):
+        self._opened = None
+        headers, reply = self._post(
             self._request(
                 "initialize",
                 {
@@ -45,32 +153,31 @@ class McpSession:
                     "capabilities": {},
                     "clientInfo": {"name": self.client_name, "version": "1"},
                 },
-            )
+            ),
+            deadline,
         )
-        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-
-    def call_tool(self, name, arguments):
-        """The tool's decoded JSON payload; EscalationError if it was refused."""
-        reply = self._post(self._request("tools/call", {"name": name, "arguments": arguments}))
-        return tool_payload(reply, name)
+        _rpc_result(reply, "initialize")
+        self._opened = _OpenSession(headers.get(SESSION_HEADER) or None)
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, deadline)
 
     def _request(self, method, params):
-        self.next_id += 1
-        return {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
+        return {"jsonrpc": "2.0", "id": next(self._ids), "method": method, "params": params}
 
-    def _post(self, payload):
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
-        if self.session_id:
-            headers["mcp-session-id"] = self.session_id
+    def _post(self, payload, deadline):
+        """(reply headers, the JSON-RPC reply or None for a notification), all
+        received before `deadline`."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"the {self.call_timeout_seconds}s call deadline passed")
+        headers = dict(_POST_HEADERS)
+        if self._opened is not None and self._opened.session_id is not None:
+            headers[SESSION_HEADER] = self._opened.session_id
         request = urllib.request.Request(
-            self.url, data=json.dumps(payload).encode(), headers=headers
+            self.url, data=json.dumps(payload).encode(), headers=headers, method="POST"
         )
-        with urllib.request.urlopen(request, timeout=MCP_TIMEOUT_SECONDS) as response:
-            self.session_id = response.headers.get("mcp-session-id") or self.session_id
-            return read_reply(response) if "id" in payload else None
+        return _bounded(
+            remaining, functools.partial(_exchange, request, remaining, "id" in payload)
+        )
 
 
 def read_reply(response):
@@ -88,27 +195,52 @@ def read_reply(response):
     raise ValueError("SSE reply ended with no JSON-RPC response")
 
 
+def _rpc_result(reply, call):
+    """The result object of the JSON-RPC reply to `call`; EscalationError otherwise."""
+    if reply is None:
+        raise EscalationError(call, ReplyFault.EMPTY, "the reply body was empty")
+    if not isinstance(reply, dict):
+        raise EscalationError(call, ReplyFault.UNPARSEABLE, f"not a JSON-RPC reply: {reply!r:.200}")
+    if "error" in reply:
+        raise EscalationError(call, ReplyFault.RPC_ERROR, str(reply["error"]))
+    result = reply.get("result")
+    if not isinstance(result, dict):
+        raise EscalationError(call, ReplyFault.UNPARSEABLE, f"no result object: {reply!r:.200}")
+    return result
+
+
+def _text_of(content):
+    """Every text item's text in a tools/call content list, joined; any other
+    shape contributes nothing."""
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        item["text"]
+        for item in content
+        if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+    )
+
+
 def tool_payload(reply, tool_name):
     """The JSON object a tools/call reply carries, from structuredContent when
-    present, else from its text content; EscalationError if refused."""
-    if reply is None:
-        raise EscalationError("empty tools/call reply")
-    if "error" in reply:
-        raise EscalationError(f"JSON-RPC error: {reply['error']}")
-    result = reply.get("result") or {}
-    text = "".join(
-        item.get("text", "") for item in result.get("content", []) if item.get("type") == "text"
-    )
+    it is one, else from its text content; EscalationError if the call was not
+    accepted or the reply carries no such object."""
+    result = _rpc_result(reply, tool_name)
+    text = _text_of(result.get("content"))
     if result.get("isError"):
-        raise EscalationError(f"{tool_name} returned an error: {text}")
+        raise EscalationError(tool_name, ReplyFault.TOOL_ERROR, text)
     payload = result.get("structuredContent")
     if not isinstance(payload, dict):
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as error:
-            raise EscalationError(f"unparseable {tool_name} payload {text!r}: {error}") from error
-    if not isinstance(payload, dict) or "error" in payload:
-        raise EscalationError(f"{tool_name} refused the filing: {payload}")
+            raise EscalationError(
+                tool_name, ReplyFault.UNPARSEABLE, f"payload {text!r:.200}: {error}"
+            ) from error
+    if not isinstance(payload, dict):
+        raise EscalationError(tool_name, ReplyFault.UNPARSEABLE, f"payload is not an object: {payload!r:.200}")
+    if "error" in payload:
+        raise EscalationError(tool_name, ReplyFault.REFUSED, str(payload))
     return payload
 
 
