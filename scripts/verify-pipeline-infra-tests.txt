@@ -765,10 +765,12 @@ scripts/escalation_mcp.py    tests/infra/test_docs_truth_sweep.sh
 scripts/reify_audit_findings.py    tests/infra/test_docs_truth_sweep.sh
 tests/infra/stub_escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 scripts/escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
-# Task 8664: await-merge-landing.py now reaches merge_status through escalation_mcp, and its suite through the shared stub.
+scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
+# Task 8664: scripts/await-merge-landing.py reaches merge_status through
+# scripts/escalation_mcp.py, and its suite runs on the shared stub, so an edit
+# to either selects its wrapper.
 scripts/escalation_mcp.py    tests/infra/test_await_merge_landing.sh
 tests/infra/stub_escalation_mcp.py    tests/infra/test_await_merge_landing.sh
-scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 # Task 6347: the sweep's systemd --user deployment (units, installer, and the
 # shared installer library it introduces) is pinned by a .py suite behind a
 # thin .sh wrapper, same pair shape.
