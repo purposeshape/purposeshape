@@ -862,3 +862,22 @@ structure def B<T: Seal> { sub x : A }
         );
     }
 }
+
+#[test]
+fn a_recursion_through_a_generic_argument_over_an_own_parameter_is_reported() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def Wrap<T: Seal> : Seal { param n : Int = 1 }
+structure def L<T: Seal> { sub n : L<Wrap<T>> }
+structure def Top { sub l : L<GasketSeal> }
+";
+    let output = accepted(Path::new("recursing_through_wrap.ri"), source);
+    let recursions = coded(&output, DiagnosticCode::RecursiveSubWithoutGuard);
+    assert_eq!(recursions.len(), 1, "{recursions:#?}");
+    assert!(
+        recursions[0].message.contains("`n`"),
+        "{}",
+        recursions[0].message
+    );
+}
