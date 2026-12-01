@@ -773,3 +773,92 @@ structure def Wrapper { sub o : Outer<GasketSeal> { let w = held } }
         wrapper.uses
     );
 }
+
+/// The diagnostics of `output` with the code `code`.
+fn coded(output: &SourceOutput, code: DiagnosticCode) -> Vec<&reify_core::Diagnostic> {
+    output
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(code))
+        .collect()
+}
+
+/// The text of `source` that `diagnostic`'s first label marks.
+fn marked<'s>(source: &'s str, diagnostic: &reify_core::Diagnostic) -> &'s str {
+    let span = diagnostic
+        .labels
+        .first()
+        .unwrap_or_else(|| panic!("the diagnostic marks a site: {diagnostic:#?}"))
+        .span;
+    &source[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn a_generics_body_error_is_reported_once_however_often_it_is_specialised() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def ORingSeal : Seal { param thickness : Real = 1.0 }
+structure def Plate { let area = 1 }
+structure def Holder<S: Seal> {
+    param seal : S
+    let bad = nope + 1
+    sub p : Plate
+    let peek = p.area
+}
+structure def Top {
+    sub a : Holder<GasketSeal>
+    sub b : Holder<ORingSeal>
+}
+";
+    let output = accepted(Path::new("specialised_twice.ri"), source);
+    for seal in ["GasketSeal", "ORingSeal"] {
+        listed(&output, &spec("Holder", vec![entry_definition(seal)]));
+    }
+
+    let unresolved = coded(&output, DiagnosticCode::UnresolvedName);
+    let private_reads = coded(&output, DiagnosticCode::PrivateLetReadFromAnotherDefinition);
+    for diagnostic in &unresolved {
+        assert_eq!(marked(source, diagnostic), "nope");
+    }
+    for diagnostic in &private_reads {
+        assert!(
+            marked(source, diagnostic).contains("p.area"),
+            "{diagnostic:#?}"
+        );
+        assert!(
+            diagnostic.message.contains("`peek`"),
+            "{}",
+            diagnostic.message
+        );
+    }
+    assert_eq!(
+        unresolved.len(),
+        1,
+        "the lowering finds `nope` at one site: {unresolved:#?}"
+    );
+    assert_eq!(
+        private_reads.len(),
+        1,
+        "typing `peek`'s references finds `p.area` at one site: {private_reads:#?}"
+    );
+}
+
+#[test]
+fn a_recursion_only_a_specialisation_closes_is_reported() {
+    let source = "
+trait Seal {}
+structure def C : Seal {}
+structure def A { sub b : B<C> }
+structure def B<T: Seal> { sub x : A }
+";
+    let output = accepted(Path::new("closed_by_a_specialisation.ri"), source);
+    let recursions = coded(&output, DiagnosticCode::RecursiveSubWithoutGuard);
+    assert_eq!(recursions.len(), 2, "{recursions:#?}");
+    for sub in ["`b`", "`x`"] {
+        assert!(
+            recursions.iter().any(|d| d.message.contains(sub)),
+            "the cycle A -> B<C> -> A reports {sub}: {recursions:#?}"
+        );
+    }
+}
