@@ -7,7 +7,10 @@ use reify_ast::Declaration;
 use reify_compiler::parse_with_stdlib;
 use reify_compiler::stdlib_loader::stdlib_sources;
 use reify_core::{DefinitionName, DimensionVector, ModulePath, PathName, Severity, Type};
-use reify_eval_source::{DeclaredType, DefinitionList, MemberKind, SourceRefusal, compile_entry};
+use reify_eval_source::{
+    DeclaredType, DefinitionList, MemberKind, SourceRefusal, TypeArgumentProblem,
+    UnresolvedTypeArgument, compile_entry,
+};
 
 mod common;
 #[path = "common/modules.rs"]
@@ -379,4 +382,49 @@ fn a_program_whose_every_module_opts_out_lists_no_stdlib_definition() {
         vec![entry_definition("Alone")],
         "no module binds against the standard library, so none of it is listed"
     );
+}
+
+#[test]
+fn an_auto_type_argument_the_compiler_cannot_choose_is_the_subs_entry() {
+    let source = "
+trait Seal {}
+structure def GraphiteSeal : Seal { param t : Length = 2mm }
+structure def ORingSeal : Seal { param t : Length = 3mm }
+structure def Bearing<T: Seal> { param n : Int = 1 }
+structure def Assembly { sub b = Bearing<auto: Seal>() }
+";
+    let output = accepted(Path::new("unchosen.ri"), source);
+    let assembly = output
+        .definitions
+        .get(&entry_definition("Assembly"))
+        .expect("`Assembly` is listed");
+    let b = assembly
+        .members
+        .iter()
+        .find(|member| member.name == Some(name("b")))
+        .expect("`b` is in Assembly's table");
+    assert_eq!(b.kind, MemberKind::Sub);
+    assert_eq!(
+        b.declared_type,
+        DeclaredType::UnresolvedTypeArgument(UnresolvedTypeArgument {
+            definition: entry_definition("Bearing"),
+            position: 0,
+            problem: TypeArgumentProblem::NotChosen,
+        }),
+        "two seals fit, so the compiler chose none: the sub's entry says which argument"
+    );
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the unchosen argument is the sub's outcome, not a diagnostic: {errors:#?}"
+    );
+    let bearing = output
+        .definitions
+        .get(&entry_definition("Bearing"))
+        .expect("the generic's own entry is still listed");
+    assert!(bearing.marks.needs_type_arguments);
 }

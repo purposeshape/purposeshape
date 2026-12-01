@@ -4,6 +4,7 @@ built = [
     "constraint",
     "edits",
     "eval-reads",
+    "generic",
     "grammar-purpose",
     "guard",
     "instance",
