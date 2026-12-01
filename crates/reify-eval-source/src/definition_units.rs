@@ -12,6 +12,7 @@ use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
+use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::unit::{PendingUnit, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
@@ -21,7 +22,8 @@ use crate::uses;
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
 /// standard library's finished part; every definition's module is one of
 /// `modules`. A defect found typing a unit's references goes to
-/// `diagnostics`.
+/// `diagnostics`; one a specialisation's units repeat is dropped
+/// (`specialisation_reports`).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
@@ -53,8 +55,9 @@ pub(crate) fn finish<'p, 'm>(
             modules,
             &names,
         ));
+        let specialised = !name.type_arguments().is_empty();
         tables.push((name, marks, members));
-        pending.push(units);
+        pending.push((specialised, units));
     }
     let index = Index::new(
         tables
@@ -67,13 +70,15 @@ pub(crate) fn finish<'p, 'm>(
     let mut functions = FunctionContents::default();
     let units: Vec<Units> = pending
         .into_iter()
-        .map(|units| {
-            Units::new(
+        .map(|(specialised, units)| {
+            if specialised {
+                let mut found = Vec::new();
+                let units = finished_units(units, &index, &mut functions, &mut found);
+                report_unrepeated(diagnostics, found);
                 units
-                    .into_iter()
-                    .map(|unit| finished(unit, &index, &mut functions, diagnostics))
-                    .collect(),
-            )
+            } else {
+                finished_units(units, &index, &mut functions, diagnostics)
+            }
         })
         .collect();
     tables
@@ -88,6 +93,20 @@ pub(crate) fn finish<'p, 'm>(
             marks,
         })
         .collect()
+}
+
+fn finished_units<'m>(
+    pending: Vec<PendingUnit>,
+    index: &Index<'_, '_, 'm>,
+    functions: &mut FunctionContents<'m>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Units {
+    Units::new(
+        pending
+            .into_iter()
+            .map(|unit| finished(unit, index, functions, diagnostics))
+            .collect(),
+    )
 }
 
 fn finished<'m>(

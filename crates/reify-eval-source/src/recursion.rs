@@ -6,12 +6,15 @@
 //! guarded recursion (termination.rs: that its guard reads an `Int` or `Bool`
 //! parameter, and that the sub's arguments decrement it) are not, and
 //! collections are not edges here (ι, #10649). A generic's sub is written
-//! once but is an edge of the generic and of each specialisation; it is
-//! reported once.
+//! once but is an edge of the generic and of each specialisation; a
+//! specialisation's report of a sub its generic, or another specialisation,
+//! already reported is dropped by `specialisation_reports`.
 
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+
+use crate::specialisation_reports::report_unrepeated;
 
 /// One single sub, as an edge from the definition that declares it to the
 /// definition it instantiates.
@@ -41,23 +44,24 @@ pub(crate) fn report_unguarded<'e>(
             .or_default()
             .push(&edge.target);
     }
-    let mut reported: HashSet<(DefinitionName, SourceSpan)> = HashSet::new();
     for edge in edges.iter().filter(|edge| !edge.guarded) {
-        if reaches(&targets, &edge.target, &edge.declarer)
-            && reported.insert((edge.declarer.unspecialised(), edge.span))
-        {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "recursive sub `{}` has no termination condition: add a where clause \
-                     (e.g., `where n > 0`)",
-                    edge.name
-                ))
-                .with_code(DiagnosticCode::RecursiveSubWithoutGuard)
-                .with_label(DiagnosticLabel::new(
-                    edge.span,
-                    "recursive sub without guard",
-                )),
-            );
+        if !reaches(&targets, &edge.target, &edge.declarer) {
+            continue;
+        }
+        let report = Diagnostic::error(format!(
+            "recursive sub `{}` has no termination condition: add a where clause \
+             (e.g., `where n > 0`)",
+            edge.name
+        ))
+        .with_code(DiagnosticCode::RecursiveSubWithoutGuard)
+        .with_label(DiagnosticLabel::new(
+            edge.span,
+            "recursive sub without guard",
+        ));
+        if edge.declarer.type_arguments().is_empty() {
+            diagnostics.push(report);
+        } else {
+            report_unrepeated(diagnostics, [report]);
         }
     }
 }

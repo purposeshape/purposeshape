@@ -11,6 +11,7 @@ use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::refusal::SourceRefusal;
 use crate::specialisation::Substitution;
+use crate::specialisation_reports::report_unrepeated;
 use crate::unit::Units;
 
 /// One structure or occurrence definition.
@@ -220,14 +221,16 @@ fn lower_specialisation<'p, 'm>(
         bounds: source.bounds,
         members: source.members,
     };
+    let mut found = Vec::new();
     let table = member_table::lower_definition(
         &body,
         &template,
         &substitution,
         module,
         modules,
-        diagnostics,
+        &mut found,
     );
+    report_unrepeated(diagnostics, found);
     Ok(LoweredDefinition {
         marks: Marks {
             needs_type_arguments: false,

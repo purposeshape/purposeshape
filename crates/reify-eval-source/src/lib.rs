@@ -25,6 +25,7 @@ mod recursion;
 mod reference_table;
 mod refusal;
 mod specialisation;
+mod specialisation_reports;
 mod stdlib_modules;
 mod structure_names;
 mod type_arguments;
