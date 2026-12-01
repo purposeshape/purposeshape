@@ -222,8 +222,9 @@ fn resolve(
     Ok(target.name.clone().with_type_arguments(arguments))
 }
 
-/// Whether `argument` is a bare name of one of the owner's own type
-/// parameters that the owner's substitution gives no argument.
+/// Whether `argument` names, bare or at any depth of its own type arguments,
+/// one of the owner's own type parameters that the owner's substitution
+/// gives no argument.
 fn names_an_unsubstituted_parameter(argument: &TypeExpr, written: &Written<'_, '_>) -> bool {
     match &argument.kind {
         TypeExprKind::Named { name, type_args } if type_args.is_empty() => {
@@ -234,6 +235,9 @@ fn names_an_unsubstituted_parameter(argument: &TypeExpr, written: &Written<'_, '
                     .iter()
                     .any(|param| param.name == *name)
         }
+        TypeExprKind::Named { type_args, .. } => type_args
+            .iter()
+            .any(|nested| names_an_unsubstituted_parameter(nested, written)),
         _ => false,
     }
 }
