@@ -273,7 +273,7 @@ fn instance_path_flat_and_module_path() {
     let unspecialised: fn(&DefinitionName) -> DefinitionName = DefinitionName::unspecialised;
     let generic = flat.root().clone();
     let specialised = with_type_arguments(generic.clone(), vec![generic.clone()]);
-    assert_eq!(type_arguments(&specialised), &[generic.clone()]);
+    assert_eq!(type_arguments(&specialised), std::slice::from_ref(&generic));
     assert_eq!(unspecialised(&specialised), generic);
 }
 
