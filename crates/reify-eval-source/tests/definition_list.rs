@@ -6,10 +6,12 @@ use std::path::Path;
 use reify_ast::Declaration;
 use reify_compiler::parse_with_stdlib;
 use reify_compiler::stdlib_loader::stdlib_sources;
-use reify_core::{DefinitionName, DimensionVector, ModulePath, PathName, Severity, Type};
+use reify_core::{
+    DefinitionName, DiagnosticCode, DimensionVector, ModulePath, PathName, Severity, Type,
+};
 use reify_eval_source::{
-    DeclaredType, DefinitionList, MemberKind, SourceRefusal, TypeArgumentProblem,
-    UnresolvedTypeArgument, compile_entry,
+    DeclaredType, Definition, DefinitionList, Marks, Member, MemberKind, MemberTable, SourceOutput,
+    SourceRefusal, TypeArgumentProblem, UnresolvedTypeArgument, compile_entry, default_roots,
 };
 
 mod common;
@@ -427,4 +429,285 @@ structure def Assembly { sub b = Bearing<auto: Seal>() }
         .get(&entry_definition("Bearing"))
         .expect("the generic's own entry is still listed");
     assert!(bearing.marks.needs_type_arguments);
+}
+
+// ── specialisations ──────────────────────────────────────────────────────────
+
+/// The entry module's generic `generic` specialised by `arguments`.
+fn spec(generic: &str, arguments: Vec<DefinitionName>) -> DefinitionName {
+    entry_definition(generic).with_type_arguments(arguments)
+}
+
+fn listed<'o>(output: &'o SourceOutput, definition: &DefinitionName) -> &'o Definition {
+    output
+        .definitions
+        .get(definition)
+        .unwrap_or_else(|| panic!("{definition:?} is listed: {:?}", names(&output.definitions)))
+}
+
+fn member_named<'t>(table: &'t MemberTable, member: &str) -> &'t Member {
+    table
+        .iter()
+        .find(|written| written.name == Some(name(member)))
+        .unwrap_or_else(|| panic!("`{member}` is in the table: {table:#?}"))
+}
+
+fn braces_of<'t>(table: &'t MemberTable, sub: &str) -> &'t MemberTable {
+    member_named(table, sub)
+        .braces
+        .as_ref()
+        .unwrap_or_else(|| panic!("the sub `{sub}` has braces"))
+}
+
+fn structure(written: &str) -> DeclaredType {
+    DeclaredType::Value(Type::StructureRef(written.to_string()))
+}
+
+fn assert_no_error(output: &SourceOutput) {
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "no Error diagnostic: {errors:#?}");
+}
+
+const HOLDER_OF_A_SEAL: &str = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def Box { param k : Int = 0 }
+structure def Holder<S: Seal> {
+    param seal : S
+    param n : Int = 1
+    let same = seal
+    sub inner : Box { let kept : S = seal }
+}
+structure def Top {
+    sub h = Holder<GasketSeal>()
+    sub g : Holder<GasketSeal>
+    let through = h.seal
+}
+";
+
+#[test]
+fn a_written_type_argument_names_one_specialisation_with_its_types_substituted() {
+    let output = accepted(Path::new("holder.ri"), HOLDER_OF_A_SEAL);
+    let holder_gasket = spec("Holder", vec![entry_definition("GasketSeal")]);
+    let top = listed(&output, &entry_definition("Top"));
+    for sub in ["h", "g"] {
+        assert_eq!(
+            member_named(&top.members, sub).declared_type,
+            DeclaredType::Definition(holder_gasket.clone()),
+            "`Top.{sub}` names the specialisation"
+        );
+    }
+
+    let listed_names = names(&output.definitions);
+    let at: Vec<usize> = listed_names
+        .iter()
+        .enumerate()
+        .filter(|(_, listed)| **listed == holder_gasket)
+        .map(|(position, _)| position)
+        .collect();
+    assert_eq!(
+        at.len(),
+        1,
+        "one entry per specialisation: {listed_names:?}"
+    );
+    let last_declared = listed_names
+        .iter()
+        .rposition(|listed| listed.module().is_none() && listed.type_arguments().is_empty())
+        .expect("the entry file declares definitions");
+    assert!(
+        at[0] > last_declared,
+        "the specialisation follows the entry file's definitions: {listed_names:?}"
+    );
+
+    let specialised = listed(&output, &holder_gasket);
+    for cell in ["seal", "same"] {
+        assert_eq!(
+            member_named(&specialised.members, cell).declared_type,
+            structure("GasketSeal"),
+            "`{cell}` is typed by the type argument"
+        );
+    }
+    let n = member_named(&specialised.members, "n");
+    assert_eq!(n.declared_type, DeclaredType::Value(Type::Int));
+    assert!(n.unit.is_some(), "`n`'s default is a unit");
+    assert_eq!(
+        member_named(braces_of(&specialised.members, "inner"), "kept").declared_type,
+        structure("GasketSeal"),
+        "a braces `let` written with the type parameter is typed by the type argument"
+    );
+    assert_eq!(
+        specialised.marks,
+        Marks {
+            test: false,
+            needs_type_arguments: false,
+        }
+    );
+
+    let generic = listed(&output, &entry_definition("Holder"));
+    let type_param = DeclaredType::Value(Type::TypeParam("S".to_string()));
+    assert_eq!(
+        member_named(&generic.members, "seal").declared_type,
+        type_param
+    );
+    assert_eq!(
+        member_named(braces_of(&generic.members, "inner"), "kept").declared_type,
+        type_param
+    );
+
+    assert_eq!(
+        member_named(&top.members, "through").declared_type,
+        structure("GasketSeal"),
+        "the owner reads through the sub with the specialisation's types"
+    );
+    assert!(top.uses.contains(&holder_gasket), "{:?}", top.uses);
+    assert!(
+        top.uses.contains(&entry_definition("Holder")),
+        "{:?}",
+        top.uses
+    );
+    assert_eq!(
+        default_roots(&output.definitions),
+        vec![entry_definition("Top")]
+    );
+    assert_no_error(&output);
+}
+
+#[test]
+fn type_arguments_reach_through_an_outer_type_parameter_and_a_default() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def Holder<S: Seal> { param seal : S }
+structure def Outer<U: Seal> { sub h : Holder<U> }
+structure def Defaulted<S: Seal = GasketSeal> { param seal : S }
+structure def Top {
+    sub o : Outer<GasketSeal> { let s = h.seal }
+    sub d : Defaulted
+}
+";
+    let output = accepted(Path::new("outer.ri"), source);
+    let gasket = || entry_definition("GasketSeal");
+    let outer_gasket = spec("Outer", vec![gasket()]);
+    let holder_gasket = spec("Holder", vec![gasket()]);
+    let top = listed(&output, &entry_definition("Top"));
+    assert_eq!(
+        member_named(&top.members, "o").declared_type,
+        DeclaredType::Definition(outer_gasket.clone())
+    );
+    assert_eq!(
+        member_named(&listed(&output, &outer_gasket).members, "h").declared_type,
+        DeclaredType::Definition(holder_gasket.clone()),
+        "the outer argument reaches the inner sub's type argument"
+    );
+    listed(&output, &holder_gasket);
+    assert_eq!(
+        member_named(&listed(&output, &entry_definition("Outer")).members, "h").declared_type,
+        DeclaredType::Definition(entry_definition("Holder")),
+        "the generic's own entry names the inner generic as is"
+    );
+    assert_eq!(
+        member_named(braces_of(&top.members, "o"), "s").declared_type,
+        structure("GasketSeal"),
+        "a braces read through the target's own sub is typed through its specialisation"
+    );
+
+    let defaulted = spec("Defaulted", vec![gasket()]);
+    assert_eq!(
+        member_named(&top.members, "d").declared_type,
+        DeclaredType::Definition(defaulted.clone()),
+        "a missing argument is the parameter's default"
+    );
+    assert_eq!(
+        member_named(&listed(&output, &defaulted).members, "seal").declared_type,
+        structure("GasketSeal")
+    );
+    assert_no_error(&output);
+}
+
+/// The defect's reproducing test: the existing compile's monomorph of a
+/// resolved `auto` panicked the second output.
+#[test]
+fn a_resolved_auto_type_argument_names_the_compilers_choice() {
+    let single = "
+trait Seal {}
+structure def GraphiteSeal : Seal { param t : Length = 2mm }
+structure def Bearing<T: Seal> { param n : Int = 1 }
+structure def Assembly {
+    sub b = Bearing<auto: Seal>()
+    let m = b.n
+}
+";
+    let free = "
+trait Seal {}
+structure def GraphiteSeal : Seal { param t : Length = 2mm }
+structure def ORingSeal : Seal { param t : Length = 3mm }
+structure def Bearing<T: Seal> { param n : Int = 1 }
+structure def Loose { sub b = Bearing<auto(free): Seal>() }
+";
+    let bearing_graphite = spec("Bearing", vec![entry_definition("GraphiteSeal")]);
+    for (source, owner) in [(single, "Assembly"), (free, "Loose")] {
+        let output = accepted(Path::new("chosen.ri"), source);
+        let table = &listed(&output, &entry_definition(owner)).members;
+        assert_eq!(
+            member_named(table, "b").declared_type,
+            DeclaredType::Definition(bearing_graphite.clone()),
+            "`{owner}.b` names the compiler's choice"
+        );
+        listed(&output, &bearing_graphite);
+        if owner == "Assembly" {
+            assert_eq!(
+                member_named(table, "m").declared_type,
+                DeclaredType::Value(Type::Int)
+            );
+        }
+        assert_no_error(&output);
+    }
+}
+
+#[test]
+fn a_generics_recursion_with_no_guard_is_reported_once() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def L<T: Seal> { sub n : L<T> }
+structure def Top { sub l : L<GasketSeal> }
+";
+    let output = accepted(Path::new("recursing.ri"), source);
+    listed(&output, &spec("L", vec![entry_definition("GasketSeal")]));
+    let recursions: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::RecursiveSubWithoutGuard))
+        .collect();
+    assert_eq!(
+        recursions.len(),
+        1,
+        "one written sub, one report: {recursions:#?}"
+    );
+    assert!(
+        recursions[0].message.contains("`n`"),
+        "{}",
+        recursions[0].message
+    );
+}
+
+#[test]
+fn a_specialisation_is_never_a_default_root() {
+    let source = "
+trait Seal {}
+structure def A : Seal {}
+structure def H<S: Seal> { param n : Int = 1 }
+structure def G<T: Seal> { sub x : H<A> }
+";
+    let output = accepted(Path::new("never_root.ri"), source);
+    listed(&output, &spec("H", vec![entry_definition("A")]));
+    assert_eq!(
+        default_roots(&output.definitions),
+        vec![entry_definition("A")],
+        "rule D's fallback makes a root only of a definition the entry file declares"
+    );
 }
