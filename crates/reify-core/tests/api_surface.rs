@@ -266,6 +266,15 @@ fn instance_path_flat_and_module_path() {
     ));
     let via_module: InstancePathMod = flat.clone();
     assert_eq!(via_module, flat);
+
+    let with_type_arguments: fn(DefinitionName, Vec<DefinitionName>) -> DefinitionName =
+        DefinitionName::with_type_arguments;
+    let type_arguments: fn(&DefinitionName) -> &[DefinitionName] = DefinitionName::type_arguments;
+    let unspecialised: fn(&DefinitionName) -> DefinitionName = DefinitionName::unspecialised;
+    let generic = flat.root().clone();
+    let specialised = with_type_arguments(generic.clone(), vec![generic.clone()]);
+    assert_eq!(type_arguments(&specialised), &[generic.clone()]);
+    assert_eq!(unspecialised(&specialised), generic);
 }
 
 #[test]

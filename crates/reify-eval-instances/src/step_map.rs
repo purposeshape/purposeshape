@@ -285,7 +285,8 @@ mod tests {
     }
 
     fn definitions() -> Vec<DefinitionName> {
-        vec![in_entry("Plate"), qualified()]
+        let specialised = in_entry("Bearing").with_type_arguments(vec![in_entry("GraphiteSeal")]);
+        vec![in_entry("Plate"), qualified(), specialised]
     }
 
     const POSITIONS: [u64; 3] = [0, 1, 7];

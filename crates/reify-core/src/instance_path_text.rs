@@ -13,6 +13,12 @@ use crate::instance_path::{
 
 const MODULE_SEPARATOR: &str = "::";
 
+/// The brackets and separator of a specialisation's type arguments,
+/// `Name<Arg,Arg>`.
+const TYPE_ARGUMENTS_OPEN: char = '<';
+const TYPE_ARGUMENT_SEPARATOR: &str = ",";
+const TYPE_ARGUMENTS_CLOSE: &str = ">";
+
 /// The anchor word of a `connect`'s unknown, `connect[k]`.
 const CONNECT: &str = "connect";
 
@@ -84,7 +90,22 @@ fn write_definition(f: &mut fmt::Formatter<'_>, definition: &DefinitionName) -> 
         }
         f.write_str(MODULE_SEPARATOR)?;
     }
-    f.write_str(definition.name().as_str())
+    f.write_str(definition.name().as_str())?;
+    write_type_arguments(f, definition.type_arguments())
+}
+
+fn write_type_arguments(f: &mut fmt::Formatter<'_>, arguments: &[DefinitionName]) -> fmt::Result {
+    if arguments.is_empty() {
+        return Ok(());
+    }
+    f.write_char(TYPE_ARGUMENTS_OPEN)?;
+    for (position, argument) in arguments.iter().enumerate() {
+        if position > 0 {
+            f.write_str(TYPE_ARGUMENT_SEPARATOR)?;
+        }
+        write_definition(f, argument)?;
+    }
+    f.write_str(TYPE_ARGUMENTS_CLOSE)
 }
 
 fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
@@ -327,10 +348,17 @@ impl<'t> Parser<'t> {
     }
 
     /// A definition's dotted run: a module and a definition when `::`
-    /// follows it, else a definition and the members after it.
+    /// follows it, else a definition and the members after it. Type
+    /// arguments follow the definition's name directly; in the entry
+    /// module's form they end the definition, so no member is read after
+    /// them.
     fn definition_and_members(&mut self) -> Parsed<(DefinitionName, Vec<PathName>)> {
         let start = self.at;
         let first = self.name()?;
+        if self.type_arguments_follow() {
+            let definition = self.specialised(DefinitionName::new(None, first))?;
+            return Ok((definition, Vec::new()));
+        }
         let mut rest = Vec::new();
         while self.eat(".") {
             rest.push(self.name()?);
@@ -342,18 +370,46 @@ impl<'t> Parser<'t> {
         let module = ModuleName::new(segments)
             .map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))?;
         let definition = DefinitionName::new(Some(module), self.name()?);
+        if self.type_arguments_follow() {
+            return Ok((self.specialised(definition)?, Vec::new()));
+        }
         Ok((definition, Vec::new()))
     }
 
-    fn definition(&mut self) -> Parsed<DefinitionName> {
+    fn type_arguments_follow(&self) -> bool {
+        self.peek() == Some(TYPE_ARGUMENTS_OPEN)
+    }
+
+    /// `generic` specialised by the type arguments that follow: at least
+    /// one, each a definition with no members.
+    fn specialised(&mut self, generic: DefinitionName) -> Parsed<DefinitionName> {
+        self.at += TYPE_ARGUMENTS_OPEN.len_utf8();
+        let mut arguments = vec![self.definition(TYPE_ARGUMENTS_CLOSE)?];
+        while self.eat(TYPE_ARGUMENT_SEPARATOR) {
+            arguments.push(self.definition(TYPE_ARGUMENTS_CLOSE)?);
+        }
+        self.expect(TYPE_ARGUMENTS_CLOSE)?;
+        Ok(generic.with_type_arguments(arguments))
+    }
+
+    /// A definition with no members after it, where `closer` is what is
+    /// expected in place of a member.
+    fn definition(&mut self, closer: &'static str) -> Parsed<DefinitionName> {
         let start = self.at;
         let (definition, members) = self.definition_and_members()?;
         if members.is_empty() {
             Ok(definition)
         } else {
             let first_dot = start + definition.name().as_str().len();
-            Err(PathTextError::at(first_dot, PathTextProblem::Expected("]")))
+            Err(PathTextError::at(
+                first_dot,
+                PathTextProblem::Expected(closer),
+            ))
         }
+    }
+
+    fn defs_definition(&mut self) -> Parsed<DefinitionName> {
+        self.definition("]")
     }
 
     fn steps(&mut self, mut path: InstancePath) -> Parsed<InstancePath> {
@@ -398,7 +454,7 @@ impl<'t> Parser<'t> {
         Ok(match self.word()? {
             Word::Summary => PathStep::Summary,
             Word::AsValue => PathStep::AsValue,
-            Word::Defs => PathStep::Defs(self.bracketed(Self::definition)?),
+            Word::Defs => PathStep::Defs(self.bracketed(Self::defs_definition)?),
             Word::Constraint => PathStep::Constraint(self.bracketed(Self::number)?),
             Word::Braces => PathStep::Braces,
             Word::Purpose => PathStep::Purpose(self.bracketed(Self::number)?),

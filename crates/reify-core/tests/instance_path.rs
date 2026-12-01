@@ -282,7 +282,9 @@ fn a_specialisation_is_its_definition_with_type_arguments_in_order() {
     assert_ne!(bearing.clone().with_type_arguments(reversed), specialised);
 
     let coupling = DefinitionName::new(Some(lib()), name("Coupling"));
-    let in_lib = coupling.clone().with_type_arguments(vec![entry("Prismatic")]);
+    let in_lib = coupling
+        .clone()
+        .with_type_arguments(vec![entry("Prismatic")]);
     assert_eq!(in_lib.unspecialised(), coupling);
     assert_eq!(in_lib.unspecialised().module(), Some(&lib()));
 }
