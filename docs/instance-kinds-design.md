@@ -741,7 +741,7 @@ Each of these is a property over every expression or every file. Each of the thr
 
 **D. The default roots, exactly.** **Built 2026-11-30** by leaf ξ (#10658), as the PRD's sections 5.2 and 5.8 record.
 
-- The candidates are the entry file's definitions. An imported definition is never a root.
+- The candidates are the entry file's definitions. An imported definition is never a root, and neither is a specialisation of a generic definition: it is no declaration the entry file writes.
 - A definition uses another when its member table names the other as a sub's type, a collection element's type, or the type of a member, written or inferred, or a type inside one (a type argument); or when a unit of its members constructs the other, a constructor in a lambda written in a member's expression included.
 - A function's or a purpose's body is not walked, so a definition constructed only inside one stays a root. A constructor call counts where the second output builds the member's unit.
 - A group is the definitions that reach one another through uses. A group is used when a definition outside it, other than a test, uses one of its members; a use within the group, a definition's use of itself included, does not.
@@ -752,11 +752,9 @@ Each of these is a property over every expression or every file. Each of the thr
 The entries that decide it:
 
 - Thirteen pass at ξ (#10658). Nine are the roots-only ones: `roots/collection-element-type-counts-as-use`, `roots/constructor-call-counts-as-use`, `roots/function-body-construction-does-not-count-as-use`, `roots/file-of-only-tests-has-no-root`, `roots/mutually-typed-pair-are-both-roots`, `roots/imported-definitions-are-never-roots`, `roots/test-use-through-function-does-not-count`, `roots/member-type-and-type-argument-count-as-uses` and `roots/constructor-in-member-lambda-counts-as-use`. Four more run at ξ because η (#10646) landed first: `roots/a-sub-type-use-removes-default-root`, `roots/root-parameter-without-default-is-undefined`, `roots/test-definitions-and-test-uses-ignored` and `roots/unrelated-definitions-are-each-a-root`.
-- The rest run as their sibling lands: `roots/recursive-groups-judged-as-one` with θ₁ (#10647); `roots/inferred-member-type-from-function-counts-as-use` with κ₂ (#10651) and κ₃ (#10652); `roots/construction-in-purpose-body-does-not-count` with ν (#10657); `roots/generic-without-type-default-is-not-root` and `roots/generic-only-file-has-no-root` with π (#10660).
+- The rest run as their sibling lands: `roots/recursive-groups-judged-as-one` with θ₁ (#10647); `roots/inferred-member-type-from-function-counts-as-use` with κ₂ (#10651) and κ₃ (#10652); `roots/construction-in-purpose-body-does-not-count` with ν (#10657). `roots/generic-without-type-default-is-not-root` and `roots/generic-only-file-has-no-root` pass at π (#10660), which built the word `generic` they need.
 
 `paths/constraint-identity-is-its-position` also first runs at ξ, since it needs `roots`, but it tests a constraint's identity and decides no clause of this rule.
-
-*Open:* the fallback's one entry, `roots/generic-only-file-has-no-root`, waits on π (#10660).
 
 **E. One name declared under several guards.**
 
@@ -778,6 +776,7 @@ A path is a root, then a flat sequence of steps, and any step may follow any oth
 | The instance's summary | `/summary` | `Asm.b/summary` |
 | The instance read as a value | `/as-value` | `Asm.a/as-value` |
 | A definition's member table, named as a root is | `/defs[root]` | `Asm/defs[Plate]`, `Asm/defs[lib::Motor]` |
+| A root or `/defs` step that is a specialisation of a generic definition | the name, then `<`, each type argument's own text separated by `,`, then `>` | `Asm/defs[Bearing<GraphiteSeal>]`, `std.kinematic::Coupling<std.kinematic::Prismatic>` |
 | The `k`th constraint that gives a verdict; a `forall` block's constraint for one element adds an element step | `/constraint[k]` | `Asm.b/constraint[0]`, `Asm/constraint[1][3]` |
 | What is written in a sub's braces, followed by the step to a constraint, a `let` or a guard there | `/braces` | `Rig.motor/braces/constraint[0]`, `Asm.s/braces.zz`, `Asm.p/braces/guard[0]` |
 | The `k`th applied purpose | `/purpose[k]` | `Asm/purpose[0]/constraint[0]` |
@@ -803,11 +802,11 @@ An unknown's site is an anchor, then at least one segment:
 | Segment: the anchor sub's placement | `/at` | `Asm/auto[a/at]` |
 
 - A key is written in quotes. Inside it `\"` is a quote and `\\` a backslash, and there is no other escape: `Asm.k["say \"hi\" \\ bye"]`. A `]`, a dot or a slash inside a key is plain text: `Asm.ducts["a.b/c]"].area`. A member anchor's element is only ever a key, so `connect[0]` is always a `connect`.
-- Numbers are plain decimal, with no sign and no leading zero, and fit in 64 bits. There is no whitespace anywhere. The parser accepts only this text, so printing a path and parsing its text give each other back exactly.
+- Numbers are plain decimal, with no sign and no leading zero, and fit in 64 bits. There is no whitespace anywhere, a type argument list included, and the list is never empty. The parser accepts only this text, so printing a path and parsing its text give each other back exactly.
 - Two rules make the text one-to-one. No element step comes directly after a bare `/made` or `/open`: the made list's instances are named by their chain, and an opened value is an instance, not a collection, so `/made[0]` is always a made instance. The placement's unknown is `/auto[name/at]`, not the starting form's `/auto[name.at]`, because `at` can also be the name of an argument.
 - A member named like a fixed child is written after a dot, so `Asm.summary.area` is a member and `Asm/summary` the summary; `Asm.braces.x` is a member's member and `Asm/braces.x` a `let` in braces. No word is reserved: `at` and `connect` are valid names.
 - The steps are a free sequence, not a grammar of which step may follow which, because `Bracket/purpose[0]/constraint[0]/made[0]/constraint[0]` names a constraint of an instance made under a constraint (`purposes/instance-made-in-purpose-constraint-does-not-bear`).
-- Decided by building: the round trip over generated paths and `scenario_h1` in `crates/reify-core/tests/instance_path_text.rs`, and every path of the corpus parsed at load. The entries that decided it: `paths/path-text-round-trips-one-to-one` (a key holding a dot, a slash and `]`; a sub named `summary`), `paths/unnamed-steps-name-their-nodes`, `paths/keyed-entry-autos-have-distinct-paths`, `paths/mid-expression-opens-numbered-by-member-read`, `paths/made-open-as-value-paths`, `paths/constraint-braces-purpose-paths-by-position`, `paths/braces-guard-and-definition-guard-distinct-paths` and `purposes/instance-made-in-purpose-constraint-does-not-bear`.
+- Decided by building: the round trip over generated paths and `scenario_h1` in `crates/reify-core/tests/instance_path_text.rs`, and every path of the corpus parsed at load. The entries that decided it: `paths/path-text-round-trips-one-to-one` (a key holding a dot, a slash and `]`; a sub named `summary`), `paths/unnamed-steps-name-their-nodes`, `paths/keyed-entry-autos-have-distinct-paths`, `paths/mid-expression-opens-numbered-by-member-read`, `paths/made-open-as-value-paths`, `paths/constraint-braces-purpose-paths-by-position`, `paths/braces-guard-and-definition-guard-distinct-paths` and `purposes/instance-made-in-purpose-constraint-does-not-bear`. π (#10660) added a specialisation's type arguments, decided by the same round trip over generated paths that draw them.
 - The type is `crates/reify-core/src/instance_path.rs`; its text, both ways, is `crates/reify-core/src/instance_path_text.rs`.
 
 **G. The parameter row's control.** Settled by Leo on 2026-11-26 and moved to Part 9. What remains to settle by building: the refusals at the edges (an element of a list, which has no arguments of its own until task 5482; an imported definition; a unit that cannot be written back exactly; an argument assigned under a guard in the braces) and the positions the parser must keep to add an argument.
