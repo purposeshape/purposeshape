@@ -881,3 +881,24 @@ structure def Top { sub l : L<GasketSeal> }
         recursions[0].message
     );
 }
+
+#[test]
+fn a_recursion_through_a_specialisations_unresolved_sub_is_reported() {
+    let source = "
+trait Seal {}
+structure def C : Seal {}
+structure def Wrap<T: Seal> : Seal { param n : Int = 1 }
+structure def A { sub b : B<C> }
+structure def B<T: Seal> { sub x : H<Wrap<T>> }
+structure def H<U: Seal> { sub y : A }
+";
+    let output = accepted(Path::new("closed_through_an_unresolved_sub.ri"), source);
+    let recursions = coded(&output, DiagnosticCode::RecursiveSubWithoutGuard);
+    assert_eq!(recursions.len(), 3, "{recursions:#?}");
+    for sub in ["`b`", "`x`", "`y`"] {
+        assert!(
+            recursions.iter().any(|d| d.message.contains(sub)),
+            "the cycle A -> B<C> -> H -> A reports {sub}: {recursions:#?}"
+        );
+    }
+}
