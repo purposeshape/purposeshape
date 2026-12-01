@@ -24,6 +24,7 @@ mod program_modules;
 mod recursion;
 mod reference_table;
 mod refusal;
+mod specialisation;
 mod stdlib_modules;
 mod type_arguments;
 mod unit;

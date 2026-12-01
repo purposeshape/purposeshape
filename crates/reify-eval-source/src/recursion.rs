@@ -5,7 +5,9 @@
 //! Only that case is built. The existing compile's further checks of a
 //! guarded recursion (termination.rs: that its guard reads an `Int` or `Bool`
 //! parameter, and that the sub's arguments decrement it) are not, and
-//! collections are not edges here (ι, #10649).
+//! collections are not edges here (ι, #10649). A generic's sub is written
+//! once but is an edge of the generic and of each specialisation; it is
+//! reported once.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,8 +41,11 @@ pub(crate) fn report_unguarded<'e>(
             .or_default()
             .push(&edge.target);
     }
+    let mut reported: HashSet<(DefinitionName, SourceSpan)> = HashSet::new();
     for edge in edges.iter().filter(|edge| !edge.guarded) {
-        if reaches(&targets, &edge.target, &edge.declarer) {
+        if reaches(&targets, &edge.target, &edge.declarer)
+            && reported.insert((edge.declarer.unspecialised(), edge.span))
+        {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "recursive sub `{}` has no termination condition: add a where clause \

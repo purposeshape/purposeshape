@@ -13,7 +13,8 @@ use reify_compiler::{
     SourceUnitNames, TopologyTemplate,
 };
 use reify_core::{
-    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, PathName, SourceSpan, Type,
+    DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, PathName,
+    SourceSpan, Type,
 };
 
 use crate::braces::{self, WrittenLet};
@@ -24,9 +25,10 @@ use crate::guard::{self, BracesGuards, Guard};
 use crate::inherited_members::inherited_members;
 use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
-use crate::module_context::{ModuleContext, ModuleSet, identifier};
+use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
 use crate::recursion::SubEdge;
-use crate::type_arguments::{self, UnresolvedTypeArgument};
+use crate::specialisation::Substitution;
+use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument, written_target};
 use crate::unit::{self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
 
@@ -182,16 +184,21 @@ pub(crate) struct LoweredTable {
     pub(crate) type_arguments: Vec<DefinitionName>,
     /// Its single subs whose definition resolves, in table order.
     pub(crate) sub_edges: Vec<SubEdge>,
+    /// The specialisations its subs name, in table order.
+    pub(crate) specialisations: Vec<DefinitionName>,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
-/// template is `template`: the members it inherits from the traits it
-/// conforms to, except one whose name its own body declares, which its own
-/// member stands for; then its own. Each unit is compiled as its member is
-/// lowered, so the units are in table order.
+/// template is `template`, with its type parameters as `substitution` gives
+/// them: the members it inherits from the traits it conforms to, except one
+/// whose name its own body declares, which its own member stands for; then
+/// its own. Each unit is compiled as its member is lowered, so the units are
+/// in table order. Every sub it writes resolves first, so its scope reads
+/// each through the definition the sub instantiates.
 pub(crate) fn lower_definition<'p, 'm>(
     definition: &DefinitionBody<'_>,
     template: &TopologyTemplate,
+    substitution: &Substitution,
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -203,11 +210,27 @@ pub(crate) fn lower_definition<'p, 'm>(
         modules,
         diagnostics,
     );
-    let names = DefinitionNames::own(template, module);
+    let inherited_subs = inherited
+        .iter()
+        .flat_map(|member| subs_written(member.decl).map(|sub| (sub, member.declared_in)));
+    let own_subs = definition
+        .members
+        .iter()
+        .flat_map(subs_written)
+        .map(|sub| (sub, module));
+    let subs = ResolvedSubs::of(
+        inherited_subs.chain(own_subs),
+        template,
+        substitution,
+        modules,
+    );
+    let names = DefinitionNames::own(template, module, &subs);
     let scope = names.scope();
     let mut lowering = Lowering {
         definition: definition.name,
         template,
+        substitution,
+        subs: &subs,
         names: &names,
         scope: &scope,
         modules,
@@ -215,6 +238,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         next_guard: 0,
         type_arguments: Vec::new(),
         sub_edges: Vec::new(),
+        specialisations: Vec::new(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -249,6 +273,21 @@ pub(crate) fn lower_definition<'p, 'm>(
         pending: lowering.units.into_pending(),
         type_arguments: lowering.type_arguments,
         sub_edges: lowering.sub_edges,
+        specialisations: lowering.specialisations,
+    }
+}
+
+/// The subs `decl` writes: itself, or those its branches hold, at any depth.
+/// A sub's braces hold none (PRD 5.7).
+fn subs_written(decl: &MemberDecl) -> Box<dyn Iterator<Item = &SubDecl> + '_> {
+    match decl {
+        MemberDecl::Sub(sub) => Box::new(std::iter::once(sub)),
+        _ => Box::new(
+            held_branches(decl)
+                .into_iter()
+                .flatten()
+                .flat_map(subs_written),
+        ),
     }
 }
 
@@ -384,6 +423,10 @@ impl WrittenMember {
 struct Lowering<'l> {
     definition: &'l DefinitionName,
     template: &'l TopologyTemplate,
+    /// The definition's type parameters, with the arguments its name gives.
+    substitution: &'l Substitution,
+    /// What each sub the definition writes resolves to.
+    subs: &'l ResolvedSubs<'l>,
     /// What `scope` is built on.
     names: &'l DefinitionNames<'l, 'l>,
     /// The scope the definition's expressions compile in.
@@ -395,10 +438,11 @@ struct Lowering<'l> {
     next_guard: u64,
     type_arguments: Vec<DefinitionName>,
     sub_edges: Vec<SubEdge>,
+    specialisations: Vec<DefinitionName>,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
-impl Lowering<'_> {
+impl<'l> Lowering<'l> {
     fn table(&mut self, members: &[MemberDecl], written: &WrittenIn<'_, '_>) -> MemberTable {
         MemberTable {
             members: members
@@ -471,7 +515,7 @@ impl Lowering<'_> {
         let (arguments, braces) = match decl {
             _ if rejected => (Vec::new(), None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
-                self.single_sub(sub, &form.declared_type, written, own)
+                self.single_sub(sub, written, own)
             }
             _ => (self.arguments(decl, own), None),
         };
@@ -572,30 +616,36 @@ impl Lowering<'_> {
     /// [`DefinitionNames::braces`] binds them. Their units compile only when
     /// the sub's do, which `own` gives the scope of; none do for braces whose
     /// names no one scope can bind (follow-up ticket
-    /// tkt_0RXKX0G9N84TZGTR6B82TDJZJS). A sub of `declared` type whose type
-    /// argument gives no definition has no target to read them against.
+    /// tkt_0RXKX0G9N84TZGTR6B82TDJZJS). The target is the definition the sub
+    /// instantiates, a specialisation's included; a sub whose type argument
+    /// gives no definition has none to read them against.
     fn single_sub(
         &mut self,
         sub: &SubDecl,
-        declared: &DeclaredType,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> (Vec<Argument>, Option<MemberTable>) {
-        let target = match declared {
-            DeclaredType::UnresolvedTypeArgument(_) => None,
-            _ => written.names.sub_target(&sub.structure_name),
-        };
+        let target = self.subs.target(sub.span, &sub.name).and_then(Result::ok);
         let parameters = target.as_ref().map(|target| target.template);
         let parameter_type = |parameter: &str| {
             parameters
                 .and_then(|template| template_cell_type(template, parameter))
                 .filter(|ty| **ty != Type::Error)
         };
-        let braces_names = target.as_ref().and_then(|target| {
-            let declaring = self.modules.module(target.name.module())?;
-            let names = DefinitionNames::braces(target, declaring, self.template, written.names)?;
-            Some((target, names))
-        });
+        let target_subs = target
+            .as_ref()
+            .and_then(|target| self.subs_of_target(target));
+        let declaring = target
+            .as_ref()
+            .and_then(|target| self.modules.module(target.name.module()));
+        let braces_names = match (&target, declaring, &target_subs) {
+            (Some(target), Some(declaring), Some(target_subs)) => {
+                let writer = (self.template, self.subs);
+                DefinitionNames::braces(target, declaring, writer, written.names, target_subs)
+                    .map(|names| (target, names))
+            }
+            _ => None,
+        };
         let written_lets = braces::written_lets(sub.body.as_deref().unwrap_or_default());
         if let Some(target) = &target {
             self.diagnostics
@@ -647,9 +697,42 @@ impl Lowering<'_> {
         (arguments, braces)
     }
 
+    /// What each sub `target`'s own body writes resolves to, over the type
+    /// arguments its name gives: the subs a braces read through the target's
+    /// members walks into. `None` when the program declares no body for it.
+    fn subs_of_target(&self, target: &SubTarget<'_>) -> Option<ResolvedSubs<'l>> {
+        let declaring = self.modules.module(target.name.module())?;
+        let written = target.name.name().as_str();
+        let (bounds, members) = declaring.own_body(written)?;
+        let generic = declaring.own_template(written)?;
+        let substitution = Substitution::of(&target.name, generic, self.modules);
+        let reported_where_lowered = &mut Vec::new();
+        let inherited = inherited_members(
+            &target.name,
+            bounds,
+            declaring,
+            self.modules,
+            reported_where_lowered,
+        );
+        let inherited_subs = inherited
+            .iter()
+            .flat_map(|member| subs_written(member.decl).map(|sub| (sub, member.declared_in)));
+        let own_subs = members
+            .iter()
+            .flat_map(subs_written)
+            .map(|sub| (sub, declaring));
+        Some(ResolvedSubs::of(
+            inherited_subs.chain(own_subs),
+            target.template,
+            &substitution,
+            self.modules,
+        ))
+    }
+
     /// How each of `lets`, the `let`s the braces of `sub`, written here,
     /// write, is typed. A typed `let`'s is its written type, resolved in the
-    /// writer's text with the writer's type parameters; an untyped one's is
+    /// writer's text with the writer's type parameters, then substituted
+    /// with the arguments the writer's name gives them; an untyped one's is
     /// its value's, compiled once in `target_scope`, in dependency order over
     /// the untyped `let`s its value names, and it has none when no scope
     /// binds the braces' names.
@@ -665,11 +748,13 @@ impl Lowering<'_> {
             .type_params
             .iter()
             .map(|param| param.name.clone())
+            .chain(self.substitution.parameters().map(str::to_string))
             .collect();
         let braces = braces_let_types::WrittenBraces {
             sub: &sub.name,
             text: written.names,
             type_params: &type_params,
+            substitution: self.substitution,
             scopes: target_scope.map(|target| (target, self.scope)),
         };
         braces_let_types::of(lets, &braces, self.diagnostics)
@@ -738,7 +823,7 @@ impl Lowering<'_> {
                 for argument in &sub.type_args {
                     definitions_named(argument, written.names, &mut self.type_arguments);
                 }
-                WrittenMember::new(self.sub_definition(sub, written.names))
+                WrittenMember::new(self.sub_definition(sub))
             }
             MemberDecl::GuardedGroup(_) => self.group(decl, MemberKind::GuardedGroup, written),
             MemberDecl::MatchArmDeclGroup(_) => self.group(decl, MemberKind::MatchGroup, written),
@@ -824,31 +909,20 @@ impl Lowering<'_> {
         WrittenMember::new(declared_type).with_unit(OwnUnit::Compiled(Box::new(compiled)))
     }
 
-    /// The definition `sub`, written in a body of the module `names`,
-    /// instantiates: a keyed sub's element, else its written target; for a
-    /// generic one, as its type arguments give it. An argument that gives no
-    /// definition is the sub's outcome, not a diagnostic.
-    fn sub_definition(&mut self, sub: &SubDecl, names: &ModuleContext<'_>) -> DeclaredType {
-        let element = if sub.keyed_members.is_empty() {
-            sub.structure_name.as_str()
-        } else {
-            keyed_element(sub).unwrap_or(sub.structure_name.as_str())
-        };
-        match names.sub_target(element) {
-            Some(target) if target.template.type_params.is_empty() => {
+    /// The definition `sub` instantiates: a keyed sub's element, else its
+    /// written target; for a generic one, the specialisation its type
+    /// arguments give. An argument that gives no definition is the sub's
+    /// outcome, not a diagnostic.
+    fn sub_definition(&mut self, sub: &SubDecl) -> DeclaredType {
+        let element = written_target(sub);
+        match self.subs.target(sub.span, &sub.name) {
+            Some(Ok(target)) => {
+                if !target.name.type_arguments().is_empty() {
+                    self.specialisations.push(target.name.clone());
+                }
                 DeclaredType::Definition(target.name)
             }
-            Some(target) => match type_arguments::resolve(
-                type_arguments::written_arguments(sub),
-                sub.span,
-                &target,
-                self.template,
-                names,
-                self.modules,
-            ) {
-                Ok(specialisation) => DeclaredType::Definition(specialisation.unspecialised()),
-                Err(unresolved) => DeclaredType::UnresolvedTypeArgument(unresolved),
-            },
+            Some(Err(unresolved)) => DeclaredType::UnresolvedTypeArgument(unresolved.clone()),
             None => {
                 self.report(
                     DiagnosticCode::UnknownSubStructure,
@@ -864,7 +938,7 @@ impl Lowering<'_> {
     }
 
     fn report(&mut self, code: DiagnosticCode, message: String, span: SourceSpan) {
-        let definition = self.definition.name().as_str();
+        let definition = InstancePath::new(self.definition.clone());
         self.diagnostics.push(
             Diagnostic::error(format!("in `{definition}`: {message}"))
                 .with_code(code)
@@ -1048,13 +1122,5 @@ fn definitions_named(
             definitions_named(return_type, names, into);
         }
         TypeExprKind::IntegerLiteral(_) | TypeExprKind::Auto { .. } => {}
-    }
-}
-
-/// The element a keyed sub `name : Keyed<Element>` holds.
-fn keyed_element(sub: &SubDecl) -> Option<&str> {
-    match &sub.type_args.first()?.kind {
-        TypeExprKind::Named { name, .. } => Some(name),
-        _ => None,
     }
 }

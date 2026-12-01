@@ -20,6 +20,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Type};
 use crate::braces::{self, WrittenLet};
 use crate::local_scope::LocalScope;
 use crate::module_context::ModuleContext;
+use crate::specialisation::Substitution;
 
 /// The braces whose `let`s are typed, and what types them.
 pub(crate) struct WrittenBraces<'a, 'm> {
@@ -29,6 +30,9 @@ pub(crate) struct WrittenBraces<'a, 'm> {
     pub(crate) text: &'a ModuleContext<'m>,
     /// The writer's type parameters.
     pub(crate) type_params: &'a HashSet<String>,
+    /// The arguments the writer's name gives its type parameters, which a
+    /// written type is substituted with.
+    pub(crate) substitution: &'a Substitution,
     /// The scopes of the sub's definition and of the writer, which bind the
     /// braces' names; `None` where no scope binds them, and an untyped `let`
     /// then has no type.
@@ -101,7 +105,7 @@ pub(crate) fn of<'d>(
                     .text
                     .written_types()
                     .resolve(type_expr, braces.type_params)
-                    .unwrap_or(Type::Error),
+                    .map_or(Type::Error, |ty| braces.substitution.substitute(&ty)),
             ))
         })
         .collect();

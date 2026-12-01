@@ -1,12 +1,15 @@
 //! What a sub's written type arguments give its target: the specialisation of
 //! a generic definition they name, or the argument that names none.
 
+use std::collections::HashMap;
+
 use reify_ast::{SubDecl, TypeExpr, TypeExprKind};
 use reify_compiler::TopologyTemplate;
 use reify_core::{DefinitionName, SourceSpan, Type};
 use reify_ir::TypeParam;
 
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget};
+use crate::specialisation::Substitution;
 
 /// A type argument of a sub whose target is generic that gives no
 /// definition: the sub instantiates nothing.
@@ -31,10 +34,131 @@ pub enum TypeArgumentProblem {
     NotADefinition,
 }
 
+/// What each sub of one definition's body resolves to, and the specialised
+/// templates of the specialisations they name, which it owns.
+pub(crate) struct ResolvedSubs<'m> {
+    specialised: Vec<(DefinitionName, TopologyTemplate)>,
+    by_sub: HashMap<(SourceSpan, String), Resolution<'m>>,
+}
+
+enum Resolution<'m> {
+    /// A definition with no type parameters, or a generic one written over
+    /// the owner's own type parameters.
+    Target(SubTarget<'m>),
+    /// The specialisation at this position of `specialised`.
+    Specialised(usize),
+    Unresolved(UnresolvedTypeArgument),
+}
+
+impl<'m> ResolvedSubs<'m> {
+    /// What each of `subs`, each written in its module in a body of the
+    /// definition whose existing-compile template is `owner` and whose type
+    /// parameters `substitution` gives, resolves to. A sub whose written
+    /// target binds to no definition is absent.
+    pub(crate) fn of<'s>(
+        subs: impl IntoIterator<Item = (&'s SubDecl, &'s ModuleContext<'m>)>,
+        owner: &TopologyTemplate,
+        substitution: &Substitution,
+        modules: &ModuleSet<'_, 'm>,
+    ) -> Self
+    where
+        'm: 's,
+    {
+        let mut resolved = Self {
+            specialised: Vec::new(),
+            by_sub: HashMap::new(),
+        };
+        for (sub, module) in subs {
+            let Some(target) = module.sub_target(written_target(sub)) else {
+                continue;
+            };
+            let resolution = if target.template.type_params.is_empty() {
+                Resolution::Target(target)
+            } else {
+                let written = Written {
+                    arguments: written_arguments(sub),
+                    span: sub.span,
+                    owner,
+                    substitution,
+                    module,
+                };
+                match resolve(&written, &target, modules) {
+                    Err(unresolved) => Resolution::Unresolved(unresolved),
+                    Ok(name) if name.type_arguments().is_empty() => Resolution::Target(target),
+                    Ok(name) => {
+                        Resolution::Specialised(resolved.specialised_at(name, &target, modules))
+                    }
+                }
+            };
+            resolved
+                .by_sub
+                .insert((sub.span, sub.name.clone()), resolution);
+        }
+        resolved
+    }
+
+    /// The position in `specialised` of `name`, which specialises `generic`,
+    /// building its template the first time it is named.
+    fn specialised_at(
+        &mut self,
+        name: DefinitionName,
+        generic: &SubTarget<'m>,
+        modules: &ModuleSet<'_, 'm>,
+    ) -> usize {
+        if let Some(at) = self
+            .specialised
+            .iter()
+            .position(|(built, _)| *built == name)
+        {
+            return at;
+        }
+        let template =
+            Substitution::of(&name, generic.template, modules).template(generic.template);
+        self.specialised.push((name, template));
+        self.specialised.len() - 1
+    }
+
+    /// What the sub `name` written at `span` resolves to: the definition it
+    /// instantiates with its template, or the type argument that gives
+    /// none; `None` when its written target binds to no definition.
+    pub(crate) fn target(
+        &self,
+        span: SourceSpan,
+        name: &str,
+    ) -> Option<Result<SubTarget<'_>, &UnresolvedTypeArgument>> {
+        Some(match self.by_sub.get(&(span, name.to_string()))? {
+            Resolution::Target(target) => Ok(SubTarget {
+                name: target.name.clone(),
+                template: target.template,
+            }),
+            Resolution::Specialised(at) => {
+                let (name, template) = &self.specialised[*at];
+                Ok(SubTarget {
+                    name: name.clone(),
+                    template,
+                })
+            }
+            Resolution::Unresolved(unresolved) => Err(unresolved),
+        })
+    }
+}
+
+/// The name a sub's target is written as: a keyed sub's element, written as
+/// its first type argument, else its written target.
+pub(crate) fn written_target(sub: &SubDecl) -> &str {
+    if sub.keyed_members.is_empty() {
+        return &sub.structure_name;
+    }
+    match sub.type_args.first().map(|element| &element.kind) {
+        Some(TypeExprKind::Named { name, .. }) => name,
+        _ => &sub.structure_name,
+    }
+}
+
 /// The type arguments written for `sub`'s target. A keyed sub's target is its
-/// element, written as its first type argument, so they are the element's
-/// own; a list sub's element is written as its target, so it has none.
-pub(crate) fn written_arguments(sub: &SubDecl) -> &[TypeExpr] {
+/// element, so they are the element's own; a list sub's element is written
+/// as its target, so it has none.
+fn written_arguments(sub: &SubDecl) -> &[TypeExpr] {
     if sub.keyed_members.is_empty() {
         return &sub.type_args;
     }
@@ -44,41 +168,50 @@ pub(crate) fn written_arguments(sub: &SubDecl) -> &[TypeExpr] {
     }
 }
 
-/// What the type arguments `written` for the sub at `span`, written in
-/// `module` in a body of the definition whose existing-compile template is
-/// `owner`, give its generic `target`: the target specialised by one
-/// definition per type parameter, in order, or the first argument that gives
-/// none. A sub written over the owner's own type parameters is the target
-/// itself, as the generic's own entry names it.
-pub(crate) fn resolve(
-    written: &[TypeExpr],
+/// The type arguments written for one sub, and where: at `span`, in
+/// `module`, in a body of the definition whose existing-compile template is
+/// `owner` and whose type parameters `substitution` gives.
+struct Written<'w, 'm> {
+    arguments: &'w [TypeExpr],
     span: SourceSpan,
+    owner: &'w TopologyTemplate,
+    substitution: &'w Substitution,
+    module: &'w ModuleContext<'m>,
+}
+
+/// What `written` gives its generic `target`: the target specialised by one
+/// definition per type parameter, in order, or the first argument that gives
+/// none. A sub written over the owner's own type parameters, which no
+/// substitution gives, is the target itself, as the generic's own entry
+/// names it.
+fn resolve(
+    written: &Written<'_, '_>,
     target: &SubTarget<'_>,
-    owner: &TopologyTemplate,
-    module: &ModuleContext<'_>,
     modules: &ModuleSet<'_, '_>,
 ) -> Result<DefinitionName, UnresolvedTypeArgument> {
     if written
+        .arguments
         .iter()
-        .any(|argument| names_a_parameter_of(argument, owner))
+        .any(|argument| names_an_unsubstituted_parameter(argument, written))
     {
         return Ok(target.name.clone());
     }
     let parameters = &target.template.type_params;
-    let arguments = (0..parameters.len().max(written.len()))
+    let arguments = (0..parameters.len().max(written.arguments.len()))
         .map(|position| {
-            let argument =
-                match (parameters.get(position), written.get(position)) {
-                    (None, _) => Err(TypeArgumentProblem::NotADefinition),
-                    (Some(_), Some(argument)) => match &argument.kind {
-                        TypeExprKind::Auto { .. } => chosen(owner, span, position, module)
-                            .ok_or(TypeArgumentProblem::NotChosen),
-                        _ => written_definition(argument, module)
-                            .ok_or(TypeArgumentProblem::NotADefinition),
-                    },
-                    (Some(parameter), None) => defaulted(parameter, target, modules)
+            let argument = match (parameters.get(position), written.arguments.get(position)) {
+                (None, _) => Err(TypeArgumentProblem::NotADefinition),
+                (Some(_), Some(argument)) => match &argument.kind {
+                    TypeExprKind::Auto { .. } => {
+                        chosen(written, position).ok_or(TypeArgumentProblem::NotChosen)
+                    }
+                    _ => written_definition(argument, written)
                         .ok_or(TypeArgumentProblem::NotADefinition),
-                };
+                },
+                (Some(parameter), None) => {
+                    defaulted(parameter, target, modules).ok_or(TypeArgumentProblem::NotADefinition)
+                }
+            };
             argument.map_err(|problem| UnresolvedTypeArgument {
                 definition: target.name.clone(),
                 position: u32::try_from(position).expect("a sub writes few type arguments"),
@@ -89,38 +222,47 @@ pub(crate) fn resolve(
     Ok(target.name.clone().with_type_arguments(arguments))
 }
 
-/// Whether `argument` is a bare name of one of `owner`'s own type
-/// parameters.
-fn names_a_parameter_of(argument: &TypeExpr, owner: &TopologyTemplate) -> bool {
+/// Whether `argument` is a bare name of one of the owner's own type
+/// parameters that the owner's substitution gives no argument.
+fn names_an_unsubstituted_parameter(argument: &TypeExpr, written: &Written<'_, '_>) -> bool {
     match &argument.kind {
         TypeExprKind::Named { name, type_args } if type_args.is_empty() => {
-            owner.type_params.iter().any(|param| param.name == *name)
+            written.substitution.argument(name).is_none()
+                && written
+                    .owner
+                    .type_params
+                    .iter()
+                    .any(|param| param.name == *name)
         }
         _ => false,
     }
 }
 
-/// The existing compile's choice for the `auto` at `position` of the sub at
-/// `span`: the definition it rewrote the placeholder to, when it chose one.
-fn chosen(
-    owner: &TopologyTemplate,
-    span: SourceSpan,
-    position: usize,
-    module: &ModuleContext<'_>,
-) -> Option<DefinitionName> {
-    let sub = owner.sub_components.iter().find(|sub| sub.span == span)?;
+/// The existing compile's choice for the `auto` at `position`: the
+/// definition it rewrote the placeholder of the owner's sub at the same span
+/// to, when it chose one.
+fn chosen(written: &Written<'_, '_>, position: usize) -> Option<DefinitionName> {
+    let sub = written
+        .owner
+        .sub_components
+        .iter()
+        .find(|sub| sub.span == written.span)?;
     match sub.type_args.get(position)? {
-        Type::StructureRef(name) => definition_without_parameters(name, module),
+        Type::StructureRef(name) => definition_without_parameters(name, written.module),
         _ => None,
     }
 }
 
-/// The definition a written argument names, when it is a bare name.
-fn written_definition(argument: &TypeExpr, module: &ModuleContext<'_>) -> Option<DefinitionName> {
+/// The definition a written argument names, when it is a bare name: the
+/// argument the owner's substitution gives a type parameter of that name,
+/// else the definition it binds to.
+fn written_definition(argument: &TypeExpr, written: &Written<'_, '_>) -> Option<DefinitionName> {
     match &argument.kind {
-        TypeExprKind::Named { name, type_args } if type_args.is_empty() => {
-            definition_without_parameters(name, module)
-        }
+        TypeExprKind::Named { name, type_args } if type_args.is_empty() => written
+            .substitution
+            .argument(name)
+            .cloned()
+            .or_else(|| definition_without_parameters(name, written.module)),
         _ => None,
     }
 }

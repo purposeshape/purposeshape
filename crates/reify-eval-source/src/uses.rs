@@ -72,7 +72,12 @@ impl Uses {
     ) {
         for member in members {
             match &member.declared_type {
-                DeclaredType::Definition(name) => self.add(name.clone()),
+                DeclaredType::Definition(name) => {
+                    self.add(name.clone());
+                    if !name.type_arguments().is_empty() {
+                        self.add(name.unspecialised());
+                    }
+                }
                 DeclaredType::UnresolvedTypeArgument(unresolved) => {
                     self.add(unresolved.definition.clone())
                 }

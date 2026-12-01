@@ -3,7 +3,9 @@
 //! group, and a group nothing outside it uses holds default roots. A `@test`
 //! definition is never a root and its uses do not count; a definition that
 //! needs type arguments is never a root, though its uses count. If that
-//! leaves no root, every entry definition that is neither is one.
+//! leaves no root, every entry definition that is neither is one. A
+//! specialisation is no declaration the entry file writes, so it is never
+//! judged.
 
 use std::collections::HashMap;
 
@@ -16,7 +18,11 @@ use crate::definition_list::{Definition, DefinitionList};
 pub fn default_roots(definitions: &DefinitionList) -> Vec<DefinitionName> {
     let nodes: Vec<&Definition> = definitions
         .iter()
-        .filter(|definition| definition.name.module().is_none() && !definition.marks.test)
+        .filter(|definition| {
+            definition.name.module().is_none()
+                && definition.name.type_arguments().is_empty()
+                && !definition.marks.test
+        })
         .collect();
     let edges = edges(&nodes);
     let reach: Vec<Vec<bool>> = (0..nodes.len()).map(|node| reached(node, &edges)).collect();

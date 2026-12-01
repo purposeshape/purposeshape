@@ -8,9 +8,10 @@ use reify_compiler::{
     CompilationScope, CompiledGuardedGroup, CompiledPort, GuardedDeclGroup, SubComponentDecl,
     TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
-use reify_core::{DefinitionName, Type};
+use reify_core::{DefinitionName, InstancePath, SourceSpan, Type};
 
 use crate::module_context::{ModuleContext, SubTarget};
+use crate::type_arguments::ResolvedSubs;
 
 /// What one unit's expressions resolve names against: the existing compile's
 /// template of the definition whose instance its own names read, the
@@ -35,6 +36,9 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// any kind; a call is lowered as a constructor only for a structure
     /// entry.
     registry: HashMap<String, &'m TopologyTemplate>,
+    /// The name each sub of `own` whose target resolves is registered under,
+    /// by its span and name.
+    sub_keys: HashMap<(SourceSpan, String), String>,
 }
 
 impl<'t, 'm> DefinitionNames<'t, 'm> {
@@ -48,8 +52,15 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// its unit binds its constructor names and quantities, and reads its
     /// trait calls, in `module`, the conformer's module. The functions and
     /// enums it names bind in its text's module, the trait's.
-    pub(crate) fn own(own: &'t TopologyTemplate, module: &'t ModuleContext<'m>) -> Self {
-        Self::over(own, module, module, own_bindings(own, module))
+    ///
+    /// Each of `own`'s subs binds to its target as `subs` resolves it.
+    pub(crate) fn own(
+        own: &'t TopologyTemplate,
+        module: &'t ModuleContext<'m>,
+        subs: &'m ResolvedSubs<'m>,
+    ) -> Self {
+        let (bound, sub_keys) = own_bindings(own, module, subs);
+        Self::over(own, module, module, bound, sub_keys)
     }
 
     /// The names of a unit written in a sub's braces: in the text of
@@ -67,23 +78,34 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// `None` when the target's module binds a name to another definition
     /// than the writer's text does: the compile scope holds one registry for
     /// both.
+    ///
+    /// The writer's subs bind as `writer_subs` resolves them, and the
+    /// target's as `target_subs` does.
     pub(crate) fn braces(
         target: &SubTarget<'m>,
         target_module: &'t ModuleContext<'m>,
-        writer: &TopologyTemplate,
+        writer: (&TopologyTemplate, &'m ResolvedSubs<'m>),
         text: &'t ModuleContext<'m>,
+        target_subs: &'m ResolvedSubs<'m>,
     ) -> Option<Self> {
-        let mut bound = own_bindings(writer, text);
-        for (written, definition) in sub_bindings(target.template, target_module) {
+        let (mut bound, _) = own_bindings(writer.0, text, writer.1);
+        let (target_bound, sub_keys) = sub_bindings(target.template, target_module, target_subs);
+        for (written, definition) in target_bound {
             if bound
-                .get(written)
+                .get(&written)
                 .is_some_and(|writers| writers.name != definition.name)
             {
                 return None;
             }
-            bound.insert(written.to_string(), definition);
+            bound.insert(written, definition);
         }
-        Some(Self::over(target.template, text, target_module, bound))
+        Some(Self::over(
+            target.template,
+            text,
+            target_module,
+            bound,
+            sub_keys,
+        ))
     }
 
     /// The names of a unit about an instance of `own`, declared in
@@ -93,6 +115,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
         text: &'t ModuleContext<'m>,
         declaring: &'t ModuleContext<'m>,
         bound: HashMap<String, SubTarget<'m>>,
+        sub_keys: HashMap<(SourceSpan, String), String>,
     ) -> Self {
         let registry = bound
             .iter()
@@ -105,12 +128,13 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             bounds: declaring.trait_contracts(),
             bound,
             registry,
+            sub_keys,
         }
     }
 
     /// The scope the unit's expressions compile in.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
-        let mut scope = scope_over(self.own, &self.registry, self.units);
+        let mut scope = scope_over(self.own, &self.registry, &self.sub_keys, self.units);
         self.calls.apply_calls(&mut scope);
         self.bounds
             .apply_bounds(&mut scope, type_param_bounds(self.own));
@@ -126,34 +150,54 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 }
 
+/// Each name bound in a scope, with the definition it binds to, and the name
+/// each sub is registered under, by its span and name.
+type Bindings<'m> = (
+    HashMap<String, SubTarget<'m>>,
+    HashMap<(SourceSpan, String), String>,
+);
+
 /// The names of `own`'s text in `module`: the module's constructor view,
-/// with the target each of `own`'s subs and match arms binds to in place of
-/// its name's entry.
+/// with the target each of `own`'s subs, as `subs` resolves it, and match
+/// arms binds to in place of its name's entry.
 fn own_bindings<'m>(
     own: &TopologyTemplate,
     module: &ModuleContext<'m>,
-) -> HashMap<String, SubTarget<'m>> {
+    subs: &'m ResolvedSubs<'m>,
+) -> Bindings<'m> {
     let mut bound: HashMap<String, SubTarget<'m>> = module
         .constructors()
         .map(|(written, definition)| (written.to_string(), definition))
         .collect();
-    bound.extend(
-        sub_bindings(own, module).map(|(written, definition)| (written.to_string(), definition)),
-    );
-    bound
+    let (own_bound, sub_keys) = sub_bindings(own, module, subs);
+    bound.extend(own_bound);
+    (bound, sub_keys)
 }
 
-/// Each name `own`'s subs and match arms write that binds to a definition in
-/// `module`, with that definition.
-fn sub_bindings<'a, 'm>(
-    own: &'a TopologyTemplate,
-    module: &'a ModuleContext<'m>,
-) -> impl Iterator<Item = (&'a str, SubTarget<'m>)> {
-    sub_bound_names(own).filter_map(|written| Some((written, module.sub_target(written)?)))
-}
-
-/// The names `own`'s subs and match arms write.
-fn sub_bound_names(own: &TopologyTemplate) -> impl Iterator<Item = &str> {
+/// The target each of `own`'s subs binds to, as `subs` resolves it, under
+/// the name it is registered under, and each name `own`'s match arms write
+/// that binds to a definition in `module`. A sub the source does not write
+/// binds by the name the existing compile gives its target.
+fn sub_bindings<'m>(
+    own: &TopologyTemplate,
+    module: &ModuleContext<'m>,
+    subs: &'m ResolvedSubs<'m>,
+) -> Bindings<'m> {
+    let mut bound = HashMap::new();
+    let mut sub_keys = HashMap::new();
+    for sub in &own.sub_components {
+        let target = match subs.target(sub.span, &sub.name) {
+            Some(Ok(target)) => target,
+            Some(Err(_)) => continue,
+            None => match module.sub_target(sub.element_structure_name()) {
+                Some(target) => target,
+                None => continue,
+            },
+        };
+        let key = registry_key(sub, &target);
+        sub_keys.insert((sub.span, sub.name.clone()), key.clone());
+        bound.insert(key, target);
+    }
     let arms = own
         .match_arm_groups
         .iter()
@@ -162,10 +206,23 @@ fn sub_bound_names(own: &TopologyTemplate) -> impl Iterator<Item = &str> {
             Type::StructureRef(arm_def) => Some(arm_def.as_str()),
             _ => None,
         });
-    own.sub_components
-        .iter()
-        .map(|sub| sub.element_structure_name())
-        .chain(arms)
+    for written in arms {
+        if let Some(target) = module.sub_target(written) {
+            bound.insert(written.to_string(), target);
+        }
+    }
+    (bound, sub_keys)
+}
+
+/// The name `sub`'s `target` is registered under: a specialisation's path
+/// text, which no source writes as a name, so two subs of one generic with
+/// different type arguments do not collide; else the name the sub writes.
+fn registry_key(sub: &SubComponentDecl, target: &SubTarget<'_>) -> String {
+    if target.name.type_arguments().is_empty() {
+        sub.element_structure_name().to_string()
+    } else {
+        InstancePath::new(target.name.clone()).to_string()
+    }
 }
 
 /// Each of `own`'s type parameters, with the names of the traits bounding it.
@@ -243,10 +300,12 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
 }
 
 /// The scope the expressions of `own` compile in, over `registry` and
-/// `units`, before its trait contracts are applied.
+/// `units`, before its trait contracts are applied; each sub's target is
+/// registered under its name in `sub_keys`.
 fn scope_over<'u>(
     own: &'u TopologyTemplate,
     registry: &'u HashMap<String, &'u TopologyTemplate>,
+    sub_keys: &HashMap<(SourceSpan, String), String>,
     units: &'u UnitRegistry,
 ) -> CompilationScope<'u> {
     let mut scope = CompilationScope::new(&own.name);
@@ -261,7 +320,10 @@ fn scope_over<'u>(
                 cell.cell_type.clone(),
                 group.guard_value_cell.clone(),
             ),
-            Registered::Sub(sub) => register_sub(&mut scope, sub, registry),
+            Registered::Sub(sub) => {
+                let key = sub_keys.get(&(sub.span, sub.name.clone()));
+                register_sub(&mut scope, sub, key, registry);
+            }
             Registered::Realization(name) => {
                 scope.geometry_realization_names.insert(name.to_string());
             }
@@ -289,15 +351,17 @@ fn scope_over<'u>(
     scope
 }
 
-/// Register the sub `sub` in `scope`: its element's name, whether it is a
-/// collection or keyed, and, for an element `registry` holds, its members,
-/// associated functions and traits.
+/// Register the sub `sub` in `scope`: the name its target is registered
+/// under (`key`, for one whose target resolves; else the name the existing
+/// compile gives it), whether it is a collection or keyed, and, for a target
+/// `registry` holds, its members, associated functions and traits.
 fn register_sub<'u>(
     scope: &mut CompilationScope<'u>,
     sub: &SubComponentDecl,
+    key: Option<&String>,
     registry: &'u HashMap<String, &'u TopologyTemplate>,
 ) {
-    let element = sub.element_structure_name().to_string();
+    let element = key.map_or_else(|| sub.element_structure_name().to_string(), Clone::clone);
     scope
         .sub_component_types
         .insert(sub.name.clone(), element.clone());

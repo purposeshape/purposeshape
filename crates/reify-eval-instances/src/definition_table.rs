@@ -67,14 +67,26 @@ mod tests {
 
     #[test]
     fn its_steps_are_the_definitions_of_the_list_each_once() {
-        let definitions = compiled("structure def A {}\nstructure def B {}\n");
+        let definitions = compiled(
+            "structure def A {}\n\
+             structure def B {}\n\
+             trait Seal {}\n\
+             structure def GasketSeal : Seal {}\n\
+             structure def Holder<S: Seal> { param seal : S }\n\
+             structure def Top { sub h : Holder<GasketSeal> }\n",
+        );
         let names = DefinitionNames::of(&definitions);
         let steps = declared_steps::<DefinitionTableKind>(&names);
 
         assert_eq!(steps.len(), definitions.iter().count());
-        for name in ["A", "B"] {
+        for name in ["A", "B", "Holder"] {
             assert!(steps.contains(&step_map::definition(&in_entry(name))));
         }
+        let specialised = in_entry("Holder").with_type_arguments(vec![in_entry("GasketSeal")]);
+        assert!(
+            steps.contains(&step_map::definition(&specialised)),
+            "a specialisation has a member table of its own"
+        );
         let undefined = step_map::definition(&in_entry("Nope"));
         assert!(DefinitionTableKind::declares(&names, &undefined).is_none());
     }
