@@ -26,6 +26,7 @@ mod reference_table;
 mod refusal;
 mod specialisation;
 mod stdlib_modules;
+mod structure_names;
 mod type_arguments;
 mod unit;
 mod unit_content;

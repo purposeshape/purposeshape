@@ -8,9 +8,10 @@ use reify_compiler::{
     CompilationScope, CompiledGuardedGroup, CompiledPort, GuardedDeclGroup, SubComponentDecl,
     TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
-use reify_core::{DefinitionName, InstancePath, SourceSpan, Type};
+use reify_core::{DefinitionName, SourceSpan, Type};
 
 use crate::module_context::{ModuleContext, SubTarget};
+use crate::structure_names;
 use crate::type_arguments::ResolvedSubs;
 
 /// What one unit's expressions resolve names against: the existing compile's
@@ -214,14 +215,13 @@ fn sub_bindings<'m>(
     (bound, sub_keys)
 }
 
-/// The name `sub`'s `target` is registered under: a specialisation's path
-/// text, which no source writes as a name, so two subs of one generic with
-/// different type arguments do not collide; else the name the sub writes.
+/// The name `sub`'s `target` is registered under: a specialisation's
+/// [`structure_names::registered_name`], else the name the sub writes.
 fn registry_key(sub: &SubComponentDecl, target: &SubTarget<'_>) -> String {
     if target.name.type_arguments().is_empty() {
         sub.element_structure_name().to_string()
     } else {
-        InstancePath::new(target.name.clone()).to_string()
+        structure_names::registered_name(&target.name)
     }
 }
 

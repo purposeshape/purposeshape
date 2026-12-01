@@ -12,6 +12,7 @@ use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
+use crate::structure_names::StructureNames;
 use crate::unit::{PendingUnit, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
@@ -30,6 +31,12 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
+    let names = StructureNames::new(
+        lowered
+            .iter()
+            .map(|definition| &definition.name)
+            .chain(stdlib.iter().map(|definition| &definition.name)),
+    );
     for LoweredDefinition { name, table, marks } in lowered {
         let LoweredTable {
             members,
@@ -44,6 +51,7 @@ pub(crate) fn finish<'p, 'm>(
             &type_arguments,
             &units,
             modules,
+            &names,
         ));
         tables.push((name, marks, members));
         pending.push(units);
@@ -54,6 +62,7 @@ pub(crate) fn finish<'p, 'm>(
             .map(|(name, _, members)| (name, members))
             .chain(stdlib.iter().map(|d| (&d.name, &d.members))),
         modules,
+        &names,
     );
     let mut functions = FunctionContents::default();
     let units: Vec<Units> = pending
@@ -147,12 +156,14 @@ fn finished<'m>(
 struct Index<'i, 'p, 'm> {
     tables: HashMap<&'i DefinitionName, (&'i MemberTable, &'p ModuleContext<'m>)>,
     modules: &'i ModuleSet<'p, 'm>,
+    names: &'i StructureNames,
 }
 
 impl<'i, 'p, 'm> Index<'i, 'p, 'm> {
     fn new(
         tables: impl Iterator<Item = (&'i DefinitionName, &'i MemberTable)>,
         modules: &'i ModuleSet<'p, 'm>,
+        names: &'i StructureNames,
     ) -> Self {
         let tables = tables
             .map(|(name, members)| {
@@ -165,7 +176,11 @@ impl<'i, 'p, 'm> Index<'i, 'p, 'm> {
                 (name, (members, declaring))
             })
             .collect();
-        Self { tables, modules }
+        Self {
+            tables,
+            modules,
+            names,
+        }
     }
 
     /// What `member`, of a definition declared in `module`, stands at. Its
@@ -192,9 +207,8 @@ impl<'i, 'p, 'm> Index<'i, 'p, 'm> {
     /// list of values, of a definition the program lists.
     fn value_in(&self, module: &ModuleContext<'_>, ty: &Type) -> Standing {
         let listed = |written: &str| {
-            module
-                .sub_target(written)
-                .map(|target| target.name)
+            self.names
+                .definition(written, module)
                 .filter(|name| self.tables.contains_key(name))
         };
         match ty {

@@ -7,8 +7,7 @@ use reify_ast::Declaration;
 use reify_compiler::parse_with_stdlib;
 use reify_compiler::stdlib_loader::stdlib_sources;
 use reify_core::{
-    DefinitionName, DiagnosticCode, DimensionVector, ModulePath, PathName, PathStep, Severity,
-    Type,
+    DefinitionName, DiagnosticCode, DimensionVector, ModulePath, PathName, PathStep, Severity, Type,
 };
 use reify_eval_source::{
     DeclaredType, Definition, DefinitionList, Marks, Member, MemberKind, MemberTable, SourceOutput,
