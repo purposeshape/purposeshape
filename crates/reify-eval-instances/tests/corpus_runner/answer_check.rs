@@ -2,7 +2,8 @@
 //! (docs/prds/instances-on-the-core.md section 5.8, step 3). A form whose
 //! answer no kind gives yet is a mismatch, never a skip. A value row is
 //! compared in SI by the value matcher; `no-kind-supplied` is met by either
-//! of this crate's failures under that code. A verdict row is met by the
+//! of this crate's failures under that code, and `type-argument-unresolved`
+//! by the failure of that code. A verdict row is met by the
 //! verdict's state, `undetermined` by either class; a `presence =
 //! "undetermined"` row by a member whose presence is undetermined, of
 //! either class; an `undetermined_because` row by an undetermined verdict
@@ -76,7 +77,11 @@ fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
         FailureCode::Cycle => matches!(failure, AnswerFailure::Cycle),
         FailureCode::Blocked => matches!(failure, AnswerFailure::Blocked),
         FailureCode::Limit => matches!(failure, AnswerFailure::Limit),
-        FailureCode::AmbiguousDeclaration | FailureCode::TypeArgumentUnresolved => false,
+        FailureCode::TypeArgumentUnresolved => matches!(
+            failure,
+            AnswerFailure::Instance(InstanceFailure::TypeArgumentUnresolved(_))
+        ),
+        FailureCode::AmbiguousDeclaration => false,
     }
 }
 

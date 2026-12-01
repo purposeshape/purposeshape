@@ -73,6 +73,9 @@ impl Uses {
         for member in members {
             match &member.declared_type {
                 DeclaredType::Definition(name) => self.add(name.clone()),
+                DeclaredType::UnresolvedTypeArgument(unresolved) => {
+                    self.add(unresolved.definition.clone())
+                }
                 DeclaredType::Value(ty) => {
                     let written_in = member.written_in(declaring, modules);
                     let mut written = Vec::new();

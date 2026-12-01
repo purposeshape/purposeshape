@@ -174,6 +174,9 @@ impl<'i, 'p, 'm> Index<'i, 'p, 'm> {
             (MemberKind::Sub, DeclaredType::Definition(definition)) => {
                 Standing::Instance(definition.clone())
             }
+            (MemberKind::Sub, DeclaredType::UnresolvedTypeArgument(unresolved)) => {
+                Standing::Instance(unresolved.definition.clone())
+            }
             (MemberKind::Collection, DeclaredType::Definition(definition)) => {
                 Standing::Collection(definition.clone())
             }

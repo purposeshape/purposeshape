@@ -8,10 +8,12 @@
 //! whose unit asks something no kind of this crate evaluates yet, which
 //! names it (PRD 5.5); or something a sub's declarer wrote for it with no
 //! unit. A member whose presence is undetermined answers the code of
-//! [`crate::presence`], a description of its own.
+//! [`crate::presence`], a description of its own. The second is
+//! `type-argument-unresolved`: a sub whose target is generic and one of
+//! whose type arguments gives no definition, so it instantiates nothing.
 
 use reify_eval_core::Hash128;
-use reify_eval_source::MemberKind;
+use reify_eval_source::{MemberKind, UnresolvedTypeArgument};
 
 use crate::content::content_of;
 
@@ -24,6 +26,7 @@ pub enum InstanceFailure {
         under_guard: bool,
     },
     NotBuilt(Unbuilt),
+    TypeArgumentUnresolved(UnresolvedTypeArgument),
 }
 
 impl InstanceFailure {
@@ -32,6 +35,7 @@ impl InstanceFailure {
             InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_) => {
                 "no-kind-supplied"
             }
+            InstanceFailure::TypeArgumentUnresolved(_) => "type-argument-unresolved",
         }
     }
 

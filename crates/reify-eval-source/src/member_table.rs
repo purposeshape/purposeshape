@@ -26,6 +26,7 @@ use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::recursion::SubEdge;
+use crate::type_arguments::{self, UnresolvedTypeArgument};
 use crate::unit::{self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
 
@@ -119,6 +120,9 @@ pub enum DeclaredType {
     /// A port's type, or an applied constraint definition's or applied
     /// purpose's name, as written; the leaf that lowers the member resolves it.
     Written(PathName),
+    /// A sub whose target is generic and one of whose type arguments gives
+    /// no definition: it instantiates nothing.
+    UnresolvedTypeArgument(UnresolvedTypeArgument),
 }
 
 /// Where a member is declared.
@@ -467,7 +471,7 @@ impl Lowering<'_> {
         let (arguments, braces) = match decl {
             _ if rejected => (Vec::new(), None),
             MemberDecl::Sub(sub) if !sub.is_collection && sub.keyed_members.is_empty() => {
-                self.single_sub(sub, written, own)
+                self.single_sub(sub, &form.declared_type, written, own)
             }
             _ => (self.arguments(decl, own), None),
         };
@@ -568,14 +572,19 @@ impl Lowering<'_> {
     /// [`DefinitionNames::braces`] binds them. Their units compile only when
     /// the sub's do, which `own` gives the scope of; none do for braces whose
     /// names no one scope can bind (follow-up ticket
-    /// tkt_0RXKX0G9N84TZGTR6B82TDJZJS).
+    /// tkt_0RXKX0G9N84TZGTR6B82TDJZJS). A sub of `declared` type whose type
+    /// argument gives no definition has no target to read them against.
     fn single_sub(
         &mut self,
         sub: &SubDecl,
+        declared: &DeclaredType,
         written: &WrittenIn<'_, '_>,
         own: Option<&UnitScope<'_, '_>>,
     ) -> (Vec<Argument>, Option<MemberTable>) {
-        let target = written.names.sub_target(&sub.structure_name);
+        let target = match declared {
+            DeclaredType::UnresolvedTypeArgument(_) => None,
+            _ => written.names.sub_target(&sub.structure_name),
+        };
         let parameters = target.as_ref().map(|target| target.template);
         let parameter_type = |parameter: &str| {
             parameters
@@ -816,7 +825,9 @@ impl Lowering<'_> {
     }
 
     /// The definition `sub`, written in a body of the module `names`,
-    /// instantiates: a keyed sub's element, else its written target.
+    /// instantiates: a keyed sub's element, else its written target; for a
+    /// generic one, as its type arguments give it. An argument that gives no
+    /// definition is the sub's outcome, not a diagnostic.
     fn sub_definition(&mut self, sub: &SubDecl, names: &ModuleContext<'_>) -> DeclaredType {
         let element = if sub.keyed_members.is_empty() {
             sub.structure_name.as_str()
@@ -824,7 +835,20 @@ impl Lowering<'_> {
             keyed_element(sub).unwrap_or(sub.structure_name.as_str())
         };
         match names.sub_target(element) {
-            Some(target) => DeclaredType::Definition(target.name),
+            Some(target) if target.template.type_params.is_empty() => {
+                DeclaredType::Definition(target.name)
+            }
+            Some(target) => match type_arguments::resolve(
+                type_arguments::written_arguments(sub),
+                sub.span,
+                &target,
+                self.template,
+                names,
+                self.modules,
+            ) {
+                Ok(specialisation) => DeclaredType::Definition(specialisation.unspecialised()),
+                Err(unresolved) => DeclaredType::UnresolvedTypeArgument(unresolved),
+            },
             None => {
                 self.report(
                     DiagnosticCode::UnknownSubStructure,
