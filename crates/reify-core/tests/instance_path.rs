@@ -260,3 +260,29 @@ fn accessors_read_back_what_was_built() {
     assert_eq!(key("a.b/c]\"").as_str(), "a.b/c]\"");
     assert_eq!(name("h_body").as_str(), "h_body");
 }
+
+#[test]
+fn a_specialisation_is_its_definition_with_type_arguments_in_order() {
+    let lib = || ModuleName::new(vec![name("lib")]).expect("one segment");
+    let bearing = entry("Bearing");
+    assert!(bearing.type_arguments().is_empty());
+
+    let arguments = vec![
+        entry("GraphiteSeal"),
+        DefinitionName::new(Some(lib()), name("Plate")),
+    ];
+    let specialised = bearing.clone().with_type_arguments(arguments.clone());
+    assert_eq!(specialised.type_arguments(), arguments.as_slice());
+    assert_eq!(specialised.name(), bearing.name());
+    assert_eq!(specialised.unspecialised(), bearing);
+    assert!(specialised.unspecialised().type_arguments().is_empty());
+    assert_ne!(specialised, bearing);
+
+    let reversed: Vec<_> = arguments.iter().rev().cloned().collect();
+    assert_ne!(bearing.clone().with_type_arguments(reversed), specialised);
+
+    let coupling = DefinitionName::new(Some(lib()), name("Coupling"));
+    let in_lib = coupling.clone().with_type_arguments(vec![entry("Prismatic")]);
+    assert_eq!(in_lib.unspecialised(), coupling);
+    assert_eq!(in_lib.unspecialised().module(), Some(&lib()));
+}
