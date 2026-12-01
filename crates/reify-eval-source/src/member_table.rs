@@ -523,7 +523,7 @@ impl<'l> Lowering<'l> {
             && written.braces.is_none()
             && !sub.is_collection
             && sub.keyed_members.is_empty()
-            && let DeclaredType::Definition(target) = &form.declared_type
+            && let Some(target) = recursion_target(&form.declared_type)
         {
             self.sub_edges.push(SubEdge {
                 declarer: self.definition.clone(),
@@ -944,6 +944,17 @@ impl<'l> Lowering<'l> {
                 .with_code(code)
                 .with_label(DiagnosticLabel::new(span, "this member")),
         );
+    }
+}
+
+/// The definition a single sub's recursion edge points at: its target, or
+/// for a sub whose type argument gives no definition, the unspecialised
+/// generic it names, as before specialisation.
+fn recursion_target(declared_type: &DeclaredType) -> Option<&DefinitionName> {
+    match declared_type {
+        DeclaredType::Definition(target) => Some(target),
+        DeclaredType::UnresolvedTypeArgument(unresolved) => Some(&unresolved.definition),
+        DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
     }
 }
 
