@@ -7,7 +7,8 @@ use reify_ast::Declaration;
 use reify_compiler::parse_with_stdlib;
 use reify_compiler::stdlib_loader::stdlib_sources;
 use reify_core::{
-    DefinitionName, DiagnosticCode, DimensionVector, ModulePath, PathName, Severity, Type,
+    DefinitionName, DiagnosticCode, DimensionVector, ModulePath, PathName, PathStep, Severity,
+    Type,
 };
 use reify_eval_source::{
     DeclaredType, Definition, DefinitionList, Marks, Member, MemberKind, MemberTable, SourceOutput,
@@ -709,5 +710,67 @@ structure def G<T: Seal> { sub x : H<A> }
         default_roots(&output.definitions),
         vec![entry_definition("A")],
         "rule D's fallback makes a root only of a definition the entry file declares"
+    );
+}
+
+#[test]
+fn a_value_read_from_a_specialised_sub_is_a_value_of_the_specialisation() {
+    let source = "
+trait Seal {}
+structure def GasketSeal : Seal { param thickness : Real = 2.0 }
+structure def Holder<S: Seal> {
+    param seal : S
+    param n : Int = 1
+    let secret = 3
+}
+structure def Outer<U: Seal> { sub held : Holder<U> }
+structure def Top {
+    sub h : Holder<GasketSeal>
+    let whole = h
+    let peek = whole.n
+    let hidden = whole.secret
+}
+structure def Wrapper { sub o : Outer<GasketSeal> { let w = held } }
+";
+    let output = accepted(Path::new("value_of_specialisation.ri"), source);
+    let holder_gasket = spec("Holder", vec![entry_definition("GasketSeal")]);
+    let top = listed(&output, &entry_definition("Top"));
+
+    let peek = member_named(&top.members, "peek")
+        .unit
+        .expect("`peek` has a unit");
+    let references: Vec<_> = top.units.get(peek).references.iter().collect();
+    assert_eq!(references.len(), 1, "{references:#?}");
+    assert_eq!(
+        references[0].steps,
+        vec![
+            PathStep::Member(name("whole")),
+            PathStep::Open(None),
+            PathStep::Member(name("n")),
+        ],
+        "`whole` is a value of the specialisation, opened to read `n`"
+    );
+
+    let private_reads: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert_eq!(private_reads.len(), 1, "{private_reads:#?}");
+    assert_eq!(
+        private_reads[0].code,
+        Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)
+    );
+    assert!(
+        private_reads[0].message.contains("`hidden`"),
+        "{}",
+        private_reads[0].message
+    );
+
+    let wrapper = listed(&output, &entry_definition("Wrapper"));
+    assert!(
+        wrapper.uses.contains(&holder_gasket),
+        "the braces `let w` is a value of `Outer<GasketSeal>`'s own sub: {:?}",
+        wrapper.uses
     );
 }
