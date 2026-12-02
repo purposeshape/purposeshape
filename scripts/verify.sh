@@ -364,6 +364,22 @@
 #                                  observation channel must never gate the
 #                                  integrity gate it observes.
 #
+# Verify instrumentation ledger (task 7424). Schema, activation rules and
+# consumer rules: docs/notes/verify-instrumentation-ledger.md.
+#   REIFY_VERIFY_LEDGER_DIR      — where a top-level EXECUTED run appends its
+#                                  one JSON record, to verify-runs.jsonl
+#                                  (default: <main checkout>/data/verify-logs,
+#                                  resolved like REIFY_BACKGROUND_SWEEP_LEDGER;
+#                                  the default refuses a run beneath a
+#                                  tests/infra suite or run_all.sh).
+#   REIFY_VERIFY_LEDGER_LANE_DIR — the lane whose seed stamp the record reads
+#                                  (default: this checkout).
+#   REIFY_VERIFY_RUN_ID          — exported by a recording run to its whole
+#                                  process tree; a run that INHERITS it is
+#                                  nested and records nothing.
+#   REIFY_RUN_ALL_TIMING_OUT     — exported around each plan step; run_all.sh
+#                                  consumes it and writes its pool timing there.
+#
 # OCCT safety (task 4451):
 #   OCCT C++ globals are PER-PROCESS; cross-process isolation is already provided by
 #   cargo's per-test-binary process model (nextest). Intra-run concurrency is bounded
@@ -374,6 +390,7 @@
 
 set -euo pipefail
 
+_VL_STARTED_AT="${EPOCHREALTIME/,/.}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -876,6 +893,7 @@ _die_nextest_config() {
     echo "verify.sh: ERROR — gen-nextest-config.sh refused to generate the nextest config (exit $1); its diagnostic is immediately above" >&2
     exit "$1"
 }
+_VERIFY_ROLE_RAW="${DF_VERIFY_ROLE-}"
 export DF_VERIFY_ROLE="${DF_VERIFY_ROLE:-task}"  # exported: gui/vitest.config.ts reads it from the child env (task 7630)
 # Role-based PROFILE default: when no explicit --profile was given and the
 # orchestrator merge path stamps DF_VERIFY_ROLE=merge, default to 'both' so
@@ -1584,6 +1602,8 @@ is_occt_crate() {
 #     (read via std::fs::read_to_string by torque_unit_tests.rs, task 5786),
 #     unit_curated_labels_ascii.ri (likewise, by volume_unit_tests.rs, task 5788),
 #     unit_middot_mul.ri (same idiom, unit_middot_mul_tests.rs, task 5784),
+#     curvature_rad_literal.ri (read via std::fs::read_to_string by
+#     curvature_dimension_tests.rs, task 6179),
 #     jacobian_column_members.ri (read via std::fs::read_to_string by
 #     jacobian_column_member_access.rs's fixture_source(), task 6102),
 #     joint_constrained_dof_compliance.ri (same idiom, by
@@ -1595,7 +1615,28 @@ is_occt_crate() {
 #     discrete_let_cont.ri (read via std::fs::read_to_string by
 #     let_tracing_transitive_e2e.rs), discrete_balance_lets.ri (same idiom, by
 #     discrete_default_on_e2e.rs), dic_relate_static_violated.ri +
-#     dic_relate_static_ok.ri (both by relate_static_verification_e2e.rs)
+#     dic_relate_static_ok.ri (both by relate_static_verification_e2e.rs),
+#     thread_spec_ctor_derived_lets.ri (a census row's reader in
+#     stdlib_lets_read_outside_tests.rs, which asserts the file exists)
+#     occt_internals_centroid_translated_profile.ri,
+#     occt_internals_fillet_extruded_wire.ri,
+#     occt_internals_fillet_translated_disjoint_union.ri (built via
+#     Engine::build by occt_repr_policy_fixtures_e2e.rs, task 8669)
+#     ssc_refuted_pair.ri (read via std::fs::read_to_string by
+#     harness_engine/interval_refutation_e2e.rs, task 6655)
+#     s6_joint_position_display.ri (`reify eval` by cli_eval_joint_position_enum.rs, task 8834)
+#     dce_runtime_payload.ri (`reify check`/`reify eval` by cli_eval_data_carrying_enum.rs, task 7456)
+#     the six realized_world_*.ri (`reify check` by cli_sweep_direction_forms.rs, task 9647)
+#     realized_world_datum_plane_inline.ri, realized_world_datum_plane_let.ri,
+#     realized_world_derived_let.ri, realized_world_single_relational_edge.ri
+#     (`reify eval` by harness_cli/cli_realized_world.rs, task 10154)
+#     s15_pressure_direction_unknown.ri, s15_pressure_face_unresolved.ri (`reify eval`
+#     by cli_eval_pressure_load_decode.rs, task 8683)
+#     the direction_b*.ri direction-typing §6 boundary-matrix fixtures (`reify
+#     check`/`reify eval` by harness_cli/cli_direction_typing_matrix.rs, task
+#     9651); direction_b04_stdlib_datum_directions.ri and
+#     direction_b05_frame_at_basis.ri are also read by reify-eval
+#     harness_geometry/direction_typing_boundary_e2e.rs
 #   compile-time embeds (include_str! bakes the bytes straight into the test
 #   binary — a tighter coupling than a runtime read, since the fixture is a
 #   build input of the target, not just a file it happens to open):
@@ -1626,31 +1667,68 @@ is_occt_crate() {
 #     (embedded by indexed_sub_instantiation_parser_tests.rs and by
 #     tree-sitter-reify's indexed_sub_grammar_tests.rs);
 #     silent_undef_generate_geometry.ri (embedded by reify-eval's
-#     generate_eval.rs)
-#   named by a WAIVER TABLE in a compiled test (task 5305): the seven fixtures
-#     keyed by (file, param) in harness_ctor_conformance_survey/disposition.rs's
-#     CTOR_CONFORMANCE_CORPUS_RESIDUAL —
-#     curvature_rad_literal.ri,
-#     dcr_load_ctor_dimension_silent.ri,
+#     generate_eval.rs);
+#     driver_parity_one_sided_auto.ri, driver_parity_one_sided_auto_free.ri,
+#     driver_parity_two_sided_auto.ri (the one-sided strict-auto refusal and its
+#     two negatives, embedded by one_sided_auto_tests.rs and
+#     one_sided_auto_refusal_e2e.rs and run by cli_one_sided_auto.rs, task 6692)
+#     s15_pressure_direction_unknown.ri, s15_pressure_face_unresolved.ri (the
+#     T6/T7 pressure-load decode signals, embedded by
+#     solve_elastic_static_pressure_e2e.rs, task 8683)
+#     driver_parity_auto_ctl.ri (the constant-pinned constructor auto that
+#     `reify check` and `reify build` must report Satisfied, run by
+#     cli_check_driver_parity.rs, task 6693)
+#   named by a WAIVER TABLE in a compiled test (task 5305): the before-image
+#     fixtures keyed by (file, param) in
+#     harness_ctor_conformance_survey/disposition.rs's
+#     CTOR_CONFORMANCE_CORPUS_RESIDUAL — the dcr_* ones
+#     (dcr_load_ctor_dimension_silent.ri,
 #     dcr_material_dimension_silent.ri,
 #     dcr_reader_ctor_dimension_silent.ri,
 #     dcr_shaper_frequency_dimension_silent.ri,
 #     dcr_solver_load_dropped_dimensioned.ri,
-#     dcr_yield_stress_dimension_silent.ri.
+#     dcr_yield_stress_dimension_silent.ri) and
+#     s8_geometry_ctor_conformance_inline.ri.
 #     That target compiles the whole tracked corpus and cross-checks each entry
-#     against the warning it excuses, so an edit to one of these files makes its
-#     entry stale or its warning unexplained — two RED outcomes a docs-only
+#     against the warning it excuses, and its gate-resident liveness guard
+#     compiles each file the table names, so an edit to one of these files makes
+#     its entry stale or its warning unexplained — two RED outcomes a docs-only
 #     commit would otherwise carry to main ungated.
-#   named by the SAME target's rejection table (task 5306): the five
-#     struct_ctor_conformance_*.ri boundary-row fixtures keyed by (file, param)
-#     in CTOR_CONFORMANCE_REJECTION_FIXTURES, whose entries that target also
-#     cross-checks against the probe-set asserting each file is rejected.
+#   named by the SAME target's rejection table (task 5306): the
+#     struct_ctor_conformance_*.ri boundary-row fixtures, plus
+#     coordinate_target_fea_pose_rejected.ri, the
+#     migration_v0_2_ctor_*_before.ri migration-note before-images, the
+#     migration_v0_3_*_before.ri migration-note before-images whose quoted
+#     errors carry a ctor site (the ones the rejection table claims) and the
+#     direction-typing §6 ctor/default rejection fixtures
+#     (direction_b06_revolute_axis_rejected.ri,
+#     direction_b06_revolute_zero_axis_rejected.ri,
+#     direction_b08_direction_default_rejected.ri,
+#     direction_b09_point_load_vector_rejected.ri,
+#     direction_b10_mass_properties_origin_rejected.ri,
+#     direction_b21_pressure_direction_string_rejected.ri,
+#     direction_b22_datum_slots_rejected.ri), the direction-typing PRD §4
+#     study probes direction_typing_p1_bad_*.ri, and
+#     s15_pressure_direction_unknown.ri (also listed above), keyed by
+#     (file, param) in CTOR_CONFORMANCE_REJECTION_FIXTURES, whose entries that
+#     target also cross-checks against the probe-set asserting each file is
+#     rejected.
 #   conservative, doc-comment mentions only today (listing a name is cheap, and
 #   a doc mention is usually the first trace of a read about to exist):
 #     compiler_type_hygiene_trait_args_silent_accept.ri, stdlib_ns_mode_member.ri,
 #     cost_robustness_tradeoff_form.ri (task 5711: reify-constraints'
 #     cost_robustness_tradeoff_blend.rs and solver.rs cite it as the .ri form
 #     the in-Rust blend fixtures mirror — no read today)
+#   named by the tracked-.ri parse guard's MUST_ERROR_RI_FIXTURES table in
+#     crates/reify-syntax/tests/harness_syntax/tracked_ri_parse_guard.rs (task
+#     9343): arrow_type.ri, every cmc_*.ri catalog-membership surface,
+#     decl_passes_purpose_body_sub_swallowed.ri, the CST-faulty slc_*.ri
+#     evidence fixtures and step_import_surface.ri. That guard READS each
+#     declared file and asserts its declared fault class, so an edit that makes
+#     one parse cleanly, or changes its fault class, reds
+#     `cargo test -p reify-syntax`. Undeclared fixtures in this directory stay
+#     inert: the guard's UNSWEPT row for the directory skips them unread, and
+#     that row carries the reviewed `pg-drift-dir:allow` marker.
 # Deliberately NO file:line citations: nothing validates them and they rot on
 # the first edit to those tests. Membership's SOURCE OF TRUTH is behavioural —
 # tests/infra/test_verify_scope.sh's PG-DRIFT scenario derives the referenced
@@ -1674,7 +1752,7 @@ is_occt_crate() {
 # (mirrors select_infra_tests/select_harness_kloc_guard) — required here
 # because one name is a strict prefix of another
 # (geometry_let_selector_consumer.ri vs …_consumer_edit.ri).
-_RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri compiler_type_hygiene_trait_args_silent_accept.ri cost_robustness_tradeoff_form.ri curvature_rad_literal.ri damped_material_mixin_conformance.ri damped_material_preset_conformance.ri dcr_load_ctor_dimension_silent.ri dcr_material_dimension_silent.ri dcr_reader_ctor_dimension_silent.ri dcr_shaper_frequency_dimension_silent.ri dcr_solver_load_dropped_dimensioned.ri dcr_yield_stress_dimension_silent.ri dic_relate_static_ok.ri dic_relate_static_violated.ri discrete_balance_lets.ri discrete_let_cont.ri geometry_let_selector_consumer.ri geometry_let_selector_consumer_edit.ri indexed_sub_coll_arm_baseline.ri indexed_sub_forall_range_baseline.ri indexed_sub_inst_arm_baseline.ri indexed_sub_instantiation_surface.ri indexed_sub_spec_arm_baseline.ri jacobian_column_members.ri joint_constrained_dof_compliance.ri member_chain_scalar.ri member_enum_ctor.ri member_let_read.ri member_sub_geom_baseline.ri r3b_displacement_at_selector_grammar.ri shadow_payload_binder.ri shift_invert_modal_shifted.ri shift_invert_modal_unshifted.ri silent_undef_generate_geometry.ri sketch_auto_seed_target.ri sketch_aux_let_premise.ri sketch_block_target.ri sketch_member_extrude_premise.ri stdlib_ns_buckling_mode_coexist.ri stdlib_ns_mode_member.ri stdlib_ns_qualified_expr.ri stdlib_ns_qualified_type.ri struct_ctor_conformance_int_at_string_field.ri struct_ctor_conformance_over_arity.ri struct_ctor_conformance_pose_at_selector_field.ri struct_ctor_conformance_string_at_selector_field.ri struct_ctor_conformance_unknown_field.ri unit_curated_labels_ascii.ri unit_middot_mul.ri unit_nm_torque_immediate.ri "
+_RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri arrow_type.ri cmc_bolt_feasible.ri cmc_bolt_gap.ri cmc_bolt_two_fit.ri cmc_int_range.ri cmc_local_catalogs.ri cmc_membership_check.ri cmc_sugar_equivalence.ri cmc_unextractable.ri compiler_type_hygiene_trait_args_silent_accept.ri coordinate_target_fea_pose_rejected.ri cost_robustness_tradeoff_form.ri curvature_rad_literal.ri damped_material_mixin_conformance.ri damped_material_preset_conformance.ri dce_runtime_payload.ri dcr_load_ctor_dimension_silent.ri dcr_material_dimension_silent.ri dcr_reader_ctor_dimension_silent.ri dcr_shaper_frequency_dimension_silent.ri dcr_solver_load_dropped_dimensioned.ri dcr_yield_stress_dimension_silent.ri decl_passes_purpose_body_sub_swallowed.ri dic_relate_static_ok.ri dic_relate_static_violated.ri direction_b01_dir_constructors.ri direction_b02_degenerate_dir.ri direction_b03_dimensioned_dir.ri direction_b04_normal_is_direction.ri direction_b04_stdlib_datum_directions.ri direction_b05_frame_at_basis.ri direction_b06_revolute_axis_rejected.ri direction_b06_revolute_zero_axis_rejected.ri direction_b07_fn_slot_accepts_directions.ri direction_b07_fn_slot_rejects_vector.ri direction_b08_direction_default_rejected.ri direction_b09_point_load_dir.ri direction_b09_point_load_vector_rejected.ri direction_b10_mass_properties_no_origin.ri direction_b10_mass_properties_origin_rejected.ri direction_b12_transforms.ri direction_b12p_sweeps.ri direction_b12pp_patterns_primitives.ri direction_b13_scalar_forms_retired.ri direction_b14_orient_axis_angle_dir.ri direction_b14_orient_axis_angle_vector_rejected.ri direction_b15_faces_by_normal_vector_rejected.ri direction_b15_selectors_dir.ri direction_b16_relate_parallel_dir.ri direction_b16_relate_vector_operand_rejected.ri direction_b17_datum_ops.ri direction_b18_direction_operators.ri direction_b19_direction_operator_errors.ri direction_b20_vector_conversion.ri direction_b21_pressure_direction_enum.ri direction_b21_pressure_direction_string_rejected.ri direction_b22_datum_slots_rejected.ri direction_b23_frame_at_vector_rejected.ri direction_b25_angle_directions.ri direction_b25_angle_vector_rejected.ri direction_typing_p1_bad_int.ri direction_typing_p1_bad_str.ri discrete_balance_lets.ri discrete_let_cont.ri driver_parity_auto_ctl.ri driver_parity_one_sided_auto.ri driver_parity_one_sided_auto_free.ri driver_parity_two_sided_auto.ri geometry_let_selector_consumer.ri geometry_let_selector_consumer_edit.ri indexed_sub_coll_arm_baseline.ri indexed_sub_forall_range_baseline.ri indexed_sub_inst_arm_baseline.ri indexed_sub_instantiation_surface.ri indexed_sub_spec_arm_baseline.ri jacobian_column_members.ri joint_constrained_dof_compliance.ri member_chain_scalar.ri member_enum_ctor.ri member_let_read.ri member_sub_geom_baseline.ri migration_v0_2_ctor_field_type_before.ri migration_v0_2_ctor_unknown_field_before.ri migration_v0_3_direction_default_before.ri migration_v0_3_frames_before.ri migration_v0_3_joint_axis_before.ri migration_v0_3_load_directions_before.ri migration_v0_3_load_magnitudes_before.ri migration_v0_3_mass_properties_origin_before.ri migration_v0_3_pressure_direction_before.ri occt_internals_centroid_translated_profile.ri occt_internals_fillet_extruded_wire.ri occt_internals_fillet_translated_disjoint_union.ri r3b_displacement_at_selector_grammar.ri realized_world_datum_axis_inline.ri realized_world_datum_axis_let.ri realized_world_datum_plane_inline.ri realized_world_datum_plane_let.ri realized_world_datum_user_fn.ri realized_world_derived_let.ri realized_world_guarded_branch.ri realized_world_override_instance_datum.ri realized_world_override_instance_datum_let.ri realized_world_single_relational_edge.ri s15_pressure_direction_unknown.ri s15_pressure_face_unresolved.ri s6_corexy_tie_orientation.ri s6_joint_position_display.ri s8_geometry_ctor_conformance_inline.ri shadow_payload_binder.ri shift_invert_modal_shifted.ri shift_invert_modal_unshifted.ri silent_undef_generate_geometry.ri sketch_auto_seed_target.ri sketch_aux_let_premise.ri sketch_block_target.ri sketch_member_extrude_premise.ri slc_annotation_arg_fault.ri slc_field_analytical_fault.ri slc_field_imported_fault.ri slc_purpose_body_error.ri slc_purpose_param_missing.ri slc_root_error.ri slc_struct_header_fault.ri slc_trait_body_port.ri ssc_refuted_pair.ri stdlib_ns_buckling_mode_coexist.ri stdlib_ns_mode_member.ri stdlib_ns_qualified_expr.ri stdlib_ns_qualified_type.ri step_import_surface.ri struct_ctor_conformance_int_at_string_field.ri struct_ctor_conformance_over_arity.ri struct_ctor_conformance_pose_at_selector_field.ri struct_ctor_conformance_string_at_selector_field.ri struct_ctor_conformance_unknown_field.ri thread_spec_ctor_derived_lets.ri unit_curated_labels_ascii.ri unit_middot_mul.ri unit_nm_torque_immediate.ri "
 
 # GUI-COUPLED prd-gate fixtures (task 6435). Basenames PINNED in EXPECTED_CLEAN
 # in gui/src/__tests__/reifyGrammarCorpus.test.ts — the grammar drift ledger,
@@ -1709,25 +1787,29 @@ _RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri compiler_
 # re-apply the retired "pinning adds a PG-DRIFT-GUI obligation for no signal"
 # reasoning to a future gap without re-deriving the sets first — that policy is
 # what #6605 reversed.
-# EXCEPTIONS — RUST-coupled but NOT grammar-ledger pins, because the GUI Lezer
-# mirror lags the tree-sitter grammar by design and a pin over a file that
-# yields error nodes would red the ledger:
+# EXCEPTIONS — RUST-coupled but NOT grammar-ledger pins:
 #   task 5506: the four sketch_*.ri (sketch_auto_seed_target.ri,
 #   sketch_aux_let_premise.ri, sketch_block_target.ri,
-#   sketch_member_extrude_premise.ri). The two α-target fixtures' `sketch { … }`
+#   sketch_member_extrude_premise.ri). The GUI Lezer mirror lags the
+#   tree-sitter grammar by design, so the two α-target fixtures' `sketch { … }`
 #   and positional `auto(seed)` syntax is not Lezer-parseable yet, and extending
 #   the mirror is outside constrained-2d-sketch α's scope.
 #   task 6431: indexed_sub_instantiation_surface.ri. The mirror lacks the
 #   indexed-sub indexer clause (`[i in 0..4]`), so the file yields 7 error nodes
 #   (measured 2026-10-10).
+#   task 9343: the tracked-.ri parse guard's must-error fixtures (see the
+#   _RUST_COUPLED_RI_FIXTURES block above) are never grammar-ledger
+#   EXPECTED_CLEAN pins, because pinning one clean would assert the opposite of
+#   its purpose.
 # Nothing gates RUST_COUPLED ⊆ GUI_COUPLED (the ledger reports unpinnedClean
-# without gating it), so the exceptions are recorded here in prose.
+# without gating it), so the exceptions are recorded here in prose. None of
+# them is listed below.
 #
 # Deliberately unnumbered: nothing validates a count in prose (PG-DRIFT checks
 # MEMBERSHIP, PG-DRIFT-GUI checks the ledger), so a hard-coded size silently
 # rots on the next addition — this one already had, still reading 10 after the
 # list had grown past it, when task #5784 added unit_middot_mul.ri.
-_GUI_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri adv_beta_undef_arith_control.ri adv_beta_v7_degraded_arith.ri adv_beta_v7_pm_is_real_zero.ri adv_ivf_undef_ctor_arg_check_silent.ri adv_ivf_undef_flow_constraint_indeterminate_exit0.ri angle_crossing_idiom.ri bare_angle_silently_accepted.ri collection_expr_index_resolves.ri collection_sub_at_placement_rejected.ri collection_sub_member_cell_consumable.ri collection_sub_per_member_cells.ri collection_sub_value_position_undef_baseline.ri compiler_type_hygiene_integration_gate.ri compiler_type_hygiene_mul_scale_guard_defeat.ri compiler_type_hygiene_mul_vec_silent_int.ri compiler_type_hygiene_trait_args_silent_accept.ri compose_fn_field_resolves.ri compose_middle_type_mismatch_rejected.ri compose_one_arg_rejected.ri cost_min_money_objective.ri cost_robustness_tradeoff_form.ri cross_sub_geometry_ref.ri curvature_rad_literal.ri damped_material_mixin_conformance.ri damped_material_preset_conformance.ri dce_runtime_payload.ri dcr_dimension_rejection_channel_fires.ri dcr_fn_force_param_already_rejects.ri dcr_langsurface_crossdim_silent.ri dcr_load_ctor_dimension_silent.ri dcr_load_retype_target_resolves.ri dcr_material_dimension_correct.ri dcr_material_dimension_silent.ri dcr_reader_ctor_dimension_silent.ri dcr_shaper_frequency_dimension_silent.ri dcr_solver_load_dropped_bare.ri dcr_solver_load_dropped_dimensioned.ri dcr_yield_stress_dimension_silent.ri dic_relate_static_ok.ri dic_relate_static_violated.ri discrete_balance_lets.ri discrete_let_cont.ri driver_contract_allow_indeterminate.ri driver_contract_dfm_measurement_arm.ri driver_contract_eval_blind_to_violation.ri driver_contract_geometry_test_indeterminate.ri driver_contract_header_mismatch.ri driver_contract_report_blind_to_violation.ri driver_parity_auto_ctl.ri driver_parity_eq_plus_ineq.ri driver_parity_one_sided_auto.ri driver_parity_relate_conflict.ri driver_parity_two_sided_auto.ri dwr_cantilever_energy.ri dwr_cantilever_qoi.ri dwr_qoi_readback.ri dwr_qoi_without_adaptive.ri engine_build_hardening_kappa_mixed_kernel_selector.ri expected_type_pushdown_arg.ri expected_type_pushdown_let.ri faces_by_normal_symbolic_eval_silent.ri forall_collection_resolves.ri forall_range_domain_rejected.ri frame_to_frame_resolves.ri frame_to_frame_transform3_nomatch.ri geometry_let_selector_consumer_edit.ri geometry_let_selector_consumer.ri gui_purpose_surface.ri hand_placed_twin_two_subs_eval.ri indexed_sub_bare_member_resolves.ri indexed_sub_coll_arm_baseline.ri indexed_sub_forall_range_baseline.ri indexed_sub_inst_arm_baseline.ri indexed_sub_oob_computed_silent_undef.ri indexed_sub_oob_literal_silent_undef.ri indexed_sub_self_member_misrouted.ri indexed_sub_self_member_nogeom_unsupported.ri indexed_sub_silent_undef_baseline.ri indexed_sub_spec_arm_baseline.ri instantiation_value_flow_probe.ri ir_clean_eval.ri ivf_override_violates_constraint.ri jacobian_column_members.ri joint_constrained_dof_compliance.ri member_chain_scalar.ri member_enum_ctor.ri member_let_read.ri member_sub_geom_baseline.ri numeric_floor_bare_baseline.ri numeric_floor_dimensioned_silent_accept.ri numeric_floor_two_arg_parses.ri numeric_sinh_bare_baseline.ri numeric_sinh_dimensioned_silent_accept.ri objective_inherit_ambiguous.ri orient_axis_angle_member_parses.ri orient_to_axis_angle_call_resolves.ri parse_length_match_resolves.ri pnrg_cost_split_sphere.ri pnrg_envelope_cone.ri pnrg_envelope_fillet_blend.ri pnrg_envelope_loft.ri pnrg_envelope_nurbs_surface.ri pnrg_envelope_pipe.ri pnrg_envelope_sphere.ri pnrg_envelope_spline.ri pnrg_envelope_sweep.ri pnrg_envelope_torus.ri posed_subs_distance_query_unresolvable.ri purpose_nested_structure.ri quantifier_expr_int_domain_resolves.ri quantifier_expr_member_access_rejected.ri quantifier_expr_range_domain_rejected.ri r3b_displacement_at_selector_grammar.ri raw_lambda_material_field_rejected.ri revolute_silent_accept.ri rotational_closure_prestate.ri scalar_codomain_mismatch.ri self_collection_count_redirect_rejected.ri shadow_payload_binder.ri shear_angles_component_deg_compare_pre.ri shear_angles_field_decl_pre.ri shift_invert_modal_shifted.ri shift_invert_modal_unshifted.ri silent_undef_generate_geometry.ri single_sub_pose_resolves.ri sketch_auto_seed_target.ri sketch_aux_let_premise.ri sketch_block_target.ri solver_unification_ineq_eq_penalty_offset.ri solver_unification_ineq_eq_two_sided_control.ri solver_unification_tangent_silent_accept.ri spec_conformance_directive_block.ri ssc_ineq_bracketed_strict.ri ssc_refuted_pair.ri ssc_single_root_free.ri ssc_two_roots_free.ri ssc_two_roots_strict.ri stdlib_ns_buckling_mode_coexist.ri stdlib_ns_mode_member_modal.ri stdlib_ns_mode_member.ri stdlib_ns_qualified_expr.ri stdlib_ns_qualified_type.ri stdlib_ns_std_nonexistent_import.ri stdlib_units_import_resolves.ri subbody_objective_ignored.ri transform3_unresolved.ri typeparam_member_access.ri uncons_box_no_error.ri unit_curated_labels_ascii.ri unit_middot_mul.ri unit_nm_torque_immediate.ri unknown_fn_silent_accept_baseline.ri value_clean_eval_cells.ri "
+_GUI_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri adv_beta_undef_arith_control.ri adv_beta_v7_degraded_arith.ri adv_beta_v7_pm_is_real_zero.ri adv_ivf_undef_ctor_arg_check_silent.ri adv_ivf_undef_flow_constraint_indeterminate_exit0.ri angle_crossing_idiom.ri bare_angle_silently_accepted.ri collection_expr_index_resolves.ri collection_sub_at_placement_rejected.ri collection_sub_member_cell_consumable.ri collection_sub_per_member_cells.ri collection_sub_value_position_undef_baseline.ri compiler_type_hygiene_integration_gate.ri compiler_type_hygiene_mul_scale_guard_defeat.ri compiler_type_hygiene_mul_vec_silent_int.ri compiler_type_hygiene_trait_args_silent_accept.ri compose_fn_field_resolves.ri compose_middle_type_mismatch_rejected.ri compose_one_arg_rejected.ri cost_min_money_objective.ri cost_robustness_tradeoff_form.ri cross_sub_geometry_ref.ri curvature_rad_literal.ri damped_material_mixin_conformance.ri damped_material_preset_conformance.ri dce_runtime_payload.ri dcr_dimension_rejection_channel_fires.ri dcr_fn_force_param_already_rejects.ri dcr_langsurface_crossdim_silent.ri dcr_load_ctor_dimension_silent.ri dcr_load_retype_target_resolves.ri dcr_material_dimension_correct.ri dcr_material_dimension_silent.ri dcr_reader_ctor_dimension_silent.ri dcr_shaper_frequency_dimension_silent.ri dcr_solver_load_dropped_bare.ri dcr_solver_load_dropped_dimensioned.ri dcr_yield_stress_dimension_silent.ri dic_relate_static_ok.ri dic_relate_static_violated.ri discrete_balance_lets.ri discrete_let_cont.ri driver_contract_allow_indeterminate.ri driver_contract_dfm_measurement_arm.ri driver_contract_eval_blind_to_violation.ri driver_contract_geometry_test_indeterminate.ri driver_contract_header_mismatch.ri driver_contract_report_blind_to_violation.ri driver_parity_auto_ctl.ri driver_parity_eq_plus_ineq.ri driver_parity_one_sided_auto.ri driver_parity_one_sided_auto_free.ri driver_parity_relate_conflict.ri driver_parity_two_sided_auto.ri dwr_cantilever_energy.ri dwr_cantilever_qoi.ri dwr_qoi_readback.ri dwr_qoi_without_adaptive.ri engine_build_hardening_kappa_mixed_kernel_selector.ri expected_type_pushdown_arg.ri expected_type_pushdown_let.ri faces_by_normal_symbolic_eval_silent.ri forall_collection_resolves.ri forall_range_domain_rejected.ri frame_to_frame_resolves.ri frame_to_frame_transform3_nomatch.ri geometry_let_selector_consumer_edit.ri geometry_let_selector_consumer.ri gui_purpose_surface.ri hand_placed_twin_two_subs_eval.ri indexed_sub_bare_member_resolves.ri indexed_sub_coll_arm_baseline.ri indexed_sub_forall_range_baseline.ri indexed_sub_inst_arm_baseline.ri indexed_sub_oob_computed_silent_undef.ri indexed_sub_oob_literal_silent_undef.ri indexed_sub_self_member_misrouted.ri indexed_sub_self_member_nogeom_unsupported.ri indexed_sub_silent_undef_baseline.ri indexed_sub_spec_arm_baseline.ri instantiation_value_flow_probe.ri ir_clean_eval.ri ivf_override_violates_constraint.ri jacobian_column_members.ri joint_constrained_dof_compliance.ri member_chain_scalar.ri member_enum_ctor.ri member_let_read.ri member_sub_geom_baseline.ri numeric_floor_bare_baseline.ri numeric_floor_dimensioned_silent_accept.ri numeric_floor_two_arg_parses.ri numeric_sinh_bare_baseline.ri numeric_sinh_dimensioned_silent_accept.ri objective_inherit_ambiguous.ri orient_axis_angle_member_parses.ri orient_to_axis_angle_call_resolves.ri parse_length_match_resolves.ri pnrg_cost_split_sphere.ri pnrg_envelope_cone.ri pnrg_envelope_fillet_blend.ri pnrg_envelope_loft.ri pnrg_envelope_nurbs_surface.ri pnrg_envelope_pipe.ri pnrg_envelope_sphere.ri pnrg_envelope_spline.ri pnrg_envelope_sweep.ri pnrg_envelope_torus.ri posed_subs_distance_query_unresolvable.ri purpose_nested_structure.ri quantifier_expr_int_domain_resolves.ri quantifier_expr_member_access_rejected.ri quantifier_expr_range_domain_rejected.ri r3b_displacement_at_selector_grammar.ri raw_lambda_material_field_rejected.ri revolute_silent_accept.ri rotational_closure_prestate.ri s6_joint_position_display.ri scalar_codomain_mismatch.ri self_collection_count_redirect_rejected.ri shadow_payload_binder.ri shear_angles_component_deg_compare_pre.ri shear_angles_field_decl_pre.ri shift_invert_modal_shifted.ri shift_invert_modal_unshifted.ri silent_undef_generate_geometry.ri single_sub_pose_resolves.ri sketch_auto_seed_target.ri sketch_aux_let_premise.ri sketch_block_target.ri solver_unification_ineq_eq_penalty_offset.ri solver_unification_ineq_eq_two_sided_control.ri solver_unification_tangent_silent_accept.ri spec_conformance_directive_block.ri ssc_ineq_bracketed_strict.ri ssc_refuted_pair.ri ssc_single_root_free.ri ssc_two_roots_free.ri ssc_two_roots_strict.ri stdlib_ns_buckling_mode_coexist.ri stdlib_ns_mode_member_modal.ri stdlib_ns_mode_member.ri stdlib_ns_qualified_expr.ri stdlib_ns_qualified_type.ri stdlib_ns_std_nonexistent_import.ri stdlib_units_import_resolves.ri subbody_objective_ignored.ri transform3_unresolved.ri typeparam_member_access.ri uncons_box_no_error.ri unit_curated_labels_ascii.ri unit_middot_mul.ri unit_nm_torque_immediate.ri unknown_fn_silent_accept_baseline.ri value_clean_eval_cells.ri "
 
 decide_scope() {
     if [ "$SCOPE" = "all" ]; then
@@ -2083,6 +2165,23 @@ selected_infra_leaf_env() {
     esac
 }
 
+# selected_infra_leaf_wall <glob-or-path> — print the `timeout` wall a single
+# selective-infra leaf runs under: 10m, unless the leaf's glob selects a member
+# named here. The member is matched AGAINST the glob (the unquoted `$1` is the
+# case pattern), so a wildcard row that selects it carries its wall to the
+# whole loop instead of cutting it at 10m. Printf-only, so the caller's
+# command-substitution assignment keeps status 0 under set -euo pipefail
+# (selected_infra_leaf_env's reason). Python twin:
+# scripts/reify_verify/selection.py _leaf_wall, held equal by
+# test_verify_plan_parity_region.py TestSelectiveInfraLeafWalls. Derivation:
+# docs/notes/verify-pipeline-knobs.md, "Selective-infra leaf walls".
+selected_infra_leaf_wall() {
+    case tests/infra/test_tree_sitter_pipeline.sh in
+        $1) printf '30m' ;;
+        *) printf '10m' ;;
+    esac
+}
+
 select_infra_tests() {
     local _VP_INFRA_MAP="$SCRIPT_DIR/verify-pipeline-infra-tests.txt"
     # Graceful degradation: absent map or empty changed-file list -> empty.
@@ -2310,7 +2409,7 @@ select_harness_kloc_guard
 # no-op against a stamped target/ keeps that state reachable there. Whether
 # the merge tier should also require the ratchet is a decision about
 # REIFY_AUDIT_NO_COLD_BUILD=1 on that pool leaf — a budget question about its
-# 30m wall — which this selector cannot answer and does not claim to; it is
+# outer envelope — which this selector cannot answer and does not claim to; it is
 # filed separately.
 # ---------------------------------------------------------------------------
 select_cheap_ptodo_gate() {
@@ -2498,25 +2597,64 @@ select_pdoccover_ratchet() {
 select_pdoccover_ratchet
 
 # ---------------------------------------------------------------------------
-# Cheap cited-test-path gate on the hook-gated --scope staged path (task #7785).
+# select_staged_whole_tree_gate <leaf> — under --scope staged, add <leaf> to
+# SELECTED_INFRA_GLOBS iff anything at all is staged. The one home of the
+# trigger shared by the landing-path-parity gates below; the ruling that every
+# in-charter whole-tree gate gets one is landing-contract §3 R3
+# (docs/legibility/landing-contract.md).
+#
+# A whole-tree gate otherwise ran ONLY in the merge-tier run_all.sh pool.
+# hooks/pre-commit -> hooks/project-checks is the sole --scope staged caller
+# and invokes it with no DF_VERIFY_ROLE set, so the role defaults to `task` and
+# that pool never fires; a docs-only stage also classifies inert (RUN_RUST=0),
+# which is the pool block's other precondition. That is a PATH ASYMMETRY, not
+# just a latency gap: a writer whose only landing path is a hook-gated
+# `git commit` on `main` can mint content that passes its OWN gate and then
+# fails the whole-tree gate for everyone else.
+#
+# Hence NO per-file loop: "any staged change at all, in any tracked file" IS
+# `[ -n "$CHANGED_FILES_RAW" ]`, and writing it as a loop would only offer
+# someone a `case` to put inside. Why no filter over the staged set is sound
+# for a given leaf, and what that leaf costs, is that leaf's own header.
+#
+# Appends into the SAME SELECTED_INFRA_GLOBS as select_cheap_ptodo_gate, so
+# every leaf inherits the four properties that selector's header enumerates BY
+# MECHANISM rather than by restatement: (a) merge/background suppression — the
+# selective emission block is suppressed under those roles, where run_all.sh
+# runs the file wholesale, so it still runs exactly once (INV-5); (b) the
+# REIFY_INFRA_SUITE_ACTIVE re-entrancy guard; (c) fail-fast ordering ahead of
+# the cargo poles; (d) add_tool's LD_LIBRARY_PATH scrub.
+#
+# RESIDUAL, shared with select_cheap_ptodo_gate and NOT introduced here: a
+# decide_scope C5 fail-wide leaves SCOPE=staged with CHANGED_FILES_RAW="" and
+# RUN_RUST=1, so this selector returns without adding while the role is still
+# `task` and no run_all.sh pool runs. Such a commit gets the full cargo
+# workspace but not these gates. Closing it needs a fail-wide signal
+# decide_scope does not expose today; the merge tier remains the wholesale
+# authority. Also shared: the leaves scan the working tree, not the index
+# (follow-up ticket tkt_0RW1FVPYNRMX4G7R4ZTB0AVZ0Z).
+# ---------------------------------------------------------------------------
+select_staged_whole_tree_gate() {
+    [ "$SCOPE" = "staged" ] || return 0
+    [ -n "$CHANGED_FILES_RAW" ] || return 0
+    add_selected_infra_glob "$1"
+}
+
+# ---------------------------------------------------------------------------
+# Cheap cited-test-path gate on the hook-gated --scope staged path (task #7831).
 #
 # tests/infra/test_cited_test_paths_resolve.sh — prose that names a
 # `crates/<crate>/tests/**/*.rs` file must name a path that still resolves —
-# ran ONLY in the merge-tier run_all.sh pool. hooks/pre-commit ->
-# hooks/project-checks invokes `--scope staged` with no DF_VERIFY_ROLE set, so
-# the role defaults to `task` and that pool never fires; a docs-only stage also
-# classifies inert (RUN_RUST=0), which is the pool block's other precondition.
-# That is a PATH ASYMMETRY, not just a latency gap: a writer whose only landing
-# path is a hook-gated `git commit` on `main` can mint content that passes its
-# OWN gate and then fails the whole-tree gate for everyone else. Commit
-# f7b607527e (an unattended nightly trickle) landed a stale citation at
-# 03:20:36 having passed its own hook, and every merge for the next 8 hours
-# failed on it. This selector makes that commit fail at ITS OWN commit.
+# ran ONLY in the merge-tier run_all.sh pool, so it carried the path asymmetry
+# that select_staged_whole_tree_gate (above) describes. Commit f7b607527e (an
+# unattended nightly trickle) landed a stale citation at 03:20:36 having passed
+# its own hook, and every merge for the next 8 hours failed on it. This
+# selector makes that commit fail at ITS OWN commit.
 #
 # NO EXTENSION FILTER. That is the deliberate difference from
-# select_cheap_ptodo_gate directly above, which DOES filter, and it is the one
-# thing a later reader must not "helpfully" add. Three independent reasons,
-# any one of them sufficient:
+# select_cheap_ptodo_gate (earlier in this file), which DOES filter, and it is
+# the one thing a later reader must not "helpfully" add. Three independent
+# reasons, any one of them sufficient:
 #
 #   (1) The scan is extension-agnostic BY CONSTRUCTION, and says so:
 #       cited_test_path_citations in tests/infra/cited-test-path-lib.sh (cited
@@ -2548,32 +2686,27 @@ select_pdoccover_ratchet
 # three runs. No cargo, no npm. On a path taken only by a hook-gated commit on
 # `main`, against an 8-hour fleet-wide merge outage, a cleverer filter would be
 # trading a coverage hole for a latency saving that does not matter.
-#
-# Hence NO per-file loop: "any staged change at all, in any tracked file" IS
-# `[ -n "$CHANGED_FILES_RAW" ]`, and writing it as a loop would only offer
-# someone a `case` to put inside.
-#
-# Appends into the SAME SELECTED_INFRA_GLOBS as select_cheap_ptodo_gate, so it
-# inherits the four properties that selector's header enumerates BY MECHANISM
-# rather than by restatement: (a) merge/background suppression — the selective
-# emission block is suppressed under those roles, where run_all.sh runs this
-# file wholesale, so it still runs exactly once (INV-5); (b) the
-# REIFY_INFRA_SUITE_ACTIVE re-entrancy guard; (c) fail-fast ordering ahead of
-# the cargo poles; (d) add_tool's LD_LIBRARY_PATH scrub.
-#
-# RESIDUAL, shared with select_cheap_ptodo_gate and NOT introduced here: a
-# decide_scope C5 fail-wide leaves SCOPE=staged with CHANGED_FILES_RAW="" and
-# RUN_RUST=1, so this selector returns without adding while the role is still
-# `task` and no run_all.sh pool runs. Such a commit gets the full cargo
-# workspace but not this gate. Closing it needs a fail-wide signal decide_scope
-# does not expose today; the merge tier remains the wholesale authority.
 # ---------------------------------------------------------------------------
 select_cited_test_path_gate() {
-    [ "$SCOPE" = "staged" ] || return 0
-    [ -n "$CHANGED_FILES_RAW" ] || return 0
-    add_selected_infra_glob "tests/infra/test_cited_test_paths_resolve.sh"
+    select_staged_whole_tree_gate tests/infra/test_cited_test_paths_resolve.sh
 }
 select_cited_test_path_gate
+
+# ---------------------------------------------------------------------------
+# Canonical-config-path gate on the hook-gated --scope staged path (task #7797):
+# landing-contract §3 R3 (docs/legibility/landing-contract.md) for
+# tests/infra/test_orchestrator_config_canonical_path.sh.
+#
+# Fires on ANY staged change. The verdict depends on the whole tracked tree and
+# on whether dark-factory-orchestrator.yaml exists and parses, so a staged
+# delete or a YAML-breaking edit of that file carries no legacy-name text: no
+# predicate over the staged set is sound. The leaf is hermetic bash, no cargo
+# and no npm, so always-on is affordable.
+# ---------------------------------------------------------------------------
+select_canonical_config_path_gate() {
+    select_staged_whole_tree_gate tests/infra/test_orchestrator_config_canonical_path.sh
+}
+select_canonical_config_path_gate
 
 # ---------------------------------------------------------------------------
 # Phase-2 narrowing: map changed files → affected crate set → -p flag strings.
@@ -2924,7 +3057,7 @@ add() { PLAN+=("$1"); }
 # A leading `export ...;` STATEMENT is shape-agnostic — it composes ahead of
 # `if`, `{`, `(` and `for` alike, so no plan line needs restructuring — and it
 # does not leak forward, because reaper_run_in_pgroup normally runs each plan
-# line in its own background subshell (`set -m; eval "$cmd" &`).
+# line in its own background subshell (`set -m; { set +e; eval "$cmd"; } &`).
 #
 # That containment is NOT unconditional. Under the break-glass knob
 # REIFY_PROC_REAPER_DISABLE=1, lib_proc_reaper.sh evaluates each plan line in
@@ -3159,6 +3292,18 @@ _NEXTEST_CONFIG_FILE=""
 # docs/notes/main-tip-sweep-observation.md, not silently replaced by this.
 # ---------------------------------------------------------------------------
 
+# The MAIN checkout's path, never this worktree's. Prints nothing and returns
+# non-zero when unresolvable.
+_main_checkout_dir() {
+    [ -f "$SCRIPT_DIR/lib_main_checkout.sh" ] || return 1
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/lib_main_checkout.sh" 2>/dev/null || return 1
+    local _main=""
+    _main="$(reify_main_checkout 2>/dev/null)" || return 1
+    [ -n "$_main" ] || return 1
+    printf '%s' "$_main"
+}
+
 # Where the record goes. An explicit knob wins; otherwise the MAIN checkout,
 # never this worktree — see the knob's header note for why that distinction is
 # the whole design. Prints nothing and returns non-zero when unresolvable.
@@ -3167,12 +3312,8 @@ _sweep_ledger_path() {
         printf '%s' "$REIFY_BACKGROUND_SWEEP_LEDGER"
         return 0
     fi
-    [ -f "$SCRIPT_DIR/lib_main_checkout.sh" ] || return 1
-    # shellcheck source=/dev/null
-    source "$SCRIPT_DIR/lib_main_checkout.sh" 2>/dev/null || return 1
     local _main=""
-    _main="$(reify_main_checkout 2>/dev/null)" || return 1
-    [ -n "$_main" ] || return 1
+    _main="$(_main_checkout_dir)" || return 1
     printf '%s' "$_main/data/orchestrator/verify-background-sweeps.jsonl"
 }
 
@@ -3214,11 +3355,119 @@ _record_background_verdict() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# Verify instrumentation ledger (task 7424). scripts/verify-ledger.py owns the
+# phase taxonomy, the observations and the record; this group only writes
+# numeric step events and calls it. Every _vl_* function is a no-op unless
+# _vl_init activated the run, and none can change the plan, stdout or the exit
+# code; a failed finalize reports on stderr. Schema and activation rules:
+# docs/notes/verify-instrumentation-ledger.md.
+# ---------------------------------------------------------------------------
+_VL_ACTIVE=0
+_VL_DIR=""
+_VL_LEDGER_DIR=""
+_VL_EXIT_RC=""
+declare -A _VL_SNAPSHOT=()
+
+# _vl_tool: stderr is the caller's. _vl_py: stderr goes to the run's journal.
+_vl_tool() {
+    LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}" python3 "$SCRIPT_DIR/verify-ledger.py" "$@" || true
+}
+
+_vl_py() {
+    _vl_tool "$@" 2>>"$_VL_DIR/errors.log" || true
+}
+
+# The production ledger refuses a run beneath reify's infra harness, however
+# the suite was launched. An explicit REIFY_VERIFY_LEDGER_DIR is a deliberate
+# private ledger and still records.
+_vl_ledger_dir() {
+    if [ -n "${REIFY_VERIFY_LEDGER_DIR:-}" ]; then
+        printf '%s' "$REIFY_VERIFY_LEDGER_DIR"
+        return 0
+    fi
+    local _harness="" _main=""
+    _harness="$(_vl_tool harness-ancestor --self-pid "$$" 2>/dev/null)"
+    [ -z "$_harness" ] || return 1
+    _main="$(_main_checkout_dir)" || return 1
+    printf '%s' "$_main/data/verify-logs"
+}
+
+_vl_append_event() {
+    { printf '%s\n' "$1" >>"$_VL_DIR/journal.jsonl"; } 2>/dev/null || true
+}
+
+_vl_init() {
+    [ "${#PLAN[@]}" -gt 0 ] || return 0
+    [ "${PRINT_PLAN:-0}" -eq 0 ] || return 0
+    [ -z "${REIFY_VERIFY_RUN_ID:-}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    [ -f "$SCRIPT_DIR/verify-ledger.py" ] || return 0
+    _VL_LEDGER_DIR="$(_vl_ledger_dir)" || return 0
+    [ -n "$_VL_LEDGER_DIR" ] || return 0
+    _VL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/reify-verify-journal.XXXXXX" 2>/dev/null)" || return 0
+    { printf '%s\0' "${PLAN[@]}" >"$_VL_DIR/plan.nul"; } 2>/dev/null || { rm -rf "$_VL_DIR"; return 0; }
+    export REIFY_VERIFY_RUN_ID="${EPOCHSECONDS}-$$-${RANDOM}${RANDOM}"
+    local _idx
+    while IFS= read -r _idx; do
+        [[ "$_idx" =~ ^[0-9]+$ ]] && _VL_SNAPSHOT[$_idx]=1
+    done < <(_vl_py run-begin --journal "$_VL_DIR" --run-id "$REIFY_VERIFY_RUN_ID" \
+        --role "$DF_VERIFY_ROLE" --role-raw "$_VERIFY_ROLE_RAW" --action "$ACTION" \
+        --profile "$PROFILE" --scope "$SCOPE" --repo-root "$REPO_ROOT" \
+        --lane-dir "${REIFY_VERIFY_LEDGER_LANE_DIR:-$REPO_ROOT}" \
+        --release-delta-skip "$_RELEASE_DELTA_SKIP" --started-at "$_VL_STARTED_AT")
+    _VL_ACTIVE=1
+}
+
+_vl_step_begin() {
+    [ "$_VL_ACTIVE" -eq 1 ] || return 0
+    local _i="$1"
+    if [ -n "${_VL_SNAPSHOT[$_i]:-}" ]; then
+        _vl_py boundary --journal "$_VL_DIR" --index "$_i" --edge before \
+            --at "${EPOCHREALTIME/,/.}" --self-pid "$$" >/dev/null
+    fi
+    _vl_append_event "{\"ev\":\"step_begin\",\"index\":$_i,\"at\":${EPOCHREALTIME/,/.}}"
+    export REIFY_RUN_ALL_TIMING_OUT="$_VL_DIR/step-$_i.run-all.jsonl"
+    return 0
+}
+
+_vl_step_end() {
+    [ "$_VL_ACTIVE" -eq 1 ] || return 0
+    local _i="$1" _rc="$2"
+    _vl_append_event "{\"ev\":\"step_end\",\"index\":$_i,\"at\":${EPOCHREALTIME/,/.},\"rc\":$_rc}"
+    unset REIFY_RUN_ALL_TIMING_OUT
+    _VL_EXIT_RC="$_rc"
+    if [ -n "${_VL_SNAPSHOT[$_i]:-}" ]; then
+        _vl_py boundary --journal "$_VL_DIR" --index "$_i" --edge after \
+            --at "${EPOCHREALTIME/,/.}" --self-pid "$$" --junit "$_CONFIRM_JUNIT_PATH" >/dev/null
+    fi
+    return 0
+}
+
+# _vl_finalize <exit-code> [INT|TERM|HUP]. The last step's rc wins over the
+# trap's $?, which the Node-lane EXIT trap resets before calling _verify_cleanup.
+_vl_finalize() {
+    [ "$_VL_ACTIVE" -eq 1 ] || return 0
+    _VL_ACTIVE=0
+    local _rc="${_VL_EXIT_RC:-$1}" _signal="${2:-}"
+    case "$_signal" in
+        INT) _rc=130 ;;
+        TERM) _rc=143 ;;
+        HUP) _rc=129 ;;
+    esac
+    # stderr stays verify.sh's: the journal, errors.log included, is deleted next.
+    _vl_tool finalize --journal "$_VL_DIR" --ledger-dir "$_VL_LEDGER_DIR" --exit-code "$_rc" \
+        --ended-at "${EPOCHREALTIME/,/.}" --signal "$_signal" >/dev/null
+    rm -rf "$_VL_DIR" 2>/dev/null || true
+    return 0
+}
+
 _verify_cleanup() {
     # FIRST statement: $? is still the status the shell is exiting with. Any
     # command before this one would overwrite it.
     local _exit_rc=$?
     _record_background_verdict "$_exit_rc" || true
+    _vl_finalize "$_exit_rc" "${1:-}" || true
     reaper_teardown || true
     if [ -n "$_NEXTEST_CONFIG_FILE" ] && [ -f "$_NEXTEST_CONFIG_FILE" ]; then
         rm -f "$_NEXTEST_CONFIG_FILE"
@@ -3233,9 +3482,9 @@ _verify_cleanup() {
 # ONE EXIT trap, extended in place: bash EXIT traps do NOT stack, so a second
 # `trap … EXIT` here would silently displace the reaper/config cleanup above.
 trap '_verify_cleanup' EXIT
-trap '_verify_cleanup; exit 130' INT
-trap '_verify_cleanup; exit 143' TERM
-trap '_verify_cleanup; exit 129' HUP
+trap '_verify_cleanup INT; exit 130' INT
+trap '_verify_cleanup TERM; exit 143' TERM
+trap '_verify_cleanup HUP; exit 129' HUP
 
 # emit_nextest_pass <selector> <rel> <outer_timeout>
 # Emit a single nextest (or cargo-test fallback) pass.
@@ -3754,7 +4003,7 @@ add_test_passes() {
     # ${_eff_gate_exclude}${_eff_offline_select}${_retry_filter_frag}, each of which
     # can emit an `-E` filterset — and an `-E` here would narrow away the very
     # gui-gated tests this pass exists to run (asserted by (b8) in
-    # tests/infra/test_compute_trampoline_registration_wired.sh), so they would all
+    # tests/infra/test_verify_gui_feature_test_pass.sh), so they would all
     # have to be suppressed for this caller; (c) ~30 plan-shape tests assert against
     # that single construction site.  The two arms below therefore mirror its
     # nextest/cargo-test if/else by hand so this pass is shape-identical on a
@@ -3870,29 +4119,28 @@ build_plan() {
         add_tool "./scripts/check-manifold-deps.sh"
     fi
 
-    # tree-sitter parser regeneration is a Rust-build prerequisite.
+    # tree-sitter-reify/src for the `tree-sitter parse` CLI consumers
+    # (scripts/prd-capability-check.py, scripts/prd-gate-substrate-guard.sh).
+    # The cargo build generates its own copy into OUT_DIR
+    # (tree-sitter-reify/build.rs) and never reads src/.
     if [ "$RUN_RUST" -eq 1 ]; then
         add_tool "./scripts/tree-sitter-generate.sh"
     fi
 
-    # tree-sitter COMPILED-parser freshness (task #5629, esc-5392-1). The leaf
-    # above refreshes tree-sitter-reify/src/ ON DISK but does not by itself make
-    # cargo recompile it: cargo re-runs a build script only for paths declared
-    # via rerun-if-changed, and cc emits none of its own. So without this leaf
-    # the gate can link a libtree_sitter_reify.a built from different bytes than
-    # the tree it is verifying — a false GREEN for an external-scanner change.
+    # tree-sitter COMPILED-parser freshness (task #5629, esc-5392-1). cargo
+    # re-runs a build script only for watched paths whose mtime moved, and
+    # warm-lane seeding rewinds source mtimes, so without this leaf the gate can
+    # link a libtree_sitter_reify.a built from different grammar.js or
+    # src/scanner.c bytes than the tree it is verifying — a false GREEN.
     # `ensure` repairs (bumps the watched inputs' mtime so cargo must rebuild)
     # rather than hard-failing; `check` is the assert-only mode for a checkpoint.
     #
-    # Placement is load-bearing, both halves:
-    #   AFTER tree-sitter-generate.sh  — src/parser.c must be current on disk
-    #     before it is fingerprinted, or the verdict describes a stale input set.
-    #   BEFORE `verify.sh compile-gate` and every cargo leaf — a force applied
-    #     after the compile repairs nothing.
+    # Placement is load-bearing: BEFORE `verify.sh compile-gate` and every cargo
+    # leaf, since a force applied after the compile repairs nothing.
     # Guarded on RUN_RUST exactly as the generate leaf is, so docs-only /
     # gui-src-only plans keep zero command leaves.
     # Pinned by tests/infra/test_tree_sitter_pipeline.sh's
-    # test_verify_plan_includes_freshness_after_generation.
+    # test_verify_plan_brackets_the_cargo_wave_with_freshness.
     if [ "$RUN_RUST" -eq 1 ]; then
         add_tool "./scripts/tree-sitter-freshness.sh ensure"
     fi
@@ -4068,7 +4316,7 @@ build_plan() {
     # LOADER SCRUB — the ONE add_tool() exception (task 5730). The node lane is
     # a tool line and needs the scrub, but this plan line is the only one the
     # executor eval's in its MAIN shell (everything else goes through
-    # reaper_run_in_pgroup's `set -m; eval "$cmd" &` subshell). A leading
+    # reaper_run_in_pgroup's `set -m; { set +e; eval "$cmd"; } &` subshell). A leading
     # `export ...;` here would therefore persist into every SUBSEQUENT plan
     # line, including the cargo ones — silently stripping the OCCT search dir
     # from the rest of the gate. It goes INSIDE the `{ ... ; } &` braces, which
@@ -4147,7 +4395,7 @@ build_plan() {
     # --include-infra, while EVERY per-task lane passes --include-infra — so gating
     # run_all.sh on INCLUDE_INFRA (as before) ran the full 103-test suite on every
     # task lane and NEVER at merge, starving the shared 16-slot pool (M-way
-    # contention -> 30m timeout -> exit 124 -> BLOCKED). Gating on role instead
+    # contention -> outer-envelope timeout -> exit 124 -> BLOCKED). Gating on role instead
     # makes DF_VERIFY_ROLE=merge (stamped by both merge seams: hooks/pre-merge-commit
     # and the dark-factory merge-verify command) the single source of truth: the
     # full pool runs exactly once, at merge; per-task lanes get the cheap selective
@@ -4189,7 +4437,7 @@ build_plan() {
     # Section B, which proves the merge-role semaphore bypass — would re-satisfy
     # this role==merge gate and re-emit run_all.sh, recursing unboundedly
     # (run_all -> semaphore-e2e -> merge-role verify -> run_all -> ...) until the
-    # 30m wall SIGKILLs it. The gate keys on the INHERITED env var
+    # outer-envelope wall SIGKILLs it. The gate keys on the INHERITED env var
     # DF_VERIFY_ROLE, so the break is also an inherited env var. It is set
     # NARROWLY, at the single recursion source (that Section-B spawn), NOT
     # broadcast onto the run_all.sh plan line: a broadcast leaks into all ~103
@@ -4200,7 +4448,7 @@ build_plan() {
     # sentinel (test_verify_semaphore_e2e.sh Section H sets it on its own
     # nested background spawn, mirroring Section B's merge spawn).
     if { [ "$DF_VERIFY_ROLE" = "merge" ] || [ "$DF_VERIFY_ROLE" = "background" ]; } && [ "$RUN_RUST" -eq 1 ] && [ "$DO_TEST" -eq 1 ] && [ -z "${REIFY_INFRA_SUITE_ACTIVE:-}" ]; then
-        # task #4624: pre-build reify-audit OUTSIDE the run_all.sh wall (30m).
+        # task #4624: pre-build reify-audit OUTSIDE the run_all.sh outer envelope.
         # By the time run_all.sh runs, target/release/{reify-audit,ptodo-baseline-gen}
         # are fresh so the in-wall freshness guard finds them fresh and skips the cold
         # build.  sccache (RUSTC_WRAPPER) makes this cheap when already cached.
@@ -4299,11 +4547,9 @@ build_plan() {
         # Arm the budget-safe backstop: REIFY_AUDIT_NO_COLD_BUILD=1 tells the
         # freshness guard to skip rather than cold-build if somehow the pre-step
         # above was bypassed or narrowed (defense-in-depth; maps to SKIP exit 0).
-        # task #3810/esc-3810-4: bumped 20m -> 30m. The infra suite grew past
-        # the 20m wall after the warm-lane CoW-pool tests landed (they auto-run
-        # heavy cargo blocks when TMPDIR is XFS-reflink, i.e. on the merge worker),
-        # tipping a suite already near its budget over the wall (exit 124). 30m
-        # restores headroom for the full --scope all / merge gate.
+        # Envelope sized for the full infra suite; each member is bounded inside
+        # it by run_all.sh's REIFY_RUN_ALL_MEMBER_TIMEOUT (introduced by #9441;
+        # stopgap history: git log -L on this line).
         # REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 (task 5125): host-exclusive tests
         # (declared in tests/infra/run-all-classification.manifest) stay on their
         # cold `--scope host-infra` lane instead of double-running here.
@@ -4361,7 +4607,7 @@ build_plan() {
         # trip the ledger drift guard and drag in a per-var hostile-ambient
         # sub-case. Both known bites of the leak (esc-4581-87, task 5321) were
         # infra tests reached through this line.
-        add_tool "if test -f tests/infra/run_all.sh; then REIFY_AUDIT_NO_COLD_BUILD=1 REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 REIFY_RUN_ALL_CONTENT_SKIP=1 timeout --kill-after=60 30m bash tests/infra/run_all.sh 2>&1; fi"
+        add_tool "if test -f tests/infra/run_all.sh; then REIFY_AUDIT_NO_COLD_BUILD=1 REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1 REIFY_RUN_ALL_CONTENT_SKIP=1 timeout --kill-after=60 60m bash tests/infra/run_all.sh 2>&1; fi"
     fi
 
     # Selective infra injection (task 4523): task-level path runs the infra
@@ -4405,11 +4651,23 @@ build_plan() {
         # always being an `env ...` invocation. ONE add_tool call is kept —
         # test_verify_ld_library_path_scope.sh asserts this file has exactly one
         # `for _vt in` emission site calling add_tool, so a second arm reds.
-        local _leaf_env
+        local _leaf_env _leaf_wall
+        # The failure arm names the failing member and decodes a signal death,
+        # so a silent abort is attributable; its write is `|| true`, so it can
+        # never replace the member's status in an errexit context (#10333,
+        # tests/infra/test_verify_selective_infra_member_exit_record.py).
+        local _member_exit_arm='|| { _vrc=$?; echo "verify.sh: infra member $_vt exited rc=$_vrc$(if [ "$_vrc" -gt 128 ] && _vsig=$(kill -l "$_vrc" 2>/dev/null); then printf " (signal %s)" "$_vsig"; fi)" >&2 || true; exit "$_vrc"; }'
+        # Each member runs with REIFY_VERIFY_EVENT_LOG removed, so its own
+        # slot_acquire deadline or nested run_all.sh never writes into this
+        # verify's channel (run-all-runner-infra-harness.md §4 C4, #8919). The
+        # unset extends the scrub prefix's documented `env -u ...` argv, so one
+        # env invocation builds the member environment; it is per member
+        # command, so verify.sh's own processes keep the channel.
         set -f  # disable pathname expansion: keep glob tokens as literals
         for _glob in $SELECTED_INFRA_GLOBS; do
             _leaf_env="$(selected_infra_leaf_env "$_glob")"
-            add_tool "( for _vt in $_glob; do [ -f \"\$_vt\" ] || continue; ${_leaf_env}timeout --kill-after=60 10m $_git_scrub bash \"\$_vt\" || exit \$?; done )"
+            _leaf_wall="$(selected_infra_leaf_wall "$_glob")"
+            add_tool "( for _vt in $_glob; do [ -f \"\$_vt\" ] || continue; ${_leaf_env}timeout --kill-after=60 ${_leaf_wall} $_git_scrub -u REIFY_VERIFY_EVENT_LOG bash \"\$_vt\" $_member_exit_arm; done )"
         done
         set +f
     fi
@@ -4463,7 +4721,7 @@ build_plan() {
     # untouched by this run stay dormant `note:` lines — a checkout carries 7-9 of
     # them, stale forever, so a whole-tree assertion would be permanently RED.
     # Pinned by tests/infra/test_tree_sitter_pipeline.sh's
-    # test_verify_plan_includes_freshness_after_generation.
+    # test_verify_plan_brackets_the_cargo_wave_with_freshness.
     if [ "$RUN_RUST" -eq 1 ] \
         && { [ "$DO_LINT" -eq 1 ] || [ "$DO_TYPECHECK" -eq 1 ] || [ "$DO_TEST" -eq 1 ]; }; then
         add_tool "./scripts/tree-sitter-freshness.sh check"
@@ -4646,30 +4904,23 @@ if [ "${#PLAN[@]}" -eq 0 ]; then
     exit 0
 fi
 
-# The phase boundary the SCOPE CONTRACT in apply_env() names. ONE export for
-# the whole loop is a deliberate choice, not a forced one: a per-line prefix
-# (LD_LIBRARY_PATH=… eval "$_cmd") does work in bash's default mode — the eval
-# arm still sets _VERIFY_NODE_BG_PID in this shell — but `eval` is a POSIX
-# SPECIAL BUILTIN, so under `set -o posix` the prefix PERSISTS after the
-# command (measured, bash 5.2.21) and would leak the OCCT path into every later
-# line. One export keeps both dispatch arms uniform; its cost is that
-# test_semaphore_acquire/release and reaper_teardown, which interleave with the
-# loop, also run on the OCCT path.
-export LD_LIBRARY_PATH="$_PLAN_LD_LIBRARY_PATH"
-
-for _cmd in "${PLAN[@]}"; do
+# _run_plan_step <cmd> — dispatch ONE plan entry and return its exit code.
+# Called only in an `||` context, so errexit is suspended inside it exactly as
+# it is for the `eval … ||` / `reaper_run_in_pgroup … ||` arms themselves.
+_run_plan_step() {
+    local _cmd="$1" _rc=0
     case "$_cmd" in
         '@@SEMAPHORE_ACQUIRE@@')
             test_semaphore_acquire || {
                 _rc=$?
                 echo "verify.sh: FAILED (exit $_rc): test-run semaphore acquire" >&2
-                exit "$_rc"
+                return "$_rc"
             }
-            continue
+            return 0
             ;;
         '@@SEMAPHORE_RELEASE@@')
             test_semaphore_release || true
-            continue
+            return 0
             ;;
     esac
     echo "verify.sh: + $_cmd" >&2
@@ -4681,7 +4932,7 @@ for _cmd in "${PLAN[@]}"; do
             eval "$_cmd" || {
                 _rc=$?
                 echo "verify.sh: FAILED (exit $_rc): $_cmd" >&2
-                exit "$_rc"
+                return "$_rc"
             }
             ;;
         *)
@@ -4691,9 +4942,33 @@ for _cmd in "${PLAN[@]}"; do
             reaper_run_in_pgroup "$_cmd" || {
                 _rc=$?
                 echo "verify.sh: FAILED (exit $_rc): $_cmd" >&2
-                exit "$_rc"
+                return "$_rc"
             }
             ;;
     esac
+    return 0
+}
+
+_vl_init
+
+# The phase boundary the SCOPE CONTRACT in apply_env() names. ONE export for
+# the whole loop is a deliberate choice, not a forced one: a per-line prefix
+# (LD_LIBRARY_PATH=… eval "$_cmd") does work in bash's default mode — the eval
+# arm still sets _VERIFY_NODE_BG_PID in this shell — but `eval` is a POSIX
+# SPECIAL BUILTIN, so under `set -o posix` the prefix PERSISTS after the
+# command (measured, bash 5.2.21) and would leak the OCCT path into every later
+# line. One export keeps both dispatch arms uniform; its cost is that
+# test_semaphore_acquire/release and reaper_teardown, which interleave with the
+# loop, also run on the OCCT path.
+export LD_LIBRARY_PATH="$_PLAN_LD_LIBRARY_PATH"
+
+_vl_i=0
+for _cmd in "${PLAN[@]}"; do
+    _vl_step_begin "$_vl_i"
+    _rc=0
+    _run_plan_step "$_cmd" || _rc=$?
+    _vl_step_end "$_vl_i" "$_rc"
+    [ "$_rc" -eq 0 ] || exit "$_rc"
+    _vl_i=$((_vl_i + 1))
 done
 echo "verify.sh: all checks passed (action=$ACTION profile=$PROFILE scope=$SCOPE)." >&2
