@@ -1,5 +1,5 @@
 use reify_compiler::{CompiledModule, TopologyTemplate};
-use reify_core::Diagnostic;
+use reify_core::{Diagnostic, Severity};
 use reify_ir::{ConstraintChecker, Satisfaction};
 
 use crate::{ConstraintCheckEntry, Engine};
@@ -12,13 +12,18 @@ pub enum TestStatus {
     Indeterminate,
 }
 
-/// Compute the overall test status from per-constraint satisfaction entries.
+/// Compute the overall test status from per-constraint satisfaction entries
+/// and the diagnostics the test run emitted.
 ///
-/// - Empty → `Pass` (vacuously satisfied).
-/// - Any `Violated` → `Fail` (violations dominate).
+/// - Any `Error`-severity diagnostic → `Fail`, whatever the constraints say
+///   (INV-SF-2: an Error never reads as a pass).
+/// - Else any `Violated` → `Fail` (violations dominate).
 /// - Else any `Indeterminate` → `Indeterminate`.
-/// - Else → `Pass`.
-fn compute_status(results: &[ConstraintCheckEntry]) -> TestStatus {
+/// - Else → `Pass` (including no entries: vacuously satisfied).
+fn compute_status(results: &[ConstraintCheckEntry], diagnostics: &[Diagnostic]) -> TestStatus {
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        return TestStatus::Fail;
+    }
     let mut has_indeterminate = false;
     for entry in results {
         match entry.satisfaction {
@@ -160,9 +165,10 @@ where
         let isolated = build_isolated_module(module, test_template);
         let mut engine = build_test_engine(make_checker());
         let check_result = engine.check(&isolated);
+        let status = compute_status(&check_result.constraint_results, &check_result.diagnostics);
         results.push(TestResult {
             name: test_template.name.clone(),
-            status: compute_status(&check_result.constraint_results),
+            status,
             diagnostics: check_result.diagnostics,
             constraint_results: check_result.constraint_results,
         });
@@ -185,7 +191,7 @@ mod tests {
     #[test]
     fn compute_status_empty_returns_pass() {
         use super::compute_status;
-        assert_eq!(compute_status(&[]), super::TestStatus::Pass);
+        assert_eq!(compute_status(&[], &[]), super::TestStatus::Pass);
     }
 
     #[test]
@@ -196,7 +202,7 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Satisfied),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Pass);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Pass);
     }
 
     #[test]
@@ -207,7 +213,7 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
     }
 
     #[test]
@@ -215,7 +221,10 @@ mod tests {
         use super::compute_status;
         use reify_ir::Satisfaction;
         let entries = vec![entry(Satisfaction::Indeterminate)];
-        assert_eq!(compute_status(&entries), super::TestStatus::Indeterminate);
+        assert_eq!(
+            compute_status(&entries, &[]),
+            super::TestStatus::Indeterminate
+        );
     }
 
     #[test]
@@ -226,7 +235,10 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Indeterminate),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Indeterminate);
+        assert_eq!(
+            compute_status(&entries, &[]),
+            super::TestStatus::Indeterminate
+        );
     }
 
     #[test]
@@ -237,7 +249,7 @@ mod tests {
             entry(Satisfaction::Indeterminate),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
     }
 
     #[test]
@@ -249,7 +261,31 @@ mod tests {
             entry(Satisfaction::Indeterminate),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
+    }
+
+    #[test]
+    fn compute_status_error_diagnostic_beside_all_satisfied_returns_fail() {
+        use super::compute_status;
+        use reify_ir::Satisfaction;
+        let entries = vec![entry(Satisfaction::Satisfied)];
+        let diagnostics = vec![reify_core::Diagnostic::error("boom")];
+        assert_eq!(
+            compute_status(&entries, &diagnostics),
+            super::TestStatus::Fail
+        );
+    }
+
+    #[test]
+    fn compute_status_warning_diagnostic_beside_all_satisfied_returns_pass() {
+        use super::compute_status;
+        use reify_ir::Satisfaction;
+        let entries = vec![entry(Satisfaction::Satisfied)];
+        let diagnostics = vec![reify_core::Diagnostic::warning("heads up")];
+        assert_eq!(
+            compute_status(&entries, &diagnostics),
+            super::TestStatus::Pass
+        );
     }
 
     fn parse_and_compile_inline(source: &str) -> reify_compiler::CompiledModule {

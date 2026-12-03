@@ -324,8 +324,11 @@ fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constrain
         assert_eq!(entry.satisfaction, Satisfaction::Satisfied, "{entry:?}");
     }
     assert!(
-        result.diagnostics.iter().any(|d| d.severity == Severity::Error
-            && d.message.contains("circular let-binding dependency")),
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.message.contains("circular let-binding dependency")),
         "expected the circular-let Error, got: {:?}",
         result.diagnostics
     );
