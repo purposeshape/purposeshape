@@ -1,7 +1,7 @@
 use reify_core::diagnostics::SourceSpan;
 pub use reify_core::primitives::{
-    DEPRECATED_ANNOTATION, OPTIMIZED_ANNOTATION, SHELL_ANNOTATION, SOLID_ANNOTATION,
-    SOLVER_HINT_ANNOTATION, TEST_ANNOTATION,
+    ALLOW_INDETERMINATE_ANNOTATION, DEPRECATED_ANNOTATION, OPTIMIZED_ANNOTATION, SHELL_ANNOTATION,
+    SOLID_ANNOTATION, SOLVER_HINT_ANNOTATION, TEST_ANNOTATION,
 };
 
 /// A compiled annotation — resolved from a parsed `@name(args...)` syntax annotation.
@@ -28,6 +28,13 @@ impl Annotation {
 /// Prefer this over manually scanning annotations.
 pub fn has_test_annotation(annotations: &[Annotation]) -> bool {
     annotations.iter().any(Annotation::is_test)
+}
+
+/// Returns `true` if the given annotation slice contains an `@allow_indeterminate` annotation.
+pub fn has_allow_indeterminate_annotation(annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|a| a.name == ALLOW_INDETERMINATE_ANNOTATION)
 }
 
 /// A lowered annotation argument: an optional name plus a value.

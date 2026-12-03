@@ -78,10 +78,27 @@ pub struct TestResult {
     pub name: String,
     /// Overall test status: Pass/Fail/Indeterminate.
     pub status: TestStatus,
+    /// Whether the test template carries `@allow_indeterminate`.
+    pub allows_indeterminate: bool,
     /// Diagnostics emitted by constraint checking during the test run.
     pub diagnostics: Vec<Diagnostic>,
     /// Per-constraint satisfaction entries from the test template.
     pub constraint_results: Vec<ConstraintCheckEntry>,
+}
+
+impl TestResult {
+    /// Whether this result fails the test run: a `Fail` always does, and an
+    /// `Indeterminate` does unless the test carries `@allow_indeterminate`.
+    ///
+    /// The annotation never excuses an Error-severity diagnostic: that already
+    /// makes the status `Fail` (see `compute_status`).
+    pub fn fails_run(&self) -> bool {
+        match self.status {
+            TestStatus::Pass => false,
+            TestStatus::Fail => true,
+            TestStatus::Indeterminate => !self.allows_indeterminate,
+        }
+    }
 }
 
 /// Build a per-test [`Engine`] that resolves autos under the fresh profile and
@@ -169,6 +186,9 @@ where
         results.push(TestResult {
             name: test_template.name.clone(),
             status,
+            allows_indeterminate: reify_ir::annotation::has_allow_indeterminate_annotation(
+                &test_template.annotations,
+            ),
             diagnostics: check_result.diagnostics,
             constraint_results: check_result.constraint_results,
         });
@@ -531,6 +551,7 @@ constraint def Positive {
         let tr = TestResult {
             name: "TestFoo".to_string(),
             status: TestStatus::Pass,
+            allows_indeterminate: false,
             diagnostics: Vec::new(),
             constraint_results: Vec::new(),
         };
