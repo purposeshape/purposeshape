@@ -40,15 +40,16 @@ fn test_command_on_failing_file_exits_failure() {
     );
 }
 
-// Step 9: indeterminate file exits success (indeterminate is non-violating)
+// An Indeterminate verdict the test does not tolerate (no @allow_indeterminate)
+// exits non-zero.
 #[test]
-fn test_command_on_indeterminate_file_exits_success() {
+fn test_command_on_indeterminate_file_exits_failure() {
     let (status, stdout, stderr) =
         common::run_subcommand("test", &common::fixture_path("test_indeterminate.ri"));
 
     assert!(
-        status.success(),
-        "reify test should exit 0 when all tests are indeterminate (not violated).\nstdout: {stdout}\nstderr: {stderr}"
+        !status.success(),
+        "reify test should exit non-zero on an untolerated indeterminate.\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
         stdout.contains("INDETERMINATE"),
@@ -92,15 +93,15 @@ fn test_command_prints_the_reason_behind_an_indeterminate() {
         common::run_subcommand("test", &common::fixture_path("test_indeterminate.ri"));
 
     assert!(
-        status.success(),
-        "reify test should exit 0 when no test fails.\nstdout: {stdout}\nstderr: {stderr}"
+        !status.success(),
+        "reify test should exit non-zero on an untolerated indeterminate.\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
         [
             "  INDETERMINATE  TestUndefTolerance",
             "    INDETERMINATE TestUndefTolerance#constraint[0]: undefined inputs: TestUndefTolerance.tolerance",
-            "test result: ok. 0 passed; 0 failed; 1 indeterminate",
+            "test result: FAIL. 0 passed; 0 failed; 1 indeterminate",
         ],
         "stderr: {stderr}"
     );
@@ -108,6 +109,68 @@ fn test_command_prints_the_reason_behind_an_indeterminate() {
         stderr.lines().any(|line| line
             == "warning: constraint TestUndefTolerance#constraint[0] indeterminate: undefined inputs: TestUndefTolerance.tolerance"),
         "stderr should carry the indeterminate diagnostic, got: {stderr}"
+    );
+}
+
+const GEOMETRY_INDETERMINATE: &str =
+    "tests/prd-gate/fixtures/driver_contract_geometry_test_indeterminate.ri";
+const ALLOW_INDETERMINATE: &str = "tests/prd-gate/fixtures/driver_contract_allow_indeterminate.ri";
+
+fn workspace_path(relative: &str) -> String {
+    common::workspace_root()
+        .join(relative)
+        .to_string_lossy()
+        .into_owned()
+}
+
+// Driver-contract BT4 forward: a geometry-dependent @test without
+// @allow_indeterminate exits non-zero. Until the runner has a BRep kernel
+// (#6781) the verdict is Indeterminate; after it, the constraint is Violated.
+// Both exit non-zero, so only that and "not a PASS" are pinned.
+#[test]
+fn test_command_exits_failure_on_the_geometry_indeterminate_fixture() {
+    let (status, stdout, stderr) =
+        common::run_subcommand("test", &workspace_path(GEOMETRY_INDETERMINATE));
+
+    assert!(
+        !status.success(),
+        "BT4: reify test should exit non-zero.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("TestBlockVolume"),
+        "stdout should report TestBlockVolume, got: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stdout.lines().any(|line| line == "  PASS  TestBlockVolume"),
+        "TestBlockVolume must not PASS, got: {stdout}"
+    );
+}
+
+// Driver-contract BT4 reverse: @allow_indeterminate is a registered annotation,
+// and a test carrying it does not fail the run on an Indeterminate verdict.
+#[test]
+fn test_command_tolerates_an_allowed_indeterminate_without_an_unknown_annotation_warning() {
+    let (status, stdout, stderr) =
+        common::run_subcommand("test", &workspace_path(ALLOW_INDETERMINATE));
+
+    assert!(
+        status.success(),
+        "BT4: a tolerated indeterminate should exit 0.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "  INDETERMINATE  TestToleratedIndeterminate"),
+        "stdout should report TestToleratedIndeterminate as INDETERMINATE, got: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout.lines().last(),
+        Some("test result: ok. 0 passed; 0 failed; 1 indeterminate"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("unknown annotation @allow_indeterminate"),
+        "@allow_indeterminate must be registered, got: {stderr}"
     );
 }
 

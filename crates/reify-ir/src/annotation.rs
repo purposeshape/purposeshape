@@ -119,6 +119,23 @@ mod tests {
     }
 
     #[test]
+    fn has_allow_indeterminate_annotation_detects_the_marker() {
+        let anns = vec![
+            make_annotation(TEST_ANNOTATION),
+            make_annotation(ALLOW_INDETERMINATE_ANNOTATION),
+        ];
+        assert!(has_allow_indeterminate_annotation(&anns));
+    }
+
+    #[test]
+    fn has_allow_indeterminate_annotation_false_without_it() {
+        assert!(!has_allow_indeterminate_annotation(&[make_annotation(
+            TEST_ANNOTATION
+        )]));
+        assert!(!has_allow_indeterminate_annotation(&[]));
+    }
+
+    #[test]
     fn annotation_is_test_method_returns_true_for_test() {
         let ann = make_annotation(TEST_ANNOTATION);
         assert!(ann.is_test());
