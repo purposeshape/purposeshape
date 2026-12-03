@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use reify_eval_core::{Declaration, Failure, Step};
 
 use super::design::{Decl, ModelPath, Part, Problem, Site, ToyKind, Val};
+use crate::probe::Log;
 use crate::toy;
 
 /// What a path answers: the kind of the node declared there, if any, and
@@ -37,6 +38,7 @@ pub enum Out {
     Calls(Vec<Site>),
     Problem(Problem),
     Solution(Vec<Part>),
+    Log(Log),
 }
 
 /// Why a path has no answer in this snapshot.
@@ -44,9 +46,6 @@ pub enum Out {
 pub enum Invalid {
     /// What the node at `path` works out is past i64.
     Overflow { path: ModelPath },
-    /// The solve at `path` runs under a view another solve opened, which
-    /// the core does not evaluate until views nest (leaf λ, #10563).
-    ViewInsideView { path: ModelPath },
 }
 
 /// A read typed as the Rust type the core reads it as.
@@ -91,6 +90,7 @@ impl Out {
             Out::Calls(_) => type_name::<toy::Calls>(),
             Out::Problem(_) => type_name::<toy::Problem>(),
             Out::Solution(_) => type_name::<toy::Solution>(),
+            Out::Log(_) => type_name::<Log>(),
         }
     }
 }

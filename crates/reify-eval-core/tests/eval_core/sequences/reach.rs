@@ -137,6 +137,67 @@ shapes! {
     /// solve's path were not a member of what its trials rested on
     /// (contract 6).
     SolveAtSiblingDeclaredOtherwise,
+    /// A solve answered inside a trial of another solve, whose answer
+    /// depended on that trial's own supposition, and which ran trials of
+    /// its own there: its view opened inside the trial's (contract 6, a
+    /// view inside a view).
+    InnerSolveFollowedOuterTrial,
+    /// Two solves of one snapshot answering "cycle", a trial of each
+    /// having deferred to the other: each waits on the other's running
+    /// body (contract 7.7).
+    MutuallyDependentSolves,
+    /// A trial deferred a solve to the state its own solve runs in, which
+    /// took in nothing that depended on the trial's supposition, and was
+    /// given an answer that is not a failure.
+    InnerSolveDeferred,
+    /// The first request on a snapshot edited from one that a live request
+    /// is on, where every live request there has been told an answer at
+    /// each path it demanded, and the two snapshots hold equal limit
+    /// settings: what the new snapshot inherits is taken then (contract
+    /// 4.4).
+    Inherited,
+    /// After an `Inherited` request is answered in full, a node read by an
+    /// answer demanded in both snapshots, which reads a changed input
+    /// itself or through what it reads, answers the same in both: the
+    /// change stops there, and what read it is confirmed without running.
+    InheritedChangeStoppedAtUnchanged,
+    /// After an `Inherited` request is answered in full, a node kept in the
+    /// snapshot edited from, answered again in the new one, whose reads
+    /// there omit a place it read before: a reader whose earlier read
+    /// changed left a branch, which must not be brought up to date for it
+    /// (PRD 13.1 point 1).
+    InheritedReaderLeftBranch,
+    /// A final answer the debug mode re-derived from its snapshot's index
+    /// (check 3 of PRD 5.5), so a run shows check 3 ran.
+    AnswerRederived,
+    /// A read through a probe's view of a declared node that did not depend
+    /// on the view's own substitution.
+    ViewReadDidNotDepend,
+    /// A read through a probe's view of a child a call's run declared before
+    /// the run first depended on the substitution, the call itself having
+    /// depended.
+    ViewReadChildDeclaredBeforeRunDepended,
+    /// A read through a probe's view of a child a call's run declared once
+    /// the call depended on the substitution, by its declaration or by what
+    /// its run had reached.
+    ViewReadChildDeclaredAfterRunDepended,
+    /// A read through a probe's view answering a failure.
+    ViewReadFailure,
+    /// A read through a probe's view answering absent.
+    ViewReadAbsent,
+    /// A read through a probe's view of a node that read a passed binding
+    /// and depended on the substitution, though its declaration did not.
+    ViewReadArgumentOnTrial,
+    /// A read through a probe's view of an opener its trial deferred to the
+    /// state the probe runs in, answered with no failure.
+    ViewReadDeferredOpener,
+    /// A read through the view of a probe that ran trials inside another
+    /// probe's trial, which depended on the outer substitution and not on
+    /// the inner probe's own.
+    NestedViewReadDependedOnlyOnOuter,
+    /// A read through the view of a probe that ran trials inside another
+    /// probe's trial, which depended on the inner probe's own substitution.
+    NestedViewReadDependedOnOwn,
 }
 
 /// What a run reached.

@@ -1439,8 +1439,9 @@ pub struct RealizationDecl {
     /// (task 5345).
     ///
     /// Set exclusively for the synthetic `__geoq_<N>` lets that
-    /// `desugar_inline_geometry_query_args` (entity.rs) mints when hoisting an
-    /// inline geometry call out of a whole-handle query argument — e.g.
+    /// `desugar_inline_geometry_query_args` (geometry_query_hoist.rs) mints
+    /// when hoisting an inline geometry call out of a whole-handle query
+    /// argument — e.g.
     /// `let v = volume(torus(20mm, 5mm))` desugars to
     /// `let __geoq_0 = torus(20mm, 5mm); let v = volume(__geoq_0)`. Every
     /// user-authored `let`/`param` constructs with `false`.
@@ -1933,6 +1934,23 @@ pub enum GeomRef {
     Step(usize),
     /// A sub-component's geometry output.
     Sub(String),
+    /// A geometry member of a `let`-constructed structure instance.
+    InstanceMember(InstanceMemberRef),
+}
+
+/// A geometry member read from a `let`-constructed structure instance
+/// (`c.body` for `let c = Cutter()`).
+///
+/// Produced by `geometry_operand` from `member_path::resolve_member_path`'s
+/// value receiver; realized per instance by PRD uniform-member-access M3.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceMemberRef {
+    /// Binding path from the consuming entity to the instance: `["c"]` for
+    /// `c.body`, `["k", "cutter"]` for `k.cutter.body`.
+    pub instance_path: Vec<String>,
+    /// The concrete structure that declares `member`.
+    pub structure: String,
+    pub member: String,
 }
 
 /// A compiled unit — the public output representation in `CompiledModule`.

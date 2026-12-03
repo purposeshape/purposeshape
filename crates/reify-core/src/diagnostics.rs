@@ -5339,6 +5339,54 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     GeometryListFoldMixedArgs,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
+    /// both geometry-position consumers: boolean operands
+    /// (`geometry_boolean.rs`) and the geometry slots of every other geometry
+    /// op (`geometry.rs`).
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position is
+    /// statically NOT `Geometry`. When the operand is a structure instance the
+    /// diagnostic's `candidates` list that structure's Geometry-typed members.
+    ///
+    /// Canonical message: `"<op>() argument <n> must be a geometry
+    /// expression, found <Type>"`; a role-labelled slot names its role,
+    /// `"<op>() <role> (argument <n>) must be a geometry expression, found
+    /// <Type>"`. An operand whose type is not statically known is
+    /// `GeometryOperandUntyped` instead.
+    ///
+    /// Severity: Error.
+    GeometryOperandNotGeometry,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
+    /// both geometry-position consumers, like `GeometryOperandNotGeometry`.
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position has no
+    /// static type verdict (an unknown callee, a trait-typed value, a path the
+    /// member resolver cannot type), did not lower as geometry, and no other
+    /// reporter said why. A poisoned operand never draws it: its poisoner
+    /// already reported the defect. Distinct from `GeometryOperandNotGeometry`: no type
+    /// was found, so none is named; a `Geometry`-typed operand never draws it.
+    ///
+    /// Canonical message: `"<op>() argument <n> must be a geometry
+    /// expression"`; a role-labelled slot names its role, as above.
+    ///
+    /// Severity: Error.
+    GeometryOperandUntyped,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2).
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position IS
+    /// `Geometry`-typed but has no geometry-position lowering yet: a geometry
+    /// member reached through nested subs, a call to a user function returning
+    /// `Geometry`, or a `Geometry`-typed value with no realization behind it.
+    /// Distinct from `GeometryOperandNotGeometry`: the operand's type is right.
+    ///
+    /// Canonical message: `"<op>() argument <n>: <what> cannot be used in a
+    /// geometry position yet"`.
+    ///
+    /// Severity: Error.
+    GeometryOperandUnsupported,
     /// Origin: `crates/reify-compiler/src/module_dag.rs::ModuleDag::compile_module`
     /// (task #5516, PRD resolution-unification I2).
     ///
@@ -5749,6 +5797,60 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     UntypedAutoLet,
+    /// Origin: `crates/reify-compiler/src/expr.rs`, `compile_expr`'s
+    /// geometry-query arm, through
+    /// `crates/reify-compiler/src/geometry_query_hoist.rs::unhoisted_query_error`.
+    ///
+    /// Emitted, in the existing compile mode only, for a whole-handle geometry
+    /// query (`volume`/`area`/`centroid`/`bounding_box`) whose argument is an
+    /// inline geometry-constructing call the entity's hoist could not lift
+    /// into a realized `let`. The hoist lifts only from the `let` values,
+    /// `param` defaults and `constraint` predicates of a structure's body and
+    /// of its guarded groups, and from its top-level constraint-def
+    /// instantiations, outside binder scopes
+    /// (`crates/reify-compiler/src/geometry_query_hoist.rs::hoist_scan_expr`).
+    /// Every other position is refused: a binder-scoped position, a `forall`
+    /// body, a purpose body, and any other expression of a structure's body,
+    /// such as a `minimize`/`maximize` objective, a `sub` argument, a group
+    /// guard or a member's `where` condition. Within the lifted slots too, an
+    /// inline argument that reads a conditionally declared name, as
+    /// `crates/reify-compiler/src/geometry_query_hoist.rs::conditionally_declared_names`
+    /// defines one, is never lifted, because the lifted `let` is
+    /// unconditional. Such a query could only ever evaluate Indeterminate. A
+    /// query over a named geometry (a `let`, a subject path) is never refused.
+    ///
+    /// Canonical message: ``"the inline geometry argument of `<query>` is
+    /// never realized in this position, so `<query>` can never be evaluated
+    /// here …; declare the geometry as a `let` of the structure, outside any
+    /// guarded group or `where` clause and reading only unconditionally
+    /// declared names, and query that name"``.
+    ///
+    /// Severity: Error.
+    InlineGeometryQueryNotHoisted,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2).
+    ///
+    /// Emitted when a structure or occurrence definition repeats the name of
+    /// an earlier one in the same module. The earlier definition is listed and
+    /// the repeat is not.
+    ///
+    /// Canonical message: ``"`<Name>` is defined more than once in this
+    /// module"``, with a label at the repeat ("defined again here") and one at
+    /// the first definition ("first defined here").
+    ///
+    /// Severity: Error.
+    DuplicateDefinition,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2).
+    ///
+    /// Emitted when a constraint's expression is typed neither `Bool` nor the
+    /// poison `Error`. The constraint has no unit.
+    ///
+    /// Canonical message: ``"a constraint must be a `Bool`, but this
+    /// expression is a `<type>`"``, labelled at the expression.
+    ///
+    /// Severity: Error.
+    ConstraintExpressionNotBool,
 }
 
 /// A diagnostic message with location and optional labels.

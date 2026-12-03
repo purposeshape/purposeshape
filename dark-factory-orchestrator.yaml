@@ -1115,6 +1115,12 @@ merge_verify_breadth: "full"
 # Restart-only (not in RELOADABLE_FIELDS); live from the next orchestrator restart.
 main_tip_sweep_cold_interval_secs: 315360000
 
+# Requeue cap: 10, up from dark-factory's default of 3 (Leo, 2026-12-02, reify
+# esc-10648-7). The cap of 3 is not remembered catching anything useful; it blocked
+# θ₂ #10648 after three plan lock-conflict requeues. Dark-factory task 12412 makes 10
+# the shipped default. Remove this override once that task lands.
+requeue_cap: 10
+
 # Pre-merge rebase-and-reverify: run it ONCE and never repeat it (Leo, 2026-09-06,
 # applied to reify after the same ruling on dark-factory). workflow.py's merge
 # phase rebases the task branch onto main and runs a full task-role scoped
@@ -1595,6 +1601,32 @@ convert_to_blocked_enforce: true
 # restarted inside the window. Restart-only, so it goes live at the next fleet
 # restart.
 workflow_exit_contract_enforce: true
+# dark_factory:5796 PTODO liveness sweep, per reify PRD reify-audit-ptodo-detector §19. Restart-only.
+ptodo_liveness_sweep_enabled: true
 
 merge_deep:
   chain_cap: 6
+
+# SHADOW EVAL CONCURRENCY (Leo, 2026-11-01, reify task 9676; dark-factory PRD
+# plans/live-shadow-eval-prd.md decision 7; twin of dark_factory task 8120). Two cells at
+# once. Only max_concurrent is set here: `enabled` stays at its default (off) because
+# enabling is dark-factory gate 5393's ruling.
+# Why 2: a shadow cell's config is a model_copy of the project config, so
+# verify_admission_enabled and verify_admission_slots_dir are inherited unchanged and
+# cells verify with role='task' on the same admission semaphore as production task
+# verifies. Reify's task legs now run remote (verify_task_host_policy: remote_all, above),
+# so the workstation semaphore frees more often and can absorb more verifies.
+# FINDING (dark_factory 8120, 2026-11-19): shadow cell verifies are local-only, so every
+# extra cell lands on the workstation's task slots. Do not raise above 2 without remote
+# cell verifies. The code-level evidence and whether a shadow runner is wired yet live in
+# the `shadow_eval:` block of dark-factory's own dark-factory-orchestrator.yaml; do not
+# restate them here.
+# verify_admission_task_slots is deliberately untouched by this task.
+# Rollback: one reload_config with max_concurrent back at 1 (or delete this block).
+# Green tier; apply with reload_config and read the shadow_eval.max_concurrent disposition.
+shadow_eval:
+  max_concurrent: 2
+
+# Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
+# for all projects. Restart-tier: takes effect at this orchestrator's next restart.
+main_tip_sweep_enabled: false

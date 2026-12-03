@@ -744,6 +744,189 @@ structure def Plank : Weighted + Toleranced {
 }
 
 #[test]
+fn a_cell_two_traits_declare_alike_is_listed_once_with_the_default_in_either_order() {
+    let output = accepted(
+        "
+trait A { param x : Real = 1.0   constraint x > 0 }
+trait C { param x : Real   constraint x < 2 }
+structure def S : A + C {}
+structure def T : C + A {}
+trait P { param q : Real = 1.0 }
+trait Q { param q : Real = 2.0 }
+structure def R : P + Q {}
+",
+    );
+    let a = inherited_from(entry_definition("A"));
+    let c = inherited_from(entry_definition("C"));
+    let s = table(&output, "S");
+    let t = table(&output, "T");
+    assert_eq!(
+        provenance(s),
+        vec![
+            (Some("x"), MemberKind::Cell, a.clone()),
+            (None, MemberKind::Constraint, a.clone()),
+            (None, MemberKind::Constraint, c.clone()),
+        ],
+        "one `x`, from A, which supplies the default; both traits' constraints apply"
+    );
+    assert_eq!(
+        provenance(t),
+        vec![
+            (Some("x"), MemberKind::Cell, a.clone()),
+            (None, MemberKind::Constraint, c),
+            (None, MemberKind::Constraint, a),
+        ],
+        "one `x`, at its first declaration's place, lowered from A's, which supplies the default"
+    );
+    assert!(
+        member(s, "x").unit.is_some(),
+        "S's `x` has A's default: {s:#?}"
+    );
+    assert!(
+        member(t, "x").unit.is_some(),
+        "T's `x` has A's default: {t:#?}"
+    );
+    assert_eq!(
+        provenance(table(&output, "R")),
+        vec![(
+            Some("q"),
+            MemberKind::Cell,
+            inherited_from(entry_definition("P"))
+        )],
+        "of two defaults of one type, the first in bound order supplies it"
+    );
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "a default meeting another trait's requirement is not an error: {:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn a_refining_traits_value_overrides_the_refined_traits_in_the_member_table() {
+    let output = accepted(
+        "
+trait Base { param x : Real = 1.0   let y : Real = 1.0 }
+trait Child : Base { param x : Real = 2.0   let y : Real = 2.0 }
+structure def S : Child {}
+trait Mid : Base {}
+trait Leaf : Mid { param x : Real = 3.0 }
+structure def L : Leaf {}
+trait Req : Base { param x : Real }
+structure def R : Req {}
+structure def B : Base + Child {}
+trait Other { param x : Real = 5.0 }
+structure def U : Other + Child {}
+structure def W : Child + Other {}
+",
+    );
+    let from = |name: &str| inherited_from(entry_definition(name));
+    assert_eq!(
+        provenance(table(&output, "S")),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Child")),
+            (Some("y"), MemberKind::Cell, from("Child")),
+        ],
+        "a refining trait's default and let override its parent's, at the parent's place"
+    );
+    assert_eq!(
+        provenance(table(&output, "L")),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Leaf")),
+            (Some("y"), MemberKind::Cell, from("Base")),
+        ],
+        "a refinement through another trait overrides too"
+    );
+    let r = table(&output, "R");
+    assert_eq!(
+        provenance(r),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Base")),
+            (Some("y"), MemberKind::Cell, from("Base")),
+        ],
+        "a refinement that only requires the cell keeps its parent's default"
+    );
+    assert!(
+        member(r, "x").unit.is_some(),
+        "R's `x` has Base's default: {r:#?}"
+    );
+    assert_eq!(
+        provenance(table(&output, "B")),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Child")),
+            (Some("y"), MemberKind::Cell, from("Child")),
+        ],
+        "a refining trait overrides a parent the bounds reached first"
+    );
+    assert_eq!(
+        provenance(table(&output, "U")),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Other")),
+            (Some("y"), MemberKind::Cell, from("Child")),
+        ],
+        "a trait the refining one does not refine keeps the value, first in bound order"
+    );
+    assert_eq!(
+        provenance(table(&output, "W")),
+        vec![
+            (Some("x"), MemberKind::Cell, from("Child")),
+            (Some("y"), MemberKind::Cell, from("Child")),
+        ],
+        "between siblings the first in bound order keeps the value"
+    );
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "a refinement overriding its parent's default is not an error: {:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn trait_cells_of_one_name_that_differ_in_type_form_or_guard_are_each_listed() {
+    let output = accepted(
+        "
+trait D { param z : Real = 1.0 }
+trait E { param z : Length }
+structure def V : D + E {}
+trait G { param w : Real }
+trait H { let w : Real = 2.0 }
+structure def W : G + H {}
+trait K { param on : Bool = true   param g : Real = 1.0 where on }
+trait M { param g : Real }
+structure def N : M + K {}
+",
+    );
+    let from = |name: &str| inherited_from(entry_definition(name));
+    assert_eq!(
+        provenance(table(&output, "V")),
+        vec![
+            (Some("z"), MemberKind::Cell, from("D")),
+            (Some("z"), MemberKind::Cell, from("E")),
+        ],
+        "cells of different types are not one member"
+    );
+    assert_eq!(
+        provenance(table(&output, "W")),
+        vec![
+            (Some("w"), MemberKind::Cell, from("G")),
+            (Some("w"), MemberKind::Cell, from("H")),
+        ],
+        "a `param` and a `let` are not one member"
+    );
+    assert_eq!(
+        provenance(table(&output, "N")),
+        vec![
+            (Some("g"), MemberKind::Cell, from("M")),
+            (Some("on"), MemberKind::Cell, from("K")),
+            (Some("g"), MemberKind::Cell, from("K")),
+        ],
+        "a cell declared under its own guard is rule E's, not merged"
+    );
+}
+
+#[test]
 fn a_hidden_trait_member_reports_nothing() {
     const SPACED: &str = "trait Spaced { let w = nonesuch + 1 }\n";
     let listed = accepted(&format!(
@@ -1015,4 +1198,101 @@ fn a_sub_recursing_with_no_guard_is_reported() {
             "the sub {sub} of the cycle A, B is reported: {reported:?}"
         );
     }
+}
+
+/// The constraint members of `table`, in table order.
+fn constraints(table: &MemberTable) -> Vec<&Member> {
+    table
+        .iter()
+        .filter(|m| m.kind == MemberKind::Constraint)
+        .collect()
+}
+
+/// Reproduces defect `explore:20261201T132751:2`: a constraint whose
+/// expression is not a `Bool` was given a unit, and its verdict panicked.
+#[test]
+fn a_constraint_not_typed_bool_is_reported_and_has_no_unit() {
+    let output = accepted(
+        "structure def P { param t : Length = 1mm }\n\
+         structure def A { param w : Length = 1mm  constraint w  constraint w > 0mm  \
+         sub p : P { constraint t } }\n",
+    );
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::ConstraintExpressionNotBool); 2],
+        "the constraint in the body and the one in the braces: {:#?}",
+        output.diagnostics
+    );
+    let length = Type::length().to_string();
+    for diagnostic in output
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::ConstraintExpressionNotBool))
+    {
+        assert!(
+            diagnostic.message.contains(&length),
+            "the error names the expression's type, {length}: {diagnostic:#?}"
+        );
+    }
+
+    let a = table(&output, "A");
+    let units: Vec<bool> = constraints(a).iter().map(|m| m.unit.is_some()).collect();
+    assert_eq!(
+        units,
+        vec![false, true],
+        "`constraint w` has no unit, `constraint w > 0mm` keeps its"
+    );
+    let braces = member(a, "p").braces.as_ref().expect("`p` writes braces");
+    let braced = constraints(braces);
+    assert_eq!(braced.len(), 1, "the braces write one constraint");
+    assert_eq!(
+        braced[0].unit, None,
+        "the braces' `constraint t` has no unit"
+    );
+}
+
+/// Reproduces defect `explore:20261201T132751:2` for the poison type: a
+/// constraint whose expression does not compile has no unit, and the
+/// expression compiler's error is the one report.
+#[test]
+fn a_constraint_whose_expression_does_not_compile_has_no_unit_and_no_second_error() {
+    let output = accepted("structure def B { constraint nonesuch > 1 }\n");
+    let codes = error_codes(&output);
+    assert!(
+        codes.contains(&Some(DiagnosticCode::UnresolvedName)),
+        "the unknown name is reported: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        !codes.contains(&Some(DiagnosticCode::ConstraintExpressionNotBool)),
+        "an expression that did not compile is not reported again: {:#?}",
+        output.diagnostics
+    );
+    let b = table(&output, "B");
+    let constraint = constraints(b);
+    assert_eq!(constraint.len(), 1, "`B` writes one constraint");
+    assert_eq!(constraint[0].unit, None, "the constraint has no unit");
+}
+
+/// A valid `RepresentationWithin` constraint is a `Bool`: the compiler types
+/// the call through its registry row, not as its subject's structure, so the
+/// constraint keeps its unit and reports nothing.
+#[test]
+fn a_representation_within_constraint_is_a_bool_and_keeps_its_unit() {
+    let output = accepted(
+        "structure def S { param r : Length = 1mm }\n\
+         structure def C { param subject : S  constraint RepresentationWithin(subject, 1mm) }\n",
+    );
+    assert!(
+        error_codes(&output).is_empty(),
+        "a RepresentationWithin constraint reports nothing: {:#?}",
+        output.diagnostics
+    );
+    let c = table(&output, "C");
+    let constraint = constraints(c);
+    assert_eq!(constraint.len(), 1, "`C` writes one constraint");
+    assert!(
+        constraint[0].unit.is_some(),
+        "the RepresentationWithin constraint keeps its unit"
+    );
 }
