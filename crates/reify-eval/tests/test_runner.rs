@@ -306,6 +306,32 @@ fn run_tests_keeps_a_run_dependent_undef_indeterminate() {
     );
 }
 
+// INV-SF-2: an Error-severity diagnostic fails the test even when every
+// constraint it checked is Satisfied.
+#[test]
+fn run_tests_fails_a_test_whose_error_diagnostic_sits_beside_satisfied_constraints() {
+    let compiled = parse_and_compile(
+        "@test structure TestErrorBesideSatisfied { param x : Real = 1\n let a = b + 1\n let b = a + 1\n constraint x > 0 }",
+    );
+    let results = run_tests(&compiled, || Box::new(SimpleConstraintChecker));
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert!(
+        !result.constraint_results.is_empty(),
+        "expected at least one constraint result"
+    );
+    for entry in &result.constraint_results {
+        assert_eq!(entry.satisfaction, Satisfaction::Satisfied, "{entry:?}");
+    }
+    assert!(
+        result.diagnostics.iter().any(|d| d.severity == Severity::Error
+            && d.message.contains("circular let-binding dependency")),
+        "expected the circular-let Error, got: {:?}",
+        result.diagnostics
+    );
+    assert_eq!(result.status, reify_eval::TestStatus::Fail);
+}
+
 // FEA end-to-end: run_tests over a @test block calling solve_elastic_static.
 // Proves task 4468's build_test_engine trampoline registration reaches a real
 // FEA solve. GREEN on current main; RED (Indeterminate) only on a pre-4468 tree.

@@ -111,6 +111,35 @@ fn test_command_prints_the_reason_behind_an_indeterminate() {
     );
 }
 
+// INV-SF-2: an Error-severity diagnostic fails the test and the run even when
+// every constraint the test checked is Satisfied.
+#[test]
+fn test_command_exits_failure_on_an_error_beside_satisfied_constraints() {
+    let (status, stdout, stderr) = common::run_subcommand(
+        "test",
+        &common::fixture_path("test_error_beside_satisfied.ri"),
+    );
+
+    assert!(
+        !status.success(),
+        "reify test should exit non-zero when a test carries an Error.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.lines().any(|line| line
+            == "error: circular let-binding dependency in template TestErrorBesideSatisfied: [a, b]"),
+        "stderr should carry the circular-let Error, got: {stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "  FAIL  TestErrorBesideSatisfied",
+            "    OK TestErrorBesideSatisfied#constraint[0]",
+            "test result: FAIL. 0 passed; 1 failed; 0 indeterminate",
+        ],
+        "stderr: {stderr}"
+    );
+}
+
 // Solver-driver parity B8: `reify test` resolves autos, so a test whose
 // constraint reads a two-sided auto gets a real verdict, not Indeterminate.
 #[test]
