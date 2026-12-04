@@ -6,7 +6,7 @@
 # backgrounded daemon process this file starts and kills on EXIT.  The live
 # /tmp/reify-jobserver-{merge,task} paths and systemctl are NEVER touched.
 #
-# Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
+# Unit oracle: test_jobserver_balancer_units.py; setup-dev.sh checks: test_setup_dev_jobserver_units.sh.
 
 set -euo pipefail
 
@@ -112,6 +112,9 @@ read_held_back_file() {
     esac
 }
 
+# ε for every daemon start_balancer launches; Blocks 11 and 16 settle against it.
+_JB_EPSILON=1
+
 # ──────────────────────────────────────────────────────────────────────────────
 # start_balancer <tokens> <poll_interval_seconds> [psi_fixture_path]
 #   Launch the balancer daemon in the background against mktemp FIFOs.
@@ -152,6 +155,7 @@ start_balancer() {
     REIFY_JOBSERVER_TASK_FIFO="$_TASK_FIFO" \
     REIFY_JOBSERVER_TOKENS="$tokens" \
     REIFY_JOBSERVER_POLL_INTERVAL="$poll" \
+    REIFY_JOBSERVER_EPSILON="$_JB_EPSILON" \
     REIFY_JOBSERVER_PSI_PROC_PATH="$psi_proc_path" \
         python3 "$BALANCER" &
     _BALANCER_PID=$!
@@ -591,15 +595,7 @@ assert "reify-jobserver.service still in 'enable --now' (daemon remains enabled)
 echo ""
 echo "--- Block 11: behavioral — just-task ε-buffer + idle baseline-reset ---"
 
-# Read EPSILON from the module (default 1; respects env override if set).
-_b11_EPSILON=$(python3 - "$BALANCER" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("jb", sys.argv[1])
-mod  = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-print(mod.EPSILON)
-PY
-)
+_b11_EPSILON="$_JB_EPSILON"
 
 # ── Scenario A: just-task ε-buffer ───────────────────────────────────────
 echo ""
@@ -888,14 +884,7 @@ _b16_held_back_file="$(mktemp /tmp/test-b16-held-back-XXXXXX)"
 _b16_TASK_BL=$(( _b16_TOKENS / 4 ))           # max(1,8//4)=2
 _b16_MERGE_BL=$(( _b16_TOKENS - _b16_TASK_BL ))  # 6
 
-_b16_EPSILON=$(python3 - "$BALANCER" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("jb", sys.argv[1])
-mod  = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-print(mod.EPSILON)
-PY
-)
+_b16_EPSILON="$_JB_EPSILON"
 
 # ── Scenario A: hold → release lifecycle ─────────────────────────────────
 echo ""
