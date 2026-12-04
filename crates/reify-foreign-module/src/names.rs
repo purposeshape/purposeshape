@@ -1,3 +1,136 @@
+//! Reify identifiers for vendor names (D7, Q1): sanitising a name into an
+//! identifier base, and allocating unique identifiers within one scope.
+//!
+//! Identifiers match the grammar's `[a-zA-Z_][a-zA-Z0-9_]*`, never contain
+//! `__` (the emitter joins nested occurrence identifiers with it), and never
+//! collide with a keyword the language refuses as a binding name.
+
+use std::collections::BTreeSet;
+
+use reify_syntax::{Keyword, lookup_keyword};
+
+/// Names the generated module itself declares or imports at module scope.
+pub const MODULE_RESERVED: &[&str] = &["Assembly", "Flat", "STEPInput", "Provenance", "Solid"];
+
+/// Members `Assembly` declares beside the root product's occurrences.
+pub const ROOT_MEMBER_RESERVED: &[&str] = &["source"];
+
+/// The snake-case identifier base of an occurrence's instance name: words
+/// split at camel-case boundaries (`HTTPServer` → `http_server`), every run
+/// of other characters (non-ASCII included) one `_`, a leading digit
+/// prefixed `n_`. Empty when the name has no ASCII letter or digit.
+pub fn occurrence_base(instance_name: &str) -> String {
+    let characters: Vec<char> = instance_name.chars().collect();
+    let mut spaced = String::with_capacity(characters.len() + 4);
+    for (index, &character) in characters.iter().enumerate() {
+        if !character.is_ascii_alphanumeric() {
+            spaced.push('_');
+            continue;
+        }
+        let starts_word = index > 0
+            && character.is_ascii_uppercase()
+            && camel_boundary(characters[index - 1], characters.get(index + 1).copied());
+        if starts_word {
+            spaced.push('_');
+        }
+        spaced.push(character.to_ascii_lowercase());
+    }
+    prefix_leading_digit(collapse_separators(&spaced), "n_")
+}
+
+/// An uppercase letter after `previous` starts a new word after a lowercase
+/// letter or digit, or ends an acronym when the next letter is lowercase.
+fn camel_boundary(previous: char, next: Option<char>) -> bool {
+    previous.is_ascii_lowercase()
+        || previous.is_ascii_digit()
+        || (previous.is_ascii_uppercase() && next.is_some_and(|c| c.is_ascii_lowercase()))
+}
+
+/// The structure identifier base of a product name: case kept, every run of
+/// other characters one `_`, a leading digit prefixed `P_`, `Product` when
+/// nothing is left.
+pub fn product_base(product_name: &str) -> String {
+    let spaced: String = product_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let base = collapse_separators(&spaced);
+    if base.is_empty() {
+        "Product".to_string()
+    } else {
+        prefix_leading_digit(base, "P_")
+    }
+}
+
+fn collapse_separators(spaced: &str) -> String {
+    spaced
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn prefix_leading_digit(base: String, prefix: &str) -> String {
+    if base.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("{prefix}{base}")
+    } else {
+        base
+    }
+}
+
+/// The identifiers taken in one scope. Keywords the language refuses as
+/// binding names are never free.
+#[derive(Clone, Debug, Default)]
+pub struct IdentifierAllocator {
+    taken: BTreeSet<String>,
+}
+
+impl IdentifierAllocator {
+    pub fn new(fixed_reserved: &[&str]) -> IdentifierAllocator {
+        IdentifierAllocator {
+            taken: fixed_reserved.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    /// Takes `id` for good: a retired identifier is never handed out again.
+    pub fn reserve(&mut self, id: &str) {
+        self.taken.insert(id.to_string());
+    }
+
+    /// Keeps a previous generation's identifier; false when it is not free.
+    pub fn claim(&mut self, id: &str) -> bool {
+        let free = self.is_free(id);
+        if free {
+            self.taken.insert(id.to_string());
+        }
+        free
+    }
+
+    /// `base` when free, else `base_2`, `base_3`, … (smallest free). An empty
+    /// base allocates positionally: `fallback_1`, `fallback_2`, ….
+    pub fn allocate(&mut self, base: &str, positional_fallback: &str) -> String {
+        let id = if base.is_empty() {
+            self.first_free((1u32..).map(|k| format!("{positional_fallback}_{k}")))
+        } else if self.is_free(base) {
+            base.to_string()
+        } else {
+            self.first_free((2u32..).map(|k| format!("{base}_{k}")))
+        };
+        self.taken.insert(id.clone());
+        id
+    }
+
+    fn first_free(&self, mut candidates: impl Iterator<Item = String>) -> String {
+        candidates
+            .find(|id| self.is_free(id))
+            .expect("an unbounded suffix range holds a free identifier")
+    }
+
+    fn is_free(&self, id: &str) -> bool {
+        !self.taken.contains(id) && !lookup_keyword(id).is_some_and(Keyword::rename_refused)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

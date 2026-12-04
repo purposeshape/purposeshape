@@ -37,7 +37,7 @@ impl RigidPose {
         let rows = placement.rotation;
         let columns = [0, 1, 2].map(|column| rows.map(|row| row[column]));
         let determinant = dot(columns[0], cross(columns[1], columns[2]));
-        if !(determinant > 0.0) {
+        if determinant.is_nan() || determinant <= 0.0 {
             return Err(ImproperPlacement { determinant });
         }
         let x = normalise(columns[0]);
@@ -63,7 +63,7 @@ impl RigidPose {
 
     /// The pose as Reify text, always in this one shape:
     /// `transform3(orient_basis(dir(…), dir(…), dir(…)), vec3(…mm, …mm, …mm))`.
-    pub fn to_reify(&self) -> String {
+    pub fn to_reify(self) -> String {
         let [x, y, z] = self.basis.map(|axis| {
             let [a, b, c] = axis.map(format_unit);
             format!("dir({a}, {b}, {c})")
@@ -93,9 +93,11 @@ pub fn format_unit(component: f64) -> String {
 
 /// Rounds to `digits` significant digits and prints a plain decimal: no
 /// exponent, at least one fractional digit, no trailing zeros beyond it.
-/// Magnitudes below `zero_below`, and -0, print as `0.0`.
+/// Magnitudes below `zero_below`, and -0, print as `0.0`. `value` must be
+/// finite.
 fn format_significant(value: f64, digits: usize, zero_below: f64) -> String {
-    if !(value.abs() >= zero_below) {
+    debug_assert!(value.is_finite(), "cannot format {value} as a decimal");
+    if value.abs() < zero_below {
         return "0.0".to_string();
     }
     let scientific = format!("{:.*e}", digits - 1, value.abs());
@@ -287,7 +289,7 @@ mod tests {
 
     #[test]
     fn unit_components_print_with_15_significant_digits() {
-        assert_eq!(format_unit(0.7071067811865476), "0.707106781186548");
+        assert_eq!(format_unit(SQRT_HALF), "0.707106781186548");
         assert_eq!(format_unit(6.123233995736766e-17), "0.0");
         assert_eq!(format_unit(-6.123233995736766e-17), "0.0");
         assert_eq!(format_unit(0.49999999999999994), "0.5");

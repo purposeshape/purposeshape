@@ -7,6 +7,10 @@
 //! `p_parent = rotation · p_local + translation`, in metres with a row-major
 //! rotation carried exactly as read: not orthonormalised and possibly improper.
 //! Validating it is the generator's job (C2.4).
+//!
+//! [`ProductRef::address`] is the one spelling of a product reference inside
+//! generated Reify text (the product argument of `step_solid`/`step_body`),
+//! and [`ProductRef::from_address`] is its one decoder.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -24,6 +28,105 @@ impl fmt::Display for ProductRef {
         write!(f, "{}#{}", self.name, self.dedupe_index)
     }
 }
+
+impl ProductRef {
+    /// The name with every byte a raw Reify string literal cannot carry, plus
+    /// `#` and `%`, written `%XX` (uppercase hex), then `#<dedupe>`:
+    /// `CornerCasting#1`, `Bolt %22M8%22#1`. Non-ASCII is kept verbatim.
+    pub fn address(&self) -> String {
+        let mut address = String::with_capacity(self.name.len() + 4);
+        for character in self.name.chars() {
+            if is_address_escaped(character) {
+                address.push_str(&format!("%{:02X}", u32::from(character)));
+            } else {
+                address.push(character);
+            }
+        }
+        address.push_str(&format!("#{}", self.dedupe_index));
+        address
+    }
+
+    /// The inverse of [`Self::address`]. Splits at the last `#`; a bare name
+    /// (no `#`) addresses dedupe 1.
+    pub fn from_address(address: &str) -> Result<ProductRef, ProductAddressError> {
+        let fault = |kind| ProductAddressError {
+            address: address.to_string(),
+            kind,
+        };
+        let (encoded_name, dedupe_index) = match address.rsplit_once('#') {
+            None => (address, 1),
+            Some((encoded_name, dedupe)) => {
+                let dedupe_index = parse_decimal(dedupe)
+                    .ok_or_else(|| fault(ProductAddressFault::InvalidDedupe))?;
+                if dedupe_index == 0 {
+                    return Err(fault(ProductAddressFault::ZeroDedupe));
+                }
+                (encoded_name, dedupe_index)
+            }
+        };
+        let name = percent_decode(encoded_name).map_err(fault)?;
+        Ok(ProductRef { name, dedupe_index })
+    }
+}
+
+fn is_address_escaped(character: char) -> bool {
+    matches!(character, '"' | '\\' | '{' | '}' | '#' | '%') || character.is_ascii_control()
+}
+
+fn parse_decimal(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn percent_decode(text: &str) -> Result<String, ProductAddressFault> {
+    let hex_digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let high = bytes.next().and_then(hex_digit);
+        let low = bytes.next().and_then(hex_digit);
+        let (high, low) = high.zip(low).ok_or(ProductAddressFault::MalformedEscape)?;
+        decoded.push((high << 4 | low) as u8);
+    }
+    String::from_utf8(decoded).map_err(|_| ProductAddressFault::InvalidUtf8)
+}
+
+/// An address [`ProductRef::from_address`] cannot decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductAddressError {
+    pub address: String,
+    pub kind: ProductAddressFault,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProductAddressFault {
+    ZeroDedupe,
+    InvalidDedupe,
+    MalformedEscape,
+    InvalidUtf8,
+}
+
+impl fmt::Display for ProductAddressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.kind {
+            ProductAddressFault::ZeroDedupe => "dedupe index 0 (indices are 1-based)",
+            ProductAddressFault::InvalidDedupe => {
+                "the text after the last `#` is not a dedupe index"
+            }
+            ProductAddressFault::MalformedEscape => "a `%` is not followed by two hex digits",
+            ProductAddressFault::InvalidUtf8 => "the decoded name is not UTF-8",
+        };
+        write!(f, "product address {:?}: {reason}", self.address)
+    }
+}
+
+impl std::error::Error for ProductAddressError {}
 
 /// A component's pose in its parent product's frame (metres, row-major rotation).
 #[derive(Clone, Copy, Debug, PartialEq)]
