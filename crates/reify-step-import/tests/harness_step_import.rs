@@ -103,6 +103,31 @@ fn sub_names(block: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// α pins the fixtures' rotations to this tolerance; the STEP text carries
+/// rotation noise near 1e-13.
+const ROTATION_TOLERANCE: f64 = 1e-9;
+
+/// The three columns a pose's `orient_basis(dir(…), dir(…), dir(…))` prints.
+fn basis_columns(pose_line: &str) -> [[f64; 3]; 3] {
+    let (_, basis) = pose_line
+        .split_once("orient_basis(")
+        .unwrap_or_else(|| panic!("no orient_basis in {pose_line}"));
+    let columns: Vec<[f64; 3]> = basis
+        .split("dir(")
+        .skip(1)
+        .take(3)
+        .map(|direction| {
+            let (components, _) = direction.split_once(')').unwrap();
+            let components: Vec<f64> = components
+                .split(", ")
+                .map(|component| component.parse().unwrap())
+                .collect();
+            components.try_into().unwrap()
+        })
+        .collect();
+    columns.try_into().unwrap()
+}
+
 fn sub_line<'t>(block: &[&'t str], id: &str) -> &'t str {
     let prefix = format!("    sub {id} = ");
     block
@@ -215,11 +240,17 @@ fn the_rotated_fixture_omits_its_zero_solid_product_and_poses_its_rotations() {
     assert_eq!(warnings[0].code(), "W_STEP_PRODUCT_NO_SOLIDS");
 
     let hinge = sub_line(&structure_block(&text, "Frame"), "hinge_1");
-    assert!(
-        hinge.contains("orient_basis(dir(1.0, 0.0, 0.0), dir(0.0, 0.8660254037844")
-            && hinge.contains("dir(0.0, -0.5, 0.8660254037844"),
-        "Hinge-1 carries the Rx30 basis: {hinge}"
-    );
+    let (sin30, cos30) = 30.0_f64.to_radians().sin_cos();
+    let rx30 = [[1.0, 0.0, 0.0], [0.0, cos30, sin30], [0.0, -sin30, cos30]];
+    let printed = basis_columns(hinge);
+    for (column, expected) in printed.iter().zip(&rx30) {
+        for (actual, expected) in column.iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() <= ROTATION_TOLERANCE,
+                "Hinge-1 carries the Rx30 basis: {hinge}"
+            );
+        }
+    }
     for (structure, address) in [("Pin", "Pin#1"), ("Pin_2", "Pin#2")] {
         let block = structure_block(&text, structure);
         assert_eq!(block.len(), 1, "{block:#?}");
