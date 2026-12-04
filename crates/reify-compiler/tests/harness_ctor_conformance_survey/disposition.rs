@@ -185,90 +185,6 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 /// an unexplained site.
 pub(crate) const CTOR_CONFORMANCE_CORPUS_RESIDUAL: &[(&str, &str, &str, &str)] = &[
     (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "force",
-        "#8008",
-        "deliberately bare before-image `bare_point = PointLoad(point: \"tip\", force: \
-         5000.0)`: since γ2 #6941 declared PointLoad.force : Force it fails at compile \
-         (#5306 ArgTypeMismatch), on the opposite binding from the pre-γ2 \
-         `dimensioned_point` site",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "force_density",
-        "#8008",
-        "deliberately bare before-image `body_force = BodyForce(body: \"all\", \
-         force_density: -77000.0)`: since γ2 #6941 declared BodyForce.force_density : \
-         ForceDensity it fails at compile (#5306 ArgTypeMismatch)",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "magnitude",
-        "#8008",
-        "deliberately bare before-image `bare_pressure = PressureLoad(magnitude: \
-         1000000.0)`: since γ2 #6941 declared PressureLoad.magnitude : Pressure it fails \
-         at compile (#5306 ArgTypeMismatch)",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_material_dimension_silent.ri",
-        "youngs_modulus",
-        "#8008",
-        "deliberately-wrong before-image `Material(youngs_modulus: 200mm)` (row B4), kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6941 (β), \
-         whose flexure readers reject a LENGTH youngs_modulus as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "ex",
-        "#8008",
-        "deliberately-wrong before-image `FDMCouponOverride(ex: 2mm)`, kept failing at \
-         compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 (η), which \
-         rejects a LENGTH ex as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "line_width",
-        "#8008",
-        "deliberately-wrong before-image `AsPrintedOptions(line_width: 0.4)`, kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 \
-         (η), which rejects a bare line_width as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "mass",
-        "#8008",
-        "deliberately-wrong before-image `MassProperties(mass: 2m)`, kept failing at \
-         compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 (ε), whose \
-         MassProperties reader rejects a LENGTH mass as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "target_frequency",
-        "#8008",
-        "deliberately-wrong before-image `ZVShaper(target_frequency: 50rad/s)`, kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6941 (ζ), \
-         whose shaper reader rejects an ANGULAR_VELOCITY target_frequency as \
-         DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_shaper_frequency_dimension_silent.ri",
-        "target_frequency",
-        "#8008",
-        "deliberately-wrong before-image `shaper_rads = ZVShaper(target_frequency: \
-         50rad/s)` consumed via input_shape, kept failing at compile (#5306 \
-         ArgTypeMismatch); the reader gate landed in #6941 (ζ), which refuses it as \
-         DimensionedArgRejected below the compiler",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri",
-        "yield_stress",
-        "#8008",
-        "deliberately-wrong before-image `Steel_AISI_1045(yield_stress: some(310mm))` \
-         (row B5), kept failing at compile (#5306 ArgTypeMismatch); the reader gate \
-         landed in #6941 (β), whose flexure readers reject a LENGTH yield_stress as \
-         DimensionedArgRejected",
-    ),
-    (
         "tests/prd-gate/fixtures/s8_geometry_ctor_conformance_inline.ri",
         "len",
         "#8898",
@@ -396,8 +312,10 @@ const REJECTION_PROBE_SET_REL: &str = "tests/prd-gate/struct-ctor-conformance-pr
 
 /// Sites whose ctor-conformance violation IS the deliverable: committed
 /// rejection fixtures — δ's (#5306) struct-ctor PRD §7 boundary rows, other
-/// PRDs' rejection-observed fixtures, and release-note migration before-images —
-/// each asserted to reject by a `check` probe in [`REJECTION_PROBE_SET_REL`].
+/// PRDs' rejection-observed fixtures, release-note migration before-images, and
+/// a reader PRD's wrong-dimension before-images whose reader signal moved below
+/// the compiler — each asserted to reject by a `check` probe in
+/// [`REJECTION_PROBE_SET_REL`].
 ///
 /// Each entry is `(repo-relative file, param or `None`, why)`. The param is the
 /// one [`SurveySite::field`] recovers, taken off the generator's MEASURED panic
@@ -443,6 +361,129 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          bt14-pose-at-at-rejected / bt14-pose-at-pointmass-rejected): a coordinate pose at a \
          Point3<Length> field is rejected by the param type; asserted to exit 1 by the `check` \
          probe for this file in tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("force"),
+        "dimension-checked-readers γ2/γ3, row B2's `.ri` spelling \
+         (docs/prds/v0_6/dimension-checked-readers.md): the deliberately bare `bare_point = \
+         PointLoad(point: …, force: 5000.0)` at `force : Force`, a ctor ArgTypeMismatch since \
+         #5306, kept bare on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
+         fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
+         reify-cli's corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to \
+         exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("force_density"),
+        "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare `body_force = BodyForce(body: …, force_density: -77000.0)` at \
+         `force_density : ForceDensity`, a ctor ArgTypeMismatch since #5306, kept bare on purpose \
+         because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
+         fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
+         reify-cli's corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to \
+         exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("magnitude"),
+        "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare `bare_pressure = PressureLoad(magnitude: 1000000.0)` at `magnitude : \
+         Pressure`, a ctor ArgTypeMismatch since #5306, kept bare on purpose because dimensioning \
+         it erases the defect (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the \
+         per-binding signal is fea_load_retype.rs's \
+         dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus reify-cli's \
+         corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to exit 1 by \
+         the `check` probe for this site in tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_material_dimension_silent.ri",
+        Some("youngs_modulus"),
+        "dimension-checked-readers β, row B4 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `Material(youngs_modulus: 200mm)`, a ctor ArgTypeMismatch since #5306, \
+         kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); β's reader signal is \
+         crates/reify-eval-fea-tests/tests/flexure_e2e.rs::dimension_checked_readers::\
+         b4_a_length_youngs_modulus_is_refused_and_named; reclassified by task 8008; asserted to \
+         exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("ex"),
+        "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `FDMCouponOverride(ex: 2mm)`, a ctor ArgTypeMismatch since #5306, kept \
+         wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); η's reader signal is \
+         crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs::\
+         as_printed_trampoline_rejects_a_length_coupon_modulus; reclassified by task 8008; \
+         asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("line_width"),
+        "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare `AsPrintedOptions(line_width: 0.4)`, a ctor ArgTypeMismatch since \
+         #5306, kept bare on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); η's reader signal is \
+         crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs::\
+         as_printed_trampoline_rejects_a_bare_line_width; reclassified by task 8008; asserted to \
+         exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("mass"),
+        "dimension-checked-readers ε (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `MassProperties(mass: 2m)`, a ctor ArgTypeMismatch since #5306, kept \
+         wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ε's reader signal is \
+         crates/reify-eval/tests/harness_dynamics/dynamics_reader_dimensions.rs::\
+         mass_properties_reader_rejects_a_wrong_dimension_field; reclassified by task 8008; \
+         asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("target_frequency"),
+        "dimension-checked-readers ζ (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `ZVShaper(target_frequency: 50rad/s)`, a ctor ArgTypeMismatch since \
+         #5306, kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ζ's reader signal is \
+         crates/reify-eval/tests/input_shape_tots_compute_node.rs::\
+         impulse_shapers_refuse_an_angular_velocity_target_frequency; reclassified by task 8008; \
+         asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_shaper_frequency_dimension_silent.ri",
+        Some("target_frequency"),
+        "dimension-checked-readers ζ (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `shaper_rads = ZVShaper(target_frequency: 50rad/s)` consumed via \
+         `input_shape(profile, shaper_rads)`, a ctor ArgTypeMismatch since #5306, kept wrong on \
+         purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ζ's reader signal is \
+         crates/reify-eval/tests/input_shape_tots_compute_node.rs::\
+         impulse_shapers_refuse_an_angular_velocity_target_frequency; reclassified by task 8008; \
+         asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri",
+        Some("yield_stress"),
+        "dimension-checked-readers β, row B5 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `Steel_AISI_1045(yield_stress: some(310mm))`, a ctor ArgTypeMismatch \
+         since #5306, kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); β's reader signal is \
+         crates/reify-eval-fea-tests/tests/flexure_e2e.rs::dimension_checked_readers::\
+         b5_a_length_yield_stress_is_refused_and_named; reclassified by task 8008; asserted to \
+         exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
         "tests/prd-gate/fixtures/direction_b06_revolute_axis_rejected.ri",
@@ -1541,9 +1582,10 @@ fn ctor_conformance_corpus_residual_is_disjoint_from_migration_debt() {
 //
 // δ's five were the table's FIRST members, not its only ones. Any committed
 // fixture whose violation is its own deliverable belongs here on the same terms
-// — another PRD's rejection-observed fixture, or a release note's migration
-// before-image — and each is backed the same way, by a `check` probe in the
-// same probe-set.
+// — another PRD's rejection-observed fixture, a release note's migration
+// before-image, or a reader PRD's wrong-dimension before-image whose reader
+// signal moved below the compiler — and each is backed the same way, by a
+// `check` probe in the same probe-set.
 
 /// The first [`CTOR_CONFORMANCE_REJECTION_FIXTURES`] entry that carries a param,
 /// or `None` when the table holds none.
