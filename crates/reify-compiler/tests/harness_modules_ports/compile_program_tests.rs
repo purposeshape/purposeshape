@@ -14,9 +14,7 @@ use reify_compiler::program::{
     CompiledProgram, ImportReach, compile_program, compile_program_with_parsed_entry,
 };
 use reify_compiler::program_scope::bind_program;
-use reify_compiler::{
-    CompiledModule, TopologyTemplate, check_module_path_decl,
-};
+use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl, check_module_path_decl};
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, Satisfaction, Value};
 use reify_test_support::mocks::MockConstraintChecker;
@@ -1314,7 +1312,7 @@ fn pick_entry(variant: &str) -> String {
     format!("import a\n\nstructure def Main {{\n    let p = Pick.{variant}\n}}\n")
 }
 
-fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a CompiledExpr {
+fn value_cell<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a ValueCellDecl {
     module
         .templates
         .iter()
@@ -1323,7 +1321,13 @@ fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> 
         .value_cells
         .iter()
         .find(|cell| cell.id.member == member)
-        .and_then(|cell| cell.default_expr.as_ref())
+        .unwrap_or_else(|| panic!("{template}.{member} is a value cell"))
+}
+
+fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a CompiledExpr {
+    value_cell(module, template, member)
+        .default_expr
+        .as_ref()
         .unwrap_or_else(|| panic!("{template}.{member} has a compiled default"))
 }
 
@@ -1374,12 +1378,9 @@ fn imported_enum_unknown_variant_is_reported_as_such() {
     );
 }
 
-/// D-9 tests `E` against the compile env's enums, which still bind a direct
-/// import's NON-pub enums (the compile side's ambient import visibility), so
-/// a hidden enum's `E.V` compiles today. Narrowing that to the D-5 `pub`
-/// surface DefEnv already applies is owned by λ #5525, which inverts this pin.
+/// A direct import offers only its `pub` enums to the importer's `E.V` (D-5).
 #[test]
-fn imported_non_pub_enum_variant_access_still_compiles() {
+fn imported_non_pub_enum_variant_access_is_unresolved() {
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "a.ri", "enum Pick { Left }\n");
 
@@ -1392,12 +1393,89 @@ fn imported_non_pub_enum_variant_access_still_compiles() {
         .find(|e| e.name == "Pick")
         .expect("a compiles its enum Pick");
     assert!(!pick.is_pub, "precondition: a's Pick is not pub");
+    let errors = errors(program.entry());
+    assert!(
+        errors.iter().any(|e| e.contains("unresolved name: Pick")),
+        "a direct import's non-pub enum must not resolve, got {errors:?}"
+    );
+    let default = value_cell(program.entry(), "Main", "p")
+        .default_expr
+        .as_ref();
+    assert!(
+        !default.is_some_and(|expr| matches!(
+            &expr.kind,
+            CompiledExprKind::Literal(Value::Enum { type_name, .. }) if type_name == "Pick"
+        )),
+        "a hidden enum must not compile to its value, got {default:?}"
+    );
+}
+
+#[test]
+fn imported_non_pub_enum_is_unresolved_at_a_type_position() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "a.ri", "enum Pick { Left }\n");
+    let entry = "import a\n\nstructure def Main {\n    param p : Pick\n}\n";
+
+    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
+
+    let errors = errors(program.entry());
+    assert!(
+        errors.iter().any(|e| e.contains("unresolved type: Pick")),
+        "a direct import's non-pub enum must not type a param, got {errors:?}"
+    );
+}
+
+#[test]
+fn imported_pub_enum_types_an_importers_param() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "a.ri", PICK_MODULE);
+    let entry = "import a\n\nstructure def Main {\n    param p : Pick = Pick.Left\n}\n";
+
+    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
+
     assert!(
         errors(program.entry()).is_empty(),
-        "a direct import's non-pub enum value still resolves, got {:?}",
+        "an imported pub enum must type a param, got {:?}",
         program.entry().diagnostics
     );
-    assert_is_pick_left(let_default(program.entry(), "Main", "p"));
+    assert_eq!(
+        value_cell(program.entry(), "Main", "p").cell_type,
+        Type::Enum("Pick".into())
+    );
+}
+
+#[test]
+fn an_imports_pub_structure_keeps_its_own_non_pub_enum() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "a.ri",
+        "enum Mode { Slow, Fast }\n\
+         pub structure def Widget {\n    \
+             param m : Mode = Mode.Fast\n    \
+             let speed = match m {\n        \
+                 Slow => 1.0,\n        \
+                 Fast => 2.0\n    \
+             }\n\
+         }\n",
+    );
+    let entry = "import a\n\nstructure def Main {\n    sub w = Widget()\n}\n";
+
+    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
+
+    assert!(
+        errors(program.entry()).is_empty(),
+        "the importer must compile cleanly, got {:?}",
+        program.entry().diagnostics
+    );
+    let rehomed_errors: Vec<&reify_core::Diagnostic> = program
+        .rehomed_from("a")
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        rehomed_errors.is_empty(),
+        "a must compile its own non-pub enum, got {rehomed_errors:?}"
+    );
 }
 
 /// D-9 applies inside every DAG unit, not just the entry: an import unit is
