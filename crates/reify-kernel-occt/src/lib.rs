@@ -100,6 +100,12 @@ pub fn boolean_pass_count() -> u64 {
     0
 }
 
+/// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
+/// `"7.8"`), as build.rs pinned it; `None` in a build without OCCT.
+pub fn occt_soname() -> Option<&'static str> {
+    option_env!("REIFY_OCCT_SONAME")
+}
+
 #[cfg(all(has_occt, feature = "test-fixtures"))]
 mod boolean_parallelism;
 #[cfg(all(has_occt, feature = "test-fixtures"))]
@@ -1281,6 +1287,13 @@ impl OcctKernel {
                 index: body_index,
                 detail: e.to_string(),
             })
+    }
+
+    /// The axis-aligned bounding box of `id` in metres, `[min, max]`.
+    pub fn bounds(&self, id: GeometryHandleId) -> Result<[[f64; 3]; 2], QueryError> {
+        let bb = ffi::ffi::query_bbox(self.store.get(id)?)
+            .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+        Ok([[bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]])
     }
 
     /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.

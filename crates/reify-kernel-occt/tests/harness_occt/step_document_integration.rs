@@ -570,10 +570,15 @@ fn occt_soname_is_the_pinned_link_version() {
         numeric(parts.next()) && numeric(parts.next()),
         "{soname:?} starts with <digits>.<digits>"
     );
+    // The maps name the file behind the SONAME symlink (`libTKernel.so.7.8`
+    // → `libTKernel.so.7.8.1`), so the SONAME is a prefix of a mapped name.
     let tkernel = format!("libTKernel.so.{soname}");
+    let behind_soname = format!("{tkernel}.");
     let libraries = mapped_library_names();
     assert!(
-        libraries.contains(&tkernel),
+        libraries
+            .iter()
+            .any(|name| *name == tkernel || name.starts_with(&behind_soname)),
         "{tkernel} is mapped into this process; mapped TKernel files: {:?}",
         libraries
             .iter()
