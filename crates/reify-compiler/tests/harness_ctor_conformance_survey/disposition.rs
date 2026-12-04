@@ -129,18 +129,16 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 ///
 /// Every site below is a committed RED before-image for another PRD, and the
 /// conformance violation IS the fixture's content. Each listed fixture's header
-/// records its post-δ state. The `dcr_*` files record, SHA-stamped, that they
-/// evaluated clean at decompose, then a POST-δ block names THIS chokepoint as
-/// the source of their current exit 1.
-/// How each owning leaf reads its signal instead is recorded once, in
-/// `docs/notes/ctor-conformance-flip-leaf-signals.md`.
-/// Every reader gate those files were written for has landed (#6922, #6941) and
-/// reads its signal below the compiler, so what is left is the deliberately
-/// wrong spelling itself: dimension it and the defect the file pins is gone.
-/// #8008 owns deciding each entry's permanent disposition.
+/// records its post-δ state.
 ///
 /// So these are NOT un-migrated call sites that nobody got around to. That
 /// distinction is the entire reason this table carries a `why` column.
+///
+/// The dimension-checked-readers `dcr_*` before-images sat here until their
+/// reader gates read their signals below the compiler. Each wrong-dimension
+/// site was then reclassified by #8008 as an intended rejection, and lives in
+/// [`CTOR_CONFORMANCE_REJECTION_FIXTURES`]: dimension one and the defect its
+/// file pins is gone, so nobody will ever retire them.
 ///
 /// # This is a γ RULING, recorded where it can be checked
 ///
@@ -160,12 +158,7 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 /// `generate_ctor_conformance_corpus_survey`, which reports a stale entry and
 /// an unexplained site as two different defects.
 ///
-/// The `why` column's Greek leaf labels are
-/// `docs/prds/v0_6/dimension-checked-readers.md`'s, kept alongside the `#NNNN`
-/// cite so the attribution stays legible if those cluster tasks are re-split:
-/// γ1/ε/η are #6922, γ2/β/ζ are #6941. Those cites name the leaf whose reader
-/// gate landed; the owner column names who retires the entry. The `s8_*` rows'
-/// η is S8-η #8898 of
+/// The `s8_*` rows' Greek leaf label η is S8-η #8898 of
 /// `docs/prds/v0_6/builtin-registry-migration-and-interception-classifier.md`.
 ///
 /// # Sibling of `CTOR_CONFORMANCE_MIGRATION_DEBT`, not a merge of it
@@ -1884,13 +1877,14 @@ fn ctor_conformance_corpus_residual_entries_say_why() {
 ///
 /// # `partial` is tolerated here, unlike the clean pin
 ///
-/// These files are RED before-images, and since δ (#5306) the `dcr_*` files carry
-/// Error-severity diagnostics TODAY (their POST-δ headers say so) — a partially
-/// compiled member still contributes its ctor sites. No vacuity follows: this
-/// assertion needs the sites to be PRESENT, so a file that stops contributing them
-/// turns its entries stale and reds this test BY NAME. `not_surveyed` is still
-/// asserted, not because it could hide a pass, but because "this fixture no longer
-/// parses" and "this site was retired" want opposite fixes.
+/// These files are RED before-images, and since δ (#5306) every ctor-conformance
+/// site is Error-severity, so a file carrying one compiles `partial` — and a
+/// partially compiled member still contributes its ctor sites. No vacuity
+/// follows: this assertion needs the sites to be PRESENT, so a file that stops
+/// contributing them turns its entries stale and reds this test BY NAME.
+/// `not_surveyed` is still asserted, not because it could hide a pass, but
+/// because "this fixture no longer parses" and "this site was retired" want
+/// opposite fixes.
 #[test]
 fn ctor_conformance_corpus_residual_entries_are_all_live() {
     let mut corpus: Vec<String> = CTOR_CONFORMANCE_CORPUS_RESIDUAL
