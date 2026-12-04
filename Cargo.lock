@@ -4946,9 +4946,11 @@ name = "reify-step-import"
 version = "0.1.0"
 dependencies = [
  "reify-build-utils",
+ "reify-core",
  "reify-foreign-module",
  "reify-ir",
  "reify-kernel-occt",
+ "reify-syntax",
  "tempfile",
  "workspace-feature-union",
 ]

@@ -15,6 +15,9 @@ reify-ir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+reify-core.workspace = true
+# Generated text must parse cleanly (reify_syntax::parse).
+reify-syntax.workspace = true
 
 [build-dependencies]
 reify-build-utils.workspace = true
