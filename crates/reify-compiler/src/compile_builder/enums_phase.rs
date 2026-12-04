@@ -3,8 +3,9 @@
 //!
 //! Only module-local `enum_defs` enter the output `CompiledModule`;
 //! `resolution_enums` is the strictly larger set used for resolving enum
-//! references from inside the user's decls: every name bound by
-//! [`crate::name_env`] (NS-P1), local enums first, one definition per name.
+//! references from inside the user's decls: [`name_env::bind_visible`]'s
+//! visible set (local enums, a direct import's `pub` enums, every std module's
+//! enums), one definition per name.
 
 use std::collections::HashSet;
 
@@ -51,8 +52,7 @@ use crate::type_resolution::{
 ///
 /// `prelude` is the effective prelude (empty under `#no_prelude`) so a payload
 /// field may reference a prelude enum, exactly as a `param` type can. The enums
-/// in scope are the same NS-P1 binding `bind_resolution_enums`
-/// produces.
+/// in scope are the same visible set `bind_resolution_enums` produces.
 pub(crate) fn resolve_enum_variant_payloads(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
@@ -64,11 +64,11 @@ pub(crate) fn resolve_enum_variant_payloads(
     let mut enum_defs = std::mem::take(&mut ctx.enum_defs);
 
     // Enums in scope for variant-payload field types: every module-local enum
-    // PLUS every prelude enum that wins its name, so a payload field can
+    // PLUS every visible prelude enum that wins its name, so a payload field can
     // reference a sibling or prelude enum (e.g. `ConvergenceStatus.NotConverged
     // { reason: BudgetReason }`). Owned `String`s (not `&str`) so the set does
     // not alias `enum_defs` during the mutable pass below.
-    let enums_in_scope = name_env::bind(&enum_defs, prelude.iter().copied());
+    let enums_in_scope = name_env::bind_visible(&enum_defs, prelude);
     let enum_names: HashSet<String> = enums_in_scope.winners().map(|e| e.name.clone()).collect();
 
     let enum_decls = parsed.declarations.iter().filter_map(|d| match d {
@@ -286,21 +286,22 @@ pub(crate) fn resolve_enum_variant_payloads(
     ctx.enum_defs = enum_defs;
 }
 
-/// The enums `prelude` binds on its own (no local tier), one per name, in
-/// NS-P1 precedence order. Cached once by [`PreludeContext::new`] for the
-/// parser's enum-name seed.
+/// The enums visible from `prelude` on its own (no local tier), one per name,
+/// in [`name_env::bind_visible`] precedence order. Cached once by
+/// [`PreludeContext::new`] for the parser's enum-name seed.
 pub(crate) fn bind_prelude_enum_defs(prelude: &[&CompiledModule]) -> Vec<EnumDef> {
-    name_env::bind::<EnumDef, _>(&[], prelude.iter().copied())
+    name_env::bind_visible::<EnumDef>(&[], prelude)
         .winners()
         .cloned()
         .collect()
 }
 
-/// Run phase-6: `ctx.resolution_enums` becomes every enum name bound by
-/// [`crate::name_env`] — module-local enums first, then the prelude winners —
-/// so each `.find(|e| e.name == n)` consumer binds the NS-P1 winner.
+/// Run phase-6: `ctx.resolution_enums` becomes [`name_env::bind_visible`]'s
+/// winners — module-local enums first, then a direct import's `pub` enums,
+/// then every std module's — so each `.find(|e| e.name == n)` consumer binds
+/// the visible winner.
 pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
-    ctx.resolution_enums = name_env::bind(&ctx.enum_defs, prelude.iter().copied())
+    ctx.resolution_enums = name_env::bind_visible(&ctx.enum_defs, prelude)
         .winners()
         .cloned()
         .collect();

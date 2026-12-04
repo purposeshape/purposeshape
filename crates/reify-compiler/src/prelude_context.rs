@@ -153,7 +153,7 @@ impl<'a> PreludeContext<'a> {
     }
 
     /// The enums the prelude binds on its own under NS-P1: one per name, user
-    /// imports' before std modules', each tier in slice order.
+    /// imports' `pub` enums before std modules' enums, each tier in slice order.
     pub fn resolution_enums(&self) -> &[EnumDef] {
         &self.resolution_enums
     }
