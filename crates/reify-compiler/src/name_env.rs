@@ -510,13 +510,36 @@ where
     D::Key<'a>: Borrow<Q>,
     Q: Eq + ?Sized,
 {
-    let of_tier = |tier: Tier| {
-        prelude
-            .iter()
-            .copied()
-            .filter(move |module| module_tier(&module.path) == tier)
-    };
-    resolve_in_scopes(local, of_tier(Tier::Import), of_tier(Tier::Stdlib), key)
+    resolve_in_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+        key,
+    )
+}
+
+/// Every key's binding plus every shadowing, by the same rule as
+/// [`resolve_visible`].
+pub fn bind_visible<'a, D: Definition>(
+    local: &'a [D],
+    prelude: &[&'a CompiledModule],
+) -> Bindings<'a, D> {
+    bind_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+    )
+}
+
+/// The modules of `prelude` whose path puts them in `tier`, in slice order.
+fn of_tier<'p, 'a>(
+    prelude: &'p [&'a CompiledModule],
+    tier: Tier,
+) -> impl Iterator<Item = &'a CompiledModule> + Clone + 'p {
+    prelude
+        .iter()
+        .copied()
+        .filter(move |module| module_tier(&module.path) == tier)
 }
 
 /// Every key's binding plus every shadowing, by the same rule as [`resolve`].
