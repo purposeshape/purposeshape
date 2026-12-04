@@ -17,7 +17,7 @@
 //!
 //! See `docs/prds/annotation-args.md` §4 (Phase-1 scope) for the full rationale.
 
-use reify_core::{Diagnostic, DiagnosticLabel};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Annotation;
 
 // ─── Schema types ────────────────────────────────────────────────────────────
@@ -460,6 +460,7 @@ fn check_allow_indeterminate_args(
                  and the Indeterminate tolerance applies"
                     .to_string(),
             )
+            .with_code(DiagnosticCode::AnnotationArgsIgnored)
             .with_label(DiagnosticLabel::new(
                 ann.span,
                 "@allow_indeterminate takes no arguments",
@@ -1562,12 +1563,11 @@ mod tests {
             diags
         );
         assert_eq!(diags[0].severity, reify_core::Severity::Warning);
-        assert!(
+        assert_eq!(
+            diags[0].code,
+            Some(DiagnosticCode::AnnotationArgsIgnored),
+            "unexpected diagnostic: {:?}",
             diags[0]
-                .message
-                .contains("@allow_indeterminate takes no arguments"),
-            "unexpected message: {}",
-            diags[0].message
         );
     }
 

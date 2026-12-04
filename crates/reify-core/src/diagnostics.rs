@@ -4825,6 +4825,18 @@ pub enum DiagnosticCode {
     /// (severity convention: `E_*` → Error). Registered in task #3556
     /// (annotation-args ε, PRD §4 Phase 2 LEAF).
     AnnotationEvalFailed,
+    /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
+    /// (task #6793, driver-contract λ).
+    ///
+    /// Emitted when a bare-marker annotation (today only `@allow_indeterminate`)
+    /// is written with arguments. The arguments are ignored and the marker
+    /// still applies, so an argument such as `(false)` cannot opt out silently.
+    ///
+    /// Canonical message: `"@allow_indeterminate takes no arguments; the
+    /// arguments are ignored and the Indeterminate tolerance applies"`.
+    ///
+    /// Severity: Warning.
+    AnnotationArgsIgnored,
     /// Origin: `crates/reify-compiler/src/variant_construct.rs` — generic-variant
     ///          construction type-argument inference (task γ #4031).
     /// Severity: `Error` (set at the construction site in the variant checker).
