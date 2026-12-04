@@ -533,6 +533,28 @@ runs against P1's landed net)
   Traits, functions and templates have no owner in this PRD, and whether a non-pub
   one is reachable from an importer is unmeasured; task #10453 filed follow-up
   ticket `tkt_0RXAZ2VBKR240CFP0BGSA9H3XE` to measure that and assign an owner.
+  *Amended 2026-12-04 (λ #5525, landed shape):* the compile env binds enums through
+  `name_env::bind_visible`, the `Bindings` twin of `name_env::resolve_visible`, at all
+  three enum binds in `compile_builder/enums_phase.rs`: the resolution enums, the
+  variant-payload enums and `PreludeContext`'s enum seed. A direct import offers its
+  `pub` enums and a std module every enum, so a direct import's non-pub enum is unknown
+  at D-9's `E.V` (`unresolved name: <E>`) and at a type position (`unresolved type:
+  <E>`), for enums alone. The pin the 2026-11-23 amendment names is inverted and renamed
+  `imported_non_pub_enum_variant_access_is_unresolved`, with
+  `imported_non_pub_enum_is_unresolved_at_a_type_position` beside it in
+  `compile_program_tests.rs`. Pins:
+  #10 is `crates/reify-cli/tests/harness_cli/cli_eval_build_multi_file.rs::eval_dispatches_an_imported_pub_function`
+  (γ); #11 and #12 are `crates/reify-cli/tests/harness_cli/cli_cross_kind_crossing.rs`
+  over `crates/reify-cli/tests/fixtures/multi_file_crossing/`. That test file is a module
+  of the existing `harness_cli` binary, so λ adds no test binary. #11 covers C-style,
+  data-carrying and generic enums: data-carrying enums have shipped, so the earlier
+  C-style-only scoping no longer applies. On λ's base, #10, the pub half of #11 and all
+  of #12 already crossed at check and eval (the decompose-time unit eval split was
+  closed upstream), so λ's only mechanism is the non-pub enum narrowing. Consequence:
+  a `pub` alias whose body names its module's non-pub enum no longer resolves at an
+  importer (`unresolved type: <alias>`); a definition-site Error for it is task #10974.
+  Non-pub functions and traits stay reachable at check and remain task #10456's;
+  DefEnv's six consumerless per-kind resolvers are task #10969.
 
 **P3 — exposure policy**
 
