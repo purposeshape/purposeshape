@@ -1,3 +1,157 @@
+//! Rigid poses of emitted components (C2.4) and the one number formatter the
+//! module text and its header share.
+//!
+//! A vendor [`Placement`] is carried exactly as read: possibly skewed, possibly
+//! improper. [`RigidPose::from_placement`] is where it is validated and made
+//! orthonormal, so every pose the emitter prints is a proper rigid motion.
+
+use reify_ir::Placement;
+
+type Vec3 = [f64; 3];
+
+/// A proper rigid motion, `p_parent = R · p_local + translation_m`, where the
+/// columns of `R` are the orthonormal right-handed `basis` vectors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidPose {
+    /// The images of the local x, y and z axes.
+    pub basis: [Vec3; 3],
+    pub translation_m: Vec3,
+}
+
+/// A placement whose rotation has a determinant that is not positive: a
+/// reflection or a degenerate matrix, which no rigid pose can represent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImproperPlacement {
+    pub determinant: f64,
+}
+
+impl RigidPose {
+    pub const IDENTITY: RigidPose = RigidPose {
+        basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation_m: [0.0; 3],
+    };
+
+    /// Rejects `det <= 0`, then orthonormalises the rotation's columns by
+    /// Gram–Schmidt: x keeps the first column's direction, z = x × y.
+    pub fn from_placement(placement: &Placement) -> Result<RigidPose, ImproperPlacement> {
+        let rows = placement.rotation;
+        let columns = [0, 1, 2].map(|column| rows.map(|row| row[column]));
+        let determinant = dot(columns[0], cross(columns[1], columns[2]));
+        if !(determinant > 0.0) {
+            return Err(ImproperPlacement { determinant });
+        }
+        let x = normalise(columns[0]);
+        let y = normalise(sub(columns[1], scale(x, dot(columns[1], x))));
+        Ok(RigidPose {
+            basis: [x, y, cross(x, y)],
+            translation_m: placement.translation,
+        })
+    }
+
+    /// `self ∘ child`: the child's pose expressed in this pose's parent frame.
+    pub fn compose(&self, child: &RigidPose) -> RigidPose {
+        RigidPose {
+            basis: child.basis.map(|axis| self.rotate(axis)),
+            translation_m: add(self.rotate(child.translation_m), self.translation_m),
+        }
+    }
+
+    fn rotate(&self, vector: Vec3) -> Vec3 {
+        let [x, y, z] = self.basis;
+        [0, 1, 2].map(|i| x[i] * vector[0] + y[i] * vector[1] + z[i] * vector[2])
+    }
+
+    /// The pose as Reify text, always in this one shape:
+    /// `transform3(orient_basis(dir(…), dir(…), dir(…)), vec3(…mm, …mm, …mm))`.
+    pub fn to_reify(&self) -> String {
+        let [x, y, z] = self.basis.map(|axis| {
+            let [a, b, c] = axis.map(format_unit);
+            format!("dir({a}, {b}, {c})")
+        });
+        let [tx, ty, tz] = self.translation_m.map(format_mm);
+        format!("transform3(orient_basis({x}, {y}, {z}), vec3({tx}mm, {ty}mm, {tz}mm))")
+    }
+}
+
+/// A length in metres printed in millimetres to 12 significant digits.
+pub fn format_mm(metres: f64) -> String {
+    format_significant(metres * 1000.0, 12, 1e-9)
+}
+
+/// The millimetre value [`format_mm`] prints, so header records carry exactly
+/// the numbers the module text shows.
+pub fn round_mm(metres: f64) -> f64 {
+    format_mm(metres)
+        .parse()
+        .expect("format_mm prints a plain decimal")
+}
+
+/// A unit-vector component printed to 15 significant digits.
+pub fn format_unit(component: f64) -> String {
+    format_significant(component, 15, 1e-15)
+}
+
+/// Rounds to `digits` significant digits and prints a plain decimal: no
+/// exponent, at least one fractional digit, no trailing zeros beyond it.
+/// Magnitudes below `zero_below`, and -0, print as `0.0`.
+fn format_significant(value: f64, digits: usize, zero_below: f64) -> String {
+    if !(value.abs() >= zero_below) {
+        return "0.0".to_string();
+    }
+    let scientific = format!("{:.*e}", digits - 1, value.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("`{:e}` output has an exponent");
+    let exponent: i64 = exponent.parse().expect("`{:e}` exponent is an integer");
+    let significand: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let integer_digits = exponent + 1;
+    let (integer, fraction) = if integer_digits <= 0 {
+        let zeros = "0".repeat(integer_digits.unsigned_abs() as usize);
+        ("0".to_string(), zeros + &significand)
+    } else {
+        let split = integer_digits as usize;
+        if split >= significand.len() {
+            let zeros = "0".repeat(split - significand.len());
+            (significand + &zeros, String::new())
+        } else {
+            let (integer, fraction) = significand.split_at(split);
+            (integer.to_string(), fraction.to_string())
+        }
+    };
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{integer}.{fraction}")
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: Vec3, factor: f64) -> Vec3 {
+    a.map(|component| component * factor)
+}
+
+fn normalise(a: Vec3) -> Vec3 {
+    scale(a, 1.0 / dot(a, a).sqrt())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
