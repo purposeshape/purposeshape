@@ -870,4 +870,54 @@ mod tests {
             );
         }
     }
+
+    fn first_enum_named<'a>(enums: &'a [EnumDef], name: &str) -> &'a EnumDef {
+        enums
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("fixture declares enum {name}"))
+    }
+
+    /// An import binds only its `pub` enums, a std module every enum, and an
+    /// import outranks std whatever the prelude's slice order.
+    #[test]
+    fn bind_visible_binds_an_imports_pub_enums_and_every_std_enum() {
+        let import = compile_at(
+            ModulePath::single("parts"),
+            "pub enum Shared { A }\nenum Hidden { B }\n",
+        );
+        let std = compile_at(
+            ModulePath(vec!["std".into(), "lo".into()]),
+            "enum Shared { C }\nenum StdOnly { D }\n",
+        );
+        let local = compile_at(ModulePath::single("local"), "enum Own { E }\n").enum_defs;
+
+        for prelude in [[&import, &std], [&std, &import]] {
+            let bound = bind_visible::<EnumDef>(&local, &prelude);
+            let order: Vec<_> = prelude.iter().map(|m| m.path.to_string()).collect();
+            assert!(
+                bound
+                    .get("Own")
+                    .is_some_and(|e| std::ptr::eq(e, first_enum_named(&local, "Own"))),
+                "a local enum binds (prelude {order:?})"
+            );
+            assert!(
+                bound.get("Shared").is_some_and(|e| std::ptr::eq(
+                    e,
+                    first_enum_named(&import.enum_defs, "Shared")
+                )),
+                "an import's pub enum outranks std's (prelude {order:?})"
+            );
+            assert!(
+                bound.get("Hidden").is_none() && bound.winners().all(|e| e.name != "Hidden"),
+                "an import's non-pub enum is unbound (prelude {order:?})"
+            );
+            assert!(
+                bound
+                    .get("StdOnly")
+                    .is_some_and(|e| std::ptr::eq(e, first_enum_named(&std.enum_defs, "StdOnly"))),
+                "a std module's non-pub enum binds (prelude {order:?})"
+            );
+        }
+    }
 }
