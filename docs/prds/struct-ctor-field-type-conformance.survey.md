@@ -1300,7 +1300,7 @@ Of 3660 inline member(s) — one per extracted snippet, plus one per host that c
 | `crates/reify-eval/tests/extrude_infinite_e2e.rs:68` | `compile-error` |
 | `crates/reify-eval/tests/fillet_e2e.rs:19` | `compile-error` |
 | `crates/reify-eval/tests/harness_cache/unified_dag_geometry_executors.rs:911` | `compile-error` |
-| `crates/reify-eval/tests/harness_engine/relate_static_verification_e2e.rs:427` | `compile-error` |
+| `crates/reify-eval/tests/harness_constraint_verdicts/relate_static_verification_e2e.rs:427` | `compile-error` |
 | `crates/reify-eval/tests/harness_mechanism/mechanism_nondriving_joint_diag_e2e.rs:29` | `compile-error` |
 | `crates/reify-eval/tests/harness_mechanism/mechanism_nondriving_joint_diag_e2e.rs:52` | `compile-error` |
 | `crates/reify-eval/tests/harness_mechanism/mechanism_nondriving_joint_diag_e2e.rs:68` | `compile-error` |

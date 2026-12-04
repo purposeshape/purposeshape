@@ -62,8 +62,6 @@ mod engine_eval_commit_migration;
 mod joint_drive_cluster_formation;
 #[path = "harness_engine/reset_per_build_state_classification.rs"]
 mod reset_per_build_state_classification;
-#[path = "harness_engine/toleranced_equality_verdicts.rs"]
-mod toleranced_equality_verdicts;
 // Task #5196's capstone acceptance e2e lands here for the same reason #5056's
 // did: a NEW top-level `tests/*.rs` in a consolidatable crate would be an
 // anti-re-accretion violation (scripts/check-harness-baseline-registration.sh,
@@ -99,9 +97,6 @@ mod let_tracing_transitive_e2e;
 // same anti-re-accretion reason as #5196's and #5360's above.
 #[path = "harness_engine/instance_path_underdetermined_e2e.rs"]
 mod instance_path_underdetermined_e2e;
-// Task #6655's BT5 end to end: an interval-refutable model reports the proof.
-#[path = "harness_engine/interval_refutation_e2e.rs"]
-mod interval_refutation_e2e;
 // Task #5240's `eval_cached` guarded-groups fall-through tests land here for the
 // same anti-re-accretion reason as #5196's and #5360's above. They are
 // also a topical fit: they drive `Engine::eval_cached`, the engine-level
@@ -115,15 +110,6 @@ mod eval_cached_guarded_groups;
 // geometry kernel — engine-level, kernel-independent.
 #[path = "harness_engine/redispatch_template_order_regression.rs"]
 mod redispatch_template_order_regression;
-// Task #6756's driver-level triage probe (P7) lands here for the same
-// anti-re-accretion reason as #5196's and #5360's above. It is also a
-// topical fit: it drives `compile_source_with_stdlib` -> `Engine::eval`, the
-// engine-level entry point, to reproduce the objective seed-parking at the `.ri`
-// driver level. Its solver-level siblings (P1-P6, P8) live in
-// `crates/reify-constraints/tests/objective_seed_parking_triage.rs`, a crate
-// outside the C1 consolidatable set.
-#[path = "harness_engine/objective_seed_parking_e2e.rs"]
-mod objective_seed_parking_e2e;
 // Task #5392's INV-SF-7 value-faithfulness corpus lands here for the same
 // anti-re-accretion reason as the above. It cannot live beside its syntax-layer
 // sibling in `reify-syntax`: it needs `reify-test-support`'s `eval-helpers`
@@ -160,22 +146,10 @@ mod ctor_instance_geometry_selector;
 // `unfold.rs` instance-scope pins.
 #[path = "harness_engine/instance_scope_guarded_template_let.rs"]
 mod instance_scope_guarded_template_let;
-// Task #5417's DIC γ runtime-half e2e lands here for the same anti-re-accretion
-// reason as #5196's and #5360's above.
-#[path = "harness_engine/objective_consumption_e2e.rs"]
-mod objective_consumption_e2e;
-// Task #5415's zero-auto relate static-verification e2e lands here for the same
-// anti-re-accretion reason as #5196's, #5045's and #5360's above.
-#[path = "harness_engine/relate_static_verification_e2e.rs"]
-mod relate_static_verification_e2e;
 // Task #5469 (PRD2 γ) leaf e2e lands here for the same anti-re-accretion reason
 // as #5196's and #5360's above.
 #[path = "harness_engine/discrete_default_on_e2e.rs"]
 mod discrete_default_on_e2e;
-// Task #5418's DIC δ carrier e2e lands here for the same anti-re-accretion
-// reason as #5417's and #5415's above.
-#[path = "harness_engine/indeterminate_reason_carrier_e2e.rs"]
-mod indeterminate_reason_carrier_e2e;
 // Task #6689's posture-taking constructor pins land here for the same
 // anti-re-accretion reason as #5196's and #5360's above.
 #[path = "harness_engine/solver_posture_construction.rs"]
@@ -212,15 +186,3 @@ mod engine_load;
 // what `unfold.rs` commits for geometry and selector cells.
 #[path = "harness_engine/instance_scope_symbolic_mint.rs"]
 mod instance_scope_symbolic_mint;
-// Task #5763's dimensioned-construction ε constraint-verdict pins land here for
-// the same anti-re-accretion reason as #5196's and #5360's above.
-#[path = "harness_engine/dimensioned_param_default_constraint_verdicts.rs"]
-mod dimensioned_param_default_constraint_verdicts;
-// Task #10033's checker-side `@optimized` dispatch pins land here for the same
-// anti-re-accretion reason as #5196's and #5360's above.
-#[path = "harness_engine/constraint_check_optimized_dispatch.rs"]
-mod constraint_check_optimized_dispatch;
-// Task #9869's relate-failure carrier pin lands here for the same
-// anti-re-accretion reason as #5196's and #5360's above.
-#[path = "harness_engine/relate_failure_carrier_e2e.rs"]
-mod relate_failure_carrier_e2e;

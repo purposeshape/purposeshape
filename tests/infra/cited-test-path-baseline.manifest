@@ -272,6 +272,10 @@ plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/te
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/standard_joint_library_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/standard_stock_tests.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-eval/tests/harness_engine/indeterminate_reason_carrier_e2e.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-eval/tests/harness_engine/objective_consumption_e2e.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-eval/tests/harness_engine/objective_seed_parking_e2e.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-eval/tests/harness_engine/relate_static_verification_e2e.rs
 plans/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs
 plans/review-all-reify-20261010.md :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs
 tests/infra/affected-crates-direct-sets.tsv :: crates/reify-cli/tests/harness_cli/cli_check.rs
@@ -290,6 +294,10 @@ tests/infra/affected-crates-direct-sets.tsv :: crates/reify-compiler/tests/harne
 tests/infra/affected-crates-direct-sets.tsv :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs
 tests/infra/affected-crates-direct-sets.tsv :: crates/reify-compiler/tests/harness_modules_ports/standard_joint_library_tests.rs
 tests/infra/affected-crates-direct-sets.tsv :: crates/reify-compiler/tests/harness_modules_ports/standard_stock_tests.rs
+tests/infra/affected-crates-direct-sets.tsv :: crates/reify-eval/tests/harness_engine/indeterminate_reason_carrier_e2e.rs
+tests/infra/affected-crates-direct-sets.tsv :: crates/reify-eval/tests/harness_engine/objective_consumption_e2e.rs
+tests/infra/affected-crates-direct-sets.tsv :: crates/reify-eval/tests/harness_engine/objective_seed_parking_e2e.rs
+tests/infra/affected-crates-direct-sets.tsv :: crates/reify-eval/tests/harness_engine/relate_static_verification_e2e.rs
 tests/prd-gate/fixtures/indexed_sub_spec_arm_baseline.ri :: crates/reify-syntax/tests/sub_decl_specialization_body_parser_tests.rs
 tests/prd-gate/fixtures/stdlib_ns_buckling_mode_coexist.ri :: crates/reify-compiler/tests/buckling_stdlib_compile.rs
 tests/prd-gate/fixtures/stdlib_ns_qualified_expr.ri :: crates/reify-syntax/tests/harness_syntax/namespaced_ref_lowering_tests.rs

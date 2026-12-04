@@ -2,8 +2,8 @@
 //! verification arm of `solve_scopes` — the arm that kills the false-green
 //! relate no-op.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]` — see the
-//! anti-re-accretion rationale there.
+//! Registered from `harness_constraint_verdicts.rs` with an explicit `#[path]` — see
+//! that root's header for what belongs in the unit and why `#[path]` is needed.
 //!
 //! ## What is being pinned
 //!

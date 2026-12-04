@@ -1617,7 +1617,7 @@ is_occt_crate() {
 #     occt_internals_fillet_translated_disjoint_union.ri (built via
 #     Engine::build by occt_repr_policy_fixtures_e2e.rs, task 8669)
 #     ssc_refuted_pair.ri (read via std::fs::read_to_string by
-#     harness_engine/interval_refutation_e2e.rs, task 6655)
+#     harness_constraint_verdicts/interval_refutation_e2e.rs, task 6655)
 #     s6_joint_position_display.ri (`reify eval` by cli_eval_joint_position_enum.rs, task 8834)
 #     dce_runtime_payload.ri (`reify check`/`reify eval` by cli_eval_data_carrying_enum.rs, task 7456)
 #     the six realized_world_*.ri (`reify check` by cli_sweep_direction_forms.rs, task 9647)

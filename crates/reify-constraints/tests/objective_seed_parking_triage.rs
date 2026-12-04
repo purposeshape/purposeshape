@@ -10,7 +10,7 @@
 //!   "Merge task/6341 into main", 2026-08-28T19:52:47+01:00), branch `task/6756`.
 //! * Instrument: this file —
 //!   `cargo test -p reify-constraints --test objective_seed_parking_triage`.
-//! * Companion driver-level probe: `crates/reify-eval/tests/harness_engine/objective_seed_parking_e2e.rs`.
+//! * Companion driver-level probe: `crates/reify-eval/tests/harness_constraint_verdicts/objective_seed_parking_e2e.rs`.
 //! * Write-up: `docs/notes/objective-seed-parking-triage-2026-08-27.md`.
 //!
 //! **Citation convention.** Anchors here lead with the **symbol** and carry the line
@@ -119,7 +119,7 @@
 //!   moved it 0mm. Every in-tree progress-asserting fixture set that wall, and
 //!   production never does. The wall was an explicit `AutoParam.bounds` box, so P6 went
 //!   with that field (#9267).
-//! * **P7** (`reify-eval/tests/harness_engine/objective_seed_parking_e2e.rs`) reproduces link 5 at the
+//! * **P7** (`reify-eval/tests/harness_constraint_verdicts/objective_seed_parking_e2e.rs`) reproduces link 5 at the
 //!   `.ri` driver level and measures the silence: 24.000000 mm returned with **zero**
 //!   diagnostics of any kind.
 //! * **P8 closes the verdict.** `minimize` and `maximize` over the same two-sided problem

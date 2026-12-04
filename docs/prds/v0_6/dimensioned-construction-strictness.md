@@ -1235,7 +1235,7 @@ The verdict is settled, so ε is now a *pin-and-file* leaf, not an open investig
   takes the same-dimension arm of `eval_cmp` (`crates/reify-expr/src/lib.rs:5073-5088`) and
   returns a definite `Bool` → `Satisfaction::Satisfied` / `Violated`
   (`crates/reify-constraints/src/lib.rs:171-183`). **Realized pin:**
-  `crates/reify-eval/tests/harness_engine/dimensioned_param_default_constraint_verdicts.rs`
+  `crates/reify-eval/tests/harness_constraint_verdicts/dimensioned_param_default_constraint_verdicts.rs`
   — a local `structure def StepForceShape` mirroring stdlib `StepForce`'s
   `param magnitude : Force` + `constraint magnitude > 0N`, valued through its own param
   DEFAULT and checked the way `reify check` does. Not `StepForce` and not a ctor arg:
