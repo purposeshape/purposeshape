@@ -362,10 +362,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          (docs/prds/v0_6/dimension-checked-readers.md): the deliberately bare PointLoad force of \
          `bare_point` (`5000.0` at `force : Force`), a ctor ArgTypeMismatch since #5306, kept \
          bare on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
-         fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
-         reify-cli's corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to \
-         exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -375,10 +374,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          deliberately bare BodyForce force density of `body_force` (`-77000.0` at \
          `force_density : ForceDensity`), a ctor ArgTypeMismatch since #5306, kept bare on purpose \
          because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
-         fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
-         reify-cli's corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to \
-         exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -388,10 +386,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          deliberately bare PressureLoad magnitude of `bare_pressure` (`1000000.0` at `magnitude : \
          Pressure`), a ctor ArgTypeMismatch since #5306, kept bare on purpose because dimensioning \
          it erases the defect (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the \
-         per-binding signal is fea_load_retype.rs's \
-         dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus reify-cli's \
-         corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to exit 1 by \
-         the `check` probe for this site in tests/prd-gate/struct-ctor-conformance-probe-set.json",
+         leaf's own signal is named once, in this fixture's PERMANENT COMPILE-TIME REJECTION \
+         FIXTURE header block; reclassified by task 8008; asserted to exit 1 by the `check` probe \
+         for this site in tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
         "tests/prd-gate/fixtures/dcr_material_dimension_silent.ri",
@@ -399,10 +396,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers β, row B4 (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately wrong `Material(youngs_modulus: 200mm)`, a ctor ArgTypeMismatch since #5306, \
          kept wrong on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); β's reader signal is \
-         crates/reify-eval-fea-tests/tests/flexure_e2e.rs::dimension_checked_readers::\
-         b4_a_length_youngs_modulus_is_refused_and_named; reclassified by task 8008; asserted to \
-         exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -411,10 +407,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately wrong `FDMCouponOverride(ex: 2mm)`, a ctor ArgTypeMismatch since #5306, kept \
          wrong on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); η's reader signal is \
-         crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs::\
-         as_printed_trampoline_rejects_a_length_coupon_modulus; reclassified by task 8008; \
-         asserted to exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -423,10 +418,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately bare `AsPrintedOptions(line_width: 0.4)`, a ctor ArgTypeMismatch since \
          #5306, kept bare on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); η's reader signal is \
-         crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs::\
-         as_printed_trampoline_rejects_a_bare_line_width; reclassified by task 8008; asserted to \
-         exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -435,10 +429,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers ε (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately wrong `MassProperties(mass: 2m)`, a ctor ArgTypeMismatch since #5306, kept \
          wrong on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ε's reader signal is \
-         crates/reify-eval/tests/harness_dynamics/dynamics_reader_dimensions.rs::\
-         mass_properties_reader_rejects_a_wrong_dimension_field; reclassified by task 8008; \
-         asserted to exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -447,10 +440,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers ζ (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately wrong `ZVShaper(target_frequency: 50rad/s)`, a ctor ArgTypeMismatch since \
          #5306, kept wrong on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ζ's reader signal is \
-         crates/reify-eval/tests/input_shape_tots_compute_node.rs::\
-         impulse_shapers_refuse_an_angular_velocity_target_frequency; reclassified by task 8008; \
-         asserted to exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -460,10 +452,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          deliberately wrong `shaper_rads = ZVShaper(target_frequency: 50rad/s)` consumed via \
          `input_shape(profile, shaper_rads)`, a ctor ArgTypeMismatch since #5306, kept wrong on \
          purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); ζ's reader signal is \
-         crates/reify-eval/tests/input_shape_tots_compute_node.rs::\
-         impulse_shapers_refuse_an_angular_velocity_target_frequency; reclassified by task 8008; \
-         asserted to exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
@@ -472,10 +463,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "dimension-checked-readers β, row B5 (docs/prds/v0_6/dimension-checked-readers.md): the \
          deliberately wrong `Steel_AISI_1045(yield_stress: some(310mm))`, a ctor ArgTypeMismatch \
          since #5306, kept wrong on purpose because dimensioning it erases the defect \
-         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); β's reader signal is \
-         crates/reify-eval-fea-tests/tests/flexure_e2e.rs::dimension_checked_readers::\
-         b5_a_length_yield_stress_is_refused_and_named; reclassified by task 8008; asserted to \
-         exit 1 by the `check` probe for this site in \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
          tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (

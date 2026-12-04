@@ -72,11 +72,11 @@ import std.si_units
 //   Do NOT dimension a bare binding: that turns the file into its positive twin
 //   and erases the defect it pins (rule 2 of
 //   docs/notes/ctor-conformance-flip-leaf-signals.md).
-//   The leaf's silent-unit RED is carried below the compiler by:
-//   * γ2, the per-binding site set:
+//   γ2's signal is compile-time, NOT a reader test below the compiler:
+//   * the per-binding ctor diagnostic set, held by:
 //       crates/reify-compiler/tests/harness_ctor_conformance_survey/fea_load_retype.rs
 //         ::dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings
-//   * the corpus guard that excepts exactly these three bare sites:
+//   * the source-text corpus guard excepting exactly these three bare sites:
 //       crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs
 //         ::corpus_has_no_bare_fea_load_magnitude
 
