@@ -7,6 +7,7 @@ mod digest;
 mod freshness;
 mod header;
 mod identity;
+mod pose;
 mod version;
 
 pub use digest::{DigestParseError, Sha256Digest};
