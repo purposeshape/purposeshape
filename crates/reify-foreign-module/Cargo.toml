@@ -20,3 +20,6 @@ pathdiff.workspace = true
 # Not reify-test-support: it depends on reify-compiler, which will depend on
 # this crate once the compiler consumes generated foreign modules.
 tempfile.workspace = true
+# Structured assertions over reify_syntax::parse output (reify-syntax's
+# `pub use reify_ast::*` is transient).
+reify-ast.workspace = true

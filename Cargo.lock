@@ -4628,6 +4628,7 @@ name = "reify-foreign-module"
 version = "0.1.0"
 dependencies = [
  "pathdiff",
+ "reify-ast",
  "reify-core",
  "reify-ir",
  "reify-syntax",
