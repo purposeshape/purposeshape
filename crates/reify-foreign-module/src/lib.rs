@@ -15,7 +15,9 @@ mod identity;
 mod matching;
 mod names;
 mod pose;
+mod provider;
 mod version;
+mod write;
 
 pub use delta::{Change, Delta, OccurrenceChange};
 pub use diagnostics::{GenerateError, GenerateWarning};
@@ -30,4 +32,6 @@ pub use identity::{
     IdentityTable, OccurrenceRecord, OmittedRecord, ProductKey, ProductRecord, Rematch,
     RematchedRecord, RetiredRecord,
 };
+pub use provider::{ForeignError, ForeignImport, ForeignModuleProvider, Materialized};
 pub use version::{GENERATOR_VERSION, ReaderVersion, ReaderVersionParseError};
+pub use write::regenerate_under_lock;
