@@ -7,6 +7,7 @@ mod digest;
 mod freshness;
 mod header;
 mod identity;
+mod names;
 mod pose;
 mod version;
 

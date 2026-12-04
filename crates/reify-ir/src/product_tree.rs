@@ -419,4 +419,65 @@ mod tests {
                 .contains("A#2")
         );
     }
+
+    fn address_cases() -> Vec<(ProductRef, &'static str)> {
+        vec![
+            (pref("CornerCasting", 1), "CornerCasting#1"),
+            (pref("Pin", 2), "Pin#2"),
+            (pref("Bolt \"M8\"", 1), "Bolt %22M8%22#1"),
+            (pref("a#b", 3), "a%23b#3"),
+            (pref("50%", 1), "50%25#1"),
+            (pref("{x}\\", 1), "%7Bx%7D%5C#1"),
+            (pref("tab\there", 1), "tab%09here#1"),
+            (pref("del\u{7f}", 1), "del%7F#1"),
+            (pref("Gehäuse", 1), "Gehäuse#1"),
+            (pref("", 1), "#1"),
+        ]
+    }
+
+    #[test]
+    fn address_percent_encodes_only_literal_breaking_bytes_then_appends_the_dedupe() {
+        for (product, expected) in address_cases() {
+            assert_eq!(product.address(), expected, "{product:?}");
+        }
+    }
+
+    #[test]
+    fn from_address_inverts_address() {
+        for (product, address) in address_cases() {
+            assert_eq!(
+                ProductRef::from_address(address),
+                Ok(product),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_name_addresses_dedupe_1() {
+        assert_eq!(
+            ProductRef::from_address("CornerCasting"),
+            Ok(pref("CornerCasting", 1))
+        );
+    }
+
+    #[test]
+    fn malformed_addresses_are_rejected_with_typed_errors() {
+        let cases = [
+            ("Pin#0", ProductAddressFault::ZeroDedupe),
+            ("Pin#x", ProductAddressFault::InvalidDedupe),
+            ("Pin#", ProductAddressFault::InvalidDedupe),
+            ("50%2#1", ProductAddressFault::MalformedEscape),
+            ("50%#1", ProductAddressFault::MalformedEscape),
+            ("50%zz#1", ProductAddressFault::MalformedEscape),
+            ("%FF#1", ProductAddressFault::InvalidUtf8),
+        ];
+        for (address, kind) in cases {
+            let error = ProductRef::from_address(address)
+                .expect_err(&format!("{address:?} must be rejected"));
+            assert_eq!(error.kind, kind, "{address:?}");
+            assert_eq!(error.address, address);
+            assert!(error.to_string().contains(address), "{error}");
+        }
+    }
 }
