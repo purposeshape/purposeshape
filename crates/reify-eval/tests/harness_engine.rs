@@ -29,7 +29,10 @@
 //!     `harness_milestone_integration.rs` (#7654);
 //!   - `flat_sort_kahn_core_delegation`, this unit's one consumer of the shared
 //!     `common/differential.rs` harness, for `harness_cache.rs`, which already declares
-//!     that include (#7654).
+//!     that include (#7654);
+//!   - the constraint-verdict cluster, for `harness_constraint_verdicts.rs` (#10977).
+//!     A test of what checking or solving reports about declared constraints,
+//!     relations or objectives belongs there.
 //!
 //! No `#[path]` below escapes `harness_engine/`, so this unit carries no external lines.
 //! That is a measured property, not a guarded one — re-check it with
