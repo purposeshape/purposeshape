@@ -37,9 +37,8 @@ import std.si_units
 //   * ArgTypeMismatch, TractionLoad.traction on `traction`:
 //     Scalar[kg·m^-1·s^-2] at a field still declared `Real`.
 //   The bare spellings raise nothing. CHOKEPOINT: compile-time struct-ctor field
-//   conformance, so eval stops at compile. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   conformance, so eval stops at compile. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   How γ1 (#6922), γ2 (#6941) and γ3 (#5802) read their signals instead, and
 //   this file's predicted post-γ2 diagnostic set:
 //   docs/notes/ctor-conformance-flip-leaf-signals.md.
@@ -57,9 +56,29 @@ import std.si_units
 //   `dimensioned_point` and `traction` now conform. The exit code is still not
 //   γ2's signal; the per-binding set is, pinned by
 //   crates/reify-compiler/tests/harness_ctor_conformance_survey/fea_load_retype.rs.
-//   The three bare spellings stay on purpose: CTOR_CONFORMANCE_CORPUS_RESIDUAL
-//   defers them to #8008, and the corpus guard
+//   The three bare spellings stay on purpose: they are permanent intended
+//   rejections (see the block below), and the corpus guard
 //   `corpus_has_no_bare_fea_load_magnitude` excepts exactly them.
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. Each bare binding's ctor
+//   ArgTypeMismatch (`bare_point` force, `bare_pressure` magnitude,
+//   `body_force` force_density)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension a bare binding: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * γ2, the per-binding site set:
+//       crates/reify-compiler/tests/harness_ctor_conformance_survey/fea_load_retype.rs
+//         ::dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings
+//   * the corpus guard that excepts exactly these three bare sites:
+//       crates/reify-cli/tests/harness_cli/corpus_no_bare_scalar.rs
+//         ::corpus_has_no_bare_fea_load_magnitude
 
 structure def DcrLoadCtorDimensionSilent {
     let body              = box(1m, 0.1m, 0.1m)
