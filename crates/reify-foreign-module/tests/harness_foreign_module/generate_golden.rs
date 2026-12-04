@@ -41,7 +41,7 @@ fn assert_matches_golden(text: &str, name: &str) {
 }
 
 /// The lines between `pub structure def <name> {` and its closing `}`.
-fn structure_block<'t>(text: &'t str, name: &str) -> Vec<&'t str> {
+pub(crate) fn structure_block<'t>(text: &'t str, name: &str) -> Vec<&'t str> {
     let opening = format!("pub structure def {name} {{");
     let mut lines = text.lines().skip_while(|line| *line != opening);
     assert!(
@@ -51,7 +51,7 @@ fn structure_block<'t>(text: &'t str, name: &str) -> Vec<&'t str> {
     lines.take_while(|line| *line != "}").collect()
 }
 
-fn sub_names(block: &[&str]) -> Vec<String> {
+pub(crate) fn sub_names(block: &[&str]) -> Vec<String> {
     block
         .iter()
         .filter_map(|line| line.trim_start().strip_prefix("sub "))
@@ -59,7 +59,7 @@ fn sub_names(block: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn sub_line<'t>(block: &[&'t str], id: &str) -> &'t str {
+pub(crate) fn sub_line<'t>(block: &[&'t str], id: &str) -> &'t str {
     let prefix = format!("    sub {id} = ");
     block
         .iter()

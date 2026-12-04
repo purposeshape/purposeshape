@@ -11,3 +11,6 @@ mod fixture_trees;
 
 #[path = "harness_foreign_module/generate_golden.rs"]
 mod generate_golden;
+
+#[path = "harness_foreign_module/regeneration_identity.rs"]
+mod regeneration_identity;
