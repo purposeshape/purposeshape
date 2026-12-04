@@ -13,11 +13,13 @@ use crate::emit::{self, MemberPlan, ModulePlan, StructureBody, StructurePlan};
 use crate::extents::{Aabb, PlacedComponents, product_bounds};
 use crate::freshness::FreshnessKey;
 use crate::header::{GeneratedModule, HEADER_FORMAT, ModuleHeader, render_module};
-use crate::identity::{IdentityTable, OccurrenceRecord, OmittedRecord, ProductRecord};
-use crate::names::{
-    IdentifierAllocator, MODULE_RESERVED, ROOT_MEMBER_RESERVED, occurrence_base, positional_base,
-    product_base,
+use crate::identity::{
+    IdentityTable, OccurrenceRecord, OmittedRecord, ProductRecord, RetiredRecord,
 };
+use crate::matching::{
+    Candidate, ScopeIdentity, scope_identity, structure_identifiers, vanished_scope_retirements,
+};
+use crate::names::{IdentifierAllocator, ROOT_MEMBER_RESERVED, occurrence_base, positional_base};
 use crate::pose::{RigidPose, round_mm};
 
 pub struct GenerationInput<'a> {
@@ -91,27 +93,80 @@ pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError
         &placed,
     );
     let first_root = &input.tree.roots()[0];
-    let structure_ids = allocate_structures(&emitted);
-    let occurrence_ids: Vec<Vec<String>> = emitted
+    let first_generation = IdentityTable::default();
+    let previous = input
+        .previous
+        .map_or(&first_generation, GeneratedModule::identity);
+    let products: Vec<&ProductRef> = emitted
         .iter()
-        .map(|product| allocate_occurrences(product, &product.node.product == first_root))
+        .map(|product| &product.node.product)
+        .collect();
+    let structures = structure_identifiers(&products, previous, input.regenerated_at);
+    let scopes: Vec<ScopeIdentity> = emitted
+        .iter()
+        .map(|product| {
+            let candidates: Vec<Candidate<'_>> = product
+                .components
+                .iter()
+                .map(|posed| Candidate {
+                    product: &posed.component.product,
+                    instance: &posed.component.instance_name,
+                    at_mm: at_mm(posed.component),
+                    bound_mm: bound_mm(&bounds, &posed.component.product).unwrap_or(0.0),
+                })
+                .collect();
+            let reserved: &[&str] = if &product.node.product == first_root {
+                ROOT_MEMBER_RESERVED
+            } else {
+                &[]
+            };
+            scope_identity(
+                &product.node.product,
+                &candidates,
+                reserved,
+                previous,
+                input.regenerated_at,
+            )
+        })
+        .collect();
+    let retired_occurrences: Vec<RetiredRecord> = scopes
+        .iter()
+        .flat_map(|scope| scope.retired.iter().cloned())
+        .chain(vanished_scope_retirements(
+            &products,
+            previous,
+            input.regenerated_at,
+        ))
         .collect();
 
+    let delta = Delta {
+        occurrences: occurrence_changes(&emitted, &scopes)
+            .chain(retired_occurrences.iter().filter_map(retired_change))
+            .collect(),
+        root_count: input.tree.roots().len(),
+    };
     let identity = IdentityTable {
         products: emitted
             .iter()
-            .zip(&structure_ids)
+            .zip(&structures.ids)
             .map(|(product, structure)| ProductRecord {
                 structure: structure.clone(),
                 product: (&product.node.product).into(),
-                diagonal_mm: bounds
-                    .get(&product.node.product)
-                    .map(|bounds| round_mm(bounds.diagonal())),
+                diagonal_mm: bound_mm(&bounds, &product.node.product),
             })
             .collect(),
-        occurrences: occurrence_records(&emitted, &occurrence_ids),
-        retired: Vec::new(),
-        rematched: Vec::new(),
+        occurrences: occurrence_records(&emitted, &scopes),
+        retired: previous
+            .retired
+            .iter()
+            .cloned()
+            .chain(structures.retired)
+            .chain(retired_occurrences)
+            .collect(),
+        rematched: scopes
+            .iter()
+            .flat_map(|scope| scope.rematched.iter().cloned())
+            .collect(),
         omitted: omitted
             .iter()
             .map(|product| OmittedRecord {
@@ -119,20 +174,15 @@ pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError
             })
             .collect(),
     };
-    let delta = Delta {
-        occurrences: identity
-            .occurrences
-            .iter()
-            .map(|record| OccurrenceChange {
-                scope: (&record.scope).into(),
-                identifier: record.id.clone(),
-                change: Change::Added,
-            })
-            .collect(),
-        root_count: input.tree.roots().len(),
-    };
 
-    let plan = module_plan(input, &emitted, &structure_ids, &occurrence_ids, first_root);
+    let occurrence_ids: Vec<&[String]> = scopes.iter().map(|scope| &scope.ids[..]).collect();
+    let plan = module_plan(
+        input,
+        &emitted,
+        &structures.ids,
+        &occurrence_ids,
+        first_root,
+    );
     let header = ModuleHeader {
         format: HEADER_FORMAT,
         generator: input.freshness.generator,
@@ -182,60 +232,75 @@ fn pose_emitted<'t>(
         .collect()
 }
 
-fn allocate_structures(emitted: &[Emitted<'_>]) -> Vec<String> {
-    let mut names = IdentifierAllocator::new(MODULE_RESERVED);
-    emitted
-        .iter()
-        .map(|product| names.allocate(&product_base(&product.node.product.name), "Product"))
-        .collect()
+/// A component's translation as the header records it and the module text
+/// prints it.
+fn at_mm(component: &Component) -> [f64; 3] {
+    component.location.translation.map(round_mm)
 }
 
-/// One identifier per emitted component, in component order. The first
-/// root's scope also holds `Assembly`'s own members.
-fn allocate_occurrences(product: &Emitted<'_>, is_first_root: bool) -> Vec<String> {
-    let reserved: &[&str] = if is_first_root {
-        ROOT_MEMBER_RESERVED
-    } else {
-        &[]
-    };
-    let mut names = IdentifierAllocator::new(reserved);
-    product
-        .components
-        .iter()
-        .map(|posed| {
-            names.allocate(
-                &occurrence_base(&posed.component.instance_name),
-                &positional_base(&posed.component.product.name),
-            )
-        })
-        .collect()
+/// A product's re-match bound (Q2): its box diagonal, rounded as recorded.
+fn bound_mm(bounds: &HashMap<&ProductRef, Aabb>, product: &ProductRef) -> Option<f64> {
+    bounds
+        .get(product)
+        .map(|bounds| round_mm(bounds.diagonal()))
 }
 
-fn occurrence_records(emitted: &[Emitted<'_>], ids: &[Vec<String>]) -> Vec<OccurrenceRecord> {
+fn occurrence_records(emitted: &[Emitted<'_>], scopes: &[ScopeIdentity]) -> Vec<OccurrenceRecord> {
     emitted
         .iter()
-        .zip(ids)
-        .flat_map(|(product, ids)| {
+        .zip(scopes)
+        .flat_map(|(product, scope)| {
             product
                 .components
                 .iter()
-                .zip(ids)
+                .zip(&scope.ids)
                 .map(|(posed, id)| OccurrenceRecord {
                     scope: (&product.node.product).into(),
                     id: id.clone(),
                     instance: posed.component.instance_name.clone(),
                     product: (&posed.component.product).into(),
-                    at_mm: posed.component.location.translation.map(round_mm),
+                    at_mm: at_mm(posed.component),
                 })
         })
         .collect()
+}
+
+/// Every added, moved or rematched occurrence, in scope and component order.
+fn occurrence_changes<'a>(
+    emitted: &'a [Emitted<'_>],
+    scopes: &'a [ScopeIdentity],
+) -> impl Iterator<Item = OccurrenceChange> + 'a {
+    emitted.iter().zip(scopes).flat_map(|(product, scope)| {
+        scope
+            .ids
+            .iter()
+            .zip(&scope.changes)
+            .filter_map(|(id, change)| {
+                change.clone().map(|change| OccurrenceChange {
+                    scope: product.node.product.clone(),
+                    identifier: id.clone(),
+                    change,
+                })
+            })
+    })
+}
+
+fn retired_change(record: &RetiredRecord) -> Option<OccurrenceChange> {
+    match record {
+        RetiredRecord::Occurrence { scope, id, .. } => Some(OccurrenceChange {
+            scope: scope.into(),
+            identifier: id.clone(),
+            change: Change::Retired,
+        }),
+        RetiredRecord::Product { .. } => None,
+    }
 }
 
 fn module_plan<'a>(
     input: &GenerationInput<'a>,
     emitted: &[Emitted<'_>],
     structure_ids: &[String],
-    occurrence_ids: &[Vec<String>],
+    occurrence_ids: &[&[String]],
     first_root: &ProductRef,
 ) -> ModulePlan<'a> {
     let index_of: HashMap<&ProductRef, usize> = emitted
@@ -272,9 +337,7 @@ fn module_plan<'a>(
         .collect();
     let assembly = match index_of.get(first_root) {
         None => Vec::new(),
-        Some(&root) if emitted[root].is_assembly() => {
-            members(&emitted[root], &occurrence_ids[root])
-        }
+        Some(&root) if emitted[root].is_assembly() => members(&emitted[root], occurrence_ids[root]),
         Some(&root) => {
             let mut names = IdentifierAllocator::new(ROOT_MEMBER_RESERVED);
             vec![MemberPlan {

@@ -12,6 +12,7 @@ mod freshness;
 mod generate;
 mod header;
 mod identity;
+mod matching;
 mod names;
 mod pose;
 mod version;

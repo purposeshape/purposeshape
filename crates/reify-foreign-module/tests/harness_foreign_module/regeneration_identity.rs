@@ -105,9 +105,10 @@ fn with_dashed_side_wall(mut fixture: Fixture) -> Fixture {
     fixture
         .part_aabbs
         .insert(dashed.clone(), aabb([0.5, 0.02, 0.3]));
-    fixture
-        .components_mut("Container")
-        .insert(0, component(dashed, "SidePanel-1", IDENTITY, [0.0, 0.0, 1.0]));
+    fixture.components_mut("Container").insert(
+        0,
+        component(dashed, "SidePanel-1", IDENTITY, [0.0, 0.0, 1.0]),
+    );
     fixture
 }
 
@@ -509,4 +510,46 @@ fn a_regeneration_is_deterministic() {
     let second = regenerate(&edited, &gen1, SECOND_AT);
     assert_eq!(first, second);
     assert_flat_keeps_nested_identifiers(&first.text);
+}
+
+#[test]
+fn an_unnamed_instance_keeps_its_identifier_by_placement() {
+    let mut unnamed = small();
+    casting(&mut unnamed, 3).instance_name = String::new();
+    let gen1 = unnamed.first_text();
+    assert_eq!(
+        assembly_subs(&gen1)[..4],
+        [
+            "corner_casting_1",
+            "corner_casting_2",
+            "corner_casting_3",
+            "corner_casting_4"
+        ]
+    );
+
+    let unchanged = regenerate(&unnamed, &gen1, REGENERATED_AT);
+    assert!(
+        unchanged.text == gen1,
+        "an unnamed instance in its previous place is unchanged:\n{}",
+        unchanged.text
+    );
+    assert!(unchanged.delta.occurrences.is_empty());
+
+    let mut moved = unnamed.clone();
+    let cc3 = moved
+        .components_mut("Container")
+        .iter_mut()
+        .find(|component| component.instance_name.is_empty())
+        .unwrap();
+    cc3.location.translation = [0.0, 0.85, 0.0];
+    let gen2 = regenerate(&moved, &gen1, SECOND_AT);
+    let module = parse(&gen2.text);
+    let [record] = &module.identity().rematched[..] else {
+        panic!("one rematched record expected: {module:#?}");
+    };
+    assert_eq!(record.id, "corner_casting_3");
+    match record.reason {
+        Rematch::ByPlacement { distance_mm } => assert_close(distance_mm, 50.0, "distance"),
+        other => panic!("expected ByPlacement, got {other:?}"),
+    }
 }
