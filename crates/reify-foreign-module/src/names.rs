@@ -9,11 +9,24 @@ use std::collections::BTreeSet;
 
 use reify_syntax::{Keyword, lookup_keyword};
 
+pub const ASSEMBLY_STRUCTURE: &str = "Assembly";
+pub const FLAT_STRUCTURE: &str = "Flat";
+pub const STEP_INPUT: &str = "STEPInput";
+pub const PROVENANCE: &str = "Provenance";
+pub const SOLID: &str = "Solid";
+pub const SOURCE_MEMBER: &str = "source";
+
 /// Names the generated module itself declares or imports at module scope.
-pub const MODULE_RESERVED: &[&str] = &["Assembly", "Flat", "STEPInput", "Provenance", "Solid"];
+pub const MODULE_RESERVED: &[&str] = &[
+    ASSEMBLY_STRUCTURE,
+    FLAT_STRUCTURE,
+    STEP_INPUT,
+    PROVENANCE,
+    SOLID,
+];
 
 /// Members `Assembly` declares beside the root product's occurrences.
-pub const ROOT_MEMBER_RESERVED: &[&str] = &["source"];
+pub const ROOT_MEMBER_RESERVED: &[&str] = &[SOURCE_MEMBER];
 
 /// The snake-case identifier base of an occurrence's instance name: words
 /// split at camel-case boundaries (`HTTPServer` → `http_server`), every run
@@ -59,6 +72,17 @@ pub fn product_base(product_name: &str) -> String {
         "Product".to_string()
     } else {
         prefix_leading_digit(base, "P_")
+    }
+}
+
+/// The base a positionally named occurrence of `product_name` takes when its
+/// instance name sanitises to nothing: `bolt` → `bolt_1`, `bolt_2`, ….
+pub fn positional_base(product_name: &str) -> String {
+    let base = occurrence_base(product_name);
+    if base.is_empty() {
+        "part".to_string()
+    } else {
+        base
     }
 }
 

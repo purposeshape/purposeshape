@@ -3,16 +3,25 @@
 //! and the provider seam the compiler drives
 //! (`docs/prds/v0_6/step-assembly-import.md` §5 C2 and C3).
 
+mod delta;
+mod diagnostics;
 mod digest;
+mod emit;
+mod extents;
 mod freshness;
+mod generate;
 mod header;
 mod identity;
 mod names;
 mod pose;
 mod version;
 
+pub use delta::{Change, Delta, OccurrenceChange};
+pub use diagnostics::{GenerateError, GenerateWarning};
 pub use digest::{DigestParseError, Sha256Digest};
+pub use extents::Aabb;
 pub use freshness::FreshnessKey;
+pub use generate::{Generation, GenerationInput, generate};
 pub use header::{
     GeneratedModule, HEADER_FORMAT, HeaderError, Integrity, ModuleHeader, render_module,
 };

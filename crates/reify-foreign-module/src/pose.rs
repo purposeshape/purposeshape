@@ -56,6 +56,11 @@ impl RigidPose {
         }
     }
 
+    /// Maps a point of the child frame into the parent frame.
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        add(self.rotate(point), self.translation_m)
+    }
+
     fn rotate(&self, vector: Vec3) -> Vec3 {
         let [x, y, z] = self.basis;
         [0, 1, 2].map(|i| x[i] * vector[0] + y[i] * vector[1] + z[i] * vector[2])

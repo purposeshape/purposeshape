@@ -23,6 +23,7 @@ use std::fmt;
 use reify_core::ModulePath;
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::GenerateWarning;
 use crate::digest::Sha256Digest;
 use crate::freshness::FreshnessKey;
 use crate::identity::{
@@ -351,6 +352,16 @@ impl GeneratedModule {
 
     pub fn source(&self) -> &str {
         &self.header.source
+    }
+
+    /// The module's standing warnings, derived from its omitted records so
+    /// every compile can re-emit them, not only the regenerating one.
+    pub fn warnings(&self) -> Vec<GenerateWarning> {
+        self.identity
+            .omitted
+            .iter()
+            .map(|omitted| GenerateWarning::ProductNoSolids((&omitted.product).into()))
+            .collect()
     }
 }
 
