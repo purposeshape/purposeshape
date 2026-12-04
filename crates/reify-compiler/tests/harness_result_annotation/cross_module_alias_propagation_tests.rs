@@ -1199,7 +1199,7 @@ fn error_messages(module: &reify_compiler::CompiledModule) -> Vec<&str> {
 /// downstream user module, identically to spelling the enum directly.
 #[test]
 fn pub_prelude_alias_to_prelude_enum_resolves_in_user_module() {
-    let prelude_src = "enum Zq { Close, Medium }\npub type Fq = Zq\n";
+    let prelude_src = "pub enum Zq { Close, Medium }\npub type Fq = Zq\n";
     let prelude_parsed = reify_syntax::parse(
         prelude_src,
         ModulePath::single("entity_alias_prelude"),
@@ -1391,7 +1391,7 @@ fn param_type_against_prelude(
     entity_param_type(&compiled, "D", "p")
 }
 
-/// End-to-end headline case: a prelude declaring `enum Zq` plus
+/// End-to-end headline case: a prelude declaring `pub enum Zq` plus
 /// `pub type Gq<T> = Option<Zq>` must make `param p : Gq<Real>` resolve in a
 /// downstream user module, identically to spelling `Option<Zq>` directly.
 ///
@@ -1399,7 +1399,7 @@ fn param_type_against_prelude(
 #[test]
 fn pub_prelude_parametric_alias_to_prelude_enum_resolves_in_user_module() {
     let prelude_m = compile_prelude(
-        "enum Zq { Close, Medium }\npub type Gq<T> = Option<Zq>\n",
+        "pub enum Zq { Close, Medium }\npub type Gq<T> = Option<Zq>\n",
         "parametric_entity_alias_prelude",
     );
 
@@ -1438,7 +1438,7 @@ fn pub_prelude_parametric_alias_to_prelude_enum_resolves_in_user_module() {
 #[test]
 fn pub_prelude_parametric_alias_using_its_param_and_a_prelude_enum_resolves() {
     let prelude_m = compile_prelude(
-        "enum Zq { Close, Medium }\npub type Iq<T> = Map<T, Zq>\n",
+        "pub enum Zq { Close, Medium }\npub type Iq<T> = Map<T, Zq>\n",
         "param_using_entity_alias_prelude",
     );
 
