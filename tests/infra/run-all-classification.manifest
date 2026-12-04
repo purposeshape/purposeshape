@@ -164,6 +164,7 @@ test_jcodemunch_index_reify.sh pool
 test_jcodemunch_index_units.sh pool
 test_jobserver_acceptance.sh pool
 test_jobserver_balancer.sh pool
+test_jobserver_balancer_units.sh pool
 test_jobserver_canary.sh pool
 test_jobserver_role_fifo.sh pool
 test_jobserver_tuning_harness.sh pool
