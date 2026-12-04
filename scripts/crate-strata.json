@@ -41,6 +41,7 @@
         "reify-doc-build",
         "reify-expr",
         "reify-fdm",
+        "reify-foreign-module",
         "reify-gcode",
         "reify-stdlib"
       ]
@@ -97,7 +98,8 @@
         "reify-eval-instances",
         "reify-eval-source",
         "reify-mesh-morph",
-        "reify-runtime"
+        "reify-runtime",
+        "reify-step-import"
       ]
     },
     {
