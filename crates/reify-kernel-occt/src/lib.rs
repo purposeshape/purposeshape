@@ -1291,9 +1291,7 @@ impl OcctKernel {
 
     /// The axis-aligned bounding box of `id` in metres, `[min, max]`.
     pub fn bounds(&self, id: GeometryHandleId) -> Result<[[f64; 3]; 2], QueryError> {
-        let bb = ffi::ffi::query_bbox(self.store.get(id)?)
-            .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
-        Ok([[bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]])
+        query::bounds(&self.store, id)
     }
 
     /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.
