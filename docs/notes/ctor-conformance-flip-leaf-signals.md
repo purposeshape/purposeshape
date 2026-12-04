@@ -51,7 +51,8 @@ intended rejection in `CTOR_CONFORMANCE_REJECTION_FIXTURES`
 each asserted per site by a `check` probe in
 `tests/prd-gate/struct-ctor-conformance-probe-set.json`. The machine pins for
 "this site still fails at δ" are therefore the gate-resident
-`every_rejection_fixture_is_asserted_by_a_committed_cli_probe` and
+`every_rejection_fixture_is_asserted_by_a_committed_cli_probe` (per file) and
+`ctor_conformance_rejection_fixtures_are_all_live` (per site), plus
 `tests/infra/test_prd_gate_struct_ctor_conformance.sh`, and these files are
 permanent negative tests.
 

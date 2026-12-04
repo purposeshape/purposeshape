@@ -335,7 +335,10 @@ const REJECTION_PROBE_SET_REL: &str = "tests/prd-gate/struct-ctor-conformance-pr
 /// [`REJECTION_PROBE_SET_REL`] that asserts `reify check` rejects it
 /// (`every_rejection_fixture_is_asserted_by_a_committed_cli_probe`), so a file
 /// can be declared an intended rejection only while a committed gate
-/// independently asserts that it DOES reject.
+/// independently asserts that it DOES reject. That guard is per file, so each
+/// entry must also still claim a live site of its own
+/// (`ctor_conformance_rejection_fixtures_are_all_live`): an entry cannot outlive
+/// its site behind a sibling site's probe.
 const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
     (
         "crates/reify-cli/tests/fixtures/joint_direction_axis_rejections.ri",
@@ -1822,6 +1825,69 @@ fn every_rejection_fixture_is_asserted_by_a_committed_cli_probe() {
          a place to hide a site nobody is watching. Add the probe, or remove the entry and \
          fix the site.",
         unwatched.join("\n  "),
+    );
+}
+
+/// Expiry guard, GATE-RESIDENT and per SITE: every
+/// [`CTOR_CONFORMANCE_REJECTION_FIXTURES`] entry must still name a live site
+/// that [`disposition_of`] resolves to [`Disposition::IntendedRejection`].
+///
+/// [`every_rejection_fixture_is_asserted_by_a_committed_cli_probe`] is per FILE.
+/// A file with several entries stays watched while ANY of its rejecting probes
+/// survives, so it cannot see one of those sites dimensioned, renamed or
+/// deleted, and nothing ties an entry to the probe for its own site. This test
+/// matches the same `(file, param)` pair the resolver does, the `None`-param
+/// arity entry included, so an entry that outlives its site reds here BY NAME
+/// at gate cadence, independent of the probe-set and of the `#[ignore]`d
+/// generator.
+///
+/// Cost and `partial` tolerance are as for
+/// [`ctor_conformance_corpus_residual_entries_are_all_live`]: each distinct file
+/// is compiled once, and every one of them compiles `partial` by construction,
+/// because its rejection is Error-severity.
+#[test]
+fn ctor_conformance_rejection_fixtures_are_all_live() {
+    let mut corpus: Vec<String> = CTOR_CONFORMANCE_REJECTION_FIXTURES
+        .iter()
+        .map(|(path, _, _)| (*path).to_owned())
+        .collect();
+    corpus.sort();
+    corpus.dedup();
+    let run = survey_corpus(workspace_root(), &corpus);
+
+    assert!(
+        run.not_surveyed.is_empty(),
+        "every file named by CTOR_CONFORMANCE_REJECTION_FIXTURES must reach the compile \
+         phase, else its entries cannot be checked at all; unreachable: {:?}\n\n\
+         A read or parse failure here means the fixture was moved, renamed or broken, \
+         NOT that its rejection was retired.",
+        run.not_surveyed,
+    );
+
+    let stale: Vec<String> = CTOR_CONFORMANCE_REJECTION_FIXTURES
+        .iter()
+        .filter(|(path, param, _)| {
+            !run.sites.iter().any(|s| {
+                s.file == *path
+                    && s.field.as_deref() == *param
+                    && matches!(disposition_of(s), Disposition::IntendedRejection)
+            })
+        })
+        .map(|(path, param, _)| format!("  {path} :: param {param:?}"))
+        .collect();
+
+    assert!(
+        stale.is_empty(),
+        "CTOR_CONFORMANCE_REJECTION_FIXTURES has {} stale entry/entries — each claims no \
+         live site:\n{}\n\n\
+         An entry says `reify check` rejects this site ON PURPOSE. If the site was \
+         deliberately changed, delete the entry AND the `check` probe for that site in \
+         {REJECTION_PROBE_SET_REL}, in the same diff. If it was not, the fixture lost the \
+         violation it exists to pin: restore it. Many entries going stale at once is \
+         instead the param-extraction or CTOR_CONFORMANCE_SITE_SEVERITY drift that \
+         ctor_conformance_corpus_residual_entries_are_all_live describes.",
+        stale.len(),
+        stale.join("\n"),
     );
 }
 
