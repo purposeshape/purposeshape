@@ -4,10 +4,10 @@
 
 use reify_core::ModulePath;
 use reify_foreign_module::{
-    DigestParseError, FreshnessKey, GENERATOR_VERSION, GeneratedModule, HEADER_FORMAT,
-    HeaderError, IdentityTable, Integrity, ModuleHeader, OccurrenceRecord, OmittedRecord,
-    ProductKey, ProductRecord, ReaderVersion, ReaderVersionParseError, Rematch,
-    RematchedRecord, RetiredRecord, Sha256Digest, render_module,
+    DigestParseError, FreshnessKey, GENERATOR_VERSION, GeneratedModule, HEADER_FORMAT, HeaderError,
+    IdentityTable, Integrity, ModuleHeader, OccurrenceRecord, OmittedRecord, ProductKey,
+    ProductRecord, ReaderVersion, ReaderVersionParseError, Rematch, RematchedRecord, RetiredRecord,
+    Sha256Digest, render_module,
 };
 
 /// FIPS 180-2 appendix B.1: SHA-256("abc").
@@ -166,7 +166,13 @@ fn sha256_hex_must_be_exactly_64_lowercase_hex_characters() {
     let long = format!("{ABC_SHA256}0");
     let non_hex = format!("{}z", &ABC_SHA256[..63]);
     let uppercase = ABC_SHA256.to_uppercase();
-    for input in [short, long.as_str(), non_hex.as_str(), uppercase.as_str(), ""] {
+    for input in [
+        short,
+        long.as_str(),
+        non_hex.as_str(),
+        uppercase.as_str(),
+        "",
+    ] {
         let error: DigestParseError = input
             .parse::<Sha256Digest>()
             .expect_err(&format!("{input:?} must be rejected"));
@@ -228,7 +234,11 @@ fn rendered_module_is_banner_then_records_then_a_blank_line_then_the_body() {
     assert!(!lines[0].starts_with("// reify:"), "{}", lines[0]);
     assert!(lines[1].starts_with("// reify: {"), "{}", lines[1]);
     assert!(lines[1].contains("\"record\":\"preamble\""), "{}", lines[1]);
-    assert!(lines[2].contains("\"record\":\"body-sha256\""), "{}", lines[2]);
+    assert!(
+        lines[2].contains("\"record\":\"body-sha256\""),
+        "{}",
+        lines[2]
+    );
     assert!(text.ends_with(&format!("\n\n{BODY}")), "{text}");
 }
 
@@ -340,7 +350,10 @@ fn an_unknown_record_tag_is_rejected_with_the_tag() {
         .split_inclusive('\n')
         .flat_map(|line| {
             if line.contains(marker) {
-                vec![line.to_string(), "// reify: {\"record\":\"mystery\"}\n".to_string()]
+                vec![
+                    line.to_string(),
+                    "// reify: {\"record\":\"mystery\"}\n".to_string(),
+                ]
             } else {
                 vec![line.to_string()]
             }
