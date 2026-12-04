@@ -14,3 +14,6 @@ mod generate_golden;
 
 #[path = "harness_foreign_module/regeneration_identity.rs"]
 mod regeneration_identity;
+
+#[path = "harness_foreign_module/provider_seam.rs"]
+mod provider_seam;
