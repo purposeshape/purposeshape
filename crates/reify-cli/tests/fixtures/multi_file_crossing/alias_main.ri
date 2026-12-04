@@ -1,0 +1,9 @@
+module alias_main
+
+import aliases
+
+structure def Entry {
+    param gap : Span = 3mm
+    let doubled = gap * 2.0
+    constraint gap > 1mm
+}

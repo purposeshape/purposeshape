@@ -1,0 +1,8 @@
+module hidden_owner_main
+
+import hidden
+
+structure def Entry {
+    sub k = Picker()
+    let c = k.code
+}

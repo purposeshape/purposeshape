@@ -62,6 +62,8 @@ mod cli_build_verbose;
 mod cli_build_voxel_to_mesh;
 #[path = "harness_cli/cli_cache_concurrent_writers.rs"]
 mod cli_cache_concurrent_writers;
+#[path = "harness_cli/cli_cross_kind_crossing.rs"]
+mod cli_cross_kind_crossing;
 #[path = "harness_cli/cli_curated_unit_labels_eval.rs"]
 mod cli_curated_unit_labels_eval;
 #[path = "harness_cli/cli_datum_projection_check.rs"]

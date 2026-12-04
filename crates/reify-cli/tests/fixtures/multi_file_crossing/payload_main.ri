@@ -1,0 +1,24 @@
+module payload_main
+
+import shapes
+
+structure def Widget {
+    param outline : Shape = Rect { width: 20mm, height: 10mm }
+
+    let area = match outline {
+        Circle { radius: r } => 3.14159 * r * r,
+        Rect { width: w, height: h } => w * h,
+        Point => 0mm * 0mm
+    }
+}
+
+structure def Demo {
+    param tree : Tree<Length> = Node { left: Leaf { value: 1mm }, right: Leaf { value: 2mm } }
+
+    let total = match tree {
+        Leaf { value: v } => v,
+        Node { left: l, right: r } =>
+            (match l { Leaf { value: lv } => lv, Node { left: a, right: b } => 0mm })
+          + (match r { Leaf { value: rv } => rv, Node { left: a, right: b } => 0mm })
+    }
+}
