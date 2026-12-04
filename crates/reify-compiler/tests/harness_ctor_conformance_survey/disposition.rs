@@ -359,9 +359,9 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
         Some("force"),
         "dimension-checked-readers γ2/γ3, row B2's `.ri` spelling \
-         (docs/prds/v0_6/dimension-checked-readers.md): the deliberately bare `bare_point = \
-         PointLoad(point: …, force: 5000.0)` at `force : Force`, a ctor ArgTypeMismatch since \
-         #5306, kept bare on purpose because dimensioning it erases the defect \
+         (docs/prds/v0_6/dimension-checked-readers.md): the deliberately bare PointLoad force of \
+         `bare_point` (`5000.0` at `force : Force`), a ctor ArgTypeMismatch since #5306, kept \
+         bare on purpose because dimensioning it erases the defect \
          (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
          fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
          reify-cli's corpus_has_no_bare_fea_load_magnitude; reclassified by task 8008; asserted to \
@@ -372,8 +372,8 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
         Some("force_density"),
         "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
-         deliberately bare `body_force = BodyForce(body: …, force_density: -77000.0)` at \
-         `force_density : ForceDensity`, a ctor ArgTypeMismatch since #5306, kept bare on purpose \
+         deliberately bare BodyForce force density of `body_force` (`-77000.0` at \
+         `force_density : ForceDensity`), a ctor ArgTypeMismatch since #5306, kept bare on purpose \
          because dimensioning it erases the defect \
          (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the per-binding signal is \
          fea_load_retype.rs's dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus \
@@ -385,8 +385,8 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
         "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
         Some("magnitude"),
         "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
-         deliberately bare `bare_pressure = PressureLoad(magnitude: 1000000.0)` at `magnitude : \
-         Pressure`, a ctor ArgTypeMismatch since #5306, kept bare on purpose because dimensioning \
+         deliberately bare PressureLoad magnitude of `bare_pressure` (`1000000.0` at `magnitude : \
+         Pressure`), a ctor ArgTypeMismatch since #5306, kept bare on purpose because dimensioning \
          it erases the defect (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the \
          per-binding signal is fea_load_retype.rs's \
          dcr_load_ctor_sites_are_exactly_the_deliberately_bare_bindings plus reify-cli's \
