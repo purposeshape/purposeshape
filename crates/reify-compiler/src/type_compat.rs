@@ -1964,6 +1964,7 @@ mod tests {
     //! Renamed from `infer_binop_type_error_tests` per amendment-round-2 S5
     //! to match the codebase-standard `mod tests` convention.
     use super::*;
+    use crate::type_test_fixtures::{length_ty, mass_ty, tp};
 
     // ── task-4081: resolve_function_overload trait-param wildcard ────────────
 
@@ -2082,18 +2083,6 @@ mod tests {
     fn force_ty() -> Type {
         Type::Scalar {
             dimension: DimensionVector::FORCE,
-        }
-    }
-
-    fn length_ty() -> Type {
-        Type::Scalar {
-            dimension: DimensionVector::LENGTH,
-        }
-    }
-
-    fn mass_ty() -> Type {
-        Type::Scalar {
-            dimension: DimensionVector::MASS,
         }
     }
 
@@ -2965,10 +2954,6 @@ mod tests {
     // Structural single-pass unification: bind TypeParam leaves from argument
     // types; the ONLY error is a type-param double-binding (TypeArgConflict).
     // Conservative on structural mismatch (Ok, no binding). PRD D2.
-
-    fn tp(name: &str) -> Type {
-        Type::TypeParam(name.to_string())
-    }
 
     #[test]
     fn unify_binds_bare_type_param() {
