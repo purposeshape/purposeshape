@@ -4011,7 +4011,7 @@ structure def Root {
 ///
 /// `math_fn_result_type("matrix", …)` takes the quantity from the first element,
 /// so `matrix([[1mm, …], …])` compiles to `Tensor2x3<Scalar[m]>` while the param
-/// declares `Matrix3x3<Scalar[m^2·kg]>`. Both sides name a concrete — and
+/// declares `Matrix3x3<Scalar[m^2·kg·rad^-2]>`. Both sides name a concrete — and
 /// different — dimension, so the conflict is decidable from the type alone.
 ///
 /// Also the empirical proof that `MomentOfInertia` in a `Matrix<3,3,…>` slot
@@ -4185,9 +4185,9 @@ structure def Surface {
 }
 structure def Root {
     let s = Surface(moi: matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ]))
 }
 "#;
@@ -4205,7 +4205,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     // Non-vacuity guard, load-bearing HERE above all: this is the only new fixture
     // with no rejecting sibling to prove its param/arg spelling still reaches the
     // walker, so an unresolvable `MomentOfInertia`, a `Tensor<2,3,Q>` resolution
-    // regression, or a change in how `1.0 * 1kg * 1m * 1m` types would otherwise
+    // regression, or a change in how `1kg*m^2/rad^2` types would otherwise
     // leave the fence passing vacuously.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -4217,7 +4217,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     assert!(
         diags.is_empty(),
         "a Tensor<2,3,MomentOfInertia> param fed a matrix(…) whose elements carry the SAME \
-         dimension (kg·m²) must stay SILENT — the quantity rule compares DimensionVectors, \
+         dimension (kg·m²/rad²) must stay SILENT — the quantity rule compares DimensionVectors, \
          it does not reject dimensioned args. Got: {diags:#?}"
     );
 }

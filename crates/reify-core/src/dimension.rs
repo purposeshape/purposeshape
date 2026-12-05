@@ -213,12 +213,22 @@ impl DimensionVector {
     /// Dynamic viscosity: kg·m⁻¹·s⁻¹
     pub const DYNAMIC_VISCOSITY: DimensionVector =
         DimensionVector::from_exps(&[(0, -1), (1, 1), (2, -1)]);
-    /// Moment of inertia (mass-distribution): kg·m²
+    /// Moment of inertia (rotational inertia): kg·m²/rad² = kg·m²·rad⁻²
     ///
-    /// Dimensionally distinct from `ENERGY` (kg·m²·s⁻²) — pin the s-slot
-    /// distinction in tests to prevent silent collisions if either constant
-    /// is edited.
-    pub const MOMENT_OF_INERTIA: DimensionVector = DimensionVector::from_exps(&[(0, 2), (1, 1)]);
+    /// Two readings share the name. The mass second moment ∫ρr²dV, which a
+    /// geometry kernel integrates, is kg·m² and is deliberately NOT a named
+    /// dimension. The rotational inertia Reify names carries rad⁻²: Reify's
+    /// [`TORQUE`](Self::TORQUE) is N·m/rad and
+    /// [`ANGULAR_VELOCITY`](Self::ANGULAR_VELOCITY) is rad·s⁻¹, so ½·I·ω² =
+    /// Energy and τ = I·α = Torque close only at rad⁻² (pinned by the identity
+    /// tests below).
+    ///
+    /// Ruled by Leo 2026-07-30 (#5825), the same argument as
+    /// [`ROTATIONAL_STIFFNESS`](Self::ROTATIONAL_STIFFNESS) (#5799). The kernel
+    /// crossing from kg·m² is `dispatch_inertia_tensor`
+    /// (crates/reify-eval/src/geometry_ops.rs).
+    pub const MOMENT_OF_INERTIA: DimensionVector =
+        DimensionVector::from_exps(&[(0, 2), (1, 1), (7, -2)]);
     /// Mass density: kg·m⁻³
     ///
     /// Named at the Rust level as `MASS_DENSITY` to disambiguate from the
@@ -1628,8 +1638,8 @@ mod tests {
 
     #[test]
     fn moment_of_inertia_is_distinct_from_energy() {
-        // ENERGY is kg·m²·s⁻²; MOMENT_OF_INERTIA is kg·m². The s-slot distinction
-        // is the whole reason MOMENT_OF_INERTIA needs its own constant.
+        // ENERGY is kg·m²·s⁻²; MOMENT_OF_INERTIA is kg·m²·rad⁻². The vectors
+        // differ in both the s and rad slots.
         assert_ne!(DimensionVector::MOMENT_OF_INERTIA, DimensionVector::ENERGY);
     }
 
