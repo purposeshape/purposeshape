@@ -1,21 +1,46 @@
 //! The parse error the parser emits, and the rule that renders its position.
 
-use reify_core::SourceSpan;
+use reify_core::{DiagnosticCode, SourceSpan};
+
+/// Which family of parse error this is, so consumers tell families apart by data rather
+/// than by message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParseErrorKind {
+    /// A parse error with no more specific kind.
+    Syntax,
+    /// A member-list line the grammar joined onto the previous member's expression.
+    MemberContinuationAmbiguity,
+    /// A CST fault no lowering error touched, reported by the module-level backstop.
+    UnattributedFault,
+}
+
+impl ParseErrorKind {
+    /// The diagnostic code a parse error of this kind is reported under.
+    pub fn diagnostic_code(self) -> DiagnosticCode {
+        match self {
+            Self::Syntax => DiagnosticCode::ParseSyntaxError,
+            Self::MemberContinuationAmbiguity => DiagnosticCode::MemberContinuationAmbiguity,
+            Self::UnattributedFault => DiagnosticCode::UnattributedParseFault,
+        }
+    }
+}
 
 /// A parse error.
 #[derive(Debug, Clone)]
 pub struct ParseError {
     pub message: String,
     pub span: SourceSpan,
+    pub kind: ParseErrorKind,
 }
 
 impl ParseError {
     /// The constructor every `ParseError` the parser emits is built through, so that a change
     /// to what a parse error carries has one construction site to follow.
-    pub fn new(message: impl Into<String>, span: SourceSpan) -> Self {
+    pub fn new(kind: ParseErrorKind, message: impl Into<String>, span: SourceSpan) -> Self {
         Self {
             message: message.into(),
             span,
+            kind,
         }
     }
 
@@ -300,11 +325,9 @@ mod tests {
   x
 }
 ";
-        let mk = |off: u32, msg: &str| ParseError::new(
-            ParseErrorKind::Syntax,
-            msg,
-            SourceSpan::new(off, off),
-        );
+        let mk = |off: u32, msg: &str| {
+            ParseError::new(ParseErrorKind::Syntax, msg, SourceSpan::new(off, off))
+        };
 
         assert!(
             ParseError::render_all(&[], source).is_empty(),
@@ -392,7 +415,12 @@ mod tests {
             vec![expected.clone(); errors.len()],
         );
         for err in &errors {
-            assert_eq!(err.render(source), expected, "render of a {:?} error", err.kind);
+            assert_eq!(
+                err.render(source),
+                expected,
+                "render of a {:?} error",
+                err.kind
+            );
         }
     }
 

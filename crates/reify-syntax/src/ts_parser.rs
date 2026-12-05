@@ -199,11 +199,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Push a parse error diagnostic.
+    /// Push a `Syntax`-kind parse error.
     fn push_error(&self, message: String, span: SourceSpan) {
         self.errors
             .borrow_mut()
-            .push(ParseError::new(message, span));
+            .push(ParseError::new(ParseErrorKind::Syntax, message, span));
     }
 
     /// Push a parse error for a faulty subtree, narrowing the span to the first

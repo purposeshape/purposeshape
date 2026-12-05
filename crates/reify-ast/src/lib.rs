@@ -60,6 +60,6 @@ pub use decl::{
 
 pub use import_kind::{EntityBinding, ImportBinding, ImportKind};
 
-pub use parse_error::ParseError;
+pub use parse_error::{ParseError, ParseErrorKind};
 
 pub use type_param_syntax::render_type_param;

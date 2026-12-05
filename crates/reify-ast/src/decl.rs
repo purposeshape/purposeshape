@@ -1990,6 +1990,7 @@ pub fn has_test_annotation(annotations: &[Annotation]) -> bool {
 #[cfg(test)]
 mod parsed_module_error_tests {
     use super::{ParseError, ParsedModule};
+    use crate::parse_error::ParseErrorKind;
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 
     /// Each parse error's position, for a caller that formats its own line, follows the same
@@ -2004,9 +2005,12 @@ mod parsed_module_error_tests {
   x
 }
 ";
-        let mk = |off: usize, msg: &str| ParseError {
-            message: msg.to_string(),
-            span: SourceSpan::new(off as u32, off as u32),
+        let mk = |off: usize, msg: &str| {
+            ParseError::new(
+                ParseErrorKind::Syntax,
+                msg,
+                SourceSpan::new(off as u32, off as u32),
+            )
         };
         let mk_module = |errors: Vec<ParseError>| ParsedModule {
             path: ModulePath::single("f"),
