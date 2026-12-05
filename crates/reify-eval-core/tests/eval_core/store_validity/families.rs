@@ -4,6 +4,7 @@
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, Step};
 
 use super::family::{Family, Holds, Varied};
+use crate::probe;
 use crate::toy;
 
 /// The problem of one int unknown tried at each of `values` in order,
@@ -714,6 +715,64 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
             toy::member("call").child(child_at(1)).child(child_at(1)),
         ],
         never_asked: vec![toy::member("nothing")],
+        places: Vec::new(),
+        holds: Holds::NoSolve,
+    }
+}
+
+/// The members of a root whose probe, an opaque view-opener, supposes u
+/// to be 0 in its one trial and reads `seen` through its view, and whose
+/// reader answers, hashed by value, how many of the probe's reads
+/// depended on that view.
+fn members_of_a_probe_reading(seen: Declaration) -> Option<Input> {
+    let probe = probe::probe(
+        toy::input("problem"),
+        [toy::sibling(&["u"])],
+        [toy::sibling(&["seen"])],
+    );
+    Some(toy::input_of(toy::members([
+        ("u", toy::cell(&["u0"])),
+        ("seen", seen),
+        ("probe", probe),
+        ("reader", probe::depended_reads(toy::sibling(&["probe"]))),
+    ])))
+}
+
+/// An opaque view-opener and a reader of its log by value: seen reads 0
+/// through the view either way, as a cell over u, which depended on the
+/// view, or as a cell over the input zero, which did not. The probe's
+/// content is where its chain of reads ends, so its fault class is a key
+/// past a read through a view that holds what each item read but not
+/// whether it depended on the view (contract 5.3, 6): a reader stored
+/// under one is found under the other. The members and the unrelated
+/// input vary.
+pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
+    Family {
+        name: "an opaque view-opener telling whether its read depended",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints([0], 1)),
+            toy::named("u0", 9_i64),
+            toy::named("zero", 0_i64),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "seen = u, which depended on the view",
+                        members_of_a_probe_reading(toy::cell_over([toy::sibling(&["u"])])),
+                    ),
+                    (
+                        "seen = zero, which did not",
+                        members_of_a_probe_reading(toy::cell(&["zero"])),
+                    ),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("reader"), toy::member("seen")],
+        never_asked: vec![toy::member("probe"), toy::member("u")],
         places: Vec::new(),
         holds: Holds::NoSolve,
     }

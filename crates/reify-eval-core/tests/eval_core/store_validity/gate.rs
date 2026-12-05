@@ -12,13 +12,15 @@ use super::families::{
     a_call_declaring_its_child_only_when_on, a_constraint_over_a_call_s_child,
     a_constraint_over_a_child_an_independent_call_declared,
     a_grandchild_under_a_call_declaring_its_child_only_when_on,
-    a_solve_over_a_call_s_child_at_two_depths, a_solve_over_plain_cells, cells_behind_a_guard,
+    a_solve_over_a_call_s_child_at_two_depths, a_solve_over_plain_cells,
+    an_opaque_view_opener_telling_whether_its_read_depended, cells_behind_a_guard,
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
 use super::family::{Family, Holds};
 use super::inheriting;
 use super::walk::walk;
+use crate::probe::{DependedReads, Probe};
 use crate::toy;
 
 /// A setting of `Builder::rested_on_alternatives`; none is it left unset.
@@ -47,10 +49,15 @@ impl Extent {
     };
 }
 
-/// A core with every toy kind on `store`, keeping `alternatives`
-/// alternative records. It has no toy kernel: no family holds a shape.
+/// A core with every toy kind, the probe and its log's reader on `store`,
+/// keeping `alternatives` alternative records. It has no toy kernel: no
+/// family holds a shape.
 fn toy_core(alternatives: Alternatives, store: Store) -> Core {
-    let builder = toy::with_every_kind().on_store(store);
+    let builder = toy::with_every_kind()
+        .kind::<Probe>()
+        .and_then(|builder| builder.kind::<DependedReads>())
+        .expect("the probe kinds are not toy kinds")
+        .on_store(store);
     match alternatives {
         Some(count) => builder.rested_on_alternatives(count).build(),
         None => builder.build(),
@@ -182,6 +189,14 @@ fn a_child_inherited_with_its_call_is_found_only_where_a_fresh_run_gives_it() {
 fn a_grandchild_inherited_under_its_call_is_found_only_where_a_fresh_run_gives_it() {
     walked(
         &a_grandchild_under_a_call_declaring_its_child_only_when_on(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
+fn an_opaque_view_opener_s_reader_stored_is_found_only_where_a_fresh_run_gives_it() {
+    walked(
+        &an_opaque_view_opener_telling_whether_its_read_depended(),
         &Extent::GATE,
     );
 }
