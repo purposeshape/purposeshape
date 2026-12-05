@@ -406,6 +406,42 @@ pub fn a_solve_over_plain_cells() -> Family {
     }
 }
 
+/// A solve over t whose constraints are c0 = t - 2 and c1 = m, the cell m
+/// reading the input "k": c1 reads nothing that depends on t, so it is a
+/// member of what the trials rested on, and m and k lie in its cone and
+/// are not. Only m reads k. Where k is 1 or 5, t is 2; where k is -1, no
+/// candidate holds. k and the unrelated input vary, so that an edit to k,
+/// with each request left live, reaches a kept solve only through what
+/// its views read outside them (contract 4.4, 6).
+pub fn a_member_over_a_cell_over_an_input() -> Family {
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", solve_over("t", &["c0", "c1"])),
+            ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c0",
+                toy::cell_over([toy::sibling(&["t"]), toy::constant(-2)]),
+            ),
+            ("c1", toy::cell_over([toy::sibling(&["m"])])),
+            ("m", toy::cell(&["k"])),
+        ]),
+    );
+    let k = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "a member over a cell over an input",
+        fixed: vec![members, root, (InputKey::named("problem"), ints(0..=4, 2))],
+        varied: vec![
+            varied("k", vec![("1", k(1)), ("5", k(5)), ("-1", k(-1))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
 /// Cells behind a guard: b = 1 + y, and a guard g on the input "on",
 /// given b, declares d = b + 1 and e = d. The term y, the guard's
 /// condition and the depth setting (at 1, d and e are too deep) vary.

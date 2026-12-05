@@ -11,7 +11,7 @@ use reify_eval_core::{Core, Store};
 use super::families::{
     a_call_declaring_its_child_only_when_on, a_constraint_over_a_call_s_child,
     a_constraint_over_a_child_an_independent_call_declared,
-    a_grandchild_under_a_call_declaring_its_child_only_when_on,
+    a_grandchild_under_a_call_declaring_its_child_only_when_on, a_member_over_a_cell_over_an_input,
     a_solve_over_a_call_s_child_at_two_depths, a_solve_over_plain_cells, cells_behind_a_guard,
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
@@ -106,8 +106,24 @@ pub fn walked(family: &Family, extent: &Extent) {
     walked_inheriting(family, extent.longest);
 }
 
+/// Whether `unreached`, the counts an inheriting walk left at zero, are
+/// those a walk of a family that `holds` must leave there. A view-opener
+/// whose trials were not recorded is left out of what a snapshot
+/// inherits, so only a family with a filed solve tells anything from an
+/// inherited solve; and with none filed nothing is claimed of the others,
+/// since every path of a family may then need a solve run.
+fn is_as_inheriting_expects(unreached: &[&str], holds: Holds) -> bool {
+    let from_a_solve = inheriting::FROM_AN_INHERITED_SOLVE;
+    match holds {
+        Holds::NoSolve => unreached == [from_a_solve],
+        Holds::ASolveNeverFiled => unreached.contains(&from_a_solve),
+        Holds::ASolve | Holds::ASolveAtEachOfTwoPlaces => unreached.is_empty(),
+    }
+}
+
 /// Walks `family` with each request left live until the next, every
-/// record kept, failing on a mismatch or on a count left at zero.
+/// record kept, failing on a mismatch or on a count the walk should have
+/// reached and did not.
 fn walked_inheriting(family: &Family, longest: u32) {
     let make_core = |store| toy_core(None, store);
     let setting = "each request left live until the next";
@@ -116,7 +132,7 @@ fn walked_inheriting(family: &Family, longest: u32) {
     println!("{}, {setting}: {reached}", family.name);
     let unreached = reached.unreached();
     assert!(
-        unreached.is_empty(),
+        is_as_inheriting_expects(&unreached, family.holds),
         "{}, {setting}: the walk left these counts at zero: {unreached:?}",
         family.name
     );
@@ -156,6 +172,11 @@ fn a_solve_over_a_child_an_independent_call_declared_is_never_found_in_the_store
         &a_constraint_over_a_child_an_independent_call_declared(),
         &Extent::GATE,
     );
+}
+
+#[test]
+fn a_solve_whose_member_reads_an_input_through_a_cell_is_found_only_where_a_fresh_run_gives_it() {
+    walked(&a_member_over_a_cell_over_an_input(), &Extent::GATE);
 }
 
 #[test]

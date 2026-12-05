@@ -49,20 +49,28 @@ impl fmt::Display for Mismatch {
     }
 }
 
+/// The count of answers told from a solve a snapshot inherited, which a
+/// walk reaches only where its family files a solve.
+pub const FROM_AN_INHERITED_SOLVE: &str = "told from an inherited solve";
+
 /// What an inheriting walk reached, counted, so that a walk in which no
 /// snapshot told anything it inherited shows.
 #[derive(Debug, Default)]
 pub struct Reached {
     sessions: u64,
     compared: u64,
-    /// Told on a snapshot edited from the one asked on before, with no
-    /// body run and no store probed, where a core on an empty store asked
-    /// for the same paths in turn runs a body.
+    /// Told on a snapshot the session never asked on, edited from the one
+    /// it asked on last, with no body run and no store probed, where a core
+    /// on an empty store asked for the same paths in turn runs a body.
     told_from_what_was_inherited: u64,
+    /// Of those, each where that core runs a solve's body: told from a
+    /// solve the snapshot inherited and confirmed with no work, since a
+    /// solve it does not inherit is looked up again.
+    told_from_an_inherited_solve: u64,
 }
 
 impl Reached {
-    fn counts(&self) -> [(&'static str, u64); 3] {
+    fn counts(&self) -> [(&'static str, u64); 4] {
         [
             ("sessions", self.sessions),
             ("answers compared", self.compared),
@@ -70,6 +78,7 @@ impl Reached {
                 "told from what was inherited",
                 self.told_from_what_was_inherited,
             ),
+            (FROM_AN_INHERITED_SOLVE, self.told_from_an_inherited_solve),
         ]
     }
 
@@ -108,7 +117,7 @@ impl Walk<'_> {
     /// Makes the session of `asks` on one core and then asks it for every
     /// path of `state` in turn, comparing every answer told.
     fn compare_after(&mut self, asks: &[Ask], state: &State) -> Result<(), Box<Mismatch>> {
-        let edited = asks.last().is_some_and(|last| last.state != *state);
+        let new_to_the_session = !asks.is_empty() && asks.iter().all(|asked| asked.state != *state);
         let then = self.paths.iter().map(|path| Ask {
             state: state.clone(),
             path: (*path).clone(),
@@ -139,9 +148,11 @@ impl Walk<'_> {
                 && probed.store_lookups == 0
                 && fresh.in_turn[compared].body_runs > 0;
             let after_the_session = at >= asks.len();
+            let told_inherited = new_to_the_session && after_the_session && inherited;
+            let of_a_solve = fresh.in_turn[compared].solve_runs > 0;
             self.reached.compared += 1;
-            self.reached.told_from_what_was_inherited +=
-                u64::from(edited && after_the_session && inherited);
+            self.reached.told_from_what_was_inherited += u64::from(told_inherited);
+            self.reached.told_from_an_inherited_solve += u64::from(told_inherited && of_a_solve);
         }
         Ok(())
     }
