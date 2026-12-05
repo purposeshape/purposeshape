@@ -1308,6 +1308,7 @@ class TestLoadRefusalCli(unittest.TestCase):
         self.assertEqual(proc.returncode, 64, proc.stderr)
         for needle in ("probe[1]",) + needles:
             self.assertIn(needle, proc.stderr)
+        return proc
 
     def test_check_probe_with_empty_match_is_a_usage_error(self):
         self._assert_usage_error_naming_second_probe(self._check_probe({}))
@@ -1332,6 +1333,34 @@ class TestLoadRefusalCli(unittest.TestCase):
             self._check_probe({"exit_code": 0, "stderr_pattern": "x"}),
             "stderr_pattern",
         )
+
+    def test_mistyped_match_keys_are_usage_errors(self):
+        ir_absent_with_an_int_signature = {
+            "capability": "an ir probe",
+            "probe_kind": "ir",
+            "fixture": "tests/prd-gate/fixtures/arrow_type.ri",
+            "expected": {"observation": "absent", "match": {"stderr_contains": 5}},
+        }
+        cases = (
+            (self._check_probe({"exit_code": 1, "stderr_contains": [
+                "E_TYPE_ARG_ARITY",
+                "structure 'Holder' expects 1 to 2 type argument(s), got 3",
+            ]}), "stderr_contains", "list"),
+            (self._check_probe({"exit_code": True, "stderr_contains": "x"}),
+             "exit_code", "bool"),
+            (self._check_probe({"exit_code": "0", "stdout_contains": "x"}),
+             "exit_code", "str"),
+            (self._check_probe({"exit_code": 0, "stderr_contains": 5}),
+             "stderr_contains", "int"),
+            (ir_absent_with_an_int_signature, "stderr_contains", "int"),
+        )
+        for bad_probe, key, type_name in cases:
+            with self.subTest(kind=bad_probe["probe_kind"], key=key,
+                              type_name=type_name):
+                proc = self._assert_usage_error_naming_second_probe(
+                    bad_probe, key, type_name
+                )
+                self.assertNotIn("Traceback", proc.stderr)
 
 
 class TestMainRunnerSeam(_MainHarness, unittest.TestCase):

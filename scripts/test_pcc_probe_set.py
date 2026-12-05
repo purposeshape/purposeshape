@@ -710,6 +710,64 @@ class TestProbeSetNonVacuity(unittest.TestCase):
                 )
                 self.assertRegex(message, rf"\b{kind}\b")
 
+    # ── every consulted key present has the type its observation compares (#9376)
+
+    def test_refuses_a_mistyped_match_key(self):
+        cases = (
+            ("check", "present",
+             {"exit_code": 1, "stderr_contains": [
+                 "E_TYPE_ARG_ARITY",
+                 "structure 'Holder' expects 1 to 2 type argument(s), got 3",
+             ]},
+             "stderr_contains", "list"),
+            ("check", "present", {"exit_code": True, "stderr_contains": "x"},
+             "exit_code", "bool"),
+            ("check", "present", {"exit_code": "0", "stdout_contains": "x"},
+             "exit_code", "str"),
+            ("check", "present", {"exit_code": 1.0, "stdout_contains": "x"},
+             "exit_code", "float"),
+            ("check", "present", {"exit_code": 0, "stderr_contains": 5},
+             "stderr_contains", "int"),
+            ("check", "present", {"exit_code": 0, "stdout_contains": None},
+             "stdout_contains", "NoneType"),
+            ("ir", "absent", {"stderr_contains": 5}, "stderr_contains", "int"),
+            ("ir", "present", {"stderr_contains": ["E"]}, "stderr_contains", "list"),
+        )
+        for kind, observation, match, key, type_name in cases:
+            with self.subTest(kind=kind, observation=observation, key=key,
+                              type_name=type_name):
+                self._assert_second_probe_rejected(
+                    self._probe(kind, match, observation=observation),
+                    key, type_name,
+                )
+
+    def test_refuses_an_empty_signature_beside_a_constraining_key(self):
+        cases = (
+            ("check", "present", {"exit_code": 1, "stderr_contains": ""},
+             "stderr_contains"),
+            ("check", "present", {"exit_code": 1, "stdout_contains": ""},
+             "stdout_contains"),
+            ("ir", "absent", {"stderr_contains": ""}, "stderr_contains"),
+        )
+        for kind, observation, match, key in cases:
+            with self.subTest(kind=kind, observation=observation, match=match):
+                self._assert_second_probe_rejected(
+                    self._probe(kind, match, observation=observation), key
+                )
+
+    def test_accepts_well_typed_consulted_keys(self):
+        for kind, observation, match in (
+            ("check", "present",
+             {"exit_code": 0, "stderr_contains": "E", "stdout_contains": "o"}),
+            ("check", "present", {"exit_code": 101}),
+            ("ir", "absent", {"stderr_contains": "EvalError"}),
+        ):
+            with self.subTest(kind=kind, observation=observation, match=match):
+                probes = self._load(
+                    self._probe(kind, match, observation=observation)
+                )
+                self.assertEqual(probes[0].expected["match"], match)
+
     # ── the committed sets stay loadable ──────────────────────────────────────
 
     def test_every_committed_probe_set_loads(self):
