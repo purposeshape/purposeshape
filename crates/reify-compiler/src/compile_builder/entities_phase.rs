@@ -55,12 +55,13 @@ use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
 use crate::type_compat::{
     OverloadResolution, resolve_function_overload, type_carries_trait_object,
-    type_carries_type_param, unify,
+    type_carries_type_param,
 };
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,
 };
+use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
     CompiledTrait, EntityKind, PreludeRegistries, TopologyTemplate, ValueCellDecl, ValueCellKind,

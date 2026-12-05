@@ -57,6 +57,7 @@ use crate::datum_projection::{
 };
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_compat::MulDivRefusal;
+use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::slot_matches_wildcard_tier;
 
@@ -1446,7 +1447,7 @@ fn instantiate_return_type<'p>(
     }
     let mut subst: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
     for (declared, arg_ty) in declared_params.into_iter().zip(arg_types.iter()) {
-        if let Err(conflict) = type_compat::unify(declared, arg_ty, &mut subst) {
+        if let Err(conflict) = unify(declared, arg_ty, &mut subst) {
             let (code, prefix) = if is_fallback_combinator(call_name) {
                 (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE: ")
             } else {
@@ -2863,12 +2864,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 let compiled_type =
                                     &compiled[i].as_ref().unwrap().result_type;
                                 let mut tmp = std::collections::HashMap::new();
-                                type_compat::unify(
-                                    &f.params[i].1,
-                                    compiled_type,
-                                    &mut tmp,
-                                )
-                                .is_ok()
+                                unify(&f.params[i].1, compiled_type, &mut tmp).is_ok()
                             })
                     })
                     .copied()
@@ -2918,7 +2914,7 @@ fn compile_expr_guarded_with_expected_inner(
                     .enumerate()
                     .filter(|(_, arg)| !is_empty_coll_literal(arg))
                 {
-                    let _ = type_compat::unify(
+                    let _ = unify(
                         &candidate.params[i].1,
                         &compiled[i].as_ref().unwrap().result_type,
                         &mut subst,

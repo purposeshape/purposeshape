@@ -123,8 +123,9 @@ fn unify_concrete_vs_headed_concrete_still_conflicts() {
         name: "Result".to_string(),
         args: vec![tp("A"), tp("B")],
     };
-    let err = unify(&tp("T"), &leaky_result, &mut subst)
-        .expect_err("concrete Length binding vs a differently-headed concrete arg must still conflict");
+    let err = unify(&tp("T"), &leaky_result, &mut subst).expect_err(
+        "concrete Length binding vs a differently-headed concrete arg must still conflict",
+    );
     assert_eq!(err.param, "T");
     assert_eq!(err.existing, Type::length());
     assert_eq!(err.incoming, leaky_result);
@@ -137,8 +138,9 @@ fn unify_concrete_vs_headed_concrete_still_conflicts() {
         args: vec![tp("A"), tp("B")],
     };
     assert!(unify(&tp("T"), &leaky_result2, &mut subst2).is_ok());
-    let err2 = unify(&tp("T"), &Type::length(), &mut subst2)
-        .expect_err("headed concrete binding vs a differently-headed concrete arg must still conflict");
+    let err2 = unify(&tp("T"), &Type::length(), &mut subst2).expect_err(
+        "headed concrete binding vs a differently-headed concrete arg must still conflict",
+    );
     assert_eq!(err2.param, "T");
 }
 
