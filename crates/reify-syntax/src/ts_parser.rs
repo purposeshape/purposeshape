@@ -3418,9 +3418,8 @@ impl<'a> Lowering<'a> {
                     // instance with the binder resolving against nothing.
                     //
                     // Reported as an ERROR rather than a warning because the
-                    // parse layer has no warning channel at all
-                    // (`reify_ast::decl::ParseError` is `{message, span}`, no
-                    // severity field), and error matches the pre-α baseline
+                    // parse layer has no warning channel at all (`ParseError`
+                    // carries no severity), and error matches the pre-α baseline
                     // where this very source was a hard parse error. Emitting a
                     // lowering-pass semantic rejection over this channel is the
                     // established shape in this file — cf. `unknown port
