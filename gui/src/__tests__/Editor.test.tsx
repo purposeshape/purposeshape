@@ -16,6 +16,8 @@ import {
   documentsLeftOpen,
   holdAnswersTo,
   lastCallFor,
+  rejectAnswersTo,
+  serverDocuments,
   type LspWireCall,
 } from './test_utils/lspWire';
 
@@ -830,6 +832,26 @@ describe('Editor LSP init error callback', () => {
       );
     });
   });
+
+  it('a failed initialize sends no document notification, even on a switch or unmount', async () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+    rejectAnswersTo('initialize');
+    const onError = vi.fn();
+
+    const { unmount } = render(() => <Editor store={store} onError={onError} />);
+    await vi.waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.stringContaining('LSP initialization failed'));
+    });
+
+    // LSP 3.17: nothing but initialize may reach a server that never answered it.
+    store.setActiveFile(file2.path);
+    unmount();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    expect(calls.filter((c) => c.method.startsWith('textDocument/'))).toEqual([]);
+  });
 });
 
 describe('Editor diagnostics URI filtering', () => {
@@ -1280,7 +1302,7 @@ describe('Editor extensions', () => {
 });
 
 describe('Editor cleanup race condition (RC-05)', () => {
-  it('cleanup during in-flight file switch prevents phantom didOpen', async () => {
+  it('cleanup during an in-flight file switch sends nothing after the in-flight close', async () => {
     const store = setupStore([file1, file2]);
     store.setActiveFile(file1.path);
 
@@ -1337,24 +1359,8 @@ describe('Editor cleanup race condition (RC-05)', () => {
     // Flush all microtasks to let pending promise chains settle
     for (let i = 0; i < 20; i++) await Promise.resolve();
 
-    // With the fix (destroyed flag + chained cleanup):
-    //   The chain's didOpen is SKIPPED (destroyed=true), then cleanup's
-    //   chained didClose(mount) fires.
-    //   Result: [didClose(bracket), didClose(mount)]
-    //
-    // BUG (no destroyed flag):
-    //   Cleanup fires didClose(mount) directly, then the chain's didOpen(mount)
-    //   fires afterward — leaving a phantom open document in the LSP server.
-    //   Result: [didClose(bracket), didClose(mount), didOpen(mount)]
-
-    // No phantom didOpen should be present
-    const didOpenCalls = lspCalls.filter((c) => c.includes('didOpen'));
-    expect(didOpenCalls).toHaveLength(0);
-
-    // Last call should be didClose for the file active at cleanup time
-    const lastCall = lspCalls[lspCalls.length - 1];
-    expect(lastCall).toContain('textDocument/didClose');
-    expect(lastCall).toContain('mount.ri');
+    // mount.ri was never opened: no phantom didOpen, and no didClose for it either.
+    expect(lspCalls).toEqual(['textDocument/didClose|file:///project/src/bracket.ri']);
   });
 
   it('cleanup fires didClose for current URI when no file switch is in flight', async () => {
@@ -2821,7 +2827,7 @@ describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () 
     });
   });
 
-  it('unmount before initialize resolves leaves no document open on the server', async () => {
+  it('unmount before initialize resolves sends no document notification at all', async () => {
     const store = setupStore([file1]);
     store.setActiveFile(file1.path);
     const calls = captureLspVersionCalls();
@@ -2831,11 +2837,37 @@ describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () 
     const { unmount } = render(() => <Editor store={store} />);
     unmount();
     answerInitialize();
-    // Cleanup's close is the queue's tail, so once it is out every earlier notification is too.
-    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didClose', FILE1_URI)).toBeDefined());
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'initialized')).toBe(true));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
 
-    // Whatever the bootstrap sent, the server is left holding nothing.
+    // The document was never opened, so there is nothing to close either.
+    expect(calls.filter((c) => c.method.startsWith('textDocument/'))).toEqual([]);
     expect(documentsLeftOpen(calls)).toEqual([]);
+    expectInitializedBeforeDocuments(calls);
+  });
+
+  it('typing before initialize resolves reaches the server after the initial didOpen', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+    const answerInitialize = holdAnswersTo('initialize');
+
+    // The user types, and the debounce fires, while initialize is unanswered.
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    answerInitialize();
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+      expect(lastCallFor(calls, 'textDocument/didChange', FILE1_URI)).toBeDefined();
+    });
+
+    // The server ends holding the text on screen, not the mount-time snapshot.
+    expect(serverDocuments(calls).get(FILE1_URI)).toEqual({
+      text: view.state.doc.toString(),
+      version: 2,
+    });
     expectInitializedBeforeDocuments(calls);
   });
 });
