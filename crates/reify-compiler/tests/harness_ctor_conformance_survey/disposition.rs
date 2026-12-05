@@ -1843,8 +1843,8 @@ fn every_rejection_fixture_is_asserted_by_a_committed_cli_probe() {
 ///
 /// Cost and `partial` tolerance are as for
 /// [`ctor_conformance_corpus_residual_entries_are_all_live`]: each distinct file
-/// is compiled once, and every one of them compiles `partial` by construction,
-/// because its rejection is Error-severity.
+/// is compiled once, and a file in [`SurveyRun::partial`] is tolerated for the
+/// reason given there.
 #[test]
 fn ctor_conformance_rejection_fixtures_are_all_live() {
     let mut corpus: Vec<String> = CTOR_CONFORMANCE_REJECTION_FIXTURES
@@ -1933,11 +1933,11 @@ fn ctor_conformance_corpus_residual_entries_say_why() {
 ///
 /// # `partial` is tolerated here, unlike the clean pin
 ///
-/// These files are RED before-images, and since δ (#5306) every ctor-conformance
-/// site is Error-severity, so a file carrying one compiles `partial` — and a
-/// partially compiled member still contributes its ctor sites. No vacuity
-/// follows: this assertion needs the sites to be PRESENT, so a file that stops
-/// contributing them turns its entries stale and reds this test BY NAME.
+/// A file lands in [`SurveyRun::partial`] only when an Error other than its
+/// ctor-conformance sites fires (that field's doc defines the bucket), and such a
+/// file may contribute fewer sites. No vacuity follows: this assertion needs the
+/// sites to be PRESENT, so a site that stops being collected, for whatever
+/// reason, turns its entry stale and reds this test BY NAME.
 /// `not_surveyed` is still asserted, not because it could hide a pass, but
 /// because "this fixture no longer parses" and "this site was retired" want
 /// opposite fixes.
