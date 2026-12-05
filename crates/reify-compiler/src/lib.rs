@@ -61,6 +61,7 @@ mod member_path;
 pub mod module_dag;
 mod module_pragmas;
 pub mod name_env;
+mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
 mod port_path;
