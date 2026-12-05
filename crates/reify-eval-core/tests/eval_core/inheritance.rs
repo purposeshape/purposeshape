@@ -1122,3 +1122,45 @@ fn a_kept_ring_broken_by_an_edit_is_answered_afresh() {
     let fresh = fresh_i64(toy::with_scope(), ring(true), std::slice::from_ref(&ringa));
     assert_eq!(fresh, [2], "a fresh core's answer");
 }
+
+/// Root's members a = 1 and c = gate + a: with the input "gate" set, c
+/// reads it and then a. S1, with "gate" 0, asks for c and stays live, so
+/// it keeps c and, through c's read, a. S2 removes "gate" and inherits
+/// both: c is re-checked, its read of "gate" changed, and its body runs
+/// again, reading "gate" alone. Filing c's new answer lets go of what the
+/// kept one read: a, an inherited entry not yet confirmed that only c
+/// kept, leaves the index, and that is the one other entry filing c
+/// touches (`Indexes::file`). With the two re-checks the walk makes and c
+/// filed, S2 touches four entries.
+#[test]
+fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as_it_leaves() {
+    let mut core = toy::with_scope().build();
+    let mut inputs = vec![toy::named("gate", 0_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("a", toy::cell_over([toy::constant(1)])),
+            (
+                "c",
+                toy::cell_over([toy::input("gate"), toy::sibling(&["a"])]),
+            ),
+        ]),
+    ));
+    let s1 = core.snapshot(inputs);
+    let c = toy::member("c");
+    let (first, answer) = live_i64(&mut core, &s1, &c);
+    assert_eq!(answer, Answer::Final(Outcome::of(1_i64)));
+    let before = Work::of(&core, &COUNTED);
+
+    let s2 = s1.edit([(InputKey::named("gate"), None)]);
+    let (second, answer) = live_i64(&mut core, &s2, &c);
+    let work = Work::of(&core, &COUNTED).since(&before);
+    assert_eq!(answer, Answer::Final(Outcome::of(0_i64)), "c sums nothing");
+    assert_eq!(work.runs_of(Cell::ID), 1, "c runs again");
+    assert_eq!(
+        work.touched, 4,
+        "two re-checks, c's new answer, and a, which leaves as filing c lets it go"
+    );
+    core.end(first);
+    core.end(second);
+}
