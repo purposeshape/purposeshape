@@ -1447,6 +1447,28 @@ pub fn after_an_unrelated_edit(
     (work, told)
 }
 
+/// The body runs of the toy solve, and the answer told at `solve`, on S2
+/// of `after_an_unrelated_edit` of `inputs` with every toy kind, S1's
+/// request ended first: none where S1 filed the solve and S2 found it.
+pub fn solve_after_an_unrelated_edit(
+    inputs: Vec<(InputKey, Input)>,
+    solve: &Path,
+) -> (u64, Answer<Erased>) {
+    let demand = [solve.clone()];
+    let (work, mut told) =
+        after_an_unrelated_edit(with_every_kind(), inputs, &[Solve::ID], &demand, false);
+    (work.runs_of(Solve::ID), told.remove(0))
+}
+
+/// The problem of one int unknown, tried at each of `values` in order,
+/// with `constraints` constraints.
+pub fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> Problem {
+    problem(
+        values.into_iter().map(|value| vec![Part::Int(value)]),
+        constraints,
+    )
+}
+
 /// The answer at `at` to a fresh request for it alone on `snapshot`.
 pub fn answer_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
     let (request, events) = evaluate_to_idle(core, snapshot, &[at]);

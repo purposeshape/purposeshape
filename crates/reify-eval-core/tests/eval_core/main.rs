@@ -29,6 +29,7 @@ mod outside_kinds;
 mod probe;
 mod reading;
 mod rested_on;
+mod rested_on_not_filed;
 mod roots;
 mod sections;
 mod seeding;
