@@ -38,6 +38,8 @@ mod result_fallback_orthogonality_boundary;
 mod result_match_e2e;
 #[path = "harness_tolerance/result_recovery_e2e.rs"]
 mod result_recovery_e2e;
+#[path = "harness_tolerance/tolerance_attribution.rs"]
+mod tolerance_attribution;
 #[path = "harness_tolerance/tolerance_combine.rs"]
 mod tolerance_combine;
 #[path = "harness_tolerance/tolerance_dispatch_budget.rs"]
