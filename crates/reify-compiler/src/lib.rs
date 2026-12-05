@@ -244,7 +244,7 @@ pub fn __infer_mul_div_result_for_parity_test(
     left: &reify_core::Type,
     right: &reify_core::Type,
 ) -> Option<reify_core::Type> {
-    type_compat::infer_mul_div_result(op, left, right).ok()
+    operator_typing::infer_mul_div_result(op, left, right).ok()
 }
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
