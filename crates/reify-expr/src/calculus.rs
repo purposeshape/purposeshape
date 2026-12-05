@@ -42,17 +42,13 @@ fn wrap_scalar_result(value: f64, codomain_type: &Type) -> Value {
 /// Validate that a value is a differentiable field and extract its types.
 ///
 /// Performs the 3-part validation shared by all type-level differential operators:
-/// 1. `field_val` must be `Value::Field { .. }` (otherwise logs a debug message and returns None)
+/// 1. `field_val` must be `Value::Field { .. }`
 /// 2. `source` must be `Analytical` or `Composed` (Gradient/Divergence/Curl/Laplacian fields
 ///    store the original field in the lambda slot, not a callable Lambda)
 /// 3. `lambda` slot must be `Value::Lambda { .. }` (callable)
 ///
 /// Returns `Some((domain_type, codomain_type))` if all checks pass, `None` otherwise.
-/// The `op` string is used only in the debug `eprintln!` message to identify the operator.
-fn validate_differentiable_field<'a>(
-    field_val: &'a Value,
-    op: &str,
-) -> Option<(&'a Type, &'a Type)> {
+fn validate_differentiable_field(field_val: &Value) -> Option<(&Type, &Type)> {
     let (domain_type, codomain_type, source, lambda) = match field_val {
         Value::Field {
             domain_type,
@@ -60,14 +56,7 @@ fn validate_differentiable_field<'a>(
             source,
             lambda,
         } => (domain_type, codomain_type, source, lambda),
-        _ => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] {op}: argument is not a Field: {:?}",
-                field_val
-            );
-            return None;
-        }
+        _ => return None,
     };
 
     // Only Analytical and Composed fields support differential operators.
@@ -78,18 +67,11 @@ fn validate_differentiable_field<'a>(
         source,
         FieldSourceKind::Analytical | FieldSourceKind::Composed
     ) {
-        #[cfg(debug_assertions)]
-        eprintln!("[reify-expr] {op}: unsupported source kind {:?}", source);
         return None;
     }
 
     // Lambda slot must be callable.
     if !matches!(lambda.as_ref(), Value::Lambda { .. }) {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] {op}: lambda slot is not callable: {:?}",
-            lambda
-        );
         return None;
     }
 
@@ -131,7 +113,7 @@ pub(crate) fn compute_gradient(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "gradient") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
@@ -199,22 +181,14 @@ pub(crate) fn compute_divergence(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "divergence")
-    {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Divergence, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] divergence: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: scalar field with dimensionally-correct codomain.
@@ -267,21 +241,14 @@ pub(crate) fn compute_curl(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "curl") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Curl, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] curl: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: vector field with dimensionally-correct codomain.
@@ -332,21 +299,14 @@ pub(crate) fn compute_laplacian(field_val: &Value) -> Value {
         };
     }
 
-    let (domain_type, codomain_type) = match validate_differentiable_field(field_val, "laplacian") {
+    let (domain_type, codomain_type) = match validate_differentiable_field(field_val) {
         Some(pair) => pair,
         None => return Value::Undef,
     };
 
     let result_codomain = match differential_codomain(FieldDiffOp::Laplacian, domain_type, codomain_type) {
         Some(c) => c,
-        None => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] laplacian: unsupported domain {:?} or codomain {:?}",
-                domain_type, codomain_type
-            );
-            return Value::Undef;
-        }
+        None => return Value::Undef,
     };
 
     // Result: scalar field with dimensionally-correct codomain.
@@ -1596,7 +1556,7 @@ mod tests {
     fn validate_differentiable_field_analytical_with_lambda_returns_some() {
         let lambda = make_scalar_lambda("x");
         let field = make_analytical_field(lambda);
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_some());
         let (domain, codomain) = result.unwrap();
         assert_eq!(domain, &Type::dimensionless_scalar());
@@ -1612,13 +1572,13 @@ mod tests {
             source: FieldSourceKind::Composed,
             lambda: Arc::new(lambda),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_some());
     }
 
     #[test]
     fn validate_differentiable_field_non_field_returns_none() {
-        let result = validate_differentiable_field(&Value::Real(1.0), "test");
+        let result = validate_differentiable_field(&Value::Real(1.0));
         assert!(result.is_none());
     }
 
@@ -1630,7 +1590,7 @@ mod tests {
             source: FieldSourceKind::Sampled,
             lambda: Arc::new(Value::Undef),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1645,7 +1605,7 @@ mod tests {
             source: FieldSourceKind::Gradient,
             lambda: Arc::new(original_field),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1658,7 +1618,7 @@ mod tests {
             source: FieldSourceKind::Imported,
             lambda: Arc::new(lambda),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 
@@ -1670,7 +1630,7 @@ mod tests {
             source: FieldSourceKind::Analytical,
             lambda: Arc::new(Value::Undef),
         };
-        let result = validate_differentiable_field(&field, "test");
+        let result = validate_differentiable_field(&field);
         assert!(result.is_none());
     }
 

@@ -489,14 +489,24 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     sample_field_at(&evaluated_args[0], &evaluated_args[1], ctx)
                 }
                 "gradient" if evaluated_args.len() == 1 => {
-                    calculus::compute_gradient(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        calculus::compute_gradient(&evaluated_args[0])
+                    })
                 }
                 "divergence" if evaluated_args.len() == 1 => {
-                    calculus::compute_divergence(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        calculus::compute_divergence(&evaluated_args[0])
+                    })
                 }
-                "curl" if evaluated_args.len() == 1 => calculus::compute_curl(&evaluated_args[0]),
+                "curl" if evaluated_args.len() == 1 => {
+                    construct_field_op_recording_failure(ctx, || {
+                        calculus::compute_curl(&evaluated_args[0])
+                    })
+                }
                 "laplacian" if evaluated_args.len() == 1 => {
-                    calculus::compute_laplacian(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        calculus::compute_laplacian(&evaluated_args[0])
+                    })
                 }
                 // fn_field(lambda): wrap a user lambda as FieldSourceKind::Analytical.
                 //
@@ -568,25 +578,33 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_von_mises(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        analysis::compute_von_mises(&evaluated_args[0])
+                    })
                 }
                 "principal_stresses"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_principal_stresses(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        analysis::compute_principal_stresses(&evaluated_args[0])
+                    })
                 }
                 "max_shear"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_max_shear(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, || {
+                        analysis::compute_max_shear(&evaluated_args[0])
+                    })
                 }
                 "safety_factor"
                     if evaluated_args.len() == 2
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_safety_factor(&evaluated_args[0], &evaluated_args[1])
+                    construct_field_op_recording_failure(ctx, || {
+                        analysis::compute_safety_factor(&evaluated_args[0], &evaluated_args[1])
+                    })
                 }
                 // Field reductions (eager): collapse a Sampled field to a
                 // single scalar (max/min) or a single point (argmax/argmin).
@@ -3413,6 +3431,30 @@ fn push_op_contract_failure(ctx: &EvalContext, code: DiagnosticCode) {
             span: SourceSpan::empty(0),
         });
     }
+}
+
+/// Run a validate-and-wrap field-op constructor (`calculus::compute_gradient`,
+/// `analysis::compute_von_mises`, …) and record a contract failure when it
+/// refuses.
+///
+/// Precondition: called only from `eval_expr`'s `FunctionCall` arm, after its
+/// strict undef-arg short-circuit, so every argument is determined. These
+/// constructors evaluate nothing, so every `Value::Undef` they return is a
+/// refusal of determined input.
+///
+/// Taking a thunk and staying `#[inline(never)]` keeps the constructed `Value`
+/// out of `eval_expr`'s recursive frame (pinned by
+/// `eval_user_fn_recursion_depth_exceeded`).
+#[inline(never)]
+fn construct_field_op_recording_failure(
+    ctx: &EvalContext,
+    construct: impl FnOnce() -> Value,
+) -> Value {
+    let field = construct();
+    if field.is_undef() {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+    }
+    field
 }
 
 /// Evaluate the `map_or(o, dflt, f)` arrow-type combinator (task 4595).
