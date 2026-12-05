@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use reify_core::{DiagnosticCode, DimensionVector, Type};
+use reify_core::{DimensionVector, Type};
 use reify_core::field_calculus::{DifferentialOp as FieldDiffOp, differential_codomain};
 use reify_ir::{FieldSourceKind, Value};
 
-use super::{EvalContext, apply_lambda, push_op_contract_failure};
+use super::{EvalContext, apply_lambda, refuse_input};
 
 /// Wrap a raw `f64` result as the appropriate `Value` variant for a scalar-valued operator.
 ///
@@ -412,30 +412,20 @@ fn make_domain_arg(val: f64, domain_dim: Option<DimensionVector>) -> Value {
     }
 }
 
-/// Detect whether a lambda uses the single-Point calling convention.
+/// Classify the calling convention `lambda` takes for an `n`-coordinate point.
 ///
-/// Returns `true` when `lambda` is a `Lambda` with exactly 1 parameter *and* `n > 1`,
-/// meaning the caller should wrap perturbed coordinates in a `Value::Point` instead of
-/// passing `n` individual scalar arguments.
-///
-/// Returns `false` for non-Lambda values or when `n <= 1` (single-coordinate domain).
+/// - `Some(true)`: single-Point — exactly 1 parameter *and* `n > 1`, so the caller
+///   wraps perturbed coordinates in a `Value::Point`.
+/// - `Some(false)`: decomposed — `n` parameters, one scalar per coordinate.
+/// - `None`: neither — a non-Lambda, or a Lambda of any other arity, which
+///   `apply_lambda` would refuse at every perturbed evaluation.
 ///
 /// See [`reify_types::Value::Field`] for the authoritative calling-convention contract this helper enforces.
-fn detect_single_point_param(lambda: &Value, n: usize) -> bool {
+fn point_calling_convention(lambda: &Value, n: usize) -> Option<bool> {
     match lambda {
-        Value::Lambda { params, .. } => params.len() == 1 && n > 1,
-        _ => false,
-    }
-}
-
-/// Whether `lambda` fits neither calling convention for an `n`-coordinate point:
-/// it takes decomposed parameters (`!single_point_param`, as decided by
-/// [`detect_single_point_param`]) but not `n` of them, so every perturbed
-/// evaluation would be refused by `apply_lambda`'s arity check.
-fn lambda_arity_mismatch(lambda: &Value, single_point_param: bool, n: usize) -> bool {
-    match lambda {
-        Value::Lambda { params, .. } => !single_point_param && params.len() != n,
-        _ => false,
+        Value::Lambda { params, .. } if params.len() == 1 && n > 1 => Some(true),
+        Value::Lambda { params, .. } if params.len() == n => Some(false),
+        _ => None,
     }
 }
 
@@ -599,11 +589,9 @@ pub(crate) fn compute_numerical_gradient_at_point(
     // Detect calling convention: single-Point param vs decomposed params.
     // If lambda has 1 param and n > 1, wrap perturbed coords in a Value::Point.
     // If lambda has n params, pass individual scalar values (current behavior).
-    let single_point_param = detect_single_point_param(lambda, n);
-    if lambda_arity_mismatch(lambda, single_point_param, n) {
-        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-        return Value::Undef;
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     // DESIGN DECISION: trust-the-declaration
     // result_dim is derived from the declared codomain_type, not from the runtime return
@@ -864,11 +852,9 @@ pub(crate) fn compute_numerical_divergence_at_point(
 
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
-    let single_point_param = detect_single_point_param(lambda, n);
-    if lambda_arity_mismatch(lambda, single_point_param, n) {
-        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-        return Value::Undef;
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -995,13 +981,11 @@ pub(crate) fn compute_numerical_curl_at_point(
         _ => codomain_type,
     };
 
-    // n is constant 3 here, so the n > 1 condition in detect_single_point_param is
-    // always satisfied; the result depends solely on params.len() == 1.
-    let single_point_param = detect_single_point_param(lambda, n);
-    if lambda_arity_mismatch(lambda, single_point_param, n) {
-        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-        return Value::Undef;
-    }
+    // n is constant 3 here, so the n > 1 condition in point_calling_convention is
+    // always satisfied; the convention depends solely on params.len().
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1153,11 +1137,9 @@ pub(crate) fn compute_numerical_laplacian_at_point(
 
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
-    let single_point_param = detect_single_point_param(lambda, n);
-    if lambda_arity_mismatch(lambda, single_point_param, n) {
-        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-        return Value::Undef;
-    }
+    let Some(single_point_param) = point_calling_convention(lambda, n) else {
+        return refuse_input(ctx, lambda);
+    };
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1682,45 +1664,53 @@ mod tests {
         );
     }
 
-    // --- detect_single_point_param unit tests ---
+    // --- point_calling_convention unit tests ---
 
-    /// Lambda with 1 param and n=3 → wraps in Point, returns true.
-    #[test]
-    fn detect_single_point_param_one_param_n_gt_1_returns_true() {
-        let lambda = make_scalar_lambda("x"); // 1-param lambda
-        assert!(detect_single_point_param(&lambda, 3));
-    }
-
-    /// Lambda with 3 params and n=3 → decomposed path, returns false.
-    #[test]
-    fn detect_single_point_param_three_params_n_3_returns_false() {
-        let a_id = ValueCellId::new("$lambda0.S", "a");
-        let b_id = ValueCellId::new("$lambda0.S", "b");
-        let c_id = ValueCellId::new("$lambda0.S", "c");
-        let body = CompiledExpr::value_ref(a_id.clone(), Type::dimensionless_scalar());
-        let lambda = Value::Lambda {
-            params: vec![
-                ("a".to_string(), a_id),
-                ("b".to_string(), b_id),
-                ("c".to_string(), c_id),
-            ],
+    fn make_lambda_with_params(names: &[&str]) -> Value {
+        let params: Vec<(String, ValueCellId)> = names
+            .iter()
+            .map(|&n| (n.to_string(), ValueCellId::new("$lambda0.S", n)))
+            .collect();
+        let body = CompiledExpr::value_ref(params[0].1.clone(), Type::dimensionless_scalar());
+        Value::Lambda {
+            params,
             body: Box::new(body),
             captures: ValueMap::new(),
-        };
-        assert!(!detect_single_point_param(&lambda, 3));
+        }
     }
 
-    /// Lambda with 1 param and n=1 → not "single point" (n not > 1), returns false.
+    /// Lambda with 1 param and n=3 → single-Point convention.
     #[test]
-    fn detect_single_point_param_one_param_n_1_returns_false() {
+    fn point_calling_convention_one_param_n_gt_1_is_single_point() {
         let lambda = make_scalar_lambda("x"); // 1-param lambda
-        assert!(!detect_single_point_param(&lambda, 1));
+        assert_eq!(point_calling_convention(&lambda, 3), Some(true));
     }
 
-    /// Non-Lambda value → always false.
+    /// Lambda with 3 params and n=3 → decomposed convention.
     #[test]
-    fn detect_single_point_param_non_lambda_returns_false() {
-        assert!(!detect_single_point_param(&Value::Real(1.0), 3));
+    fn point_calling_convention_three_params_n_3_is_decomposed() {
+        let lambda = make_lambda_with_params(&["a", "b", "c"]);
+        assert_eq!(point_calling_convention(&lambda, 3), Some(false));
+    }
+
+    /// Lambda with 1 param and n=1 → decomposed (n not > 1), one scalar argument.
+    #[test]
+    fn point_calling_convention_one_param_n_1_is_decomposed() {
+        let lambda = make_scalar_lambda("x"); // 1-param lambda
+        assert_eq!(point_calling_convention(&lambda, 1), Some(false));
+    }
+
+    /// Lambda with 2 params and n=3 → fits neither convention.
+    #[test]
+    fn point_calling_convention_two_params_n_3_fits_neither() {
+        let lambda = make_lambda_with_params(&["a", "b"]);
+        assert_eq!(point_calling_convention(&lambda, 3), None);
+    }
+
+    /// Non-Lambda value → fits neither convention.
+    #[test]
+    fn point_calling_convention_non_lambda_fits_neither() {
+        assert_eq!(point_calling_convention(&Value::Real(1.0), 3), None);
     }
 
     // --- extract_coords unit tests (wide: Real, Int, Scalar, Point, Vector) ---
