@@ -12,7 +12,8 @@ use std::sync::Arc;
 use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_expr::{EvalContext, eval_expr};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedFunction, UndefCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern, FieldSourceKind,
+    ResolvedFunction, UndefCause, Value, ValueMap,
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -286,4 +287,59 @@ fn von_mises_of_a_valid_stress_field_records_no_cause() {
         "expected a Field, got {value:?}"
     );
     assert_determined_without_cause("von_mises(stress field)", &value, &causes);
+}
+
+// ── Eval-time refusals in `sample` and `match` ───────────────────────────────
+
+fn real_literal(v: f64) -> CompiledExpr {
+    CompiledExpr::literal(Value::Real(v), real())
+}
+
+/// `match <discriminant> { _ => 0 }`.
+fn match_with_wildcard_arm(discriminant: CompiledExpr) -> CompiledExpr {
+    let arm = CompiledMatchArm {
+        patterns: vec![CompiledPattern::Wildcard],
+        body: CompiledExpr::literal(Value::Int(0), Type::Int),
+    };
+    CompiledExpr::match_expr(discriminant, vec![arm], Type::Int)
+}
+
+#[test]
+fn sample_of_a_non_field_records_one_cause() {
+    let expr = call("sample", vec![real_literal(1.0), real_literal(0.0)]);
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_one_op_contract_cause("sample(Real, Real)", &value, &causes);
+}
+
+#[test]
+fn sample_of_a_field_with_an_unrecognised_lambda_slot_records_one_cause() {
+    let field = analytical_field(real(), real(), Value::Real(10.0));
+    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, real_literal(0.0)]));
+    assert_one_op_contract_cause("sample(uncallable slot)", &value, &causes);
+}
+
+#[test]
+fn match_on_a_non_enum_discriminant_records_one_cause() {
+    let discriminant = CompiledExpr::literal(Value::Int(3), Type::Int);
+    let (value, causes) = eval_with_cause_sink(&match_with_wildcard_arm(discriminant));
+    assert_one_op_contract_cause("match on Int", &value, &causes);
+}
+
+#[test]
+fn sample_of_a_valid_field_records_no_cause() {
+    let expr = call("sample", vec![identity_real_field(), real_literal(2.5)]);
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_eq!(value, Value::Real(2.5));
+    assert_determined_without_cause("sample(Real -> Real)", &value, &causes);
+}
+
+#[test]
+fn match_on_an_enum_discriminant_records_no_cause() {
+    let discriminant = CompiledExpr::literal(
+        Value::enum_unit("Shape", "Point"),
+        Type::Enum("Shape".to_string()),
+    );
+    let (value, causes) = eval_with_cause_sink(&match_with_wildcard_arm(discriminant));
+    assert_eq!(value, Value::Int(0));
+    assert_determined_without_cause("match on enum", &value, &causes);
 }
