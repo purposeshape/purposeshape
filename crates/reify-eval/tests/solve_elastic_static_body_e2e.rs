@@ -647,8 +647,9 @@ fn multi_case_body_solve_shares_one_realization_across_cases() {
 ///
 /// `FeaLeading` owns no geometry, no compute node and no constraint. Its only
 /// effect is to add one iteration to `build()`'s per-template loop before
-/// `FeaBodyMultiCase`'s body realizes. `structure FeaMeshTolerance { param
-/// nominal : Real = 1.0 }` in [`NON_PRISMATIC_MULTI_CASE_BODY_SOURCE`] is
+/// `FeaBodyMultiCase`'s body realizes. The `structure FeaMeshTolerance { param
+/// nominal : Real = 1.0 }` checker that
+/// [`NON_PRISMATIC_MULTI_CASE_BODY_SOURCE`] declared before task 6189 was
 /// byte-identical in shape — which is exactly the point: that fixture's
 /// leading structure, not its tolerance bound, is what emptied the `cases` map.
 /// Keeping this fixture bound-free states the defect with the tolerance
@@ -941,8 +942,8 @@ structure FeaBodyNonPrismatic {
 /// `insert_terminal` was wired into) is triple-gated on
 /// `is_terminal_realization && demanded_tol.is_some() && realization_name.is_some()`.
 /// `demanded_tol` comes from `compute_demanded_tols` →
-/// `demanded_tolerance_for_output(&t.name, &r.id.entity)`, whose priority chain
-/// is `extract_output_tolerance_bound` then `active_tolerance_for`. A `.ri`
+/// `demanded_tolerance_for_realization(&t.name, &r.id.entity)`, whose priority
+/// chain is `extract_own_representation_bound` then `active_tolerance_for`. A `.ri`
 /// module with NO tolerance contract yields `None` on both, and
 /// `engine_build.rs` states the consequence outright: *"when both return None no
 /// cache entry is written (the helper preserves historical 'no tolerance
@@ -960,40 +961,25 @@ structure FeaBodyNonPrismatic {
 /// It once was recorded here and on the B9 test that the bound ALSO emptied the
 /// solve's `cases` map, from a 2×2 over {cylinder, box} × {bound, no bound}.
 /// That 2×2 was confounded and the conclusion is retracted (task #5951): the
-/// bound requires a checker structure, so both bounded cells also declare
-/// `structure FeaMeshTolerance` AHEAD of the solving structure — and it was that
-/// LEADING TEMPLATE, not the bound, that stranded the solve. Adding a bound-free
-/// no-op leading structure to the green box fixture reproduces the empty map
-/// exactly ([`MULTI_CASE_BODY_WITH_LEADING_TEMPLATE_SOURCE`]). Keep that in mind
-/// before attributing any future behaviour here to the tolerance contract:
-/// this fixture varies TWO things at once relative to the un-bounded ones.
+/// bounded cells of that 2×2 then declared a checker `structure
+/// FeaMeshTolerance` AHEAD of the solving structure — and it was that LEADING
+/// TEMPLATE, not the bound, that stranded the solve. Adding a bound-free no-op
+/// leading structure to the green box fixture reproduces the empty map exactly
+/// ([`MULTI_CASE_BODY_WITH_LEADING_TEMPLATE_SOURCE`]). The carrier is gone
+/// since task 6189; this fixture now differs from the un-bounded ones in the
+/// bound alone.
 ///
-/// Two mechanical notes on the shape, both load-bearing:
-///   * `extract_output_tolerance_bound`'s gate 1 is `id.entity !=
-///     output_template_name → continue`, and `output_template_name` is bound to
-///     the template that OWNS the realization. So the constraint must live in
-///     THIS structure — a sibling checker structure (the
-///     `examples/representation_within.ri` / `fea_bracket_member_access.ri`
-///     shape) would be filtered out here.
-///   * The extractor DISCARDS the subject (`let Some((_vcid, _struct_name,
-///     si_value)) = …`) and min-folds only the bound, so the subject need only
-///     satisfy the recognition shape: `arg0.result_type` must be
-///     `Type::StructureRef(_)` and `arg0.kind` a bare `ValueRef`. `mesh_tol`
-///     below is exactly that. It is deliberately NOT the cylinder: pointing the
-///     assertion at realized geometry would make it a three-valued
-///     Satisfied/Violated *measurement* of chord deviation, which is
-///     `representation_within.ri`'s subject and not this test's. Here it stays
-///     Indeterminate (no realization under `FeaMeshTolerance`), which is the
-///     graceful no-diagnostic path.
+/// The bound must be declared in THIS structure AND be about this structure
+/// (`self`): `compute_demanded_tols` attributes a declared bound to the
+/// declaring structure's realizations only when its subject is that structure
+/// (task 6189). A bound about another structure, or a sibling checker's bound,
+/// creates no demand here. Under `build()` nothing measures, so the assertion
+/// stays Indeterminate — a Warning naming `FeaBodyNonPrismaticMultiCase.__self`,
+/// never an Error.
 #[cfg(has_gmsh)]
 const NON_PRISMATIC_MULTI_CASE_BODY_SOURCE: &str = r#"
-structure FeaMeshTolerance {
-    param nominal : Real = 1.0
-}
-
 structure FeaBodyNonPrismaticMultiCase {
-    param mesh_tol : FeaMeshTolerance = FeaMeshTolerance()
-    constraint RepresentationWithin(mesh_tol, 100um)
+    constraint RepresentationWithin(self, 100um)
 
     let material = Steel_AISI_1045()
     let body     = cylinder(50mm, 200mm)
@@ -1022,13 +1008,8 @@ structure FeaBodyNonPrismaticMultiCase {
 /// of how many realizations the module contains for other reasons.
 #[cfg(has_gmsh)]
 const NON_PRISMATIC_ONE_CASE_BODY_SOURCE: &str = r#"
-structure FeaMeshTolerance {
-    param nominal : Real = 1.0
-}
-
 structure FeaBodyNonPrismaticMultiCase {
-    param mesh_tol : FeaMeshTolerance = FeaMeshTolerance()
-    constraint RepresentationWithin(mesh_tol, 100um)
+    constraint RepresentationWithin(self, 100um)
 
     let material = Steel_AISI_1045()
     let body     = cylinder(50mm, 200mm)
@@ -1395,8 +1376,8 @@ fn non_prismatic_two_case_build_realizes_body_exactly_once() {
 /// table concluding "it is the tolerance contract, not the body shape" that
 /// empties the `cases` map, and an instruction not to adjust its assertions.
 /// That conclusion was WRONG and is retracted: the 2×2 never controlled for the
-/// bounded fixtures also declaring `structure FeaMeshTolerance` AHEAD of the
-/// solving structure. The real defect was template ORDERING — a premature
+/// bounded fixtures then also declaring `structure FeaMeshTolerance` AHEAD of
+/// the solving structure (a carrier removed by task 6189). The real defect was template ORDERING — a premature
 /// per-template `redispatch_geometry_consuming_compute_nodes` pass consumed the
 /// still-SYMBOLIC (`kernel_handle: None`) body handle, recorded a content-free
 /// `realization_inputs`, and tripped the one-shot
