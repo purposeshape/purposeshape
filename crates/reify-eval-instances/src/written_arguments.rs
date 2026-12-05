@@ -106,25 +106,67 @@ impl Hash for WrittenArguments {
 #[cfg(test)]
 mod tests {
     use reify_core::PathName;
+    use reify_eval_source::{Argument, DefinitionList};
 
     use super::{WrittenArgument, WrittenArguments};
-    use crate::test_support::{compiled, in_entry, member_of};
+    use crate::test_support::{arguments_changed, compiled, in_entry, member_of};
 
-    /// Subs writing `auto` for `len`, unguarded and guarded.
+    /// Subs writing `len`: `auto` unguarded and guarded, then a length
+    /// guarded and unguarded.
     const SOURCE: &str = "structure def Beam { param len : Length = 1mm }\nstructure def Asm { \
                           param thick : Bool = true  sub a : Beam { len = auto }  sub b : Beam { \
-                          len = auto where thick } }\n";
+                          len = auto where thick }  sub c : Beam { len = 2mm where thick }  sub \
+                          d : Beam { len = 2mm } }\n";
+
+    fn len() -> PathName {
+        PathName::new("len").expect("an identifier")
+    }
 
     fn written_for_len(sub: &str) -> Option<WrittenArgument> {
         let definitions = compiled(SOURCE);
         let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
-        WrittenArguments::new(in_entry("Asm"), arguments)
-            .for_parameter(&PathName::new("len").expect("an identifier"))
+        WrittenArguments::new(in_entry("Asm"), arguments).for_parameter(&len())
+    }
+
+    /// What `sub` writes for `len` once `change` is applied to it.
+    fn changed_for_len(
+        definitions: &DefinitionList,
+        sub: &str,
+        change: impl FnOnce(&mut Argument),
+    ) -> Option<WrittenArgument> {
+        arguments_changed(definitions, "Asm", sub, "len", change).for_parameter(&len())
     }
 
     #[test]
-    fn an_argument_written_auto_is_an_unknown_guarded_or_not() {
-        assert_eq!(written_for_len("a"), Some(WrittenArgument::Unknown));
-        assert_eq!(written_for_len("b"), Some(WrittenArgument::Unknown));
+    fn an_argument_written_auto_is_an_unknown_that_keeps_its_guard() {
+        assert_eq!(
+            written_for_len("a"),
+            Some(WrittenArgument::Unknown { guard: None })
+        );
+        let Some(WrittenArgument::Unknown { guard: Some(guard) }) = written_for_len("b") else {
+            panic!("`len = auto where thick` is an unknown under its guard");
+        };
+        assert_eq!(guard.index, 0);
+    }
+
+    #[test]
+    fn a_guarded_argument_with_no_unit_keeps_its_guard() {
+        let definitions = compiled(SOURCE);
+        let no_unit = changed_for_len(&definitions, "c", |argument| argument.unit = None);
+        assert!(
+            matches!(no_unit, Some(WrittenArgument::NoUnit { guard: Some(_) })),
+            "{no_unit:?}"
+        );
+        let no_guard_unit = changed_for_len(&definitions, "c", |argument| {
+            argument.guard.as_mut().expect("`c`'s `len` is guarded").unit = None;
+        });
+        assert!(
+            matches!(no_guard_unit, Some(WrittenArgument::NoUnit { guard: Some(_) })),
+            "{no_guard_unit:?}"
+        );
+        assert_eq!(
+            changed_for_len(&definitions, "d", |argument| argument.unit = None),
+            Some(WrittenArgument::NoUnit { guard: None })
+        );
     }
 }

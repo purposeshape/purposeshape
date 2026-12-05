@@ -7,7 +7,7 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Kind, Step};
-use reify_eval_source::{DefinitionList, Member, MemberKind, Unit, compile_entry};
+use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
 use crate::written_arguments::WrittenArguments;
@@ -63,6 +63,25 @@ pub(crate) fn written_by(
         WrittenArguments::new(writer, member.arguments.clone()),
         braces,
     )
+}
+
+/// The arguments the sub `sub` of the entry definition `definition` writes,
+/// with `change` applied to the one for `parameter`: a field no source
+/// writes, since a test cannot build a `UnitId`.
+pub(crate) fn arguments_changed(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+    parameter: &str,
+    change: impl FnOnce(&mut Argument),
+) -> WrittenArguments {
+    let mut arguments = member_of(definitions, definition, sub).arguments.clone();
+    let argument = arguments
+        .iter_mut()
+        .find(|argument| argument.parameter.as_str() == parameter)
+        .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
+    change(argument);
+    WrittenArguments::new(in_entry(definition), arguments)
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

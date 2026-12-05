@@ -350,17 +350,19 @@ fn outside(
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
-    use reify_eval_source::{DefinitionList, MemberKind, Sense};
+    use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
 
     use super::problem_of;
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::problem::{ChildInstances, GuardAt, Problem, ProblemUnknown, UnknownAt};
     use crate::step_map;
-    use crate::test_support::{compiled, in_entry, member_of, member_step, written_by};
+    use crate::test_support::{
+        arguments_changed, compiled, in_entry, member_of, member_step, written_by,
+    };
     use crate::unit_key;
 
-    /// Scenario S1's model, with declarers that give `gap` unguarded and
-    /// `auto`, and a guarded constraint.
+    /// Scenario S1's model, with declarers that give `gap` unguarded,
+    /// `auto`, and `auto` under a guard, and a guarded constraint.
     const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
          structure def Beam { param len : Length   param k : Length = auto   constraint len + k \
          == 50mm }\n\
@@ -372,7 +374,9 @@ mod tests {
          structure def Top {\n    param s : Length = 30mm\n    sub asm : Asm { span = self.s   \
          note = self.s   gap = 3mm where self.s > 10mm   constraint base <= self.s * 2 }\n}\n\
          structure def Given { sub asm : Asm { gap = 3mm } }\n\
-         structure def GivenAuto { sub asm : Asm { gap = auto } }\n";
+         structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
+         structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
+         self.c } }\n";
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
@@ -455,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn an_auto_parameter_is_listed_unless_its_declarer_gives_it_unguarded_or_auto() {
+    fn an_auto_parameter_is_listed_unless_its_declarer_gives_it_unguarded() {
         let gap = UnknownAt::Member(member_step("gap"));
         let guarded = of_asm("Top");
         let given = unknown_at(&guarded, &gap).expect("`gap`, given under a guard, is listed");
@@ -471,6 +475,47 @@ mod tests {
         let root = problem(&compiled(SOURCE), "Asm", None).expect("a root's problem");
         let own = unknown_at(&root, &gap).expect("a root's `gap` is its own unknown");
         assert_eq!(own.given_under, None);
+    }
+
+    #[test]
+    fn an_auto_argument_under_a_guard_is_the_writers_unknown_and_else_the_receivers() {
+        let gap = UnknownAt::Member(member_step("gap"));
+        let receiver = of_asm("GuardedAuto");
+        let own = unknown_at(&receiver, &gap)
+            .expect("while the guard is false, `gap` keeps its own default `auto`");
+        assert_eq!(
+            own.given_under,
+            Some(GuardAt::own(step_map::braces_guard(0)))
+        );
+        let writer =
+            problem(&compiled(SOURCE), "GuardedAuto", None).expect("GuardedAuto's problem");
+        let written = unknown_at(&writer, &argument_site("asm", None, "gap"))
+            .expect("while the guard holds, `gap` is the writer's unknown");
+        assert_eq!(
+            written.guards,
+            [GuardAt::of_child(
+                &[member_step("asm")],
+                step_map::braces_guard(0)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_guarded_argument_with_no_unit_for_an_auto_parameter_refuses_the_problem() {
+        let definitions = compiled(SOURCE);
+        let (_, braces) = written_by(&definitions, "Top", "asm");
+        let table = &definitions.get(&in_entry("Asm")).expect("Asm").members;
+        let no_unit: [fn(&mut Argument); 2] = [
+            |argument| argument.unit = None,
+            |argument| argument.guard.as_mut().expect("`gap` is guarded").unit = None,
+        ];
+        for change in no_unit {
+            let arguments = arguments_changed(&definitions, "Top", "asm", "gap", change);
+            assert_eq!(
+                problem_of(&in_entry("Asm"), table, Some(&arguments), braces.as_ref()).err(),
+                Some(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
+            );
+        }
     }
 
     #[test]
