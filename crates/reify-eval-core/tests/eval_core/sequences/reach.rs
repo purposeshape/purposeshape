@@ -177,6 +177,13 @@ shapes! {
     /// both, whose run declares a child in the later snapshot that it did
     /// not declare in the earlier one (contract 7.1, leaf μ₂).
     InheritedChildAppeared,
+    /// After an `Inherited` request is answered in full, a solve kept in
+    /// the snapshot edited from and answered in the new one, whose trials
+    /// there rested on a node that, in the new one, reads the solve's
+    /// unknown, or the solve, outside any view, directly or through what it
+    /// reads (PRD 13.1 point 3, leaf ν). The solve's re-check must not wait
+    /// on that node.
+    InheritedSolveRestedOnCameToReadItsUnknown,
     /// A final answer the debug mode re-derived from its snapshot's index
     /// (check 3 of PRD 5.5), so a run shows check 3 ran.
     AnswerRederived,
