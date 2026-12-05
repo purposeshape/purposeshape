@@ -515,6 +515,49 @@ fn moment_of_inertia_kernel_mass_second_moment_cells_cross_to_rotational_inertia
     }
 }
 
+/// The crossing's accept set is closed: a kernel reply whose cells carry any
+/// dimension other than dimensionless, kg·m² or MomentOfInertia (here LENGTH)
+/// is malformed, so `Bracket.i` downgrades to `Value::Undef` with a
+/// "kernel reply malformed" warning rather than being tagged MomentOfInertia.
+#[test]
+fn moment_of_inertia_kernel_cells_of_foreign_dimension_are_rejected_as_malformed() {
+    let source = "structure def Bracket {\n    \
+        let body = box(50mm, 30mm, 10mm)\n    \
+        let density = 7850kg/m^3\n    \
+        let i = moment_of_inertia(body, density)\n}";
+    let compiled = compile_no_errors(source);
+    let length = |si_value: f64| Value::Scalar {
+        si_value,
+        dimension: DimensionVector::LENGTH,
+    };
+    let reply = Value::List(vec![
+        Value::List(vec![length(1.0), length(0.0), length(0.0)]),
+        Value::List(vec![length(0.0), length(2.0), length(0.0)]),
+        Value::List(vec![length(0.0), length(0.0), length(3.0)]),
+    ]);
+    let mut engine = engine_with_mock_kernel(|k| {
+        k.with_inertia_tensor_result(GeometryHandleId(1), 7850.0, reply)
+    });
+
+    let result = engine.build(&compiled, ExportFormat::Step);
+
+    let cell = ValueCellId::new("Bracket", "i");
+    assert_eq!(
+        result.values.get(&cell),
+        Some(&Value::Undef),
+        "Bracket.i must downgrade to Undef when the kernel replies LENGTH cells, \
+         got {:?}",
+        result.values.get(&cell),
+    );
+    assert!(
+        result.diagnostics.iter().any(|d| {
+            d.severity == Severity::Warning && d.message.contains("kernel reply malformed")
+        }),
+        "expected a 'kernel reply malformed' warning for LENGTH cells, got {:?}",
+        result.diagnostics,
+    );
+}
+
 /// `let es = edges_by_length(body, r)` with `let r = 0mm..50mm` must construct
 /// a typed `Value::Selector(Edge)` whose leaf is `ByLength { 0..0.05 m }` over
 /// the parent box handle (task 4118 γ) — NOT an eagerly-filtered `Value::List`.
