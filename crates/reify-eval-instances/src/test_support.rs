@@ -59,7 +59,10 @@ pub(crate) fn written_by(
         writer: writer.clone(),
         table,
     });
-    (WrittenArguments::new(writer, member.arguments.clone()), braces)
+    (
+        WrittenArguments::new(writer, member.arguments.clone()),
+        braces,
+    )
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

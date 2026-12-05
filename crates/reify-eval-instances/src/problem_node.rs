@@ -1,3 +1,309 @@
+//! What an instance tells a solve, computed from source alone (PRD 5.6
+//! item 5): from the definition's member table, the braces its declarer
+//! wrote and the arguments it wrote. Nothing is evaluated: no cell, guard,
+//! count or definition list is read, so a solve can learn the problem
+//! before it decides an unknown a guard may read. Guards and constraint
+//! numbers come from [`crate::placement`], as the instance's do.
+//!
+//! A problem it cannot list whole is refused, never listed in part: an
+//! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
+//! an unknown, constraint, objective or child at or below an alternative,
+//! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
+};
+use reify_eval_core::Step;
+use reify_eval_source::{
+    Argument, CollectionMember, DeclaredType, Member, MemberKind, MemberTable,
+};
+
+use crate::failure::{InstanceFailure, Unbuilt};
+use crate::placement::{Placement, each_member, gives_verdict};
+use crate::problem::{
+    ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
+    ProblemObjective, ProblemUnknown, UnknownAt,
+};
+use crate::step_map;
+use crate::table_site::TableSite;
+use crate::written_arguments::{WrittenArgument, WrittenArguments};
+use crate::written_braces::WrittenBraces;
+
+/// The problem of an instance of `definition`, whose member table is
+/// `table`, given `arguments` and `braces` by its declarer; a root is given
+/// neither.
+pub(crate) fn problem_of(
+    definition: &DefinitionName,
+    table: &MemberTable,
+    arguments: Option<&WrittenArguments>,
+    braces: Option<&WrittenBraces>,
+) -> Result<Problem, InstanceFailure> {
+    let braces_table = braces.map(|braces| &braces.table);
+    if table
+        .reads()
+        .unlisted
+        .iter()
+        .chain(braces_table.into_iter().flat_map(|t| &t.reads().unlisted))
+        .next()
+        .is_some()
+    {
+        return Err(InstanceFailure::NotBuilt(Unbuilt::Unknown));
+    }
+    let mut listing = Listing {
+        problem: Problem::default(),
+        arguments,
+    };
+    listing.table(table, TableSite::Definition(definition))?;
+    if let Some(braces) = braces {
+        listing.table(
+            &braces.table,
+            TableSite::Braces {
+                writer: &braces.writer,
+            },
+        )?;
+    }
+    listing.problem.outside = outside(table, arguments, braces);
+    Ok(listing.problem)
+}
+
+/// A problem as its tables are walked.
+struct Listing<'a> {
+    problem: Problem,
+    /// What the declarer wrote for the instance's parameters.
+    arguments: Option<&'a WrittenArguments>,
+}
+
+impl Listing<'_> {
+    /// Lists what `table`, written at `site`, holds; its constraints are
+    /// numbered among the table's own.
+    fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
+        let mut constraints = 0;
+        let mut failure = None;
+        each_member(
+            table,
+            site,
+            &Placement::default(),
+            &mut |member, placement| {
+                if failure.is_none()
+                    && let Err(found) = self.member(member, placement, site, &mut constraints)
+                {
+                    failure = Some(found);
+                }
+            },
+        );
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn member(
+        &mut self,
+        member: &Member,
+        placement: &Placement,
+        site: TableSite<'_>,
+        constraints: &mut u64,
+    ) -> Result<(), InstanceFailure> {
+        let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
+        let listed =
+            member.unknown || gives_verdict(member.kind) || member.objective.is_some() || child;
+        if listed && placement.in_alternative {
+            return Err(InstanceFailure::NoKindSupplied {
+                member: member.kind,
+                under_guard: true,
+            });
+        }
+        let guards: Vec<GuardAt> = placement
+            .under(site, member.guard)
+            .into_iter()
+            .map(GuardAt::own)
+            .collect();
+        if gives_verdict(member.kind) {
+            let at = if site.in_braces() {
+                step_map::braces_constraint(*constraints)
+            } else {
+                step_map::constraint(*constraints)
+            };
+            *constraints += 1;
+            self.problem.constraints.push(ProblemConstraint {
+                at,
+                guards: guards.clone(),
+            });
+        }
+        if let Some(sense) = member.objective {
+            let unit = member
+                .unit
+                .ok_or(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))?;
+            self.problem.objectives.push(ProblemObjective {
+                sense,
+                unit: site.unit(unit),
+                guards: guards.clone(),
+            });
+        }
+        let Some(name) = &member.name else {
+            return Ok(());
+        };
+        if member.unknown {
+            self.named_unknown(member, name, guards.clone())?;
+        }
+        if child {
+            self.child(member, name, guards)?;
+        }
+        Ok(())
+    }
+
+    /// The named unknown `member`, called `name`: a typed `let`'s always,
+    /// and a parameter's unless its declarer gives it unguarded or `auto`.
+    fn named_unknown(
+        &mut self,
+        member: &Member,
+        name: &PathName,
+        guards: Vec<GuardAt>,
+    ) -> Result<(), InstanceFailure> {
+        let given = self
+            .arguments
+            .filter(|_| member.parameter)
+            .and_then(|arguments| arguments.for_parameter(name));
+        let given_under = match given {
+            None => None,
+            Some(WrittenArgument::Guarded { guard, .. }) => {
+                Some(GuardAt::own(step_map::braces_guard(guard.index)))
+            }
+            Some(
+                WrittenArgument::Unit { .. } | WrittenArgument::Unknown | WrittenArgument::NoUnit,
+            ) => return Ok(()),
+            Some(WrittenArgument::SeveralGuarded) => {
+                return Err(InstanceFailure::NoKindSupplied {
+                    member: member.kind,
+                    under_guard: true,
+                });
+            }
+        };
+        self.problem.unknowns.push(ProblemUnknown {
+            at: UnknownAt::Member(step_map::member(name)),
+            guards,
+            given_under,
+        });
+        Ok(())
+    }
+
+    /// The child `member`, a sub or a collection called `name`, as data,
+    /// and each `auto` written as its arguments, an unknown of this
+    /// instance.
+    fn child(
+        &mut self,
+        member: &Member,
+        name: &PathName,
+        guards: Vec<GuardAt>,
+    ) -> Result<(), InstanceFailure> {
+        let no_kind = InstanceFailure::NoKindSupplied {
+            member: member.kind,
+            under_guard: false,
+        };
+        let DeclaredType::Definition(definition) = &member.declared_type else {
+            return Err(no_kind);
+        };
+        let at = step_map::member(name);
+        let instances = match (member.kind, &member.collection) {
+            (MemberKind::Sub, _) => {
+                self.argument_unknowns(name, None, &[at], &member.arguments, &guards);
+                ChildInstances::One {
+                    arguments: member.arguments.clone(),
+                    braces: member.braces.clone(),
+                }
+            }
+            (_, Some(CollectionMember::List)) => ChildInstances::Counted {
+                count: step_map::count(name),
+            },
+            (_, Some(CollectionMember::Keyed(entries))) => {
+                for entry in entries {
+                    let element = step_map::element(&PathElement::Key(entry.key.clone()));
+                    let below = [at.clone(), element];
+                    self.argument_unknowns(
+                        name,
+                        Some(&entry.key),
+                        &below,
+                        &entry.arguments,
+                        &guards,
+                    );
+                }
+                ChildInstances::Keyed(
+                    entries
+                        .iter()
+                        .map(|entry| KeyedChild {
+                            key: entry.key.clone(),
+                            arguments: entry.arguments.clone(),
+                            braces: entry.braces.clone(),
+                        })
+                        .collect(),
+                )
+            }
+            _ => return Err(no_kind),
+        };
+        self.problem.children.push(ProblemChild {
+            member: name.clone(),
+            definition: definition.clone(),
+            guards,
+            instances,
+        });
+        Ok(())
+    }
+
+    /// Each of `arguments`, written for the instance at `below` (the sub
+    /// `sub`, or its entry `key`), that is `auto`: an unknown named by its
+    /// site, present under `guards` and its own braces guard.
+    fn argument_unknowns(
+        &mut self,
+        sub: &PathName,
+        key: Option<&PathKey>,
+        below: &[Step],
+        arguments: &[Argument],
+        guards: &[GuardAt],
+    ) {
+        for argument in arguments.iter().filter(|argument| argument.unknown) {
+            let anchor = AutoAnchor::Member {
+                name: sub.clone(),
+                key: key.cloned(),
+            };
+            let site = AutoSite::new(
+                anchor,
+                vec![AutoSiteSegment::Argument(argument.parameter.clone())],
+            )
+            .expect("an auto site of one segment");
+            let own_guard = argument
+                .guard
+                .map(|guard| GuardAt::of_child(below, step_map::braces_guard(guard.index)));
+            self.problem.unknowns.push(ProblemUnknown {
+                at: UnknownAt::Argument(site),
+                guards: guards.iter().cloned().chain(own_guard).collect(),
+                given_under: None,
+            });
+        }
+    }
+}
+
+/// What the constraints of an instance with `table` and `braces` can read
+/// from outside: each parameter its declarer's `arguments` give that they
+/// read, and the names of the braces' writer they read.
+fn outside(
+    table: &MemberTable,
+    arguments: Option<&WrittenArguments>,
+    braces: Option<&WrittenBraces>,
+) -> OutsideReads {
+    let read = |parameter: &PathName| {
+        table.reads().inside.parameters.contains(parameter.as_str())
+            || braces.is_some_and(|braces| {
+                let inside = &braces.table.reads().inside;
+                inside.parameters.contains(parameter.as_str())
+            })
+    };
+    OutsideReads {
+        arguments: arguments
+            .map(|arguments| arguments.parameters().into_iter().filter(read).collect())
+            .unwrap_or_default(),
+        writer: braces
+            .map(|braces| braces.table.reads().inside.writer.iter().cloned().collect())
+            .unwrap_or_default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
@@ -229,8 +535,10 @@ mod tests {
              structure def Checked {\n    param c : Bool = true\n    where c { let a : Length = \
              1mm } else { constraint 2mm >= 1mm }\n}\n",
         );
-        for (definition, member) in [("Alt", MemberKind::Cell), ("Checked", MemberKind::Constraint)]
-        {
+        for (definition, member) in [
+            ("Alt", MemberKind::Cell),
+            ("Checked", MemberKind::Constraint),
+        ] {
             assert_eq!(
                 problem(&definitions, definition, None).err(),
                 Some(InstanceFailure::NoKindSupplied {
