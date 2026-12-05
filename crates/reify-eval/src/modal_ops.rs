@@ -4357,7 +4357,9 @@ mod tests {
     /// `#[doc(hidden)] pub` test-support seam — the same seam this module already
     /// imports `promote_tets_to_p2` through — so the fixture and its formula have
     /// ONE definition across the four test sites that drive them.
-    use reify_solver_elastic::eigensolve::test_support::{laplacian_lambda, laplacian_pencil};
+    use reify_solver_elastic::eigensolve::test_support::{
+        graded_diagonal_b_pencil, laplacian_lambda, laplacian_pencil, neumann_laplacian,
+    };
 
     /// `aᵀ · M · b` for the free×free mass matrix `M` (sparse CSR row matvec then
     /// dot). Test-local invariant probe; the production normalization path
@@ -6075,6 +6077,198 @@ mod tests {
             outcome.result.shift_skipped_modes,
             "no spectrum was computed here, so C5 forbids ESTABLISHING `false` — \
              the conservative answer is the only one this branch has evidence for",
+        );
+    }
+
+    /// Every arm of [`solve_generalized_eigen`] reports exactly the σ it was
+    /// asked for (`shift.to_bits() == σ.to_bits()`): the small-model dense arm,
+    /// the shift-invert pass-through, the refused-shift and over-ceiling
+    /// degenerate literals, and the under-constrained dense fallback, each
+    /// reached both by a measured `KNotSpd` and by `force_dense`. A refused
+    /// shift also carries σ in its fault, which `E_ShiftAtEigenvalue` names.
+    ///
+    /// Each row declares its arm and the arm is checked from the outcome, so a
+    /// fixture that drifts onto another arm fails here.
+    #[test]
+    fn every_modal_eigensolve_route_reports_the_requested_shift() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum ModalArm {
+            Dense,
+            Lanczos,
+            RefusedShift,
+            OverCeiling,
+        }
+        impl ModalArm {
+            const ALL: [ModalArm; 4] = [
+                ModalArm::Dense,
+                ModalArm::Lanczos,
+                ModalArm::RefusedShift,
+                ModalArm::OverCeiling,
+            ];
+        }
+
+        // No wildcard: a new fault does not compile here until it has an arm
+        // and a row.
+        fn observed_arm(fault: ModalSolveFault, n_converged: usize) -> ModalArm {
+            match fault {
+                ModalSolveFault::None if n_converged > 0 => ModalArm::Lanczos,
+                ModalSolveFault::None => ModalArm::Dense,
+                ModalSolveFault::ShiftAtEigenvalue(_) => ModalArm::RefusedShift,
+                ModalSolveFault::SingularKOverCeiling => ModalArm::OverCeiling,
+            }
+        }
+
+        struct Row<'a> {
+            label: &'static str,
+            k_free: &'a SparseRowMat<usize, f64>,
+            m_free: &'a SparseRowMat<usize, f64>,
+            sigma: f64,
+            force_dense: bool,
+            arm: ModalArm,
+        }
+
+        const N_MODES: usize = 2;
+        const SMALL: usize = 40;
+        const MID: usize = 80;
+        const OVER: usize = 1050;
+        assert!(
+            SMALL <= 64.max(2 * N_MODES),
+            "n = {SMALL} must take the small-model arm"
+        );
+        assert!(
+            MID > 64.max(2 * N_MODES),
+            "n = {MID} must bypass the small-model arm"
+        );
+        const {
+            assert!(
+                OVER > DENSE_FALLBACK_MAX_DIM,
+                "OVER must exceed DENSE_FALLBACK_MAX_DIM"
+            )
+        };
+
+        let small = laplacian_pencil(SMALL);
+        let mid = laplacian_pencil(MID);
+        let over = laplacian_pencil(OVER);
+        let neumann_mid = neumann_laplacian(MID);
+        let graded_mid = graded_diagonal_b_pencil(MID).1;
+        let neumann_over = neumann_laplacian(OVER);
+        let graded_over = graded_diagonal_b_pencil(OVER).1;
+
+        let mut rows = Vec::new();
+        for sigma in [0.0, -0.5, 0.3] {
+            rows.push(Row {
+                label: "(a) small-model dense, Laplacian n = 40",
+                k_free: &small.0,
+                m_free: &small.1,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::Dense,
+            });
+        }
+        for sigma in [
+            0.0,
+            -0.5,
+            0.5 * (laplacian_lambda(MID, 9) + laplacian_lambda(MID, 10)),
+        ] {
+            rows.push(Row {
+                label: "(b) shift-invert pass-through, Laplacian n = 80",
+                k_free: &mid.0,
+                m_free: &mid.1,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::Lanczos,
+            });
+        }
+        rows.push(Row {
+            label: "(c) refused shift, σ = λ₃ of Laplacian n = 80",
+            k_free: &mid.0,
+            m_free: &mid.1,
+            sigma: laplacian_lambda(MID, 3),
+            force_dense: false,
+            arm: ModalArm::RefusedShift,
+        });
+        for sigma in [0.0, 0.05] {
+            rows.push(Row {
+                label: "(d) measured KNotSpd, Neumann n = 80 with graded M",
+                k_free: &neumann_mid,
+                m_free: &graded_mid,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::Dense,
+            });
+        }
+        rows.push(Row {
+            label: "(d) force_dense, Laplacian n = 80",
+            k_free: &mid.0,
+            m_free: &mid.1,
+            sigma: -0.5,
+            force_dense: true,
+            arm: ModalArm::Dense,
+        });
+        for sigma in [-0.5, 1.5] {
+            rows.push(Row {
+                label: "(e) force_dense over the ceiling, Laplacian n = 1050",
+                k_free: &over.0,
+                m_free: &over.1,
+                sigma,
+                force_dense: true,
+                arm: ModalArm::OverCeiling,
+            });
+        }
+        for sigma in [0.0, 0.05] {
+            rows.push(Row {
+                label: "(e) measured KNotSpd over the ceiling, Neumann n = 1050 with graded M",
+                k_free: &neumann_over,
+                m_free: &graded_over,
+                sigma,
+                force_dense: false,
+                arm: ModalArm::OverCeiling,
+            });
+        }
+
+        for arm in ModalArm::ALL {
+            assert!(
+                rows.iter().any(|row| row.arm == arm),
+                "no row declares {arm:?}, so that arm's reported shift is unguarded",
+            );
+        }
+
+        let mut mismatches = Vec::new();
+        for row in &rows {
+            let opts = EigenSolverOptions {
+                n_modes: N_MODES,
+                tol: 1e-10,
+                max_iters: 1000,
+                sigma: row.sigma,
+            };
+            let o = solve_generalized_eigen(row.k_free, row.m_free, opts, row.force_dense);
+            let arm = observed_arm(o.fault, o.result.n_converged);
+            if arm != row.arm {
+                mismatches.push(format!(
+                    "{} at σ = {}: declared {:?}, ran {arm:?} (fault {:?})",
+                    row.label, row.sigma, row.arm, o.fault,
+                ));
+            }
+            if o.result.shift.to_bits() != row.sigma.to_bits() {
+                mismatches.push(format!(
+                    "{} at σ = {}: reported shift {:e}, requested {:e}",
+                    row.label, row.sigma, o.result.shift, row.sigma,
+                ));
+            }
+            if let ModalSolveFault::ShiftAtEigenvalue(carried) = o.fault
+                && carried.to_bits() != row.sigma.to_bits()
+            {
+                mismatches.push(format!(
+                    "{} at σ = {}: the refusal carries σ = {carried:e}, requested {:e}",
+                    row.label, row.sigma, row.sigma,
+                ));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "{} route mismatch(es):\n{}",
+            mismatches.len(),
+            mismatches.join("\n"),
         );
     }
 
