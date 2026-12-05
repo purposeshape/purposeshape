@@ -25,6 +25,7 @@ mod member_kinds;
 mod member_lists;
 mod member_table;
 mod member_values;
+mod placement;
 mod presence;
 mod step_map;
 mod structure_value;
