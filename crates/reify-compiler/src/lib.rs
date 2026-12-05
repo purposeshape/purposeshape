@@ -62,6 +62,7 @@ pub mod module_dag;
 mod module_pragmas;
 pub mod name_env;
 mod orientation_signatures;
+mod overload_resolution;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
