@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use notify::event::{DataChange, ModifyKind};
+use notify::{Event, EventKind};
+
 use crate::tests::test_helpers::is_watch_resource_exhaustion;
-use crate::watcher::{ChangeKind, Debouncer, FileEvent, FileWatcher};
+use crate::watcher::{ChangeKind, Clock, Debouncer, EventSink, FileEvent, FileWatcher};
 
 /// Clock seam for the `wait_*` helpers below, so their retry/poll contract
 /// can be pinned deterministically instead of against the host scheduler.
@@ -1250,6 +1253,117 @@ fn wait_until_on_does_not_advance_the_clock_when_the_condition_already_holds() {
         clock.now(),
         t0,
         "already-satisfied condition should not advance the clock at all, i.e. never sleep"
+    );
+}
+
+// --- Scripted-source harness: FileWatcher driven with no filesystem and no real clock ---
+//
+// `FileWatcher::with_source` takes the event producer and the clock as
+// arguments. These tests hand it a starter that simply passes the
+// `EventSink` back, and a `ManualClock` that moves only when the test
+// advances it, so every delivery below is caused by an event and an advance
+// the test itself chose.
+
+/// The debounce window `watcher.rs` measures quiet time against.
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// A `Clock` that stands still until the test advances it. Seeded once from
+/// the real clock; every later reading is that seed plus what `advance` added.
+#[derive(Clone)]
+struct ManualClock(Arc<Mutex<Instant>>);
+
+impl ManualClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// A watcher whose only event source is the returned `EventSink`, timed by `clock`.
+fn scripted_watcher(
+    target_file: Option<&str>,
+    clock: &ManualClock,
+    callback: impl Fn(FileEvent) + Send + 'static,
+) -> (FileWatcher, EventSink) {
+    let mut handed = None;
+    let watcher = FileWatcher::with_source(
+        |sink| {
+            handed = Some(sink);
+            Ok(())
+        },
+        target_file.map(PathBuf::from),
+        clock.clone(),
+        callback,
+    )
+    .expect("a scripted source cannot fail to start");
+    let sink = handed.expect("with_source hands the sink to the source starter");
+    (watcher, sink)
+}
+
+/// A content write to `path`, as the notify backend reports one.
+fn modified(path: &str) -> Event {
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content))).add_path(path.into())
+}
+
+/// A sink that records every `Changed` path the watcher delivers.
+fn changed_paths_sink() -> (Arc<Mutex<Vec<PathBuf>>>, impl Fn(FileEvent) + Send + 'static) {
+    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
+    let pushed = received.clone();
+    let callback = move |event| {
+        if let FileEvent::Changed(path) = event {
+            pushed.lock().unwrap().push(path);
+        }
+    };
+    (received, callback)
+}
+
+/// A change is delivered once its quiet window has elapsed on the watcher's
+/// clock, and a second one is delivered after the worker has gone back to
+/// sleep with nothing pending.
+///
+/// Phase 2 is what fails if `EventSink::observe` stops waking the worker: with
+/// an empty debouncer the worker waits on its condvar with no timeout, so only
+/// that wake can bring it back. The 50ms pause before it is not a budget and
+/// nothing is asserted about it; a longer pause only makes the worker more
+/// certainly asleep.
+#[test]
+fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks() {
+    let clock = ManualClock::new();
+    let (received, callback) = changed_paths_sink();
+    let (_watcher, sink) = scripted_watcher(None, &clock, callback);
+
+    sink.observe(modified("/scripted/first.ri"));
+    clock.advance(DEBOUNCE);
+    let first_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
+        paths.iter().any(|p| p.ends_with("first.ri"))
+    });
+    assert!(
+        first_delivered,
+        "a change whose quiet window has elapsed on the watcher's clock should \
+         be delivered; got: {:?}",
+        *received.lock().unwrap()
+    );
+
+    std::thread::sleep(Duration::from_millis(50));
+    sink.observe(modified("/scripted/second.ri"));
+    clock.advance(DEBOUNCE);
+    let second_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
+        paths.iter().any(|p| p.ends_with("second.ri"))
+    });
+    assert!(
+        second_delivered,
+        "a change observed after the worker went idle was never delivered -- \
+         observing an event must wake the worker; got: {:?}",
+        *received.lock().unwrap()
     );
 }
 
