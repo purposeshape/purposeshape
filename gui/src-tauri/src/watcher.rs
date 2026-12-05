@@ -140,7 +140,7 @@ impl Debouncer {
 }
 
 /// The time source a [`FileWatcher`]'s debounce window is measured against.
-pub trait Clock: Send + Sync + 'static {
+pub(crate) trait Clock: Send + Sync + 'static {
     fn now(&self) -> Instant;
 }
 
@@ -154,8 +154,7 @@ impl Clock for SystemClock {
 }
 
 /// Where a [`FileWatcher`]'s event source reports each raw event it sees.
-#[derive(Clone)]
-pub struct EventSink {
+pub(crate) struct EventSink {
     shared: Arc<(Mutex<Debouncer>, Condvar)>,
     clock: Arc<dyn Clock>,
     target_file: Option<PathBuf>,
@@ -168,7 +167,7 @@ impl EventSink {
     /// Create and Modify become [`ChangeKind::Changed`], Remove becomes
     /// [`ChangeKind::Removed`], and every other kind is ignored. The
     /// `target_file` filter applies to `Changed` only (see [`FileEvent`]).
-    pub fn observe(&self, event: Event) {
+    pub(crate) fn observe(&self, event: Event) {
         let is_remove = matches!(event.kind, EventKind::Remove(_));
         let is_change = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_));
 
@@ -221,7 +220,7 @@ impl EventSink {
 /// single background worker thread that owns `callback`. `Drop` shuts that
 /// worker down and joins it so no thread outlives the watcher.
 pub struct FileWatcher {
-    _source: Box<dyn Send>,
+    _source: Box<dyn Send + Sync>,
     #[cfg(test)]
     watched: Option<PathBuf>,
     worker: Option<JoinHandle<()>>,
@@ -291,14 +290,14 @@ impl FileWatcher {
     /// dropping the `FileWatcher` hang indefinitely. A *panicking* callback
     /// is caught and logged rather than killing the worker (see the worker
     /// loop), so `callback` only needs to be non-blocking, not panic-free.
-    pub fn with_source<S, F>(
+    pub(crate) fn with_source<S, F>(
         start_source: impl FnOnce(EventSink) -> Result<S, String>,
         target_file: Option<PathBuf>,
         clock: impl Clock,
         callback: F,
     ) -> Result<Self, String>
     where
-        S: Send + 'static,
+        S: Send + Sync + 'static,
         F: Fn(FileEvent) + Send + 'static,
     {
         let shared: Arc<(Mutex<Debouncer>, Condvar)> = Arc::new((
