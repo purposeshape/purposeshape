@@ -225,8 +225,8 @@ impl DimensionVector {
     ///
     /// Ruled by Leo 2026-07-30 (#5825), the same argument as
     /// [`ROTATIONAL_STIFFNESS`](Self::ROTATIONAL_STIFFNESS) (#5799). The kernel
-    /// crossing from kg·m² is `dispatch_inertia_tensor`
-    /// (crates/reify-eval/src/geometry_ops.rs).
+    /// crossing from kg·m², and every site that applies it, is the "MOI kernel
+    /// seam" row of the crossing catalogue in docs/legibility/design-invariants.md.
     pub const MOMENT_OF_INERTIA: DimensionVector =
         DimensionVector::from_exps(&[(0, 2), (1, 1), (7, -2)]);
     /// Mass density: kg·m⁻³
