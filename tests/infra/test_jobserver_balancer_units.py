@@ -129,11 +129,12 @@ class DecideMergeDemandedTest(unittest.TestCase):
 
 
 class DecideGiveBackTest(unittest.TestCase):
+    EPSILON = 2
     THRESHOLD = 5
     HELD_BY_TASK_CONSUMER = 2
 
     def _decide(self, free_merge, free_task):
-        return _decide(free_merge, free_task, epsilon=jb.EPSILON,
+        return _decide(free_merge, free_task, epsilon=self.EPSILON,
                        idle_ticks=0, idle_threshold=self.THRESHOLD)
 
     def test_epsilon_is_a_positive_int(self):
@@ -141,12 +142,12 @@ class DecideGiveBackTest(unittest.TestCase):
         self.assertGreaterEqual(jb.EPSILON, 1)
 
     def test_give_back_retains_epsilon_in_merge(self):
-        for m in range(jb.EPSILON + 1, TOKENS - self.HELD_BY_TASK_CONSUMER):
+        for m in range(self.EPSILON + 1, TOKENS - self.HELD_BY_TASK_CONSUMER):
             with self.subTest(free_merge=m):
-                self.assertEqual(self._decide(m, 0), ("m2t", m - jb.EPSILON))
+                self.assertEqual(self._decide(m, 0), ("m2t", m - self.EPSILON))
 
     def test_merge_at_epsilon_gives_nothing_back(self):
-        self.assertEqual(self._decide(jb.EPSILON, 0), ("none", 0))
+        self.assertEqual(self._decide(self.EPSILON, 0), ("none", 0))
 
     def test_both_pools_empty_is_contention(self):
         self.assertEqual(self._decide(0, 0), ("none", 0))
@@ -256,15 +257,11 @@ class PressureDecideTest(unittest.TestCase):
             self._check_table(avg10, [(5, hb, ("none", 0)) for hb in (0, 3, 8)])
 
     def test_unreadable_pressure_releases_and_never_holds(self):
-        cases = [
+        self._check_table(None, [
             (5, 3, ("release", 3)),
             (0, 5, ("release", 5)),
             (5, 0, ("none", 0)),
-        ]
-        self._check_table(None, cases)
-        for free_task, held_back, _ in cases:
-            action, _ = self._pd(None, free_task, held_back)
-            self.assertNotEqual(action, "hold")
+        ])
 
 
 class SuppressGivebackTest(unittest.TestCase):
