@@ -61,13 +61,55 @@ export function holdAnswersTo(method: string): () => void {
   return held.resolve;
 }
 
-/** Replay didOpen/didClose in wire order: the documents the server is left holding. */
+/**
+ * Reject every answer to `method` with the returned error. Each call is still
+ * recorded the moment it is made. Wraps the recorder installed by
+ * captureLspVersionCalls, so call it AFTER that.
+ */
+export function rejectAnswersTo(method: string): Error {
+  const mockInvoke = vi.mocked(invoke);
+  const recordAndAnswer = mockInvoke.getMockImplementation()!;
+  const rejection = new Error(`${method} rejected by the test`);
+  mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+    const answer = recordAndAnswer(cmd, args as never);
+    if ((args as LspInvokeArgs)?.method === method) throw rejection;
+    return answer;
+  });
+  return rejection;
+}
+
+/** What the server holds for one open document: the text and version it last received. */
+export type HeldDocument = { text?: string; version?: number };
+
+/**
+ * Replay the document notifications in wire order: the documents the server
+ * ends up holding. A didChange to a document that is not open changes nothing,
+ * as on the real server, which only logs it.
+ */
+export function serverDocuments(calls: LspWireCall[]): Map<string, HeldDocument> {
+  const held = new Map<string, HeldDocument>();
+  for (const { method, uri, text, version } of calls) {
+    if (uri === undefined) continue;
+    if (method === 'textDocument/didOpen') held.set(uri, { text, version });
+    if (method === 'textDocument/didChange' && held.has(uri)) held.set(uri, { text, version });
+    if (method === 'textDocument/didClose') held.delete(uri);
+  }
+  return held;
+}
+
+/** The documents the server is left holding. */
 export function documentsLeftOpen(calls: LspWireCall[]): string[] {
+  return [...serverDocuments(calls).keys()];
+}
+
+/** Every didClose of a document that was not open at that point (LSP 3.17: a close needs an open). */
+export function closedWithoutOpen(calls: LspWireCall[]): string[] {
   const open = new Set<string>();
+  const unopened: string[] = [];
   for (const { method, uri } of calls) {
     if (uri === undefined) continue;
     if (method === 'textDocument/didOpen') open.add(uri);
-    if (method === 'textDocument/didClose') open.delete(uri);
+    if (method === 'textDocument/didClose' && !open.delete(uri)) unopened.push(uri);
   }
-  return [...open];
+  return unopened;
 }
