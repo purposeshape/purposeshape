@@ -366,7 +366,7 @@ fn combined_fixed_point(problem: &ForceDensityProblem<'_>) -> Result<CombinedSto
         if iterate.is_equilibrium() {
             return Ok(CombinedStop::Equilibrium(iterate));
         }
-        let next = relax.relax(problem, &iterate, q_source.admits_projection_trial());
+        let next = relax.relax(problem, &iterate, q_source.projection());
         if stall.stalled_after(&iterate.nodes, &next, iterate.residual) {
             return Ok(CombinedStop::ShortOfEquilibrium {
                 q: relaxed_q,
@@ -448,6 +448,11 @@ fn surface_to_line_ratio(surface_stresses: &[f64], q: &[f64]) -> f64 {
 /// `EQUIL_TOL = 1e-9`.
 const FREE_SURFACE_EQUILIBRIUM_REL_TOL: f64 = 1e-11;
 
+/// The free-standing fixed point's stop test on an all-node relative residual.
+fn meets_stop_test(residual: f64) -> bool {
+    residual <= FREE_SURFACE_EQUILIBRIUM_REL_TOL
+}
+
 /// Iteration cap for the free-standing cotangent fixed point. Mirrors γ's
 /// MAX_SURFACE_ITERS — a generous backstop; well-posed inputs break out early.
 const MAX_FREE_SURFACE_ITERS: usize = 200;
@@ -465,8 +470,8 @@ const GEO_STALL_ITERS: usize = 5;
 /// Trips once [`GEO_STALL_ITERS`] consecutive iterations each left the
 /// geometry where it ENTERED the iteration and shrank the residual by less
 /// than [`GEO_STALL_RESID_THRESHOLD`]. `entering` is the geometry before the
-/// relax step, so a projection trial the relax step accepted counts as
-/// movement even when the descent half then stalled.
+/// relax step, so a projection trial the relax step kept counts as movement
+/// whether or not its descent moved.
 struct StallGuard {
     previous_residual: f64,
     stuck_iterations: usize,
@@ -565,7 +570,7 @@ impl CombinedIterate {
 
     /// Whether the residual meets the fixed point's stop test.
     fn is_equilibrium(&self) -> bool {
-        self.residual <= FREE_SURFACE_EQUILIBRIUM_REL_TOL
+        meets_stop_test(self.residual)
     }
 
     /// The residual of `trial_nodes` at this iterate's densities, given the
@@ -662,19 +667,45 @@ impl<'p> QSource<'p> {
         }
     }
 
-    /// Whether the relax step may first try projecting the iterate into the
-    /// null space of its `D`. Only a fixed `q` admits it: a searched source
-    /// keeps only the densities its search found and discards the geometry
-    /// that search projected.
-    fn admits_projection_trial(&self) -> bool {
-        matches!(self, QSource::FixedQ(_))
+    /// How the relax step uses the projection onto the null space of the
+    /// iterate's `D`. A fixed `q` projects before every descent. A searched
+    /// source re-derives `q` at every geometry, so it projects only to finish
+    /// a descent that has stalled, and only onto an equilibrium: a projection
+    /// kept on a weaker test lets a non-equilibrium geometry wander until the
+    /// budget runs out.
+    fn projection(&self) -> Projection {
+        match self {
+            QSource::FixedQ(_) => Projection::BeforeDescent,
+            QSource::SearchedQ { .. } => Projection::AfterStalledDescent,
+        }
     }
 }
 
-/// The geometry move of one outer iteration at the iterate's fixed `q`: an
-/// optional [`RelaxStep::projection_trial`], then one [`RelaxStep::descend`]
-/// step on the eigenvalue-gap objective [`RelaxStep::eig_gap`] from wherever
-/// the trial left the geometry. Projection moves `x`
+/// When [`RelaxStep::relax`] tries a [`RelaxStep::projection_trial`], and what
+/// it takes for the trial to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    /// Project first, keeping the trial if its residual does not exceed the
+    /// iterate's, then descend from wherever that left the geometry.
+    BeforeDescent,
+    /// Descend from the iterate. Only when the descent finds no downhill
+    /// step, project, keeping the trial only if it meets the stop test.
+    AfterStalledDescent,
+}
+
+/// A [`RelaxStep::projection_trial`]'s geometry and its residual at the
+/// iterate's densities.
+struct ProjectionTrial {
+    nodes: Vec<[f64; 3]>,
+    residual: f64,
+}
+
+/// The geometry move of one outer iteration at the iterate's fixed `q`: one
+/// [`RelaxStep::descend`] step on the eigenvalue-gap objective
+/// [`RelaxStep::eig_gap`], with a [`RelaxStep::projection_trial`] where the
+/// [`Projection`] policy places it — before the descent
+/// ([`Projection::BeforeDescent`]), or only to finish a descent that found no
+/// downhill step ([`Projection::AfterStalledDescent`]). Projection moves `x`
 /// into null₄(D); descent drives `D` toward nullity 4 without moving `x` into
 /// null(D); the fixed point needs `x ∈ null(D(x))`. The densities alone cannot
 /// get there: only the symmetric realisation lets the geometry-dependent
@@ -694,36 +725,48 @@ impl RelaxStep {
         }
     }
 
-    /// The geometry leaving the iteration. The descent step adapts (grows on
-    /// an accepted step, shrinks on backtracks) and carries to the next call.
+    /// The geometry leaving the iteration under `projection`. The descent
+    /// step adapts (grows on an accepted step, shrinks on backtracks) and
+    /// carries to the next call.
     fn relax(
         &mut self,
         problem: &ForceDensityProblem<'_>,
         iterate: &CombinedIterate,
-        try_projection: bool,
+        projection: Projection,
     ) -> Vec<[f64; 3]> {
-        let projected = if try_projection {
-            Self::projection_trial(problem, iterate)
-        } else {
-            None
-        };
-        let start = projected.as_deref().unwrap_or(iterate.nodes.as_slice());
-        self.descend(problem, &iterate.q, start)
+        match projection {
+            Projection::BeforeDescent => {
+                let projected = Self::projection_trial(problem, iterate)
+                    .filter(|trial| trial.residual <= iterate.residual)
+                    .map(|trial| trial.nodes);
+                let start = projected.as_deref().unwrap_or(iterate.nodes.as_slice());
+                self.descend(problem, &iterate.q, start)
+                    .unwrap_or_else(|| start.to_vec())
+            }
+            Projection::AfterStalledDescent => self
+                .descend(problem, &iterate.q, &iterate.nodes)
+                .or_else(|| {
+                    Self::projection_trial(problem, iterate)
+                        .filter(|trial| meets_stop_test(trial.residual))
+                        .map(|trial| trial.nodes)
+                })
+                .unwrap_or_else(|| iterate.nodes.clone()),
+        }
     }
 
     /// The iterate projected onto the [`FREE_FORM_NULLITY`] smallest-|λ|
-    /// eigenvectors of its `D`, kept only if it recovers a 3-D geometry whose
-    /// surface term assembles and whose residual at the iterate's `q` does not
-    /// exceed the iterate's own. A failed trial is `None`, never an error: an
-    /// intermediate iterate's [`FreeFormError::SingularRecovery`] or
+    /// eigenvectors of its `D`, with its residual at the iterate's `q`, when it
+    /// recovers a 3-D geometry whose surface term assembles. A failed trial is
+    /// `None`, never an error: an intermediate iterate's
+    /// [`FreeFormError::SingularRecovery`] or
     /// [`FreeFormError::DegenerateTriangle`] must not replace the contractual
-    /// [`FreeFormError::SearchDidNotConverge`]. The residual guard keeps a
-    /// regressing trial from becoming the descent's start.
+    /// [`FreeFormError::SearchDidNotConverge`]. Whether the trial is kept is
+    /// the [`Projection`] policy's call.
     fn projection_trial(
         problem: &ForceDensityProblem<'_>,
         iterate: &CombinedIterate,
-    ) -> Option<Vec<[f64; 3]>> {
-        let trial = form_find_explicit_combined_relaxed(
+    ) -> Option<ProjectionTrial> {
+        let nodes = form_find_explicit_combined_relaxed(
             problem.members(),
             &iterate.q,
             &iterate.nodes,
@@ -731,23 +774,21 @@ impl RelaxStep {
         )
         .ok()?;
         let trial_surface_mat = assemble_surface_matrix(
-            trial.len(),
+            nodes.len(),
             problem.surfaces(),
             problem.surface_stresses(),
-            &trial,
+            &nodes,
         )
         .ok()?;
-        (iterate.residual_at(problem, &trial, &trial_surface_mat) <= iterate.residual)
-            .then_some(trial)
+        let residual = iterate.residual_at(problem, &nodes, &trial_surface_mat);
+        Some(ProjectionTrial { nodes, residual })
     }
 
     /// One backtracking gradient-descent step on [`RelaxStep::eig_gap`] over
-    /// the node geometry at fixed force densities `q`, from `start`. Returns
-    /// the stepped geometry; the descent step grows on the accepted step and
-    /// shrinks on each rejection, and carries to the next call. If no
-    /// downhill step is found within the backtracking budget the geometry is
-    /// returned unchanged (the outer loop then either has already converged
-    /// or stops).
+    /// the node geometry at fixed force densities `q`, from `start`: the
+    /// stepped geometry, or `None` when no downhill step is found within the
+    /// backtracking budget. The descent step grows on the accepted step and
+    /// shrinks on each rejection, and carries to the next call.
     ///
     /// The gradient is a central finite difference over the `3n` coordinates.
     fn descend(
@@ -755,7 +796,7 @@ impl RelaxStep {
         problem: &ForceDensityProblem<'_>,
         q: &[f64],
         start: &[[f64; 3]],
-    ) -> Vec<[f64; 3]> {
+    ) -> Option<Vec<[f64; 3]>> {
         let n = start.len();
         let obj = |x: &[[f64; 3]]| Self::eig_gap(problem, q, x);
         let g0 = obj(start);
@@ -788,11 +829,11 @@ impl RelaxStep {
             }
             if obj(&trial) < g0 {
                 self.descent_step *= STEP_GROW;
-                return trial;
+                return Some(trial);
             }
             self.descent_step *= STEP_SHRINK;
         }
-        start.to_vec()
+        None
     }
 
     /// The descent objective: the sum of squares of the `FREE_FORM_NULLITY`
@@ -1992,7 +2033,7 @@ mod tests {
             let iterate =
                 CombinedIterate::new(&problem, q.clone(), x.clone(), membrane.surface_matrix(&x));
             let mut relax = RelaxStep::new();
-            let next = relax.relax(&problem, &iterate, false);
+            let next = relax.relax(&problem, &iterate, Projection::AfterStalledDescent);
             (next, relax.descent_step)
         };
 
@@ -2040,7 +2081,7 @@ mod tests {
         // "perfect" score cannot masquerade as progress.
         let iterate = CombinedIterate::new(&problem, zero_q.clone(), x.clone(), Mat::zeros(6, 6));
         assert_eq!(
-            RelaxStep::new().relax(&problem, &iterate, false),
+            RelaxStep::new().relax(&problem, &iterate, Projection::AfterStalledDescent),
             x,
             "the relax step must leave geometry unchanged when the objective is already 0.0",
         );
@@ -2246,7 +2287,7 @@ mod tests {
     }
 
     #[test]
-    fn relax_step_without_a_projection_trial_only_descends_carrying_its_step_size() {
+    fn relax_step_whose_descent_moves_does_not_project_and_carries_its_step_size() {
         let membrane = PrismMembrane::new();
         let guess = perturbed_prism_guess();
         let q = closed_form_combined_q(PrismMembrane::SIGMA);
@@ -2260,7 +2301,7 @@ mod tests {
         );
         let mut relax = RelaxStep::new();
 
-        let next = relax.relax(&problem, &first, false);
+        let next = relax.relax(&problem, &first, Projection::AfterStalledDescent);
 
         assert!(
             eig_gap(&next) < eig_gap(&guess),
@@ -2275,7 +2316,10 @@ mod tests {
             RelaxStep::projection_trial(&problem, &first).is_some(),
             "the guess must admit a projection trial for withholding it to show",
         );
-        assert_ne!(next, RelaxStep::new().relax(&problem, &first, true));
+        assert_ne!(
+            next,
+            RelaxStep::new().relax(&problem, &first, Projection::BeforeDescent)
+        );
     }
 
     #[test]
@@ -2302,11 +2346,14 @@ mod tests {
         let problem = membrane.problem(&planar, FreeSpec::Explicit(&q));
         let surface_mat = membrane.surface_matrix(&planar);
         let iterate = CombinedIterate::new(&problem, q.clone(), planar.clone(), surface_mat);
-        assert_eq!(RelaxStep::projection_trial(&problem, &iterate), None);
+        assert!(RelaxStep::projection_trial(&problem, &iterate).is_none());
 
-        let next = RelaxStep::new().relax(&problem, &iterate, true);
+        let next = RelaxStep::new().relax(&problem, &iterate, Projection::BeforeDescent);
 
-        assert_eq!(next, RelaxStep::new().relax(&problem, &iterate, false));
+        assert_eq!(
+            next,
+            RelaxStep::new().relax(&problem, &iterate, Projection::AfterStalledDescent)
+        );
     }
 
     #[test]
