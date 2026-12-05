@@ -62,9 +62,8 @@ enum_with_all! {
     ///   task's `get_changed_symbols` query failed, or `find_references` failed
     ///   for some of its symbols. Run-level form, subject `Subject::Run`: the run had no
     ///   usable jcodemunch seam from the start.
-    /// - `PDeadCodeUnexamined` / `PUntestedUnexamined` /
-    ///   `PLayerViolationUnexamined` — PDEAD / PUNTESTED / PLAYER examined
-    ///   nothing this run because its single jcodemunch query failed after a
+    /// - `PDeadCodeUnexamined` / `PUntestedUnexamined` — PDEAD / PUNTESTED
+    ///   examined nothing this run because its single jcodemunch query failed after a
     ///   successful handshake. A seam unavailable from the start of the run
     ///   records none of them: that construction layer is separate, and those
     ///   detectors then report zero findings with no such record.
@@ -138,16 +137,6 @@ enum_with_all! {
         /// run; its presence stops zero [`Pattern::PUntested`] findings reading
         /// as clean.
         PUntestedUnexamined,
-        /// P-layer-violation — an import that violates the project's layer rules,
-        /// as reported by `mcp__jcodemunch__get_layer_violations`.
-        /// See `docs/prds/reify-audit-p1-jcodemunch-substrate.md` §3.
-        PLayerViolation,
-        /// P-layer-violation-unexamined: PLAYER's one `get_layer_violations`
-        /// query failed after a successful handshake, so PLAYER examined nothing
-        /// this run. Always Low (exit-neutral), subject `Subject::Run`, at most one per
-        /// run; its presence stops zero [`Pattern::PLayerViolation`] findings
-        /// reading as clean.
-        PLayerViolationUnexamined,
         /// P5 — tests-assert-empty: a `done` task whose added test function BOTH
         /// (a) carries a placeholder/empty/not_yet/notyet/stub/todo/unimplemented
         /// marker in its fn name AND (b) asserts an empty/vacuous result
@@ -467,8 +456,10 @@ token_kinds! {
     }
 }
 
-/// The kind of a finding: exactly one variant per [`Pattern`], carrying the
-/// detector's own kind where a pattern has several.
+/// The kind of a finding: one variant per [`Pattern`], carrying the
+/// detector's own kind where a pattern has several, plus
+/// [`Kind::Unexamined`], the one variant every pattern shares except those
+/// whose own kinds already record an unexamined detector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     P5PhantomDone,
@@ -480,8 +471,6 @@ pub enum Kind {
     PDeadCodeUnexamined,
     PUntested,
     PUntestedUnexamined,
-    PLayerViolation,
-    PLayerViolationUnexamined,
     P5TestsAssertEmpty,
     P5LivePathStranded,
     P5LivePathUnexamined(UnexaminedScope),
@@ -494,6 +483,10 @@ pub enum Kind {
     PPrdStatus(PprdStatusKind),
     PLineCite(PlineCiteKind),
     POldCoreHold(PoldCoreKind),
+    /// The dispatcher could not run this pattern's detector (e.g. a failed
+    /// tree enumeration); the detail names the cause. Never of a pattern
+    /// whose kinds already [record an unexamined detector](Kind::records_unexamined).
+    Unexamined { pattern: Pattern },
 }
 
 impl Kind {
@@ -504,9 +497,50 @@ impl Kind {
             .flat_map(|&pattern| Kind::of_pattern(pattern))
     }
 
-    /// The kinds of `pattern`. Exhaustive over [`Pattern`], so a new pattern
-    /// cannot be left out of [`Kind::all`].
+    /// The kinds of `pattern`: its detector's, then [`Kind::Unexamined`]
+    /// unless those kinds are themselves records of an unexamined detector,
+    /// which nothing dispatches and so nothing can leave unexamined.
+    /// Exhaustive over [`Pattern`], so a new pattern cannot be left out of
+    /// [`Kind::all`].
     fn of_pattern(pattern: Pattern) -> Vec<Kind> {
+        let mut kinds = Kind::of_detector(pattern);
+        if !kinds.iter().any(|kind| kind.records_unexamined()) {
+            kinds.push(Kind::Unexamined { pattern });
+        }
+        kinds
+    }
+
+    /// Whether a finding of this kind records that a detector examined
+    /// nothing, rather than something it found.
+    const fn records_unexamined(self) -> bool {
+        match self {
+            Kind::P1TaskUnexamined(_)
+            | Kind::P5LivePathUnexamined(_)
+            | Kind::PDeadCodeUnexamined
+            | Kind::PUntestedUnexamined
+            | Kind::Unexamined { .. } => true,
+            Kind::P5PhantomDone
+            | Kind::P2ConsumerStub
+            | Kind::P1ProducerOrphan
+            | Kind::P5MetadataFilesGitignored
+            | Kind::PDeadCode
+            | Kind::PUntested
+            | Kind::P5TestsAssertEmpty
+            | Kind::P5LivePathStranded
+            | Kind::PTodo(_)
+            | Kind::PDsSentinel
+            | Kind::PDiag(_)
+            | Kind::PDocCover(_)
+            | Kind::PDeliveredCheckPath(_)
+            | Kind::PManifestCite(_)
+            | Kind::PPrdStatus(_)
+            | Kind::PLineCite(_)
+            | Kind::POldCoreHold(_) => false,
+        }
+    }
+
+    /// The kinds `pattern`'s detector emits.
+    fn of_detector(pattern: Pattern) -> Vec<Kind> {
         fn each<T: Copy>(all: &[T], wrap: fn(T) -> Kind) -> Vec<Kind> {
             all.iter().copied().map(wrap).collect()
         }
@@ -520,8 +554,6 @@ impl Kind {
             Pattern::PDeadCodeUnexamined => vec![Kind::PDeadCodeUnexamined],
             Pattern::PUntested => vec![Kind::PUntested],
             Pattern::PUntestedUnexamined => vec![Kind::PUntestedUnexamined],
-            Pattern::PLayerViolation => vec![Kind::PLayerViolation],
-            Pattern::PLayerViolationUnexamined => vec![Kind::PLayerViolationUnexamined],
             Pattern::P5TestsAssertEmpty => vec![Kind::P5TestsAssertEmpty],
             Pattern::P5LivePathStranded => vec![Kind::P5LivePathStranded],
             Pattern::P5LivePathUnexamined => each(UnexaminedScope::ALL, Kind::P5LivePathUnexamined),
@@ -550,8 +582,6 @@ impl Kind {
             Kind::PDeadCodeUnexamined => Pattern::PDeadCodeUnexamined,
             Kind::PUntested => Pattern::PUntested,
             Kind::PUntestedUnexamined => Pattern::PUntestedUnexamined,
-            Kind::PLayerViolation => Pattern::PLayerViolation,
-            Kind::PLayerViolationUnexamined => Pattern::PLayerViolationUnexamined,
             Kind::P5TestsAssertEmpty => Pattern::P5TestsAssertEmpty,
             Kind::P5LivePathStranded => Pattern::P5LivePathStranded,
             Kind::P5LivePathUnexamined(_) => Pattern::P5LivePathUnexamined,
@@ -564,6 +594,7 @@ impl Kind {
             Kind::PPrdStatus(_) => Pattern::PPrdStatus,
             Kind::PLineCite(_) => Pattern::PLineCite,
             Kind::POldCoreHold(_) => Pattern::POldCoreHold,
+            Kind::Unexamined { pattern } => pattern,
         }
     }
 
@@ -580,8 +611,6 @@ impl Kind {
             Kind::PDeadCodeUnexamined => "dead-code-unexamined",
             Kind::PUntested => "untested",
             Kind::PUntestedUnexamined => "untested-unexamined",
-            Kind::PLayerViolation => "layer-violation",
-            Kind::PLayerViolationUnexamined => "layer-violation-unexamined",
             Kind::P5TestsAssertEmpty => "tests-assert-empty",
             Kind::P5LivePathStranded => "live-path-stranded",
             Kind::P5LivePathUnexamined(_) => "live-path-unexamined",
@@ -594,6 +623,7 @@ impl Kind {
             Kind::PPrdStatus(kind) => kind.token(),
             Kind::PLineCite(kind) => kind.token(),
             Kind::POldCoreHold(kind) => kind.token(),
+            Kind::Unexamined { .. } => "unexamined",
         }
     }
 
@@ -612,9 +642,8 @@ impl Kind {
             },
             Kind::PDeadCodeUnexamined
             | Kind::PUntestedUnexamined
-            | Kind::PLayerViolationUnexamined => Run,
+            | Kind::Unexamined { .. } => Run,
             Kind::PDeadCode | Kind::PUntested | Kind::PDsSentinel => Line,
-            Kind::PLayerViolation => Path,
             Kind::PTodo(kind) => match kind {
                 PtodoKind::Untracked
                 | PtodoKind::MalformedCite
@@ -673,21 +702,20 @@ impl Kind {
             | Kind::P5TestsAssertEmpty
             | Kind::P5LivePathStranded
             | Kind::PDeadCode
-            | Kind::PUntested
-            | Kind::PLayerViolation => Layout::Bare,
+            | Kind::PUntested => Layout::Bare,
             Kind::P1ProducerOrphan
             | Kind::P1TaskUnexamined(_)
             | Kind::P5LivePathUnexamined(_)
             | Kind::PDeadCodeUnexamined
             | Kind::PUntestedUnexamined
-            | Kind::PLayerViolationUnexamined
             | Kind::PDiag(_)
             | Kind::PDocCover(_)
             | Kind::PDeliveredCheckPath(_)
             | Kind::PManifestCite(_)
             | Kind::PPrdStatus(_)
             | Kind::PLineCite(_)
-            | Kind::POldCoreHold(_) => PREFIXED,
+            | Kind::POldCoreHold(_)
+            | Kind::Unexamined { .. } => PREFIXED,
             Kind::PDsSentinel => PREFIXED_LINE,
             Kind::PTodo(_) => Layout::Prefixed {
                 line: matches!(self.locus(), Locus::Line),
@@ -707,6 +735,36 @@ mod tests {
     /// Every kind with its expected `(pattern, token, locus, layout)`. The
     /// tokens are the summary prefixes the detectors emit, byte for byte.
     fn table() -> Vec<(Kind, Pattern, &'static str, Locus, Layout)> {
+        let mut rows = detector_rows();
+        rows.extend(
+            Pattern::ALL
+                .iter()
+                .filter(|pattern| !UNEXAMINED_RECORD_PATTERNS.contains(pattern))
+                .map(|&pattern| {
+                    (
+                        Kind::Unexamined { pattern },
+                        pattern,
+                        "unexamined",
+                        Locus::Run,
+                        PREFIXED,
+                    )
+                }),
+        );
+        rows
+    }
+
+    /// The patterns whose own kinds record an unexamined detector, so no
+    /// [`Kind::Unexamined`] row exists for them.
+    const UNEXAMINED_RECORD_PATTERNS: [Pattern; 4] = [
+        Pattern::P1TaskUnexamined,
+        Pattern::P5LivePathUnexamined,
+        Pattern::PDeadCodeUnexamined,
+        Pattern::PUntestedUnexamined,
+    ];
+
+    /// [`table`]'s rows a detector emits: all but the dispatcher's
+    /// [`Kind::Unexamined`] row of each pattern.
+    fn detector_rows() -> Vec<(Kind, Pattern, &'static str, Locus, Layout)> {
         use Locus::{Line, Path, Run, Task};
         use Pattern as P;
         vec![
@@ -1019,13 +1077,6 @@ mod tests {
                 PREFIXED,
             ),
             (
-                Kind::PLayerViolationUnexamined,
-                P::PLayerViolationUnexamined,
-                "layer-violation-unexamined",
-                Run,
-                PREFIXED,
-            ),
-            (
                 Kind::P2ConsumerStub,
                 P::P2ConsumerStub,
                 "consumer-stub",
@@ -1074,13 +1125,6 @@ mod tests {
                 Line,
                 Layout::Bare,
             ),
-            (
-                Kind::PLayerViolation,
-                P::PLayerViolation,
-                "layer-violation",
-                Path,
-                Layout::Bare,
-            ),
         ]
     }
 
@@ -1108,7 +1152,7 @@ mod tests {
     #[test]
     fn each_detector_all_is_exactly_its_own_rows() {
         fn rows_of(pattern: Pattern) -> HashSet<Kind> {
-            table()
+            detector_rows()
                 .into_iter()
                 .filter(|row| row.1 == pattern)
                 .map(|row| row.0)
@@ -1160,7 +1204,7 @@ mod tests {
         for pattern in Pattern::ALL {
             assert!(covered.contains(pattern), "no Kind has pattern {pattern:?}");
         }
-        assert_eq!(Pattern::ALL.len(), 23);
+        assert_eq!(Pattern::ALL.len(), 21);
     }
 
     /// A summary numbers its line only when the finding is about a line.

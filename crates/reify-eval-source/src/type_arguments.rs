@@ -10,6 +10,7 @@ use reify_ir::TypeParam;
 
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget};
 use crate::specialisation::Substitution;
+use crate::table_collections::element_written;
 
 /// A type argument of a sub whose target is generic that gives no
 /// definition: the sub instantiates nothing.
@@ -69,7 +70,7 @@ impl<'m> ResolvedSubs<'m> {
             by_sub: HashMap::new(),
         };
         for (sub, module) in subs {
-            let Some(target) = module.sub_target(written_target(sub)) else {
+            let Some(target) = module.sub_target(element_written(sub)) else {
                 continue;
             };
             let resolution = if target.template.type_params.is_empty() {
@@ -140,18 +141,6 @@ impl<'m> ResolvedSubs<'m> {
             }
             Resolution::Unresolved(unresolved) => Err(unresolved),
         })
-    }
-}
-
-/// The name a sub's target is written as: a keyed sub's element, written as
-/// its first type argument, else its written target.
-pub(crate) fn written_target(sub: &SubDecl) -> &str {
-    if sub.keyed_members.is_empty() {
-        return &sub.structure_name;
-    }
-    match sub.type_args.first().map(|element| &element.kind) {
-        Some(TypeExprKind::Named { name, .. }) => name,
-        _ => &sub.structure_name,
     }
 }
 

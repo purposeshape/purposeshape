@@ -9,10 +9,13 @@
 
 mod braces;
 mod braces_let_types;
+mod collection_counts;
+mod count_constraint;
 mod default_roots;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
+mod forall_range;
 mod group;
 mod guard;
 mod inherited_members;
@@ -28,6 +31,7 @@ mod specialisation;
 mod specialisation_reports;
 mod stdlib_modules;
 mod structure_names;
+mod table_collections;
 mod type_arguments;
 mod unit;
 mod unit_content;
@@ -40,9 +44,12 @@ use reify_core::Diagnostic;
 
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionList, Marks};
+pub use forall_range::{CollectionRoot, ForallOver};
 pub use guard::Guard;
 pub use member_kind::MemberKind;
-pub use member_table::{DeclaredType, Member, MemberOrigin, MemberTable, Visibility};
+pub use member_table::{
+    CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
+};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

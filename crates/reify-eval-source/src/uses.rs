@@ -64,8 +64,8 @@ impl Uses {
     }
 
     /// The uses of each member of `members`, of a definition declared in
-    /// `declaring`, at any depth: in a group's branches and in a sub's
-    /// braces.
+    /// `declaring`, at any depth: in a group's branches and in a sub's or a
+    /// keyed entry's braces.
     fn of_members<'p, 'm>(
         &mut self,
         members: &MemberTable,
@@ -96,8 +96,8 @@ impl Uses {
                 }
                 DeclaredType::None | DeclaredType::Written(_) => {}
             }
-            for branch in member.branches.iter().chain(&member.braces) {
-                self.of_members(branch, declaring, modules, names);
+            for held in member.held_tables() {
+                self.of_members(held, declaring, modules, names);
             }
         }
     }

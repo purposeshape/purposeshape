@@ -14,15 +14,15 @@
 //!
 //! For a pin-pin column: P_cr = π²·E·I / L²
 //! The smoke test uses L=0.8m, cross-section 20×20mm, Steel AISI 1045
-//! (E=205 GPa). The P1-tet mesh at nx=ny=8,nz=160 yields ~9.2% error.
+//! (E=205 GPa). The P1-tet mesh at nx=ny=8,nz=160 yields ~9.3% error.
 //!
 //! # Cache-hit contract (§3 + Final-gate)
 //!
-//! `solver::buckling` is deliberately NOT added to `significance_filter::is_opted_in`
-//! (that, plus BucklingResult-shape comparison, is task θ/3457). The cache-hit
-//! signal relies on the generic Final-gate in `engine_eval.rs` (~:2808-2860)
-//! which short-circuits re-dispatch when all inputs AND the output VC are
-//! already `Freshness::Final` from a prior `Engine::eval()` call.
+//! `solver::buckling` is on the `significance_filter::is_opted_in` allowlist,
+//! so a re-dispatched result is compared under that filter's per-field policy
+//! before it invalidates downstream cells. The generic Final-gate in
+//! `engine_eval.rs` short-circuits re-dispatch when all inputs AND the output
+//! VC are already `Freshness::Final` from a prior `Engine::eval()` call.
 //!
 //! # Field-population contract for `pre_stress` (task 4084/α)
 //!
@@ -74,7 +74,10 @@
 //! # reference_load param for critical_load
 //!
 //! The kernel returns a dimensionless multiplier λ (λ × F_applied = P_cr).
-//! The `critical_load(result, reference_load)` helper in solver_buckling.ri
+//! F_applied is the sum of the `PointLoad` forces in `loads`
+//! ([`reference_load`]); a load kind the buckling column does not honour, or
+//! a zero total, is refused, never replaced by a stand-in load. The
+//! `critical_load(result, reference_load)` helper in solver_buckling.ri
 //! takes an explicit `reference_load: Force` param — see design decision DD-1
 //! in .task/plan.json and the non-blocking escalate_info filed at task 3454.
 
@@ -88,13 +91,16 @@ use reify_ir::{
 };
 use reify_solver_elastic::{
     BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic, StressElement,
-    apply_point_load, assembly::test_support::promote_tets_to_p2, recover_nodal_stress_p1,
+    assembly::test_support::promote_tets_to_p2, recover_nodal_stress_p1,
     resample_multi_nodal_to_grid, solve_buckling_kernel, solve_buckling_kernel_p2, tet_volume_p1,
 };
 
+mod column;
+
+use self::column::{ColumnEnd, ColumnMesh};
 use super::stdlib_inputs::{
-    BucklingMode, BucklingOptions, DecodeStdlibInput, InputDecodeError, LoadSpec, decode_loads,
-    read_positional,
+    BucklingMode, BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads,
+    InputDecodeError, LoadPath, LoadSpec, decode_loads, read_positional,
 };
 use crate::arg_acceptance::length_spec;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -108,7 +114,8 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 /// [1] length    : Length             (Value::Scalar { dimension: LENGTH })
 /// [2] width     : Length             (Value::Scalar { dimension: LENGTH })
 /// [3] height    : Length             (Value::Scalar { dimension: LENGTH })
-/// [4] loads     : List<…>            (Value::List; PointLoad forces are summed)
+/// [4] loads     : List<…>            (Value::List; PointLoad forces are summed;
+///                                     another kind, or a zero total, is refused)
 /// [5] supports  : List<…>            (Value::List of FixedSupport StructureInstances)
 /// [6] options   : BucklingOptions    (Value::StructureInstance)
 /// ```
@@ -166,7 +173,7 @@ pub fn solve_buckling_trampoline(
     //
     // Mesh density:
     //   P1: nx=ny=8 — mirrors euler_column_pin_pin.rs (nx=ny=8, nz=160 for the
-    //       20×20×800 mm smoke column), giving the validated 9.2%-error result.
+    //       20×20×800 mm smoke column), giving the validated 9.3%-error result.
     //   P2: nx=ny=2 — coarsen cross-section to nx=2 per DD-3; P2 quadratic
     //       elements resolve bending curvature without fine discretization.
     //       The validated fixed_guided P2 fixture reaches 0.06% at nx=ny=2,nz=32
@@ -189,65 +196,7 @@ pub fn solve_buckling_trampoline(
     let nz: usize = ((lz / cross_elem_size).round() as usize).max(1);
     // Sanity: 20×20×800 mm: P1 → cross=0.005, nz=160 ✓; P2 → cross=0.01, nz=80.
 
-    let nx1 = nx + 1;
-    let ny1 = ny + 1;
-    let nz1 = nz + 1;
-    let n_nodes_p1 = nx1 * ny1 * nz1;
-
-    // Node linearisation: (k, j, i) — matches euler_column_pin_pin.rs
-    let node_id = |i: usize, j: usize, k: usize| -> usize { k * nx1 * ny1 + j * nx1 + i };
-    let node_xyz = |i: usize, j: usize, k: usize| -> [f64; 3] {
-        [
-            i as f64 * lx / nx as f64,
-            j as f64 * ly / ny as f64,
-            k as f64 * lz / nz as f64,
-        ]
-    };
-
-    let mut nodes = Vec::with_capacity(n_nodes_p1);
-    for k in 0..nz1 {
-        for j in 0..ny1 {
-            for i in 0..nx1 {
-                nodes.push(node_xyz(i, j, k));
-            }
-        }
-    }
-
-    // Six-tet long-diagonal brick decomposition (same as euler_column_pin_pin.rs)
-    const TET_SPLITS: [[usize; 4]; 6] = [
-        [0, 1, 2, 6],
-        [0, 2, 3, 6],
-        [0, 3, 7, 6],
-        [0, 7, 4, 6],
-        [0, 4, 5, 6],
-        [0, 5, 1, 6],
-    ];
-
-    let mut tets: Vec<[usize; 4]> = Vec::with_capacity(nx * ny * nz * 6);
-    for k in 0..nz {
-        for j in 0..ny {
-            for i in 0..nx {
-                let corner = [
-                    node_id(i, j, k),
-                    node_id(i + 1, j, k),
-                    node_id(i + 1, j + 1, k),
-                    node_id(i, j + 1, k),
-                    node_id(i, j, k + 1),
-                    node_id(i + 1, j, k + 1),
-                    node_id(i + 1, j + 1, k + 1),
-                    node_id(i, j + 1, k + 1),
-                ];
-                for split in TET_SPLITS {
-                    tets.push([
-                        corner[split[0]],
-                        corner[split[1]],
-                        corner[split[2]],
-                        corner[split[3]],
-                    ]);
-                }
-            }
-        }
-    }
+    let column = ColumnMesh::new([lx, ly, lz], [nx, ny, nz]);
 
     let opts = BucklingKernelOptions {
         n_modes: options.n_modes,
@@ -259,62 +208,60 @@ pub fn solve_buckling_trampoline(
 
     // ── (6/7/8) BCs + load + kernel — branched on element_order ──────────────
     //
-    // P1 branch: node_id-based BCs + load + solve_buckling_kernel (bit-identical
-    //   to the pre-dispatch code path — zero regression on P1 results).
+    // P1 branch: end-face BCs + end-face traction load + solve_buckling_kernel.
     //
     // P2 branch: promote P1 mesh to P2 via promote_tets_to_p2, then build
     //   coordinate-based BCs over nodes_p2 (catches corner + edge-midpoint nodes
-    //   on end faces — DD-4), load on top-face corner nodes, call
-    //   solve_buckling_kernel_p2. pre_stress resampling reuses the P1 corner
-    //   mesh (DD-5): corners are the first n_p1 entries of nodes_p2.
+    //   on end faces — DD-4), load the top-face corner nodes with the corner
+    //   mesh's traction shares, call solve_buckling_kernel_p2. pre_stress
+    //   resampling reuses the P1 corner mesh (DD-5): corners are the first
+    //   n_p1 entries of nodes_p2.
     let kernel_result;
     let nodes_p2_storage: Vec<[f64; 3]>; // populated only in P2 branch; uninit in P1 path
-    let active_nodes: &[[f64; 3]]; // borrows nodes (P1) or nodes_p2_storage (P2)
+    let active_nodes: &[[f64; 3]]; // borrows column.nodes() (P1) or nodes_p2_storage (P2)
 
     match element_order {
         ElementOrder::P1 => {
-            // ── P1: BCs via node_id (unchanged) ──────────────────────────────
+            // ── P1: lateral clamp on both end faces + one axial anchor ───────
             let mut bcs: Vec<DirichletBc> = Vec::new();
-            for k_face in [0usize, nz] {
-                for j in 0..=ny {
-                    for i in 0..=nx {
-                        let n = node_id(i, j, k_face);
-                        bcs.push(DirichletBc {
-                            dof: 3 * n,
-                            value: 0.0,
-                        }); // u_x
-                        bcs.push(DirichletBc {
-                            dof: 3 * n + 1,
-                            value: 0.0,
-                        }); // u_y
-                    }
+            for end in [ColumnEnd::Bottom, ColumnEnd::Top] {
+                for n in column.end_face_nodes(end) {
+                    bcs.push(DirichletBc {
+                        dof: 3 * n,
+                        value: 0.0,
+                    }); // u_x
+                    bcs.push(DirichletBc {
+                        dof: 3 * n + 1,
+                        value: 0.0,
+                    }); // u_y
                 }
             }
-            let anchor = node_id(0, 0, 0);
+            let anchor = column.origin_node();
             bcs.push(DirichletBc {
                 dof: 3 * anchor + 2,
                 value: 0.0,
             }); // u_z
 
-            // ── P1: load — distribute across top-face nodes ───────────────────
-            let n_top = (nx + 1) * (ny + 1);
-            let mut f = vec![0.0f64; 3 * n_nodes_p1];
-            for j in 0..=ny {
-                for i in 0..=nx {
-                    let n = node_id(i, j, nz);
-                    apply_point_load(&mut f, n, [0.0, 0.0, -total_load / n_top as f64]);
-                }
-            }
+            // ── P1: load — the end-face traction of the total load ────────────
+            let f = column.end_load(total_load);
 
-            kernel_result = solve_buckling_kernel(&nodes, &tets, &mat, &bcs, &f, &[], opts);
-            active_nodes = &nodes; // borrow directly — no clone needed (P1 active mesh == nodes)
+            kernel_result =
+                solve_buckling_kernel(column.nodes(), column.tets(), &mat, &bcs, &f, &[], opts);
+            active_nodes = column.nodes(); // borrow directly — no clone needed (P1 active mesh == column.nodes())
         }
 
         ElementOrder::P2 => {
             // ── P2: promote P1 mesh to 10-node quadratic tets ────────────────
-            let (promoted, tets_p2) = promote_tets_to_p2(&nodes, &tets);
+            let (promoted, tets_p2) = promote_tets_to_p2(column.nodes(), column.tets());
             nodes_p2_storage = promoted; // move into outer-scope slot; active_nodes borrows it below
             let n_nodes_p2 = nodes_p2_storage.len();
+            // The axial anchor, the end load and the DD-5 pre-stress slice all
+            // address the P1 corners by their column ids.
+            debug_assert_eq!(
+                &nodes_p2_storage[..column.nodes().len()],
+                column.nodes(),
+                "promote_tets_to_p2 must keep the P1 corners first, unchanged"
+            );
 
             // ── P2: BCs by COORDINATE over nodes_p2_storage (catches corner +
             //   midpoints on both end faces — DD-4).
@@ -333,21 +280,17 @@ pub fn solve_buckling_trampoline(
                     }); // u_y
                 }
             }
-            // Axial anchor at node 0 (= P1 corner (0,0,0), preserved in P2 mesh).
-            bcs.push(DirichletBc { dof: 2, value: 0.0 }); // u_z at node 0
+            // Axial anchor at the column origin (a P1 corner, id preserved in P2 mesh).
+            bcs.push(DirichletBc {
+                dof: 3 * column.origin_node() + 2,
+                value: 0.0,
+            }); // u_z at the origin node
 
-            // ── P2: load on top-face CORNER nodes (via node_id over nx=2 grid) ─
-            // These are P1 indices (first n_p1 entries of nodes_p2_storage), still
-            // valid in the promoted mesh.  Loading corners only matches the validated
-            // fixed_guided P2 fixture; the eigenvalue normalises by total load.
-            let n_top = (nx + 1) * (ny + 1);
-            let mut f = vec![0.0f64; 3 * n_nodes_p2];
-            for j in 0..=ny {
-                for i in 0..=nx {
-                    let n = node_id(i, j, nz);
-                    apply_point_load(&mut f, n, [0.0, 0.0, -total_load / n_top as f64]);
-                }
-            }
+            // ── P2: load on top-face CORNER nodes only ───────────────────────
+            // The corner mesh's traction shares, zero-extended over the midside
+            // nodes: corner ids are the first n_p1 entries of nodes_p2_storage.
+            let mut f = column.end_load(total_load);
+            f.resize(3 * n_nodes_p2, 0.0);
 
             kernel_result =
                 solve_buckling_kernel_p2(&nodes_p2_storage, &tets_p2, &mat, &bcs, &f, &[], opts);
@@ -380,9 +323,9 @@ pub fn solve_buckling_trampoline(
 
     // ── (10a) Resample pre_stress displacement + stress onto Regular3D grid ─────
     //
-    // For P1: resampling uses (nodes, tets) — unchanged.
-    // For P2 (DD-5): reuse the P1 corner mesh (nodes, tets) with corner-subset
-    //   displacement pre_stress_displacement[..3*n_p1]. Corners are the first
+    // For P1: resampling uses (column.nodes(), column.tets()) — unchanged.
+    // For P2 (DD-5): reuse the P1 corner mesh (column.nodes(), column.tets())
+    //   with corner-subset displacement pre_stress_displacement[..3*n_p1]. Corners are the first
     //   n_p1 entries of nodes_p2 (promote_tets_to_p2 preserves corner indices).
     //   Per-element stress count == n_tets (promotion keeps tet count).
     //
@@ -395,16 +338,22 @@ pub fn solve_buckling_trampoline(
 
     // Corner-subset displacement: for P1 this is the full array; for P2 we take
     // the first 3*n_p1 entries (the corner-node displacements).
-    let n_corner_nodes = n_nodes_p1;
+    let n_corner_nodes = column.nodes().len();
     let ps_disp_corner = &kernel_result.pre_stress_displacement[..3 * n_corner_nodes];
 
     // Recover nodal stress from per-element tensors (volume-weighted average).
-    // Uses the P1 corner (nodes, tets) for both P1 and P2 (DD-5).
-    let ps_stress_elements: Vec<StressElement> = tets
+    // Uses the P1 corner (column.nodes(), column.tets()) for both P1 and P2 (DD-5).
+    let ps_stress_elements: Vec<StressElement> = column
+        .tets()
         .iter()
         .enumerate()
         .map(|(e, tet)| {
-            let phys4 = [nodes[tet[0]], nodes[tet[1]], nodes[tet[2]], nodes[tet[3]]];
+            let phys4 = [
+                column.nodes()[tet[0]],
+                column.nodes()[tet[1]],
+                column.nodes()[tet[2]],
+                column.nodes()[tet[3]],
+            ];
             StressElement {
                 connectivity: tet.as_slice(),
                 stress: kernel_result.pre_stress_per_element[e],
@@ -423,8 +372,8 @@ pub fn solve_buckling_trampoline(
     // This halves the O(grid·elems) point-location cost vs. two separate calls —
     // important for buckling (~13k grid points × 61k tets).
     let mut sampled = resample_multi_nodal_to_grid(
-        &nodes,
-        &tets,
+        column.nodes(),
+        column.tets(),
         &[
             (ps_disp_corner, 3, "displacement"),
             (&ps_nodal_stress_flat, 9, "stress"),
@@ -660,35 +609,40 @@ fn read_buckling_inputs(value_inputs: &[Value]) -> Result<BucklingInputs, InputD
         length: read_positional(&value_inputs[1], "length", &length_spec())?,
         width: read_positional(&value_inputs[2], "width", &length_spec())?,
         height: read_positional(&value_inputs[3], "height", &length_spec())?,
-        total_load: total_point_load(&value_inputs[4])?,
+        total_load: reference_load(&value_inputs[4])?,
     })
 }
 
-/// Sum the `force` of every `PointLoad` the `loads` list decodes to; other
-/// load kinds do not contribute. Falls back to 1.0 N when the total is zero.
-fn total_point_load(val: &Value) -> Result<f64, InputDecodeError> {
-    let total: f64 = decode_loads(val)?
+/// The load λ scales: the sum of the `PointLoad` forces the `loads` list
+/// decodes to on the buckling column, which refuses every other kind. A zero
+/// total has no meaningful λ, so it is refused, unless a load was omitted as
+/// unresolved: that load may yet make the total non-zero, so the zero is
+/// `Unresolved`, the quiet failure of decision 2.
+fn reference_load(val: &Value) -> Result<f64, InputDecodeError> {
+    let DecodedLoads { loads, omitted } = decode_loads(val, LoadPath::BucklingColumn)?;
+    let total: f64 = loads
         .iter()
         .map(|load| match load {
             LoadSpec::Point(point) => point.force,
-            LoadSpec::Pressure(_) | LoadSpec::Gravity(_) => 0.0,
+            LoadSpec::Pressure(_) | LoadSpec::Gravity(_) => unreachable!(
+                "the BucklingColumn row of stdlib_inputs::loads::honoured_kind refuses \
+                 PressureLoad and Gravity; a row that honours one must apply it here"
+            ),
         })
         .sum();
-    // Guard: fall back to 1.0 N when no load magnitude was extracted.
-    //
-    // This is intentionally chosen as a non-zero sentinel, NOT an arbitrary
-    // default.  The kernel returns a dimensionless multiplier λ such that
-    // P_cr = λ × F_applied.  With F_applied = 1 N, the eigenvalue itself equals
-    // P_cr in Newtons — the same convention used by euler_column_pin_pin.rs.
-    //
-    // Risk: a genuinely zero or mis-shaped load list (e.g., structs with no
-    // "force" field) silently receives this sentinel rather than surfacing an
-    // error.  The critical_load helper in solver_buckling.ri requires the caller
-    // to supply an explicit reference_load precisely because the trampoline does
-    // not store the applied load in the result — so incorrect load extraction
-    // will produce a plausible-but-wrong critical load rather than a crash.
-    // Diagnostic emission for this case is deferred to task θ/3457.
-    Ok(if total == 0.0 { 1.0 } else { total })
+    if total != 0.0 {
+        return Ok(total);
+    }
+    Err(if omitted > 0 {
+        InputDecodeError::new("loads", None, DecodeFailure::Unresolved)
+    } else {
+        InputDecodeError::wrong_shape(
+            "loads",
+            None,
+            "a non-zero total PointLoad force",
+            "0 N".to_string(),
+        )
+    })
 }
 
 // ── Persistent-cache value bridge (task #3459 step-4) ────────────────────────
@@ -1306,7 +1260,7 @@ mod tests {
         );
     }
 
-    // ── task 6922 γ1: loads read through fea_loads; malformed inputs fail ─────
+    // ── task 6922 γ1: loads read through stdlib_inputs::loads; malformed inputs fail
 
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::stdlib_inputs::test_support::{
@@ -1321,34 +1275,119 @@ mod tests {
         crate::compute_targets::stdlib_inputs::test_support::point_load(force, down())
     }
 
-    /// Pressure and Gravity contribute nothing: honouring them is #7081's,
-    /// refusing them on buckling #5802's.
     #[test]
-    fn total_point_load_sums_bare_and_force_dimensioned_point_loads_only() {
+    fn reference_load_sums_point_load_forces() {
         let loads = Value::List(vec![
-            point_load(Value::Real(600.0)),
+            point_load(scalar(600.0, DimensionVector::FORCE)),
             point_load(scalar(400.0, DimensionVector::FORCE)),
-            gravity_load(scalar(9.8, DimensionVector::ACCELERATION), down()),
-            pressure_load(
-                Value::Real(5.0e6),
-                named_target("x_max"),
-                normal_pressure_direction(),
-            ),
         ]);
-        assert_eq!(
-            super::total_point_load(&loads),
-            Ok(1000.0),
-            "only PointLoad forces sum, in either spelling"
-        );
+        assert_eq!(super::reference_load(&loads), Ok(1000.0));
     }
 
+    /// `solve_buckling_trampoline` on `buckling_inputs` with `loads` at [4]
+    /// and declared-default options at [6], so any failure is the loads'.
+    fn buckling_outcome(loads: Vec<Value>) -> ComputeOutcome {
+        let mut inputs = buckling_inputs();
+        inputs[4] = Value::List(loads);
+        inputs[6] = reify_test_support::stdlib_defaults::stdlib_default_instance("BucklingOptions");
+        super::solve_buckling_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// Buckling does not honour a PressureLoad or a Gravity load yet, so it
+    /// refuses each, alone or beside a PointLoad it does honour, naming the
+    /// live owner, never summing it as zero force.
     #[test]
-    fn total_point_load_keeps_the_unit_sentinel_for_an_empty_or_zero_total() {
-        assert_eq!(super::total_point_load(&Value::List(vec![])), Ok(1.0));
-        assert_eq!(
-            super::total_point_load(&Value::List(vec![point_load(Value::Real(0.0))])),
-            Ok(1.0)
-        );
+    fn buckling_refuses_a_load_kind_it_cannot_honour_naming_its_owner() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use crate::compute_targets::stdlib_inputs::{HonourOwner, LoadPath, decode_loads};
+        let refused = [
+            (
+                "Gravity",
+                gravity_load(scalar(9.8, DimensionVector::ACCELERATION), down()),
+            ),
+            (
+                "PressureLoad",
+                pressure_load(
+                    scalar(5.0e6, DimensionVector::PRESSURE),
+                    named_target("x_max"),
+                    normal_pressure_direction(),
+                ),
+            ),
+        ];
+        for (kind, load) in refused {
+            let alone = vec![load.clone()];
+            let beside_a_point_load =
+                vec![point_load(scalar(1000.0, DimensionVector::FORCE)), load];
+            for loads in [alone, beside_a_point_load] {
+                let decoded = decode_loads(&Value::List(loads.clone()), LoadPath::BucklingColumn);
+                assert!(
+                    matches!(
+                        &decoded,
+                        Err(InputDecodeError {
+                            failure: DecodeFailure::UnsupportedKind {
+                                owner: Some(HonourOwner { task: 7081, .. }),
+                                ..
+                            },
+                            ..
+                        })
+                    ),
+                    "{kind} must be refused naming #7081, got {decoded:?}"
+                );
+                let outcome = buckling_outcome(loads);
+                let diagnostic = assert_one_coded_error(
+                    &outcome,
+                    reify_core::DiagnosticCode::FeaLoadKindUnsupported,
+                    kind,
+                );
+                assert!(
+                    diagnostic.message.contains("#7081"),
+                    "{kind}: the message cites the owner: {:?}",
+                    diagnostic.message
+                );
+            }
+        }
+    }
+
+    /// λ scales the applied load, so a zero reference load has no meaningful
+    /// λ: an empty `loads` list, or a zero total, is refused rather than
+    /// solved against a phantom load.
+    #[test]
+    fn buckling_refuses_a_zero_reference_load() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for loads in [
+            vec![],
+            vec![point_load(scalar(0.0, DimensionVector::FORCE))],
+        ] {
+            assert_one_coded_error(
+                &buckling_outcome(loads),
+                reify_core::DiagnosticCode::ComputeInputMalformed,
+                "loads",
+            );
+        }
+    }
+
+    /// Decision 2: an unresolved load is omitted quietly, and when the loads
+    /// that did resolve sum to zero (none at all, or a zero beside it) the
+    /// solve fails with no diagnostic rather than erroring on a transient.
+    #[test]
+    fn buckling_with_an_unresolved_load_and_a_zero_total_fails_quietly() {
+        for loads in [
+            vec![point_load(Value::Undef)],
+            vec![
+                point_load(Value::Undef),
+                point_load(scalar(0.0, DimensionVector::FORCE)),
+            ],
+        ] {
+            crate::compute_targets::stdlib_inputs::test_support::assert_quiet_failure(
+                &buckling_outcome(loads),
+            );
+        }
     }
 
     /// S15 γ (task 8683): no solver supports a `TractionLoad`, so buckling
@@ -1358,7 +1397,7 @@ mod tests {
         use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
         let mut inputs = buckling_inputs();
         inputs[4] = Value::List(vec![
-            point_load(Value::Real(1000.0)),
+            point_load(scalar(1000.0, DimensionVector::FORCE)),
             structure(
                 "TractionLoad",
                 vec![
@@ -1374,16 +1413,21 @@ mod tests {
             None,
             &CancellationHandle::new(),
         );
-        assert_one_coded_error(
+        let diagnostic = assert_one_coded_error(
             &outcome,
             reify_core::DiagnosticCode::FeaLoadKindUnsupported,
             "TractionLoad",
         );
+        assert!(
+            diagnostic.message.contains("#5800"),
+            "the message cites the owner: {:?}",
+            diagnostic.message
+        );
     }
 
     #[test]
-    fn total_point_load_rejects_a_non_list_and_a_wrong_dimension_force() {
-        let non_list = super::total_point_load(&Value::Real(1.0));
+    fn reference_load_rejects_a_non_list_and_a_wrong_dimension_force() {
+        let non_list = super::reference_load(&Value::Real(1.0));
         assert!(
             matches!(
                 non_list,
@@ -1396,7 +1440,7 @@ mod tests {
             "a non-List loads value must be a WrongShape at loads, got {non_list:?}"
         );
         let length_force = point_load(scalar(2.0, DimensionVector::LENGTH));
-        let wrong = super::total_point_load(&Value::List(vec![length_force]));
+        let wrong = super::reference_load(&Value::List(vec![length_force]));
         assert!(
             matches!(
                 &wrong,
@@ -1422,7 +1466,7 @@ mod tests {
             len(0.8),
             len(0.02),
             len(0.02),
-            Value::List(vec![point_load(Value::Real(1000.0))]),
+            Value::List(vec![point_load(scalar(1000.0, DimensionVector::FORCE))]),
             Value::List(vec![]),
             Value::Undef,
         ]

@@ -11,6 +11,11 @@
 //! [`crate::presence`], a description of its own. The second is
 //! `type-argument-unresolved`: a sub whose target is generic and one of
 //! whose type arguments gives no definition, so it instantiates nothing.
+//!
+//! A list collection's count answers a code of its own where the collection
+//! is present but its count is not given (`count-not-given`), is given by
+//! more than one count constraint (`count-given-more-than-once`), or is
+//! negative (`count-negative`): D13 item 2.
 
 use reify_eval_core::Hash128;
 use reify_eval_source::{MemberKind, UnresolvedTypeArgument};
@@ -27,6 +32,7 @@ pub enum InstanceFailure {
     },
     NotBuilt(Unbuilt),
     TypeArgumentUnresolved(UnresolvedTypeArgument),
+    Count(CountFailure),
 }
 
 impl InstanceFailure {
@@ -36,12 +42,26 @@ impl InstanceFailure {
                 "no-kind-supplied"
             }
             InstanceFailure::TypeArgumentUnresolved(_) => "type-argument-unresolved",
+            InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
+            InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
+            InstanceFailure::Count(CountFailure::Negative) => "count-negative",
         }
     }
 
     pub(crate) fn content(&self) -> Hash128 {
         content_of(self)
     }
+}
+
+/// Why a present list collection has no count of its elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CountFailure {
+    /// Its one count constraint is absent: the guard it is under is false.
+    NotGiven,
+    /// More than one count constraint is written for it.
+    GivenMoreThanOnce,
+    /// Its count is negative.
+    Negative,
 }
 
 /// What a cell's unit may ask that no kind of this crate evaluates yet,
@@ -56,25 +76,26 @@ pub enum Unbuilt {
     UserFunction,
     /// `undetermined`, `constrained` or `partially_determined` (#10661).
     StateTest,
-    /// A selector, or a node typed geometry, feature or selector (#10611).
+    /// A selector, or a node typed geometry, feature or selector, a
+    /// parameter read into its instance's value included (#10611).
     SelectorOrGeometry,
-    /// A purpose's reflective query on its subject (#10657).
+    /// A purpose's reflective query on its subject, or the reflective list
+    /// of cells the old engine expands one to (#10657).
     PurposeReflection,
-    /// A reflective list of cells (#10650).
-    ReflectiveList,
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
-    /// `children`, `members` or `descendants` (#10650).
-    StructuralQuery,
-    /// An instance read as a value (#10650).
+    /// An instance read as a value where no `as-value` is read: a read the
+    /// second output's walk did not type as an instance, such as one of a
+    /// match arm's cluster (#10648); or an argument the arguments verdict
+    /// judges whose member is an instance.
     InstanceAsValue,
     /// A read through a binder (#10652).
     ReadThroughBinder,
-    /// A step that opens a cell's value as an instance (#10652).
+    /// A step that opens a cell's value as an instance, or a member read on
+    /// a structure value that the second output's walk did not type
+    /// (#10652).
     OpeningAValue,
-    /// A step to an element of a collection (#10649).
-    ElementStep,
     /// The unknown an `auto` argument stands for (#10655, #10656).
     ArgumentUnknown,
     /// Something a sub's declarer wrote for it that the second output built

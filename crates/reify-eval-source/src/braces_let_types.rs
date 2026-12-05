@@ -132,6 +132,7 @@ pub(crate) fn of<'d>(
                     lets: &typed_so_far,
                     writer,
                 },
+                element: None,
                 text: braces.text,
             };
             let compiled = scope.compile(&lets[at].binding.value, None, diagnostics);

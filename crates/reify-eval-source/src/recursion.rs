@@ -5,10 +5,10 @@
 //! Only that case is built. The existing compile's further checks of a
 //! guarded recursion (termination.rs: that its guard reads an `Int` or `Bool`
 //! parameter, and that the sub's arguments decrement it) are not, and
-//! collections are not edges here (ι, #10649). A generic's sub is written
-//! once but is an edge of the generic and of each specialisation; a
-//! specialisation's report of a sub its generic, or another specialisation,
-//! already reported is dropped by `specialisation_reports`.
+//! collections are not edges here. A generic's sub is written once but is
+//! an edge of the generic and of each specialisation; a specialisation's
+//! report of a sub its generic, or another specialisation, already reported
+//! is dropped by `specialisation_reports`.
 
 use std::collections::{HashMap, HashSet};
 

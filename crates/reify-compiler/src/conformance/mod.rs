@@ -1,5 +1,11 @@
 pub(super) mod checker;
-use checker::*;
+use checker::{
+    check_phase_build_available_defaults_map, check_phase_check_members_against_requirements,
+    check_phase_collect_trait_bounds, check_phase_inject_defaults,
+    check_phase_pre_register_default_types, check_phase_resolve_assoc_fns,
+    check_phase_resolve_assoc_types, check_phase_resolve_structure_members,
+    collect_structure_assoc_fn_sigs, collect_structure_assoc_type_bindings,
+};
 
 mod realization_let_env;
 use realization_let_env::RealizationLetEnv;
@@ -7,12 +13,26 @@ use realization_let_env::RealizationLetEnv;
 pub(super) mod sub_component_validation;
 pub(crate) use sub_component_validation::check_sub_structure_existence;
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity, SourceSpan, Type,
+};
+use reify_ir::{CompiledExpr, CompiledExprKind};
+
 use crate::ambient_defaults::AmbientDefaults;
+use crate::entity::{EntityDefRef, satisfies_trait_bound, trait_satisfies};
 use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
 use crate::rejected_param_defaults::RejectedParamDefaults;
+use crate::scope::CompilationScope;
 use crate::type_acceptance::{ArgVerdict, ParamFamily, conformance_accepts};
-use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use crate::type_resolution::TypeAliasRegistry;
+use crate::types::{
+    CompiledAssocFn, CompiledAssocType, CompiledConstraint, CompiledTrait, DefaultKind,
+    RequirementKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
+};
+use crate::units::is_geometry_function;
 
 /// Severity of struct-constructor field-conformance diagnostics: **`Error`**.
 ///
@@ -1173,6 +1193,7 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
 }
 
 /// The fix hint an [`emit_arg_type_mismatch`] rejection appends, if any.
+/// [`emit_quantity_conflict`] asks it too, for a rank-0 `Tensor`'s quantity slot.
 ///
 /// Gated per family, never appended unconditionally: the emitter is shared with
 /// the `Bool` / `Int` / `String` / dimensionless `Real` families task 5465
@@ -1368,6 +1389,9 @@ fn emit_wrapper_shape_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut Wal
 
 /// Emit [`DiagnosticCode::ArgTypeMismatch`] for an [`ArgVerdict::QuantityConflict`]. The
 /// message names "the compared shape": under wrapper recursion that is the inner type.
+///
+/// A rank-0 `Tensor` is a single scalar slot, so there the message appends the hint
+/// [`arg_type_mismatch_hint`] gives that scalar slot.
 fn emit_quantity_conflict(
     param_type: &Type,
     arg_ty: &Type,
@@ -1375,21 +1399,27 @@ fn emit_quantity_conflict(
     arg_quantity: &Type,
     ctx: &mut WalkCtx<'_>,
 ) {
+    let mut message = format!(
+        "argument '{}' has quantity '{}' but param '{}' requires quantity '{}' \
+         (the compared shape '{}' is otherwise accepted at '{}'; only the quantity \
+         slot disagrees)",
+        ctx.arg_name, arg_quantity, ctx.arg_name, param_quantity, arg_ty, param_type,
+    );
+    let hint = match param_type {
+        Type::Tensor { rank: 0, .. } => arg_type_mismatch_hint(param_quantity, arg_ty),
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        message.push_str("; ");
+        message.push_str(&hint);
+    }
     ctx.diagnostics.push(
-        diag_at(
-            ctx.severity,
-            format!(
-                "argument '{}' has quantity '{}' but param '{}' requires quantity '{}' \
-                 (the compared shape '{}' is otherwise accepted at '{}'; only the quantity \
-                 slot disagrees)",
-                ctx.arg_name, arg_quantity, ctx.arg_name, param_quantity, arg_ty, param_type,
-            ),
-        )
-        .with_code(DiagnosticCode::ArgTypeMismatch)
-        .with_label(DiagnosticLabel::new(
-            ctx.span,
-            format!("quantity mismatch: expected '{param_quantity}', got '{arg_quantity}'"),
-        )),
+        diag_at(ctx.severity, message)
+            .with_code(DiagnosticCode::ArgTypeMismatch)
+            .with_label(DiagnosticLabel::new(
+                ctx.span,
+                format!("quantity mismatch: expected '{param_quantity}', got '{arg_quantity}'"),
+            )),
     );
 }
 
@@ -1732,6 +1762,12 @@ mod tests {
     use crate::compile_builder::names_phase::build_resolution_names;
     use crate::compile_builder::pre_pass::collect_decl_refs;
     use crate::compile_builder::traits_phase::phase_traits;
+
+    use reify_core::{ContentHash, ValueCellId};
+    use reify_ir::{CompiledFunction, ResolvedFunction, Value};
+
+    use super::checker::resolve_let_advertised_type;
+    use crate::types::{CompiledPort, EntityKind, Visibility};
 
     /// Everything one `check_trait_conformance` call produced for its conformer.
     ///
@@ -4160,7 +4196,7 @@ mod tests {
     /// Pinned separately from (a-i) because a rule that compared only one side
     /// against `None` would pass (a-i) and fail here. Together they pin that
     /// [`crate::type_acceptance::quantity_verdict`] requires BOTH sides to name a dimension —
-    /// which is also how the `is_numeric_placeholder_leaf` unknown-ness fence
+    /// which is also how the `is_numeric_scalar_leaf` unknown-ness fence
     /// (D4-5) survives at these arms.
     #[test]
     fn dimensioned_quantity_param_accepts_generic_vector_arg() {
@@ -4697,9 +4733,10 @@ mod tests {
 
     /// A minimal declared-enum table for the two erasure-symmetry probes below.
     ///
-    /// Only `EnumDef::name` is load-bearing here — [`base_enum_name`]'s
-    /// membership test is what distinguishes an applied ENUM from an applied
-    /// generic STRUCTURE (`Coupling<T>`), and it reads nothing else.
+    /// Only `EnumDef::name` is load-bearing here —
+    /// [`crate::type_compat::base_enum_name`]'s membership test is what
+    /// distinguishes an applied ENUM from an applied generic STRUCTURE
+    /// (`Coupling<T>`), and it reads nothing else.
     fn enum_table(names: &[&str]) -> Vec<reify_ir::EnumDef> {
         names
             .iter()
@@ -4732,9 +4769,10 @@ mod tests {
     /// before `Type::Enum(_)` was promoted, and the first cut of family 4 made
     /// it a spurious `ArgTypeMismatch` because `enum_payload_compatible` matches
     /// only a bare `Type::Enum` on the supplied side. Routing both sides through
-    /// [`base_enum_name`] restored the acceptance symmetrically. `Severity` here
-    /// is `Error` (this entry point is the fn-call path), which is exactly why
-    /// the false positive mattered: it failed the compile rather than warning.
+    /// [`crate::type_compat::base_enum_name`] restored the acceptance
+    /// symmetrically. `Severity` here is `Error` (this entry point is the
+    /// fn-call path), which is exactly why the false positive mattered: it
+    /// failed the compile rather than warning.
     #[test]
     fn enum_param_accepts_applied_enum_arg_of_same_base() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
@@ -4825,9 +4863,9 @@ mod tests {
         );
     }
 
-    /// Fence on [`base_enum_name`]'s `enum_defs` membership test at THIS arm: an
-    /// applied generic STRUCTURE (`Coupling<T>`) is spelled `Type::Applied` too,
-    /// and must NOT be treated as an enum.
+    /// Fence on [`crate::type_compat::base_enum_name`]'s `enum_defs` membership
+    /// test at THIS arm: an applied generic STRUCTURE (`Coupling<T>`) is spelled
+    /// `Type::Applied` too, and must NOT be treated as an enum.
     ///
     /// With "Coupling" absent from the enum table both sides resolve to `None`,
     /// so the leaf falls through to `general_leaf_param_family_is_validated`,

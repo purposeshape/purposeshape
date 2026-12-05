@@ -242,16 +242,17 @@ fn needed(missing: Vec<(ValueCellId, Ref)>) -> Vec<Needed> {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::DimensionVector;
+    use reify_core::{DimensionVector, PathElement, PathName};
     use reify_eval_core::Ref;
-    use reify_eval_source::Unit;
+    use reify_eval_source::{InstanceQuery, Unit};
     use reify_ir::Value;
 
     use super::{Next, Rounds};
     use crate::core_seam::Answered;
-    use crate::declarations::{INSTANCE, WRITER};
+    use crate::declarations::{ELEMENT, INSTANCE, WRITER};
     use crate::failure::Unbuilt;
-    use crate::test_support::{argument_unit, compiled, member_step, member_unit};
+    use crate::step_map;
+    use crate::test_support::{argument_unit, compiled, forall_unit, member_step, member_unit};
 
     /// The core ref of a read rooted at `binding`, through members `steps`.
     fn through(binding: &str, steps: &[&str]) -> Ref {
@@ -443,13 +444,6 @@ mod tests {
                          let a0 = vents[0].area  \
                          let untaken = if flag then present(self.s) else false }\n";
 
-    /// How `R.<member>` ends, every read answered `true`.
-    fn read_end(member: &str) -> Next {
-        let definitions = compiled(READS);
-        let unit = member_unit(&definitions, "R", member).clone();
-        driven(&unit, |_| Answered::Value(Value::Bool(true))).0
-    }
-
     fn unsupplied(end: Next) -> Unbuilt {
         match end {
             Next::Unsupplied(unbuilt) => unbuilt,
@@ -466,13 +460,53 @@ mod tests {
     }
 
     #[test]
-    fn a_structural_query_is_not_built() {
-        assert_eq!(unsupplied(read_end("n")), Unbuilt::StructuralQuery);
+    fn a_structural_query_reads_its_list_as_a_cell() {
+        let definitions = compiled(READS);
+        let children = Value::List(vec![Value::Bool(true); 3]);
+        let (end, needs) = driven(member_unit(&definitions, "R", "n"), |_| {
+            Answered::Value(children.clone())
+        });
+        assert_eq!(
+            needs,
+            [vec![Ref::binding(INSTANCE).step(
+                step_map::structural_query(InstanceQuery::Children)
+            )]]
+        );
+        assert_eq!(finished(end), Value::Int(3));
+    }
+
+    const ELEMENTS: &str = "structure def Vent { param w : Length = 2mm }\n\
+                            structure def E { sub vents : List<Vent>  \
+                            constraint vents.count == 3  \
+                            let a2 = vents[2].w  \
+                            let c = vents.count  \
+                            forall v in vents : constraint v.w > 5mm }\n";
+
+    /// The refs the first round of `unit` needs.
+    fn first_needs(unit: &Unit) -> Vec<Ref> {
+        let (_, needs) = driven(unit, |_| Answered::Absent);
+        needs.into_iter().next().unwrap_or_default()
     }
 
     #[test]
-    fn an_element_step_is_not_built() {
-        assert_eq!(unsupplied(read_end("a0")), Unbuilt::ElementStep);
+    fn an_element_a_count_and_a_forall_blocks_element_are_refs() {
+        let definitions = compiled(ELEMENTS);
+        let vents = PathName::new("vents").expect("an identifier");
+        assert_eq!(
+            first_needs(member_unit(&definitions, "E", "a2")),
+            [Ref::binding(INSTANCE)
+                .step(member_step("vents"))
+                .step(step_map::element(&PathElement::Index(2)))
+                .step(member_step("w"))]
+        );
+        assert_eq!(
+            first_needs(member_unit(&definitions, "E", "c")),
+            [Ref::binding(INSTANCE).step(step_map::count(&vents))]
+        );
+        assert_eq!(
+            first_needs(forall_unit(&definitions, "E")),
+            [Ref::binding(ELEMENT).step(member_step("w"))]
+        );
     }
 
     #[test]
