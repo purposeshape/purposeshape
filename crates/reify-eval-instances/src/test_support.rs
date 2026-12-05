@@ -10,6 +10,8 @@ use reify_eval_core::{Kind, Step};
 use reify_eval_source::{DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
+use crate::written_arguments::WrittenArguments;
+use crate::written_braces::WrittenBraces;
 
 /// The definition list of `source`, compiled as an entry file.
 pub(crate) fn compiled(source: &str) -> DefinitionList {
@@ -41,6 +43,23 @@ pub(crate) fn member_of<'d>(
         .iter()
         .find(|written| written.name.as_ref().map(PathName::as_str) == Some(member))
         .unwrap_or_else(|| panic!("{definition} declares {member}"))
+}
+
+/// What the sub `sub` of the entry definition `definition` writes for its
+/// instance, as the instance is given it: its arguments, and its braces
+/// where it is written with them.
+pub(crate) fn written_by(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+) -> (WrittenArguments, Option<WrittenBraces>) {
+    let member = member_of(definitions, definition, sub);
+    let writer = in_entry(definition);
+    let braces = member.braces.clone().map(|table| WrittenBraces {
+        writer: writer.clone(),
+        table,
+    });
+    (WrittenArguments::new(writer, member.arguments.clone()), braces)
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

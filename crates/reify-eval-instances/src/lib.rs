@@ -27,6 +27,7 @@ mod member_table;
 mod member_values;
 mod placement;
 mod presence;
+mod problem_node;
 mod step_map;
 mod structure_value;
 mod summary;
