@@ -1,4 +1,432 @@
-//! The cost layer: the penalty cost surface and the objective fold.
+//! The penalty cost layer: the cost surface Nelder-Mead minimises
+//! ([`ConstraintCostFunction`]), the objective fold every solver scores a
+//! candidate with ([`eval_objective_set`], CP-SAT's ranking included), the
+//! default Chebyshev-centre objective a scope without one is given
+//! ([`build_centrality_objective`]), and the points a solve starts from: the
+//! initial simplex ([`build_simplex`]) and the best-of-K multistart seeds
+//! ([`multistart_points`]).
+
+use argmin::core::{CostFunction, Error as ArgminError};
+use reify_core::{ConstraintNodeId, Type, hash::ContentHash};
+use reify_ir::{
+    AutoParam, BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, ObjectiveCombination,
+    ObjectiveSense, ObjectiveSet, ResolutionProblem, TAG_CONDITIONAL, ValueMap,
+};
+
+use super::derive::extract_initial_point;
+use super::residual::{collect_slack_terms, compute_total_violation};
+use crate::domain::DomainTable;
+use crate::predicates::{centrality_gate, signed_term_contribution};
+use crate::trial::{TrialModel, build_trial_values, ctx_with};
+
+/// Penalty weight for constraint violations when optimizing an objective.
+/// Large enough to strongly enforce constraints while allowing the objective
+/// to steer the solution.
+const PENALTY_WEIGHT: f64 = 1e6;
+
+/// Penalty substituted when the objective expression evaluates to a non-numeric
+/// value (Undef, NaN, Inf). Large enough to repel Nelder-Mead from non-numeric
+/// regions, but not so large as to cause overflow when added to other penalties.
+const UNDEF_OBJECTIVE_PENALTY: f64 = f64::MAX / 2.0;
+
+/// Build a default Chebyshev-centre (max-min slack) objective for a continuous scope
+/// that has inequality constraints but no explicit user objective.
+///
+/// The synthetic objective `Maximize(min_j slack_j)` drives the solver to the
+/// centre of the feasible region, not just any feasible boundary point (PRD η).
+///
+/// Returns `None` (first-feasible behaviour) unless [`centrality_gate`] holds —
+/// at least one auto, every auto `Type::Scalar` (PRD η, B7: discrete scopes stay
+/// first-feasible), and some inequality slack.
+///
+/// **Normalisation**: all slacks are used at raw SI scale (UNIFORM — same divisor for
+/// the whole scope). With uniform scale the argmax of `min(slack_0, …, slack_n-1)` is
+/// the Chebyshev centre regardless of the scale value (cancelled terms), so dividing
+/// by any common constant is a no-op and is omitted for simplicity.
+///
+/// `pub` (re-exported from `lib.rs`, mirroring `SolverRegistry` / the loop-closure
+/// items) so the γ cost_robustness_tradeoff blend (task #4791) can use it both
+/// internally (the λ=0 robustness anchor) and from integration tests as an
+/// independent reference computation for the λ=0 ≡ centrality invariant (PRD
+/// `docs/prds/v0_6/continuous-cost-minimisation.md` §8.1).
+pub fn build_centrality_objective(
+    auto_params: &[AutoParam],
+    constraints: &[(ConstraintNodeId, CompiledExpr)],
+) -> Option<ObjectiveSet> {
+    if !centrality_gate(
+        auto_params.iter().map(|p| &p.param_type),
+        constraints.iter().map(|(_, e)| e),
+    ) {
+        return None;
+    }
+
+    // The gate guarantees at least one inequality slack.
+    let mut slacks: Vec<CompiledExpr> = Vec::new();
+    for (_, expr) in constraints {
+        collect_slack_terms(expr, &mut slacks);
+    }
+
+    // Performance note: the nested-Conditional fold below has O(2^n) expression-tree
+    // size in the number of slack terms, because each reduce step clones the accumulator
+    // `a` into BOTH the condition (BinOp::Lt) AND the then-branch.  At n=2 this is ~2×;
+    // at n=10 it is ~512×; at n=15 it exceeds 16 000 nodes.  Since eval_objective_set
+    // traverses the expression on EVERY Nelder-Mead cost call (up to tens of thousands
+    // of iterations), high slack counts produce exponential per-eval cost.
+    //
+    // Current usage: typical scopes have ≤ 6 inequality constraints per auto param, so
+    // the blowup is modest (≤ 64×).  Warn when the count is unexpectedly high so
+    // pathological cases are visible in logs rather than silently slow.
+    const CENTRALITY_SLACK_WARN_THRESHOLD: usize = 10;
+    if slacks.len() > CENTRALITY_SLACK_WARN_THRESHOLD {
+        let approx_nodes = 1_usize
+            .checked_shl(slacks.len() as u32)
+            .unwrap_or(usize::MAX);
+        tracing::warn!(
+            slack_count = slacks.len(),
+            approx_nodes,
+            "centrality synthesis: {} inequality slacks produce a nested-Conditional \
+             min-expression with ~{} nodes (O(2^n)); Nelder-Mead eval cost will be high. \
+             Consider reducing inequality constraints in this scope.",
+            slacks.len(),
+            approx_nodes,
+        );
+    }
+
+    // Fold slacks into min(s₀, s₁, …) via nested Conditionals.
+    // min(a, b) = if a < b then a else b
+    let min_expr = slacks.into_iter().reduce(|a, b| {
+        let result_type = a.result_type.clone();
+        // Condition: a < b  (Bool)
+        let condition = CompiledExpr::binop(BinOp::Lt, a.clone(), b.clone(), Type::Bool);
+        let cond_hash = ContentHash::of(&[TAG_CONDITIONAL])
+            .combine(condition.content_hash)
+            .combine(a.content_hash)
+            .combine(b.content_hash);
+        CompiledExpr {
+            kind: CompiledExprKind::Conditional {
+                condition: Box::new(condition),
+                then_branch: Box::new(a),
+                else_branch: Box::new(b),
+            },
+            result_type,
+            content_hash: cond_hash,
+        }
+    })?;
+
+    // Maximise the minimum slack: x* = Chebyshev centre of the feasible region.
+    Some(ObjectiveSet::single(ObjectiveSense::Maximize, min_expr))
+}
+
+/// Cost function adapter for argmin's Nelder-Mead solver.
+///
+/// Evaluates constraint violations (and optionally an objective) given
+/// a parameter vector of f64 SI values.
+pub(super) struct ConstraintCostFunction<'a> {
+    trial: TrialModel<'a>,
+    constraints: &'a [(ConstraintNodeId, CompiledExpr)],
+    objective: Option<&'a ObjectiveSet>,
+    /// Clamp box, one entry per `trial.auto_params` entry, projected from the
+    /// solve's [`DomainTable`] (task #5618). Was the dimension-default box
+    /// computed inline, which for a dimensionless Real is the useless
+    /// `(-1e6, 1e6)`.
+    bounds: &'a [(f64, f64)],
+}
+
+impl<'a> ConstraintCostFunction<'a> {
+    pub(super) fn new(
+        trial: TrialModel<'a>,
+        constraints: &'a [(ConstraintNodeId, CompiledExpr)],
+        objective: Option<&'a ObjectiveSet>,
+        bounds: &'a [(f64, f64)],
+    ) -> Self {
+        Self {
+            trial,
+            constraints,
+            objective,
+            bounds,
+        }
+    }
+}
+
+/// Why [`eval_objective_set`] could not produce an orderable score.
+///
+/// Structured rather than a disjunctive free-text sentence, because the causes
+/// send a user somewhere different, and the two NON-FINITE ones send them as far
+/// apart as either does from `Undefined`: `NonFiniteTerm` means the ±Inf/NaN came
+/// OUT of a term's own expression and no weight was involved yet, so the fix is in
+/// that expression; `NonFiniteFold` means every term value was finite and the
+/// combination overflowed anyway, so the fix is in the weights or the magnitudes
+/// being combined. Telling a user their "weighted fold" overflowed when their
+/// expression handed the fold an `inf` points them at the wrong half of their
+/// objective. `solve_core` renders each into its own `NoProgress` reason, so a
+/// reader — and a test — can tell which fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObjectiveAbstention {
+    /// A term's expression did not evaluate to a number here (e.g. `x / 0`).
+    Undefined,
+    /// A term's expression evaluated to a number, but not a finite one — the
+    /// ±Inf/NaN arrived from the expression itself, before any weight was
+    /// applied and before anything was folded.
+    NonFiniteTerm,
+    /// Every term value was finite and the weighted accumulator went ±Inf/NaN
+    /// regardless (task #6377).
+    NonFiniteFold,
+}
+
+impl ObjectiveAbstention {
+    /// The cause half of a user-facing `NoProgress` reason; the caller appends
+    /// where it was measured ("at solution point" / "at fallback point").
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Undefined => "objective expression evaluated to undefined",
+            Self::NonFiniteTerm => "objective term evaluated to a non-finite value",
+            Self::NonFiniteFold => "objective's weighted fold was non-finite",
+        }
+    }
+}
+
+/// Evaluate an `ObjectiveSet` as a single f64 cost using the I2-preserving
+/// additive fold (PRD §6.2 I3):
+///
+///   acc = 0.0
+///   for each term t:
+///     v = eval(t.expr)           — abstains if Undef or non-finite
+///     acc += signed_term_contribution(t, v)
+///
+/// Abstains instead of returning a score in three cases:
+/// [`ObjectiveAbstention::Undefined`] when a term does not evaluate to a number,
+/// [`ObjectiveAbstention::NonFiniteTerm`] when a term evaluates to a number that
+/// is Inf/NaN, and [`ObjectiveAbstention::NonFiniteFold`] when the ACCUMULATED
+/// fold is Inf/NaN though every term value was finite (task #6377). All three
+/// preserve the single-term UNDEF_OBJECTIVE_PENALTY / NoProgress paths. The
+/// guard at the end of the body states how the accumulator case arises; this
+/// header does not restate it.
+///
+/// I2 numerical equivalence: for a single term with weight 1.0,
+///   Minimize → 0.0 + 1.0·v == v  (IEEE-754, finite v)
+///   Maximize → 0.0 − 1.0·v == -v (IEEE-754, finite v)
+/// both are numerically equivalent to the former single-variant objective enum eval
+/// (modulo signed-zero, which is solver-irrelevant: −0.0 == 0.0 in all IEEE-754
+/// comparisons and additions used by Nelder-Mead).
+///
+/// Lexicographic folds as WeightedSum here (degenerate, PRD §6.3); full
+/// ε-band staged solve is task ε.
+///
+/// `pub(crate)` rather than private (task β #5468): `cpsat`'s `solve_ranked`
+/// override scores its enumerated models through THIS function. Both the
+/// discrete and the continuous path therefore fold an objective the same way —
+/// same weight application, same `Maximize` → negation normalisation to
+/// "lower is better" (F-result I2), same non-finite → abstention. A
+/// second, cpsat-local fold would be free to disagree with this one about any
+/// of those, and nothing would catch it (PRD2 §3.9, G7).
+pub(crate) fn eval_objective_set(
+    objective: &ObjectiveSet,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> Result<f64, ObjectiveAbstention> {
+    // Guard: only WeightedSum is implemented here.  A Lexicographic set must
+    // not be silently mis-solved as a weighted sum.  Assert in debug builds;
+    // task ε will implement the full ε-band staged solve.
+    debug_assert!(
+        matches!(objective.combination, ObjectiveCombination::WeightedSum),
+        "eval_objective_set: Lexicographic combination is not yet implemented \
+         (task ε owns the ε-band staged solve); received {:?}",
+        objective.combination,
+    );
+    // I-UNITS backstop (PRD D2/I-UNITS, task α #5018): this does NOT re-diagnose —
+    // the compile-time gate (E_OBJECTIVE_MIXED_DIMENSION, `check_objective_dimension_coherence`
+    // in reify-compiler/src/entity.rs) is the sole user-facing diagnostic and already
+    // rejects every authored incoherent multi-term objective before it can reach a
+    // solve. This assert only guards the upstream-guaranteed invariant against a
+    // future ungated ObjectiveSet (e.g. hand-built or solve-time-synthesized).
+    debug_assert!(
+        reify_ir::objective_terms_coherent(&objective.terms).is_ok(),
+        "eval_objective_set: I-UNITS violated (task α #5018) — objective_terms_coherent() \
+         reported Err for a set that reached the fold; the compile-time gate \
+         (E_OBJECTIVE_MIXED_DIMENSION, reify-compiler/src/entity.rs) should have \
+         rejected this ObjectiveSet before it ever reached eval_objective_set"
+    );
+    let mut acc = 0.0_f64;
+    for term in &objective.terms {
+        let v = reify_expr::eval_expr(&term.expr, &ctx_with(values, functions, dispatch))
+            .as_f64()
+            .ok_or(ObjectiveAbstention::Undefined)?;
+        if !v.is_finite() {
+            return Err(ObjectiveAbstention::NonFiniteTerm);
+        }
+        acc += signed_term_contribution(term, v);
+    }
+    // Fail-closed (task #6377; PRD docs/prds/compute-fea-hardening.md decision 4
+    // taxonomy). The per-term check above guards each `v` — it does NOT guard
+    // `acc`. Two paths reach a non-finite fold even so: `term.weight` is an
+    // unvalidated `pub f64` (reify-ir/src/constraint.rs, where "> 0; default
+    // 1.0" is a doc comment checked at no construction site), and even with
+    // finite POSITIVE weights `term.weight * v` can overflow to ±Inf, with a
+    // +Inf and a -Inf term folding to NaN. An unorderable score has no correct
+    // consumer, so abstain rather than emit one — which is what makes the
+    // "never actually exercised" claims at the two `unwrap_or(Ordering::Equal)`
+    // ranking sites (`solve_ranked_impl` below, `impl Ord for ScoredModel` in
+    // cpsat.rs) true.
+    //
+    // Abstaining here is a deliberate BEHAVIOUR change at every caller that
+    // consumed the score, not a type-level no-op, and each reclassification is
+    // separately pinned. Which callers, what each now returns, what the
+    // unguarded code returned in its place (MEASURED, not assumed), and the
+    // test that holds each one are recorded together in the PRD under decision
+    // 4 — one inventory, in the place that already owns the evidence.
+    //
+    // `debug!`, not `warn!`: this runs once per Nelder-Mead trial point via
+    // `ConstraintCostFunction::cost`. The call sits INSIDE the branch so the
+    // finite path does no added work (F-result I1 / PRD §6.2 I2 byte-identical
+    // cost surface).
+    if !acc.is_finite() {
+        tracing::debug!(
+            acc,
+            terms = objective.terms.len(),
+            "objective fold produced a non-finite accumulator; abstaining \
+             (no orderable score) rather than returning a NaN/Inf cost"
+        );
+        return Err(ObjectiveAbstention::NonFiniteFold);
+    }
+    Ok(acc)
+}
+
+impl CostFunction for ConstraintCostFunction<'_> {
+    type Param = Vec<f64>;
+    type Output = f64;
+
+    fn cost(&self, param: &Self::Param) -> Result<Self::Output, ArgminError> {
+        // Clamp parameters to effective bounds and accumulate bound penalty
+        let mut bound_penalty = 0.0;
+        let mut clamped = Vec::with_capacity(param.len());
+        for (i, &val) in param.iter().enumerate() {
+            let (lo, hi) = self.bounds[i];
+            let cv = val.clamp(lo, hi);
+            bound_penalty += (val - cv).powi(2);
+            clamped.push(cv);
+        }
+
+        let values = build_trial_values(&self.trial, &clamped);
+        let violation = compute_total_violation(
+            self.constraints,
+            &values,
+            self.trial.functions,
+            self.trial.dispatch,
+        );
+
+        let cost = match self.objective {
+            Some(obj) => {
+                // Combine objective with penalty for constraint violations and bounds
+                let obj_value =
+                    eval_objective_set(obj, &values, self.trial.functions, self.trial.dispatch)
+                        .unwrap_or(UNDEF_OBJECTIVE_PENALTY);
+                obj_value + PENALTY_WEIGHT * violation + PENALTY_WEIGHT * bound_penalty
+            }
+            None => {
+                // Pure feasibility: minimize violations + bound penalty
+                violation + PENALTY_WEIGHT * bound_penalty
+            }
+        };
+
+        Ok(cost)
+    }
+}
+
+/// Build the initial simplex for N-dimensional Nelder-Mead.
+///
+/// Creates N+1 vertices: the initial point plus N perturbations
+/// (one per dimension), each offset by a fraction of the parameter range.
+///
+/// `bounds` is the caller's resolved box (one entry per dimension). Task #5618
+/// changed this from the dimension-default box: for a dimensionless Real that
+/// box is `(-1e6, 1e6)`, so the step was `2e5` — Nelder-Mead's first reflection
+/// left the feasible region entirely. A constraint-derived box gives a
+/// box-proportional step instead.
+pub(super) fn build_simplex(initial: &[f64], bounds: &[(f64, f64)]) -> Vec<Vec<f64>> {
+    let n = initial.len();
+    let mut simplex = Vec::with_capacity(n + 1);
+    simplex.push(initial.to_vec());
+
+    for i in 0..n {
+        let mut vertex = initial.to_vec();
+        // Perturb dimension i by a fraction of the resolved range
+        let (lo, hi) = bounds[i];
+        let delta = (hi - lo) * 0.1;
+        vertex[i] += delta;
+        vertex[i] = vertex[i].clamp(lo, hi);
+        simplex.push(vertex);
+    }
+
+    simplex
+}
+
+/// Deterministic multistart seed generator for best-of-K multistart
+/// (PRD `docs/prds/v0_6/whole-model-objective-coupling.md` §5.3, §11 Q4, task δ).
+///
+/// Produces exactly `K = 2 * (dim + 1)` start vectors for a `dim`-dimensional
+/// problem (`dim = problem.auto_params.len()`):
+///   - start #0: the historical [`extract_initial_point`] seed. Anchoring the
+///     incumbent as one of the K starts guarantees best-of-K is a superset of
+///     today's single start, so `candidate[0]` can never be worse than
+///     `solve()`'s result (dominance).
+///   - start #1: the all-midpoint point — every axis at the midpoint of its
+///     seed box ([`DomainTable::seed_boxes`]).
+///   - starts #2..K-1: per axis `i` (in `auto_params` order), one vector with
+///     axis `i` at its seed box's low bound and one with axis `i` at its high
+///     bound, every other axis held at its own midpoint.
+///
+/// Task #5618 changed starts #1..K-1 from the dimension-default box to the
+/// CONSTRAINT-DERIVED box. For a dimensionless Real the default is `(-1e6, 1e6)`, and every corner anchor landed ~10⁶ away from a bracket
+/// like `q ∈ [1, 100]`. Only start #0 (which [`extract_initial_point`] already
+/// derives) could reach the feasible region, so best-of-K silently degenerated to
+/// best-of-one. [`StrictBound::Kept`](crate::domain::StrictBound::Kept): these are SEED points, and a start point
+/// may sit anywhere — unlike a clamp target (see [`DomainTable::clamp_boxes`]).
+///
+/// The seed boxes are `table`'s, derived from `problem.constraints`, i.e.
+/// WITHOUT the synthesised robustness floor, which does not exist yet at seed
+/// time — `solve_core` re-derives its own clamp box from
+/// `effective_constraints` once the floor is added.
+///
+/// K is unchanged at `2 * (dim + 1)`, as are start #0 and the dominance contract.
+///
+/// Pure function of `problem` and `table` — no RNG, clock, or seed (§3.2
+/// determinism contract; BT5). Two calls on the same inputs return identical
+/// vectors.
+pub(super) fn multistart_points(problem: &ResolutionProblem, table: &DomainTable) -> Vec<Vec<f64>> {
+    let dim = problem.auto_params.len();
+    let mut points = Vec::with_capacity(2 * (dim + 1));
+
+    // Start #0: the historical single-start seed (dominance anchor).
+    points.push(extract_initial_point(problem, table));
+
+    // Constraint-derived seed box, one entry per auto param (task #5618) —
+    // the same projection `verify_uniqueness` anchors its perturbation on.
+    let bounds = table.seed_boxes();
+
+    // Per-axis midpoint — shared by the all-midpoint point and as the
+    // "other axes" value for every corner anchor below.
+    let midpoint: Vec<f64> = bounds.iter().map(|&(lo, hi)| (lo + hi) / 2.0).collect();
+    points.push(midpoint.clone());
+
+    // Per-axis low/high corner anchors, every other axis held at midpoint.
+    for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        let mut low = midpoint.clone();
+        low[i] = lo;
+        points.push(low);
+
+        let mut high = midpoint.clone();
+        high[i] = hi;
+        points.push(high);
+    }
+
+    debug_assert_eq!(
+        points.len(),
+        2 * (dim + 1),
+        "multistart_points must produce exactly K = 2*(dim+1) starts"
+    );
+    points
+}
 
 #[cfg(test)]
 mod tests {
