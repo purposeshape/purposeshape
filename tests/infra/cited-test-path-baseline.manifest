@@ -162,6 +162,7 @@ docs/prds/reify-audit-ptodo-detector.md :: crates/reify-compiler/tests/geometry_
 docs/prds/reify-audit-ptodo-detector.md :: crates/reify-eval/tests/engine_eval_commit_migration.rs
 docs/prds/struct-ctor-field-type-conformance.survey.md :: crates/reify-cli/tests/harness_cli/cli_check.rs
 docs/prds/struct-ctor-field-type-conformance.survey.md :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs
+docs/prds/struct-ctor-field-type-conformance.survey.md :: crates/reify-eval/tests/harness_engine/relate_static_verification_e2e.rs
 docs/prds/v0_3/geometry-handle-runtime.md :: crates/reify-compiler/tests/solid_param_tests.rs
 docs/prds/v0_5/buckling-eigensolver.md :: crates/reify-compiler/tests/buckling_stdlib_compile.rs
 docs/prds/v0_6/angle-units-surface-convergence.capability-manifest.md :: crates/reify-compiler/tests/feature_datum_axis_example_tests.rs
