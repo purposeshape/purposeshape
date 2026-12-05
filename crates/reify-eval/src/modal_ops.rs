@@ -4353,10 +4353,11 @@ mod tests {
         support_targets,
     };
     use crate::{CancellationHandle, ComputeOutcome};
-    /// The 1-D Laplacian pencil and its closed form come from the solver crate's
-    /// `#[doc(hidden)] pub` test-support seam — the same seam this module already
-    /// imports `promote_tets_to_p2` through — so the fixture and its formula have
-    /// ONE definition across the four test sites that drive them.
+    /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
+    /// the graded-`B` pencil, the singular Neumann `K`) come from the solver
+    /// crate's `#[doc(hidden)] pub` test-support seam — the same seam this module
+    /// already imports `promote_tets_to_p2` through — so each has ONE definition
+    /// across the crates whose tests drive them.
     use reify_solver_elastic::eigensolve::test_support::{
         graded_diagonal_b_pencil, laplacian_lambda, laplacian_pencil, neumann_laplacian,
     };
@@ -6093,26 +6094,32 @@ mod tests {
     fn every_modal_eigensolve_route_reports_the_requested_shift() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum ModalArm {
-            Dense,
+            SmallModelDense,
             Lanczos,
             RefusedShift,
+            UnderConstrainedDense,
             OverCeiling,
         }
         impl ModalArm {
-            const ALL: [ModalArm; 4] = [
-                ModalArm::Dense,
+            const ALL: [ModalArm; 5] = [
+                ModalArm::SmallModelDense,
                 ModalArm::Lanczos,
                 ModalArm::RefusedShift,
+                ModalArm::UnderConstrainedDense,
                 ModalArm::OverCeiling,
             ];
         }
 
+        const N_MODES: usize = 2;
+
         // No wildcard: a new fault does not compile here until it has an arm
-        // and a row.
-        fn observed_arm(fault: ModalSolveFault, n_converged: usize) -> ModalArm {
+        // and a row. The two dense arms both report `n_converged == 0` with no
+        // fault, so the model size tells them apart.
+        fn observed_arm(fault: ModalSolveFault, n_converged: usize, n: usize) -> ModalArm {
             match fault {
                 ModalSolveFault::None if n_converged > 0 => ModalArm::Lanczos,
-                ModalSolveFault::None => ModalArm::Dense,
+                ModalSolveFault::None if n <= 64.max(2 * N_MODES) => ModalArm::SmallModelDense,
+                ModalSolveFault::None => ModalArm::UnderConstrainedDense,
                 ModalSolveFault::ShiftAtEigenvalue(_) => ModalArm::RefusedShift,
                 ModalSolveFault::SingularKOverCeiling => ModalArm::OverCeiling,
             }
@@ -6127,7 +6134,6 @@ mod tests {
             arm: ModalArm,
         }
 
-        const N_MODES: usize = 2;
         const SMALL: usize = 40;
         const MID: usize = 80;
         const OVER: usize = 1050;
@@ -6162,7 +6168,7 @@ mod tests {
                 m_free: &small.1,
                 sigma,
                 force_dense: false,
-                arm: ModalArm::Dense,
+                arm: ModalArm::SmallModelDense,
             });
         }
         for sigma in [
@@ -6194,7 +6200,7 @@ mod tests {
                 m_free: &graded_mid,
                 sigma,
                 force_dense: false,
-                arm: ModalArm::Dense,
+                arm: ModalArm::UnderConstrainedDense,
             });
         }
         rows.push(Row {
@@ -6203,7 +6209,7 @@ mod tests {
             m_free: &mid.1,
             sigma: -0.5,
             force_dense: true,
-            arm: ModalArm::Dense,
+            arm: ModalArm::UnderConstrainedDense,
         });
         for sigma in [-0.5, 1.5] {
             rows.push(Row {
@@ -6242,7 +6248,7 @@ mod tests {
                 sigma: row.sigma,
             };
             let o = solve_generalized_eigen(row.k_free, row.m_free, opts, row.force_dense);
-            let arm = observed_arm(o.fault, o.result.n_converged);
+            let arm = observed_arm(o.fault, o.result.n_converged, row.k_free.nrows());
             if arm != row.arm {
                 mismatches.push(format!(
                     "{} at σ = {}: declared {:?}, ran {arm:?} (fault {:?})",
