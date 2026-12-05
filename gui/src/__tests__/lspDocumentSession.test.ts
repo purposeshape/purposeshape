@@ -128,6 +128,7 @@ describe('LSP document session: bootstrap and versions', () => {
     session.open(A, 'a3');
     expect(session.currentVersion(A)).toBe(1);
 
+    await vi.waitFor(() => expect(documentCalls(calls)).toHaveLength(6));
     await session.dispose();
     expect(documentCalls(calls)).toEqual([
       didOpen(A, 1, 'a1'),
@@ -149,6 +150,7 @@ describe('LSP document session: bootstrap and versions', () => {
     session.open(SPACED, 'opened');
     expect(session.currentVersion(SPACED_ENCODED)).toBe(2);
 
+    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didOpen', SPACED)).toBeDefined());
     await session.dispose();
     expect(lastCallFor(calls, 'textDocument/didChange', SPACED_ENCODED)!.version).toBe(1);
     expect(lastCallFor(calls, 'textDocument/didOpen', SPACED)!.version).toBe(2);
@@ -367,7 +369,7 @@ describe('LSP document session: a close needs an open (#8604)', () => {
     const { session } = startSession();
 
     session.close(UNTITLED);
-    session.open(A, 'a');
+    await openAndAnswer(session, calls, A, 'a');
     await session.dispose();
 
     expect(calls).toEqual([
