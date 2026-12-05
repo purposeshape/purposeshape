@@ -71,11 +71,11 @@
 
 use std::sync::Arc;
 
-use reify_core::{DimensionVector, Type};
+use reify_core::{DiagnosticCode, DimensionVector, Type};
 use reify_ir::{FieldSourceKind, SampledField, Value};
 
 use super::sanitize::sanitize_value;
-use super::{EvalContext, apply_lambda_with_point_unpacking, sampled};
+use super::{EvalContext, apply_lambda_with_point_unpacking, push_op_contract_failure, sampled};
 
 /// Extract the element dimension from a 3×3 matrix/tensor codomain type.
 ///
@@ -455,11 +455,7 @@ pub(crate) fn sample_safety_factor_at_point(
     let (field_val, yield_val) = match captured {
         Value::List(items) if items.len() == 2 => (&items[0], &items[1]),
         _ => {
-            #[cfg(debug_assertions)]
-            eprintln!(
-                "[reify-expr] safety_factor sample: expected List[field, yield], got {:?}",
-                captured
-            );
+            push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
             return Value::Undef;
         }
     };

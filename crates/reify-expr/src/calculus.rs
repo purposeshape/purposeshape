@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use reify_core::{DimensionVector, Type};
+use reify_core::{DiagnosticCode, DimensionVector, Type};
 use reify_core::field_calculus::{DifferentialOp as FieldDiffOp, differential_codomain};
 use reify_ir::{FieldSourceKind, Value};
 
-use super::{EvalContext, apply_lambda};
+use super::{EvalContext, apply_lambda, push_op_contract_failure};
 
 /// Wrap a raw `f64` result as the appropriate `Value` variant for a scalar-valued operator.
 ///
@@ -428,6 +428,17 @@ fn detect_single_point_param(lambda: &Value, n: usize) -> bool {
     }
 }
 
+/// Whether `lambda` fits neither calling convention for an `n`-coordinate point:
+/// it takes decomposed parameters (`!single_point_param`, as decided by
+/// [`detect_single_point_param`]) but not `n` of them, so every perturbed
+/// evaluation would be refused by `apply_lambda`'s arity check.
+fn lambda_arity_mismatch(lambda: &Value, single_point_param: bool, n: usize) -> bool {
+    match lambda {
+        Value::Lambda { params, .. } => !single_point_param && params.len() != n,
+        _ => false,
+    }
+}
+
 /// Initialise the two scratch buffers used by each axis iteration of the numerical
 /// differential operator functions.
 ///
@@ -589,20 +600,9 @@ pub(crate) fn compute_numerical_gradient_at_point(
     // If lambda has 1 param and n > 1, wrap perturbed coords in a Value::Point.
     // If lambda has n params, pass individual scalar values (current behavior).
     let single_point_param = detect_single_point_param(lambda, n);
-
-    // Warn in debug builds when arity doesn't match and calling convention is
-    // decomposed. An arity mismatch silently produces Undef via apply_lambda;
-    // the warning surfaces the root cause during development.
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] gradient: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
+    if lambda_arity_mismatch(lambda, single_point_param, n) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+        return Value::Undef;
     }
 
     // DESIGN DECISION: trust-the-declaration
@@ -865,17 +865,9 @@ pub(crate) fn compute_numerical_divergence_at_point(
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
     let single_point_param = detect_single_point_param(lambda, n);
-
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] divergence: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
+    if lambda_arity_mismatch(lambda, single_point_param, n) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+        return Value::Undef;
     }
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
@@ -1006,6 +998,10 @@ pub(crate) fn compute_numerical_curl_at_point(
     // n is constant 3 here, so the n > 1 condition in detect_single_point_param is
     // always satisfied; the result depends solely on params.len() == 1.
     let single_point_param = detect_single_point_param(lambda, n);
+    if lambda_arity_mismatch(lambda, single_point_param, n) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+        return Value::Undef;
+    }
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
 
@@ -1158,17 +1154,9 @@ pub(crate) fn compute_numerical_laplacian_at_point(
     let domain_dim = extract_explicit_domain_dim(domain_type);
 
     let single_point_param = detect_single_point_param(lambda, n);
-
-    #[cfg(debug_assertions)]
-    if let Value::Lambda { params, .. } = lambda
-        && !single_point_param
-        && params.len() != n
-    {
-        eprintln!(
-            "[reify-expr] laplacian: lambda has {} params but point has {} coords",
-            params.len(),
-            n
-        );
+    if lambda_arity_mismatch(lambda, single_point_param, n) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+        return Value::Undef;
     }
 
     let make_arg = |val: f64| make_domain_arg(val, domain_dim);
