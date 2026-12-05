@@ -6,3 +6,4 @@
 mod common;
 
 mod auto_placement;
+mod unknowns;
