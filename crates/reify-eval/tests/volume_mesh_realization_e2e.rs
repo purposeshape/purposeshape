@@ -412,8 +412,9 @@ fn e2e_vm_probe_reads_back_tet_volume_mesh_from_demanded_body() {
 ///
 /// The terminal cache insert is gated on `is_terminal_realization &&
 /// demanded_tol.is_some() && realization_name.is_some()`; the
-/// `RepresentationWithin` bound declared inside the SAME structure is what
-/// makes `demanded_tol` Some (the shape proven in
+/// `RepresentationWithin` bound the structure declares about ITSELF (`self`)
+/// is what makes `demanded_tol` Some — a bound about another structure creates
+/// no demand (task 6189; the shape proven in
 /// `solve_elastic_static_body_e2e.rs::NON_PRISMATIC_ONE_CASE_BODY_SOURCE`).
 #[cfg(has_gmsh)]
 const CACHED_VOLUME_MESH_BOX_SOURCE: &str = r#"
@@ -422,13 +423,8 @@ fn vm_probe(g: Geometry) -> Int {
     0
 }
 
-structure FeaMeshTolerance {
-    param nominal : Real = 1.0
-}
-
 structure CachedVolumeMeshBox {
-    param mesh_tol : FeaMeshTolerance = FeaMeshTolerance()
-    constraint RepresentationWithin(mesh_tol, 100um)
+    constraint RepresentationWithin(self, 100um)
 
     param width: Length = 10mm
     param depth: Length = 10mm
