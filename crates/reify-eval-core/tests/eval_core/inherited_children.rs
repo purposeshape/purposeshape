@@ -5,8 +5,9 @@
 //! (PRD 5.4), each counted apart.
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Link,
-    Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step, Wanted,
+    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Input, InputKey,
+    Kind, KindId, Limit, Link, Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step,
+    Wanted,
 };
 
 use crate::toy::{
@@ -670,6 +671,84 @@ fn a_call_and_its_child_are_not_kept_by_one_another() {
     );
     core.end(staying);
     core.end(request);
+}
+
+/// The kinds whose body runs `a_call_beside_a_cell`'s work counts.
+const CALL_BESIDE_A_CELL: [KindId; 3] = [Call::ID, Fea::ID, Cell::ID];
+
+/// What a request for R/call and its child on S2 cost and was told, on a
+/// core whose store holds what S0 filed for the two. S0, S1 and S2 are
+/// snapshots of `inputs` with the input "unrelated", which nothing reads,
+/// set to 0, 1 and 2: S0 and S1 are made apart, so they share no index,
+/// and S2 is an edit of S1. S1 has a request on R/other live throughout;
+/// with `wanted`, a request for the call and its child on S1 was made, ran
+/// no body, and was ended.
+fn call_and_child_after_an_unrelated_edit(
+    mut inputs: Vec<(InputKey, Input)>,
+    wanted: bool,
+) -> (Work, [Answer<Erased>; 2]) {
+    let mut core = builder().build();
+    let call = toy::below("R", &["call"]);
+    let child = call.child(toy::call_step(&[1], None));
+    let other = toy::below("R", &["other"]);
+    inputs.push(toy::named("unrelated", 1_i64));
+    let s0 = core.snapshot(with_changed(&inputs, &[toy::named("unrelated", 0_i64)]));
+    let (filing, _) = toy::evaluate_to_idle(&mut core, &s0, &[&call, &child]);
+    core.end(filing);
+
+    let s1 = core.snapshot(inputs);
+    let (staying, _) = toy::evaluate_to_idle(&mut core, &s1, &[&other]);
+    if wanted {
+        let before = Work::of(&core, &CALL_BESIDE_A_CELL);
+        let (wanting, _) = toy::evaluate_to_idle(&mut core, &s1, &[&call, &child]);
+        let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
+        assert_eq!(work.runs(), 0, "S1 finds what S0 filed: {work:?}");
+        core.end(wanting);
+    }
+
+    let s2 = edited(&s1, [toy::named("unrelated", 2_i64)]);
+    let before = Work::of(&core, &CALL_BESIDE_A_CELL);
+    let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &[&call, &child]);
+    let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
+    let told = [&call, &child].map(|path| toy::answer_at(&events, &request, path));
+    core.end(request);
+    core.end(staying);
+    (work, told)
+}
+
+/// A call and the child its run declared, both found in the store, do
+/// not keep each other either: the child reads its own declaration back
+/// from the call. Once the request that wanted them is ended, S2 inherits
+/// neither and looks both up again, as it does where S1 never wanted them.
+#[test]
+fn a_call_and_its_child_found_in_the_store_are_not_kept_by_one_another() {
+    let (work, told) = call_and_child_after_an_unrelated_edit(a_call_beside_a_cell(10), true);
+    let (unwanted, unwanted_told) =
+        call_and_child_after_an_unrelated_edit(a_call_beside_a_cell(10), false);
+    let told = told.map(toy::value_of::<i64>);
+    assert_eq!(told, [70, 70], "the child is load * 7, the call its child");
+    assert_eq!(told, unwanted_told.map(toy::value_of::<i64>));
+    assert_eq!(work, unwanted, "S2's work against S1 never wanting them");
+}
+
+/// A call's child past the depth setting answers that failure with no
+/// lookup, reading only its own declaration back from the call; the call
+/// is blocked by it. Once the request that wanted them is ended, S2
+/// inherits neither, as where S1 never wanted them.
+#[test]
+fn a_call_and_its_child_past_the_depth_setting_are_not_kept_by_one_another() {
+    let mut inputs = a_call_beside_a_cell(10);
+    inputs.push(toy::limit(Limit::Depth, 1));
+    let (work, told) = call_and_child_after_an_unrelated_edit(inputs.clone(), true);
+    let (unwanted, unwanted_told) = call_and_child_after_an_unrelated_edit(inputs, false);
+    let failed = told.map(toy::failed);
+    let step = toy::call_step(&[1], None);
+    assert_eq!(
+        failed,
+        [toy::blocked_by_child(step), Failure::TooDeep { limit: 1 }]
+    );
+    assert_eq!(failed, unwanted_told.map(toy::failed));
+    assert_eq!(work, unwanted, "S2's work against S1 never wanting them");
 }
 
 /// R's members: call, a toy call over the input a whose one child, at call
