@@ -1076,7 +1076,7 @@ trait Sealed {
 
 `Flexible` ships the lumped `stiffness` + `max_deflection` contract. A continuum spatially-varying stiffness field — `Field<Point3<Length>, Tensor<2,3,Pressure>>` — is deferred future work (PRD γ); no consumer today.
 
-Geometry-derived moment of inertia via the `moment_of_inertia(solid, density)` query builtin is a separate facility (returns a Tensor; auto-binding it into a `let` on `Rigid` is deferred — PRD δ).
+`Rigid` auto-binds the geometry-derived tensor from the `moment_of_inertia(solid, density)` query builtin as `let moment_of_inertia` (introduced by task 4229), and checks positive-definiteness on its smallest eigenvalue against a `MomentOfInertia` zero (kg·m²/rad², #5825).
 
 Yield strength is a material property, not a body member — see `materials_mechanical.Strong.yield_strength` / `Analysis.yield_strength`; that is why `Plastic` carries `plastic_strain` + `hardening_modulus` and `yield_point` is gone.
 
