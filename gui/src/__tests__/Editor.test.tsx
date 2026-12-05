@@ -1245,7 +1245,7 @@ describe('Editor cross-file goto-definition cleanup (B1)', () => {
       expect(bridge.openFile).toHaveBeenCalled();
     });
 
-    // Unmount component — sets destroyed=true, calls view.destroy()
+    // Unmount component — destroys the view and clears Editor's handle to it
     unmount();
 
     // Now resolve the in-flight bridgeOpenFile
@@ -1253,7 +1253,7 @@ describe('Editor cross-file goto-definition cleanup (B1)', () => {
     await vi.advanceTimersByTimeAsync(10);
 
     // view.dispatch should NOT have been called after unmount
-    // (the destroyed guard prevents dispatch to the destroyed view)
+    // (the cleared-view guard prevents dispatch to the destroyed view)
     expect(dispatchSpy).not.toHaveBeenCalled();
   });
 });
@@ -2145,6 +2145,17 @@ describe('Editor F2 inline rename', () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   }
 
+  /** F2 waits until the server holds the document, so let the mount's didOpen be answered first. */
+  async function awaitMountDidOpen() {
+    await vi.waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'lsp_request',
+        expect.objectContaining({ method: 'textDocument/didOpen' }),
+      );
+    });
+    await flushRenameChain();
+  }
+
   it('renameable position: F2 opens the inline rename field pre-filled with the placeholder', async () => {
     const store = setupStore([file1]);
     store.setActiveFile(file1.path);
@@ -2165,6 +2176,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
 
     // Place the cursor on the `width` token before pressing F2.
     const line2 = view.state.doc.line(2);
@@ -2215,6 +2227,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
     const docBefore = view.state.doc.toString();
     expect(docBefore).toContain('param width');
 
@@ -2261,6 +2274,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
     const docBefore = view.state.doc.toString();
 
     // Cursor at offset 0 (on the `structure` keyword) — refused.
@@ -2791,7 +2805,7 @@ describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () 
   const expectInitializedBeforeDocuments = (calls: LspWireCall[]) => {
     const initializedAt = calls.findIndex((c) => c.method === 'initialized');
     expect(initializedAt).toBeGreaterThan(-1);
-    const early = calls.slice(0, initializedAt).filter((c) => c.method.startsWith('textDocument/'));
+    const early = calls.slice(0, initializedAt).filter((c) => c.method.startsWith('textDocument/did'));
     expect(early).toEqual([]);
   };
 

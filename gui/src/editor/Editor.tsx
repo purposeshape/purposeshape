@@ -24,7 +24,7 @@ import {
   type RenameUi,
   type ApplyEditFn,
 } from './rename';
-import { createDocumentVersions } from './documentVersions';
+import { createLspDocumentSession, type LspDocumentSession } from './lspDocumentSession';
 import type { VersionSkewGuard } from './versionSkew';
 import { findUsesCommand, type ReferenceResult } from './references';
 import { createNavHistory } from '../hooks/useNavHistory';
@@ -88,15 +88,12 @@ export function Editor(props: EditorProps) {
   let containerRef!: HTMLDivElement;
   let view: EditorView | undefined;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-  let lspDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   let previousActiveFile: string | null = null;
-  const docVersions = createDocumentVersions();
   const fileStates = new Map<string, EditorState>();
   let extensions: Extension[];
   let unlistenDiagnostics: (() => void) | undefined;
   let diagnosticsListenerCancelled = false;
-  let fileOpsPromise: Promise<void> = Promise.resolve();
-  let destroyed = false;
+  let lspSession: LspDocumentSession | undefined;
 
   // F2 inline-rename overlay: at most one transient element (the input field or
   // the "can't rename here" message) lives in the editor container at a time.
@@ -144,42 +141,10 @@ export function Editor(props: EditorProps) {
   // Create LSP client for communicating with the in-process LSP server
   const lspClient = createLspClient();
 
-  /** Tell the server about `text`, advancing that document's own version. */
-  const sendDidChange = (uri: string, text: string): Promise<void> =>
-    lspClient
-      .didChange(uri, text, docVersions.next(canonicalizeKey(uri)))
-      .catch((err: unknown) => console.error('LSP didChange error:', err));
-
-  /** Drop a pending didChange unsent — the text it described is no longer live. */
-  const cancelPendingLspChange = (): void => {
-    clearTimeout(lspDebounceTimer);
-    lspDebounceTimer = undefined;
-  };
-
-  /**
-   * Send the debounced didChange NOW, or null when the server is already current.
-   *
-   * Requests that must be answered against the text the user is looking at
-   * call this first — via onceServerIsCurrent, or as the version-skew guard's
-   * syncServer. Without it the server answers from text up to
-   * EDITOR_DEBOUNCE_MS old while both sides still agree on the version number —
-   * skew that no version comparison downstream can detect, because the stale
-   * answer is stamped with the version the client itself last sent.
-   *
-   * Returns null when there is nothing pending, so the common case stays
-   * synchronous rather than deferring the caller behind a settled promise.
-   */
-  const flushPendingLspChange = (cmView: EditorView): Promise<void> | null => {
-    if (lspDebounceTimer === undefined) return null;
-    cancelPendingLspChange();
-    const path = props.store.state.activeFile;
-    if (!path) return null;
-    return sendDidChange(pathToUri(path), cmView.state.doc.toString());
-  };
-
   /**
    * Wrap a keymap command so it runs only after the server has the text on
-   * screen: any pending didChange goes out FIRST, and the command waits for it.
+   * screen: any pending didChange goes out FIRST, and the command waits until
+   * the server has answered every notification sent so far.
    *
    * Position-based requests (rename, find uses) are only meaningful against
    * the text they were computed from, and pressing the key straight after
@@ -189,9 +154,9 @@ export function Editor(props: EditorProps) {
    * dropped rather than run against whatever the view shows now.
    */
   const onceServerIsCurrent =
-    (command: (cmView: EditorView) => boolean) =>
+    (session: LspDocumentSession, command: (cmView: EditorView) => boolean) =>
     (cmView: EditorView): boolean => {
-      const flushed = flushPendingLspChange(cmView);
+      const flushed = session.syncForRequest();
       if (!flushed) return command(cmView);
       const uriAtKeypress = currentUri;
       flushed
@@ -209,7 +174,18 @@ export function Editor(props: EditorProps) {
     const file = props.store.state.openFiles.find((f) => f.path === activeFile);
     const doc = file?.content ?? '';
     currentUri = activeFile ? pathToUri(activeFile) : 'file:///untitled.ri';
-    const initialUri = currentUri;
+
+    // The workspace root (directory of the active .ri file) makes the backend
+    // set workspace_root, activating κ cross-file references/rename; with no
+    // active file it is undefined, the single-file fallback.
+    const session = createLspDocumentSession(lspClient, {
+      rootUri: workspaceRootUriForFile(activeFile),
+      debounceMs: EDITOR_DEBOUNCE_MS,
+      onInitializeFailed: () =>
+        props.onError?.('LSP initialization failed — completions and diagnostics may be unavailable'),
+    });
+    lspSession = session;
+    if (activeFile) session.open(currentUri, doc);
 
     // Named cross-file navigate callback shared by reifyGotoDefinition (Ctrl+Click)
     // and gotoDefinitionCommand (F12). Extracted so both handlers use identical
@@ -218,12 +194,12 @@ export function Editor(props: EditorProps) {
       const path = normalizePath(targetUri);
       bridgeOpenFile(path)
         .then((fileData) => {
-          if (destroyed) return;
+          if (!view) return;
           props.store.openFile(fileData);
           // Defer cursor navigation until after SolidJS reactive file-switch
           // effect has run and the EditorView has the new document.
           setTimeout(() => {
-            if (view && !destroyed) {
+            if (view) {
               const lineNum = line + 1;
               if (lineNum >= 1 && lineNum <= view.state.doc.lines) {
                 const targetLine = view.state.doc.line(lineNum);
@@ -395,7 +371,7 @@ export function Editor(props: EditorProps) {
           );
           // Notify the LSP server. A document it never opened is only logged
           // server-side, so a rejection here is a transport failure worth reporting.
-          sendDidChange(uri, newContent);
+          void session.changeNow(uri, newContent);
           // Invalidate cached EditorState so switching to this tab reloads from
           // the updated store content rather than the pre-rename CM snapshot.
           fileStates.delete(key);
@@ -416,8 +392,8 @@ export function Editor(props: EditorProps) {
 
     // Shared version-skew guard for position-based commands.
     const versionSkewGuard: VersionSkewGuard = {
-      currentVersion: (uri) => docVersions.current(canonicalizeKey(uri)),
-      syncServer: flushPendingLspChange,
+      currentVersion: (uri) => session.currentVersion(uri),
+      syncServer: () => session.syncForRequest(),
     };
     const renameF2 = renameCommand(() => currentUri, lspClient, renameUi, applyEditFn, versionSkewGuard);
 
@@ -464,7 +440,7 @@ export function Editor(props: EditorProps) {
           // through the updateListener below → markDirty + updateSource + didChange.
           // Waits for a pending didChange first (see onceServerIsCurrent).
           key: 'F2',
-          run: onceServerIsCurrent(renameF2),
+          run: onceServerIsCurrent(session, renameF2),
           preventDefault: true,
         },
         {
@@ -475,6 +451,7 @@ export function Editor(props: EditorProps) {
           // Waits for a pending didChange first (see onceServerIsCurrent).
           key: 'Shift-F12',
           run: onceServerIsCurrent(
+            session,
             findUsesCommand(
               () => currentUri,
               lspClient,
@@ -599,14 +576,8 @@ export function Editor(props: EditorProps) {
               );
             }, EDITOR_DEBOUNCE_MS);
 
-            // Send didChange to LSP (debounced). The handle is cleared as the
-            // timer fires so `lspDebounceTimer` means "a change the server has
-            // not seen yet" — what flushPendingLspChange keys off.
-            cancelPendingLspChange();
-            lspDebounceTimer = setTimeout(() => {
-              lspDebounceTimer = undefined;
-              sendDidChange(pathToUri(path), update.state.doc.toString());
-            }, EDITOR_DEBOUNCE_MS);
+            // Debounced didChange, reading the live buffer when it goes out.
+            session.change(pathToUri(path), () => update.view.state.doc.toString());
           }
         }
         if (update.selectionSet) {
@@ -636,27 +607,6 @@ export function Editor(props: EditorProps) {
     if (window.__REIFY_DEBUG__) {
       window.__REIFY_DEBUG__.editorView = view;
     }
-
-    // Initialize LSP, send 'initialized' notification, then open the document.
-    // This is the first link of fileOpsPromise, so every file-switch and cleanup
-    // notification queues behind it. The opened URI, text and version are the
-    // mount-time snapshot, and the didOpen is skipped after teardown like the
-    // switch chain's.
-    // Pass the workspace root URI (directory of the active .ri file) so the
-    // backend sets workspace_root and activates κ cross-file references/rename.
-    // When no file is active, workspaceRootUriForFile returns undefined which
-    // preserves the existing single-file fallback behaviour.
-    const initialVersion = activeFile ? docVersions.next(canonicalizeKey(initialUri)) : undefined;
-    fileOpsPromise = lspClient
-      .initialize(workspaceRootUriForFile(activeFile))
-      .then(() => lspClient.initialized())
-      .then(() => {
-        if (destroyed || initialVersion === undefined) return;
-        return lspClient.didOpen(initialUri, doc, initialVersion);
-      })
-      .catch((_err: unknown) =>
-        props.onError?.('LSP initialization failed — completions and diagnostics may be unavailable'),
-      );
 
     // Listen for diagnostics events from the backend.
     // Use a cancelled flag to handle the race where onCleanup fires
@@ -690,11 +640,10 @@ export function Editor(props: EditorProps) {
   // Watch for active file changes and swap document content
   createEffect(() => {
     const activeFile = props.store.state.activeFile;
-    if (!view || activeFile === previousActiveFile) return;
+    if (!view || !lspSession || activeFile === previousActiveFile) return;
 
-    // Cancel any pending debounced operations from the previous file
+    // Cancel the previous file's pending backend sync (closing it drops its LSP change)
     clearTimeout(debounceTimer);
-    cancelPendingLspChange();
 
     // Discard previous-file CmDiagnostics from both channels.  Their from/to
     // offsets were computed against the old document; re-using them after the view
@@ -741,22 +690,8 @@ export function Editor(props: EditorProps) {
     // document replacement above.  Self-contained — no cross-effect ordering needed.
     applyMergedDiagnostics();
 
-    // Close old document and open new one in the LSP server.
-    // Chain off fileOpsPromise to serialize rapid file switches.
-    //
-    // The version is taken here, not inside the chain, so rapid switches keep
-    // the numbers in the order their notifications were queued. didClose ends
-    // the old document's life on the server, so its counter is dropped with it —
-    // a later reopen then starts a fresh sequence at 1, as a new didOpen must.
-    const version = docVersions.next(canonicalizeKey(newUri));
-    docVersions.forget(canonicalizeKey(oldUri));
-    fileOpsPromise = fileOpsPromise
-      .then(() => lspClient.didClose(oldUri))
-      .then(() => {
-        if (destroyed) return;
-        return lspClient.didOpen(newUri, newContent, version);
-      })
-      .catch((err: unknown) => console.error('LSP file switch error:', err));
+    lspSession.close(oldUri);
+    lspSession.open(newUri, newContent);
   });
 
   // Map compile diagnostics from the engine store into the CodeMirror lint layer,
@@ -896,7 +831,6 @@ export function Editor(props: EditorProps) {
 
   onCleanup(() => {
     clearTimeout(debounceTimer);
-    cancelPendingLspChange();
     // Tear down any open F2 rename overlay (field/message) + its dismiss timer.
     clearRenameOverlay();
     // Mark diagnostics listener as cancelled so that if the listen
@@ -906,14 +840,7 @@ export function Editor(props: EditorProps) {
     unlistenDiagnostics?.();
     // Release cached per-file EditorState instances
     fileStates.clear();
-    // Prevent any in-flight file switch chain from calling didOpen after teardown
-    destroyed = true;
-    // Chain the final didClose off fileOpsPromise so it waits for any
-    // in-flight file switch operations to complete before closing
-    const uriToClose = currentUri;
-    fileOpsPromise = fileOpsPromise
-      .then(() => lspClient.didClose(uriToClose))
-      .catch(() => {});
+    void lspSession?.dispose();
     if (window.__REIFY_DEBUG__) {
       delete window.__REIFY_DEBUG__.editorView;
     }
