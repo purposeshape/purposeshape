@@ -788,6 +788,20 @@ mod tests {
     }
 
     #[test]
+    fn fault_backstop_errors_carry_the_unattributed_fault_kind() {
+        with_root("structure S<T: > { param x: Real = 1 }", |root| {
+            let backstop = fault_backstop(root, &[], &[]);
+            assert!(!backstop.is_empty(), "premise: the fixture has a silent fault");
+            assert!(
+                backstop
+                    .iter()
+                    .all(|e| e.kind == ParseErrorKind::UnattributedFault),
+                "every backstop error must be an unattributed fault: {backstop:?}",
+            );
+        });
+    }
+
+    #[test]
     fn fault_backstop_reports_each_silent_faulty_child_in_source_order() {
         let source = "structure S<T: > { param x: Real = 1 }\ntrait T<X: > { param x: Real }";
         with_root(source, |root| {
