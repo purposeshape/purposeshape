@@ -19,9 +19,10 @@
 
 use std::path::Path;
 
+use reify_ast::ParseErrorKind;
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleResolver, compile_project_with_entry_source_cfg};
-use reify_core::{Diagnostic, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity};
 
 /// REPRO 1 from task #7094: a leading-operator continuation. Absent the check,
 /// this compiles clean with `d == 2mm` — the author wrote `5mm`.
@@ -33,13 +34,10 @@ const REPRO_TWO: &str = "structure S {\n  let x = a.b\n  (c)\n}\n";
 
 /// Does this diagnostic identify a member-continuation ambiguity?
 ///
-/// Asks the rule's own exported discriminator
-/// (`reify_syntax::member_continuation::is_member_continuation_message`)
-/// rather than restating it here. The two crates CAN share this: reify-syntax
-/// is already a dependency of reify-compiler, and the predicate is public
-/// precisely so every caller reads the contract from one place.
+/// Compares the code `ParseErrorKind::MemberContinuationAmbiguity` maps to,
+/// never the message text.
 fn is_member_continuation(d: &Diagnostic) -> bool {
-    reify_syntax::member_continuation::is_member_continuation_message(&d.message)
+    d.code == Some(DiagnosticCode::MemberContinuationAmbiguity)
 }
 
 /// Compile `source` through the project entry path, in a scratch directory
@@ -94,6 +92,39 @@ fn repro_one_fails_compilation_with_an_error_diagnostic() {
 #[test]
 fn repro_two_fails_compilation_with_an_error_diagnostic() {
     assert_hard_error("REPRO 2 (`(`-led)", REPRO_TWO);
+}
+
+/// The entry path reports the parser's member-continuation error under the
+/// code its kind maps to, with the parser's own message and span.
+#[test]
+fn member_continuation_diagnostic_keeps_the_mapped_code_and_parser_span() {
+    let parsed = reify_syntax::parse(REPRO_ONE, ModulePath::single("main"));
+    let parse_errors: Vec<_> = parsed
+        .errors
+        .iter()
+        .filter(|e| e.kind == ParseErrorKind::MemberContinuationAmbiguity)
+        .collect();
+    let [parse_error] = parse_errors.as_slice() else {
+        panic!(
+            "premise: REPRO_ONE parses to exactly one member-continuation error: {parse_errors:?}"
+        );
+    };
+
+    let diagnostics = compile_entry(REPRO_ONE).expect_err("REPRO_ONE must not compile");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d.code == Some(DiagnosticCode::MemberContinuationAmbiguity))
+        .unwrap_or_else(|| {
+            panic!("no MemberContinuationAmbiguity-coded diagnostic among {diagnostics:#?}")
+        });
+
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert_eq!(diagnostic.message, parse_error.message);
+    assert!(
+        diagnostic.labels.iter().any(|l| l.span == parse_error.span),
+        "the diagnostic must carry the parser's span {:?}: {diagnostic:#?}",
+        parse_error.span,
+    );
 }
 
 /// The other side of the contract: a hard error on the ambiguous shape must
