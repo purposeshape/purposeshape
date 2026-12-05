@@ -11,6 +11,13 @@ import { createEditorStore } from '../stores/editorStore';
 import * as bridge from '../bridge';
 import type { FileData, SourceLocation } from '../types';
 import { EXTERNALLY_CHANGED_SAVE_BLOCKED_MSG } from '../editor/messages';
+import {
+  captureLspVersionCalls,
+  documentsLeftOpen,
+  holdAnswersTo,
+  lastCallFor,
+  type LspWireCall,
+} from './test_utils/lspWire';
 
 // Mock Tauri API modules before importing Editor
 vi.mock('@tauri-apps/api/core', () => ({
@@ -2335,64 +2342,6 @@ describe('PRIMARY-selection guard integration (task #5361)', () => {
 const FILE1_URI = 'file:///project/src/bracket.ri';
 const FILE2_URI = 'file:///project/src/mount.ri';
 
-type LspVersionCall = { method: string; uri?: string; version?: number; text?: string };
-
-/**
- * Record every LSP notification's method/uri/version/text off the invoke mock.
- * `responses` supplies canned JSON payloads for request methods (initialize is
- * always answered, since Editor parses its result).
- */
-function captureLspVersionCalls(responses: Record<string, unknown> = {}): LspVersionCall[] {
-  const calls: LspVersionCall[] = [];
-  mockInvoke.mockImplementation(async (_cmd: string, args: any) => {
-    const method = (args as any)?.method as string;
-    if (!method) return undefined as any;
-    const params = JSON.parse((args as any)?.params ?? '{}');
-    calls.push({
-      method,
-      uri: params?.textDocument?.uri,
-      version: params?.textDocument?.version,
-      text: params?.textDocument?.text,
-    });
-    if (method === 'initialize') return JSON.stringify({ capabilities: {} });
-    if (method in responses) return JSON.stringify(responses[method]);
-    return undefined as any;
-  });
-  return calls;
-}
-
-/** The most recent call of `method` for `uri` (versions are per document). */
-function lastCallFor(calls: LspVersionCall[], method: string, uri: string): LspVersionCall | undefined {
-  return [...calls].reverse().find((c) => c.method === method && c.uri === uri);
-}
-
-/**
- * Hold every answer to `method` until the returned release is called. Each call
- * is still recorded the moment it is made. Wraps the recorder installed by
- * captureLspVersionCalls, so call it AFTER that.
- */
-function holdAnswersTo(method: string): () => void {
-  const recordAndAnswer = mockInvoke.getMockImplementation()!;
-  const held = deferred<void>();
-  mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-    const answer = recordAndAnswer(cmd, args);
-    if ((args as any)?.method === method) await held.promise;
-    return answer;
-  });
-  return held.resolve;
-}
-
-/** Replay didOpen/didClose in wire order: the documents the server is left holding. */
-function documentsLeftOpen(calls: LspVersionCall[]): string[] {
-  const open = new Set<string>();
-  for (const { method, uri } of calls) {
-    if (uri === undefined) continue;
-    if (method === 'textDocument/didOpen') open.add(uri);
-    if (method === 'textDocument/didClose') open.delete(uri);
-  }
-  return [...open];
-}
-
 describe('Editor LSP per-document versions (task 7118)', () => {
   it('each document carries its own version sequence across didOpen/didChange', async () => {
     const store = setupStore([file1, file2]);
@@ -2829,11 +2778,11 @@ describe('Editor LSP per-document versions (task 7118)', () => {
 // the user acts inside the bootstrap window.
 
 describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () => {
-  const docCalls = (calls: LspVersionCall[]) =>
+  const docCalls = (calls: LspWireCall[]) =>
     calls.filter((c) => c.method === 'textDocument/didOpen' || c.method === 'textDocument/didClose');
 
   /** The LSP lifecycle: `initialized` goes out before any document notification. */
-  const expectInitializedBeforeDocuments = (calls: LspVersionCall[]) => {
+  const expectInitializedBeforeDocuments = (calls: LspWireCall[]) => {
     const initializedAt = calls.findIndex((c) => c.method === 'initialized');
     expect(initializedAt).toBeGreaterThan(-1);
     const early = calls.slice(0, initializedAt).filter((c) => c.method.startsWith('textDocument/'));
