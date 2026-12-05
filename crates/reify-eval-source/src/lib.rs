@@ -10,6 +10,7 @@
 mod auto_placement;
 mod braces;
 mod braces_let_types;
+mod can_read;
 mod collection_counts;
 mod count_constraint;
 mod default_roots;
@@ -33,6 +34,7 @@ mod reference_table;
 mod refusal;
 mod stdlib_modules;
 mod table_collections;
+mod table_reads;
 mod unit;
 mod unit_content;
 mod unit_id;
@@ -53,6 +55,7 @@ pub use member_table::{
 pub use objective::Sense;
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
+pub use table_reads::{Names, Readable, TableReads, UnlistedUnknown};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;
 pub use unit_id::UnitId;

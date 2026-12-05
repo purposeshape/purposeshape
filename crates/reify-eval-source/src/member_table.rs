@@ -33,6 +33,7 @@ use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::objective::Sense;
 use crate::recursion::SubEdge;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
+use crate::table_reads::TableReads;
 use crate::unit::{
     self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
 };
@@ -202,15 +203,33 @@ pub struct KeyedEntry {
     pub braces: Option<MemberTable>,
 }
 
-/// A definition's members, in order.
+/// A definition's members, in order, and what its constraints can read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberTable {
     members: Vec<Member>,
+    reads: TableReads,
 }
 
 impl MemberTable {
     pub fn iter(&self) -> std::slice::Iter<'_, Member> {
         self.members.iter()
+    }
+
+    /// What the table's constraints can read, which the pass of
+    /// [`crate::can_read`] records once every unit's references are typed.
+    pub fn reads(&self) -> &TableReads {
+        &self.reads
+    }
+
+    /// Records what the table's constraints can read; only the pass of
+    /// [`crate::can_read`] calls it.
+    pub(crate) fn set_reads(&mut self, reads: TableReads) {
+        self.reads = reads;
+    }
+
+    /// Each member, for the pass to record its braces tables' reads.
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Member> {
+        self.members.iter_mut()
     }
 
     pub fn len(&self) -> usize {
@@ -350,7 +369,14 @@ pub(crate) fn lower_definition<'p, 'm>(
         held_by_rejected: false,
     };
     members.extend(lowering.table(definition.members, &own).members);
-    let members = MemberTable { members };
+    let written = definition
+        .members
+        .iter()
+        .chain(inherited.iter().map(|member| member.decl));
+    let members = MemberTable {
+        members,
+        reads: unlisted_reads(written),
+    };
     collection_counts::check(
         &members.count_rules(),
         &lowering.collections,
@@ -523,6 +549,7 @@ impl Lowering<'_> {
                 .iter()
                 .map(|decl| self.member(decl, written))
                 .collect(),
+            reads: TableReads::default(),
         }
     }
 
@@ -903,7 +930,10 @@ impl Lowering<'_> {
                 guards: &guards,
                 lets,
             };
-            self.table(members, &written.in_braces(&braces))
+            MemberTable {
+                reads: unlisted_reads(members),
+                ..self.table(members, &written.in_braces(&braces))
+            }
         });
         (arguments, braces)
     }
@@ -1118,6 +1148,18 @@ impl Lowering<'_> {
                 .with_code(code)
                 .with_label(DiagnosticLabel::new(span, "this member")),
         );
+    }
+}
+
+/// The reads of a table whose members are written as `written`, before the
+/// pass records them: the unknowns the syntax tree shows it cannot list.
+fn unlisted_reads<'d>(written: impl IntoIterator<Item = &'d MemberDecl>) -> TableReads {
+    TableReads {
+        unlisted: written
+            .into_iter()
+            .flat_map(|decl| auto_placement::unlisted(std::slice::from_ref(decl)))
+            .collect(),
+        ..TableReads::default()
     }
 }
 

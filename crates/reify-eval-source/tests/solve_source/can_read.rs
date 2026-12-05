@@ -4,10 +4,9 @@
 //! of the instance and the names of the scope that wrote its braces; and the
 //! unknowns the table cannot list yet.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use reify_eval_source::{Definition, MemberTable, SourceOutput, UnlistedUnknown};
+use reify_eval_source::{Definition, MemberTable, Names, SourceOutput, UnlistedUnknown};
 
 use crate::common::{accepted, entry_definition};
 
@@ -32,7 +31,7 @@ fn braces<'o>(definition: &'o Definition, sub: &str) -> &'o MemberTable {
         .unwrap_or_else(|| panic!("`{sub}` is a sub written with braces"))
 }
 
-fn names(set: &BTreeSet<reify_core::PathName>) -> Vec<&str> {
+fn names(set: &Names) -> Vec<&str> {
     set.iter().map(|name| name.as_str()).collect()
 }
 
@@ -46,9 +45,8 @@ fn a_constraint_reads_the_parameter_it_names() {
 
 #[test]
 fn a_constraint_reads_through_a_let() {
-    let output = compiled(
-        "structure def B { param t : Length   let h = t / 2   constraint h > 1mm }\n",
-    );
+    let output =
+        compiled("structure def B { param t : Length   let h = t / 2   constraint h > 1mm }\n");
     let reads = definition(&output, "B").members.reads();
     assert_eq!(names(&reads.constraints[0].parameters), ["t"]);
     assert_eq!(names(&reads.constraints[0].cells), ["h", "t"]);
@@ -61,7 +59,13 @@ fn what_is_inside_reads_through_a_subs_argument() {
          structure def Asm { param w : Length   sub b : Beam { len = self.w } }\n",
     );
     assert_eq!(
-        names(&definition(&output, "Beam").members.reads().inside.parameters),
+        names(
+            &definition(&output, "Beam")
+                .members
+                .reads()
+                .inside
+                .parameters
+        ),
         ["len"]
     );
     assert!(
@@ -170,14 +174,20 @@ fn a_braces_constraint_reads_the_subs_parameters_and_the_writers_names() {
     assert_eq!(reads.constraints.len(), 2);
     assert_eq!(names(&reads.constraints[1].writer), ["half"]);
     assert_eq!(names(&reads.constraints[1].parameters), ["d"]);
-    assert!(reads.inside.writer.iter().any(|name| name.as_str() == "half"));
+    assert!(
+        reads
+            .inside
+            .writer
+            .iter()
+            .any(|name| name.as_str() == "half")
+    );
 }
 
 #[test]
 fn a_recursive_definition_reaches_a_fixpoint() {
     let output = compiled(
-        "structure def Node {\n    param n : Int\n    sub next : Node { n = self.n - 1 } where n \
-         > 0\n    constraint n >= 0\n}\n",
+        "structure def Node {\n    param n : Int\n    sub next : Node where n > 0 { n = self.n \
+         - 1 }\n    constraint n >= 0\n}\n",
     );
     assert!(
         definition(&output, "Node")
@@ -209,7 +219,11 @@ fn a_constructor_arguments_auto_is_unlisted_and_a_subs_or_a_params_is_not() {
     );
     for name in ["Braced", "Own"] {
         assert!(
-            definition(&output, name).members.reads().unlisted.is_empty(),
+            definition(&output, name)
+                .members
+                .reads()
+                .unlisted
+                .is_empty(),
             "{name}'s unknown is one the table lists"
         );
     }

@@ -16,6 +16,9 @@ use reify_ast::{
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 use crate::expression_children::children;
+use crate::group::held_branches;
+use crate::module_context::identifier;
+use crate::table_reads::UnlistedUnknown;
 
 /// Whether `expr` is an `auto` and nothing more.
 pub(crate) fn is_auto(expr: &Expr) -> bool {
@@ -37,6 +40,43 @@ pub(crate) fn rejections(declarations: &[Declaration]) -> Vec<Diagnostic> {
         }
     }
     walk.found
+}
+
+/// The unknowns the members `members`, their groups' branches included,
+/// write where an instance's `problem` cannot list them yet: an `auto`
+/// written as a connector's parameter, or as a sub's placement.
+pub(crate) fn unlisted(members: &[MemberDecl]) -> Vec<UnlistedUnknown> {
+    let mut found = Vec::new();
+    for decl in members {
+        match decl {
+            MemberDecl::Connect(connect) => found.extend(connector_autos(connect)),
+            MemberDecl::ForallConnect(forall) => {
+                if let ForallConnectBody::Connect(connect) = &forall.body {
+                    found.extend(connector_autos(connect));
+                }
+            }
+            MemberDecl::Sub(sub) if sub.pose_expr.as_ref().is_some_and(is_auto) => {
+                found.push(UnlistedUnknown::Placement {
+                    sub: identifier(&sub.name),
+                });
+            }
+            _ => {}
+        }
+        for branch in held_branches(decl) {
+            found.extend(unlisted(branch));
+        }
+    }
+    found
+}
+
+fn connector_autos(connect: &ConnectDecl) -> impl Iterator<Item = UnlistedUnknown> + '_ {
+    connect
+        .params
+        .iter()
+        .filter(|(_, value)| is_auto(value))
+        .map(|(parameter, _)| UnlistedUnknown::ConnectorParameter {
+            parameter: identifier(parameter),
+        })
 }
 
 /// What evaluation may skip or repeat: the innermost such construct

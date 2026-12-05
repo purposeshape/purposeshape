@@ -72,10 +72,5 @@ pub(crate) fn each_member<'t>(
 /// among an instance's constraints; a count constraint gives its
 /// collection's count instead.
 pub(crate) fn gives_verdict(kind: MemberKind) -> bool {
-    matches!(
-        kind,
-        MemberKind::Constraint
-            | MemberKind::AppliedConstraintDefinition
-            | MemberKind::ForallConstraint
-    )
+    kind.gives_verdict()
 }

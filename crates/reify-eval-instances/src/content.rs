@@ -41,12 +41,14 @@ impl Hash for Table<'_> {
     }
 }
 
-/// A member table, hashed as its count, then each member in order.
+/// A member table, hashed as its count, then each member in order, then
+/// what its constraints can read.
 pub(crate) fn hash_table<H: Hasher>(table: &MemberTable, state: &mut H) {
     state.write_usize(table.len());
     for member in table {
         hash_member(member, state);
     }
+    table.reads().hash(state);
 }
 
 fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
