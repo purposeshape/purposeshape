@@ -7,7 +7,7 @@
  * installs its recorder through `vi.mocked(invoke).mockImplementation(...)`.
  */
 import { vi } from 'vitest';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import { deferred } from '../test-utils';
 
 /** One LSP call as it reached the wire. `text` is the full text a didOpen or didChange carries. */
@@ -22,7 +22,7 @@ type LspInvokeArgs = { method?: string; params?: string } | undefined;
  */
 export function captureLspVersionCalls(responses: Record<string, unknown> = {}): LspWireCall[] {
   const calls: LspWireCall[] = [];
-  vi.mocked(invoke).mockImplementation(async (_cmd: string, args?: unknown) => {
+  vi.mocked(invoke).mockImplementation(async (_cmd: string, args?: InvokeArgs) => {
     const method = (args as LspInvokeArgs)?.method;
     if (!method) return undefined;
     const params = JSON.parse((args as LspInvokeArgs)?.params ?? '{}');
@@ -53,8 +53,8 @@ export function holdAnswersTo(method: string): () => void {
   const mockInvoke = vi.mocked(invoke);
   const recordAndAnswer = mockInvoke.getMockImplementation()!;
   const held = deferred<void>();
-  mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
-    const answer = recordAndAnswer(cmd, args as never);
+  mockInvoke.mockImplementation(async (cmd: string, args?: InvokeArgs) => {
+    const answer = recordAndAnswer(cmd, args);
     if ((args as LspInvokeArgs)?.method === method) await held.promise;
     return answer;
   });
@@ -70,8 +70,8 @@ export function rejectAnswersTo(method: string): Error {
   const mockInvoke = vi.mocked(invoke);
   const recordAndAnswer = mockInvoke.getMockImplementation()!;
   const rejection = new Error(`${method} rejected by the test`);
-  mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
-    const answer = recordAndAnswer(cmd, args as never);
+  mockInvoke.mockImplementation(async (cmd: string, args?: InvokeArgs) => {
+    const answer = recordAndAnswer(cmd, args);
     if ((args as LspInvokeArgs)?.method === method) throw rejection;
     return answer;
   });
