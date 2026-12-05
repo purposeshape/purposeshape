@@ -192,6 +192,68 @@ pub fn a_solve_over_a_call_s_child_at_two_depths() -> Family {
     }
 }
 
+/// A solve over a call's grandchild, instantiated at two depths: its
+/// solve at root/p/a/solve, depth 3, and one scope down at
+/// root/p/deep/a/solve, depth 4. The call over k declares at its site 1 a
+/// call given k, which declares at its own site 1 a cell given k, so the
+/// grandchild is k, two steps below the solve, and c0 = grandchild - 3.
+/// Under a depth setting of 5 the grandchild answers at depth 5 and is too
+/// deep at 6: a result stored at the shallow place applies at the deep one
+/// only where every node its trials reached, as far below the solve as the
+/// grandchild, is within the setting there too (contract 6, 7.6). Its
+/// fault class: a record whose reach understates how far below its solve
+/// a node that depended lay. The depth setting and the unrelated input
+/// vary.
+pub fn a_solve_over_a_call_s_grandchild_at_two_depths() -> Family {
+    let grandchild = Binding::Declarer(vec![Step::named("call"), child_at(1), child_at(1)]);
+    let instance = || toy::scope("instance.members");
+    let depth = |bound: u64| Some(toy::input_of(bound));
+    let below = |place: &[&str], member: &str| toy::below("root", &[place, &[member]].concat());
+    let (shallow, deep): (&[&str], &[&str]) = (&["p", "a"], &["p", "deep", "a"]);
+    let middle = toy::call([], toy::input("inner"));
+    Family {
+        name: "a solve over a call's grandchild at two depths",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            toy::named(
+                "root.members",
+                toy::members([("p", toy::scope("p.members"))]),
+            ),
+            toy::named(
+                "p.members",
+                toy::members([("a", instance()), ("deep", toy::scope("deep.members"))]),
+            ),
+            toy::named("deep.members", toy::members([("a", instance())])),
+            toy::named(
+                "instance.members",
+                toy::members([
+                    ("solve", solve_over("k", &["c0"])),
+                    ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
+                    (
+                        "call",
+                        toy::call([toy::sibling(&["k"])], toy::input("calls")),
+                    ),
+                    ("c0", toy::cell_over([toy::constant(-3), grandchild])),
+                ]),
+            ),
+            (InputKey::named("problem"), ints(1..=4, 1)),
+            toy::named("calls", toy::Calls(vec![toy::site(&[1], false, 0, middle)])),
+            (InputKey::named("inner"), calls(1, 0).expect("a value")),
+        ],
+        varied: vec![
+            Varied {
+                key: InputKey::limit(Limit::Depth),
+                values: vec![("unset", None), ("5", depth(5)), ("6", depth(6))],
+            },
+            unrelated(),
+        ],
+        asked: vec![below(shallow, "solve"), below(deep, "solve")],
+        never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
+        places: vec![toy::below("root", shallow), toy::below("root", deep)],
+        holds: Holds::ASolveAtEachOfTwoPlaces,
+    }
+}
+
 /// A solve over k whose constraint c0 reads the child of a call that
 /// never reads k: the call's run does not depend on a trial, and the
 /// child it declares does, reading k through the call's binding "x". The
