@@ -1,4 +1,162 @@
-//! The robustness floor's synthesis.
+//! Robustness floor (task #4789 α — PRD docs/prds/v0_6/continuous-cost-minimisation.md §2.2/§8.1)
+//!
+//! When the objective is Money-dimensioned and at least one inequality constraint
+//! is present, the solver synthesises a per-constraint margin floor:
+//!   slack_i(x) ≥ m_i  where  m_i = max(REL_MARGIN × |bound_i|, ABS_FLOOR_SI)
+//!
+//! This parks auto values OFF the constraint boundary instead of on it.
+//!
+//! v1 design notes (recorded here per §2.2 breadcrumb requirement):
+//!   - Rejected: an opt-in `robust` keyword on `minimize` — needs grammar changes.
+//!   - Rejected: applying the floor to ALL objectives — breaks non-cost objectives
+//!     like objective_set_weighted.ri (both could be future extensions).
+//!   - Tolerance-scope finding: the per-purpose tolerance scope CANNOT supply a
+//!     per-constraint margin; it is entity-keyed only (active_tolerance_for(entity_ref)),
+//!     with no ConstraintNodeId lookup or margin field on ConstraintInput. Task δ
+//!     defers per-constraint sourcing to a follow-up; this v1 configurable default
+//!     (REL_MARGIN / ABS_FLOOR_SI) remains the source.
+
+use reify_core::{ConstraintNodeId, Type};
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap, dimension_of,
+};
+
+use crate::inequality::for_each_inequality_leaf;
+use crate::trial::ctx_with;
+
+/// Relative margin: 2% of the constraint bound magnitude.
+///
+/// Per-constraint m_i = max(REL_MARGIN × |bound_operand_at_seed|, ABS_FLOOR_SI).
+/// Example: `x > 1mm` → scale = 1mm → m = 20µm → floor: x ≥ 1.02mm.
+pub(super) const REL_MARGIN: f64 = 0.02;
+
+/// Absolute floor for the margin (strict-positivity / degeneracy guard).
+///
+/// Ensures m > 0 even when the bound operand is ~0 (e.g. `x > 0`).
+const ABS_FLOOR_SI: f64 = 1e-9;
+
+/// Collect `(slack_expr, bound_expr, slack_type)` per inequality leaf of
+/// `expr`'s `And` conjunction, oriented by [`InequalityLeaf::of`](crate::inequality::InequalityLeaf::of).
+///
+/// `bound_expr` is the "far operand" of the inequality — the lesser side, the
+/// value we compare against — so `robustness_margin_for` can evaluate it at the
+/// seed to derive `scale_i = |eval(bound)|`.
+fn collect_floor_terms(expr: &CompiledExpr, out: &mut Vec<(CompiledExpr, CompiledExpr, Type)>) {
+    for_each_inequality_leaf(expr, |leaf| {
+        out.push((leaf.slack(), leaf.lesser.clone(), leaf.slack_type().clone()));
+    });
+}
+
+/// Compute the robustness margin for one inequality constraint.
+///
+/// `m_i = max(REL_MARGIN × |eval(bound_expr)|, ABS_FLOOR_SI)`
+///
+/// `bound_expr` is the "far operand" collected by `collect_floor_terms`.
+/// If it cannot be evaluated (Undef), fall back to ABS_FLOOR_SI only.
+fn robustness_margin_for(
+    bound_expr: &CompiledExpr,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    let ctx = ctx_with(values, functions, dispatch);
+    let scale = reify_expr::eval_expr(bound_expr, &ctx)
+        .as_f64()
+        .map_or(0.0, |v| v.abs());
+    (REL_MARGIN * scale).max(ABS_FLOOR_SI)
+}
+
+/// Synthesise robustness floor constraints for a Money-dimensioned objective.
+///
+/// For each inequality slack collected from `constraints`, appends a synthetic
+/// `Ge(slack_i, literal(m_i, dim_i))` constraint to `effective_constraints`.
+///
+/// Called only when [`robustness_floor_applies`](crate::predicates::robustness_floor_applies) holds, which guarantees at
+/// least one constraint and at least one inequality slack.  Any other solve
+/// → no call → `effective_constraints` equals `problem.constraints` verbatim
+/// → bit-identical solve (invariant ii).
+///
+/// Emits a SIGKILL-safe breadcrumb into the constraint ID space by cloning
+/// the FIRST original ConstraintNodeId for every synthetic floor entry.  The
+/// ID is not used for diagnostics (the Infeasible diagnostic is emitted by the
+/// caller); any stable ID avoids a panic in the consumption code.
+pub(super) fn synthesise_floor_constraints(
+    constraints: &[(ConstraintNodeId, CompiledExpr)],
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    effective_constraints: &mut Vec<(ConstraintNodeId, CompiledExpr)>,
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) {
+    let mut floor_terms: Vec<(CompiledExpr, CompiledExpr, Type)> = Vec::new();
+    for (_, expr) in constraints {
+        collect_floor_terms(expr, &mut floor_terms);
+    }
+    debug_assert!(
+        !floor_terms.is_empty(),
+        "synthesise_floor_constraints: called without robustness_floor_applies"
+    );
+
+    // Use the first original constraint's ID as a stable anchor for all floor
+    // constraints (the ID is not diagnostic-significant here). No constraint
+    // means no floor term, so there is nothing to append.
+    let Some((anchor_id, _)) = constraints.first() else {
+        return;
+    };
+
+    for (slack_expr, bound_expr, slack_type) in floor_terms {
+        let margin = robustness_margin_for(&bound_expr, values, functions, dispatch);
+        let margin_literal = CompiledExpr::literal(
+            Value::Scalar {
+                si_value: margin,
+                dimension: dimension_of(&slack_type),
+            },
+            Type::Scalar {
+                dimension: dimension_of(&slack_type),
+            },
+        );
+        let floor_constraint =
+            CompiledExpr::binop(BinOp::Ge, slack_expr, margin_literal, Type::Bool);
+        effective_constraints.push((anchor_id.clone(), floor_constraint));
+    }
+}
+
+/// The worst UNMET robustness-floor term at `values`, as `(achieved, required)`.
+///
+/// Input is the floor tail of `effective_constraints` — the entries
+/// `synthesise_floor_constraints` appended, each of the form
+/// `Ge(slack_expr, margin_literal)`. Evaluating both operands at `values` gives the
+/// slack the returned point actually achieves and the margin it needed; "worst" is
+/// the largest shortfall (`required − achieved`).
+///
+/// Returns `None` when every term is met, when the tail is empty, or when a term does
+/// not evaluate numerically — all cases where the caller simply omits the detail
+/// clause rather than reporting a number it cannot stand behind (task #5618 step-10).
+///
+/// Non-`Ge` entries are skipped defensively; `synthesise_floor_constraints` emits only
+/// `Ge`, so this is a guard against a future shape change, not a live path.
+pub(super) fn worst_unmet_floor_term(
+    floor_constraints: &[(ConstraintNodeId, CompiledExpr)],
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> Option<(f64, f64)> {
+    let ctx = ctx_with(values, functions, dispatch);
+    floor_constraints
+        .iter()
+        .filter_map(|(_, expr)| match &expr.kind {
+            CompiledExprKind::BinOp {
+                op: BinOp::Ge,
+                left,
+                right,
+            } => {
+                let achieved = reify_expr::eval_expr(left, &ctx).as_f64()?;
+                let required = reify_expr::eval_expr(right, &ctx).as_f64()?;
+                (required > achieved).then_some((achieved, required))
+            }
+            _ => None,
+        })
+        .max_by(|(a_got, a_need), (b_got, b_need)| (a_need - a_got).total_cmp(&(b_need - b_got)))
+}
 
 #[cfg(test)]
 mod tests {
