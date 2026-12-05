@@ -13,8 +13,8 @@ use reify_eval_core::{
 };
 
 use crate::toy::{
-    self, Calls, Cell, Contented, Members, Scope, Work, after_an_unrelated_edit, edited, fresh_i64,
-    live_i64, told_i64, with_changed,
+    self, Calls, Cell, Contented, Members, SIZES, Scope, Work, after_an_unrelated_edit,
+    assert_same_at_every_size, edited, fresh_i64, live_i64, told_i64, with_changed,
 };
 
 /// Answers the i64 it reads at "of", or whatever else it read: absent where
@@ -546,9 +546,6 @@ fn a_fresh_evaluation_touches_one_index_entry_per_path_answered() {
 /// The kinds whose body runs G1's work counts here.
 const COUNTED: [KindId; 2] = [Cell::ID, Scope::ID];
 
-/// The sizes of model G1 is asserted at.
-const SIZES: [usize; 3] = [100, 1000, 10_000];
-
 /// The paths of R's members `names`.
 fn members_of_r(names: &[String]) -> Vec<Path> {
     names.iter().map(|name| toy::below("R", &[name])).collect()
@@ -589,16 +586,6 @@ fn edit_once(
 
 fn cell_runs(work: &Work) -> u64 {
     work.runs_of(Cell::ID)
-}
-
-/// Each of `works` but the first, compared with the first by `part`: the
-/// part must not grow with N.
-fn assert_same_at_every_size(works: &[Work], part: fn(&Work) -> u64, what: &str) {
-    let at_each: Vec<_> = works.iter().map(part).collect();
-    assert!(
-        at_each.iter().all(|at| *at == at_each[0]),
-        "{what} grows with N: {at_each:?} at N = {SIZES:?}"
-    );
 }
 
 /// Input g = 30; h = g / 100; R's members h and `parts` cells p_i =
@@ -676,8 +663,13 @@ fn work_after_an_edit_stops_where_content_is_unchanged() {
     for work in &works {
         assert_eq!(work.runs_of(Cell::ID), 1, "h alone runs: {works:?}");
     }
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups after g");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched after g");
+    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups after g");
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.touched,
+        "entries touched after g",
+    );
 
     let works: Vec<Work> = SIZES.map(one_argument_edited).into();
     for work in &works {
@@ -687,9 +679,19 @@ fn work_after_an_edit_stops_where_content_is_unchanged() {
             "the root scope does not run: {works:?}"
         );
     }
-    assert_same_at_every_size(&works, cell_runs, "cell runs after a_0");
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups after a_0");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched after a_0");
+    assert_same_at_every_size(&SIZES, &works, cell_runs, "cell runs after a_0");
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.lookups,
+        "store lookups after a_0",
+    );
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.touched,
+        "entries touched after a_0",
+    );
 }
 
 /// The work for S2 when R, with `parts` cells over their own arguments,
@@ -771,7 +773,7 @@ fn scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing
             "{model}: entries touched beyond one per child, {beyond_one_per_child:?}, is the \
              same constant at N = {SIZES:?}: {works:?}"
         );
-        assert_same_at_every_size(&works, |work| work.lookups, model);
+        assert_same_at_every_size(&SIZES, &works, |work| work.lookups, model);
     }
     let works: Vec<Work> = SIZES.map(one_argument_edited).into();
     assert!(
@@ -819,9 +821,9 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
             work
         })
         .collect();
-    assert_same_at_every_size(&works, cell_runs, "cell runs");
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched");
+    assert_same_at_every_size(&SIZES, &works, cell_runs, "cell runs");
+    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups");
+    assert_same_at_every_size(&SIZES, &works, |work| work.touched, "entries touched");
 }
 
 /// With every part kept, an edit to an input no kept answer read costs no

@@ -1406,6 +1406,24 @@ impl Work {
     }
 }
 
+/// The sizes of model G1 is asserted at.
+pub const SIZES: [usize; 3] = [100, 1000, 10_000];
+
+/// Each of `works`, one at each of `sizes`, but the first, compared with
+/// the first by `part`: the part must not grow with N.
+pub fn assert_same_at_every_size(
+    sizes: &[usize],
+    works: &[Work],
+    part: fn(&Work) -> u64,
+    what: &str,
+) {
+    let at_each: Vec<_> = works.iter().map(part).collect();
+    assert!(
+        at_each.iter().all(|at| *at == at_each[0]),
+        "{what} grows with N: {at_each:?} at N = {sizes:?}"
+    );
+}
+
 /// The work of the first request on S2 demanding `demand`, on a core
 /// built by `builder` that first answered `demand` on S1, counting the
 /// body runs of `kinds`; and the answer that request was told at each path
