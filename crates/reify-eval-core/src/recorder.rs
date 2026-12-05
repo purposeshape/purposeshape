@@ -65,7 +65,9 @@ pub(crate) fn opened_inside(
 /// answer holds; a declarer that is the opener or above it has its
 /// declaration noted too, since its step from its parent is the opener's
 /// own path step, and so does a root declarer, whose declaration is its
-/// snapshot input. What a reader read through a view of its own is not of
+/// snapshot input. The declaration of a declarer that is the opener or
+/// above it is also read outside the views: it is as the opener's own
+/// state holds it. What a reader read through a view of its own is not of
 /// its state, and is its own record's.
 pub(crate) fn reads(
     reader: NodeKey,
@@ -99,6 +101,10 @@ pub(crate) fn reads(
                         note_declaration(recording, reader, *declarer, index);
                     }
                 }
+            }
+            if is_on_openers_path(*declarer, index, paths) {
+                let content = declaration_content(*declarer, index);
+                recording.read_declaration_outside(*declarer, content);
             }
         }
         if let (Some(read), false) = (item.read, item.depended) {
@@ -151,11 +157,26 @@ fn read_through_view(
 /// holds for each declarer in `through`, which a passed binding of the
 /// opener's own walked through: in a read through its view, or in a ref of
 /// its view's substitution. Each is above the opener, so no member's
-/// answer says which declaration was read.
+/// answer says which declaration was read, and each is read outside its
+/// views.
 pub(crate) fn walked(recording: &mut Recording<NodeKey>, through: &[PathId], index: &Index) {
     for declarer in through {
         let content = || declaration_content(*declarer, index);
-        recording.rested_on(Read::Declaration(*declarer), content);
+        recording.rested_on_declaration(*declarer, content);
+    }
+}
+
+/// Notes that the node at `key`, under a view a body opened, took its
+/// answer, of `content`, from its path in the state the view was opened
+/// in, the opener's own: read outside the opener's views.
+pub(crate) fn deferred(
+    key: NodeKey,
+    content: Content,
+    indexes: &Indexes,
+    tasks: &mut BTreeMap<NodeKey, Task>,
+) {
+    if let Some(recording) = of(key.state, indexes, tasks) {
+        recording.took_from_own_state(key.path, content);
     }
 }
 
@@ -251,9 +272,22 @@ pub(crate) fn answered(
         )
     );
     if let Some(recording) = of(key.state, indexes, tasks) {
-        let depended = entry.dependence.is_own(indexes.of(key.state).level());
-        recording.answered(key, depended, paths.depth(key.path), about_paths);
+        let index = indexes.of(key.state);
+        let depended = entry.dependence.is_own(index.level());
+        if !depended && is_above_opener(key.path, index, paths) {
+            recording.answered_as_in_own_state(key, key.path, entry.content);
+        } else {
+            recording.answered(key, depended, paths.depth(key.path), about_paths);
+        }
     }
+}
+
+/// Whether `node` lies above the opener of `index`'s view.
+fn is_above_opener(node: PathId, index: &Index, paths: &PathTable) -> bool {
+    index
+        .opener()
+        .and_then(|opener| paths.steps_up(opener, node))
+        .is_some_and(|up| up > 0)
 }
 
 /// Notes that the node at `key` left the nodes in progress without

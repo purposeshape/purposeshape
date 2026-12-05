@@ -386,9 +386,12 @@ impl Walk {
 }
 
 /// A re-check of an inherited entry: its recorded reads read again, in
-/// order, in the new snapshot's index. A node it reads that does not count
-/// as answered there is awaited, so it is in the wait relation as a lookup
-/// is, a node in progress that is not a body.
+/// order, in the new snapshot's index, then what its views read outside
+/// them, if it opened any. A node it reads that does not count as answered
+/// there is awaited, so it is in the wait relation as a lookup is, a node
+/// in progress that is not a body. It never opens a view: where something
+/// its views read outside them differs, the node is answered again, and
+/// the lookup that answers it checks what its trials rested on.
 pub(crate) struct Confirmer {
     entry: Entry,
     /// How many of its reads were found as they were.
@@ -439,8 +442,9 @@ impl Confirmer {
     /// Reads again, from where it stands, what the entry inherited at
     /// `path` read, in `index`: its own declaration, as `declared_below`
     /// gives it or from its snapshot input; each node; each declarer's
-    /// declaration; each input. It stops at the first read that differs,
-    /// or that awaits a node not answered in `index`.
+    /// declaration; each input; then each place its views read outside
+    /// them alike. It stops at the first read that differs, or that awaits
+    /// a node not answered in `index`.
     pub fn check(
         &mut self,
         path: PathId,
@@ -448,8 +452,8 @@ impl Confirmer {
         paths: &PathTable,
         kinds: &Kinds,
     ) -> Check {
-        while let Some((place, recorded)) = self.entry.reads.get(self.next) {
-            let content = match place {
+        while let Some((place, recorded)) = self.recorded(self.next) {
+            let content = match &place {
                 Place::OwnDeclaration => match paths.parent(path) {
                     Some((parent, step)) => {
                         match declared_below(path, parent, step, index, kinds) {
@@ -480,12 +484,26 @@ impl Confirmer {
                     .input(key)
                     .map_or_else(Content::absent, Content::of_input),
             };
-            if content != *recorded {
+            if content != recorded {
                 return Check::Differs;
             }
             self.next += 1;
         }
         Check::Same
+    }
+
+    /// The entry's read at `at`, counting on from its own reads through
+    /// what its views read outside them, with the content recorded there.
+    fn recorded(&self, at: usize) -> Option<(Place, Content)> {
+        let own = &self.entry.reads;
+        match at.checked_sub(own.len()) {
+            None => own.get(at).cloned(),
+            Some(outside) => self
+                .entry
+                .outside()
+                .get(outside)
+                .map(|(read, content)| (Place::Read(read.clone()), *content)),
+        }
     }
 
     /// Whether `node` is a child the entry inherited at `path` records its

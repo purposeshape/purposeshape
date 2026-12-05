@@ -3,7 +3,10 @@
 //! from, less the entries no snapshot inherits. A node whose run declared
 //! children is inherited with them; a kept child reads its own declaration
 //! back from its declarer's record, a read that keeps nothing, so a child
-//! whose declarer is not inherited with it starts dirty. Whether a new
+//! whose declarer is not inherited with it starts dirty. A node that
+//! opened a view is inherited with what its views read outside them, which
+//! it is kept as reading after its own reads; one whose trials could not
+//! be recorded is left out. Whether a new
 //! snapshot inherits at all, which places changed between the two, and
 //! which entries start dirty, are decided here; confirming what it
 //! inherited is `confirm`'s.

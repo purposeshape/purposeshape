@@ -28,7 +28,7 @@ pub(crate) struct Confirming {
 pub(crate) enum Stepped {
     /// Every read is as it was: the entry, now no longer re-checked, is
     /// confirmed.
-    Confirmed(Entry),
+    Confirmed(Box<Entry>),
     /// A read differs: the node is to be answered again.
     Differs,
     /// The read it is at awaits the answer at this path.
@@ -217,7 +217,7 @@ impl Confirming {
                     .confirmers
                     .remove(&key)
                     .expect("a re-check stepped is held");
-                Stepped::Confirmed(confirmer.into_entry())
+                Stepped::Confirmed(Box::new(confirmer.into_entry()))
             }
             Check::Differs => Stepped::Differs,
             Check::Awaits(path) => Stepped::Awaits(path),

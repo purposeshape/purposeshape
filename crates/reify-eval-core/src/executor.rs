@@ -511,8 +511,11 @@ impl Executor {
         queue.extend(answered.resolve.into_iter().map(Work::Resolve));
         for follower in answered.follow {
             let entry = self.indexes.of(key.state).entry(key.path);
-            let entry = entry.expect("an answer is filed before it is followed");
-            queue.push_back(Work::Answered(follower, entry.clone()));
+            let entry = entry
+                .expect("an answer is filed before it is followed")
+                .clone();
+            recorder::deferred(follower, entry.content, &self.indexes, &mut self.tasks);
+            queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
             self.resume_reader(reader);
@@ -942,7 +945,7 @@ impl Executor {
             return;
         };
         match stepped {
-            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, entry)),
+            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, *entry)),
             Stepped::Differs => self.answer_again(key),
             Stepped::Declares(child) => {
                 let declared = self.redeclare(key, child);
@@ -1338,6 +1341,7 @@ impl Executor {
         task.discard();
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
+            recorder::deferred(key, entry.content, &self.indexes, &mut self.tasks);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {

@@ -14,7 +14,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
-use crate::index::{Declared, Entry, Index, Place, StateId};
+use crate::index::{Declared, Entry, Index, Place, StateId, Views};
 use crate::key::Key;
 use crate::outcome::{Erased, Outcome};
 use crate::record::Answers;
@@ -106,14 +106,18 @@ impl Lookup {
     /// the node's final answer, with the node's declaration, the children
     /// it declared with theirs, the level of the deepest substitution the
     /// result depended on and what it read. Found after checking what a
-    /// view-opener's trials rested on, it is a view-opener's answer.
+    /// view-opener's trials rested on, it is a view-opener's answer, with
+    /// no record of what its views read outside them.
     pub fn found(self, outcome: Outcome<Erased>, content: Content) -> Entry {
-        let opened_view = self.is_checking();
+        let views = match self.is_checking() {
+            true => Views::Opened(None),
+            false => Views::NoneOpened,
+        };
         Entry {
             declaration: Some(self.declared.declaration),
             children_declared: self.children.into_record(),
             reads: self.reads.into(),
-            opened_view,
+            views,
             run_declarers: self.declared.run_declarers,
             ..Entry::settled(outcome, content, self.dependence)
         }

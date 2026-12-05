@@ -30,6 +30,7 @@
 //! record is filed as any record (contract 6, "When nothing is filed").
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::content::Content;
 use crate::hash::{Encoder, Hash128};
@@ -50,6 +51,15 @@ pub(crate) enum Read {
     Declaration(PathId),
     Input(InputKey),
 }
+
+/// What a view-opener's views read outside them (contract 4.4, 6), each
+/// place with the content read there, in the order first read: each
+/// snapshot input read in them, each declaration the opener read in its
+/// own state, and each answer a node under them took from its path in the
+/// opener's own state. Everything else its views answered was worked out
+/// from these, so where none of them differs, nor anything the opener read
+/// before its first view, its run would answer as it did.
+pub(crate) type Outside = Arc<[(Read, Content)]>;
 
 /// A member of a record, named apart from the place it was recorded at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +227,10 @@ pub(crate) struct Recording<N> {
     /// Each member by its place, with the order it was first read in and
     /// its content.
     members: BTreeMap<Read, (u64, Content)>,
+    /// What the views read outside them (`Outside`), by place, with the
+    /// order first read in and the content; never forgotten, whatever
+    /// becomes of the reader.
+    outside: BTreeMap<Read, (u64, Content)>,
     supposed: Vec<(Ref, Outcome<Input>)>,
     /// The least and greatest depth of a node that depended.
     depths: Option<(usize, usize)>,
@@ -234,6 +248,7 @@ impl<N> Default for Recording<N> {
             reads: 0,
             pending: BTreeMap::new(),
             members: BTreeMap::new(),
+            outside: BTreeMap::new(),
             supposed: Vec::new(),
             depths: None,
             declared_by_independent_runs: BTreeSet::new(),
@@ -264,9 +279,45 @@ impl<N: Ord + Copy> Recording<N> {
     /// member yet.
     pub fn rested_on(&mut self, read: Read, content: impl FnOnce() -> Content) {
         let order = self.next();
-        self.members
-            .entry(read)
+        let outside = matches!(read, Read::Input(_));
+        let (_, content) = *self
+            .members
+            .entry(read.clone())
             .or_insert_with(|| (order, content()));
+        if outside {
+            self.read_outside(order, read, content);
+        }
+    }
+
+    /// Notes that the opener read, in its own state, the declaration of
+    /// `declarer`, which a passed binding of its own walked through: a
+    /// member, as `rested_on` notes it, and read outside its views.
+    pub fn rested_on_declaration(&mut self, declarer: PathId, content: impl FnOnce() -> Content) {
+        let read = Read::Declaration(declarer);
+        self.rested_on(read.clone(), content);
+        let (order, content) = self.members[&read];
+        self.read_outside(order, read, content);
+    }
+
+    /// Notes that a reader under one of the views read the declaration, of
+    /// `content`, of `declarer`, the opener or a node above it, which is
+    /// as the opener's own state holds it.
+    pub fn read_declaration_outside(&mut self, declarer: PathId, content: Content) {
+        let order = self.next();
+        self.read_outside(order, Read::Declaration(declarer), content);
+    }
+
+    /// Notes that a node under one of the views took its answer, of
+    /// `content`, from its path `node` in the opener's own state.
+    pub fn took_from_own_state(&mut self, node: PathId, content: Content) {
+        let order = self.next();
+        self.read_outside(order, Read::Node(node), content);
+    }
+
+    /// Notes that the views read `read`, outside them, as `content`; the
+    /// first read of a place holds.
+    fn read_outside(&mut self, order: u64, read: Read, content: Content) {
+        self.outside.entry(read).or_insert((order, content));
     }
 
     /// Notes that `node` was declared by a run not known to depend.
@@ -279,12 +330,18 @@ impl<N: Ord + Copy> Recording<N> {
         self.declared_by_independent_runs.contains(&node)
     }
 
-    /// Notes the answer of `node`, `depth` steps below its root: where it
+    /// Notes the answer of `node`, `depth` steps below its root: each
+    /// snapshot input it read is read outside the views; where it
     /// `depended`, what it read becomes members, and it may not be a
     /// failure that is a fact about paths (`about_paths`), a limit or a
     /// cycle; otherwise what it read is forgotten.
     pub fn answered(&mut self, node: N, depended: bool, depth: usize, about_paths: bool) {
         let pending = self.pending.remove(&node).unwrap_or_default();
+        for (order, read, content) in &pending.reads {
+            if let Read::Input(_) = read {
+                self.read_outside(*order, read.clone(), *content);
+            }
+        }
         if !depended {
             return;
         }
@@ -298,6 +355,15 @@ impl<N: Ord + Copy> Recording<N> {
             Some((least, most)) => (least.min(depth), most.max(depth)),
             None => (depth, depth),
         });
+    }
+
+    /// Notes the answer, of `content`, of `node`, at `path` above the
+    /// opener, which did not depend on the substitution: it answers as at
+    /// `path` in the opener's own state, which is read outside the views in
+    /// place of what it read.
+    pub fn answered_as_in_own_state(&mut self, node: N, path: PathId, content: Content) {
+        self.pending.remove(&node);
+        self.took_from_own_state(path, content);
     }
 
     /// Notes that `node`, `depth` steps below its root, was dropped before
@@ -324,23 +390,22 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// The record of what the run of the opener at `opener`, declared as
-    /// `declaration`, rested on under `limits`; none where it cannot be
-    /// recorded, or where a member is not under the opener's root.
+    /// `declaration`, rested on under `limits`, with what its views read
+    /// outside them; none where it cannot be recorded, or where a member is
+    /// not under the opener's root.
     pub fn finish(
         self,
         opener: PathId,
         declaration: Hash128,
         limits: &Limits,
         paths: &PathTable,
-    ) -> Option<RestedOn> {
+    ) -> Option<(RestedOn, Outside)> {
         if self.unfileable {
             return None;
         }
-        let mut ordered: Vec<_> = self.members.into_iter().collect();
-        ordered.sort_by_key(|(_, (order, _))| *order);
-        let members = ordered
-            .into_iter()
-            .map(|(read, (_, content))| Some((named(read, opener, paths)?, content)))
+        let outside = in_order(self.outside).collect();
+        let members = in_order(self.members)
+            .map(|(read, content)| Some((named(read, opener, paths)?, content)))
             .collect::<Option<Vec<_>>>()?;
         let from = paths.depth(opener) as i64;
         let frame = Frame {
@@ -356,18 +421,28 @@ impl<N: Ord + Copy> Recording<N> {
         }
         let substitution = Substitution::of(self.supposed);
         let hash = hash(&frame, &members, &substitution);
-        Some(RestedOn {
+        let rested_on = RestedOn {
             frame,
             members,
             substitution,
             hash,
-        })
+        };
+        Some((rested_on, outside))
     }
 
     fn next(&mut self) -> u64 {
         self.reads += 1;
         self.reads
     }
+}
+
+/// Each place of `read` with its content, in the order first read.
+fn in_order(read: BTreeMap<Read, (u64, Content)>) -> impl Iterator<Item = (Read, Content)> {
+    let mut ordered: Vec<_> = read.into_iter().collect();
+    ordered.sort_by_key(|(_, (order, _))| *order);
+    ordered
+        .into_iter()
+        .map(|(read, (_, content))| (read, content))
 }
 
 /// `read` named from the opener at `opener`; none for a node under

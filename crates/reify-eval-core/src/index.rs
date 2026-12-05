@@ -21,7 +21,7 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
-use crate::rested_on::Read;
+use crate::rested_on::{Outside, Read};
 use crate::snapshot::{Snapshot, SnapshotId};
 
 /// A view, numbered in the order the core opened it.
@@ -83,14 +83,24 @@ pub(crate) struct Order {
     pub seq: u64,
 }
 
+/// Whether the run that produced an answer opened a view, or the lookup
+/// that found it checked what a view-opener's trials rested on; and, where
+/// it did, what its views read outside them, none where its trials could
+/// not be recorded.
+#[derive(Clone)]
+pub(crate) enum Views {
+    NoneOpened,
+    Opened(Option<Outside>),
+}
+
 /// A path's final answer: its outcome, its content and, when a body
 /// produced it, the declaration of the node that body ran for and each
 /// child that run declared, with its declaration (contract 7.1); the level
 /// of the deepest substitution it depended on, which is never above its
-/// state's own; what it read; where it stands in its index; what keeps a
-/// new snapshot from inheriting it; and which of its ancestors' runs
-/// declared the way down to it, which says which of its reads are back
-/// reads.
+/// state's own; what it read, and what any views it opened read outside
+/// them; where it stands in its index; what keeps a new snapshot from
+/// inheriting it; and which of its ancestors' runs declared the way down
+/// to it, which says which of its reads are back reads.
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub outcome: Outcome<Erased>,
@@ -107,9 +117,7 @@ pub(crate) struct Entry {
     /// given when it is filed, and raised as what it read comes to lie
     /// higher.
     pub height: u64,
-    /// Whether the run that produced it opened a view, or the lookup that
-    /// found it checked what a view-opener's trials rested on.
-    pub opened_view: bool,
+    pub views: Views,
     pub run_declarers: RunDeclarers,
 }
 
@@ -128,7 +136,7 @@ impl Entry {
             reads: Arc::new([]),
             seq: 0,
             height: 0,
-            opened_view: false,
+            views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
         }
     }
@@ -141,12 +149,33 @@ impl Entry {
     }
 
     /// Whether a new snapshot may inherit it (contract 4.4, 7.1, PRD
-    /// 12.2): not if it opened a view, nor if it read nothing, being a fact
-    /// about paths found on the waits, a ring's "cycle", which nothing
-    /// confirms. A node whose run declared children is inherited, and so is
-    /// what lies at and under those children.
+    /// 12.2): not if it read nothing, being a fact about paths found on the
+    /// waits, a ring's "cycle", which nothing confirms; nor if it opened a
+    /// view without a record of what its views read outside them, which a
+    /// confirmation reads after its own reads. A node whose run declared
+    /// children is inherited, and so is what lies at and under those
+    /// children.
     pub fn is_inheritable(&self) -> bool {
-        !self.reads.is_empty() && !self.opened_view
+        let recorded = match &self.views {
+            Views::NoneOpened => true,
+            Views::Opened(outside) => outside.is_some(),
+        };
+        !self.reads.is_empty() && recorded
+    }
+
+    /// Whether the run that produced it opened a view, or the lookup that
+    /// found it checked what a view-opener's trials rested on.
+    pub fn opened_view(&self) -> bool {
+        matches!(self.views, Views::Opened(_))
+    }
+
+    /// What its views read outside them, if it opened any and that was
+    /// recorded; nothing otherwise.
+    pub fn outside(&self) -> &[(Read, Content)] {
+        match &self.views {
+            Views::Opened(Some(outside)) => outside,
+            Views::NoneOpened | Views::Opened(None) => &[],
+        }
     }
 
     /// The answer of the node declared `declaration` at a path its view
@@ -235,10 +264,25 @@ struct Kept {
     left_out: OrdSet<PathId>,
 }
 
-/// The place each read of `entry`, the answer at `path`, names: its own
-/// declaration is a read of its parent's answer, or of a root's snapshot
-/// input.
+/// The place each read of `entry`, the answer at `path`, names, then each
+/// place its views read outside them: its own declaration is a read of its
+/// parent's answer, or of a root's snapshot input.
 pub(crate) fn read_keys<'a>(
+    path: PathId,
+    entry: &'a Entry,
+    paths: &'a PathTable,
+) -> impl Iterator<Item = Read> + 'a {
+    own_read_keys(path, entry, paths).chain(outside_read_keys(entry))
+}
+
+/// The place each place `entry`'s views read outside them names.
+fn outside_read_keys(entry: &Entry) -> impl Iterator<Item = Read> + '_ {
+    entry.outside().iter().map(|(read, _)| read.clone())
+}
+
+/// The place each read of `entry`, the answer at `path`, names, as
+/// `read_keys` gives it, but for what its views read outside them.
+fn own_read_keys<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
@@ -263,6 +307,8 @@ pub(crate) fn read_keys<'a>(
 /// declared the next step down toward it. A run reads the child it
 /// declares, so a back read is the one way a read can lead back to a
 /// reader of the entry; it keeps nothing and links the entry as no reader.
+/// What its views read outside them is a back read where it is such an
+/// ancestor or its declaration.
 fn classified_reads<'a>(
     path: PathId,
     entry: &'a Entry,
@@ -271,8 +317,8 @@ fn classified_reads<'a>(
     let parent = paths.parent(path).map(|(parent, _)| parent);
     let declarers = &entry.run_declarers;
     let places = entry.reads.iter().map(|(place, _)| place);
-    places
-        .zip(read_keys(path, entry, paths))
+    let own = places
+        .zip(own_read_keys(path, entry, paths))
         .map(move |(place, read)| {
             let back = match (place, &read) {
                 (Place::OwnDeclaration, _) => {
@@ -282,7 +328,15 @@ fn classified_reads<'a>(
                 (Place::Read(_), Read::Node(_) | Read::Input(_)) => false,
             };
             (read, back)
-        })
+        });
+    let outside = outside_read_keys(entry).map(move |read| {
+        let back = match &read {
+            Read::Node(node) | Read::Declaration(node) => declarers.contains(*node),
+            Read::Input(_) => false,
+        };
+        (read, back)
+    });
+    own.chain(outside)
 }
 
 /// The reads of `entry`, the answer at `path`, that link it: every one but

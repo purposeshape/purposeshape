@@ -1012,9 +1012,9 @@ fn told_typed(
 /// child, a node that opened a view and a node on a ring kept, an edit to
 /// what each read gives a fresh core's answers. Each would be answered
 /// again here even if it were inherited, since what it read changed. The
-/// two tests after this one show that the view-opener and the node on a
-/// ring are not inherited; inherited_children.rs shows that the first two
-/// are (leaf μ₂).
+/// test after this one shows that the node on a ring is not inherited;
+/// inherited_children.rs shows that the first two are (leaf μ₂), and
+/// inherited_view_openers.rs that the view-opener is (leaf ν).
 #[test]
 fn nodes_this_leaf_does_not_inherit_are_answered_afresh() {
     let mut core = toy::with_every_kind().build();
@@ -1054,29 +1054,26 @@ fn resolved_after_an_unrelated_edit(demand: &[Path], keep: bool) -> u64 {
         .resolved
 }
 
-/// PRD 12.2: a view-opener (leaf ν inherits it) and a node on a ring are
-/// resolved again in S2 although nothing they read changed. Demanded
-/// alone, kept, and edited only where neither reads, each costs S2 the
-/// resolutions it costs a snapshot that inherited nothing: neither it nor
-/// what only it kept, its scope R among them, comes across. An inherited
-/// node would cost none, as
-/// `an_edit_to_an_input_no_kept_answer_read_costs_no_work` shows for cells
-/// and `a_kept_call_and_its_child_are_inherited_and_confirmed_without_work`
-/// for a node whose run declared children.
+/// PRD 12.2: a node on a ring is resolved again in S2 although nothing it
+/// read changed. Demanded alone, kept, and edited only where it does not
+/// read, it costs S2 the resolutions it costs a snapshot that inherited
+/// nothing: neither it nor what only it kept, its scope R among them,
+/// comes across. An inherited node would cost none, as
+/// `an_edit_to_an_input_no_kept_answer_read_costs_no_work` shows for cells,
+/// `a_kept_call_and_its_child_are_inherited_and_confirmed_without_work`
+/// for a node whose run declared children and
+/// `a_kept_solve_is_inherited_and_confirmed_without_work` for a node that
+/// opened a view.
 #[test]
 fn nodes_this_leaf_does_not_inherit_are_resolved_again_when_nothing_they_read_changed() {
-    let r = |name: &str| toy::below("R", &[name]);
-    let cases = [
-        ("a view-opener", r("solve")),
-        ("a node on a ring", r("ringa")),
-    ];
-    for (what, demanded) in cases {
-        let demand = [demanded];
-        let inheriting = resolved_after_an_unrelated_edit(&demand, true);
-        let inheriting_nothing = resolved_after_an_unrelated_edit(&demand, false);
-        assert!(inheriting_nothing > 0, "{what}: S2 resolves it");
-        assert_eq!(inheriting, inheriting_nothing, "{what} is not inherited");
-    }
+    let demand = [toy::below("R", &["ringa"])];
+    let inheriting = resolved_after_an_unrelated_edit(&demand, true);
+    let inheriting_nothing = resolved_after_an_unrelated_edit(&demand, false);
+    assert!(inheriting_nothing > 0, "S2 resolves the node on a ring");
+    assert_eq!(
+        inheriting, inheriting_nothing,
+        "the node on a ring is not inherited"
+    );
 }
 
 /// R's members: the ring ringa, ringb, each a cell over the other and the

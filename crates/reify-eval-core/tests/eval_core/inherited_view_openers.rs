@@ -761,3 +761,61 @@ fn a_kept_outer_solve_is_answered_again_after_an_edit_only_a_deferring_inner_sol
     );
     assert_eq!(told, [solved(3), Got::Int(3)]);
 }
+
+/// Root "root", declared binding k to the input `source`, whose members
+/// are a toy solve over u, trying 0 to 10, whose one constraint is the cell
+/// u + k, k read through root's binding; and u, solved in u. Root's members
+/// do not name the source, so its answer is the same whichever it binds.
+fn root_binding_k(source: &str) -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        (
+            "solve",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), Binding::Passed(Ref::binding("k"))]),
+        ),
+    ]);
+    vec![
+        toy::named("root.members", members),
+        root_declared(source),
+        toy::named("k1", -6_i64),
+        toy::named("k2", -3_i64),
+        toy::named("problem", ints(0..=10, 1)),
+    ]
+}
+
+/// Root "root" as `root_binding_k` declares it.
+fn root_declared(source: &str) -> (InputKey, Input) {
+    toy::root(
+        "root",
+        toy::scope("root.members").bind("k", toy::input(source)),
+    )
+}
+
+/// Found by the store-validity gate while leaf ν was built: a kept solve
+/// whose trials read k through its root's binding is answered again once
+/// the root binds k elsewhere, although the root's answer, its members,
+/// is the same. A view reads the root's declaration as the solve's own
+/// state holds it.
+#[test]
+fn a_kept_solve_is_answered_again_after_an_edit_to_the_declaration_of_a_root_its_trials_read_through()
+ {
+    let paths = ["solve", "u"].map(toy::member);
+    let demanded: Vec<&Path> = paths.iter().collect();
+    let changed = [root_declared("k2")];
+    let told = across_an_edit(
+        builder,
+        &root_binding_k("k1"),
+        &changed,
+        &demanded,
+        S1::Live,
+    );
+    assert_eq!(told, [solved(3), Got::Int(3)], "u + k2 >= 0 from u = 3");
+}
