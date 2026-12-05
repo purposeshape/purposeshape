@@ -82,18 +82,20 @@
 //! It needs no `.config/nextest.toml` override, and that is MEASURED rather
 //! than assumed — re-measured after each batch of new arms, rather than
 //! presumed to survive on an earlier margin. Under the repo nextest config, after
-//! #7602's six non-identity-B arms, the slowest single test is **6.415 s debug**
-//! (`dense_and_lanczos_agree_on_a_non_identity_b`, four 80-DOF solves), whole
-//! binary **6.434 s over 21 tests**, against the `[profile.default]` per-test
+//! #7761's route table, the slowest single test is **4.466 s debug**
+//! (`every_solver_route_reports_the_requested_shift`, fifteen solves), whole
+//! binary **4.505 s over 22 tests**, against the `[profile.default]` per-test
 //! ceiling of `slow-timeout = { period = "120s", terminate-after = 10 }` =
 //! 1200 s. No `[[profile.default.overrides]]` block matches
 //! `binary(eigensolve_shift_contract)`, so that default ceiling is what applies,
-//! leaving a **~187x margin** on the debug figure — taken under heavy host
-//! contention (load average ≈ 93 on 32 cores), and ample against the worst
+//! leaving a **~269x margin** on the debug figure — taken under heavy host
+//! contention (load average ≈ 159 on 32 cores), and ample against the worst
 //! contention multiplier this repo has recorded. No override is added.
 //!
 //! (Earlier figures, ordinary lane contention: α 1.495 s slowest / 1.513 s over
-//! 10 tests; β 2.449 s / 2.461 s over 15 tests.)
+//! 10 tests; β 2.449 s / 2.461 s over 15 tests. Under load ≈ 93 on 32 cores,
+//! #7602: 6.415 s slowest, `dense_and_lanczos_agree_on_a_non_identity_b` /
+//! 6.434 s over 21 tests.)
 
 use faer::Mat;
 use faer::sparse::{SparseRowMat, Triplet};
@@ -1489,6 +1491,160 @@ fn lanczos_reports_a_singular_shift_as_a_typed_failure() {
              shifted solve unreachable",
         ),
     }
+}
+
+// ---------------------------------------------------------------------------
+// C5 — the reported shift is the requested σ, on every dispatch route
+// ---------------------------------------------------------------------------
+
+/// **C5, every route.** Each public entry point reports exactly the σ it was
+/// asked for (`shift.to_bits() == σ.to_bits()`), on every arm the dispatch can
+/// take — dense, Lanczos on a Cholesky factor, Lanczos on an LU — for both the
+/// Euclidean (B = I) and the symmetrized (B ≠ cI) operator.
+///
+/// Each row declares its arm and the arm is checked from the result, so a
+/// fixture that drifts onto another arm fails here rather than leaving that
+/// arm silently unguarded (the PRD §5.5 trap).
+#[test]
+fn every_solver_route_reports_the_requested_shift() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SolverArm {
+        Dense,
+        LanczosCholesky,
+        LanczosLu,
+    }
+    impl SolverArm {
+        const ALL: [SolverArm; 3] = [
+            SolverArm::Dense,
+            SolverArm::LanczosCholesky,
+            SolverArm::LanczosLu,
+        ];
+    }
+
+    // Dense always reports `n_converged == 0`; on the dispatch's Lanczos arms
+    // `with_provenance` sets `shift_skipped_modes = σ ≠ 0 && !cholesky_succeeded`.
+    fn observed_arm(r: &EigenSolverResult) -> SolverArm {
+        if r.n_converged == 0 {
+            SolverArm::Dense
+        } else if r.shift_skipped_modes {
+            SolverArm::LanczosLu
+        } else {
+            SolverArm::LanczosCholesky
+        }
+    }
+
+    type Pencil = (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>);
+    type EntryPoint = fn(
+        &SparseRowMat<usize, f64>,
+        &SparseRowMat<usize, f64>,
+        EigenSolverOptions,
+    ) -> EigenSolverResult;
+
+    struct Row<'a> {
+        label: &'static str,
+        pencil: &'a Pencil,
+        sigma: f64,
+        entry: EntryPoint,
+        arm: SolverArm,
+    }
+
+    let dense: EntryPoint = solve_eigen_dense;
+    let try_dispatch: EntryPoint = |k, b, opts| {
+        try_solve_eigen_shift_invert(k, b, opts)
+            .unwrap_or_else(|e| panic!("try_solve_eigen_shift_invert returned Err({e:?})"))
+    };
+    let panicking_dispatch: EntryPoint = solve_eigen_shift_invert;
+
+    let c = fixture_c();
+    let small = laplacian_pencil(40);
+    let graded = graded_diagonal_b_pencil(80);
+
+    let mut rows = Vec::new();
+    for sigma in [0.0, -0.5, sigma_between_lambda_9_and_10()] {
+        rows.push(Row {
+            label: "solve_eigen_dense, fixture C (B = I)",
+            pencil: &c,
+            sigma,
+            entry: dense,
+            arm: SolverArm::Dense,
+        });
+    }
+    for sigma in [0.0, -0.5, 0.3] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, Laplacian n = 40 (B = I, dense fallback)",
+            pencil: &small,
+            sigma,
+            entry: try_dispatch,
+            arm: SolverArm::Dense,
+        });
+    }
+    for (sigma, arm) in [
+        (0.0, SolverArm::LanczosCholesky),
+        (-0.5, SolverArm::LanczosCholesky),
+        (sigma_below_lambda_1(), SolverArm::LanczosCholesky),
+        (sigma_between_lambda_9_and_10(), SolverArm::LanczosLu),
+    ] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, fixture C, Euclidean (B = I)",
+            pencil: &c,
+            sigma,
+            entry: try_dispatch,
+            arm,
+        });
+    }
+    for (sigma, arm) in [
+        (0.0, SolverArm::LanczosCholesky),
+        (-0.5, SolverArm::LanczosCholesky),
+        (5e-4, SolverArm::LanczosCholesky),
+        (0.5, SolverArm::LanczosLu),
+    ] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, graded n = 80, symmetrized (B ≠ cI)",
+            pencil: &graded,
+            sigma,
+            entry: try_dispatch,
+            arm,
+        });
+    }
+    rows.push(Row {
+        label: "solve_eigen_shift_invert, fixture C, Euclidean (B = I)",
+        pencil: &c,
+        sigma: sigma_between_lambda_9_and_10(),
+        entry: panicking_dispatch,
+        arm: SolverArm::LanczosLu,
+    });
+
+    for arm in SolverArm::ALL {
+        assert!(
+            rows.iter().any(|row| row.arm == arm),
+            "no row declares {arm:?}, so that arm's reported shift is unguarded",
+        );
+    }
+
+    let mut mismatches = Vec::new();
+    for row in &rows {
+        let (k, b) = row.pencil;
+        let got = (row.entry)(k, b, non_identity_opts(2, row.sigma));
+        let arm = observed_arm(&got);
+        if arm != row.arm {
+            mismatches.push(format!(
+                "{} at σ = {}: declared {:?}, ran {arm:?}",
+                row.label, row.sigma, row.arm,
+            ));
+        }
+        if got.shift.to_bits() != row.sigma.to_bits() {
+            mismatches.push(format!(
+                "{} at σ = {}: reported shift {:e}, requested {:e}",
+                row.label, row.sigma, got.shift, row.sigma,
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} route mismatch(es):\n{}",
+        mismatches.len(),
+        mismatches.join("\n"),
+    );
 }
 
 // ---------------------------------------------------------------------------
