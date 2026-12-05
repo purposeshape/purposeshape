@@ -384,6 +384,23 @@ impl<N: Ord + Copy> Recording<N> {
         }
     }
 
+    /// What the views read outside them, with each of `more`, which a
+    /// lookup's check read outside its view; none where what they rested
+    /// on cannot be recorded.
+    pub fn outside_beside(
+        mut self,
+        more: impl IntoIterator<Item = (Read, Content)>,
+    ) -> Option<Outside> {
+        if self.unfileable {
+            return None;
+        }
+        for (read, content) in more {
+            let order = self.next();
+            self.read_outside(order, read, content);
+        }
+        Some(in_order(self.outside).collect())
+    }
+
     /// Notes that what the trials rested on cannot be recorded.
     pub fn refuse(&mut self) {
         self.unfileable = true;

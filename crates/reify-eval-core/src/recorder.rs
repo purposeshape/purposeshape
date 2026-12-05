@@ -1,8 +1,7 @@
-//! What the executor tells a running view-opener's record of what its
-//! trials rested on (contract 6), as the nodes of its views read and
-//! answer. A view a lookup opened to check a record records nothing.
-
-use std::collections::BTreeMap;
+//! What the executor tells a view-opener's record of what its trials
+//! rested on (contract 6), as the nodes of its views read and answer: a
+//! running body's, or a lookup's that checks a stored record in a view of
+//! its own, which gathers what that view reads outside it.
 
 use crate::content::Content;
 use crate::dependence::Dependence;
@@ -13,15 +12,20 @@ use crate::outcome::Outcome;
 use crate::path_table::{PathId, PathTable};
 use crate::record::Answers;
 use crate::rested_on::{Read, Recording};
-use crate::task::Task;
 
-/// The record of the running body that opened the view `state`, if
-/// `state` is an open view a body opened. The body runs in the state the
-/// view was opened in.
+/// The records of the openers of views, each by its node: a running
+/// body's, and a checking lookup's while its check holds a view open.
+pub(crate) trait Records {
+    fn recording(&mut self, opener: NodeKey) -> Option<&mut Recording<NodeKey>>;
+}
+
+/// The record of the opener of the view `state`, if `state` is an open
+/// view whose opener keeps one. The opener is in the state the view was
+/// opened in.
 fn of<'a>(
     state: StateId,
     indexes: &Indexes,
-    tasks: &'a mut BTreeMap<NodeKey, Task>,
+    records: &'a mut impl Records,
 ) -> Option<&'a mut Recording<NodeKey>> {
     state.view?;
     if !indexes.is_open(state) {
@@ -32,28 +36,24 @@ fn of<'a>(
         state: index.parent()?,
         path: index.opener()?,
     };
-    tasks.get_mut(&opener).map(Task::recording)
+    records.recording(opener)
 }
 
-/// Refuses the record of each running body whose trials hold `state`,
-/// where a body has just opened a view: the opener of `state`'s view and
-/// of each view that view was opened inside. What a view opened inside
-/// their trials reads, no record of theirs sees (contract 6), so their
-/// runs are filed nowhere; the new view's opener's own record is filed as
-/// any record.
-pub(crate) fn opened_inside(
-    state: StateId,
-    indexes: &Indexes,
-    tasks: &mut BTreeMap<NodeKey, Task>,
-) {
+/// Refuses the record of each opener whose trials hold `state`, where a
+/// body has just opened a view: the opener of `state`'s view and of each
+/// view that view was opened inside. What a view opened inside their
+/// trials reads, no record of theirs sees (contract 6), so their runs are
+/// filed nowhere, and a checking lookup's view gathers nothing; the new
+/// view's opener's own record is filed as any record.
+pub(crate) fn opened_inside(state: StateId, indexes: &Indexes, records: &mut impl Records) {
     let mut index = indexes.of(state);
     while let (Some(parent), Some(opener)) = (index.parent(), index.opener()) {
         let opener = NodeKey {
             state: parent,
             path: opener,
         };
-        if let Some(task) = tasks.get_mut(&opener) {
-            task.recording().refuse();
+        if let Some(recording) = records.recording(opener) {
+            recording.refuse();
         }
         index = indexes.of(parent);
     }
@@ -74,12 +74,12 @@ pub(crate) fn reads(
     answers: &Answers,
     indexes: &Indexes,
     paths: &PathTable,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
     if answers.through_view().is_some() {
         return;
     }
-    let Some(recording) = of(reader.state, indexes, tasks) else {
+    let Some(recording) = of(reader.state, indexes, records) else {
         return;
     };
     let index = indexes.of(reader.state);
@@ -121,12 +121,12 @@ pub(crate) fn replied(
     answers: &Answers,
     indexes: &Indexes,
     paths: &PathTable,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
     if answers.through_view().is_some() {
-        read_through_view(reader, answers, indexes, tasks);
+        read_through_view(reader, answers, indexes, records);
     } else {
-        reads(reader, answers, indexes, paths, tasks);
+        reads(reader, answers, indexes, paths, records);
     }
 }
 
@@ -138,12 +138,11 @@ fn read_through_view(
     opener: NodeKey,
     answers: &Answers,
     indexes: &Indexes,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
-    let recording = tasks
-        .get_mut(&opener)
-        .expect("a body that read through its view is held")
-        .recording();
+    let recording = records
+        .recording(opener)
+        .expect("a body that read through its view is held");
     let index = indexes.of(opener.state);
     for item in answers.items() {
         walked(recording, item.through, index);
@@ -173,9 +172,9 @@ pub(crate) fn deferred(
     key: NodeKey,
     content: Content,
     indexes: &Indexes,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
-    if let Some(recording) = of(key.state, indexes, tasks) {
+    if let Some(recording) = of(key.state, indexes, records) {
         recording.took_from_own_state(key.path, content);
     }
 }
@@ -224,9 +223,9 @@ pub(crate) fn resolved(
     key: NodeKey,
     indexes: &Indexes,
     paths: &PathTable,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
-    let Some(recording) = of(key.state, indexes, tasks) else {
+    let Some(recording) = of(key.state, indexes, records) else {
         return;
     };
     let index = indexes.of(key.state);
@@ -250,9 +249,9 @@ pub(crate) fn resolved(
 pub(crate) fn declared_by_independent_run(
     child: NodeKey,
     indexes: &Indexes,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
-    if let Some(recording) = of(child.state, indexes, tasks) {
+    if let Some(recording) = of(child.state, indexes, records) {
         recording.declared_by_independent_run(child);
     }
 }
@@ -263,7 +262,7 @@ pub(crate) fn answered(
     entry: &Entry,
     indexes: &Indexes,
     paths: &PathTable,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
     let about_paths = matches!(
         entry.outcome,
@@ -271,7 +270,7 @@ pub(crate) fn answered(
             Failure::TooDeep { .. } | Failure::TooManyChildren { .. } | Failure::Cycle
         )
     );
-    if let Some(recording) = of(key.state, indexes, tasks) {
+    if let Some(recording) = of(key.state, indexes, records) {
         let index = indexes.of(key.state);
         let depended = entry.dependence.is_own(index.level());
         if !depended && is_above_opener(key.path, index, paths) {
@@ -298,9 +297,9 @@ pub(crate) fn dropped(
     dependence: Dependence,
     indexes: &Indexes,
     paths: &PathTable,
-    tasks: &mut BTreeMap<NodeKey, Task>,
+    records: &mut impl Records,
 ) {
-    if let Some(recording) = of(key.state, indexes, tasks) {
+    if let Some(recording) = of(key.state, indexes, records) {
         let depended = dependence.is_own(indexes.of(key.state).level());
         recording.dropped(key, depended, paths.depth(key.path));
     }

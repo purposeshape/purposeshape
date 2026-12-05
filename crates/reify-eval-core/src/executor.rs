@@ -48,7 +48,7 @@ use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
 use crate::resource::Resources;
-use crate::rested_on::{Read, RestedOn};
+use crate::rested_on::{Read, Recording, RestedOn};
 use crate::serve;
 use crate::serve::section::{Delivery, InFlight};
 use crate::serve::view_read::{Opener, Opens};
@@ -451,7 +451,8 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
-                    recorder::answered(key, &entry, &self.indexes, &self.paths, &mut self.tasks);
+                    let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+                    recorder::answered(key, &entry, &self.indexes, &self.paths, openers);
                     let answer = Answer::Final(entry.outcome.clone());
                     self.counters.count_index_entry_touched();
                     let change = self.confirming.change(key, &entry, &self.indexes);
@@ -514,7 +515,8 @@ impl Executor {
             let entry = entry
                 .expect("an answer is filed before it is followed")
                 .clone();
-            recorder::deferred(follower, entry.content, &self.indexes, &mut self.tasks);
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(follower, entry.content, &self.indexes, openers);
             queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
@@ -564,7 +566,8 @@ impl Executor {
                 }
             }
         };
-        recorder::resolved(key, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::resolved(key, &self.indexes, &self.paths, openers);
         self.work_out(key, declared)
     }
 
@@ -576,7 +579,8 @@ impl Executor {
             .dependence
             .is_own(self.indexes.of(key.state).level())
         {
-            recorder::declared_by_independent_run(key, &self.indexes, &mut self.tasks);
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::declared_by_independent_run(key, &self.indexes, openers);
         }
         self.work_out(key, declared.map_declaration(Outcome::Value))
     }
@@ -876,7 +880,8 @@ impl Executor {
     /// abandon.
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
         let dependence = self.dependence_so_far(key);
-        recorder::dropped(key, dependence, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::dropped(key, dependence, &self.indexes, &self.paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
@@ -1325,7 +1330,8 @@ impl Executor {
         task.recording().supposes(substitution);
         let index = self.indexes.of(key.state);
         recorder::walked(task.recording(), &opened.through, index);
-        recorder::opened_inside(key.state, &self.indexes, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::opened_inside(key.state, &self.indexes, openers);
         Some(view)
     }
 
@@ -1341,7 +1347,8 @@ impl Executor {
         task.discard();
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
-            recorder::deferred(key, entry.content, &self.indexes, &mut self.tasks);
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(key, entry.content, &self.indexes, openers);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {
@@ -1391,7 +1398,8 @@ impl Executor {
     /// record of the opener of its view, if any, then moves it past the
     /// request it read.
     fn advance_lookup(&mut self, key: NodeKey, answers: Answers) {
-        recorder::reads(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::reads(key, &answers, &self.indexes, &self.paths, openers);
         self.lookups
             .get_mut(&key)
             .expect("a lookup advanced is held")
@@ -1453,7 +1461,7 @@ impl Executor {
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(outcome, content);
+        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1656,7 +1664,8 @@ impl Executor {
     /// record of the opener of its view, if any, or in its own record where
     /// it read through a view it opened, and queues it.
     fn reply_to_body(&mut self, key: NodeKey, answers: Answers) {
-        recorder::replied(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::replied(key, &answers, &self.indexes, &self.paths, openers);
         let task = self.tasks.get_mut(&key).expect("a body replied to is held");
         task.answer_read(answers, self.indexes.of(key.state));
         self.queue(key);
@@ -1847,5 +1856,30 @@ impl Drop for Executor {
         self.indexes.clear();
         self.store.clear();
         self.events.clear();
+    }
+}
+
+/// The records of the openers of views the executor holds: its running
+/// bodies' and its checking lookups'.
+struct Openers<'a> {
+    tasks: &'a mut BTreeMap<NodeKey, Task>,
+    lookups: &'a mut BTreeMap<NodeKey, Lookup>,
+}
+
+impl<'a> Openers<'a> {
+    fn of(
+        tasks: &'a mut BTreeMap<NodeKey, Task>,
+        lookups: &'a mut BTreeMap<NodeKey, Lookup>,
+    ) -> Self {
+        Self { tasks, lookups }
+    }
+}
+
+impl recorder::Records for Openers<'_> {
+    fn recording(&mut self, opener: NodeKey) -> Option<&mut Recording<NodeKey>> {
+        match self.tasks.get_mut(&opener) {
+            Some(task) => Some(task.recording()),
+            None => self.lookups.get_mut(&opener)?.recording(),
+        }
     }
 }
