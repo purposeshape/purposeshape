@@ -186,6 +186,28 @@ impl Kind for Cell {
     }
 }
 
+/// The toy cell one version on, with another meaning: the cell's body,
+/// its value negated. It shares the cell's id, so it is in no list of toy
+/// kinds: a core registers it in place of the cell.
+pub struct NegatedCell;
+
+impl Kind for NegatedCell {
+    type Out = i64;
+    const ID: KindId = Cell::ID;
+    const VERSION: u32 = Cell::VERSION + 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match <Cell as Kind>::run(cx).await {
+            Produced::Outcome(Outcome::Value(value)) => Produced::Outcome(Outcome::of(-*value)),
+            other => other,
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
 /// Adds the i64s at "0" and "1", read in one read.
 pub struct Pair;
 

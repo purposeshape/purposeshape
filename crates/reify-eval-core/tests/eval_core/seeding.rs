@@ -4,9 +4,11 @@
 
 use std::collections::BTreeSet;
 
-use reify_eval_core::{Answer, Builder, Core, Cx, Erased, Input, InputKey, Kind, KindId, Produced};
+use reify_eval_core::{
+    Answer, Builder, Core, Cx, Erased, Input, InputKey, Kind, KindId, Produced, Store,
+};
 
-use crate::toy::{self, Cell, Scope};
+use crate::toy::{self, Cell, NegatedCell, Part, Scope, Solution, Solve, Solved};
 
 /// A root scope `R` of two cells, the second reading the first.
 fn scope_of_cells() -> Vec<(InputKey, Input)> {
@@ -87,6 +89,92 @@ fn a_kind_with_the_same_id_and_a_higher_version_finds_none_of_the_first_kind_s_r
     assert_eq!(cells_of(&mut next_version), answers);
     assert_eq!(next_version.counters().body_runs(Cell::ID), 2);
     assert_eq!(next_version.counters().body_runs(Scope::ID), 0);
+}
+
+/// A core with the cell kind `C`, scopes, the toy solve and its int
+/// unknowns, on `store`.
+fn solving<C: Kind>(store: Store) -> Core {
+    Builder::new()
+        .kind::<C>()
+        .and_then(|builder| builder.kind::<Scope>())
+        .and_then(|builder| builder.kind::<Solve>())
+        .and_then(|builder| builder.kind::<Solved<i64>>())
+        .expect("distinct kinds")
+        .on_store(store)
+        .build()
+}
+
+/// The solution at root/solve, a solve over u tried at 1, 2 and 3 whose
+/// one constraint is the cell c = u - 2, on a fresh snapshot.
+fn solved_over_a_cell(core: &mut Core) -> Solution {
+    let mut inputs = vec![toy::named(
+        "problem",
+        toy::problem([1, 2, 3].map(|u| vec![Part::Int(u)]), 1),
+    )];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            (
+                "solve",
+                toy::solve(
+                    toy::input("problem"),
+                    [toy::sibling(&["u"])],
+                    [toy::sibling(&["c"])],
+                ),
+            ),
+            ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c",
+                toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    toy::value_of(toy::answer_alone(core, &snapshot, &toy::member("solve")))
+}
+
+#[test]
+fn a_solve_whose_trials_ran_a_kind_now_one_version_on_is_not_found_in_the_store_handed_over() {
+    let at = |u| Solution(vec![Part::Int(u)]);
+    let solves = |core: &Core| core.counters().body_runs(Solve::ID);
+
+    let mut first = solving::<Cell>(Store::default());
+    assert_eq!(solved_over_a_cell(&mut first), at(2), "u - 2 >= 0 at 2");
+
+    let mut same_version = solving::<Cell>(first.selected_store(|_| true));
+    assert_eq!(solved_over_a_cell(&mut same_version), at(2));
+    assert_eq!(
+        solves(&same_version),
+        0,
+        "every kind is at the version the solve was stored under"
+    );
+
+    let mut fresh = solving::<NegatedCell>(Store::default());
+    assert_eq!(solved_over_a_cell(&mut fresh), at(1), "2 - u >= 0 at 1");
+
+    let mut next_version = solving::<NegatedCell>(first.into_store());
+    assert_eq!(
+        solved_over_a_cell(&mut next_version),
+        at(1),
+        "the trials ran the cell, now one version on, so the stored solve is not found"
+    );
+    assert_eq!(solves(&next_version), 1);
+
+    let mut next_again = solving::<NegatedCell>(next_version.selected_store(|_| true));
+    assert_eq!(solved_over_a_cell(&mut next_again), at(1));
+    assert_eq!(
+        solves(&next_again),
+        0,
+        "the solve stored under the cell one version on is found under it"
+    );
+
+    let mut first_again = solving::<Cell>(next_version.into_store());
+    assert_eq!(solved_over_a_cell(&mut first_again), at(2));
+    assert_eq!(
+        solves(&first_again),
+        0,
+        "the solve stored under the first version is still found under it"
+    );
 }
 
 #[test]

@@ -777,3 +777,59 @@ pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
         holds: Holds::NoSolve,
     }
 }
+
+/// The members of a solve over u tried at 1, 2 and 3, with the cell c =
+/// u - 2: its one constraint is c, as `through_c` says, or u itself.
+fn members_of_a_solve_over_u(through_c: bool) -> Option<Input> {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    Some(toy::input_of(toy::members([
+        (
+            "solve",
+            toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+        ),
+    ])))
+}
+
+/// A solve whose constraint is the cell c = u - 2 or its unknown u itself.
+/// Through c, a kind runs under every trial: the solve holds at 2 with the
+/// toy cell and at 1 with the toy cell one version on, negated. Directly,
+/// the place a trial supposes answers and no kind runs: it holds at 1 with
+/// either. Its fault class: a record of what a solve's trials rested on
+/// that holds no version of the kinds that ran under them (contract 5.3,
+/// 6), so that a store handed to a core with another version of a kind
+/// serves a result that version would not give. The members and the
+/// unrelated input vary.
+pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
+    Family {
+        name: "a solve over its unknown through a cell or directly",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints(1..=3, 1)),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "the constraint is c = u - 2",
+                        members_of_a_solve_over_u(true),
+                    ),
+                    ("the constraint is u", members_of_a_solve_over_u(false)),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("u"), toy::member("c")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
