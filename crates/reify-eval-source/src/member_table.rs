@@ -17,6 +17,7 @@ use reify_core::{
     Type,
 };
 
+use crate::auto_placement;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
@@ -460,7 +461,8 @@ enum OwnUnit {
     /// A let's value, compiled to find its type.
     Compiled(Box<CompiledSourceUnit>),
     /// None: a `let` on a ring of untyped braces `let`s has no type to
-    /// compile its value to.
+    /// compile its value to, nor has a `let` with no written type whose
+    /// value is `auto`, which is reported.
     Withheld,
 }
 
@@ -979,6 +981,10 @@ impl Lowering<'_> {
                 (Some(braces), _) => self.braces_let(binding, braces),
                 (None, Some(_)) => {
                     WrittenMember::new(self.cell_type(&binding.name, binding.span, written))
+                }
+                (None, None) if auto_placement::is_auto(&binding.value) => {
+                    WrittenMember::new(DeclaredType::Value(Type::Error))
+                        .with_unit(OwnUnit::Withheld)
                 }
                 (None, None) => self.untyped_let(binding, written),
             },

@@ -102,11 +102,14 @@ fn definitions_of_entry(output: &SourceOutput) -> Vec<&Definition> {
 /// Whether the written member `decl` has an expression of its own the
 /// output must build a unit for: an unguarded top-level param's default,
 /// let's value or constraint's verdict. A verdict holding one of the
-/// reported `errors` did not compile to a `Bool`, so it has none.
+/// reported `errors` did not compile to a `Bool`, so it has none; nor has a
+/// let whose value is itself a reported error's span, an untyped `auto`.
 fn has_own_unit(decl: &MemberDecl, errors: &[SourceSpan]) -> bool {
     let owns = match decl {
         MemberDecl::Param(param) => param.where_clause.is_none(),
-        MemberDecl::Let(binding) => binding.where_clause.is_none(),
+        MemberDecl::Let(binding) => {
+            binding.where_clause.is_none() && !errors.contains(&binding.value.span)
+        }
         MemberDecl::Constraint(constraint) => {
             constraint.where_clause.is_none()
                 && !errors
