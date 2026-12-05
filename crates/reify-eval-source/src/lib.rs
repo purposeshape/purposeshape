@@ -25,6 +25,7 @@ mod local_scope;
 mod member_kind;
 mod member_table;
 mod module_context;
+mod objective;
 mod program_modules;
 mod recursion;
 mod reference_table;
@@ -48,6 +49,7 @@ pub use member_kind::MemberKind;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
 };
+pub use objective::Sense;
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
 pub use unit::{Argument, ArgumentScope, Unit, Units};

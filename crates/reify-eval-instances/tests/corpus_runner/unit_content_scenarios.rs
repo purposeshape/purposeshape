@@ -103,13 +103,13 @@ fn definitions_of_entry(output: &SourceOutput) -> Vec<&Definition> {
 /// output must build a unit for: an unguarded top-level param's default,
 /// let's value or constraint's verdict. A verdict holding one of the
 /// reported `errors` did not compile to a `Bool`, so it has none; nor has a
-/// let whose value is itself a reported error's span, an untyped `auto`.
+/// default or value written `auto`, which is no expression.
 fn has_own_unit(decl: &MemberDecl, errors: &[SourceSpan]) -> bool {
     let owns = match decl {
-        MemberDecl::Param(param) => param.where_clause.is_none(),
-        MemberDecl::Let(binding) => {
-            binding.where_clause.is_none() && !errors.contains(&binding.value.span)
+        MemberDecl::Param(param) => {
+            param.where_clause.is_none() && !param.default.as_ref().is_some_and(is_auto)
         }
+        MemberDecl::Let(binding) => binding.where_clause.is_none() && !is_auto(&binding.value),
         MemberDecl::Constraint(constraint) => {
             constraint.where_clause.is_none()
                 && !errors
@@ -131,12 +131,13 @@ fn error_spans(output: &SourceOutput) -> Vec<SourceSpan> {
         .collect()
 }
 
-/// An argument the oracle expects a member to list.
+/// An argument the oracle expects a member to list. One written `auto` is
+/// an unknown, with no unit.
 struct ExpectedArgument<'d> {
     parameter: &'d str,
     written: ArgumentScope,
     guarded: bool,
-    has_unit: bool,
+    unknown: bool,
 }
 
 /// The places, in its braces, of the members written in the braces of
@@ -164,6 +165,21 @@ fn braces_members_owning_a_unit(decl: &MemberDecl, errors: &[SourceSpan]) -> Vec
         .collect()
 }
 
+/// Whether the written member `decl` is an unknown of each instance: a
+/// param whose default, or a typed let whose value, is written `auto`.
+fn is_written_unknown(decl: &MemberDecl) -> bool {
+    match decl {
+        MemberDecl::Param(param) => param.default.as_ref().is_some_and(is_auto),
+        MemberDecl::Let(binding) => binding.type_expr.is_some() && is_auto(&binding.value),
+        _ => false,
+    }
+}
+
+/// Whether `expr` is an `auto` and nothing more.
+fn is_auto(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Auto { .. })
+}
+
 /// Whether `auto` is written anywhere in `expr`.
 fn writes_auto(expr: &Expr) -> bool {
     subexpressions(expr)
@@ -174,7 +190,8 @@ fn writes_auto(expr: &Expr) -> bool {
 /// The arguments the written member `decl` must list, in source order: an
 /// unguarded single sub's call-form arguments, then its braces assignments,
 /// and an unguarded applied constraint definition's arguments. Each has a
-/// unit, guarded or not. `None` for every other member.
+/// unit, guarded or not, unless it is written `auto`. `None` for every
+/// other member.
 fn expected_arguments(decl: &MemberDecl) -> Option<Vec<ExpectedArgument<'_>>> {
     match decl {
         MemberDecl::Sub(sub)
@@ -182,11 +199,11 @@ fn expected_arguments(decl: &MemberDecl) -> Option<Vec<ExpectedArgument<'_>>> {
         {
             let braces = sub
                 .guarded_spec_param_overrides()
-                .map(|(parameter, _, guard)| ExpectedArgument {
+                .map(|(parameter, value, guard)| ExpectedArgument {
                     parameter,
                     written: ArgumentScope::Braces,
                     guarded: guard.is_some(),
-                    has_unit: true,
+                    unknown: is_auto(value),
                 });
             Some(sub.args.iter().map(call_argument).chain(braces).collect())
         }
@@ -197,13 +214,13 @@ fn expected_arguments(decl: &MemberDecl) -> Option<Vec<ExpectedArgument<'_>>> {
     }
 }
 
-/// An argument written in a call's parentheses: it always has a unit.
-fn call_argument((parameter, _): &(String, reify_ast::Expr)) -> ExpectedArgument<'_> {
+/// An argument written in a call's parentheses.
+fn call_argument((parameter, value): &(String, reify_ast::Expr)) -> ExpectedArgument<'_> {
     ExpectedArgument {
         parameter,
         written: ArgumentScope::Call,
         guarded: false,
-        has_unit: true,
+        unknown: is_auto(value),
     }
 }
 
@@ -223,19 +240,26 @@ fn argument_problems(
     }
     let mut problems = Vec::new();
     for (at, (expected, argument)) in expected.iter().zip(listed).enumerate() {
-        let shape = (expected.parameter, expected.written, expected.guarded);
+        let shape = (
+            expected.parameter,
+            expected.written,
+            expected.guarded,
+            expected.unknown,
+        );
         let listed_shape = (
             argument.parameter.as_str(),
             argument.written,
             argument.guard.is_some(),
+            argument.unknown,
         );
         if shape != listed_shape {
             problems.push(format!(
-                "argument {at} is {listed_shape:?}, written {shape:?} (parameter, scope, guarded)"
+                "argument {at} is {listed_shape:?}, written {shape:?} (parameter, scope, \
+                 guarded, unknown)"
             ));
         }
         match argument.unit {
-            Some(id) if !expected.has_unit => problems.push(format!(
+            Some(id) if expected.unknown => problems.push(format!(
                 "argument {at} (`{}`) has unit {}, and must have none",
                 expected.parameter,
                 id.index()
@@ -245,7 +269,7 @@ fn argument_problems(
                 expected.parameter,
                 id.index()
             )),
-            None if expected.has_unit => problems.push(format!(
+            None if !expected.unknown => problems.push(format!(
                 "argument {at} (`{}`) has no unit",
                 expected.parameter
             )),
@@ -288,6 +312,13 @@ fn unit_problems(
                 definition.units.len()
             )),
             _ => {}
+        }
+        if member.unknown != is_written_unknown(decl) {
+            problems.push(format!(
+                "member {at} ({name:?}) is marked unknown {}, and written so {}",
+                member.unknown,
+                is_written_unknown(decl)
+            ));
         }
         if let Some(expected) = expected_arguments(decl) {
             problems.extend(

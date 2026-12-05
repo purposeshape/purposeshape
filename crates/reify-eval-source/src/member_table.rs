@@ -30,6 +30,7 @@ use crate::inherited_members::{inherited_members, trait_cell_type};
 use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, identifier};
+use crate::objective::Sense;
 use crate::recursion::SubEdge;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
 use crate::unit::{
@@ -54,10 +55,16 @@ pub struct Member {
     /// its parameters, and neither kind nor visibility tells a `param` from a
     /// `pub let`.
     pub parameter: bool,
-    /// The member's own expression: a param's default, a let's value or a
-    /// constraint's verdict; `None` for a form with none, or one this output
-    /// builds no unit for.
+    /// The member's own expression: a param's default, a let's value, a
+    /// constraint's verdict or an objective's expression; `None` for a form
+    /// with none, one written `auto`, or one this output builds no unit for.
     pub unit: Option<UnitId>,
+    /// Whether the member is a `param` whose default, or a typed `let` whose
+    /// value, is written `auto`: an unknown of each instance (design 6.2 and
+    /// 6.3), which has no unit, since an `auto` is no expression.
+    pub unknown: bool,
+    /// The sense of an objective; `None` for every other form.
+    pub objective: Option<Sense>,
     /// The arguments a sub or an applied constraint definition writes.
     pub arguments: Vec<Argument>,
     /// What a collection, a count constraint or a forall block says of
@@ -623,6 +630,8 @@ impl Lowering<'_> {
             visibility: visibility(decl),
             parameter: matches!(decl, MemberDecl::Param(_)),
             unit,
+            unknown: !rejected && is_unknown(decl),
+            objective: objective(decl),
             arguments,
             collection,
             branches: form.branches,
@@ -1109,6 +1118,27 @@ impl Lowering<'_> {
                 .with_code(code)
                 .with_label(DiagnosticLabel::new(span, "this member")),
         );
+    }
+}
+
+/// Whether `decl` is a `param` whose default, or a typed `let` whose value,
+/// is written `auto`.
+fn is_unknown(decl: &MemberDecl) -> bool {
+    match decl {
+        MemberDecl::Param(param) => param.default.as_ref().is_some_and(auto_placement::is_auto),
+        MemberDecl::Let(binding) => {
+            binding.type_expr.is_some() && auto_placement::is_auto(&binding.value)
+        }
+        _ => false,
+    }
+}
+
+/// The sense of the objective `decl`; `None` for every other form.
+fn objective(decl: &MemberDecl) -> Option<Sense> {
+    match decl {
+        MemberDecl::Minimize(_) => Some(Sense::Minimize),
+        MemberDecl::Maximize(_) => Some(Sense::Maximize),
+        _ => None,
     }
 }
 
