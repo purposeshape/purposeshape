@@ -21,6 +21,7 @@ mod forall_range;
 mod group;
 mod guard;
 mod inherited_members;
+mod instance_making;
 mod local_scope;
 mod member_kind;
 mod member_table;

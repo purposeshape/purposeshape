@@ -15,6 +15,7 @@ use reify_ir::CompiledExpr;
 use crate::auto_placement::is_auto;
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
+use crate::instance_making;
 use crate::local_scope::LocalScope;
 use crate::module_context::identifier;
 use crate::reference_table::{ElementOf, ReferenceTable};
@@ -38,6 +39,14 @@ impl PartialEq for Unit {
 }
 
 impl Eq for Unit {}
+
+impl Unit {
+    /// Whether evaluating this unit may make an instance, by rule B's test
+    /// (design 15.1).
+    pub fn may_make_instances(&self) -> bool {
+        instance_making::may_make_instances(&self.tree)
+    }
+}
 
 /// A definition's units, in id order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
