@@ -36,7 +36,8 @@ use reify_ir::{PersistentMap, Value};
 const TYPE_NAME: &str = "MassProperties";
 
 /// A body's mass properties in SI: `mass` (kg), `com` (m, body frame) and
-/// `inertia` (kg·m², about the centre of mass).
+/// `inertia` (kg·m²/rad², about the centre of mass; rad = 1 at this f64
+/// boundary).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MassProperties {
     pub mass: f64,
