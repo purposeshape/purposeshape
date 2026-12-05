@@ -29,12 +29,15 @@ pub(crate) enum WrittenArgument {
     Guarded { guard: Guard, unit: UnitId },
     /// Several arguments, any of them guarded: θ₂'s (#10648).
     SeveralGuarded,
-    /// An argument written `auto`, guarded or not: an unknown of the
-    /// instance whose text wrote it, whose value is the unknown's either way.
-    Unknown,
+    /// An argument written `auto`, under its braces guard where it has one.
+    /// While the guard holds, its value is an unknown of the instance whose
+    /// text wrote it (design 6.2). While it does not, the parameter keeps
+    /// its own default, itself the receiving instance's unknown where that
+    /// default is `auto`.
+    Unknown { guard: Option<Guard> },
     /// An argument the second output built no unit for, or whose guard it
-    /// built none for.
-    NoUnit,
+    /// built none for; `guard` is its braces guard where it has one.
+    NoUnit { guard: Option<Guard> },
 }
 
 impl WrittenArguments {
@@ -48,7 +51,8 @@ impl WrittenArguments {
 
     /// What was written for `parameter`: its last argument, unless there
     /// are several and any is guarded; none where no argument names it. An
-    /// argument written `auto` is an unknown, with no unit.
+    /// argument written `auto` is an unknown, with no unit, and a guard
+    /// with no unit makes its argument one with no unit, whatever it is.
     pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
         let written: Vec<&Argument> = self
             .arguments
@@ -59,18 +63,20 @@ impl WrittenArguments {
         if written.len() > 1 && written.iter().any(|argument| argument.guard.is_some()) {
             return Some(WrittenArgument::SeveralGuarded);
         }
-        if last.unknown {
-            return Some(WrittenArgument::Unknown);
+        let guard = last.guard;
+        if guard.is_some_and(|guard| guard.unit.is_none()) {
+            return Some(WrittenArgument::NoUnit { guard });
         }
-        Some(match (last.unit, last.guard) {
+        if last.unknown {
+            return Some(WrittenArgument::Unknown { guard });
+        }
+        Some(match (last.unit, guard) {
             (Some(unit), None) => WrittenArgument::Unit {
                 written_in: last.written,
                 unit,
             },
-            (Some(unit), Some(guard)) if guard.unit.is_some() => {
-                WrittenArgument::Guarded { guard, unit }
-            }
-            _ => WrittenArgument::NoUnit,
+            (Some(unit), Some(guard)) => WrittenArgument::Guarded { guard, unit },
+            (None, guard) => WrittenArgument::NoUnit { guard },
         })
     }
 
@@ -158,10 +164,17 @@ mod tests {
             "{no_unit:?}"
         );
         let no_guard_unit = changed_for_len(&definitions, "c", |argument| {
-            argument.guard.as_mut().expect("`c`'s `len` is guarded").unit = None;
+            argument
+                .guard
+                .as_mut()
+                .expect("`c`'s `len` is guarded")
+                .unit = None;
         });
         assert!(
-            matches!(no_guard_unit, Some(WrittenArgument::NoUnit { guard: Some(_) })),
+            matches!(
+                no_guard_unit,
+                Some(WrittenArgument::NoUnit { guard: Some(_) })
+            ),
             "{no_guard_unit:?}"
         );
         assert_eq!(

@@ -193,7 +193,9 @@ impl Listing<'_> {
     }
 
     /// The named unknown `member`, called `name`: a typed `let`'s always,
-    /// and a parameter's unless its declarer gives it unguarded or `auto`.
+    /// and a parameter's unless its declarer gives it unguarded. A
+    /// parameter given under a guard is listed with that guard: while the
+    /// guard is false it keeps its own default `auto`.
     fn named_unknown(
         &mut self,
         member: &Member,
@@ -206,12 +208,18 @@ impl Listing<'_> {
             .and_then(|arguments| arguments.for_parameter(name));
         let given_under = match given {
             None => None,
-            Some(WrittenArgument::Guarded { guard, .. }) => {
-                Some(GuardAt::own(step_map::braces_guard(guard.index)))
-            }
             Some(
-                WrittenArgument::Unit { .. } | WrittenArgument::Unknown | WrittenArgument::NoUnit,
+                WrittenArgument::Guarded { guard, .. }
+                | WrittenArgument::Unknown { guard: Some(guard) },
+            ) => Some(GuardAt::own(step_map::braces_guard(guard.index))),
+            Some(
+                WrittenArgument::Unit { .. }
+                | WrittenArgument::Unknown { guard: None }
+                | WrittenArgument::NoUnit { guard: None },
             ) => return Ok(()),
+            Some(WrittenArgument::NoUnit { guard: Some(_) }) => {
+                return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
+            }
             Some(WrittenArgument::SeveralGuarded) => {
                 return Err(InstanceFailure::NoKindSupplied {
                     member: member.kind,

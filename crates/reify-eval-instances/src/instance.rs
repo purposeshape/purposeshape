@@ -1012,8 +1012,8 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
         Some(WrittenArgument::SeveralGuarded) => {
             Evaluation::Failure(no_kind_supplied(member, true))
         }
-        Some(WrittenArgument::NoUnit) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::Unknown) => Evaluation::Failure(an_unknown()),
+        Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
+        Some(WrittenArgument::Unknown { .. }) => Evaluation::Failure(an_unknown()),
         Some(WrittenArgument::Unit { written_in, unit }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
