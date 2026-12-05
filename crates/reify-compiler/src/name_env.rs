@@ -8,6 +8,8 @@
 //! the ambient prelude. [`bind_scopes`]/[`resolve_in_scopes`] add a middle
 //! scope: local definitions, then each direct import's `pub` surface in order,
 //! then the ambient prelude (resolution-unification I6, D-5).
+//! [`bind_visible`]/[`resolve_visible`] split one compile prelude by tier:
+//! local, a direct import's `pub` surface, every std module (D-5 by tier).
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
