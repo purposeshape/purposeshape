@@ -1030,8 +1030,10 @@ trait Physical {
 }
 
 trait Rigid : Physical {
-    param moment_of_inertia : MomentOfInertia
-    constraint moment_of_inertia > 0.0 * 1kg * 1m * 1m
+    let body_density = material.density
+    let moment_of_inertia = moment_of_inertia(geometry, body_density)
+    let moi_principal = eigenvalues(moment_of_inertia)
+    constraint moi_principal[0] > 0kg*m^2/rad^2
 }
 
 trait Flexible {

@@ -508,7 +508,7 @@ structure S {
 
 /// `moi_principal[0] > 0` — SUBSCRIPT-IndexAccess operand, the shape backing
 /// `structural_physical.ri`'s `trait Rigid` / `constraint moi_principal[0] >
-/// 0.0 * 1kg * 1m * 1m`.
+/// 0kg*m^2/rad^2`.
 ///
 /// WHY THIS PIN EXISTS. `docs/notes/dimensioned-zero-coercion.md` once filed
 /// the subscript form under "where the rule does NOT reach" while filing the
