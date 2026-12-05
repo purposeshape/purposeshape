@@ -97,3 +97,21 @@ pub fn indefinite_b_pencil(n: usize) -> (SparseRowMat<usize, f64>, SparseRowMat<
         SparseRowMat::try_new_from_triplets(n, n, &b_trips).unwrap(),
     )
 }
+
+/// The `n`-DOF 1-D Neumann Laplacian: diagonal 1 at both ends and 2 inside,
+/// off-diagonal −1. SINGULAR — its null vector is the constant, so λ = 0 is
+/// an exact eigenvalue of any pencil it heads.
+pub fn neumann_laplacian(n: usize) -> SparseRowMat<usize, f64> {
+    let mut trips = Vec::with_capacity(3 * n - 2);
+    for i in 0..n {
+        let diagonal = if i == 0 || i + 1 == n { 1.0 } else { 2.0 };
+        trips.push(Triplet::new(i, i, diagonal));
+        if i > 0 {
+            trips.push(Triplet::new(i, i - 1, -1.0));
+        }
+        if i + 1 < n {
+            trips.push(Triplet::new(i, i + 1, -1.0));
+        }
+    }
+    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
+}

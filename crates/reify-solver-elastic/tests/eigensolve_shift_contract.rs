@@ -102,7 +102,7 @@ use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::SplitCholesky;
 use reify_solver_elastic::eigensolve::test_support::{
     graded_diagonal_b_pencil, identity, indefinite_b_pencil, laplacian_lambda, laplacian_lambdas,
-    laplacian_pencil,
+    laplacian_pencil, neumann_laplacian,
 };
 use reify_solver_elastic::eigensolve::{
     EigenSolverOptions, EigenSolverResult, LanczosMetric, ShiftInvertFailure, SparseFactorRef,
@@ -1888,24 +1888,6 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
             unshifted.eigenvalues[0],
         );
     }
-}
-
-/// The 1-D Neumann Laplacian: diagonal 1 at both ends and 2 inside, off-diagonal
-/// −1. SINGULAR — its null vector is the constant, so λ = 0 is an exact
-/// eigenvalue of any pencil it heads.
-fn neumann_laplacian(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        let diagonal = if i == 0 || i + 1 == n { 1.0 } else { 2.0 };
-        trips.push(Triplet::new(i, i, diagonal));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
 }
 
 /// A shift below every mode makes `K − σB` SPD, and that arm needs NO factor of
