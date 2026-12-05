@@ -535,10 +535,13 @@ pub(crate) fn temperature_deg_c(deg_c: f64) -> Value {
     temperature(deg_c + DEG_C_TO_K_OFFSET)
 }
 
-/// Register all compute trampolines shipped in this slice.
-///
-/// Must be called once at engine startup — typically in the same initialisation
-/// block that builds the engine (see `examples/fea_cantilever_smoke.ri` usage).
+/// Registers the FEA / buckling / modal / form-find / multi-case / dynamics /
+/// trajectory trampolines and their realization-demand hooks. This is one half
+/// of the production bundle: production engines get it through
+/// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
+/// which also registers `shell-extract::extract` and the mesh-morph producer.
+/// An engine built from this function alone is degraded — `shell-extract::extract`
+/// stays unregistered.
 ///
 /// Panics if any target is registered twice (duplicate registrations indicate
 /// a double-call or a test-isolation bug).
@@ -552,7 +555,7 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // solve_elastic_static (solver_elastic.ri) is called, the static demand pass
     // projects the body's realization as a VolumeMesh into the node's
     // realization_inputs, which solve_elastic_static_trampoline consumes via
-    // realized_solver_mesh.
+    // realized_solver_mesh_with_handle.
     engine.register_volume_mesh_demand("solver::elastic_static");
     // Producer-half hook (task 4092, P2): mark FEA as demanding a *boundary*-
     // attributed VolumeMesh. When the `body : Solid` overload of
