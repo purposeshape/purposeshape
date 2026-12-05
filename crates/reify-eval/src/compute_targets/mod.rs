@@ -555,22 +555,19 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
         elastic_static::solve_elastic_static_trampoline as crate::ComputeFn,
     );
     // Producer-half hook (task 4091): mark FEA as demanding a *tet VolumeMesh*
-    // realization (not a surface Mesh) so that once a geometry argument is wired
-    // to solve_elastic_static downstream (2930 / P2=4092), the static demand pass
+    // realization (not a surface Mesh). When the `body : Solid` overload of
+    // solve_elastic_static (solver_elastic.ri) is called, the static demand pass
     // projects the body's realization as a VolumeMesh into the node's
-    // realization_inputs — which solve_elastic_static_trampoline already consumes
-    // via realized_solver_mesh. No production effect on the current FEA signature
-    // (no geometry arg → the demand override never fires).
+    // realization_inputs, which solve_elastic_static_trampoline consumes via
+    // realized_solver_mesh.
     engine.register_volume_mesh_demand("solver::elastic_static");
     // Producer-half hook (task 4092, P2): mark FEA as demanding a *boundary*-
-    // attributed VolumeMesh, so that once a geometry argument is wired to
-    // solve_elastic_static (4370 / Bmig), the realization edge routes the body
+    // attributed VolumeMesh. When the `body : Solid` overload of
+    // solve_elastic_static is called, the realization edge routes the body
     // surface through the gmsh attributed producer and threads a
-    // BoundaryAssociation onto the realized mesh — which the trampoline's
+    // BoundaryAssociation onto the realized mesh, which the trampoline's
     // face-selector BC path (loads_supports_to_bc_node_sets) consumes. Boundary
     // demand implies VolumeMesh demand, so this is additive over the 4091 hook.
-    // No production effect on the current FEA signature (no geometry arg → the
-    // demand override never fires).
     engine.register_volume_mesh_boundary_demand("solver::elastic_static");
     engine.register_compute_fn(
         "solver::buckling",
