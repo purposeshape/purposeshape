@@ -47,6 +47,8 @@ Imported geometry gets a designer-declared tolerance via `Input` occurrence para
 
 **Tolerance lives at the purpose.** Purposes already declare `RepresentationWithin(subject, tolerance)`. The runtime extracts these into a tolerance scope; entities reachable from a purpose's subject inherit its bound unless an entity-level override is in scope. Output occurrences (`STEPOutput`, etc., §14.5) carry their own bounds that combine with the active purpose's. Purposes are stable within a design session, so a tolerance change (e.g. 50µm → 25µm) is a major design decision and a full recompute is acceptable.
 
+- **Entity-level override.** A `RepresentationWithin` bound sets a structure's tessellation demand only when that structure declares it about itself (subject `self`, or a subject typed as the declaring structure). A bound about another structure, including a sibling checker's bound about its subject, is an assertion only and leaves the meshed structure at its `#precision` or purpose demand. Output occurrences keep their own bounds as before (task 6189; code: `tolerance_combine::extract_own_representation_bound`).
+
 **Conversion-budget allocation heuristic (resolves arch §16 open Q #1, first cut).** Geometric (log-equal) split across N conversion stages: each stage receives `requested_tol^(1/N) × 0.8` (0.8 safety factor). No per-kernel weighting in v0.2 — `error_factor` was dropped from the capability descriptor. Reintroduce weighted allocation only when telemetry shows specific stages systematically blowing budget.
 
 **Long-chain diagnostic gating.** Emit the long-chain warning only when the chain exceeds 2 stages **and** elapsed realization time exceeds 500 ms wall (configurable). Short-chain pain is self-evident; nagging about it is poor ergonomics.
