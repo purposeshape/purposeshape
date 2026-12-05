@@ -302,16 +302,18 @@ pub fn __resolve_function_overload_for_parity_test(
     arg_types: &[reify_core::Type],
     functions: &[reify_ir::CompiledFunction],
 ) -> ParityOverloadVerdict {
-    match type_compat::resolve_function_overload(name, arg_types, functions) {
-        type_compat::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
+    match overload_resolution::resolve_function_overload(name, arg_types, functions) {
+        overload_resolution::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
             index: functions
                 .iter()
                 .position(|c| std::ptr::eq(c, f))
                 .expect("resolved candidate must be an element of `functions`"),
         },
-        type_compat::OverloadResolution::NoUserFunctions => ParityOverloadVerdict::NoUserFunctions,
-        type_compat::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
-        type_compat::OverloadResolution::Ambiguous(v) => {
+        overload_resolution::OverloadResolution::NoUserFunctions => {
+            ParityOverloadVerdict::NoUserFunctions
+        }
+        overload_resolution::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
+        overload_resolution::OverloadResolution::Ambiguous(v) => {
             ParityOverloadVerdict::Ambiguous { count: v.len() }
         }
     }

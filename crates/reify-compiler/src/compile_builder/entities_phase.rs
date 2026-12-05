@@ -51,12 +51,10 @@ use crate::entity::{
 };
 use crate::expr::compile_expr;
 use crate::name_env;
+use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
-use crate::type_compat::{
-    OverloadResolution, resolve_function_overload, type_carries_trait_object,
-    type_carries_type_param,
-};
+use crate::type_compat::{type_carries_trait_object, type_carries_type_param};
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,

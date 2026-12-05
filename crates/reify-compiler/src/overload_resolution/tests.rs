@@ -59,8 +59,7 @@ fn overload_trait_param_matches_any_trait_object_arg() {
         "f",
         vec![("j", Type::TraitObject("DrivingJoint".to_string()))],
     )];
-    let result =
-        resolve_function_overload("f", &[Type::TraitObject("Other".to_string())], &fns);
+    let result = resolve_function_overload("f", &[Type::TraitObject("Other".to_string())], &fns);
     assert!(
         matches!(result, OverloadResolution::Resolved(_)),
         "trait-object param should resolve against any TraitObject arg"
@@ -396,10 +395,9 @@ fn try_default_padding_exact_match_wins_over_wildcard() {
         type_params: vec![],
     };
 
-    let result =
-        try_default_padding(&[&cand_a, &cand_b], &[Type::StructureRef("X".to_string())]);
-    let (matched_fn, defaults) = result
-        .expect("exact-match tie-break must resolve to candidate B; expected Some, got None");
+    let result = try_default_padding(&[&cand_a, &cand_b], &[Type::StructureRef("X".to_string())]);
+    let (matched_fn, defaults) =
+        result.expect("exact-match tie-break must resolve to candidate B; expected Some, got None");
     assert!(
         std::ptr::eq(matched_fn, &cand_b),
         "tie-break must prefer the exact-match candidate (cand_b)"
@@ -501,8 +499,7 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
     // Both candidates match via wildcard; neither matches by exact equality
     // → exact subset is empty → None (ambiguous padding falls through to
     // NoMatch, not Ambiguous).
-    let result =
-        try_default_padding(&[&cand_a, &cand_b], &[Type::StructureRef("X".to_string())]);
+    let result = try_default_padding(&[&cand_a, &cand_b], &[Type::StructureRef("X".to_string())]);
     assert!(
         result.is_none(),
         "two wildcard-only candidates must return None (ambiguous padding \
@@ -542,10 +539,8 @@ fn try_default_padding_all_wildcard_ambiguity_returns_none() {
 /// task-4788 / esc-4757-65
 #[test]
 fn try_default_padding_specificity_prefers_more_exact_matching_prefix() {
-    let default_options_a =
-        CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
-    let default_options_b =
-        CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
+    let default_options_a = CompiledExpr::literal(Value::Real(1.0), Type::dimensionless_scalar());
+    let default_options_b = CompiledExpr::literal(Value::Real(2.0), Type::dimensionless_scalar());
 
     let field_ty = Type::Field {
         domain: Box::new(Type::length()),
@@ -970,8 +965,10 @@ fn overload_leaky_headed_arg_excludes_non_generic_candidate() {
         &["T", "E"],
         tp("T"),
     );
-    let non_generic_overload =
-        make_fn("fallback", vec![("r", Type::length()), ("dflt", Type::length())]);
+    let non_generic_overload = make_fn(
+        "fallback",
+        vec![("r", Type::length()), ("dflt", Type::length())],
+    );
     let fns = vec![option_overload, result_overload, non_generic_overload];
     match resolve_function_overload("fallback", &[leaky_result, Type::length()], &fns) {
         OverloadResolution::Resolved(matched) => assert_eq!(

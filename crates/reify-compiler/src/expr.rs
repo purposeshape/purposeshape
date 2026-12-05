@@ -55,6 +55,10 @@ use crate::datum_projection::{
     datum_projection_result_type, datum_projection_unavailable_hint, DatumProjectionResolution,
     DATUM_PROJECTION_MEMBERS,
 };
+use crate::overload_resolution::{
+    OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
+    resolve_function_overload, try_default_padding,
+};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_compat::MulDivRefusal;
 use crate::type_unification::unify;
@@ -4010,7 +4014,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // up-front to the nominal StructureRef("FlexureJoint") so
                         // `flexure_compliance(joint: FlexureJoint)` matches a real
                         // ctor result and REJECTS every bare literal through the
-                        // exact-equality overload filter (type_compat.rs).
+                        // exact-equality overload filter (overload_resolution.rs).
                         //
                         // Falling through to the first-arg fallback instead
                         // mis-types a flexure joint as its first geometric
@@ -7203,7 +7207,7 @@ fn later_declared_structure_error(
 }
 
 /// `FnDefaultNotYetAvailable` for a call to `name` that would pad (by the
-/// shared [`crate::type_compat::provided_prefix_admits_padding`]) if only a
+/// shared [`crate::overload_resolution::provided_prefix_admits_padding`]) if only a
 /// candidate's pending defaults were compiled: the candidate IS a pending
 /// overload's stub ([`CompilationScope::fns_with_pending_defaults`]), and every
 /// param the call omits is one of that overload's pending defaulted params.
@@ -7221,7 +7225,7 @@ fn pending_default_error(
     let param = named_candidates
         .iter()
         .filter(|cand| cand.params.len() == cand.param_defaults.len())
-        .filter(|cand| crate::type_compat::provided_prefix_admits_padding(cand, arg_types))
+        .filter(|cand| provided_prefix_admits_padding(cand, arg_types))
         .find_map(|cand| {
             let pending_params = pending.defaulted_params_of(cand)?;
             let omitted: Vec<&String> = cand.params[provided..]
