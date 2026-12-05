@@ -39,11 +39,14 @@
 //! baseline `(x*, q*)` obtained by first running the existing δ `GroupRatios`
 //! golden (the same fixture as `tensegrity_delta_combined_form_find.rs`) to
 //! convergence. The perturbed-guess grid solves every cell of both specs from
-//! the shared closed-form fixtures in `common`. `λ` is always a power of two so
-//! the gauge change is exact in IEEE-754 (an exponent-field shift, no mantissa
-//! rounding). The fixed-point-start golden checks this bit-exactly
-//! (`assert_eq!`); the perturbed-guess grid relaxes to a tight relative bound
-//! instead — see that test's own doc for why.
+//! the shared closed-form fixtures in `common`. The dyadic tests take `λ` a
+//! power of two, so the gauge change is exact in IEEE-754 (an exponent-field
+//! shift, no mantissa rounding). The fixed-point-start golden checks this
+//! bit-exactly (`assert_eq!`); the perturbed-guess grid relaxes to a tight
+//! relative bound instead — see that test's own doc for why. The non-dyadic
+//! test re-solves the same grid at `λ = 7`, where rounding enters `D`: it
+//! checks the gauge-free verdict, and holds geometry and densities to bounds
+//! the stop tolerance sets rather than round-off.
 
 use reify_solver_elastic::{
     ForceDensitySpec, FreeFormResult, MemberKind, form_find_free_surfaces,
@@ -204,57 +207,83 @@ fn free_standing_convergence_from_perturbed_guess_is_gauge_independent_for_both_
     const LAMBDA_UP: f64 = 1_048_576.0; // 2^20
     const LAMBDA_DOWN: f64 = 1.0 / 1_048_576.0; // 2^-20
 
-    for spec in [SpecArm::Explicit, SpecArm::GroupRatios] {
-        for membrane in [
-            Membrane::LineOnly,
-            Membrane::Caps(0.05),
-            Membrane::Caps(0.2),
-            Membrane::Caps(1.0),
-        ] {
-            for k in [1.0_f64, 10.0, 50.0] {
-                let cell = GaugeCell { spec, membrane, k };
-                let r1 = cell.solve(1.0);
+    for cell in GaugeCell::grid() {
+        let r1 = cell.solve(1.0);
 
-                for lambda in [LAMBDA_UP, LAMBDA_DOWN] {
-                    let label = cell.label(lambda);
-                    let r = cell.solve(lambda);
+        for lambda in [LAMBDA_UP, LAMBDA_DOWN] {
+            let label = cell.label(lambda);
+            let r = cell.solve(lambda);
 
-                    let mut max_dx = 0.0_f64;
-                    let mut max_x = 0.0_f64;
-                    for (a, b) in r1.nodes.iter().zip(r.nodes.iter()) {
-                        for axis in 0..3 {
-                            max_dx = max_dx.max((a[axis] - b[axis]).abs());
-                            max_x = max_x.max(a[axis].abs());
-                        }
-                    }
-                    assert!(
-                        max_dx <= REL_BOUND * max_x,
-                        "{label} recovered geometry must be gauge-invariant to within a \
-                         tight relative bound: max|Δx| = {max_dx:e}, max|x| = {max_x:e}",
-                    );
-
-                    assert_scaled_by_lambda(
-                        &r1.force_densities,
-                        &r.force_densities,
-                        lambda,
-                        "force_densities",
-                        &label,
-                    );
-                    assert_scaled_by_lambda(
-                        &r1.member_forces,
-                        &r.member_forces,
-                        lambda,
-                        "member_forces",
-                        &label,
-                    );
-                }
-            }
+            assert_gauge_invariant_geometry(&r1.nodes, &r.nodes, REL_BOUND, &label);
+            assert_scaled_by_lambda(
+                &r1.force_densities,
+                &r.force_densities,
+                lambda,
+                REL_BOUND,
+                "force_densities",
+                &label,
+            );
+            assert_scaled_by_lambda(
+                &r1.member_forces,
+                &r.member_forces,
+                lambda,
+                REL_BOUND,
+                "member_forces",
+                &label,
+            );
         }
     }
 }
 
 /// The relative bound every perturbed-guess gauge cell is held to.
 const REL_BOUND: f64 = 1e-12;
+
+/// TASK 9532 — the perturbed-guess grid's gauge-free VERDICT must hold at a
+/// gauge that is not a power of two. At `λ = 7` rounding enters `D`, so the
+/// `λ` and `λ = 1` solves stop at different points inside the stop tolerance
+/// and no bit-exact contract exists; what must not change is the outcome.
+///
+/// [`GaugeCell::solve`] asserts that verdict per gauge: `Ok`, converged,
+/// nullity 4, and the σ (and, under `Explicit`, `q`) echoes. The geometry and
+/// force densities are then held to bounds set by the stop tolerance. Member
+/// forces are `q·L` of the asserted `q` and geometry, so they are not
+/// asserted again.
+///
+/// MEASURED RED before task 9532's fix: `[GroupRatios, Caps(0.05), k=50]`
+/// returned `Err(GeometryRelaxationStalled)` at `λ = 7` while converging at
+/// `λ = 1`, because the relax step's descent reached round-off with the
+/// residual just above the 1e-11 stop tolerance, and which side of it a solve
+/// landed on was decided by rounding.
+#[test]
+fn free_standing_convergence_is_gauge_independent_at_a_non_dyadic_gauge() {
+    const LAMBDA: f64 = 7.0;
+
+    for cell in GaugeCell::grid() {
+        let r1 = cell.solve(1.0);
+        let label = cell.label(LAMBDA);
+        let r = cell.solve(LAMBDA);
+
+        assert_gauge_invariant_geometry(&r1.nodes, &r.nodes, NON_DYADIC_GEOMETRY_REL_BOUND, &label);
+        assert_scaled_by_lambda(
+            &r1.force_densities,
+            &r.force_densities,
+            LAMBDA,
+            NON_DYADIC_Q_REL_BOUND,
+            "force_densities",
+            &label,
+        );
+    }
+}
+
+/// Basis: the 1e-11 per-row stop tolerance, amplified by the σ = 0.05 caps'
+/// soft mode, left at most 4.3e-10·max|x| between λ = 7 and λ = 1 (7.3e-10
+/// over a sweep of 13 non-dyadic λ), measured with task 9532's fix.
+const NON_DYADIC_GEOMETRY_REL_BOUND: f64 = 1e-8;
+
+/// Basis: the searched densities differed from λ-scaled by at most 4.3e-13
+/// relative, measured with task 9532's fix; 1e-9 matches the δ golden's
+/// `SEARCHED_Q_REL_TOL`.
+const NON_DYADIC_Q_REL_BOUND: f64 = 1e-9;
 
 /// The force-density spec a [`GaugeCell`] is solved under.
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +311,26 @@ struct GaugeCell {
 }
 
 impl GaugeCell {
+    /// Every cell the gauge tests solve: spec ∈ {`Explicit`, `GroupRatios`} ×
+    /// membrane ∈ {line-only, caps at σ ∈ {0.05, 0.2, 1.0}} × guess
+    /// perturbation scale `k` ∈ {1, 10, 50}.
+    fn grid() -> Vec<GaugeCell> {
+        let mut cells = Vec::new();
+        for spec in [SpecArm::Explicit, SpecArm::GroupRatios] {
+            for membrane in [
+                Membrane::LineOnly,
+                Membrane::Caps(0.05),
+                Membrane::Caps(0.2),
+                Membrane::Caps(1.0),
+            ] {
+                for k in [1.0_f64, 10.0, 50.0] {
+                    cells.push(GaugeCell { spec, membrane, k });
+                }
+            }
+        }
+        cells
+    }
+
     fn label(&self, lambda: f64) -> String {
         let Self { spec, membrane, k } = self;
         format!("[{spec:?}, {membrane:?}, k={k}, λ={lambda:e}]")
@@ -332,9 +381,38 @@ impl GaugeCell {
     }
 }
 
-/// Assert `scaled[i]` is `λ·base[i]` to [`REL_BOUND`] for every `i`, and that
-/// each `base[i]` is nonzero, since at zero the ×λ check is vacuous.
-fn assert_scaled_by_lambda(base: &[f64], scaled: &[f64], lambda: f64, field: &str, label: &str) {
+/// Assert the geometry `other` reproduces `base` to `max|Δx| <= rel_bound·max|x|`.
+fn assert_gauge_invariant_geometry(
+    base: &[[f64; 3]],
+    other: &[[f64; 3]],
+    rel_bound: f64,
+    label: &str,
+) {
+    let mut max_dx = 0.0_f64;
+    let mut max_x = 0.0_f64;
+    for (a, b) in base.iter().zip(other.iter()) {
+        for axis in 0..3 {
+            max_dx = max_dx.max((a[axis] - b[axis]).abs());
+            max_x = max_x.max(a[axis].abs());
+        }
+    }
+    assert!(
+        max_dx <= rel_bound * max_x,
+        "{label} recovered geometry must be gauge-invariant to within {rel_bound:e} \
+         relative: max|Δx| = {max_dx:e}, max|x| = {max_x:e}",
+    );
+}
+
+/// Assert `scaled[i]` is `λ·base[i]` to `rel_bound` relative for every `i`, and
+/// that each `base[i]` is nonzero, since at zero the ×λ check is vacuous.
+fn assert_scaled_by_lambda(
+    base: &[f64],
+    scaled: &[f64],
+    lambda: f64,
+    rel_bound: f64,
+    field: &str,
+    label: &str,
+) {
     assert_eq!(
         base.len(),
         scaled.len(),
@@ -347,7 +425,7 @@ fn assert_scaled_by_lambda(base: &[f64], scaled: &[f64], lambda: f64, field: &st
         );
         let expected = b * lambda;
         assert!(
-            (s - expected).abs() <= REL_BOUND * expected.abs(),
+            (s - expected).abs() <= rel_bound * expected.abs(),
             "{label} {field}[{i}] must scale by λ: λ·{b:e} = {expected:e}, got {s:e}",
         );
     }
