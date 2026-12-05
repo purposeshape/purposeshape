@@ -363,6 +363,21 @@ mod tests {
         );
     }
 
+    /// Every `ParseErrorKind`. The match has no wildcard arm, so a new kind does not compile
+    /// until it is listed here.
+    fn all_kinds() -> [ParseErrorKind; 3] {
+        let kinds = [
+            ParseErrorKind::Syntax,
+            ParseErrorKind::MemberContinuationAmbiguity,
+            ParseErrorKind::UnattributedFault,
+        ];
+        match kinds[0] {
+            ParseErrorKind::Syntax
+            | ParseErrorKind::MemberContinuationAmbiguity
+            | ParseErrorKind::UnattributedFault => kinds,
+        }
+    }
+
     /// Consumers tell parse-error families apart by the code each kind maps to, so every kind
     /// has its own code and no two kinds share one.
     #[test]
@@ -380,11 +395,7 @@ mod tests {
             DiagnosticCode::UnattributedParseFault,
         );
 
-        let kinds = [
-            ParseErrorKind::Syntax,
-            ParseErrorKind::MemberContinuationAmbiguity,
-            ParseErrorKind::UnattributedFault,
-        ];
+        let kinds = all_kinds();
         let codes: HashSet<DiagnosticCode> = kinds.iter().map(|k| k.diagnostic_code()).collect();
         assert_eq!(
             codes.len(),
@@ -401,12 +412,7 @@ mod tests {
         let offset = source.find("let x").expect("fixture must contain 'let x'");
         let span = SourceSpan::new(offset as u32, offset as u32 + 5);
         let message = "missing ';'";
-        let errors = [
-            ParseErrorKind::Syntax,
-            ParseErrorKind::MemberContinuationAmbiguity,
-            ParseErrorKind::UnattributedFault,
-        ]
-        .map(|kind| ParseError::new(kind, message, span));
+        let errors = all_kinds().map(|kind| ParseError::new(kind, message, span));
 
         let (line, col) = reify_core::byte_offset_to_line_col(source, offset);
         let expected = format!("{line}:{col}: {message}");
