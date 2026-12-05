@@ -155,6 +155,7 @@
 //! arrives, replaces one function body rather than N scattered `contains`
 //! calls.
 
+use reify_ast::{ParseError, ParseErrorKind};
 use reify_core::SourceSpan;
 
 /// Member-list container node kinds this check covers.
@@ -291,10 +292,10 @@ pub const MEMBER_LIST_CONTAINER_EXCLUSIONS: &[(&str, &str)] = &[
 
 /// Scan `root` for member-continuation ambiguities.
 ///
-/// Returns `(span, message)` pairs in source order, each span covering exactly
-/// the offending row-leading token — never the whole member, which would bury
-/// the boundary the author actually needs to see.
-pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<(SourceSpan, String)> {
+/// Returns the `MemberContinuationAmbiguity` parse errors in source order, each
+/// span covering exactly the offending row-leading token — never the whole
+/// member, which would bury the boundary the author actually needs to see.
+pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<ParseError> {
     // A tree that did not parse cleanly has no member boundaries worth reading
     // (see "Only clean parses" above): under error recovery, spans and start
     // columns are the parser's guesses, not the author's layout.
@@ -330,7 +331,11 @@ pub(crate) fn check_member_continuations(root: tree_sitter::Node<'_>) -> Vec<(So
     // The stack walk visits siblings in reverse; sort so diagnostics land in
     // source order regardless of traversal shape.
     out.sort_by_key(|(span, _)| (span.start, span.end));
-    out
+    out.into_iter()
+        .map(|(span, message)| {
+            ParseError::new(ParseErrorKind::MemberContinuationAmbiguity, message, span)
+        })
+        .collect()
 }
 
 /// The members of a container: its direct named children lying strictly

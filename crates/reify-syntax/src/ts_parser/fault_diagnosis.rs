@@ -388,7 +388,7 @@ pub(super) fn fault_backstop(
         .filter(|unit| !errors.iter().any(|e| touches(e.span, unit.region)))
         .map(|unit| {
             ParseError::new(
-                ParseErrorKind::Syntax,
+                ParseErrorKind::UnattributedFault,
                 format!("syntax error in {}", fault_context(unit.region.kind())),
                 SourceSpan::new(
                     unit.anchor.start_byte() as u32,
@@ -791,7 +791,10 @@ mod tests {
     fn fault_backstop_errors_carry_the_unattributed_fault_kind() {
         with_root("structure S<T: > { param x: Real = 1 }", |root| {
             let backstop = fault_backstop(root, &[], &[]);
-            assert!(!backstop.is_empty(), "premise: the fixture has a silent fault");
+            assert!(
+                !backstop.is_empty(),
+                "premise: the fixture has a silent fault"
+            );
             assert!(
                 backstop
                     .iter()
