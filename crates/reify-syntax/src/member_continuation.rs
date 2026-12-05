@@ -127,26 +127,25 @@
 //!
 //! These entries go into `ParsedModule::errors`, and INV-SF-7 forbids the
 //! quiet pick — so "reported" is not enough, the compile has to STOP. Every
-//! path that compiles a file a user named does stop, and none of them was
-//! changed by #7094:
+//! path that compiles a file a user named does stop:
 //!
-//! - `reify_compiler::module_dag` — the project/import entry. Both
-//!   `ModuleDag::compile_module` and `compile_project_with_entry_source_cfg`
-//!   map a non-empty `parsed.errors` to `Diagnostic::error` and return `Err`
-//!   before any compilation phase runs. Pinned by
+//! - `reify-cli`'s `parse_and_compile_program`, behind `reify check`, `eval`,
+//!   `build` and the other program commands — renders each `parsed.errors`
+//!   entry and returns `ExitCode::FAILURE` before it calls
+//!   `reify_compiler::program::compile_program_with_parsed_entry`.
+//! - `reify_compiler::module_dag` — `ModuleDag::compile_module` (each module
+//!   a program compile imports) and `compile_project_with_entry_source_cfg`
+//!   (a project entry) map a non-empty `parsed.errors` to `Diagnostic::error`
+//!   and return `Err` before any compilation phase runs. The entry arm is
+//!   pinned by
 //!   `crates/reify-compiler/tests/harness_langcore/member_continuation_hard_error_tests.rs`,
 //!   which asserts `Severity::Error` explicitly so a downgrade cannot pass.
-//! - `reify-cli`'s single-file `parse_and_compile` — prints each
-//!   `parsed.errors` entry and returns `ExitCode::FAILURE` before it calls
-//!   `compile_with_stdlib_checked`.
 //!
-//! `compile_builder::pre_pass::forward_parse_errors` DOES downgrade every
-//! `ParseError` to a `Diagnostic::warning` (deliberately: it runs after a
-//! best-effort parse, and its blanket behaviour is not #7094's to change).
-//! That downgrade is only reachable when a caller hands a `ParsedModule`
-//! straight to `compile_with_prelude_*` without checking `errors` first,
-//! which is what the test helpers do — both entry paths above pre-check, so
-//! no member-continuation entry reaches it on a user-facing compile.
+//! `compile_builder::pre_pass::forward_parse_errors`, which every
+//! `compile_with_prelude_*` compile runs first, also forwards each
+//! `ParseError` as a `Diagnostic::error`. It is reached only when a caller
+//! hands a `ParsedModule` straight to the compiler without checking `errors`,
+//! which is what the test helpers do.
 //!
 //! Each entry carries `ParseErrorKind::MemberContinuationAmbiguity`, which
 //! `compile_project_with_entry_source_cfg` reports as

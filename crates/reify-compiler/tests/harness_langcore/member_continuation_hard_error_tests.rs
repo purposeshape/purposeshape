@@ -8,14 +8,17 @@
 //! Severity is asserted explicitly and a `Warning` FAILS these tests. That is
 //! the whole point — INV-SF-7 forbids the quiet pick, and a warning on a
 //! diagnostic that changes a computed VALUE (`d == 2mm` where the author wrote
-//! `5mm`) is a quiet pick with extra steps. `compile_builder/pre_pass.rs:24`
-//! downgrades `parsed.errors` to warnings on its own path, so nothing about
-//! "the parser produced entries" implies a hard failure by itself; the entry
-//! path exercised here has to be checked, not assumed.
+//! `5mm`) is a quiet pick with extra steps. Each path grades
+//! `parsed.errors` on its own, so nothing about "the parser produced entries"
+//! implies a hard failure by itself; the entry path exercised here has to be
+//! checked, not assumed.
 //!
-//! Entry point: `compile_project_with_entry_source_cfg`
-//! (`crates/reify-compiler/src/module_dag.rs:696`), the same function the
-//! `reify check` CLI path uses to compile a project from an entry file.
+//! Entry point: `reify_compiler::module_dag::compile_project_with_entry_source_cfg`,
+//! the project entry (an imported module takes `ModuleDag::compile_module`'s
+//! own parse-error arm). The `reify check` / `eval` / `build` CLI path does not
+//! go through it: reify-cli's `parse_and_compile_program` stops on
+//! `parsed.errors` itself, before
+//! `reify_compiler::program::compile_program_with_parsed_entry` runs.
 
 use std::path::Path;
 
