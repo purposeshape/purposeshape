@@ -80,6 +80,38 @@ pub(crate) fn as_constraints(
         .collect()
 }
 
+/// Hand-build a dimensionless single-term `WeightedSum` set with an explicit weight.
+///
+/// Mirrors the struct-literal construction used by
+/// `eval_objective_set_panics_on_incoherent_dimensions`; every term is
+/// dimensionless, so `reify_ir::objective_terms_coherent` is satisfied and the
+/// I-UNITS `debug_assert!` at the head of the fold stays quiet.
+#[cfg(test)]
+pub(crate) fn weighted_set(
+    terms: Vec<(reify_ir::ObjectiveSense, f64, f64)>,
+) -> reify_ir::ObjectiveSet {
+    use reify_ir::{ObjectiveCombination, ObjectiveSet, ObjectiveTerm};
+    ObjectiveSet {
+        terms: terms
+            .into_iter()
+            .map(|(sense, weight, v)| {
+                let mut t = ObjectiveTerm::new(sense, real_lit(v));
+                t.weight = weight;
+                t
+            })
+            .collect(),
+        combination: ObjectiveCombination::WeightedSum,
+        cost_robustness_lambda: None,
+    }
+}
+
+/// The problem's own domain table, as a solve derives it.
+#[cfg(test)]
+pub(crate) fn domain_table_of(problem: &ResolutionProblem) -> crate::domain::DomainTable {
+    crate::solver::derive_domains(problem, None)
+        .expect("fixture integrity: a multistart fixture is not refuted")
+}
+
 /// The minimal whole-model joint-drive shape, hand-built.
 ///
 /// Mirrors `examples/whole_model_joint_drive.ri`: a `Costed` child whose

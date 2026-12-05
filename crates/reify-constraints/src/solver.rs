@@ -2981,8 +2981,9 @@ mod tests {
     use reify_ir::{ConstraintSolver, ResolutionProblem, SolveResult, TAG_CONDITIONAL, ValueMap};
 
     use crate::test_support::{
-        CountingDispatch, as_constraints, cmp_ref_lit, fea_binding_problem,
+        CountingDispatch, as_constraints, cmp_ref_lit, domain_table_of, fea_binding_problem,
         joint_drive_dependent_cell_fixture, real_auto_param, real_lit, real_ref, trial_model,
+        weighted_set,
     };
 
     // ---- shared solver test helpers ----
@@ -4280,28 +4281,6 @@ mod tests {
     // reach a non-finite ACCUMULATED fold anyway, plus one positive control that
     // must keep passing so the guard cannot be over-eager.
 
-    /// Hand-build a dimensionless single-term `WeightedSum` set with an explicit weight.
-    ///
-    /// Mirrors the struct-literal construction used by
-    /// `eval_objective_set_panics_on_incoherent_dimensions` above; every term is
-    /// dimensionless, so `reify_ir::objective_terms_coherent` is satisfied and the
-    /// I-UNITS `debug_assert!` at the head of the fold stays quiet.
-    fn weighted_set(terms: Vec<(reify_ir::ObjectiveSense, f64, f64)>) -> reify_ir::ObjectiveSet {
-        use reify_ir::{ObjectiveCombination, ObjectiveSet, ObjectiveTerm};
-        ObjectiveSet {
-            terms: terms
-                .into_iter()
-                .map(|(sense, weight, v)| {
-                    let mut t = ObjectiveTerm::new(sense, real_lit(v));
-                    t.weight = weight;
-                    t
-                })
-                .collect(),
-            combination: ObjectiveCombination::WeightedSum,
-            cost_robustness_lambda: None,
-        }
-    }
-
     /// Pins defect 2(a): `ObjectiveTerm::weight` is a bare `pub f64`
     /// (`reify-ir/src/constraint.rs`) whose "> 0; default 1.0" contract is a doc
     /// comment only — no construction site validates it at runtime. A `NaN` weight
@@ -4951,12 +4930,6 @@ mod tests {
     // These tests pin its K-count, seed-first ordering, bounds containment,
     // determinism, and corner/midpoint anchor shape before any call site wires it
     // into `solve_ranked` (step-3/4).
-
-    /// The problem's own domain table, as a solve derives it.
-    fn domain_table_of(problem: &ResolutionProblem) -> crate::domain::DomainTable {
-        super::derive_domains(problem, None)
-            .expect("fixture integrity: a multistart fixture is not refuted")
-    }
 
     /// Builds a 2-param length `ResolutionProblem` with distinct per-axis bounds and a
     /// `current_values` seed that sits off both axes' bounds-midpoints, so the seed
