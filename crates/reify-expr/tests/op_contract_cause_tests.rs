@@ -5,16 +5,20 @@
 //! fully determined inputs yields `Value::Undef` together with exactly one
 //! `UndefCause::OpContractFailed { code: OpContractViolation }`. The negative
 //! controls give valid inputs and expect a determined value and an empty sink.
+//!
+//! Calls are built with `std_call` and a placeholder `Real` result type: the
+//! intercepts dispatch on the bare name and never read the result type.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
-use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type, ValueCellId};
+use reify_core::{DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_expr::{EvalContext, eval_expr};
 use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern, FieldSourceKind,
-    ResolvedFunction, UndefCause, Value, ValueMap,
+    BinOp, CompiledExpr, CompiledMatchArm, CompiledPattern, FieldSourceKind, UndefCause, Value,
+    ValueMap,
 };
+use reify_test_support::builders::{field_literal_expr, std_call};
+use reify_test_support::values::{real_literal, uniaxial_stress_tensor};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -56,22 +60,6 @@ fn assert_determined_without_cause(label: &str, value: &Value, causes: &[UndefCa
     );
 }
 
-/// A stdlib `FunctionCall`. The field-op intercepts never read the call's
-/// result type, so a placeholder is used.
-fn call(name: &str, args: Vec<CompiledExpr>) -> CompiledExpr {
-    CompiledExpr {
-        kind: CompiledExprKind::FunctionCall {
-            function: ResolvedFunction {
-                name: name.to_string(),
-                qualified_name: format!("std::{name}"),
-            },
-            args,
-        },
-        result_type: Type::dimensionless_scalar(),
-        content_hash: ContentHash::of(name.as_bytes()),
-    }
-}
-
 fn param_ids(names: &[&str]) -> Vec<(String, ValueCellId)> {
     names
         .iter()
@@ -92,28 +80,8 @@ fn constant_lambda(names: &[&str], result: Value, result_type: Type) -> Value {
     make_value_lambda(param_ids(names), CompiledExpr::literal(result, result_type))
 }
 
-/// A `Value::Field` literal expression with the given source and lambda slot.
-fn field_literal(
-    domain: Type,
-    codomain: Type,
-    source: FieldSourceKind,
-    lambda: Value,
-) -> CompiledExpr {
-    let field = Value::Field {
-        domain_type: domain.clone(),
-        codomain_type: codomain.clone(),
-        source,
-        lambda: Arc::new(lambda),
-    };
-    let field_type = Type::Field {
-        domain: Box::new(domain),
-        codomain: Box::new(codomain),
-    };
-    CompiledExpr::literal(field, field_type)
-}
-
 fn analytical_field(domain: Type, codomain: Type, lambda: Value) -> CompiledExpr {
-    field_literal(domain, codomain, FieldSourceKind::Analytical, lambda)
+    field_literal_expr(domain, codomain, FieldSourceKind::Analytical, lambda)
 }
 
 fn real() -> Type {
@@ -151,26 +119,6 @@ fn pressure_matrix_type() -> Type {
     }
 }
 
-/// A uniaxial 3×3 stress tensor with PRESSURE-dimensioned elements.
-fn uniaxial_stress_tensor() -> Value {
-    let row = |values: [f64; 3]| {
-        Value::Tensor(
-            values
-                .iter()
-                .map(|&v| Value::Scalar {
-                    si_value: v,
-                    dimension: DimensionVector::PRESSURE,
-                })
-                .collect(),
-        )
-    };
-    Value::Tensor(vec![
-        row([100e6, 0.0, 0.0]),
-        row([0.0, 0.0, 0.0]),
-        row([0.0, 0.0, 0.0]),
-    ])
-}
-
 /// A valid Analytical `Point3 → Matrix3x3<Pressure>` field returning a constant tensor.
 fn constant_stress_field() -> CompiledExpr {
     let lambda = constant_lambda(
@@ -185,9 +133,10 @@ fn constant_stress_field() -> CompiledExpr {
 
 #[test]
 fn gradient_of_a_non_field_records_one_cause() {
-    let expr = call(
+    let expr = std_call(
         "gradient",
         vec![CompiledExpr::literal(Value::Real(1.0), real())],
+        real(),
     );
     let (value, causes) = eval_with_cause_sink(&expr);
     assert_one_op_contract_cause("gradient(Real)", &value, &causes);
@@ -196,27 +145,28 @@ fn gradient_of_a_non_field_records_one_cause() {
 #[test]
 fn gradient_of_a_field_with_an_uncallable_lambda_slot_records_one_cause() {
     let field = analytical_field(real(), real(), Value::Real(10.0));
-    let (value, causes) = eval_with_cause_sink(&call("gradient", vec![field]));
+    let (value, causes) = eval_with_cause_sink(&std_call("gradient", vec![field], real()));
     assert_one_op_contract_cause("gradient(uncallable slot)", &value, &causes);
 }
 
 #[test]
 fn differential_ops_of_an_unsupported_source_record_one_cause() {
     for op in ["divergence", "curl", "laplacian"] {
-        let field = field_literal(
+        let field = field_literal_expr(
             point3(),
             Type::vec3(real()),
             FieldSourceKind::VonMises,
             constant_lambda(&["x", "y", "z"], Value::Real(1.0), real()),
         );
-        let (value, causes) = eval_with_cause_sink(&call(op, vec![field]));
+        let (value, causes) = eval_with_cause_sink(&std_call(op, vec![field], real()));
         assert_one_op_contract_cause(&format!("{op}(VonMises source)"), &value, &causes);
     }
 }
 
 #[test]
 fn divergence_of_a_scalar_field_records_one_cause() {
-    let (value, causes) = eval_with_cause_sink(&call("divergence", vec![scalar_point3_field()]));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("divergence", vec![scalar_point3_field()], real()));
     assert_one_op_contract_cause("divergence(Point3 -> Real)", &value, &causes);
 }
 
@@ -231,7 +181,7 @@ fn curl_of_a_two_dimensional_field_records_one_cause() {
             Type::vec2(real()),
         ),
     );
-    let (value, causes) = eval_with_cause_sink(&call("curl", vec![field]));
+    let (value, causes) = eval_with_cause_sink(&std_call("curl", vec![field], real()));
     assert_one_op_contract_cause("curl(Point2 -> Vec2)", &value, &causes);
 }
 
@@ -246,14 +196,15 @@ fn laplacian_of_a_vector_field_records_one_cause() {
             Type::vec3(real()),
         ),
     );
-    let (value, causes) = eval_with_cause_sink(&call("laplacian", vec![field]));
+    let (value, causes) = eval_with_cause_sink(&std_call("laplacian", vec![field], real()));
     assert_one_op_contract_cause("laplacian(Point3 -> Vec3)", &value, &causes);
 }
 
 #[test]
 fn stress_analysis_of_a_non_tensor_field_records_one_cause() {
     for op in ["von_mises", "principal_stresses", "max_shear"] {
-        let (value, causes) = eval_with_cause_sink(&call(op, vec![scalar_point3_field()]));
+        let (value, causes) =
+            eval_with_cause_sink(&std_call(op, vec![scalar_point3_field()], real()));
         assert_one_op_contract_cause(&format!("{op}(Point3 -> Real)"), &value, &causes);
     }
 }
@@ -261,9 +212,10 @@ fn stress_analysis_of_a_non_tensor_field_records_one_cause() {
 #[test]
 fn safety_factor_with_a_non_numeric_yield_records_one_cause() {
     let yield_strength = CompiledExpr::literal(Value::String("x".to_string()), Type::String);
-    let expr = call(
+    let expr = std_call(
         "safety_factor",
         vec![constant_stress_field(), yield_strength],
+        real(),
     );
     let (value, causes) = eval_with_cause_sink(&expr);
     assert_one_op_contract_cause("safety_factor(field, String)", &value, &causes);
@@ -271,7 +223,8 @@ fn safety_factor_with_a_non_numeric_yield_records_one_cause() {
 
 #[test]
 fn gradient_of_a_valid_field_records_no_cause() {
-    let (value, causes) = eval_with_cause_sink(&call("gradient", vec![identity_real_field()]));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("gradient", vec![identity_real_field()], real()));
     assert!(
         matches!(value, Value::Field { .. }),
         "expected a Field, got {value:?}"
@@ -281,7 +234,11 @@ fn gradient_of_a_valid_field_records_no_cause() {
 
 #[test]
 fn von_mises_of_a_valid_stress_field_records_no_cause() {
-    let (value, causes) = eval_with_cause_sink(&call("von_mises", vec![constant_stress_field()]));
+    let (value, causes) = eval_with_cause_sink(&std_call(
+        "von_mises",
+        vec![constant_stress_field()],
+        real(),
+    ));
     assert!(
         matches!(value, Value::Field { .. }),
         "expected a Field, got {value:?}"
@@ -290,10 +247,6 @@ fn von_mises_of_a_valid_stress_field_records_no_cause() {
 }
 
 // ── Eval-time refusals in `sample` and `match` ───────────────────────────────
-
-fn real_literal(v: f64) -> CompiledExpr {
-    CompiledExpr::literal(Value::Real(v), real())
-}
 
 /// `match <discriminant> { _ => 0 }`.
 fn match_with_wildcard_arm(discriminant: CompiledExpr) -> CompiledExpr {
@@ -306,7 +259,7 @@ fn match_with_wildcard_arm(discriminant: CompiledExpr) -> CompiledExpr {
 
 #[test]
 fn sample_of_a_non_field_records_one_cause() {
-    let expr = call("sample", vec![real_literal(1.0), real_literal(0.0)]);
+    let expr = std_call("sample", vec![real_literal(1.0), real_literal(0.0)], real());
     let (value, causes) = eval_with_cause_sink(&expr);
     assert_one_op_contract_cause("sample(Real, Real)", &value, &causes);
 }
@@ -314,7 +267,8 @@ fn sample_of_a_non_field_records_one_cause() {
 #[test]
 fn sample_of_a_field_with_an_unrecognised_lambda_slot_records_one_cause() {
     let field = analytical_field(real(), real(), Value::Real(10.0));
-    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, real_literal(0.0)]));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("sample", vec![field, real_literal(0.0)], real()));
     assert_one_op_contract_cause("sample(uncallable slot)", &value, &causes);
 }
 
@@ -327,7 +281,11 @@ fn match_on_a_non_enum_discriminant_records_one_cause() {
 
 #[test]
 fn sample_of_a_valid_field_records_no_cause() {
-    let expr = call("sample", vec![identity_real_field(), real_literal(2.5)]);
+    let expr = std_call(
+        "sample",
+        vec![identity_real_field(), real_literal(2.5)],
+        real(),
+    );
     let (value, causes) = eval_with_cause_sink(&expr);
     assert_eq!(value, Value::Real(2.5));
     assert_determined_without_cause("sample(Real -> Real)", &value, &causes);
@@ -350,7 +308,10 @@ fn match_on_an_enum_discriminant_records_no_cause() {
 /// stamped exactly as production stamps it, and return it as a literal.
 fn derived_field(op: &str, inner: CompiledExpr) -> CompiledExpr {
     let values = ValueMap::new();
-    let field = eval_expr(&call(op, vec![inner]), &EvalContext::simple(&values));
+    let field = eval_expr(
+        &std_call(op, vec![inner], real()),
+        &EvalContext::simple(&values),
+    );
     let Value::Field {
         domain_type,
         codomain_type,
@@ -391,20 +352,22 @@ fn sampling_a_derived_field_of_a_mismatched_arity_lambda_records_one_cause() {
     ];
     for (op, codomain, result) in cases {
         let field = derived_field(op, two_param_point3_field(codomain, result));
-        let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+        let (value, causes) =
+            eval_with_cause_sink(&std_call("sample", vec![field, point_literal()], real()));
         assert_one_op_contract_cause(&format!("sample({op}(2-param lambda))"), &value, &causes);
     }
 }
 
 #[test]
 fn sampling_a_safety_factor_field_whose_slot_is_not_a_field_yield_pair_records_one_cause() {
-    let field = field_literal(
+    let field = field_literal_expr(
         point3(),
         real(),
         FieldSourceKind::SafetyFactor,
         Value::Real(1.0),
     );
-    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("sample", vec![field, point_literal()], real()));
     assert_one_op_contract_cause("sample(SafetyFactor over Real slot)", &value, &causes);
 }
 
@@ -420,7 +383,8 @@ fn sampling_the_gradient_of_a_matching_arity_lambda_records_no_cause() {
     );
     let inner = analytical_field(point3(), real(), make_value_lambda(params.clone(), sum));
     let field = derived_field("gradient", inner);
-    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("sample", vec![field, point_literal()], real()));
     assert!(
         matches!(value, Value::Vector(_)),
         "expected a Vector, got {value:?}"
