@@ -4,9 +4,10 @@
 //! Every module here is an engine-level test of what checking and solving REPORT about
 //! the constraints, relations and objectives a model declares: verdicts, refutation
 //! proofs, `Indeterminate` reasons, relate verification and failure carriers, and
-//! objective consumption. A new test of that kind belongs here. A test that pins
-//! another `Engine` entry point belongs in `harness_engine`, which this unit was split
-//! out of (#10977, `tests/infra/test_harness_kloc_cap.sh` rule (a)).
+//! objective consumption. A new test of that kind belongs here, except the two kinds
+//! that `harness_engine`'s "What is NOT here" list keeps in that unit. A test that pins
+//! another `Engine` entry point belongs in `harness_engine` too, which this unit was
+//! split out of (#10977, `tests/infra/test_harness_kloc_cap.sh` rule (a)).
 //!
 //! Each module is included under its own file stem, so its `<file>::<test>` names are
 //! unchanged by the split; only the binary that holds them differs. Explicit `#[path]`

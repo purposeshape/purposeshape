@@ -32,7 +32,13 @@
 //!     that include (#7654);
 //!   - the constraint-verdict cluster, for `harness_constraint_verdicts.rs` (#10977).
 //!     A test of what checking or solving reports about declared constraints,
-//!     relations or objectives belongs there.
+//!     relations or objectives belongs there, except two kinds that stay here:
+//!       - a test that uses `underdetermined_support`, as the W_UNDERDETERMINED
+//!         modules and `discrete_default_on_e2e` do. That module is declared in
+//!         this unit, and a module in the other binary cannot reach it;
+//!       - a test of how one `Engine` entry point attributes those reports. It
+//!         stays with the other entry-point tests, as
+//!         `viewport_unmeasured_attribution` does for `Engine::tessellate_snapshot`.
 //!
 //! No `#[path]` below escapes `harness_engine/`, so this unit carries no external lines.
 //! That is a measured property, not a guarded one — re-check it with
