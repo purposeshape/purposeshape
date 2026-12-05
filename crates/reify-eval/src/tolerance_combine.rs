@@ -210,8 +210,10 @@ pub(crate) fn match_representation_within_shape(
 ///
 /// Delegates directly to [`match_representation_within_shape`] — see that
 /// function for the gate definitions. This function is the public asserter
-/// entry point; [`extract_output_tolerance_bound`] is the budget-extractor
-/// entry point. Both share the same gate implementation so they cannot drift.
+/// entry point; [`extract_output_tolerance_bound`] extracts an Output
+/// occurrence's bound and [`extract_own_representation_bound`] the bound that
+/// sets a realization's tessellation budget. All three share the same gate
+/// implementation so they cannot drift.
 ///
 /// ## Return value
 ///

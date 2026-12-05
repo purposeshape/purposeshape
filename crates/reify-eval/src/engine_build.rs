@@ -6437,7 +6437,7 @@ impl Engine {
     /// per-stage budget, RealizationCache population) on this surface
     /// simultaneously. The single difference vs. `build`: this surface
     /// applies the budget at the `kernel.tessellate(handle, budget)` call
-    /// site (the per-output budgeted tolerance directly drives the
+    /// site (the per-realization budgeted tolerance directly drives the
     /// tessellation precision), whereas `build` applies it at the
     /// realization-cache key.
     pub fn tessellate_realizations(&mut self, module: &CompiledModule) -> TessellateResult {
@@ -6564,7 +6564,7 @@ impl Engine {
     ///
     /// **Role since task 2874 step-12**: this remains the module-pragma
     /// fallback that the per-realization budget pipeline consults when no
-    /// per-output demanded tolerance exists. The active fallback chain at
+    /// per-realization demanded tolerance exists. The active fallback chain at
     /// the `kernel.tessellate` call site is now:
     /// `demanded_tolerance_for_realization(template_name, entity)` →
     /// `active_tolerance_for(entity)` → `effective_tessellation_tolerance(module)`.
@@ -6851,7 +6851,7 @@ impl Engine {
     /// step-12 / task 3227 refactor). The slice carries the budgeted tolerance
     /// — the demanded tolerance routed through the dispatcher's per-stage
     /// allocation primitive, with fallback to
-    /// [`Self::effective_tessellation_tolerance`] when no per-output demand
+    /// [`Self::effective_tessellation_tolerance`] when no per-realization demand
     /// exists — that this helper hands to `kernel.tessellate(handle, budget)`.
     /// Both slices are indexed directly by `[t_idx][r_idx]` (task 3297):
     /// the producers (`compute_demanded_tols`, `compute_tessellation_budgets`)
