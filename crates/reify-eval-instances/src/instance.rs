@@ -70,7 +70,8 @@
 //! declare forall blocks, numbered among the braces' constraints.
 //!
 //! Every instance declares `summary`, `arguments`, the built-in verdict on
-//! its arguments, and `as-value`, itself read as a value. The verdict is
+//! its arguments, `as-value`, itself read as a value, and `problem`, what
+//! it tells a solve, which the summary does not read. The verdict is
 //! given the parameters its declarer wrote an argument for, each with its
 //! argument's braces guard and whether the instance's table declares it.
 //! The value is given the definition and each name of its table whose role
@@ -243,6 +244,9 @@ impl Kind for InstanceKind {
         if *step == step_map::as_value() {
             return Some(declarations::as_value(&out.as_value));
         }
+        if *step == step_map::problem() {
+            return Some(declarations::problem());
+        }
         if let Some(query) = STRUCTURAL_QUERIES
             .into_iter()
             .find(|query| *step == step_map::structural_query(*query))
@@ -279,6 +283,7 @@ impl Kind for InstanceKind {
             step_map::summary(),
             step_map::arguments(),
             step_map::as_value(),
+            step_map::problem(),
         ];
         let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
         defs.into_iter()
@@ -1189,6 +1194,7 @@ mod tests {
                 step_map::summary(),
                 step_map::arguments(),
                 step_map::as_value(),
+                step_map::problem(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1213,6 +1219,7 @@ mod tests {
                 step_map::summary(),
                 step_map::arguments(),
                 step_map::as_value(),
+                step_map::problem(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1238,6 +1245,7 @@ mod tests {
                 step_map::summary(),
                 step_map::arguments(),
                 step_map::as_value(),
+                step_map::problem(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1274,6 +1282,7 @@ mod tests {
                 step_map::summary(),
                 step_map::arguments(),
                 step_map::as_value(),
+                step_map::problem(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)

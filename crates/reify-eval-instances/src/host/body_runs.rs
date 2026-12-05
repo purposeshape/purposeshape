@@ -26,6 +26,13 @@ impl BodyRuns {
         }))
     }
 
+    /// The runs of the kind whose id text is `kind`; none for a kind this
+    /// crate does not register.
+    // G-allow: a measurement of the host's core; read by scenario_s1, and by μ₁ (#10655)
+    pub fn of_kind(&self, kind: &str) -> u64 {
+        self.by_kind.get(kind).copied().unwrap_or(0)
+    }
+
     /// The runs of every kind together.
     // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
     pub fn total(&self) -> u64 {

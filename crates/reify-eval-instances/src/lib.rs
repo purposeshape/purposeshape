@@ -45,8 +45,9 @@ mod written_braces;
 pub use cause::Class;
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
-    AnswerFailure, BodyRuns, DemandError, GroupCounts, Host, HostAnswer, Loaded, Settings,
-    SummaryAnswer, Totals, VerdictAnswer,
+    AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DemandError,
+    GroupCounts, Host, HostAnswer, KeyedChildAnswer, Loaded, ObjectiveAnswer, OutsideReadsAnswer,
+    ProblemAnswer, Settings, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
 pub use structure_value::DECIDED_VALUES_FIELD;

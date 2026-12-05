@@ -9,16 +9,23 @@
 //! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
 //! an unknown, constraint, objective or child at or below an alternative,
 //! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+//!
+//! The kind is every instance's fixed child `problem`, bound to its
+//! instance's table, definition, arguments and braces; it declares no
+//! children, and its result follows from those bindings alone.
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
 };
-use reify_eval_core::Step;
+use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
     Argument, CollectionMember, DeclaredType, Member, MemberKind, MemberTable,
 };
 
+use crate::core_seam;
+use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
+use crate::kind_ids;
 use crate::placement::{Placement, each_member, gives_verdict};
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
@@ -28,6 +35,42 @@ use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArgument, WrittenArguments};
 use crate::written_braces::WrittenBraces;
+
+pub(crate) struct ProblemKind;
+
+impl Kind for ProblemKind {
+    type Out = Problem;
+    const ID: KindId = kind_ids::PROBLEM;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Problem> {
+        match listed(cx).await {
+            Ok(Ok(problem)) => core_seam::value(problem),
+            Ok(Err(failure)) => core_seam::failed(Self::ID, &failure),
+            Err(answered) => answered,
+        }
+    }
+
+    fn content(out: &Problem) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// The problem of the instance whose bindings `cx` reads, or what the body
+/// answers where a binding failed.
+async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Problem>> {
+    let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
+    let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
+    let arguments =
+        core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
+    let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
+    Ok(problem_of(
+        &definition,
+        &table,
+        arguments.as_deref(),
+        braces.as_deref(),
+    ))
+}
 
 /// The problem of an instance of `definition`, whose member table is
 /// `table`, given `arguments` and `braces` by its declarer; a root is given

@@ -29,7 +29,8 @@ fn loaded_under_a_limit_of_ten(source: &str) -> (Host, Loaded) {
 }
 
 /// Under a limit of 10 children per node, `Asm` is present: it declares
-/// `defs`, `vents`, `count[vents]`, `summary` and `arguments`, five. The
+/// `defs`, `vents`, `count[vents]`, its four fixed children (`summary`,
+/// `arguments`, `as-value`, `problem`) and its three member lists, ten. The
 /// collection `Asm.vents` fails `limit`: its value declares 10^12 elements
 /// and its summary, past 10. A path below it, `Asm.vents[0]`, answers the
 /// failure of that node. So many elements cannot be held in memory, so the

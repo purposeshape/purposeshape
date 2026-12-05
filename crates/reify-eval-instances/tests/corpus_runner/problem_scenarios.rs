@@ -79,7 +79,7 @@ fn scenario_s1() {
     )
     .expect("one segment");
     let len = unknown_at(&problem, &[PathStep::Auto(len_site)]);
-    assert_eq!(len.guards, [guard_of_thick.clone()]);
+    assert_eq!(len.guards, std::slice::from_ref(&guard_of_thick));
     assert_eq!(
         problem.unknowns.len(),
         3,
