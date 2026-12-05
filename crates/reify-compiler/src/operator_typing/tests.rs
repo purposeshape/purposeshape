@@ -31,8 +31,7 @@ fn force_ty() -> Type {
 /// (a) Money-vs-Force produces a secondary label naming both dimensions.
 #[test]
 fn fmt_dim_mismatch_money_vs_force_has_secondary_label() {
-    let d =
-        format_dimension_mismatch_diagnostic("addition", &money_ty(), &force_ty(), test_span());
+    let d = format_dimension_mismatch_diagnostic("addition", &money_ty(), &force_ty(), test_span());
     assert_eq!(d.severity, Severity::Error);
     assert_eq!(d.code, Some(DiagnosticCode::DimensionMismatch));
     assert!(
@@ -59,8 +58,7 @@ fn fmt_dim_mismatch_money_vs_force_has_secondary_label() {
 /// (b) Reverse polarity (Force on left, Money on right) produces the same secondary label.
 #[test]
 fn fmt_dim_mismatch_force_vs_money_has_secondary_label() {
-    let d =
-        format_dimension_mismatch_diagnostic("addition", &force_ty(), &money_ty(), test_span());
+    let d = format_dimension_mismatch_diagnostic("addition", &force_ty(), &money_ty(), test_span());
     assert_eq!(d.code, Some(DiagnosticCode::DimensionMismatch));
     let has_canonical_hint = d
         .labels
@@ -76,8 +74,7 @@ fn fmt_dim_mismatch_force_vs_money_has_secondary_label() {
 /// (c) Length-vs-Mass produces secondary label naming both.
 #[test]
 fn fmt_dim_mismatch_length_vs_mass_has_secondary_label() {
-    let d =
-        format_dimension_mismatch_diagnostic("addition", &length_ty(), &mass_ty(), test_span());
+    let d = format_dimension_mismatch_diagnostic("addition", &length_ty(), &mass_ty(), test_span());
     let has_canonical_hint = d
         .labels
         .iter()
@@ -96,8 +93,7 @@ fn fmt_dim_mismatch_composite_vs_named_no_secondary_label() {
     let composite = Type::Scalar {
         dimension: DimensionVector::MONEY.div(&DimensionVector::MASS),
     };
-    let d =
-        format_dimension_mismatch_diagnostic("addition", &composite, &force_ty(), test_span());
+    let d = format_dimension_mismatch_diagnostic("addition", &composite, &force_ty(), test_span());
     assert_eq!(d.code, Some(DiagnosticCode::DimensionMismatch));
     // There should be exactly one label (the primary "incompatible dimensions" label).
     assert_eq!(
@@ -269,8 +265,7 @@ fn add_sub_dimensioned_complex_reject_true_for_int_plus_dimensioned_complex_orde
 }
 
 #[test]
-fn add_sub_dimensioned_complex_reject_true_for_dimensioned_complex_plus_dimensionless_scalar()
-{
+fn add_sub_dimensioned_complex_reject_true_for_dimensioned_complex_plus_dimensionless_scalar() {
     let dimensioned = Type::complex(Type::length());
     assert!(add_sub_dimensioned_complex_reject(
         &dimensioned,
@@ -279,8 +274,7 @@ fn add_sub_dimensioned_complex_reject_true_for_dimensioned_complex_plus_dimensio
 }
 
 #[test]
-fn add_sub_dimensioned_complex_reject_true_for_dimensionless_scalar_plus_dimensioned_complex()
-{
+fn add_sub_dimensioned_complex_reject_true_for_dimensionless_scalar_plus_dimensioned_complex() {
     let dimensioned = Type::complex(Type::length());
     assert!(add_sub_dimensioned_complex_reject(
         &Type::dimensionless_scalar(),
@@ -290,8 +284,7 @@ fn add_sub_dimensioned_complex_reject_true_for_dimensionless_scalar_plus_dimensi
 
 /// Must NOT reject — this is the pre-existing D3 widening case (`3 + 4j`).
 #[test]
-fn add_sub_dimensioned_complex_reject_false_for_dimensionless_complex_plus_int_widening_case()
-{
+fn add_sub_dimensioned_complex_reject_false_for_dimensionless_complex_plus_int_widening_case() {
     let dimensionless = Type::complex(Type::dimensionless_scalar());
     assert!(!add_sub_dimensioned_complex_reject(
         &dimensionless,
@@ -318,8 +311,7 @@ fn add_sub_dimensioned_complex_reject_false_for_same_dimension_complex_plus_comp
 /// Complex)` arm returns `Value::Undef` when the two dimensions differ.
 /// Must reject in BOTH operand orders, mirroring the other rows above.
 #[test]
-fn add_sub_dimensioned_complex_reject_true_for_mismatched_dimension_complex_plus_complex()
-{
+fn add_sub_dimensioned_complex_reject_true_for_mismatched_dimension_complex_plus_complex() {
     let length_complex = Type::complex(Type::length());
     let angle_complex = Type::complex(Type::angle());
     assert!(add_sub_dimensioned_complex_reject(
@@ -354,8 +346,7 @@ fn add_sub_dimensioned_complex_reject_false_for_complex_typeparam_quantity() {
 /// reject in BOTH operand orders, mirroring the bare-dimensionless-numeric
 /// row above.
 #[test]
-fn add_sub_dimensioned_complex_reject_true_for_dimensioned_complex_plus_dimensioned_scalar()
-{
+fn add_sub_dimensioned_complex_reject_true_for_dimensioned_complex_plus_dimensioned_scalar() {
     let dimensioned_complex = Type::complex(Type::length());
     assert!(add_sub_dimensioned_complex_reject(
         &dimensioned_complex,

@@ -69,7 +69,7 @@ use crate::overload_resolution::{
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
-use reify_core::overload::slot_matches_wildcard_tier;
+use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
