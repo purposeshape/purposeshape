@@ -214,11 +214,13 @@ impl EventSink {
     }
 }
 
-/// Watches a directory for .ri file changes and invokes a callback.
+/// Delivers each `.ri` change its event source reports to a callback, once
+/// that change has gone quiet. [`FileWatcher::new`] sources the events from a
+/// watch on a directory.
 ///
-/// Filesystem events are trailing-edge debounced (see [`Debouncer`]) by a
-/// single background worker thread that owns `callback`. `Drop` shuts that
-/// worker down and joins it so no thread outlives the watcher.
+/// Events are trailing-edge debounced (see [`Debouncer`]) by a single
+/// background worker thread that owns `callback`. `Drop` shuts that worker
+/// down and joins it so no thread outlives the watcher.
 pub struct FileWatcher {
     _source: Box<dyn Send + Sync>,
     #[cfg(test)]

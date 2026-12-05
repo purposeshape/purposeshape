@@ -83,19 +83,19 @@ fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
     wait_until_on(&mut WallClock, timeout, condition)
 }
 
-/// Poll `sink` until `predicate` holds or `timeout` elapses.
+/// Poll `recorded` until `predicate` holds or `timeout` elapses.
 ///
 /// The lock is dropped before each sleep so a concurrent producer (e.g. the
-/// watcher's callback thread) can still push into `sink` while we wait: the
+/// watcher's callback thread) can still push into `recorded` while we wait: the
 /// `MutexGuard` created inside the closure below is a temporary, scoped to
-/// the single `predicate(&sink.lock().unwrap())` call, so it's released
+/// the single `predicate(&recorded.lock().unwrap())` call, so it's released
 /// before `wait_until` ever reaches its deadline check or sleep.
 fn wait_for<T>(
-    sink: &Arc<Mutex<Vec<T>>>,
+    recorded: &Arc<Mutex<Vec<T>>>,
     timeout: Duration,
     predicate: impl Fn(&[T]) -> bool,
 ) -> bool {
-    wait_until(timeout, || predicate(&sink.lock().unwrap()))
+    wait_until(timeout, || predicate(&recorded.lock().unwrap()))
 }
 
 /// Like [`wait_until_on`], but also invokes `attempt` before each poll window,
@@ -545,8 +545,8 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // "promptly" to match.
 #[test]
 fn wait_for_returns_true_when_the_condition_is_already_satisfied() {
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![42]));
-    let found = wait_for(&sink, Duration::from_secs(10), |v: &[u32]| v.contains(&42));
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![42]));
+    let found = wait_for(&recorded, Duration::from_secs(10), |v: &[u32]| v.contains(&42));
     assert!(found, "predicate should be satisfied on the first check");
 }
 
@@ -556,16 +556,16 @@ fn wait_for_detects_value_set_by_another_thread() {
     // this must keep passing even on hosts where every watcher test below
     // skips (e.g. "OS file watch limit reached"), since that skip would
     // otherwise remove all exercise of a producer thread pushing into the
-    // same kind of sink wait_for polls.
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
-    let producer_sink = sink.clone();
+    // same kind of recorder wait_for polls.
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
+    let producer_recorded = recorded.clone();
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
-        producer_sink.lock().unwrap().push(7);
+        producer_recorded.lock().unwrap().push(7);
     });
 
-    let found = wait_for(&sink, Duration::from_secs(5), |v: &[u32]| v.contains(&7));
+    let found = wait_for(&recorded, Duration::from_secs(5), |v: &[u32]| v.contains(&7));
 
     assert!(
         found,
@@ -575,9 +575,9 @@ fn wait_for_detects_value_set_by_another_thread() {
 
 #[test]
 fn wait_for_returns_false_after_timeout_when_never_satisfied() {
-    let sink: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
+    let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
     let start = Instant::now();
-    let found = wait_for(&sink, Duration::from_millis(150), |v: &[u32]| {
+    let found = wait_for(&recorded, Duration::from_millis(150), |v: &[u32]| {
         v.contains(&99)
     });
     assert!(!found, "predicate is never satisfied, should time out");
@@ -929,8 +929,8 @@ fn accessed(path: &str) -> Event {
     Event::new(EventKind::Access(AccessKind::Read)).add_path(path.into())
 }
 
-/// A sink that records every `Changed` path the watcher delivers.
-fn changed_paths_sink() -> (
+/// A recorder of every `Changed` path the watcher delivers.
+fn changed_paths_recorder() -> (
     Arc<Mutex<Vec<PathBuf>>>,
     impl Fn(FileEvent) + Send + 'static,
 ) {
@@ -944,8 +944,8 @@ fn changed_paths_sink() -> (
     (received, callback)
 }
 
-/// A sink that records every event the watcher delivers, in delivery order.
-fn events_sink() -> (
+/// A recorder of every event the watcher delivers, in delivery order.
+fn events_recorder() -> (
     Arc<Mutex<Vec<FileEvent>>>,
     impl Fn(FileEvent) + Send + 'static,
 ) {
@@ -1000,7 +1000,7 @@ fn drop_once_delivered(watcher: FileWatcher, events: &Arc<Mutex<Vec<FileEvent>>>
 #[test]
 fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks() {
     let clock = ManualClock::new();
-    let (received, callback) = changed_paths_sink();
+    let (received, callback) = changed_paths_recorder();
     let (_watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/first.ri"));
@@ -1084,7 +1084,7 @@ fn watcher_detects_ri_file_modification() {
 #[test]
 fn watcher_ignores_non_ri_file_changes() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/notes.txt"));
@@ -1102,7 +1102,7 @@ fn watcher_ignores_non_ri_file_changes() {
 #[test]
 fn watcher_with_target_file_only_fires_for_that_file() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (watcher, sink) = scripted_watcher(Some("project.ri"), &clock, callback);
 
     sink.observe(modified("/scripted/other.ri"));
@@ -1122,7 +1122,7 @@ fn watcher_with_target_file_only_fires_for_that_file() {
 #[test]
 fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (_watcher, sink) = scripted_watcher(Some("target.ri"), &clock, callback);
 
     sink.observe(removed("/scripted/scratch.ri"));
@@ -1143,7 +1143,7 @@ fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files(
 #[test]
 fn watcher_maps_create_and_modify_to_changed_and_remove_to_removed_and_ignores_other_kinds() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(accessed("/scripted/d.ri"));
@@ -1179,7 +1179,7 @@ fn watcher_maps_create_and_modify_to_changed_and_remove_to_removed_and_ignores_o
 #[test]
 fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/control.ri"));
@@ -1203,7 +1203,7 @@ fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
 #[test]
 fn watcher_coalesces_a_burst_on_one_path_into_one_delivery_of_the_latest_kind() {
     let clock = ManualClock::new();
-    let (events, callback) = events_sink();
+    let (events, callback) = events_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/deck.ri"));
@@ -1268,7 +1268,7 @@ fn watcher_survives_a_panicking_callback_and_keeps_delivering_later_events() {
 #[test]
 fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
     let clock = ManualClock::new();
-    let (delivered, callback) = changed_paths_sink();
+    let (delivered, callback) = changed_paths_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/parked.ri"));
@@ -1309,7 +1309,7 @@ fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
 #[test]
 fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
     let clock = ManualClock::new();
-    let (received, callback) = changed_paths_sink();
+    let (received, callback) = changed_paths_recorder();
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/abandoned.ri"));
