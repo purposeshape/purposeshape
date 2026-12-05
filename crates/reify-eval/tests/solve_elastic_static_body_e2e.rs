@@ -942,8 +942,8 @@ structure FeaBodyNonPrismatic {
 /// `insert_terminal` was wired into) is triple-gated on
 /// `is_terminal_realization && demanded_tol.is_some() && realization_name.is_some()`.
 /// `demanded_tol` comes from `compute_demanded_tols` →
-/// `demanded_tolerance_for_output(&t.name, &r.id.entity)`, whose priority chain
-/// is `extract_output_tolerance_bound` then `active_tolerance_for`. A `.ri`
+/// `demanded_tolerance_for_realization(&t.name, &r.id.entity)`, whose priority
+/// chain is `extract_own_representation_bound` then `active_tolerance_for`. A `.ri`
 /// module with NO tolerance contract yields `None` on both, and
 /// `engine_build.rs` states the consequence outright: *"when both return None no
 /// cache entry is written (the helper preserves historical 'no tolerance
