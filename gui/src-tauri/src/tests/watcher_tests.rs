@@ -944,31 +944,27 @@ fn changed_paths_sink() -> (
     (received, callback)
 }
 
-/// One delivered `FileEvent`, as (kind, path) so tests can compare whole lists.
-type Delivered = (ChangeKind, PathBuf);
-
 /// A sink that records every event the watcher delivers, in delivery order.
 fn events_sink() -> (
-    Arc<Mutex<Vec<Delivered>>>,
+    Arc<Mutex<Vec<FileEvent>>>,
     impl Fn(FileEvent) + Send + 'static,
 ) {
-    let received: Arc<Mutex<Vec<Delivered>>> = Arc::new(Mutex::new(vec![]));
+    let received: Arc<Mutex<Vec<FileEvent>>> = Arc::new(Mutex::new(vec![]));
     let pushed = received.clone();
-    let callback = move |event| {
-        let delivered = match event {
-            FileEvent::Changed(path) => (ChangeKind::Changed, path),
-            FileEvent::Removed(path) => (ChangeKind::Removed, path),
-        };
-        pushed.lock().unwrap().push(delivered);
-    };
+    let callback = move |event: FileEvent| pushed.lock().unwrap().push(event);
     (received, callback)
 }
 
+/// The path `event` reports a change to.
+fn path_of(event: &FileEvent) -> &Path {
+    match event {
+        FileEvent::Changed(path) | FileEvent::Removed(path) => path,
+    }
+}
+
 /// Whether `events` holds a delivery of `path`, of either kind.
-fn has_delivery_of(events: &[Delivered], path: &str) -> bool {
-    events
-        .iter()
-        .any(|(_, delivered)| delivered == Path::new(path))
+fn has_delivery_of(events: &[FileEvent], path: &str) -> bool {
+    events.iter().any(|event| path_of(event) == Path::new(path))
 }
 
 /// Wait until `events` holds a delivery of the control `path`, then drop
@@ -979,7 +975,7 @@ fn has_delivery_of(events: &[Delivered], path: &str) -> bool {
 /// finished the batch holding the control, and a change observed earlier was
 /// stamped no later, so it was ready no later and fell in that batch or an
 /// earlier one.
-fn drop_once_delivered(watcher: FileWatcher, events: &Arc<Mutex<Vec<Delivered>>>, path: &str) {
+fn drop_once_delivered(watcher: FileWatcher, events: &Arc<Mutex<Vec<FileEvent>>>, path: &str) {
     let arrived = wait_for(events, Duration::from_secs(10), |events| {
         has_delivery_of(events, path)
     });
@@ -1098,7 +1094,7 @@ fn watcher_ignores_non_ri_file_changes() {
 
     assert_eq!(
         *events.lock().unwrap(),
-        vec![(ChangeKind::Changed, PathBuf::from("/scripted/control.ri"))],
+        vec![FileEvent::Changed(PathBuf::from("/scripted/control.ri"))],
         "a change to a file that is not .ri should never be delivered"
     );
 }
@@ -1116,7 +1112,7 @@ fn watcher_with_target_file_only_fires_for_that_file() {
 
     assert_eq!(
         *events.lock().unwrap(),
-        vec![(ChangeKind::Changed, PathBuf::from("/scripted/project.ri"))],
+        vec![FileEvent::Changed(PathBuf::from("/scripted/project.ri"))],
         "with target_file set, a change to any other .ri file should never be delivered"
     );
 }
@@ -1131,7 +1127,7 @@ fn watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files(
 
     sink.observe(removed("/scripted/scratch.ri"));
     clock.advance(DEBOUNCE);
-    let expected = (ChangeKind::Removed, PathBuf::from("/scripted/scratch.ri"));
+    let expected = FileEvent::Removed(PathBuf::from("/scripted/scratch.ri"));
     let found = wait_for(&events, Duration::from_secs(10), |events| {
         events.contains(&expected)
     });
@@ -1158,13 +1154,13 @@ fn watcher_maps_create_and_modify_to_changed_and_remove_to_removed_and_ignores_o
     drop_once_delivered(watcher, &events, "/scripted/c.ri");
 
     let mut delivered = events.lock().unwrap().clone();
-    delivered.sort_by(|x, y| x.1.cmp(&y.1));
+    delivered.sort_by(|x, y| path_of(x).cmp(path_of(y)));
     assert_eq!(
         delivered,
         vec![
-            (ChangeKind::Changed, PathBuf::from("/scripted/a.ri")),
-            (ChangeKind::Changed, PathBuf::from("/scripted/b.ri")),
-            (ChangeKind::Removed, PathBuf::from("/scripted/c.ri")),
+            FileEvent::Changed(PathBuf::from("/scripted/a.ri")),
+            FileEvent::Changed(PathBuf::from("/scripted/b.ri")),
+            FileEvent::Removed(PathBuf::from("/scripted/c.ri")),
         ],
         "create and modify should be delivered as Changed, remove as Removed, \
          and a read not at all"
@@ -1195,7 +1191,7 @@ fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
 
     assert_eq!(
         *events.lock().unwrap(),
-        vec![(ChangeKind::Changed, PathBuf::from("/scripted/control.ri"))],
+        vec![FileEvent::Changed(PathBuf::from("/scripted/control.ri"))],
         "late.ri's quiet window had not elapsed, so it should not have been delivered"
     );
 }
@@ -1218,7 +1214,7 @@ fn watcher_coalesces_a_burst_on_one_path_into_one_delivery_of_the_latest_kind() 
 
     assert_eq!(
         *events.lock().unwrap(),
-        vec![(ChangeKind::Removed, PathBuf::from("/scripted/deck.ri"))],
+        vec![FileEvent::Removed(PathBuf::from("/scripted/deck.ri"))],
         "a burst of events on one path should be delivered once, as its latest kind"
     );
 }

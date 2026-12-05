@@ -24,9 +24,9 @@ const DEBOUNCE_DURATION: Duration = Duration::from_millis(100);
 /// scratch files (which DO exist as open tabs in the frontend store) surface
 /// their removal even when the engine was launched with a different primary file.
 ///
-/// `Debug` is derived so tests can format events in assertion messages without
-/// a custom `Display` impl.
-#[derive(Debug)]
+/// `Debug`, `Clone` and `PartialEq` are derived so tests can record, compare
+/// and format delivered events.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileEvent {
     /// A `.ri` file was created or modified.
     Changed(PathBuf),
