@@ -1,0 +1,9 @@
+enum Kind { A, B }
+structure def Plate { param t : Length   constraint t >= 3mm }
+structure def Asm {
+    param kind : Kind = Kind.A
+    let d = match kind {
+        A => Plate(t: auto),
+        B => Plate(t: 4mm)
+    }
+}

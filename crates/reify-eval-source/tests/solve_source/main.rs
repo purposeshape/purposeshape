@@ -1,0 +1,8 @@
+//! What the second output tells a solve from source alone
+//! (docs/prds/instances-on-the-core.md section 5.6), seen through its one
+//! entry, `compile_entry`: one module per module of the crate it tests.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod auto_placement;
