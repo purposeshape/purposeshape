@@ -74,12 +74,11 @@ pub fn parse_with_prelude_enums<'a>(
     let debris = lowering.lower_source_file(root);
 
     // INV-SF-7 (#7094): report member-list bodies where a member silently
-    // absorbed the following line. All logic lives in `member_continuation`;
-    // this stays a call site so the merge surface against the pending
-    // `ts_parser.rs` work on `task/5392` is one hunk.
-    for (span, message) in crate::member_continuation::check_member_continuations(root) {
-        lowering.push_error(message, span);
-    }
+    // absorbed the following line. All logic lives in `member_continuation`.
+    lowering
+        .errors
+        .get_mut()
+        .extend(crate::member_continuation::check_member_continuations(root));
 
     let backstop = fault_backstop(root, &debris, &lowering.errors.borrow());
     lowering.errors.get_mut().extend(backstop);
@@ -199,11 +198,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Push a parse error diagnostic.
+    /// Push a `Syntax`-kind parse error.
     fn push_error(&self, message: String, span: SourceSpan) {
         self.errors
             .borrow_mut()
-            .push(ParseError::new(message, span));
+            .push(ParseError::new(ParseErrorKind::Syntax, message, span));
     }
 
     /// Push a parse error for a faulty subtree, narrowing the span to the first
@@ -3419,9 +3418,8 @@ impl<'a> Lowering<'a> {
                     // instance with the binder resolving against nothing.
                     //
                     // Reported as an ERROR rather than a warning because the
-                    // parse layer has no warning channel at all
-                    // (`reify_ast::decl::ParseError` is `{message, span}`, no
-                    // severity field), and error matches the pre-α baseline
+                    // parse layer has no warning channel at all (`ParseError`
+                    // carries no severity), and error matches the pre-α baseline
                     // where this very source was a hard parse error. Emitting a
                     // lowering-pass semantic rejection over this channel is the
                     // established shape in this file — cf. `unknown port
