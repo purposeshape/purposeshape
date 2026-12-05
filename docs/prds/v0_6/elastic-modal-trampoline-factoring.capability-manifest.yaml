@@ -99,11 +99,14 @@ tasks:
       - crates/reify-mesh-morph/src
       expect: absent
   - name: e2e-lock-gone
-    binding: producer:β — morph_arm_e2e serialises on MORPH_DIAG_LOCK at main
+    binding: 'producer:β — morph_arm_e2e serialises on MORPH_DIAG_LOCK at main; corrected 2026-12-05 (esc-6975-12, #11184): #6975 (c1dfbffb56) replaced MORPH_DIAG_LOCK with the shared reify_mesh_morph::diagnostics::TEST_LOCK, so the pattern now names that lock'
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: MORPH_DIAG_LOCK
+      # Retargeted 2026-12-05 (esc-6975-12): the ^[^/]* prefix skips comment lines, so a
+      # comment naming the retired lock cannot keep this row red. Accepted gap: a lock
+      # reached through a grouped `use ...::diagnostics::{..., TEST_LOCK}` import is missed.
+      pattern: '^[^/]*diagnostics::TEST_LOCK'
       paths:
       - crates/reify-eval/tests
       expect: absent
