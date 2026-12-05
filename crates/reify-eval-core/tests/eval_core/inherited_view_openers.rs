@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Cx, Declaration, Erased, Event, Failure, Hash128, Input, InputKey,
-    Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Step, Wanted,
+    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Step, Wanted,
 };
 
 use crate::toy::{
@@ -286,11 +286,40 @@ enum S1 {
     Ended,
 }
 
+/// What a core's store holds when it is built.
+#[derive(Debug, Clone, Copy)]
+enum Stored {
+    Nothing,
+    /// What another core built alike filed answering the same request on
+    /// S1, so that S1's view-openers are found by checking their records
+    /// and none of their bodies runs.
+    S1sAnswers,
+}
+
+/// A core built by `builder`, on a store holding what `stored` says, for
+/// a request for `paths` on the snapshot of `inputs`.
+fn built(
+    builder: fn() -> Builder,
+    stored: Stored,
+    inputs: &[(InputKey, Input)],
+    paths: &[&Path],
+) -> Core {
+    match stored {
+        Stored::Nothing => builder().build(),
+        Stored::S1sAnswers => {
+            let mut first = builder().build();
+            let snapshot = first.snapshot(inputs.iter().cloned());
+            let (request, _) = toy::evaluate_to_idle(&mut first, &snapshot, paths);
+            first.end(request);
+            builder().on_store(first.into_store()).build()
+        }
+    }
+}
+
 /// What a request for `paths` on S2 is told, one per path in order, on a
-/// core built by `builder` that first answered `paths` on S1, the snapshot
-/// of `inputs`; S2 is S1 with `changed` set. Each turn leaves nothing
-/// running, no answer disagrees with the debug mode's re-derivation where
-/// it is on, and S2's answers are a fresh core's.
+/// core built by `builder` on an empty store that first answered `paths`
+/// on S1, the snapshot of `inputs`; S2 is S1 with `changed` set. As
+/// `across_an_edit_from`.
 fn across_an_edit(
     builder: fn() -> Builder,
     inputs: &[(InputKey, Input)],
@@ -298,7 +327,24 @@ fn across_an_edit(
     paths: &[&Path],
     s1: S1,
 ) -> Vec<Got> {
-    let mut core = builder().build();
+    across_an_edit_from(Stored::Nothing, builder, inputs, changed, paths, s1)
+}
+
+/// What a request for `paths` on S2 is told, one per path in order, on a
+/// core built by `builder` on a store holding what `stored` says, that
+/// first answered `paths` on S1, the snapshot of `inputs`; S2 is S1 with
+/// `changed` set. Each turn leaves nothing running, no answer disagrees
+/// with the debug mode's re-derivation where it is on, and S2's answers
+/// are a fresh core's.
+fn across_an_edit_from(
+    stored: Stored,
+    builder: fn() -> Builder,
+    inputs: &[(InputKey, Input)],
+    changed: &[(InputKey, Input)],
+    paths: &[&Path],
+    s1: S1,
+) -> Vec<Got> {
+    let mut core = built(builder, stored, inputs, paths);
     let first_snapshot = core.snapshot(inputs.iter().cloned());
     let (first, mut events) = toy::evaluate_to_idle(&mut core, &first_snapshot, paths);
     let first = match s1 {
@@ -324,12 +370,12 @@ fn across_an_edit(
         .iter()
         .filter(|event| matches!(event, Event::Disagreed { .. }))
         .collect();
-    assert!(disagreed.is_empty(), "{s1:?}: {disagreed:?}");
+    assert!(disagreed.is_empty(), "{stored:?}, {s1:?}: {disagreed:?}");
     let s2_inputs = toy::with_changed(inputs, changed);
     assert_eq!(
         told,
         fresh(builder(), &s2_inputs, paths),
-        "{s1:?}: S2's answers are a fresh core's"
+        "{stored:?}, {s1:?}: S2's answers are a fresh core's"
     );
     told
 }
@@ -818,4 +864,85 @@ fn a_kept_solve_is_answered_again_after_an_edit_to_the_declaration_of_a_root_its
         S1::Live,
     );
     assert_eq!(told, [solved(3), Got::Int(3)], "u + k2 >= 0 from u = 3");
+}
+
+/// The model of `a_kept_solve_is_inherited_and_confirmed_without_work`, on
+/// a core whose store holds what another core filed answering it: S1 finds
+/// the solve by checking its record, and runs no body. Kept, it comes
+/// across to S2, edited where nothing it or its views read, and is
+/// confirmed with no work.
+#[test]
+fn a_kept_solve_found_in_the_store_is_inherited_and_confirmed_without_work() {
+    let paths = [toy::below("R", &["solve"]), toy::below("R", &["u"])];
+    let demanded: Vec<&Path> = paths.iter().collect();
+    let kinds: Vec<KindId> = toy::TOY_KINDS.iter().map(|(kind, _)| *kind).collect();
+    let mut inputs = solve_over_a_cell();
+    inputs.push(toy::named("unrelated", 1_i64));
+    let mut core = built(builder, Stored::S1sAnswers, &inputs, &demanded);
+
+    let s1 = core.snapshot(inputs.iter().cloned());
+    let before = Work::of(&core, &kinds);
+    let (first, _) = toy::evaluate_to_idle(&mut core, &s1, &demanded);
+    let found = Work::of(&core, &kinds).since(&before);
+    assert_eq!(
+        found.runs(),
+        0,
+        "S1 finds every answer in the store: {found:?}"
+    );
+
+    let changed = [toy::named("unrelated", 2_i64)];
+    let s2 = toy::edited(&s1, changed.iter().cloned());
+    let before = Work::of(&core, &kinds);
+    let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &demanded);
+    let work = Work::of(&core, &kinds).since(&before);
+    let told: Vec<Got> = paths
+        .iter()
+        .map(|path| got(toy::answer_at(&events, &second, path)))
+        .collect();
+    core.end(first);
+    core.end(second);
+
+    assert_eq!(
+        (work.resolved, work.lookups, work.runs()),
+        (0, 0, 0),
+        "S2 confirms the kept solve with no work: {work:?}"
+    );
+    let s2_inputs = toy::with_changed(&inputs, &changed);
+    assert_eq!(told, fresh(builder(), &s2_inputs, &demanded));
+}
+
+/// The guards of a kept solve, each on a core whose store holds what
+/// another core filed answering S1, so that S1's solve was found by
+/// checking its record: an edit to an input only the cone of the member c
+/// read, which is no member itself (m's else-literal); and a member that
+/// comes to depend on the trial. Each solve is answered again as a fresh
+/// core answers it.
+#[test]
+fn a_kept_solve_found_in_the_store_is_answered_again_where_what_its_trials_rested_on_changed() {
+    let paths = ["solve", "x"].map(toy::member);
+    let demanded: Vec<&Path> = paths.iter().collect();
+    let changed = [toy::named("m.else", 15_i64)];
+    let from = Stored::S1sAnswers;
+    let told = across_an_edit_from(
+        from,
+        builder,
+        &else_literal(5),
+        &changed,
+        &demanded,
+        S1::Live,
+    );
+    assert_eq!(
+        told[0],
+        Got::Failed(Failure::OfKind {
+            kind: Solve::ID,
+            code: toy::NO_CANDIDATE_HOLDS
+        }),
+        "with 15 no candidate holds"
+    );
+
+    let solve = toy::member("solve");
+    let changed = [toy::named("g", false)];
+    let inputs = comes_to_depend(true);
+    let told = across_an_edit_from(from, builder, &inputs, &changed, &[&solve], S1::Live);
+    assert_eq!(told, [solved(1)], "c now depends on n under each trial");
 }
