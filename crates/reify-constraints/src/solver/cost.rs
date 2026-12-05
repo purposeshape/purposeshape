@@ -266,7 +266,7 @@ pub(crate) fn eval_objective_set(
     // +Inf and a -Inf term folding to NaN. An unorderable score has no correct
     // consumer, so abstain rather than emit one — which is what makes the
     // "never actually exercised" claims at the two `unwrap_or(Ordering::Equal)`
-    // ranking sites (`solve_ranked_impl` below, `impl Ord for ScoredModel` in
+    // ranking sites (`solve_ranked_impl` in solver.rs, `impl Ord for ScoredModel` in
     // cpsat.rs) true.
     //
     // Abstaining here is a deliberate BEHAVIOUR change at every caller that

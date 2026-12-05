@@ -372,10 +372,8 @@ mod resolution_problem_spread_pin {
     /// name:
     ///
     /// - `solver.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
-    ///   `rob_problem` and `blend_problem` — the three directly above — and
-    ///   `constraints_witness`'s `feasibility_problem`, which is NOT directly
-    ///   above: it sits ~2000 lines up, so the break still lands in this file
-    ///   but the reader has to go find that one
+    ///   `rob_problem` and `blend_problem` — the three directly above
+    /// - `solver/core.rs`: `constraints_witness`'s `feasibility_problem`
     /// - `registry.rs`: `solve_inner`'s `sub_problem`,
     ///   `solve_lexicographic`'s `stage_problem` and its degenerate
     ///   single-priority `ws_problem`

@@ -223,9 +223,10 @@ fn constraints_witness(
     // `Infeasible`): `x >= 50mm ∧ x <= 10mm` and `2·x > 60mm ∧ 2·x < 20mm`.
     //
     // `..problem.clone()` functional-update form, not an explicit field literal:
-    // it is the established idiom (`registry.rs:453`, `:789`) and it is what
-    // keeps a future seventh `ResolutionProblem` field from being silently
-    // dropped here — the compile tripwire is
+    // it is the established idiom (`registry.rs`'s `solve_inner` and
+    // `solve_lexicographic` spreads) and it is what keeps a future seventh
+    // `ResolutionProblem` field from being silently dropped here — the compile
+    // tripwire is
     // `resolution_problem_field_set_is_pinned_at_the_solver_spread_sites`.  The
     // clone is paid once on an already-failing path; its only real cost is the
     // `CompiledExpr` deep clone of `constraints`.
