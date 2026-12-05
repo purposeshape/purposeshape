@@ -382,23 +382,11 @@ fn debouncer_paths_are_coalesced_and_drained_independently() {
     assert_eq!(deb.next_wait(t0 + Duration::from_millis(160)), None);
 }
 
-/// PREMISE PIN for the far-future-stamp idiom that
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below
-/// rests on: it injects via `FileWatcher::record_pending_for_test` at the
-/// stamp from `far_future_stamp()`, then asserts the entry is STILL pending.
-///
-/// The identity that makes a future-stamped entry structurally un-drainable
-/// -- how `Instant::duration_since` saturates, and what that does to
-/// `drain_ready` and `next_wait` -- is stated ONCE, at the seam it belongs
-/// to: `FileWatcher::record_pending_for_test` in `watcher.rs`. This test is
-/// the EXECUTABLE half of that statement (#6438 review: the argument had been
-/// written out in four places, so a change to `drain_ready` would have needed
-/// four prose edits while only this test went red).
-///
-/// So a change that breaks the identity -- `checked_duration_since`,
-/// reordered comparison operands, signed deltas -- turns THIS test red at the
-/// identity, instead of silently converting the discard test back into the
-/// wall-clock flake it was.
+/// Pins how `Debouncer` treats a record stamped after `now`: never ready, and
+/// `next_wait` reports the whole window rather than zero, because
+/// `Instant::duration_since` saturates to zero for a later argument. A change
+/// that broke the saturation (`checked_duration_since`, reordered comparison
+/// operands, signed deltas) goes red here.
 #[test]
 fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window() {
     let t0 = Instant::now();
@@ -432,7 +420,7 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
     );
 
     // And the worker's park budget stays a FULL window rather than
-    // collapsing to zero, so an injected entry costs no spin.
+    // collapsing to zero, so such an entry costs the worker no spin.
     assert_eq!(
         deb.next_wait(t0),
         Some(Duration::from_millis(100)),
@@ -453,20 +441,19 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // REAL-CLOCK LEDGER for this file. EXTENDS the invariant above; does not
 // restate it.
 //
-// This file has now produced FOUR separate merge-blocking flakes of one
-// class (#5143, #5422, #5709, #6438). Each earlier round fixed the line
-// that happened to fail and left every other real-clock site implicit,
-// which is exactly how instances two, three and four each survived the
-// round before them. So this ledger enumerates the real-clock sites in
-// the file, including -- especially -- the ones judged safe, with the
-// reason, and names them by test function so it survives line drift.
-// Every cited name is kept on ONE physical line for that reason: a name
-// wrapped across a comment break is invisible to `grep <test_name>`, which
-// is the only mechanism by which a rename or deletion can surface a stale
-// row here at all. If a name no longer fits the prose, reflow the PROSE.
+// The watcher behaviour tests run on an injected clock and event source
+// (`ManualClock`, `scripted_watcher`) since #9285; earlier rounds #5143,
+// #5422, #5709, #6438 and #6462 fixed real-clock flakes in this file, each
+// one only after it had blocked a merge. This ledger enumerates the
+// real-clock sites that remain, including -- especially -- the ones judged
+// safe, with the reason, and names them by test function so it survives
+// line drift. Every cited name is kept on ONE physical line for that reason:
+// a name wrapped across a comment break is invisible to `grep <test_name>`,
+// which is the only mechanism by which a rename or deletion can surface a
+// stale row here at all. If a name no longer fits the prose, reflow the PROSE.
 //
 // READ THIS AS A SNAPSHOT, NOT AS A CHECKED INVARIANT. It was accurate
-// when written (#6438) and nothing verifies it since; the enforced half
+// when written (#9285) and nothing verifies it since; the enforced half
 // is the guard named at the bottom of this block. Where the two ever
 // disagree, the guard is right. Deliberately count-free: a ledger that
 // says "the six barriered polls" is wrong the first time a test is added
@@ -475,109 +462,45 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // add a real-clock site, add its row -- and if a row here no longer
 // matches the code, fix the row rather than trusting it.
 //
-// FIXED BY #6438 (all three deleted, none widened). These rows are
-// anchored to deletions, so they cannot drift:
-//   * watcher_drop_discards_a_pending_event_rather_than_delivering_it --
-//     a hand-rolled 5s deadline off the raw clock, polled every 2ms,
-//     hunting for a pending entry that is only observable during its
-//     100ms debounce window. Descheduling past that window hard-failed a
-//     watcher that had behaved perfectly. Now injects the entry via
-//     `FileWatcher::record_pending_for_test` at `far_future_stamp()`.
-//   * watcher_drop_wakes_and_joins_a_worker_parked_indefinitely (landed as
-//     `watcher_drop_joins_worker_without_hanging_even_with_a_pending_event`,
-//     renamed and rewritten in the #6438 review pass) -- an upper bound on
-//     real elapsed time around `drop`, plus a `sleep(10ms)` that was its only
-//     (and never-confirmed) "an entry is pending" precondition. The bound is
-//     gone; see the tombstone in its body. The precondition is now a
-//     confirmed delivery, which parks the worker INDEFINITELY -- the one park
-//     shape in which `Drop`'s notify is load-bearing, and the reason this
-//     test is no longer a subset of the discard test below it.
-//   * wait_for_returns_true_when_the_condition_is_already_satisfied
-//     (renamed here off `..._returns_true_promptly_...`, so the name cited
-//     resolves to a live symbol) -- an upper bound on `start.elapsed()`;
-//     see the tombstone just below.
-//
-// FIXED BY #6462 (both deleted; replaced by a two-delivery
-// `wait_for_control_drain` barrier, not widened):
-//   * watcher_ignores_non_ri_file_changes -- a fixed 500ms sleep gating the
-//     `paths.is_empty()` NEGATIVE assertion on wall-clock separation alone.
-//     Now: two deliveries of a dedicated control.ri write. Two deliveries
-//     of the SAME path are necessarily two distinct debouncer batches (the
-//     debouncer is keyed by path), and the single worker thread completes
-//     batch N's callbacks before draining batch N+1, so observing the
-//     second delivery proves every callback of the first batch -- including
-//     any filtered write issued before it, whose earlier record implies an
-//     earlier debounce deadline -- has already run. Race-free by
-//     construction, not by timeout.
-//   * watcher_with_target_file_only_fires_for_that_file -- the same fixed
-//     500ms sleep and the same fix, using the test's own project.ri write
-//     as the control: it's the only path the target_file filter ever
-//     passes for a Changed event, so it doubles as its own barrier.
-//
 // JUDGED SAFE, and why:
-//   * The sub-debounce-window sleep in
-//     watcher_rereads_final_content_after_nonatomic_truncate_then_append.
-//     If load stretches it past DEBOUNCE_DURATION the two writes merely
-//     split into separate debounce cycles; the ASSERTED claim (terminal
-//     content) holds either way, and the coalescing-fidelity claim is
-//     `eprintln!`-downgraded rather than asserted, precisely so this
-//     cannot fail on load.
-//   * The sleep in that same test's bounded watcher-construction retry
-//     loop: retry-with-cap terminating in an environment skip, with no
-//     timing assertion riding on it at all.
+//   * The positive `wait_for` / `wait_until` budgets over scripted
+//     deliveries, in every test built on `scripted_watcher` and in
+//     `drop_once_delivered`. The worker parks with a real `wait_timeout` of
+//     at most one debounce window, so it sees a `ManualClock::advance` within
+//     about one window of real time; a generous budget over a hard POSITIVE
+//     assert is slack, not a claim, and descheduling only delays a delivery
+//     the budget then still waits for.
+//   * The 50ms settle sleeps in
+//     watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks,
+//     watcher_drop_wakes_and_joins_a_worker_parked_indefinitely and
+//     watcher_does_not_deliver_a_change_before_its_quiet_window_elapses.
+//     None is a budget and nothing is asserted about any of them: each only
+//     gives the worker time to reach a state (asleep, or, in a broken
+//     watcher, done delivering too early), so load STRENGTHENS what the test
+//     catches instead of inverting it.
+//   * The registration barrier `wait_for_watch_registration` (its retry
+//     cadence and budget) and the positive poll behind it in
+//     watcher_detects_ri_file_modification, the one test left on the real
+//     notify backend. This IS the shape #5143 blessed: a condition-poll
+//     standing behind a positively confirmed live watch, so the budget is
+//     slack rather than a claim. The cadence exceeding DEBOUNCE_DURATION is
+//     deliberate -- see that helper's doc.
+//   * `wait_until_on`'s poll interval (clamped to `remaining`), driven
+//     through the `WaitClock` seam.
 //   * The LOWER bounds on `start.elapsed()` in
 //     wait_for_returns_false_after_timeout_when_never_satisfied and
 //     wait_until_with_retry_returns_false_after_the_timeout_when_never_satisfied.
 //     Monotone under descheduling, i.e. the safe direction, by the invariant
 //     above -- and load-bearing in the other: they are what proves
 //     `WallClock::sleep` really blocks.
-//   * The budget in
-//     wait_for_watch_registration_via_removal_confirms_a_watch_behind_a_target_file_filter,
-//     spent on a NEGATIVE claim (no Changed event behind the filter) --
-//     safe direction, as above.
 //   * The budget over an in-process producer thread in
 //     wait_for_detects_value_set_by_another_thread: two orders of
 //     magnitude of margin, no filesystem and no inotify involved.
-//   * The two budgets, and the settle sleep between them, in
-//     watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed
-//     -- generous `wait_for` budgets over hard POSITIVE asserts, on entries
-//     stamped in the PAST and therefore already ready when they land.
-//     Descheduling only makes such an entry READIER, so there is no window
-//     to miss -- which is the precise property the pre-#6438 form of
-//     watcher_drop_discards_a_pending_event_rather_than_delivering_it
-//     lacked. The settle sleep is not a budget and nothing is asserted
-//     about it: it only makes the worker more certainly parked, so load
-//     STRENGTHENS what that phase catches instead of inverting it. Added
-//     by the #6438 review pass to pin the notify wiring the discard test
-//     below silently depends on -- see its doc comment for the measurement
-//     that showed a one-phase version could not.
-//   * The delivery budget and the settle sleep in
-//     watcher_drop_wakes_and_joins_a_worker_parked_indefinitely, which are
-//     the same two constructs in the same two safe directions, used there to
-//     establish an indefinite park rather than to observe a second delivery.
-//   * The registration-barriered condition-polls that pair a generous
-//     `wait_for` / `wait_until_with_retry` budget with a hard POSITIVE
-//     assert (the watcher_detects_*, watcher_emits_*, watcher_rereads_*,
-//     watcher_survives_* and watcher_with_target_file_* tests). This IS
-//     the shape #5143 blessed: a condition-poll standing behind a
-//     positively confirmed live watch, so the budget is slack rather
-//     than a claim. Kept as-is.
-//   * The shared helpers those polls run on: `wait_until_on`'s poll
-//     interval (clamped to `remaining`) and
-//     `wait_for_watch_registration_inner`'s retry cadence and budget.
-//     Both are driven through the `WaitClock` seam, and the cadence
-//     exceeding DEBOUNCE_DURATION is deliberate -- see that helper's doc.
-//   * `wait_for_control_drain`'s two `wait_for` budgets (added by #6462,
-//     used at both converted sites above). Each is a generous `wait_for`
-//     budget over a hard POSITIVE claim -- that a control delivery
-//     arrived -- the same shape the registration-barriered condition-polls
-//     row above already blesses: slack, not a claim, and monotone under
-//     descheduling.
-//   * The debouncer_* / VirtualClock tests. `Instant::now()` there is
-//     only a seed for synthetic arithmetic; no real time is consumed and
-//     none is asserted on.
-//   * watcher_construct_and_drop_in_a_loop_never_hangs -- no timing
-//     construct of any kind.
+//   * The debouncer_* / VirtualClock tests and `ManualClock::new`.
+//     `Instant::now()` there is only a seed for synthetic arithmetic; no
+//     real time is consumed and none is asserted on.
+//   * watcher_construct_and_drop_in_a_loop_never_hangs and the repoint
+//     tests -- no timing construct of any kind.
 //
 // MACHINE-CHECKED HALF -- the part that does NOT rot, and the reason
 // this prose can stay a snapshot. Two mechanical rules are enforced over
@@ -592,9 +515,9 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 // fixes to try before reaching for an escape. Do not restate them here
 // -- read them there, so there is one copy to keep true.
 //
-// Exactly ONE escape exists in tree: `far_future_stamp()` below, argued
-// at the site. A second one is a deliberate, reviewable act rather than
-// pre-existing noise.
+// This file carries NO escape: the last one in tree, `far_future_stamp()`,
+// was removed by #9285. Adding one is a deliberate, reviewable act rather
+// than pre-existing noise.
 // ---------------------------------------------------------------------
 
 // The upper-bound half of the test below -- `start.elapsed()` compared
