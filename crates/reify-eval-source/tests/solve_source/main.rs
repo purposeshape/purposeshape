@@ -6,5 +6,6 @@
 mod common;
 
 mod auto_placement;
+mod can_read;
 mod instance_making;
 mod unknowns;
