@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -470,14 +470,15 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 //     about one window of real time; a generous budget over a hard POSITIVE
 //     assert is slack, not a claim, and descheduling only delays a delivery
 //     the budget then still waits for.
-//   * The 50ms settle sleeps in
-//     watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks,
-//     watcher_drop_wakes_and_joins_a_worker_parked_indefinitely and
+//   * The `wait_until` budgets of the clock-reading barriers, in
+//     `wait_until_parked` and in
 //     watcher_does_not_deliver_a_change_before_its_quiet_window_elapses.
-//     None is a budget and nothing is asserted about any of them: each only
-//     gives the worker time to reach a state (asleep, or, in a broken
-//     watcher, done delivering too early), so load STRENGTHENS what the test
-//     catches instead of inverting it.
+//     Also a generous budget over a hard POSITIVE assert: the worker reads
+//     its clock at the top of every pass, at once after a delivery and
+//     within about one window while anything is pending, so every reading
+//     waited for is already due. They wait for an event, not for time to
+//     pass, so what those tests catch does not depend on how long the host
+//     takes to schedule the worker.
 //   * The registration barrier `wait_for_watch_registration` (its retry
 //     cadence and budget) and the positive poll behind it in
 //     watcher_detects_ri_file_modification, the one test left on the real
@@ -546,7 +547,9 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 #[test]
 fn wait_for_returns_true_when_the_condition_is_already_satisfied() {
     let recorded: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![42]));
-    let found = wait_for(&recorded, Duration::from_secs(10), |v: &[u32]| v.contains(&42));
+    let found = wait_for(&recorded, Duration::from_secs(10), |v: &[u32]| {
+        v.contains(&42)
+    });
     assert!(found, "predicate should be satisfied on the first check");
 }
 
@@ -565,7 +568,9 @@ fn wait_for_detects_value_set_by_another_thread() {
         producer_recorded.lock().unwrap().push(7);
     });
 
-    let found = wait_for(&recorded, Duration::from_secs(5), |v: &[u32]| v.contains(&7));
+    let found = wait_for(&recorded, Duration::from_secs(5), |v: &[u32]| {
+        v.contains(&7)
+    });
 
     assert!(
         found,
@@ -869,22 +874,42 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// A `Clock` that stands still until the test advances it. Seeded once from
 /// the real clock; every later reading is that seed plus what `advance` added.
+///
+/// It also counts its readings, so a test can wait for the watcher to read it.
+/// The worker reads the clock at the top of every pass while holding the
+/// debouncer lock, which `EventSink::observe` and `Drop` also take, so a
+/// reading marks a point in the worker's loop.
 #[derive(Clone)]
-struct ManualClock(Arc<Mutex<Instant>>);
+struct ManualClock(Arc<Mutex<ManualClockState>>);
+
+struct ManualClockState {
+    now: Instant,
+    reads: usize,
+}
 
 impl ManualClock {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
+        Self(Arc::new(Mutex::new(ManualClockState {
+            now: Instant::now(),
+            reads: 0,
+        })))
     }
 
     fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap() += by;
+        self.0.lock().unwrap().now += by;
+    }
+
+    /// How many times the clock has been read so far.
+    fn reads(&self) -> usize {
+        self.0.lock().unwrap().reads
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> Instant {
-        *self.0.lock().unwrap()
+        let mut state = self.0.lock().unwrap();
+        state.reads += 1;
+        state.now
     }
 }
 
@@ -988,19 +1013,52 @@ fn drop_once_delivered(watcher: FileWatcher, events: &Arc<Mutex<Vec<FileEvent>>>
     drop(watcher);
 }
 
+/// Wrap `callback` so each delivery first notes how many times `clock` had
+/// been read by then, for [`wait_until_parked`].
+fn noting_reads_at_delivery(
+    clock: &ManualClock,
+    callback: impl Fn(FileEvent) + Send + 'static,
+) -> (Arc<AtomicUsize>, impl Fn(FileEvent) + Send + 'static) {
+    let reads_at_delivery = Arc::new(AtomicUsize::new(0));
+    let noted = reads_at_delivery.clone();
+    let clock = clock.clone();
+    let callback = move |event: FileEvent| {
+        noted.store(clock.reads(), Ordering::SeqCst);
+        callback(event);
+    };
+    (reads_at_delivery, callback)
+}
+
+/// Wait until the worker, after a delivery that left nothing pending, has read
+/// the clock again at the top of its loop.
+///
+/// It holds the debouncer lock from that reading until it waits on its condvar
+/// with no timeout, which releases the lock. So an `observe` or a `drop` that
+/// follows takes the lock only once the worker is in that wait, and only its
+/// notify can wake it.
+fn wait_until_parked(clock: &ManualClock, reads_at_delivery: &AtomicUsize) {
+    let seen = reads_at_delivery.load(Ordering::SeqCst);
+    let returned = wait_until(Duration::from_secs(10), || clock.reads() > seen);
+    assert!(
+        returned,
+        "the worker never read its clock again after its latest delivery, so \
+         it never came back to wait for the next change"
+    );
+}
+
 /// A change is delivered once its quiet window has elapsed on the watcher's
 /// clock, and a second one is delivered after the worker has gone back to
 /// sleep with nothing pending.
 ///
 /// Phase 2 is what fails if `EventSink::observe` stops waking the worker: with
 /// an empty debouncer the worker waits on its condvar with no timeout, so only
-/// that wake can bring it back. The 50ms pause before it is not a budget and
-/// nothing is asserted about it; a longer pause only makes the worker more
-/// certainly asleep.
+/// that wake can bring it back. `wait_until_parked` puts the worker in that
+/// wait before the second change is observed.
 #[test]
 fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks() {
     let clock = ManualClock::new();
     let (received, callback) = changed_paths_recorder();
+    let (reads_at_delivery, callback) = noting_reads_at_delivery(&clock, callback);
     let (_watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/first.ri"));
@@ -1015,7 +1073,7 @@ fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_w
         *received.lock().unwrap()
     );
 
-    std::thread::sleep(Duration::from_millis(50));
+    wait_until_parked(&clock, &reads_at_delivery);
     sink.observe(modified("/scripted/second.ri"));
     clock.advance(DEBOUNCE);
     let second_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
@@ -1173,9 +1231,13 @@ fn watcher_maps_create_and_modify_to_changed_and_remove_to_removed_and_ignores_o
 /// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` pins that
 /// a pending change is then discarded.
 ///
-/// The 50ms pause after observing `late.ri` is not a budget and nothing is
-/// asserted about it: it gives a watcher that wrongly delivered on arrival the
-/// time to do so before the drop. A longer pause only catches that more surely.
+/// Before the clock moves on, the test waits for the worker to read it once
+/// after `late.ri` was observed. The worker drains the debouncer on that
+/// reading, with `late.ri` pending and inside its window, so a watcher that
+/// delivered early would deliver it then, and `Drop` waits for a delivery in
+/// progress to finish. Such a watcher may instead have delivered `late.ri`
+/// and gone to sleep before the count was taken, so a delivery of `late.ri`
+/// also ends the wait, and the assertion at the end reports it.
 #[test]
 fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
     let clock = ManualClock::new();
@@ -1185,7 +1247,16 @@ fn watcher_does_not_deliver_a_change_before_its_quiet_window_elapses() {
     sink.observe(modified("/scripted/control.ri"));
     clock.advance(DEBOUNCE / 2);
     sink.observe(modified("/scripted/late.ri"));
-    std::thread::sleep(Duration::from_millis(50));
+    let reads_after_late = clock.reads();
+    let drained_with_late_pending = wait_until(Duration::from_secs(10), || {
+        clock.reads() > reads_after_late
+            || has_delivery_of(&events.lock().unwrap(), "/scripted/late.ri")
+    });
+    assert!(
+        drained_with_late_pending,
+        "the worker never read its clock after late.ri was observed, so this \
+         run never gave it the chance to deliver late.ri early"
+    );
     clock.advance(DEBOUNCE / 2);
     drop_once_delivered(watcher, &events, "/scripted/control.ri");
 
@@ -1261,14 +1332,13 @@ fn watcher_survives_a_panicking_callback_and_keeps_delivering_later_events() {
 /// the one wait with no timeout, so the only one in which `Drop`'s
 /// `notify_all` is load-bearing. Returning at all is the assertion.
 ///
-/// The delivery proves the worker emptied the debouncer, which sends it into
-/// that untimed wait. The 50ms pause before the drop is not a budget and
-/// nothing is asserted about it; a longer pause only makes the worker more
-/// certainly asleep.
+/// The delivery empties the debouncer, which sends the worker into that
+/// untimed wait, and `wait_until_parked` puts it there before the drop.
 #[test]
 fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
     let clock = ManualClock::new();
     let (delivered, callback) = changed_paths_recorder();
+    let (reads_at_delivery, callback) = noting_reads_at_delivery(&clock, callback);
     let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
     sink.observe(modified("/scripted/parked.ri"));
@@ -1283,7 +1353,7 @@ fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
         *delivered.lock().unwrap()
     );
 
-    std::thread::sleep(Duration::from_millis(50));
+    wait_until_parked(&clock, &reads_at_delivery);
     drop(watcher);
 
     // No upper bound on the time `drop` takes is asserted here: one would
