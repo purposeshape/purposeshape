@@ -12,7 +12,7 @@ use std::sync::Arc;
 use reify_core::{ContentHash, DiagnosticCode, DimensionVector, Type, ValueCellId};
 use reify_expr::{EvalContext, eval_expr};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern, FieldSourceKind,
+    BinOp, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern, FieldSourceKind,
     ResolvedFunction, UndefCause, Value, ValueMap,
 };
 
@@ -342,4 +342,88 @@ fn match_on_an_enum_discriminant_records_no_cause() {
     let (value, causes) = eval_with_cause_sink(&match_with_wildcard_arm(discriminant));
     assert_eq!(value, Value::Int(0));
     assert_determined_without_cause("match on enum", &value, &causes);
+}
+
+// ── At-point refusals inside derived-field sampling ──────────────────────────
+
+/// Evaluate `op(inner)` without a sink, so the derived field's codomain is
+/// stamped exactly as production stamps it, and return it as a literal.
+fn derived_field(op: &str, inner: CompiledExpr) -> CompiledExpr {
+    let values = ValueMap::new();
+    let field = eval_expr(&call(op, vec![inner]), &EvalContext::simple(&values));
+    let Value::Field {
+        domain_type,
+        codomain_type,
+        ..
+    } = &field
+    else {
+        panic!("{op}(inner) should construct a Field, got {field:?}");
+    };
+    let field_type = Type::Field {
+        domain: Box::new(domain_type.clone()),
+        codomain: Box::new(codomain_type.clone()),
+    };
+    CompiledExpr::literal(field, field_type)
+}
+
+fn point_literal() -> CompiledExpr {
+    CompiledExpr::literal(
+        Value::Point(vec![Value::Real(1.0), Value::Real(2.0), Value::Real(3.0)]),
+        point3(),
+    )
+}
+
+/// An Analytical field over `Point3` whose lambda takes TWO parameters, so its
+/// arity matches neither the three coordinates nor a single point parameter.
+fn two_param_point3_field(codomain: Type, result: Value) -> CompiledExpr {
+    let lambda = constant_lambda(&["x", "y"], result, codomain.clone());
+    analytical_field(point3(), codomain, lambda)
+}
+
+#[test]
+fn sampling_a_derived_field_of_a_mismatched_arity_lambda_records_one_cause() {
+    let vector = Value::Vector(vec![Value::Real(1.0), Value::Real(2.0), Value::Real(3.0)]);
+    let cases = [
+        ("gradient", real(), Value::Real(1.0)),
+        ("laplacian", real(), Value::Real(1.0)),
+        ("divergence", Type::vec3(real()), vector.clone()),
+        ("curl", Type::vec3(real()), vector),
+    ];
+    for (op, codomain, result) in cases {
+        let field = derived_field(op, two_param_point3_field(codomain, result));
+        let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+        assert_one_op_contract_cause(&format!("sample({op}(2-param lambda))"), &value, &causes);
+    }
+}
+
+#[test]
+fn sampling_a_safety_factor_field_whose_slot_is_not_a_field_yield_pair_records_one_cause() {
+    let field = field_literal(
+        point3(),
+        real(),
+        FieldSourceKind::SafetyFactor,
+        Value::Real(1.0),
+    );
+    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+    assert_one_op_contract_cause("sample(SafetyFactor over Real slot)", &value, &causes);
+}
+
+#[test]
+fn sampling_the_gradient_of_a_matching_arity_lambda_records_no_cause() {
+    let params = param_ids(&["x", "y", "z"]);
+    let coord = |i: usize| CompiledExpr::value_ref(params[i].1.clone(), real());
+    let sum = CompiledExpr::binop(
+        BinOp::Add,
+        CompiledExpr::binop(BinOp::Add, coord(0), coord(1), real()),
+        coord(2),
+        real(),
+    );
+    let inner = analytical_field(point3(), real(), make_value_lambda(params.clone(), sum));
+    let field = derived_field("gradient", inner);
+    let (value, causes) = eval_with_cause_sink(&call("sample", vec![field, point_literal()]));
+    assert!(
+        matches!(value, Value::Vector(_)),
+        "expected a Vector, got {value:?}"
+    );
+    assert_determined_without_cause("sample(gradient(x + y + z))", &value, &causes);
 }
