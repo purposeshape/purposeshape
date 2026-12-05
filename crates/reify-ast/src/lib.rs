@@ -24,6 +24,7 @@
 pub mod ast;
 pub mod decl;
 pub mod import_kind;
+pub mod parse_error;
 pub mod type_param_syntax;
 
 // ── flat root re-exports ─────────────────────────────────────────────────────
@@ -46,7 +47,7 @@ pub use decl::{
     JointDef, JointDofField,
     LetDecl, MAX_MEMBER_NESTING_DEPTH, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MaximizeDecl,
     MemberDecl, MemberSpanInfo, MetaBlockDecl, MinimizeDecl, ModuleDecl, NumberClass,
-    OccurrenceDef, ParamDecl, ParseError, ParsedModule, PortDecl, PortRef, Pragma, PragmaArg,
+    OccurrenceDef, ParamDecl, ParsedModule, PortDecl, PortRef, Pragma, PragmaArg,
     PragmaValue, KeyedSubMemberEntry, PurposeApplicationDecl, PurposeDef, PurposeParam, RelateDecl,
     SketchDecl,
     StructureDef, SubDecl, SubDerivation, SubDerivationKind, SubDisposition, SubDispositionKind,
@@ -58,5 +59,7 @@ pub use decl::{
 };
 
 pub use import_kind::{EntityBinding, ImportBinding, ImportKind};
+
+pub use parse_error::ParseError;
 
 pub use type_param_syntax::render_type_param;
