@@ -88,6 +88,7 @@ mod type_compat;
 mod type_resolution;
 #[cfg(test)]
 mod type_test_fixtures;
+mod type_unification;
 mod types;
 mod units;
 mod unresolved_function;
