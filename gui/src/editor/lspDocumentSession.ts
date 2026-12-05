@@ -33,7 +33,11 @@ export interface LspDocumentSessionOptions {
 export interface LspDocumentSession {
   /** Open `uri` on the server with `text`. */
   open(uri: string, text: string): void;
-  /** Note an edit to `uri`; `readText` is read when the debounced change goes out. */
+  /**
+   * Note an edit to `uri`. `readText` is called when the debounced change goes
+   * out, which may be after the editor has moved to another document, so it
+   * must return `uri`'s text rather than whatever is on screen.
+   */
   change(uri: string, readText: () => string): void;
   /** Send `text` for `uri` now, settling once the server has answered it. */
   changeNow(uri: string, text: string): Promise<void>;
@@ -48,7 +52,8 @@ export interface LspDocumentSession {
   currentVersion(uri: string): number | undefined;
   /**
    * End the session: drop the pending change and close every document the
-   * server holds. Settles once the last notification has been answered.
+   * server holds. Nothing is sent after it. Settles once every notification
+   * sent has been answered.
    */
   dispose(): Promise<void>;
 }
@@ -62,16 +67,17 @@ export function createLspDocumentSession(
   const versions = createDocumentVersions();
   // Canonical key → the URI the server opened it under. Changed only inside queue links.
   const openOnServer = new Map<string, string>();
-  // Every queue link and change not yet answered. None of them ever rejects.
+  // Every queue link and change not yet answered. track() logs a failure, so none rejects.
   const inFlight = new Set<Promise<void>>();
   let serverInitialized = false;
   let disposed = false;
   let pending: PendingChange | undefined;
 
-  const track = (notification: Promise<void>): Promise<void> => {
-    inFlight.add(notification);
-    void notification.then(() => inFlight.delete(notification));
-    return notification;
+  const track = (notification: Promise<void>, failure: string): Promise<void> => {
+    const answered = notification.catch((err: unknown) => console.error(failure, err));
+    inFlight.add(answered);
+    void answered.then(() => inFlight.delete(answered));
+    return answered;
   };
 
   const bootstrap = async (): Promise<void> => {
@@ -84,20 +90,19 @@ export function createLspDocumentSession(
     }
   };
 
-  let queue = track(bootstrap());
+  let queue = track(bootstrap(), 'LSP onInitializeFailed error:');
 
   const serverAccepts = (): boolean => serverInitialized && !disposed;
 
   const enqueue = (link: () => Promise<void> | undefined, failure: string): void => {
-    queue = track(queue.then(link).catch((err: unknown) => console.error(failure, err)));
+    queue = track(queue.then(link), failure);
   };
 
   const sendChange = (uri: string, text: string): Promise<void> => {
     const version = versions.next(canonicalizeKey(uri));
     return track(
-      queue
-        .then(() => (serverAccepts() ? client.didChange(uri, text, version) : undefined))
-        .catch((err: unknown) => console.error('LSP didChange error:', err)),
+      queue.then(() => (serverAccepts() ? client.didChange(uri, text, version) : undefined)),
+      'LSP didChange error:',
     );
   };
 
@@ -171,7 +176,7 @@ export function createLspDocumentSession(
           return Promise.all(closes).then(() => undefined);
         }, 'LSP didClose error:');
       }
-      return queue;
+      return Promise.all([...inFlight]).then(() => undefined);
     },
   };
 }

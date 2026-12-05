@@ -3,7 +3,8 @@
  * notifications reach the server, the version each carries, and which
  * documents the server is left holding. Driven over the real LSP client and a
  * mocked `invoke`. `await session.dispose()` is the drain marker: it settles
- * once the session's last notification has been answered.
+ * once every notification the session sent has been answered, and nothing is
+ * sent after it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -40,8 +41,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function startSession() {
-  const onInitializeFailed = vi.fn();
+function startSession(onInitializeFailed = vi.fn<(err: unknown) => void>()) {
   const session = createLspDocumentSession(createLspClient(), {
     debounceMs: DEBOUNCE_MS,
     onInitializeFailed,
@@ -197,6 +197,22 @@ describe('LSP document session: changes', () => {
     expect(changeCalls(calls)).toEqual([didChange(A, 2, 'a edit'), didChange(B, 1, 'b edit')]);
 
     await session.dispose();
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('closing a document drops its pending change without reading it', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+
+    const readText = vi.fn(() => 'typed');
+    session.change(A, readText);
+    session.close(A);
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    await session.dispose();
+
+    expect(changeCalls(calls)).toEqual([]);
+    expect(readText).not.toHaveBeenCalled();
     expectEveryCloseOpenedAndNothingLeft(calls);
   });
 
@@ -364,6 +380,25 @@ describe('LSP document session: a close needs an open (#8604)', () => {
     expect(onInitializeFailed).toHaveBeenCalledWith(rejection);
   });
 
+  it('an onInitializeFailed that throws still leaves the session inert and every sync settling', async () => {
+    const calls = captureLspVersionCalls();
+    rejectAnswersTo('initialize');
+    const { session } = startSession(
+      vi.fn(() => {
+        throw new Error('onInitializeFailed threw');
+      }),
+    );
+
+    session.open(A, 'a');
+    await expect(session.syncForRequest()).resolves.toBeUndefined();
+    session.open(B, 'b');
+    await expect(session.syncForRequest()).resolves.toBeUndefined();
+    expect(session.syncForRequest()).toBeNull();
+    await session.dispose();
+
+    expect(calls).toEqual([{ method: 'initialize' }]);
+  });
+
   it('closing a document that was never opened sends nothing', async () => {
     const calls = captureLspVersionCalls();
     const { session } = startSession();
@@ -378,6 +413,26 @@ describe('LSP document session: a close needs an open (#8604)', () => {
       didOpen(A, 1, 'a'),
       didClose(A),
     ]);
+    expectEveryCloseOpenedAndNothingLeft(calls);
+  });
+
+  it('dispose settles only once every notification sent before it has been answered', async () => {
+    const calls = captureLspVersionCalls();
+    const { session } = startSession();
+    await openAndAnswer(session, calls, A, 'a');
+    const answerDidChange = holdAnswersTo('textDocument/didChange');
+
+    void session.changeNow(A, 'renamed');
+    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didChange', A)).toBeDefined());
+    const disposed = session.dispose();
+    const disposal = watch(disposed);
+    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didClose', A)).toBeDefined());
+    await settle();
+    expect(disposal.settled).toBe(false);
+
+    answerDidChange();
+    await disposed;
+    expect(documentCalls(calls)).toEqual([didOpen(A, 1, 'a'), didChange(A, 2, 'renamed'), didClose(A)]);
     expectEveryCloseOpenedAndNothingLeft(calls);
   });
 

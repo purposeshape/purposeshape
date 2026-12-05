@@ -576,8 +576,11 @@ export function Editor(props: EditorProps) {
               );
             }, EDITOR_DEBOUNCE_MS);
 
-            // Debounced didChange, reading the live buffer when it goes out.
-            session.change(pathToUri(path), () => update.view.state.doc.toString());
+            // Debounced didChange: the live buffer while the view still shows this
+            // document (an auto-reload since the edit included), else this edit's text.
+            const uri = pathToUri(path);
+            const edited = update.state.doc;
+            session.change(uri, () => (isSameFile(currentUri, uri) ? update.view.state.doc : edited).toString());
           }
         }
         if (update.selectionSet) {
