@@ -722,18 +722,18 @@ def _refuse_mistyped_match_keys(index: int, match: Dict[str, Any]) -> None:
     if _EXIT_CODE_KEY in match and not _is_exit_code(match[_EXIT_CODE_KEY]):
         value = match[_EXIT_CODE_KEY]
         raise ValueError(
-            f"probe[{index}] has match.{_EXIT_CODE_KEY} of type "
-            f"{type(value).__name__} ({value!r}); it is compared with the run's "
-            "exit status, so it must be an int that is not a bool"
+            f"probe[{index}] has match.{_EXIT_CODE_KEY} = {value!r}, of type "
+            f"{type(value).__name__}; it is compared with the run's exit "
+            "status, so it must be an int that is not a bool"
         )
     for key in sorted(_SIGNATURE_KEYS & match.keys()):
         value = match[key]
         if not _is_signature(value):
             raise ValueError(
-                f"probe[{index}] has match.{key} of type {type(value).__name__} "
-                f"({value!r}); it must be a non-empty string, one substring the "
-                "output must contain, so a list is not a signature: name the "
-                "single most specific substring (e.g. the error code)"
+                f"probe[{index}] has match.{key} = {value!r}, of type "
+                f"{type(value).__name__}; it must be one non-empty string, the "
+                "single substring the output must contain (a list is not "
+                "accepted: name the most specific substring, e.g. the error code)"
             )
 
 

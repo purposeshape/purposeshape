@@ -738,7 +738,7 @@ class TestProbeSetNonVacuity(unittest.TestCase):
                               type_name=type_name):
                 self._assert_second_probe_rejected(
                     self._probe(kind, match, observation=observation),
-                    key, type_name,
+                    key, f"of type {type_name}",
                 )
 
     def test_refuses_an_empty_signature_beside_a_constraining_key(self):

@@ -1358,7 +1358,7 @@ class TestLoadRefusalCli(unittest.TestCase):
             with self.subTest(kind=bad_probe["probe_kind"], key=key,
                               type_name=type_name):
                 proc = self._assert_usage_error_naming_second_probe(
-                    bad_probe, key, type_name
+                    bad_probe, key, f"of type {type_name}"
                 )
                 self.assertNotIn("Traceback", proc.stderr)
 
