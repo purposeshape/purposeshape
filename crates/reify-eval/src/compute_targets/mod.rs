@@ -1,20 +1,13 @@
 //! Compute trampolines for `@optimized` stdlib functions.
 //!
-//! # Placement rationale (PRD §8 task η deviation)
+//! # Placement rationale
 //!
-//! The PRD nominates `reify-stdlib` as the host for compute trampolines. The
-//! actual dependency graph rules this out:
-//!   `reify-eval → reify-expr → reify-stdlib`
-//! Adding `reify-eval` as a normal dep of `reify-stdlib` would close that
-//! cycle. `reify-eval` already has `reify-solver-elastic` as a direct dep
-//! and owns `ComputeFn`/`ComputeOutcome`/`CancellationHandle`, so it is the
-//! natural cycle-free host for trampolines in this slice.
+//! The trampolines live in `reify-eval` and not in `reify-stdlib` because the
+//! dependency graph `reify-eval → reify-expr → reify-stdlib` means a
+//! `reify-stdlib` host would need a `reify-eval` dependency and close a cycle.
 //!
-//! The architecturally-clean resolution is to move `ComputeFn`/`ComputeOutcome`/
-//! `CancellationHandle`/`RealizationReadHandle` down into `reify-ir` (which has
-//! no internal deps) so trampolines can then live in their respective
-//! implementation crates (`reify-solver-elastic`, `reify-kernel-gmsh`, etc.).
-//! That refactor is out of scope for this slice.
+//! Their ruled home is the `reify-analysis` crate; the target layout and the
+//! move plan are in `docs/prds/v0_6/analysis-stratum.md`.
 
 /// Task δ (3786): the `fdm::as_printed_material_r_fast` ComputeNode producing a
 /// heterogeneous `Field<Point3<Length>, AnisotropicMaterial>` for an FDM body.
