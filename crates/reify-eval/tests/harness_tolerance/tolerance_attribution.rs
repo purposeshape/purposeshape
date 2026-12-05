@@ -83,7 +83,7 @@ structure Sphere {
          requested: {recorded:?}"
     );
     assert!(
-        engine.realization_cache().len() >= 1,
+        !engine.realization_cache().is_empty(),
         "a self bound is a tolerance contract, so the terminal realization is cached"
     );
 }
