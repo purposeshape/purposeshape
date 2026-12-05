@@ -139,24 +139,131 @@ impl Debouncer {
     }
 }
 
+/// The time source a [`FileWatcher`]'s debounce window is measured against.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Instant;
+}
+
+/// The real clock, which every watcher built by [`FileWatcher::new`] runs on.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// Where a [`FileWatcher`]'s event source reports each raw event it sees.
+#[derive(Clone)]
+pub struct EventSink {
+    shared: Arc<(Mutex<Debouncer>, Condvar)>,
+    clock: Arc<dyn Clock>,
+    target_file: Option<PathBuf>,
+}
+
+impl EventSink {
+    /// Record each `.ri` path of `event` the watcher reports, stamped on the
+    /// watcher's clock, and wake the worker that delivers it once it goes quiet.
+    ///
+    /// Create and Modify become [`ChangeKind::Changed`], Remove becomes
+    /// [`ChangeKind::Removed`], and every other kind is ignored. The
+    /// `target_file` filter applies to `Changed` only (see [`FileEvent`]).
+    pub fn observe(&self, event: Event) {
+        let is_remove = matches!(event.kind, EventKind::Remove(_));
+        let is_change = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_));
+
+        if !is_remove && !is_change {
+            return;
+        }
+
+        for path in event.paths {
+            // Filter to .ri files only
+            if path.extension().is_none_or(|ext| ext != "ri") {
+                continue;
+            }
+
+            // target_file filter: applies to Changed events only.
+            // Removed events bypass the filter (see module doc).
+            if is_change
+                && let Some(ref target) = self.target_file
+                && path.file_name() != target.file_name()
+            {
+                continue;
+            }
+
+            let kind = if is_remove {
+                ChangeKind::Removed
+            } else {
+                ChangeKind::Changed
+            };
+
+            let (lock, cvar) = &*self.shared;
+            // Recover from a poisoned mutex rather than propagating the
+            // panic: `Debouncer`'s methods are simple and not expected to
+            // panic, but if one ever did while holding this lock, letting
+            // every subsequent `.lock()` here and in the worker panic too
+            // would permanently and silently kill event delivery (the event
+            // source would keep recording into the debouncer with no live
+            // consumer left to drain it). `into_inner()` just recovers the
+            // guard; the original panic still prints via the default panic
+            // hook.
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(path, kind, self.clock.now());
+            cvar.notify_one();
+        }
+    }
+}
+
 /// Watches a directory for .ri file changes and invokes a callback.
 ///
 /// Filesystem events are trailing-edge debounced (see [`Debouncer`]) by a
 /// single background worker thread that owns `callback`. `Drop` shuts that
 /// worker down and joins it so no thread outlives the watcher.
 pub struct FileWatcher {
-    _watcher: RecommendedWatcher,
+    _source: Box<dyn Send>,
     #[cfg(test)]
-    dir: PathBuf,
-    #[cfg(test)]
-    target_file: Option<PathBuf>,
+    watched: Option<PathBuf>,
     worker: Option<JoinHandle<()>>,
     shared: Arc<(Mutex<Debouncer>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl FileWatcher {
-    /// Create a new FileWatcher that monitors `dir` for .ri file changes.
+    /// Create a new FileWatcher that monitors `dir` for .ri file changes, on
+    /// the real clock. `target_file` and `callback` behave as described on
+    /// [`with_source`](FileWatcher::with_source).
+    pub fn new<F>(dir: &Path, target_file: Option<PathBuf>, callback: F) -> Result<Self, String>
+    where
+        F: Fn(FileEvent) + Send + 'static,
+    {
+        #[cfg(test)]
+        let watched = target_file
+            .as_ref()
+            .and_then(|target| target.file_name())
+            .map(|name| dir.join(name));
+        let watcher = Self::with_source(
+            |sink| watch_dir(dir, sink),
+            target_file,
+            SystemClock,
+            callback,
+        )?;
+        #[cfg(test)]
+        let watcher = {
+            let mut watcher = watcher;
+            watcher.watched = watched;
+            watcher
+        };
+        Ok(watcher)
+    }
+
+    /// Create a FileWatcher whose events come from the source `start_source`
+    /// starts, timed by `clock`.
+    ///
+    /// `start_source` is handed the [`EventSink`] the source must report
+    /// every raw event through, and returns the started source, which is kept
+    /// alive until the watcher's worker has stopped. An error from it is
+    /// returned before any worker thread exists.
     ///
     /// When `target_file` is `Some`, only **`Changed`** events for the file
     /// with that name trigger the callback; `Removed` events bypass this
@@ -184,8 +291,14 @@ impl FileWatcher {
     /// dropping the `FileWatcher` hang indefinitely. A *panicking* callback
     /// is caught and logged rather than killing the worker (see the worker
     /// loop), so `callback` only needs to be non-blocking, not panic-free.
-    pub fn new<F>(dir: &Path, target_file: Option<PathBuf>, callback: F) -> Result<Self, String>
+    pub fn with_source<S, F>(
+        start_source: impl FnOnce(EventSink) -> Result<S, String>,
+        target_file: Option<PathBuf>,
+        clock: impl Clock,
+        callback: F,
+    ) -> Result<Self, String>
     where
+        S: Send + 'static,
         F: Fn(FileEvent) + Send + 'static,
     {
         let shared: Arc<(Mutex<Debouncer>, Condvar)> = Arc::new((
@@ -193,76 +306,19 @@ impl FileWatcher {
             Condvar::new(),
         ));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let clock: Arc<dyn Clock> = Arc::new(clock);
 
-        let notify_shared = shared.clone();
-        #[cfg(test)]
-        let reported_target = target_file.clone();
-
-        let mut watcher = RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                if let Ok(event) = res {
-                    let is_remove = matches!(event.kind, EventKind::Remove(_));
-                    let is_change = matches!(
-                        event.kind,
-                        EventKind::Create(_) | EventKind::Modify(_)
-                    );
-
-                    if !is_remove && !is_change {
-                        return;
-                    }
-
-                    for path in event.paths {
-                        // Filter to .ri files only
-                        if path.extension().is_none_or(|ext| ext != "ri") {
-                            continue;
-                        }
-
-                        // target_file filter: applies to Changed events only.
-                        // Removed events bypass the filter (see module doc).
-                        if is_change
-                            && let Some(ref target) = target_file
-                            && path.file_name() != target.file_name()
-                        {
-                            continue;
-                        }
-
-                        let kind = if is_remove {
-                            ChangeKind::Removed
-                        } else {
-                            ChangeKind::Changed
-                        };
-
-                        let (lock, cvar) = &*notify_shared;
-                        // Recover from a poisoned mutex rather than propagating
-                        // the panic: `Debouncer`'s methods are simple and not
-                        // expected to panic, but if one ever did while holding
-                        // this lock, letting every subsequent `.lock()` here
-                        // and in the worker panic too would permanently and
-                        // silently kill event delivery (this closure would
-                        // keep recording into the debouncer with no live
-                        // consumer left to drain it). `into_inner()` just
-                        // recovers the guard; the original panic still prints
-                        // via the default panic hook.
-                        lock.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .record(path, kind, Instant::now());
-                        cvar.notify_one();
-                    }
-                }
-            },
-            Config::default(),
-        )
-        .map_err(|e| format!("Failed to create file watcher: {}", e))?;
-
-        watcher
-            .watch(dir, RecursiveMode::NonRecursive)
-            .map_err(|e| format!("Failed to watch directory: {}", e))?;
+        let source = start_source(EventSink {
+            shared: shared.clone(),
+            clock: clock.clone(),
+            target_file,
+        })?;
 
         let worker_shared = shared.clone();
         let worker_shutdown = shutdown.clone();
         let worker = std::thread::spawn(move || {
             let (lock, cvar) = &*worker_shared;
-            // Poison-recovering lock, same rationale as the notify closure above.
+            // Poison-recovering lock, same rationale as `EventSink::observe`.
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if worker_shutdown.load(Ordering::SeqCst) {
@@ -283,7 +339,7 @@ impl FileWatcher {
                 // -- unlike `callback`, which is arbitrary caller-provided
                 // code and is explicitly isolated below because it can do
                 // anything.
-                let now = Instant::now();
+                let now = clock.now();
                 let ready = guard.drain_ready(now);
 
                 if ready.is_empty() {
@@ -298,7 +354,7 @@ impl FileWatcher {
                 }
 
                 // Release the lock before invoking the callback so a slow
-                // or reentrant callback never blocks the notify thread from
+                // or reentrant callback never blocks the event source from
                 // recording new events.
                 //
                 // Note: `shutdown` is intentionally not re-checked here.
@@ -320,7 +376,7 @@ impl FileWatcher {
                     // bad event would unwind and terminate this worker
                     // thread, and since nothing else drains the debouncer,
                     // every future event would silently stop being
-                    // delivered (the notify closure would keep recording
+                    // delivered (the event source would keep recording
                     // into it with no consumer left).
                     if let Err(payload) =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -336,11 +392,9 @@ impl FileWatcher {
         });
 
         Ok(FileWatcher {
-            _watcher: watcher,
+            _source: Box::new(source),
             #[cfg(test)]
-            dir: dir.to_path_buf(),
-            #[cfg(test)]
-            target_file: reported_target,
+            watched: None,
             worker: Some(worker),
             shared,
             shutdown,
@@ -348,11 +402,11 @@ impl FileWatcher {
     }
 
     /// Test-only observability hook: the file whose changes this watcher
-    /// reports, or `None` when it reports every `.ri` file in its directory.
+    /// reports, or `None` when it reports every `.ri` file in its directory
+    /// or was not built by [`FileWatcher::new`].
     #[cfg(test)]
     pub(crate) fn watched_file(&self) -> Option<PathBuf> {
-        let name = self.target_file.as_ref()?.file_name()?;
-        Some(self.dir.join(name))
+        self.watched.clone()
     }
 
     /// Test-only observability hook: a snapshot of the paths currently
@@ -420,6 +474,25 @@ impl FileWatcher {
     }
 }
 
+/// Start a notify watch on `dir` that reports every event it sees to `sink`.
+fn watch_dir(dir: &Path, sink: EventSink) -> Result<RecommendedWatcher, String> {
+    let mut watcher = RecommendedWatcher::new(
+        move |res: Result<Event, notify::Error>| {
+            if let Ok(event) = res {
+                sink.observe(event);
+            }
+        },
+        Config::default(),
+    )
+    .map_err(|e| format!("Failed to create file watcher: {}", e))?;
+
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("Failed to watch directory: {}", e))?;
+
+    Ok(watcher)
+}
+
 /// Replace the watcher in `slot` with one reporting changes to `file`.
 ///
 /// When the new watcher cannot start, the slot is left empty, so the previous
@@ -454,8 +527,8 @@ impl Drop for FileWatcher {
         // can't race this store and go back to sleep with no one left to
         // wake it (a classic condvar lost-wakeup).
         {
-            // Poison-recovering lock, same rationale as the notify closure
-            // in `FileWatcher::new`.
+            // Poison-recovering lock, same rationale as
+            // `EventSink::observe`.
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             self.shutdown.store(true, Ordering::SeqCst);
         }
