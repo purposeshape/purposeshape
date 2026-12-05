@@ -1044,11 +1044,12 @@ fn written_with_no_unit() -> InstanceFailure {
 #[cfg(test)]
 mod tests {
     use reify_core::PathName;
-    use reify_eval_core::{Kind, KindId, Step};
+    use reify_eval_core::{Declaration, Kind, KindId, Step};
     use reify_eval_source::{DefinitionList, InstanceQuery, MemberKind};
 
     use super::{InstanceKind, PresentInstance, Written};
     use crate::declarations::{self, AsValueReads, CellSource};
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::kind_ids;
     use crate::member_kinds::MemberKinds;
     use crate::member_lists::{Listed, MemberValues};
@@ -1124,6 +1125,29 @@ mod tests {
                 .members,
             arguments: Some(&arguments),
             braces: Some(&braces),
+        };
+        written.present(false, &MemberKinds::built())
+    }
+
+    /// The instance of the sub `sub` that `Asm` declares in `source`, an
+    /// instance of `definition`, below a root.
+    fn instance_of_sub(source: &str, sub: &str, definition: &str) -> PresentInstance {
+        let definitions = compiled(source);
+        let target = in_entry(definition);
+        let written_sub = member_of(&definitions, "Asm", sub);
+        let arguments = WrittenArguments::new(in_entry("Asm"), written_sub.arguments.clone());
+        let braces = written_sub.braces.clone().map(|table| WrittenBraces {
+            writer: in_entry("Asm"),
+            table,
+        });
+        let written = Written {
+            definition: &target,
+            table: &definitions
+                .get(&target)
+                .unwrap_or_else(|| panic!("the source defines {definition}"))
+                .members,
+            arguments: Some(&arguments),
+            braces: braces.as_ref(),
         };
         written.present(false, &MemberKinds::built())
     }
@@ -1270,6 +1294,59 @@ mod tests {
             kind_at(&root, &step_map::constraint(1)),
             kind_ids::CONSTRAINT
         );
+    }
+
+    /// A definition with an unknown of its own, `t`, and subs that write
+    /// `auto` for `len` in either form, a value for `len`, and a value for
+    /// `t`.
+    const UNKNOWNS: &str = "structure def Beam { param len : Length = 1mm  param t : Length = \
+                            auto }\nstructure def Asm { sub a : Beam { len = auto }  sub b = \
+                            Beam(len: auto)  sub c : Beam { len = 4mm }  sub d : Beam { t = \
+                            3mm } }\n";
+
+    fn unknown() -> Option<Declaration> {
+        Some(declarations::unsupplied(&InstanceFailure::NotBuilt(
+            Unbuilt::Unknown,
+        )))
+    }
+
+    #[test]
+    fn an_unknown_of_the_definition_answers_no_kind_supplied_naming_an_unknown() {
+        let beam = instance_of(&compiled(UNKNOWNS), "Beam", true);
+        assert_eq!(InstanceKind::declares(&beam, &member("t")), unknown());
+        assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNSUPPLIED);
+    }
+
+    #[test]
+    fn an_argument_written_auto_in_either_form_answers_no_kind_supplied_naming_an_unknown() {
+        for sub in ["a", "b"] {
+            let instance = instance_of_sub(UNKNOWNS, sub, "Beam");
+            assert_eq!(
+                InstanceKind::declares(&instance, &member("len")),
+                unknown(),
+                "`{sub}`"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_written_a_value_keeps_a_cell_of_the_writers_unit() {
+        let definitions = compiled(UNKNOWNS);
+        let braces_cell = |sub: &str, parameter: &str| {
+            let unit = member_of(&definitions, "Asm", sub)
+                .arguments
+                .iter()
+                .find(|argument| argument.parameter.as_str() == parameter)
+                .and_then(|argument| argument.unit)
+                .unwrap_or_else(|| panic!("`{sub}` writes `{parameter}` with a unit"));
+            Some(declarations::cell(&CellSource::Braces {
+                unit: unit_key::of(&in_entry("Asm"), unit),
+            }))
+        };
+        let c = instance_of_sub(UNKNOWNS, "c", "Beam");
+        assert_eq!(InstanceKind::declares(&c, &member("len")), braces_cell("c", "len"));
+        let d = instance_of_sub(UNKNOWNS, "d", "Beam");
+        assert_eq!(InstanceKind::declares(&d, &member("t")), braces_cell("d", "t"));
     }
 
     /// Parameters, one inside a guarded group with a sub, a sub, a `let`

@@ -95,3 +95,29 @@ impl Hash for WrittenArguments {
         hash_arguments(&self.arguments, state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::PathName;
+
+    use super::{WrittenArgument, WrittenArguments};
+    use crate::test_support::{compiled, in_entry, member_of};
+
+    /// Subs writing `auto` for `len`, unguarded and guarded.
+    const SOURCE: &str = "structure def Beam { param len : Length = 1mm }\nstructure def Asm { \
+                          param thick : Bool = true  sub a : Beam { len = auto }  sub b : Beam { \
+                          len = auto where thick } }\n";
+
+    fn written_for_len(sub: &str) -> Option<WrittenArgument> {
+        let definitions = compiled(SOURCE);
+        let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
+        WrittenArguments::new(in_entry("Asm"), arguments)
+            .for_parameter(&PathName::new("len").expect("an identifier"))
+    }
+
+    #[test]
+    fn an_argument_written_auto_is_an_unknown_guarded_or_not() {
+        assert_eq!(written_for_len("a"), Some(WrittenArgument::Unknown));
+        assert_eq!(written_for_len("b"), Some(WrittenArgument::Unknown));
+    }
+}
