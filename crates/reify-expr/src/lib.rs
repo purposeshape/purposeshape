@@ -489,23 +489,23 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     sample_field_at(&evaluated_args[0], &evaluated_args[1], ctx)
                 }
                 "gradient" if evaluated_args.len() == 1 => {
-                    construct_field_op_recording_failure(ctx, || {
-                        calculus::compute_gradient(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_gradient(&args[0])
                     })
                 }
                 "divergence" if evaluated_args.len() == 1 => {
-                    construct_field_op_recording_failure(ctx, || {
-                        calculus::compute_divergence(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_divergence(&args[0])
                     })
                 }
                 "curl" if evaluated_args.len() == 1 => {
-                    construct_field_op_recording_failure(ctx, || {
-                        calculus::compute_curl(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_curl(&args[0])
                     })
                 }
                 "laplacian" if evaluated_args.len() == 1 => {
-                    construct_field_op_recording_failure(ctx, || {
-                        calculus::compute_laplacian(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_laplacian(&args[0])
                     })
                 }
                 // fn_field(lambda): wrap a user lambda as FieldSourceKind::Analytical.
@@ -578,32 +578,32 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    construct_field_op_recording_failure(ctx, || {
-                        analysis::compute_von_mises(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_von_mises(&args[0])
                     })
                 }
                 "principal_stresses"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    construct_field_op_recording_failure(ctx, || {
-                        analysis::compute_principal_stresses(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_principal_stresses(&args[0])
                     })
                 }
                 "max_shear"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    construct_field_op_recording_failure(ctx, || {
-                        analysis::compute_max_shear(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_max_shear(&args[0])
                     })
                 }
                 "safety_factor"
                     if evaluated_args.len() == 2
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    construct_field_op_recording_failure(ctx, || {
-                        analysis::compute_safety_factor(&evaluated_args[0], &evaluated_args[1])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_safety_factor(&args[0], &args[1])
                     })
                 }
                 // Field reductions (eager): collapse a Sampled field to a
@@ -875,10 +875,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     // No matching arm found.
                     Value::Undef
                 }
-                _ => {
-                    push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-                    Value::Undef
-                }
+                _ => refuse_input(ctx, &disc_val),
             }
         }
 
@@ -3395,11 +3392,12 @@ fn push_eval_error(ctx: &EvalContext, msg: &str, code: DiagnosticCode) {
 ///
 /// Contract: push wherever an op, builtin or intercept returns `Value::Undef`
 /// because it refused inputs that are ALL determined — a genuine contract
-/// failure, never propagated undef. A site may push only once it knows its
-/// inputs are determined (after a strict undef short-circuit, or on a branch
-/// that inspected the determined value it refuses), and only on the branch
-/// that detected the refusal, so an Undef that a lambda body or arm produced
-/// is never misattributed.
+/// failure, never propagated undef. Push only on the branch that detected the
+/// refusal, so an Undef that a lambda body or arm produced is never
+/// misattributed. The strict `is_undef()` short-circuit alone does not prove an
+/// input determined: a field can carry propagated undef in its lambda slot (see
+/// [`is_undetermined`]), so a site refusing a field-shaped input goes through
+/// [`refuse_input`].
 ///
 /// The generic code is `OpContractViolation`. The one SPECIFIC cause is
 /// `DimensionedArgRejected` (PRD-5 §7 I5, task 6922), pushed by
@@ -3429,24 +3427,55 @@ fn push_op_contract_failure(ctx: &EvalContext, code: DiagnosticCode) {
     }
 }
 
+/// Whether `value` carries propagated undef: `Value::Undef` itself, or a
+/// `Value::Field` whose lambda slot is `Value::Undef`.
+///
+/// reify-eval's `elaborate_field` builds the second shape when it cannot
+/// determine a field's backing (a failed import, an unbuildable sampled grid,
+/// an Analytical expression that evaluated to Undef). It passes the strict
+/// `is_undef()` short-circuit, so an op refusing it must not record a contract
+/// failure.
+fn is_undetermined(value: &Value) -> bool {
+    match value {
+        Value::Field { lambda, .. } => lambda.is_undef(),
+        other => other.is_undef(),
+    }
+}
+
+/// Refuse `input` with `Value::Undef`, recording a contract failure unless
+/// `input` [is undetermined](is_undetermined), whose Undef is propagated
+/// rather than refused.
+fn refuse_input(ctx: &EvalContext, input: &Value) -> Value {
+    if !is_undetermined(input) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+    }
+    Value::Undef
+}
+
 /// Run a validate-and-wrap field-op constructor (`calculus::compute_gradient`,
-/// `analysis::compute_von_mises`, …) and record a contract failure when it
-/// refuses.
+/// `analysis::compute_von_mises`, …) over `args` and record a contract failure
+/// when it refuses.
 ///
 /// Precondition: called only from `eval_expr`'s `FunctionCall` arm, after its
-/// strict undef-arg short-circuit, so every argument is determined. These
-/// constructors evaluate nothing, so every `Value::Undef` they return is a
-/// refusal of determined input.
+/// strict undef-arg short-circuit. An argument that still
+/// [is undetermined](is_undetermined) propagates Undef without a cause, which
+/// every constructor would return for it anyway. Every remaining argument is
+/// determined, and these constructors evaluate nothing, so every `Value::Undef`
+/// they return is a refusal of determined input.
 ///
-/// Taking a thunk and staying `#[inline(never)]` keeps the constructed `Value`
-/// out of `eval_expr`'s recursive frame (pinned by
+/// Staying `#[inline(never)]` keeps the constructed `Value` out of
+/// `eval_expr`'s recursive frame (pinned by
 /// `eval_user_fn_recursion_depth_exceeded`).
 #[inline(never)]
 fn construct_field_op_recording_failure(
     ctx: &EvalContext,
-    construct: impl FnOnce() -> Value,
+    args: &[Value],
+    construct: impl FnOnce(&[Value]) -> Value,
 ) -> Value {
-    let field = construct();
+    if args.iter().any(is_undetermined) {
+        return Value::Undef;
+    }
+    let field = construct(args);
     if field.is_undef() {
         push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
     }
@@ -3694,9 +3723,7 @@ fn sample_field_at(field: &Value, at: &Value, ctx: &EvalContext) -> Value {
     } = field
     {
         match (lambda.as_ref(), source) {
-            (Value::Lambda { .. }, _) => {
-                apply_lambda_with_point_unpacking(lambda, at, ctx)
-            }
+            (Value::Lambda { .. }, _) => sample_lambda_at(lambda, at, ctx),
             // Sampled-field dispatch (task 2341): runtime helper extracts query
             // coords, detects OOB, and dispatches to interp::interpolate_Nd.
             (Value::SampledField(sf), FieldSourceKind::Sampled) => {
@@ -3817,14 +3844,10 @@ fn sample_field_at(field: &Value, at: &Value, ctx: &EvalContext) -> Value {
             (Value::List(items), FieldSourceKind::AsPrintedZones) if items.len() == 7 => {
                 sample_as_printed_zones(items, at)
             }
-            _ => {
-                push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-                Value::Undef
-            }
+            _ => refuse_input(ctx, field),
         }
     } else {
-        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-        Value::Undef
+        refuse_input(ctx, field)
     }
 }
 
@@ -3848,16 +3871,36 @@ pub(crate) fn apply_lambda_with_point_unpacking(
     ctx: &EvalContext,
 ) -> Value {
     if let Value::Lambda { params, .. } = lambda {
-        if params.len() > 1
-            && let Value::Point(items) | Value::Vector(items) = point
-            && params.len() == items.len()
-        {
-            return apply_lambda(lambda, items.as_slice(), ctx);
-        }
-        apply_lambda(lambda, std::slice::from_ref(point), ctx)
+        apply_lambda(lambda, point_lambda_args(params.len(), point), ctx)
     } else {
         Value::Undef
     }
+}
+
+/// The arguments a lambda of `arity` parameters receives for `point` under
+/// [`apply_lambda_with_point_unpacking`]: the point's components when there is
+/// one per parameter (and more than one), otherwise the whole point.
+fn point_lambda_args(arity: usize, point: &Value) -> &[Value] {
+    if arity > 1
+        && let Value::Point(items) | Value::Vector(items) = point
+        && arity == items.len()
+    {
+        return items.as_slice();
+    }
+    std::slice::from_ref(point)
+}
+
+/// Sample a field's callable `lambda` at `point`, refusing a point that fits
+/// neither calling convention for the lambda's arity: one component per
+/// parameter, or the whole point as a single parameter. The lambda is
+/// determined, so the refusal records a cause exactly when `point` is.
+fn sample_lambda_at(lambda: &Value, point: &Value, ctx: &EvalContext) -> Value {
+    if let Value::Lambda { params, .. } = lambda
+        && point_lambda_args(params.len(), point).len() != params.len()
+    {
+        return refuse_input(ctx, point);
+    }
+    apply_lambda_with_point_unpacking(lambda, point, ctx)
 }
 
 /// Sample an `AsPrintedZones` material field (task δ / 3786).

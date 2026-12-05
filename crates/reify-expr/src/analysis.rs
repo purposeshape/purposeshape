@@ -71,11 +71,11 @@
 
 use std::sync::Arc;
 
-use reify_core::{DiagnosticCode, DimensionVector, Type};
+use reify_core::{DimensionVector, Type};
 use reify_ir::{FieldSourceKind, SampledField, Value};
 
 use super::sanitize::sanitize_value;
-use super::{EvalContext, apply_lambda_with_point_unpacking, push_op_contract_failure, sampled};
+use super::{EvalContext, refuse_input, sample_lambda_at, sampled};
 
 /// Extract the element dimension from a 3×3 matrix/tensor codomain type.
 ///
@@ -369,7 +369,7 @@ fn sample_unary_analysis_at_point(
     ctx: &EvalContext,
     builtin_name: &str,
 ) -> Value {
-    let tensor = apply_lambda_with_point_unpacking(inner_lambda, point, ctx);
+    let tensor = sample_lambda_at(inner_lambda, point, ctx);
     if tensor.is_undef() {
         return Value::Undef;
     }
@@ -393,7 +393,7 @@ pub(crate) fn sample_von_mises_at_point(
                 [reify_stdlib::compute_von_mises_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -414,7 +414,7 @@ pub(crate) fn sample_principal_stresses_at_point(
                 reify_stdlib::compute_eigenvalues_3x3(w).unwrap_or([f64::NAN; 3])
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -435,7 +435,7 @@ pub(crate) fn sample_max_shear_at_point(
                 [reify_stdlib::compute_max_shear_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, tensor_field),
     }
 }
 
@@ -454,15 +454,12 @@ pub(crate) fn sample_safety_factor_at_point(
     // Extract original field and yield value from the List
     let (field_val, yield_val) = match captured {
         Value::List(items) if items.len() == 2 => (&items[0], &items[1]),
-        _ => {
-            push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-            return Value::Undef;
-        }
+        _ => return refuse_input(ctx, captured),
     };
 
     match tensor_backing(field_val) {
         Some(TensorBacking::Callable(lambda)) => {
-            let tensor = apply_lambda_with_point_unpacking(lambda, point, ctx);
+            let tensor = sample_lambda_at(lambda, point, ctx);
             if tensor.is_undef() {
                 return Value::Undef;
             }
@@ -470,12 +467,12 @@ pub(crate) fn sample_safety_factor_at_point(
         }
         Some(TensorBacking::Grid(grid)) => {
             let Some(yield_si) = yield_val.as_f64() else {
-                return Value::Undef;
+                return refuse_input(ctx, yield_val);
             };
             sample_tensor_grid_at_point(grid, point, codomain_type, ctx, move |w| {
                 [yield_si / reify_stdlib::compute_von_mises_3x3(w)]
             })
         }
-        None => Value::Undef,
+        None => refuse_input(ctx, field_val),
     }
 }
