@@ -2044,386 +2044,70 @@ fn watcher_survives_a_panicking_callback_and_keeps_delivering_later_events() {
     );
 }
 
-/// An `Instant` far enough past the present that a `Debouncer` entry stamped
-/// with it can never become ready, for as long as any test could plausibly
-/// run. The single seam that takes real time out of
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below.
+/// `Drop` must wake and join a worker that is waiting with nothing pending --
+/// the one wait with no timeout, so the only one in which `Drop`'s
+/// `notify_all` is load-bearing. Returning at all is the assertion.
 ///
-/// WHY an entry stamped here is structurally un-drainable, rather than merely
-/// unlikely to be drained: stated once, at the seam, in
-/// `FileWatcher::record_pending_for_test` in `watcher.rs`. Pinned executably
-/// by `debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window`
-/// above, which goes red at the identity if it ever stops holding.
-///
-/// THIS FILE'S ONE ESCAPE, and why it is argued rather than dodged (#6438
-/// review). The line below is the only real-`Instant` offset in the file, and
-/// `tests/infra/test_no_new_wallclock_rust_deadlines.sh` (Rule A) matches it:
-/// a deadline built off the raw clock instead of taken through the
-/// `WaitClock` seam. Being matched is the CORRECT outcome -- the rule keys on
-/// the shape, and this line genuinely has that shape. What makes the site
-/// legitimate is its DIRECTION, which no lexical rule can see: the offset
-/// exists to take real time OUT of the discard test below, not to hand it a
-/// budget a loaded host can blow. Nothing here can expire; a LARGER
-/// offset is strictly more un-drainable, never flakier. So the site carries
-/// the guard's same-line escape annotation, with that reason attached. (The
-/// token itself is written only on the line it annotates: a second contiguous
-/// copy in prose would silently mark THAT line escaped too, and would inflate
-/// any "count the escapes in tree" audit.)
-///
-/// `checked_add` is kept for stating the no-overflow intent outright, NOT as a
-/// way around the rule: an earlier draft of this task spelled it that way
-/// precisely because Rule A then keyed on `+` alone, which hid this site and
-/// advertised an undetectable spelling to every future author of a real
-/// deadline. Rule A now matches both spellings, and the escape does the
-/// arguing.
-fn far_future_stamp() -> Instant {
-    // The offset is bound on one line so the escape sits on the matched line:
-    // both of the guard's rules are single-physical-line by design.
-    let stamp = Instant::now().checked_add(Duration::from_secs(3600)); // wallclock:allow -- see above
-    stamp.expect("an hour past now is representable as an Instant")
-}
-
-/// An `Instant` far enough BEFORE the present that a `Debouncer` entry
-/// stamped with it is ALREADY ready to drain -- the mirror of
-/// [`far_future_stamp`], and the seam the drive-half test just below rests
-/// on.
-///
-/// No escape is needed here and none is taken: subtracting from the raw clock
-/// is not a deadline. `Debouncer::drain_ready` asks
-/// `now.duration_since(last_seen) >= window`, so moving `last_seen` FURTHER
-/// into the past only makes that hold sooner. The direction is monotone under
-/// descheduling -- the safe one -- exactly like the lower bounds
-/// `tests/infra/test_no_new_wallclock_rust_deadlines.sh` deliberately does
-/// not match, and unlike the future offset above, which has to argue its case
-/// with an escape.
-///
-/// ONE SECOND, not the hour an earlier draft used, and the fallback is LOUD
-/// (#6438 review). On Linux an `Instant` is CLOCK_MONOTONIC -- time since boot
-/// -- so an offset larger than the host's uptime is not representable, and an
-/// hour is a realistic uptime for a freshly booted CI VM or container. With a
-/// silent `unwrap_or(now)` the stamp there was not already-elapsed at all: the
-/// caller quietly degraded into an ordinary 100ms-debounce delivery test,
-/// still green, testing something other than its name -- the same silent
-/// vacuity this task exists to remove elsewhere in this file. A second is an
-/// order of magnitude past DEBOUNCE_DURATION, which is all the callers need,
-/// and is representable on any host that has been up long enough to run a
-/// test at all; `expect` rather than a fallback so that if it somehow is not,
-/// the run says so instead of quietly testing less.
-///
-/// `checked_sub` rather than `-` for the same reason: `Instant - Duration`
-/// panics on underflow with no message worth reading.
-fn already_elapsed_stamp() -> Instant {
-    let now = Instant::now();
-    now.checked_sub(Duration::from_secs(1))
-        .expect("a second before now is representable as an Instant (host uptime < 1s?)")
-}
-
-/// THE DRIVE HALF of `FileWatcher::record_pending_for_test` -- the half
-/// `watcher_drop_discards_a_pending_event_rather_than_delivering_it` below
-/// depends on and cannot exercise (#6438 review).
-///
-/// That test injects a future-stamped, structurally un-drainable entry and
-/// then asserts NON-delivery, and `pending_paths()` only proves the entry
-/// landed in the shared map. So the hook's documented claim to record
-/// "exactly as if the notify closure had observed a change ... same lock,
-/// same `Debouncer::record` call, same `notify_one` afterwards" was untested
-/// on its second half: delete the `cvar.notify_one()`, or wire the hook to a
-/// different `Condvar`, and every test in this file still passed green --
-/// while the equivalence that test's vacuity argument rests on had quietly
-/// stopped holding.
-///
-/// This test closes that by injecting an ALREADY-ELAPSED stamp and asserting
-/// the callback fires with that path.
-///
-/// WHY THERE ARE TWO PHASES, and why the first one alone is not enough. The
-/// notify only matters when the worker is ALREADY blocked in `cvar.wait`: if
-/// it has not reached its park yet, its next `drain_ready` finds the injected
-/// entry regardless and delivers it. A freshly constructed watcher is exactly
-/// that case -- the worker thread has just been spawned and, on a loaded
-/// host, may not have run a single iteration by the time the test injects. So
-/// a one-phase version of this test passes with `cvar.notify_one()` DELETED
-/// from the hook, which was measured, not assumed (#6438 review: the deleted
-/// -notify build passed the one-phase form in 0.02s).
-///
-/// The second phase closes it. Once the first delivery has been observed the
-/// worker has drained the map and is on its way back to an INDEFINITE park --
-/// `next_wait` returns `None` on an empty debouncer, so that park has no
-/// timeout that could paper over a missing wire. The settle delay before the
-/// second injection is not a budget and nothing is asserted about it: a
-/// LONGER delay only makes the worker more certainly parked, so the mutation
-/// -catching power of this test grows under load rather than inverting, and
-/// the delivery assertion itself passes either way while the hook is correct.
-/// With `notify_one()` removed the second phase hangs and fails on its
-/// budget, which is what makes this test the drive half's real pin.
-///
-/// LOAD DIRECTION, per this file's REAL-CLOCK LEDGER: this is the blessed
-/// shape -- a generous budget paired with a hard POSITIVE assert, with no
-/// upper bound on elapsed time anywhere. Descheduling only makes an
-/// already-elapsed entry MORE ready, never less, so there is no window to
-/// miss here (which is exactly what made the pre-#6438 form of the test below
-/// flaky) and nothing that inverts under load.
-#[test]
-fn watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let received_clone = received.clone();
-
-    // Nothing is written to disk in this test either, so -- as in the discard
-    // test below -- the notify closure cannot produce an event of its own and
-    // every path that reaches `received` came through the injection hook.
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            received_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    // PHASE 1: the record -> drain -> callback path itself. The worker may
-    // still be starting up here, so this phase does not depend on the notify.
-    watcher.record_pending_for_test(
-        dir.path().join("first.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
-    );
-    let first_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
-        paths.iter().any(|p| p.ends_with("first.ri"))
-    });
-    assert!(
-        first_delivered,
-        "an injected entry whose debounce window has already elapsed should be \
-         drained and delivered to the callback; got: {:?}",
-        *received.lock().unwrap()
-    );
-
-    // PHASE 2: the notify. The first delivery is proof the worker drained the
-    // map, so it is now heading for an indefinite `cvar.wait` -- see the doc
-    // comment for why this phase, and not the first, is what fails when
-    // `record_pending_for_test` stops waking the worker.
-    std::thread::sleep(Duration::from_millis(50));
-    watcher.record_pending_for_test(
-        dir.path().join("second.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
-    );
-    let second_delivered = wait_for(&received, Duration::from_secs(10), |paths| {
-        paths.iter().any(|p| p.ends_with("second.ri"))
-    });
-    assert!(
-        second_delivered,
-        "an entry injected once the worker had already parked was never \
-         delivered -- the injection hook recorded into the debouncer without \
-         waking the worker (or woke a different condvar), which would also let \
-         the discard test below pass vacuously; got: {:?}",
-        *received.lock().unwrap()
-    );
-}
-
-/// `Drop` must WAKE and join a worker that is parked INDEFINITELY -- the one
-/// park shape in which `Drop`'s `notify_all` is load-bearing, and the only
-/// failure mode this test can have is a hang.
-///
-/// WHY THE PARK SHAPE IS THE WHOLE POINT (#6438 review). This test landed as
-/// `watcher_drop_joins_worker_without_hanging_even_with_a_pending_event`,
-/// which injected a future-stamped entry and dropped. That made it a strict
-/// subset of `watcher_drop_discards_a_pending_event_rather_than_delivering_it`
-/// just below -- same construction, same injection, same drop, and no
-/// assertion of its own -- so every failure it could see, that test saw first.
-/// Worse, its stated lost-wakeup rationale held in NEITHER test: with an entry
-/// pending, the worker parks in `wait_timeout` with a full debounce window as
-/// its budget, so a `Drop` that never notified would still be joined about a
-/// window later and nothing would notice.
-///
-/// A worker with an EMPTY debouncer parks in `Condvar::wait` with no timeout
-/// at all (`next_wait` returns `None`), so there is no timeout to paper over a
-/// missing wire: delete `notify_all` from `Drop` and this test hangs. Getting
-/// the worker there is what the first half does -- an already-elapsed entry is
-/// injected and its delivery awaited, and that delivery is the proof the
-/// worker ran, drained the map, and is on its way back to the indefinite park.
-///
-/// WHAT THIS OWNS THAT NOTHING ELSE DOES: the attribution. The scope-exit drop
-/// ending `watcher_delivers_an_injected_pending_entry_whose_window_has_already_elapsed`
-/// leaves a worker parked the same way and so would hang too -- but
-/// incidentally, as a side effect of a test about delivery, and one edit to
-/// that test's ending would remove the coverage with nothing to say so. Here
-/// the contract is named, the precondition is established deliberately, and a
-/// hang reads as what it is.
-///
-/// RETURNING AT ALL IS THE ASSERTION -- the honest statement of "`Drop` must
-/// not hang", and what the deleted `elapsed` upper bound was really guarding
-/// (see the tombstone in the body).
-///
-/// LOAD DIRECTION, per this file's REAL-CLOCK LEDGER: the delivery budget is
-/// the blessed shape (generous budget, hard POSITIVE assert, on an
-/// already-elapsed entry that descheduling only makes readier), and the settle
-/// delay is not a budget -- a longer one only makes the worker more certainly
-/// parked, so load strengthens this test rather than inverting it.
+/// The delivery proves the worker emptied the debouncer, which sends it into
+/// that untimed wait. The 50ms pause before the drop is not a budget and
+/// nothing is asserted about it; a longer pause only makes the worker more
+/// certainly asleep.
 #[test]
 fn watcher_drop_wakes_and_joins_a_worker_parked_indefinitely() {
-    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new();
+    let (delivered, callback) = changed_paths_sink();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
-    let delivered: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let delivered_clone = delivered.clone();
-
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            delivered_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    // Drive one full record -> drain -> deliver cycle. The delivery is this
-    // test's precondition: it proves the worker emptied the debouncer, which
-    // is what sends it into an indefinite park rather than a timed one.
-    watcher.record_pending_for_test(
-        dir.path().join("parked.ri"),
-        ChangeKind::Changed,
-        already_elapsed_stamp(),
-    );
+    sink.observe(modified("/scripted/parked.ri"));
+    clock.advance(DEBOUNCE);
     let drained = wait_for(&delivered, Duration::from_secs(10), |paths| {
         paths.iter().any(|p| p.ends_with("parked.ri"))
     });
     assert!(
         drained,
-        "the injected entry should be delivered, leaving the debouncer empty \
-         and the worker heading for an indefinite park; got: {:?}",
+        "the change should be delivered, leaving the debouncer empty and the \
+         worker heading for an untimed wait; got: {:?}",
         *delivered.lock().unwrap()
     );
 
-    // Settle, so the worker has reached that park before the drop below.
-    // Nothing is asserted about this delay; see the doc comment.
     std::thread::sleep(Duration::from_millis(50));
-
     drop(watcher);
 
-    // A real-clock upper bound around the `drop` above -- `elapsed` compared
-    // against a two-second `Duration` -- was removed here (#6438). It
-    // contradicted this file's own
-    // monotone-under-descheduling invariant stated above the `wait_*` tests:
-    // an upper bound on elapsed time INVERTS under load -- a host that
-    // deschedules this thread for two seconds fails a correct `Drop` -- which
-    // is precisely the shape already deleted in the
-    // `wait_until_with_retry_returns_true_without_waiting_when_already_satisfied`
-    // tombstone. Widening it would only have traded a flake for a
-    // non-discriminating bound.
-    //
-    // Nothing is lost: the assertion's only real job was catching a
-    // lost-wakeup HANG, and a hang is still caught loudly, by the harness
-    // rather than by this thread. .config/nextest.toml sets
-    // `slow-timeout = { period = "120s", terminate-after = 10 }`, so a `drop`
-    // that never returns is reported as a slow test and then terminated,
-    // instead of silently passing. Please do not "restore" the bound.
+    // No upper bound on the time `drop` takes is asserted here: one would
+    // invert under load and fail a correct `Drop` (#6438 removed it). A `drop`
+    // that never returns is reported and then terminated by nextest's
+    // `slow-timeout` / `terminate-after` in .config/nextest.toml. Please do
+    // not "restore" the bound.
 }
 
-/// Pins the "pending-on-shutdown is dropped, not flushed" contract
-/// documented on `FileWatcher::new`: a change still sitting in the
-/// `Debouncer` when `Drop` runs (its quiet window hasn't elapsed yet) is
-/// silently discarded rather than delivered to the callback. This is a
-/// deliberate design choice, not an oversight -- this test pins it
-/// explicitly so a future change that decided to flush pending events on
-/// shutdown instead would fail here rather than silently altering
-/// observable behavior with nothing to catch it.
+/// A change still inside its quiet window when the watcher is dropped is
+/// discarded, not delivered: `Drop` stops the worker without flushing.
 ///
-/// HOW THE PENDING ENTRY GETS THERE, and why that is no longer a race
-/// (#6438). This test used to write a real file, wait for the directory
-/// watch to be confirmed live, then poll `pending_paths()` on a 2ms cadence
-/// trying to catch the entry inside its 100ms debounce window. That window
-/// is the ONLY interval in which the entry is observable, so a loaded host
-/// that descheduled the polling thread straight past it made the test
-/// hard-fail on its 5s deadline even though the watcher had behaved
-/// perfectly and the event had been delivered normally. Nothing was lost and
-/// nothing was wrong; the test simply lost a 100ms real-time race. Widening
-/// the deadline could never have helped -- the thing being polled for was
-/// already gone. That is the flake this task exists to kill, and the fourth
-/// instance of the class in this file.
+/// The clock never advances, so the change cannot become ready however long
+/// the test runs, and `observe` records it before returning, so it is pending
+/// when `drop` runs. Its partner
+/// `watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_worker_parks`
+/// shows the same change IS delivered once the clock moves past its window.
 ///
-/// The pending entry is now injected directly, through
-/// `FileWatcher::record_pending_for_test`, stamped at `far_future_stamp()`.
-/// A future-stamped entry is structurally un-drainable, so "an entry is
-/// pending when `Drop` runs" is an invariant rather than a race, and the
-/// discard assertion below is UNCONDITIONAL.
-///
-/// WHAT THAT IS, AND IS NOT, STRONGER THAN (#6438 review). On the axis that
-/// produced the flake it is strictly stronger: the precondition is checked
-/// rather than raced, and the assertion can no longer degrade to the pre-fix
-/// form's `eprintln!` skip when its re-snapshot went stale. On REGRESSION
-/// COVERAGE it is narrower, and saying otherwise would mislead the next
-/// reader into thinking this test owns more than it does:
-///   * A `Drop` that delivered pending entries unconditionally, ignoring the
-///     debounce window, still fails here. That is the shape the contract
-///     forbids most directly, and it is the shape this test owns.
-///   * A `Drop` that flushed via `drain_ready(Instant::now())` before joining
-///     would find a future-stamped entry NOT ready, deliver nothing, and pass
-///     this test unchanged. The load-bearing half of that shape does have an
-///     owner, just not here:
-///     `debouncer_lone_record_becomes_ready_only_after_the_window_elapses`
-///     pins that a drain at a `now` inside the quiet window returns nothing,
-///     so a `drain_ready` that began handing back not-yet-ready entries goes
-///     red there, deterministically. What is genuinely uncovered is only the
-///     WIRING -- a shutdown path that calls a flush at all -- and no test in
-///     this file can cover that without re-introducing the 100ms real-time
-///     race this task exists to remove.
-///   * A `Drop` that WAITED for the debouncer to drain would hang rather than
-///     fail with the message below. That is reported by the harness, not by
-///     this thread: `.config/nextest.toml` sets `slow-timeout` with
-///     `terminate-after`, the same backstop the two tombstones in this file
-///     rely on in place of their deleted upper bounds.
-///
-/// The contract exercised is still exactly the real one: `Drop` never reads
-/// `last_seen`. It sets `shutdown` under the mutex, notifies the condvar and
-/// joins; the worker returns at the top of its loop without draining. The
-/// future stamp changes only how the entry got into the map, never what
-/// `Drop` does with it.
-///
-/// Nothing is lost by dropping the real write either -- the full
-/// inotify -> debouncer -> callback path stays covered end to end by
-/// `watcher_detects_ri_file_modification`, `watcher_detects_ri_file_removal`,
-/// `watcher_emits_remove_event_even_when_target_file_filter_excludes_other_files`,
-/// `watcher_rereads_final_content_after_nonatomic_truncate_then_append` and
-/// `watcher_survives_a_panicking_callback_and_keeps_delivering_later_events`.
+/// Not caught here: a `Drop` that flushed through `drain_ready(now)` would
+/// find nothing ready and pass. That a drain inside the window returns
+/// nothing is pinned by
+/// `debouncer_lone_record_becomes_ready_only_after_the_window_elapses`.
 #[test]
 fn watcher_drop_discards_a_pending_event_rather_than_delivering_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new();
+    let (received, callback) = changed_paths_sink();
+    let (watcher, sink) = scripted_watcher(None, &clock, callback);
 
-    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let received_clone = received.clone();
-
-    // No probe filter and no registration barrier any more: this test writes
-    // NOTHING to disk, so the notify closure cannot produce an event at all.
-    // Any path that reaches `received` is therefore a real violation of the
-    // discard contract rather than incidental probe traffic to be screened
-    // out -- which is why the callback can now push unconditionally.
-    let Some(watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            received_clone.lock().unwrap().push(path);
-        }
-    }) else {
-        return;
-    };
-
-    let ri_file = dir.path().join("abandoned.ri");
-    watcher.record_pending_for_test(ri_file.clone(), ChangeKind::Changed, far_future_stamp());
-    assert!(
-        watcher
-            .pending_paths()
-            .iter()
-            .any(|p| p.ends_with("abandoned.ri")),
-        "the injected entry should be pending before Drop -- otherwise this \
-         run does not exercise the discard-on-drop contract at all"
-    );
-
-    // `Drop` joins the worker thread before returning, so once this call is
-    // back the worker has already exited -- there's no race to poll for
-    // below; a direct snapshot is enough.
+    sink.observe(modified("/scripted/abandoned.ri"));
+    // `Drop` joins the worker before returning, so a snapshot after it is final.
     drop(watcher);
 
     let paths = received.lock().unwrap();
     assert!(
         paths.is_empty(),
-        "a change still pending in the Debouncer when Drop runs should be \
-         discarded, not delivered -- got: {:?}",
+        "a change still pending when Drop runs should be discarded, not \
+         delivered -- got: {:?}",
         *paths
     );
 }
