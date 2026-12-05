@@ -92,8 +92,11 @@ pub enum Unbuilt {
     /// a structure value that the second output's walk did not type
     /// (#10652).
     OpeningAValue,
-    /// The unknown an `auto` argument stands for (#10655, #10656).
-    ArgumentUnknown,
+    /// An `auto`: a value the source leaves for a solve to choose, named
+    /// (a `param` default or typed `let`), a sub's or keyed entry's
+    /// argument, or a constructor's argument. Its node is #10655's, and for
+    /// a constructor's argument #10656's.
+    Unknown,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name

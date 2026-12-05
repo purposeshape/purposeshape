@@ -29,6 +29,9 @@ pub(crate) enum WrittenArgument {
     Guarded { guard: Guard, unit: UnitId },
     /// Several arguments, any of them guarded: θ₂'s (#10648).
     SeveralGuarded,
+    /// An argument written `auto`, guarded or not: an unknown of the
+    /// instance whose text wrote it, whose value is the unknown's either way.
+    Unknown,
     /// An argument the second output built no unit for, or whose guard it
     /// built none for.
     NoUnit,
@@ -44,7 +47,8 @@ impl WrittenArguments {
     }
 
     /// What was written for `parameter`: its last argument, unless there
-    /// are several and any is guarded; none where no argument names it.
+    /// are several and any is guarded; none where no argument names it. An
+    /// argument written `auto` is an unknown, with no unit.
     pub(crate) fn for_parameter(&self, parameter: &PathName) -> Option<WrittenArgument> {
         let written: Vec<&Argument> = self
             .arguments
@@ -54,6 +58,9 @@ impl WrittenArguments {
         let last = written.last()?;
         if written.len() > 1 && written.iter().any(|argument| argument.guard.is_some()) {
             return Some(WrittenArgument::SeveralGuarded);
+        }
+        if last.unknown {
+            return Some(WrittenArgument::Unknown);
         }
         Some(match (last.unit, last.guard) {
             (Some(unit), None) => WrittenArgument::Unit {

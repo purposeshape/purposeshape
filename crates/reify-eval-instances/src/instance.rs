@@ -1008,6 +1008,7 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
             Evaluation::Failure(no_kind_supplied(member, true))
         }
         Some(WrittenArgument::NoUnit) => Evaluation::Failure(written_with_no_unit()),
+        Some(WrittenArgument::Unknown) => Evaluation::Failure(an_unknown()),
         Some(WrittenArgument::Unit { written_in, unit }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
@@ -1018,12 +1019,15 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
     }
 }
 
-/// The cell `member`, written at `site`, from its own unit; else, in a
-/// definition, from nothing, a parameter with no default; else, in braces,
-/// where every member writes a value, the failure naming what has no unit.
+/// The cell `member`, written at `site`, from its own unit; else, for an
+/// unknown, the failure naming one until its node is built (#10655); else,
+/// in a definition, from nothing, a parameter with no default; else, in
+/// braces, where every member writes a value, the failure naming what has
+/// no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
         Some(unit) => Evaluation::Cell(site.cell(unit)),
+        None if member.unknown => Evaluation::Failure(an_unknown()),
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
     }
@@ -1039,6 +1043,11 @@ fn no_kind_supplied(member: &Member, under_guard: bool) -> InstanceFailure {
 /// What a sub's declarer wrote that the second output built no unit for.
 fn written_with_no_unit() -> InstanceFailure {
     InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit)
+}
+
+/// An `auto`, whose node is #10655's.
+fn an_unknown() -> InstanceFailure {
+    InstanceFailure::NotBuilt(Unbuilt::Unknown)
 }
 
 #[cfg(test)]
@@ -1344,9 +1353,15 @@ mod tests {
             }))
         };
         let c = instance_of_sub(UNKNOWNS, "c", "Beam");
-        assert_eq!(InstanceKind::declares(&c, &member("len")), braces_cell("c", "len"));
+        assert_eq!(
+            InstanceKind::declares(&c, &member("len")),
+            braces_cell("c", "len")
+        );
         let d = instance_of_sub(UNKNOWNS, "d", "Beam");
-        assert_eq!(InstanceKind::declares(&d, &member("t")), braces_cell("d", "t"));
+        assert_eq!(
+            InstanceKind::declares(&d, &member("t")),
+            braces_cell("d", "t")
+        );
     }
 
     /// Parameters, one inside a guarded group with a sub, a sub, a `let`
