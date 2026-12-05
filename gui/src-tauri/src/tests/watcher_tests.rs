@@ -480,8 +480,9 @@ fn debouncer_a_record_stamped_after_now_is_never_ready_and_reports_a_full_window
 //     pass, so what those tests catch does not depend on how long the host
 //     takes to schedule the worker.
 //   * The registration barrier `wait_for_watch_registration` (its retry
-//     cadence and budget) and the positive poll behind it in
-//     watcher_detects_ri_file_modification, the one test left on the real
+//     cadence and budget, reached through `live_watcher`) and the positive
+//     polls behind it in watcher_detects_ri_file_modification and
+//     watcher_detects_ri_file_removal, the two tests left on the real
 //     notify backend. This IS the shape #5143 blessed: a condition-poll
 //     standing behind a positively confirmed live watch, so the budget is
 //     slack rather than a claim. The cadence exceeding DEBOUNCE_DURATION is
@@ -1087,55 +1088,80 @@ fn watcher_delivers_a_change_once_its_quiet_window_elapses_and_again_after_the_w
     );
 }
 
-/// The one end-to-end test of `FileWatcher::new`'s notify wiring: a real write
-/// in a real directory, delivered behind a confirmed-live watch.
+/// A watcher on the real notify backend over `dir`, recording every event it
+/// delivers except the probe's, returned once a probe write has confirmed its
+/// watch is live. `None` when the host's inotify resources are exhausted.
+fn live_watcher(dir: &Path) -> Option<(FileWatcher, Arc<Mutex<Vec<FileEvent>>>)> {
+    let (events, record) = events_recorder();
+    let probe_seen = Arc::new(AtomicBool::new(false));
+    let probe_seen_clone = probe_seen.clone();
+    let watcher = try_watcher(dir, None, move |event| {
+        if matches!(&event, FileEvent::Changed(path) if path.ends_with("probe.ri")) {
+            probe_seen_clone.store(true, Ordering::SeqCst);
+            return;
+        }
+        record(event);
+    })?;
+
+    let registered = wait_for_watch_registration(dir, &probe_seen);
+    assert!(
+        registered,
+        "the watcher never delivered a probe event, so the directory watch \
+         was never confirmed live -- a change made next could have been \
+         lost outright and this run could not exercise its detection"
+    );
+    Some((watcher, events))
+}
+
+/// End to end through `FileWatcher::new`'s notify wiring: a real write in a
+/// real directory is delivered as `Changed`.
 #[test]
 fn watcher_detects_ri_file_modification() {
     let dir = tempfile::tempdir().unwrap();
     let ri_file = dir.path().join("test.ri");
     std::fs::write(&ri_file, "structure Bracket {}").unwrap();
-
-    let changed_paths: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(vec![]));
-    let changed_clone = changed_paths.clone();
-    let probe_seen = Arc::new(AtomicBool::new(false));
-    let probe_seen_clone = probe_seen.clone();
-
-    let Some(_watcher) = try_watcher(dir.path(), None, move |event| {
-        if let FileEvent::Changed(path) = event {
-            if path.ends_with("probe.ri") {
-                probe_seen_clone.store(true, Ordering::SeqCst);
-                return;
-            }
-            changed_clone.lock().unwrap().push(path);
-        }
-    }) else {
+    let Some((_watcher, events)) = live_watcher(dir.path()) else {
         return;
     };
 
-    let registered = wait_for_watch_registration(dir.path(), &probe_seen);
-    assert!(
-        registered,
-        "the watcher never delivered a probe event, so the directory watch \
-         was never confirmed live -- the test.ri write below could have \
-         been lost outright and this run could not exercise change \
-         detection"
-    );
-
-    // Modify the .ri file
     std::fs::write(&ri_file, "structure Bracket { param width = 80mm }").unwrap();
 
-    // Wait for the event to propagate (with debounce). Bind the result so a
-    // genuine regression fails via the assert below with a clear message,
-    // rather than the boolean being silently discarded.
-    let found = wait_for(&changed_paths, Duration::from_secs(10), |paths| {
-        paths.iter().any(|p| p.ends_with("test.ri"))
+    let found = wait_for(&events, Duration::from_secs(10), |events| {
+        events
+            .iter()
+            .any(|event| matches!(event, FileEvent::Changed(path) if path.ends_with("test.ri")))
     });
-
-    let paths = changed_paths.lock().unwrap();
     assert!(
         found,
-        "should have detected test.ri change, got: {:?}",
-        *paths
+        "the write to test.ri should be delivered as Changed, got: {:?}",
+        *events.lock().unwrap()
+    );
+}
+
+/// End to end through `FileWatcher::new`'s notify wiring: a real deletion in a
+/// real directory is delivered as `Removed`. The scripted tests take for
+/// granted that the notify backend reports a deletion as a Remove event; this
+/// is the test that checks it.
+#[test]
+fn watcher_detects_ri_file_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let ri_file = dir.path().join("test.ri");
+    std::fs::write(&ri_file, "structure Bracket {}").unwrap();
+    let Some((_watcher, events)) = live_watcher(dir.path()) else {
+        return;
+    };
+
+    std::fs::remove_file(&ri_file).unwrap();
+
+    let found = wait_for(&events, Duration::from_secs(10), |events| {
+        events
+            .iter()
+            .any(|event| matches!(event, FileEvent::Removed(path) if path.ends_with("test.ri")))
+    });
+    assert!(
+        found,
+        "the deletion of test.ri should be delivered as Removed, got: {:?}",
+        *events.lock().unwrap()
     );
 }
 
