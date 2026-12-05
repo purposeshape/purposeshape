@@ -876,11 +876,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     Value::Undef
                 }
                 _ => {
-                    #[cfg(debug_assertions)]
-                    eprintln!(
-                        "[reify-expr] match expression on non-enum value: {:?}",
-                        disc_val
-                    );
+                    push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
                     Value::Undef
                 }
             }
@@ -3397,20 +3393,20 @@ fn push_eval_error(ctx: &EvalContext, msg: &str, code: DiagnosticCode) {
 
 /// Push an `UndefCause::OpContractFailed` into the undef-cause sink (task 4323 γ).
 ///
-/// Called at the two op/builtin push sites that return `Value::Undef` with ALL
-/// inputs determined (genuine contract failure, not propagated undef):
+/// Contract: push wherever an op, builtin or intercept returns `Value::Undef`
+/// because it refused inputs that are ALL determined — a genuine contract
+/// failure, never propagated undef. A site may push only once it knows its
+/// inputs are determined (after a strict undef short-circuit, or on a branch
+/// that inspected the determined value it refuses), and only on the branch
+/// that detected the refusal, so an Undef that a lambda body or arm produced
+/// is never misattributed.
 ///
-/// 1. The `FunctionCall` arm in `eval_expr`, after `reify_stdlib::eval_builtin`
-///    returns `Value::Undef` (reachable only because the strict undef-arg
-///    short-circuit at lib.rs:206 already filtered out Undef args).
-/// 2. `eval_binop`, after the strict undef-propagation check (both operands
-///    are determined at that point; an Undef result is a genuine contract failure).
-///
-/// Both push the generic `OpContractViolation`. The one SPECIFIC cause is
+/// The generic code is `OpContractViolation`. The one SPECIFIC cause is
 /// `DimensionedArgRejected` (PRD-5 §7 I5, task 6922), pushed by
 /// [`record_classified_cause`] when a classifier hook rejects an argument's
-/// dimension; every hook runs before site 1, and the engine keeps the first
-/// `OpContractFailed` per cell, so the specific code wins.
+/// dimension; every hook runs before the `eval_builtin` fallthrough, and the
+/// engine keeps the first `OpContractFailed` per cell, so the specific code
+/// wins.
 ///
 /// Uses an **empty placeholder span** (`SourceSpan::default()`) because
 /// `CompiledExpr` carries no span (spans are lost at compile). The engine's
@@ -3822,20 +3818,12 @@ fn sample_field_at(field: &Value, at: &Value, ctx: &EvalContext) -> Value {
                 sample_as_printed_zones(items, at)
             }
             _ => {
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "[reify-expr] sample: Field lambda is not a Lambda: {:?}",
-                    lambda
-                );
+                push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
                 Value::Undef
             }
         }
     } else {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] sample: first argument is not a Field: {:?}",
-            field
-        );
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
         Value::Undef
     }
 }
