@@ -50,6 +50,7 @@ pub mod tracing_hygiene;
 pub mod tracing_support;
 pub mod value_decompose;
 pub mod values;
+pub mod volume_mesh_producer;
 pub mod workspace_root;
 pub mod workspace_sweep;
 
@@ -94,3 +95,4 @@ pub use tolerance_fixtures::*;
 pub use tracing_support::*;
 pub use value_decompose::*;
 pub use values::*;
+pub use volume_mesh_producer::*;
