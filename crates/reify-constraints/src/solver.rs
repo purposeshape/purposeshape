@@ -2,6 +2,7 @@
 
 pub(crate) mod cost;
 mod derive;
+mod floor;
 mod residual;
 
 use std::collections::HashMap;
