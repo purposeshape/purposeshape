@@ -436,6 +436,85 @@ fn moment_of_inertia_let_resolves_to_rank2_tensor_via_kernel_reply() {
     );
 }
 
+/// The kernel crossing (#5825): a kernel that reports the mass second moment
+/// ∫ρr²dV honestly, as kg·m² `Value::Scalar` cells, must come out as
+/// MomentOfInertia (kg·m²/rad²) cells with every si_value bit-for-bit
+/// unchanged — the η⁻² = 1 rad⁻² crossing multiplies by one.
+#[test]
+fn moment_of_inertia_kernel_mass_second_moment_cells_cross_to_rotational_inertia() {
+    let source = "structure def Bracket {\n    \
+        let body = box(50mm, 30mm, 10mm)\n    \
+        let density = 7850kg/m^3\n    \
+        let i = moment_of_inertia(body, density)\n}";
+    let compiled = compile_no_errors(source);
+    let staged = [
+        [9.8125e-6, 1.25e-7, 0.0],
+        [1.25e-7, 2.55125e-5, 0.0],
+        [0.0, 0.0, 3.33625e-5],
+    ];
+    let mass_second_moment = DimensionVector::MASS.mul(&DimensionVector::AREA);
+    let reply = Value::List(
+        staged
+            .iter()
+            .map(|row| {
+                Value::List(
+                    row.iter()
+                        .map(|&si_value| Value::Scalar {
+                            si_value,
+                            dimension: mass_second_moment,
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    );
+    let mut engine = engine_with_mock_kernel(|k| {
+        k.with_inertia_tensor_result(GeometryHandleId(1), 7850.0, reply)
+    });
+
+    let result = engine.build(&compiled, ExportFormat::Step);
+
+    let cell = ValueCellId::new("Bracket", "i");
+    let Some(Value::Tensor(rows)) = result.values.get(&cell) else {
+        panic!(
+            "Bracket.i must be a rank-2 Value::Tensor when the kernel replies kg·m² \
+             cells, got {:?}",
+            result.values.get(&cell)
+        );
+    };
+    assert_eq!(rows.len(), 3, "Bracket.i must have 3 rows, got {rows:?}");
+    for (r, (row, staged_row)) in rows.iter().zip(&staged).enumerate() {
+        let Value::Tensor(cols) = row else {
+            panic!("Bracket.i row {r} must be a Value::Tensor, got {row:?}");
+        };
+        assert_eq!(
+            cols.len(),
+            3,
+            "Bracket.i row {r} must have 3 cells, got {cols:?}"
+        );
+        for (c, (got, &want)) in cols.iter().zip(staged_row).enumerate() {
+            let Value::Scalar {
+                si_value,
+                dimension,
+            } = got
+            else {
+                panic!("Bracket.i[{r}][{c}] must be a Value::Scalar, got {got:?}");
+            };
+            assert_eq!(
+                *dimension,
+                DimensionVector::MOMENT_OF_INERTIA,
+                "Bracket.i[{r}][{c}] must be tagged MomentOfInertia (kg·m²/rad²)"
+            );
+            assert_eq!(
+                si_value.to_bits(),
+                want.to_bits(),
+                "Bracket.i[{r}][{c}] si_value must cross unchanged: got {si_value}, \
+                 staged {want}"
+            );
+        }
+    }
+}
+
 /// `let es = edges_by_length(body, r)` with `let r = 0mm..50mm` must construct
 /// a typed `Value::Selector(Edge)` whose leaf is `ByLength { 0..0.05 m }` over
 /// the parent box handle (task 4118 γ) — NOT an eagerly-filtered `Value::List`.
