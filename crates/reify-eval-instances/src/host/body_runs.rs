@@ -39,3 +39,14 @@ impl BodyRuns {
         self.by_kind.values().sum()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BodyRuns;
+
+    #[test]
+    #[should_panic(expected = "instances.not-a-kind")]
+    fn of_kind_refuses_a_kind_the_core_does_not_register() {
+        BodyRuns::of([("instances.cell", 0)]).of_kind("instances.not-a-kind");
+    }
+}

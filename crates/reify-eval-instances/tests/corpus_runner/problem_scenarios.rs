@@ -135,6 +135,11 @@ fn scenario_s1() {
     );
 
     let runs = host.body_runs().since(&before);
+    assert_eq!(
+        runs.of_kind("instances.problem"),
+        1,
+        "the problem's own body ran once"
+    );
     for kind in [
         "instances.cell",
         "instances.collection",
