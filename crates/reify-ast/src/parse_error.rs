@@ -156,8 +156,10 @@ impl ParseError {
 
 #[cfg(test)]
 mod tests {
-    use super::ParseError;
-    use reify_core::SourceSpan;
+    use std::collections::HashSet;
+
+    use super::{ParseError, ParseErrorKind};
+    use reify_core::{DiagnosticCode, SourceSpan};
 
     /// A parse error a user cannot locate is only marginally better than silence.
     ///
@@ -173,10 +175,11 @@ mod tests {
             .find("let x0")
             .expect("fixture must contain 'let x0'") as u32;
 
-        let err = ParseError {
-            message: "missing ';' after `let` binding in function body".to_string(),
-            span: SourceSpan::new(off, off + 6),
-        };
+        let err = ParseError::new(
+            ParseErrorKind::Syntax,
+            "missing ';' after `let` binding in function body",
+            SourceSpan::new(off, off + 6),
+        );
 
         let rendered = err.render(source);
 
@@ -202,10 +205,11 @@ mod tests {
     #[test]
     fn parse_error_render_at_offset_zero_is_one_one() {
         let source = "fn f() -> Int { 1 }\n";
-        let err = ParseError {
-            message: "syntax error in source file".to_string(),
-            span: SourceSpan::new(0, 2),
-        };
+        let err = ParseError::new(
+            ParseErrorKind::Syntax,
+            "syntax error in source file",
+            SourceSpan::new(0, 2),
+        );
 
         let rendered = err.render(source);
         assert!(
@@ -225,10 +229,11 @@ mod tests {
     fn parse_error_render_tolerates_the_prelude_sentinel() {
         let source = "fn f() -> Int { 1 }\n";
         let sentinel = SourceSpan::PRELUDE_SENTINEL_OFFSET as u32;
-        let err = ParseError {
-            message: "syntax error in source file".to_string(),
-            span: SourceSpan::new(sentinel, sentinel),
-        };
+        let err = ParseError::new(
+            ParseErrorKind::Syntax,
+            "syntax error in source file",
+            SourceSpan::new(sentinel, sentinel),
+        );
 
         let rendered = err.render(source);
         assert!(
@@ -265,10 +270,11 @@ mod tests {
         let line_offsets = reify_core::build_line_offsets(source);
 
         for offset in 0..=source.len() {
-            let err = ParseError {
-                message: "m".to_string(),
-                span: SourceSpan::new(offset as u32, offset as u32),
-            };
+            let err = ParseError::new(
+                ParseErrorKind::Syntax,
+                "m",
+                SourceSpan::new(offset as u32, offset as u32),
+            );
             let (line, col) = reify_core::byte_offset_to_line_col(source, offset);
             assert_eq!(
                 err.render_with_offsets(source, &line_offsets),
@@ -294,10 +300,11 @@ mod tests {
   x
 }
 ";
-        let mk = |off: u32, msg: &str| ParseError {
-            message: msg.to_string(),
-            span: SourceSpan::new(off, off),
-        };
+        let mk = |off: u32, msg: &str| ParseError::new(
+            ParseErrorKind::Syntax,
+            msg,
+            SourceSpan::new(off, off),
+        );
 
         assert!(
             ParseError::render_all(&[], source).is_empty(),
@@ -331,5 +338,70 @@ mod tests {
             rendered[3], "1:1: prelude",
             "a prelude-sentinel span has no user-file location and must fall back to `1:1`",
         );
+    }
+
+    /// Consumers tell parse-error families apart by the code each kind maps to, so every kind
+    /// has its own code and no two kinds share one.
+    #[test]
+    fn each_parse_error_kind_maps_to_its_own_diagnostic_code() {
+        assert_eq!(
+            ParseErrorKind::Syntax.diagnostic_code(),
+            DiagnosticCode::ParseSyntaxError,
+        );
+        assert_eq!(
+            ParseErrorKind::MemberContinuationAmbiguity.diagnostic_code(),
+            DiagnosticCode::MemberContinuationAmbiguity,
+        );
+        assert_eq!(
+            ParseErrorKind::UnattributedFault.diagnostic_code(),
+            DiagnosticCode::UnattributedParseFault,
+        );
+
+        let kinds = [
+            ParseErrorKind::Syntax,
+            ParseErrorKind::MemberContinuationAmbiguity,
+            ParseErrorKind::UnattributedFault,
+        ];
+        let codes: HashSet<DiagnosticCode> = kinds.iter().map(|k| k.diagnostic_code()).collect();
+        assert_eq!(
+            codes.len(),
+            kinds.len(),
+            "two parse-error kinds map to one diagnostic code: {codes:?}",
+        );
+    }
+
+    /// The kind is data for consumers, never part of the rendered text: the same message at the
+    /// same span renders identically whatever its kind.
+    #[test]
+    fn render_does_not_depend_on_kind() {
+        let source = "fn f() -> Int {\n  let x = 1\n  x\n}\n";
+        let offset = source.find("let x").expect("fixture must contain 'let x'");
+        let span = SourceSpan::new(offset as u32, offset as u32 + 5);
+        let message = "missing ';'";
+        let errors = [
+            ParseErrorKind::Syntax,
+            ParseErrorKind::MemberContinuationAmbiguity,
+            ParseErrorKind::UnattributedFault,
+        ]
+        .map(|kind| ParseError::new(kind, message, span));
+
+        let (line, col) = reify_core::byte_offset_to_line_col(source, offset);
+        let expected = format!("{line}:{col}: {message}");
+        assert_eq!(
+            ParseError::render_all(&errors, source),
+            vec![expected.clone(); errors.len()],
+        );
+        for err in &errors {
+            assert_eq!(err.render(source), expected, "render of a {:?} error", err.kind);
+        }
+    }
+
+    #[test]
+    fn new_carries_its_kind() {
+        let span = SourceSpan::new(3, 7);
+        let err = ParseError::new(ParseErrorKind::MemberContinuationAmbiguity, "m", span);
+        assert_eq!(err.kind, ParseErrorKind::MemberContinuationAmbiguity);
+        assert_eq!(err.message, "m");
+        assert_eq!(err.span, span);
     }
 }
