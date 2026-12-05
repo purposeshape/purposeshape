@@ -44,8 +44,8 @@ use crate::type_resolution::{
 ///     unknown bare `Named`), so they are resolved by a chained `enum_names`
 ///     lookup that mirrors the struct-param (`entity.rs`) / trait-member
 ///     (`traits.rs`) enum fallback via `resolve_enum_type`. A type that resolves
-///     to nothing becomes `Type::Error`, keeping the field NAME so the
-///     downstream construction field-set check still sees it.
+///     to nothing draws an Error and becomes `Type::Error`, keeping the field
+///     NAME so the downstream construction field-set check still sees it.
 ///
 /// The AST enum declarations are iterated in the same order
 /// `collect_decl_refs` pushed them, so they align 1:1 with `ctx.enum_defs`.
@@ -198,8 +198,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                                 // Result<T, T>`; it returns `None` when `name`
                                 // isn't found in either set, so a
                                 // genuinely-unknown name still falls through to
-                                // `Type::Error` and the gated
-                                // `EnumUnknownTypeParam` below).
+                                // `Type::Error` and the Error below).
                                 reify_ast::TypeExprKind::Named { name, type_args }
                                     if !type_args.is_empty() =>
                                 {
@@ -228,41 +227,31 @@ pub(crate) fn resolve_enum_variant_payloads(
                             // structure/alias/dim-kind failures) already returns
                             // `Some(Type::Error)` with its own diagnostic, so a
                             // genuinely-unknown name is the only way to reach this
-                            // arm — no double-report. Only generic enums have
-                            // declared type parameters to be "not one of", so the
-                            // diagnostic is gated on that, mirroring
-                            // `FnUnknownTypeParam`'s generic-only gating; a
-                            // non-generic enum's unknown payload type stays silent
-                            // (unchanged pre-existing behavior).
+                            // arm — no double-report. A generic enum's message
+                            // also names its declared type parameters, mirroring
+                            // `FnUnknownTypeParam`; a non-generic enum's reads as
+                            // a `param` type's does (`entity.rs`), so a payload
+                            // field naming a direct import's non-pub enum is
+                            // rejected with the same `unresolved type` text.
                             //
-                            // Amendment note (reviewer_comprehensive robustness
-                            // finding): the `_ => None` arm above also lets
-                            // non-`Named` `type_expr` shapes reach here — a
-                            // `Function` type with an unresolvable param/return
-                            // (`(Bad) -> T`) or a `DimensionalOp` (`Length / Time`)
-                            // that fails to resolve. The message below reads
-                            // slightly loosely for those ("type '(Bad) -> T' ...
-                            // is not a declared type parameter or a known type"),
-                            // since they are compound types rather than a single
-                            // unresolved identifier. Accepted as a low-value edge
-                            // case: emitting this diagnostic is still strictly
-                            // better than the prior silent `Type::Error`, and
-                            // restricting the code/message to the `Named` case
-                            // would leave those shapes silent again inside a
-                            // generic enum, which is a worse outcome.
-                            if !type_param_names.is_empty() {
-                                ctx.diagnostics.push(
-                                    Diagnostic::error(format!(
-                                        "type '{}' in variant '{}' of generic enum '{}' is not a declared type parameter or a known type",
-                                        type_expr, v.name, enum_decl.name
-                                    ))
-                                    .with_code(DiagnosticCode::EnumUnknownTypeParam)
-                                    .with_label(DiagnosticLabel::new(
-                                        type_expr.span,
-                                        "unknown type name",
-                                    )),
-                                );
-                            }
+                            // The `_ => None` arm above also lets non-`Named`
+                            // `type_expr` shapes reach here — a `Function` type
+                            // with an unresolvable param/return (`(Bad) -> T`) or
+                            // a `DimensionalOp` (`Length / Time`) that fails to
+                            // resolve — so both messages print the whole type.
+                            let diagnostic = if type_param_names.is_empty() {
+                                Diagnostic::error(format!("unresolved type: {type_expr}"))
+                                    .with_code(DiagnosticCode::UnresolvedType)
+                            } else {
+                                Diagnostic::error(format!(
+                                    "type '{}' in variant '{}' of generic enum '{}' is not a declared type parameter or a known type",
+                                    type_expr, v.name, enum_decl.name
+                                ))
+                                .with_code(DiagnosticCode::EnumUnknownTypeParam)
+                            };
+                            ctx.diagnostics.push(diagnostic.with_label(
+                                DiagnosticLabel::new(type_expr.span, "unknown type name"),
+                            ));
                             Type::Error
                         });
                         resolved.push((field_name.clone(), ty));
@@ -340,4 +329,57 @@ pub(crate) fn build_local_enum_shadow_set(ctx: &CompilationCtx) -> HashSet<Strin
         .map(|e| e.name.clone())
         .filter(|n| !local_structure_names.contains(n.as_str()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{ModulePath, Severity};
+
+    use super::*;
+
+    fn compile_at(path: &str, src: &str, prelude: &[CompiledModule]) -> CompiledModule {
+        let parsed = reify_syntax::parse(src, ModulePath::single(path));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse: {:?}",
+            parsed.errors
+        );
+        crate::compile_with_prelude(&parsed, prelude)
+    }
+
+    /// The type of an importer's payload field `p : Pick`, and the importer's
+    /// Errors, when its one import `hidden` declares `pick_decl`.
+    fn importer_payload_field(pick_decl: &str) -> (Type, Vec<String>) {
+        let hidden = compile_at("hidden", pick_decl, &[]);
+        let entry = compile_at("entry", "enum Mine { V { p: Pick }, N }\n", &[hidden]);
+        let mine = entry
+            .enum_defs
+            .iter()
+            .find(|e| e.name == "Mine")
+            .expect("the importer compiles its own enum");
+        let VariantPayload::Named(fields) = &mine.variants[0].payload else {
+            panic!("variant V has a named payload: {:?}", mine.variants[0]);
+        };
+        let errors = entry
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.message.clone())
+            .collect();
+        (fields[0].1.clone(), errors)
+    }
+
+    #[test]
+    fn a_payload_field_is_typed_by_a_direct_imports_pub_enum() {
+        let (field, errors) = importer_payload_field("pub enum Pick { Left, Right }\n");
+        assert_eq!(field, Type::Enum("Pick".into()));
+        assert!(errors.is_empty(), "no Error expected, got {errors:?}");
+    }
+
+    #[test]
+    fn a_payload_field_naming_a_direct_imports_non_pub_enum_is_unresolved() {
+        let (field, errors) = importer_payload_field("enum Pick { Left, Right }\n");
+        assert_eq!(field, Type::Error);
+        assert_eq!(errors, ["unresolved type: Pick"]);
+    }
 }

@@ -539,10 +539,16 @@ runs against P1's landed net)
   variant-payload enums and `PreludeContext`'s enum seed. A direct import offers its
   `pub` enums and a std module every enum, so a direct import's non-pub enum is unknown
   at D-9's `E.V` (`unresolved name: <E>`) and at a type position (`unresolved type:
-  <E>`), for enums alone. The pin the 2026-11-23 amendment names is inverted and renamed
+  <E>`), for enums alone. A variant-payload field is such a type position: before λ, a
+  non-generic enum's payload type that resolved to nothing became `Type::Error` without
+  a diagnostic, so the narrowing would have surfaced as a silent `undef` field; it now
+  draws the same `unresolved type` Error a `param` type does. The pin the 2026-11-23
+  amendment names is inverted and renamed
   `imported_non_pub_enum_variant_access_is_unresolved`, with
   `imported_non_pub_enum_is_unresolved_at_a_type_position` beside it in
-  `compile_program_tests.rs`. Pins:
+  `compile_program_tests.rs`; the payload-field pin is
+  `a_payload_field_naming_a_direct_imports_non_pub_enum_is_unresolved`, a unit test of
+  `enums_phase.rs`. Pins:
   #10 is `crates/reify-cli/tests/harness_cli/cli_eval_build_multi_file.rs::eval_dispatches_an_imported_pub_function`
   (γ); #11 and #12 are `crates/reify-cli/tests/harness_cli/cli_cross_kind_crossing.rs`
   over `crates/reify-cli/tests/fixtures/multi_file_crossing/`. That test file is a module
