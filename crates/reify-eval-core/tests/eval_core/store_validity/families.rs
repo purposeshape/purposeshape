@@ -240,6 +240,61 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
     }
 }
 
+/// A solve over k whose constraint c0 reads r, a member of the scope d
+/// that a call declares, the call never reading k. r is d's own member, so
+/// no run declared it; it reads k through d's binding "kk", passed along
+/// from the call's binding "y", and d's binding "0", the call's sum plus
+/// the site's offset. So r = 1 + offset + k and c0 = r - 3. Its fault
+/// class: a reader not itself declared by a run, reading a passed-along
+/// binding through a declarer that a run not known to depend declared,
+/// whose declaration no member pins, so the solve is filed nowhere
+/// (contract 6); were it filed, an edit to the sites would not make it
+/// miss. The call adds d's value as an i64, so it answers a wrong type,
+/// which no trial reads: c0 waits only for the call to declare d. The
+/// sites' offset, the candidates of k and the unrelated input vary.
+pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared() -> Family {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    let r = Binding::Declarer(vec![Step::named("call"), child_at(1), Step::named("r")]);
+    let call = toy::call([toy::constant(1)], toy::input("calls")).bind("y", toy::sibling(&["k"]));
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", solve_over("k", &["c0"])),
+            ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            ("call", call),
+            ("c0", toy::cell_over([toy::constant(-3), r])),
+        ]),
+    );
+    let d = toy::scope("d.members").bind("kk", passed("y"));
+    let d_members = toy::members([("r", toy::cell_over([passed("0"), passed("kk")]))]);
+    let sites = |offset| {
+        let site = toy::site(&[1], false, offset, d.clone());
+        Some(toy::input_of(toy::Calls(vec![site])))
+    };
+    Family {
+        name: "a constraint over a binding passed through a child an independent call declared",
+        fixed: vec![members, root, toy::named("d.members", d_members)],
+        varied: vec![
+            varied(
+                "calls",
+                vec![("r = 1 + k", sites(0)), ("r = k - 4", sites(-5))],
+            ),
+            varied(
+                "problem",
+                vec![
+                    ("k in 1..=4", Some(ints(1..=4, 1))),
+                    ("k in 3..=4", Some(ints(3..=4, 1))),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve"), toy::member("call")],
+        never_asked: vec![toy::member("k"), toy::member("c0")],
+        places: Vec::new(),
+        holds: Holds::ASolveNeverFiled,
+    }
+}
+
 /// The members of an instance: a solve over u with u >= 0 and
 /// u + other >= 10, other being the instance's own binding.
 fn instance_members() -> Input {
