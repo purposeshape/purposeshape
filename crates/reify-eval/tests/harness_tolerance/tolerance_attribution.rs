@@ -7,17 +7,29 @@
 //! at its `#precision`. The rule is recorded in
 //! `docs/prds/v0_2/per-purpose-tolerance.md` ("Resolved design decisions").
 //!
-//! Cases A–C read the deflection the engine asks the kernel for, through the
-//! public `tessellate_realizations` seam, so they need no geometry backend.
-//! Case D measures the user-visible consequence on a real OCCT mesh.
+//! Cases A–C and E read the deflection the engine asks the kernel for,
+//! through the public `tessellate_realizations` seam, so they need no
+//! geometry backend. Case D measures the user-visible consequence on a real
+//! OCCT mesh.
 
 use reify_test_support::{MockConstraintChecker, MockGeometryKernel, parse_and_compile};
 
-/// Every deflection `tessellate_realizations` requested from a mock kernel,
-/// plus the engine afterwards (for cache inspection).
-fn requested_deflections(
-    compiled: &reify_compiler::CompiledModule,
-) -> (Vec<f64>, reify_eval::Engine) {
+const SPHERE_REALIZATION: &str = "Sphere#realization[0]";
+
+/// What one `tessellate_realizations` call against a mock kernel did.
+struct Tessellation {
+    /// Every deflection requested from the kernel.
+    deflections: Vec<f64>,
+    /// The entity path of every surface the call returned.
+    surfaced: Vec<String>,
+    /// The engine afterwards, for cache inspection.
+    engine: reify_eval::Engine,
+}
+
+/// Tessellates `compiled` against a recording mock kernel. The mock meshes
+/// every call, so each returned surface must account for exactly one
+/// requested deflection; a realization that surfaced was therefore requested.
+fn tessellate_with_mock(compiled: &reify_compiler::CompiledModule) -> Tessellation {
     let kernel = MockGeometryKernel::new();
     let recorder = kernel.tessellate_tolerances_ref();
     let mut engine = reify_eval::Engine::new(
@@ -26,13 +38,40 @@ fn requested_deflections(
         Some(Box::new(kernel)),
     );
     let _ = engine.eval(compiled);
-    let _ = engine.tessellate_realizations(compiled);
-    let recorded = recorder.lock().unwrap().clone();
+    let result = engine.tessellate_realizations(compiled);
+    let deflections = recorder.lock().unwrap().clone();
+    let surfaced: Vec<String> = result
+        .meshes
+        .iter()
+        .map(|surface| surface.entity_path.clone())
+        .collect();
     assert!(
-        !recorded.is_empty(),
+        !deflections.is_empty(),
         "the module owns geometry, so at least one realization must be tessellated"
     );
-    (recorded, engine)
+    assert_eq!(
+        deflections.len(),
+        surfaced.len(),
+        "each surfaced realization must have been requested from the kernel exactly once; \
+         surfaced {surfaced:?}, requested {deflections:?}"
+    );
+    Tessellation {
+        deflections,
+        surfaced,
+        engine,
+    }
+}
+
+fn assert_sphere_surfaced(tessellation: &Tessellation) {
+    assert!(
+        tessellation
+            .surfaced
+            .iter()
+            .any(|path| path == SPHERE_REALIZATION),
+        "Sphere's own realization must be tessellated, or the deflection checks are \
+         vacuous for it; surfaced: {:?}",
+        tessellation.surfaced
+    );
 }
 
 fn pragma_deflection(compiled: &reify_compiler::CompiledModule) -> f64 {
@@ -57,7 +96,9 @@ structure Sphere {
 "#,
     );
     let precision = pragma_deflection(&compiled);
-    let (recorded, _) = requested_deflections(&compiled);
+    let tessellation = tessellate_with_mock(&compiled);
+    assert_sphere_surfaced(&tessellation);
+    let recorded = &tessellation.deflections;
     assert!(
         recorded.iter().all(|&tol| tol == precision),
         "Sphere's bound is about Peer, so no realization may be meshed at anything \
@@ -76,14 +117,16 @@ structure Sphere {
 }
 "#,
     );
-    let (recorded, engine) = requested_deflections(&compiled);
+    let tessellation = tessellate_with_mock(&compiled);
+    assert_sphere_surfaced(&tessellation);
+    let recorded = &tessellation.deflections;
     assert!(
         recorded.iter().all(|&tol| tol == 1e-3),
         "a bound Sphere declares about itself sets its deflection to the bound (1e-3 m); \
          requested: {recorded:?}"
     );
     assert!(
-        !engine.realization_cache().is_empty(),
+        !tessellation.engine.realization_cache().is_empty(),
         "a self bound is a tolerance contract, so the terminal realization is cached"
     );
 }
@@ -103,11 +146,56 @@ structure SphereCheck {
 "#,
     );
     let precision = pragma_deflection(&compiled);
-    let (recorded, _) = requested_deflections(&compiled);
+    let tessellation = tessellate_with_mock(&compiled);
+    assert_sphere_surfaced(&tessellation);
+    let recorded = &tessellation.deflections;
     assert!(
         recorded.iter().all(|&tol| tol == precision),
         "a checker's bound is an assertion about its subject, not a mesh demand: Sphere \
          stays at #precision ({precision:e} m); requested: {recorded:?}"
+    );
+}
+
+/// The subject filter runs before the min-fold: a structure that declares a
+/// bound about itself AND a tighter one about another structure is meshed at
+/// its own bound, never at the tighter one meant for the other structure.
+#[test]
+fn a_self_bound_does_not_pull_in_a_tighter_bound_about_another_structure() {
+    let compiled = parse_and_compile(
+        r#"
+#precision(0.3mm)
+structure Peer {
+    let r = sphere(10mm)
+}
+structure Sphere {
+    param o : Peer = Peer()
+    constraint RepresentationWithin(self, 1mm)
+    constraint RepresentationWithin(o, 0.01mm)
+    let r = sphere(10mm)
+}
+"#,
+    );
+    let precision = pragma_deflection(&compiled);
+    let self_bound = 1e-3;
+    let tessellation = tessellate_with_mock(&compiled);
+    assert_sphere_surfaced(&tessellation);
+    let recorded = &tessellation.deflections;
+    assert!(
+        recorded.contains(&self_bound),
+        "Sphere is meshed at the bound it declares about itself ({self_bound:e} m); \
+         requested: {recorded:?}"
+    );
+    assert!(
+        recorded.contains(&precision),
+        "Peer declares no bound, so it is meshed at #precision ({precision:e} m); \
+         requested: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .all(|&tol| tol == self_bound || tol == precision),
+        "Sphere's 0.01 mm bound is about Peer, so no realization may be meshed at it; \
+         requested: {recorded:?}"
     );
 }
 
