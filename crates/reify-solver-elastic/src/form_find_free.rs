@@ -2200,15 +2200,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fixed_q_source_admits_the_projection_trial() {
+    fn each_q_source_names_its_projection_policy() {
         let membrane = PrismMembrane::new();
         let guess = perturbed_prism_guess();
         let q = closed_form_combined_q(PrismMembrane::SIGMA);
         let fixed = membrane.problem(&guess, FreeSpec::Explicit(&q));
         let searched = membrane.problem(&guess, FreeSpec::GroupRatios(triplex_group_spec()));
 
-        assert!(QSource::new(&fixed, None).admits_projection_trial());
-        assert!(!QSource::new(&searched, None).admits_projection_trial());
+        assert_eq!(
+            QSource::new(&fixed, None).projection(),
+            Projection::BeforeDescent
+        );
+        assert_eq!(
+            QSource::new(&searched, None).projection(),
+            Projection::AfterStalledDescent
+        );
     }
 
     #[test]
@@ -2301,6 +2307,38 @@ mod tests {
         let next = RelaxStep::new().relax(&problem, &iterate, true);
 
         assert_eq!(next, RelaxStep::new().relax(&problem, &iterate, false));
+    }
+
+    #[test]
+    fn a_stalled_descent_keeps_a_projection_only_if_it_meets_the_stop_test() {
+        let membrane = PrismMembrane::new();
+        let guess = perturbed_prism_guess();
+        let q = closed_form_combined_q(PrismMembrane::SIGMA);
+        let problem = membrane.problem(&guess, FreeSpec::Explicit(&q));
+        let first = CombinedIterate::new(
+            &problem,
+            q.clone(),
+            guess.clone(),
+            membrane.surface_matrix(&guess),
+        );
+        // A zero step makes every backtrack trial the start itself, so the
+        // descent finds no downhill step.
+        let stalled = || RelaxStep { descent_step: 0.0 };
+        let trial = RelaxStep::projection_trial(&problem, &first)
+            .expect("the guess admits a projection trial");
+        assert!(trial.residual <= first.residual);
+        assert!(!meets_stop_test(trial.residual));
+
+        assert_eq!(
+            stalled().relax(&problem, &first, Projection::AfterStalledDescent),
+            first.nodes,
+            "a stalled descent must not keep a projection short of the stop test",
+        );
+        assert_eq!(
+            stalled().relax(&problem, &first, Projection::BeforeDescent),
+            trial.nodes,
+            "projecting before the descent keeps a trial whose residual does not grow",
+        );
     }
 
     /// Drives `guard` through `GEO_STALL_ITERS - 1` iterations that each leave
