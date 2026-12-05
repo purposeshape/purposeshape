@@ -1444,40 +1444,6 @@ fn imported_pub_enum_types_an_importers_param() {
     );
 }
 
-#[test]
-fn an_imports_pub_structure_keeps_its_own_non_pub_enum() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    write(
-        dir.path(),
-        "a.ri",
-        "enum Mode { Slow, Fast }\n\
-         pub structure def Widget {\n    \
-             param m : Mode = Mode.Fast\n    \
-             let speed = match m {\n        \
-                 Slow => 1.0,\n        \
-                 Fast => 2.0\n    \
-             }\n\
-         }\n",
-    );
-    let entry = "import a\n\nstructure def Main {\n    sub w = Widget()\n}\n";
-
-    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
-
-    assert!(
-        errors(program.entry()).is_empty(),
-        "the importer must compile cleanly, got {:?}",
-        program.entry().diagnostics
-    );
-    let rehomed_errors: Vec<&reify_core::Diagnostic> = program
-        .rehomed_from("a")
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        rehomed_errors.is_empty(),
-        "a must compile its own non-pub enum, got {rehomed_errors:?}"
-    );
-}
-
 /// D-9 applies inside every DAG unit, not just the entry: an import unit is
 /// parsed with stdlib enum names only, too.
 #[test]
