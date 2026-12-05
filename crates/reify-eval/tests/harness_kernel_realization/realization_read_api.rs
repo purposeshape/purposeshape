@@ -18,18 +18,19 @@
 //!     `snapshot().graph.realizations` → dispatch REAL openvdb SDF through
 //!     shell_extract → mid-surface reflects real box geometry.
 //!   * Invalidation: param edit → new `content_hash` → new cache key.
+//!   * γ seam through `Engine::build`: build a `.ri` whose `@optimized`
+//!     consumer demands a VolumeMesh of its body arg on hermetic kernels (mock
+//!     BRep kernel as occt, `VolumeMeshProducerKernel` as gmsh), and read the
+//!     realized VolumeMesh — or its honest absence — at the probe.
 //!
 //! ## Honesty note
 //!
-//! The crate-private β→γ projection seam (`build_compute_realization_inputs`,
-//! `project_realization_read_handle`, `realize_solid_sdf` — all `pub(crate)`;
-//! `realization_handles`, `realization_projection_store` — private fields) is
-//! exhaustively **in-crate tested** in `src/realization_read_gamma.rs` and
-//! `src/realization_content.rs`. Full user-level
-//! `Value::GeometryHandle → realization_inputs` routing completes in task 4091.
-//!
-//! η tests only the externally-observable slice of the §8 contract and bridges
-//! the two e2e halves at engine-API level (not the crate-private projection seam).
+//! The per-repr projection arms behind the crate-private β→γ seam
+//! (`project_realization_read_handle`, `realize_solid_sdf`) are unit-tested in
+//! `src/realization_content.rs`. The user-level
+//! `Value::GeometryHandle → realization_inputs` route is driven end to end
+//! through `Engine::build` by this file's γ-seam section on hermetic kernels,
+//! and with real OCCT + gmsh by `tests/volume_mesh_realization_e2e.rs`.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -123,9 +124,9 @@ fn dispatch_probe(engine: &Engine, handles: &[RealizationReadHandle]) -> Vec<Rea
 
 /// Canonical single-P1-tet [`VolumeMesh`] fixture.
 ///
-/// Matches `src/realization_read_gamma.rs::make_volume_mesh` — 4 vertices, one
-/// tetrahedron with `tet_indices = [0,1,2,3]`, `element_order = P1`,
-/// `normals = None`.
+/// Matches `src/realization_read_test_support.rs::make_volume_mesh` — 4
+/// vertices, one tetrahedron with `tet_indices = [0,1,2,3]`,
+/// `element_order = P1`, `normals = None`.
 fn make_volume_mesh() -> VolumeMesh {
     VolumeMesh {
         vertices: vec![
