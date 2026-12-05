@@ -4,7 +4,9 @@
 //! undef-cause sink attached — and checks that an operator which refuses
 //! fully determined inputs yields `Value::Undef` together with exactly one
 //! `UndefCause::OpContractFailed { code: OpContractViolation }`. The negative
-//! controls give valid inputs and expect a determined value and an empty sink.
+//! controls give valid inputs and expect a determined value and an empty sink,
+//! or let a lambda body or match arm produce the Undef and expect an empty sink:
+//! that Undef is propagated, never a refusal.
 //!
 //! Calls are built with `std_call` and a placeholder `Real` result type: the
 //! intercepts dispatch on the bare name and never read the result type.
@@ -54,6 +56,14 @@ fn assert_determined_without_cause(label: &str, value: &Value, causes: &[UndefCa
         !value.is_undef(),
         "{label}: expected a determined value, got Undef"
     );
+    assert!(
+        causes.is_empty(),
+        "{label}: expected an empty sink, got {causes:?}"
+    );
+}
+
+fn assert_undef_without_cause(label: &str, value: &Value, causes: &[UndefCause]) {
+    assert!(value.is_undef(), "{label}: expected Undef, got {value:?}");
     assert!(
         causes.is_empty(),
         "{label}: expected an empty sink, got {causes:?}"
@@ -248,13 +258,20 @@ fn von_mises_of_a_valid_stress_field_records_no_cause() {
 
 // ── Eval-time refusals in `sample` and `match` ───────────────────────────────
 
-/// `match <discriminant> { _ => 0 }`.
-fn match_with_wildcard_arm(discriminant: CompiledExpr) -> CompiledExpr {
+/// `match <discriminant> { _ => <body> }`.
+fn match_with_wildcard_arm(discriminant: CompiledExpr, body: Value) -> CompiledExpr {
     let arm = CompiledMatchArm {
         patterns: vec![CompiledPattern::Wildcard],
-        body: CompiledExpr::literal(Value::Int(0), Type::Int),
+        body: CompiledExpr::literal(body, Type::Int),
     };
     CompiledExpr::match_expr(discriminant, vec![arm], Type::Int)
+}
+
+fn enum_literal() -> CompiledExpr {
+    CompiledExpr::literal(
+        Value::enum_unit("Shape", "Point"),
+        Type::Enum("Shape".to_string()),
+    )
 }
 
 #[test]
@@ -275,7 +292,8 @@ fn sample_of_a_field_with_an_unrecognised_lambda_slot_records_one_cause() {
 #[test]
 fn match_on_a_non_enum_discriminant_records_one_cause() {
     let discriminant = CompiledExpr::literal(Value::Int(3), Type::Int);
-    let (value, causes) = eval_with_cause_sink(&match_with_wildcard_arm(discriminant));
+    let expr = match_with_wildcard_arm(discriminant, Value::Int(0));
+    let (value, causes) = eval_with_cause_sink(&expr);
     assert_one_op_contract_cause("match on Int", &value, &causes);
 }
 
@@ -293,13 +311,29 @@ fn sample_of_a_valid_field_records_no_cause() {
 
 #[test]
 fn match_on_an_enum_discriminant_records_no_cause() {
-    let discriminant = CompiledExpr::literal(
-        Value::enum_unit("Shape", "Point"),
-        Type::Enum("Shape".to_string()),
-    );
-    let (value, causes) = eval_with_cause_sink(&match_with_wildcard_arm(discriminant));
+    let expr = match_with_wildcard_arm(enum_literal(), Value::Int(0));
+    let (value, causes) = eval_with_cause_sink(&expr);
     assert_eq!(value, Value::Int(0));
     assert_determined_without_cause("match on enum", &value, &causes);
+}
+
+#[test]
+fn sampling_a_field_whose_lambda_body_is_undef_records_no_cause() {
+    let field = analytical_field(
+        real(),
+        real(),
+        constant_lambda(&["x"], Value::Undef, real()),
+    );
+    let expr = std_call("sample", vec![field, real_literal(2.5)], real());
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_undef_without_cause("sample(x -> undef)", &value, &causes);
+}
+
+#[test]
+fn match_whose_selected_arm_is_undef_records_no_cause() {
+    let expr = match_with_wildcard_arm(enum_literal(), Value::Undef);
+    let (value, causes) = eval_with_cause_sink(&expr);
+    assert_undef_without_cause("match on enum { _ => undef }", &value, &causes);
 }
 
 // ── At-point refusals inside derived-field sampling ──────────────────────────
@@ -390,4 +424,13 @@ fn sampling_the_gradient_of_a_matching_arity_lambda_records_no_cause() {
         "expected a Vector, got {value:?}"
     );
     assert_determined_without_cause("sample(gradient(x + y + z))", &value, &causes);
+}
+
+#[test]
+fn sampling_the_gradient_of_a_lambda_whose_body_is_undef_records_no_cause() {
+    let lambda = constant_lambda(&["x", "y", "z"], Value::Undef, real());
+    let field = derived_field("gradient", analytical_field(point3(), real(), lambda));
+    let (value, causes) =
+        eval_with_cause_sink(&std_call("sample", vec![field, point_literal()], real()));
+    assert_undef_without_cause("sample(gradient((x, y, z) -> undef))", &value, &causes);
 }
