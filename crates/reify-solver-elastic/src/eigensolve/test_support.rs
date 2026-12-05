@@ -19,20 +19,26 @@ use faer::sparse::{SparseRowMat, Triplet};
 /// `n > 64` is the threshold above which [`super::routes_to_dense_fallback`]
 /// is false and the real Lanczos path runs.
 pub fn laplacian_pencil(n: usize) -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let mut k_trips = Vec::with_capacity(3 * n - 2);
+    (second_difference(n, 2.0), identity(n))
+}
+
+/// The `n`-DOF 1-D second-difference operator: off-diagonal −1, diagonal 2
+/// inside and `end_diagonal` at both ends. The boundary condition is the only
+/// thing the Laplacians in this module differ by.
+fn second_difference(n: usize, end_diagonal: f64) -> SparseRowMat<usize, f64> {
+    let mut trips = Vec::with_capacity(3 * n - 2);
     for i in 0..n {
-        k_trips.push(Triplet::new(i, i, 2.0));
+        let at_end = i == 0 || i + 1 == n;
+        let diagonal = if at_end { end_diagonal } else { 2.0 };
+        trips.push(Triplet::new(i, i, diagonal));
         if i > 0 {
-            k_trips.push(Triplet::new(i, i - 1, -1.0));
+            trips.push(Triplet::new(i, i - 1, -1.0));
         }
         if i + 1 < n {
-            k_trips.push(Triplet::new(i, i + 1, -1.0));
+            trips.push(Triplet::new(i, i + 1, -1.0));
         }
     }
-    (
-        SparseRowMat::try_new_from_triplets(n, n, &k_trips).unwrap(),
-        identity(n),
-    )
+    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
 }
 
 /// `I` (`n`×`n`), as a sparse row matrix.
@@ -102,16 +108,5 @@ pub fn indefinite_b_pencil(n: usize) -> (SparseRowMat<usize, f64>, SparseRowMat<
 /// off-diagonal −1. SINGULAR — its null vector is the constant, so λ = 0 is
 /// an exact eigenvalue of any pencil it heads.
 pub fn neumann_laplacian(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        let diagonal = if i == 0 || i + 1 == n { 1.0 } else { 2.0 };
-        trips.push(Triplet::new(i, i, diagonal));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
+    second_difference(n, 1.0)
 }

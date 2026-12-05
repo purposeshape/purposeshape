@@ -195,23 +195,13 @@ fn fixture_d_spectrum() -> [f64; 5] {
 /// positive semi-definite, so no closed form is claimed for the pencil and none
 /// is needed: this fixture's only job is the pattern difference.
 fn fixture_e() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let n = 80usize;
-    let mut k_trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        k_trips.push(Triplet::new(i, i, 2.0));
-        if i > 0 {
-            k_trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            k_trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
+    let (k, _) = fixture_c();
+    let n = k.nrows();
     let mut b_trips: Vec<Triplet<usize, usize, f64>> =
         (0..n).map(|i| Triplet::new(i, i, 1.0)).collect();
     // The two off-pattern entries: present in B, absent from K.
     b_trips.push(Triplet::new(0, n - 1, 1.0));
     b_trips.push(Triplet::new(n - 1, 0, 1.0));
-    let k = SparseRowMat::try_new_from_triplets(n, n, &k_trips).unwrap();
     let b = SparseRowMat::try_new_from_triplets(n, n, &b_trips).unwrap();
     (k, b)
 }
