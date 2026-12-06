@@ -44,6 +44,35 @@ mechanism.
 - A defect in the old engine that a user can see is still worth a task: its
   record is what the new engine's tests are written from. File it held.
 
+## When a held task is released
+
+The new core comes first. Beside it, work of lasting value goes ahead where
+that is cheap, and a small edit to the held files is tolerated where such
+work entails it (project owner, 2026-12-06). Apply this in order:
+
+1. A task of the new core, or one that a new-core task needs, is never held.
+2. The task's substance must survive the switch: its value is in kept code,
+   and the new core's design has neither replaced the thing nor ruled it out.
+   A small diff in the held files does not make a task kept-code work. If the
+   substance does not survive, the task stays held.
+3. Its edit to the held files must be entailed and small. Entailed: the
+   kept change does not compile, or has no effect anyone can observe, without
+   it. Small: it follows a type, adapts a call site or adds a registration
+   arm, and adds no state, pass, change of evaluation order or new function
+   carrying logic. About 25 code lines is the guide, not a gate. Then the
+   whole task is released.
+4. Where the held part is larger, the task is split only when the kept part
+   is worth a merge of its own: about 500 lines or more of new work, coherent
+   and testable in isolation, and still relevant on the new core. Merges are
+   limited by verify throughput, at about the same cost for every task, so a
+   small kept part is poor value. If any of the three is in doubt, the whole
+   task stays held.
+5. A branch far behind main counts as cost, not as progress. A released task
+   runs at low priority and never ahead of a new-core task.
+
+A hold question is put to the project owner with a recommendation under this
+test. The release itself stays the owner's, by name (below).
+
 ## Holding and releasing one task
 
 A task is held by an ordinary dependency edge on #10510, which never
