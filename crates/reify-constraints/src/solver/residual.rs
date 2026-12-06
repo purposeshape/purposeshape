@@ -15,7 +15,7 @@ use crate::trial::ctx_with;
 /// of the pre-solve refutation (`Walk::refute_by_contraction` in derive.rs).
 /// It is no acceptance slack: an order row is accepted exactly, as the
 /// checker compares, and an equality row by the toleranced `==` verdict
-/// (`reify_expr::eval_eq`, i.e. `reify_core::scalar_tolerance`; task #6653).
+/// (`reify_expr::eval_comparison`, i.e. `reify_core::scalar_tolerance`; task #6653).
 pub(super) const FEASIBILITY_THRESHOLD: f64 = 1e-12;
 
 // `NM_SD_TOLERANCE` guarantees only that a converged residual reaches
@@ -523,6 +523,14 @@ mod tests {
             cell("x")
         }
 
+        fn mode() -> CompiledExpr {
+            CompiledExpr::value_ref(ValueCellId::new("P", "mode"), Type::Enum("Mode".into()))
+        }
+
+        fn mode_lit(variant: &str) -> CompiledExpr {
+            lit(Value::enum_unit("Mode", variant))
+        }
+
         fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
             CompiledExpr::binop(op, left, right, Type::Bool)
         }
@@ -678,6 +686,16 @@ mod tests {
                         lit(Value::String("b".into())),
                     ),
                     ValueMap::new(),
+                ),
+                (
+                    "mode == Mode.A with mode undef",
+                    cmp(BinOp::Eq, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
+                (
+                    "mode != Mode.A with mode undef",
+                    cmp(BinOp::Ne, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
                 ),
             ]
         }
@@ -878,6 +896,16 @@ mod tests {
                     cmp(BinOp::Eq, x(), len_lit(ONE_MM)),
                     cells(&[("x", Value::Undef)]),
                 ),
+                (
+                    "mode == Mode.A with mode undef",
+                    cmp(BinOp::Eq, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
+                (
+                    "mode != Mode.A with mode undef",
+                    cmp(BinOp::Ne, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
                 ("an undef literal row", lit(Value::Undef), ValueMap::new()),
             ] {
                 assert_eq!(
@@ -886,6 +914,52 @@ mod tests {
                     "{label}"
                 );
                 assert!(!is_accepted(expr, &values), "{label}");
+            }
+        }
+
+        /// Defect explore:20261206T001352:1: an Undef Enum operand leaves
+        /// undecided every leaf it reaches, as the checker leaves it Undef,
+        /// so a connective around it cannot be accepted at an `x` that fails
+        /// `x > 5mm`. At an `x` that passes it, Kleene absorption decides the
+        /// connective true without the Enum side, for the checker and the
+        /// solver alike: the Undef guard decides nothing on its own.
+        #[test]
+        fn an_undef_enum_operand_decides_no_leaf_it_reaches() {
+            let x_above_5mm = || cmp(BinOp::Gt, x(), len_lit(5.0 * ONE_MM));
+            let connectives = [
+                (
+                    "mode != Mode.Off or x > 5mm",
+                    or(cmp(BinOp::Ne, mode(), mode_lit("Off")), x_above_5mm()),
+                ),
+                (
+                    "mode == Mode.A implies x > 5mm",
+                    cmp(
+                        BinOp::Implies,
+                        cmp(BinOp::Eq, mode(), mode_lit("A")),
+                        x_above_5mm(),
+                    ),
+                ),
+            ];
+            for (x_mm, checker, verdict, accepted) in [
+                (1.0, Value::Undef, LeafVerdict::Undecidable, false),
+                (
+                    6.0,
+                    Value::Bool(true),
+                    LeafVerdict::Satisfied { residual: 0.0 },
+                    true,
+                ),
+            ] {
+                let values = cells(&[("mode", Value::Undef), ("x", length(x_mm * ONE_MM))]);
+                for (label, leaf) in &connectives {
+                    let label = format!("{label} at x = {x_mm}mm");
+                    assert_eq!(
+                        reify_expr::eval_expr(leaf, &ctx_with(&values, &[], None)),
+                        checker,
+                        "{label}: the checker"
+                    );
+                    assert_eq!(verdict_of(leaf.clone(), &values), verdict, "{label}");
+                    assert_eq!(is_accepted(leaf.clone(), &values), accepted, "{label}");
+                }
             }
         }
 

@@ -5257,10 +5257,10 @@ fn dimensions_incomparable(lv: &Value, rv: &Value) -> bool {
 
 /// The language's `==` verdict on two evaluated operands: `Undef` when
 /// [`dimensions_incomparable`] holds. Scalar and Real operands compare through
-/// [`reify_core::scalar_tolerance`]; public so the DimensionalSolver's
-/// equality-row acceptance calls this same function (#6653) instead of
-/// re-deriving the dimension and Int dispatch.
-pub fn eval_eq(lv: &Value, rv: &Value) -> Value {
+/// [`reify_core::scalar_tolerance`]. It is the `==` arm of
+/// [`eval_comparison`], the one public comparison table, which answers an
+/// Undef operand before reaching it.
+pub(crate) fn eval_eq(lv: &Value, rv: &Value) -> Value {
     if dimensions_incomparable(lv, rv) {
         return Value::Undef;
     }
@@ -5317,12 +5317,18 @@ pub(crate) fn eval_ne(lv: &Value, rv: &Value) -> Value {
 
 /// The language's verdict on the comparison `lv op rv` for the six comparison
 /// ops (`==` `!=` `<` `<=` `>` `>=`), `None` for any other op: the one
-/// comparison table, which `eval_binop` routes through. Public so the
-/// DimensionalSolver's acceptance calls the checker's own verdict, as it
-/// calls [`eval_eq`] for equality rows (#6653), instead of re-deriving the
-/// dimension and Enum dispatch.
+/// comparison table. An Undef operand has no verdict, so every caller
+/// (`eval_binop`, the DimensionalSolver's acceptance, the dual path) shares
+/// that guard. Public so the DimensionalSolver's acceptance calls the
+/// checker's own verdict instead of re-deriving the dimension and Enum
+/// dispatch.
 pub fn eval_comparison(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
     let verdict = match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            if lv.is_undef() || rv.is_undef() =>
+        {
+            Value::Undef
+        }
         BinOp::Eq => eval_eq(lv, rv),
         BinOp::Ne => eval_ne(lv, rv),
         BinOp::Lt => eval_cmp(lv, rv, |a, b| a < b),
@@ -6458,6 +6464,15 @@ mod tests {
         assert_eq!(eval_ne(&mm_val(3.0), &mm_val(4.0)), Value::Bool(true));
     }
 
+    const COMPARISON_OPS: [BinOp; 6] = [
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+    ];
+
     #[test]
     fn eval_comparison_is_the_verdict_eval_expr_gives_each_comparison_op() {
         let mass = Value::Scalar {
@@ -6475,18 +6490,14 @@ mod tests {
                 Value::enum_unit("Fit", "Loose"),
                 Value::enum_unit("Fit", "Tight"),
             ),
-        ];
-        let comparison_ops = [
-            BinOp::Eq,
-            BinOp::Ne,
-            BinOp::Lt,
-            BinOp::Le,
-            BinOp::Gt,
-            BinOp::Ge,
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
         ];
         let values = ValueMap::new();
         for (left, right) in &operand_pairs {
-            for op in comparison_ops {
+            for op in COMPARISON_OPS {
                 let expr = CompiledExpr::binop(
                     op,
                     lit(left.clone(), left.infer_type()),
@@ -6516,6 +6527,35 @@ mod tests {
                 None,
                 "{op:?}"
             );
+            assert_eq!(
+                eval_comparison(op, &Value::Undef, &mm_val(3.0)),
+                None,
+                "{op:?} with an undef operand"
+            );
+        }
+    }
+
+    /// Defect explore:20261206T001352:1: an Undef operand has no comparison
+    /// verdict in the one comparison table itself, not only behind
+    /// `eval_binop`'s own guard, so a direct caller (the DimensionalSolver's
+    /// acceptance) cannot read `undef == Mode.A` as false.
+    #[test]
+    fn eval_comparison_has_no_verdict_on_an_undef_operand() {
+        let operand_pairs = [
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
+            (Value::Undef, Value::Bool(true)),
+        ];
+        for (left, right) in &operand_pairs {
+            for op in COMPARISON_OPS {
+                assert_eq!(
+                    eval_comparison(op, left, right),
+                    Some(Value::Undef),
+                    "{left:?} {op:?} {right:?}"
+                );
+            }
         }
     }
 
