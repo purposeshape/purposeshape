@@ -4462,7 +4462,7 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             }),
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Vector3<Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
              Rules 1a/1b make Vector conforming at this arm, so the quantity slots are then \
@@ -4499,7 +4499,7 @@ mod tests {
                 }),
             },
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Matrix<3,3,Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
              the families agree and the arm applies no arity check, so the quantity slot is the \

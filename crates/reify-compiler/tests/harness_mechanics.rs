@@ -17,8 +17,9 @@
 //!
 //! Crate-local: this harness declares the shared `common` helper ONCE, because a
 //! per-member `mod common;` would load the same source repeatedly in one compile unit
-//! (`clippy::duplicate_mod`). Its one consumer, `flexure_dimension_types`, reaches it
-//! as `use crate::common[::…]` — so this unit's `external_lines` charge is that one
+//! (`clippy::duplicate_mod`). Its consumers, `flexure_dimension_types` and
+//! `moment_of_inertia_dimension_types`, reach it as `use crate::common[::…]` — so this
+//! unit's `external_lines` charge is that one
 //! shared `tests/common/mod.rs`, expected rather than stray. The line count itself is
 //! computed by `harness_layout_unit_lines` (tests/infra/harness-layout-lib.sh) and
 //! deliberately not pinned here, where nothing would recompute it.
@@ -64,6 +65,8 @@ mod modal_direction_conformance;
 mod modal_mechanism_compile;
 #[path = "harness_mechanics/modal_options_validation_tests.rs"]
 mod modal_options_validation_tests;
+#[path = "harness_mechanics/moment_of_inertia_dimension_types.rs"]
+mod moment_of_inertia_dimension_types;
 #[path = "harness_mechanics/tensegrity_stdlib_tests.rs"]
 mod tensegrity_stdlib_tests;
 #[path = "harness_mechanics/tots_optimal_ptp_example_tests.rs"]
