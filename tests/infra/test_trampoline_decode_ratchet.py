@@ -47,6 +47,14 @@ CTOR_EQUIVALENT_PLACEHOLDERS = (
 EXCLUSIONS = IR_AND_CTOR_PATH + TEST_ONLY + CTOR_EQUIVALENT_PLACEHOLDERS
 GUI_TEST_ONLY = ("gui/src-tauri/src/tests/",)
 MASS_PROPERTIES_OWNER = "crates/reify-stdlib/src/dynamics/mass_props.rs"
+MODAL_RESULT_OWNER = "crates/reify-eval/src/compute_targets/modal_result.rs"
+# One result-type-literal row per result structure: (slug, structure, the one
+# file whose builder writes its type_name, lowered_by).
+RESULT_TYPE_STRUCTURES = (
+    ("mass-properties", "MassProperties", MASS_PROPERTIES_OWNER, "η #8697"),
+    ("modal-result", "ModalResult", MODAL_RESULT_OWNER, "ζ #8693"),
+    ("mode", "Mode", MODAL_RESULT_OWNER, "ζ #8693"),
+)
 
 REIFY_EVAL_SOURCES = "crates/reify-eval/src/**/*.rs"
 SRC_TEST_ONLY_NAMES = ("*tests.rs", "*test_support*.rs")
@@ -206,6 +214,26 @@ def decoded_param_rows(root):
                  for row_id, param, lowered_by in DECODED_PARAMS)
 
 
+# (row id, structure, owner, lowered_by) for every result-type-literal row.
+RESULT_TYPE_LITERALS = tuple((f"result-type-literal-{slug}", structure, owner, lowered_by)
+                             for slug, structure, owner, lowered_by in RESULT_TYPE_STRUCTURES)
+
+
+def result_type_literal_rows(root):
+    """C3: a result structure's type_name is written only by its owner's builder.
+    The scan drops the test-only trees and every `#[cfg(test)]`-declared
+    `*tests.rs` / `*test_support*.rs` file, which the lexer cannot see."""
+    # One scan for every row: the rows differ only by their owner.
+    production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
+                          SRC_TEST_ONLY_NAMES)
+    return tuple(rcr.Row(row_id=row_id,
+                         construct=result_type_write(structure),
+                         view=rcr.View.STARTS_IN_CODE,
+                         paths=tuple(path for path in production if path != owner),
+                         baseline=0, target=0, lowered_by=lowered_by)
+                 for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
+
+
 def rows(root):
     return (
         rcr.Row(row_id="registry-free-literal",
@@ -232,13 +260,7 @@ def rows(root):
                 view=rcr.View.STARTS_IN_CODE,
                 paths=(RUST_SOURCES, GUI_SOURCES),
                 baseline=0, target=0, lowered_by="δ #8686"),
-        rcr.Row(row_id="result-type-literal-mass-properties",
-                construct=result_type_write("MassProperties"),
-                view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (RUST_SOURCES, GUI_SOURCES),
-                               TEST_ONLY + GUI_TEST_ONLY + (MASS_PROPERTIES_OWNER,)),
-                baseline=0, target=0, lowered_by="η #8697"),
-    ) + decoded_param_rows(root) + (
+    ) + result_type_literal_rows(root) + decoded_param_rows(root) + (
         rcr.Row(row_id="read-scalar-si",
                 construct=READ_SCALAR_SI,
                 view=rcr.View.CODE,
@@ -278,7 +300,8 @@ FIXTURE_LINES = {
     "registry-free-placeholder": "    let id = StructureTypeId(0);",
     "registry-free-gui": "    let id = StructureTypeId(u32::MAX);",
     "registry-meta-by-id": "    let m = registry.meta(data.type_id);",
-    "result-type-literal-mass-properties": '    let v = mint_instance("MassProperties", fields);',
+    **{row_id: f'    let v = mint_instance("{structure}", fields);'
+       for row_id, structure, _, _ in RESULT_TYPE_LITERALS},
     **{row_id: f'    let v = data.fields.get("{param}");' for row_id, param, _ in DECODED_PARAMS},
     "read-scalar-si": "    let x = read_scalar_si(v);",
     "modal-silent-zero": "    let m = masses.get(i).copied().unwrap_or(0.0);",
@@ -300,7 +323,7 @@ def sample_file(row_id):
             "registry-free-placeholder": CTOR_EQUIVALENT_PLACEHOLDERS[-1],
             "registry-free-gui": GUI_FILE,
             "registry-meta-by-id": GUI_FILE,
-            "result-type-literal-mass-properties": PRODUCER,
+            **{row_id: PRODUCER for row_id, _, _, _ in RESULT_TYPE_LITERALS},
             **{row_id: EVAL_TRAMPOLINE for row_id, _, _ in DECODED_PARAMS},
             "read-scalar-si": MODAL_OPS,
             "modal-silent-zero": MODAL_OPS,
@@ -310,8 +333,8 @@ def sample_file(row_id):
 
 def write_clean_twin(root):
     """Every row's scope, holding exactly `baseline` samples per row."""
-    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, EVAL_TRAMPOLINE, SHELL_EXTRACT,
-                 SHELL_EXTRACT_PHASE_DIAGNOSTICS)
+    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER, EVAL_TRAMPOLINE,
+                 SHELL_EXTRACT, SHELL_EXTRACT_PHASE_DIAGNOSTICS)
                 + CTOR_EQUIVALENT_PLACEHOLDERS + STDLIB_INPUTS_CONSUMERS):
         write_file(root, rel, rust_fn())
     for row in rows(root):
@@ -441,6 +464,25 @@ def decoded_param_not_counted(param):
               for rel in PARAM_LABEL_ALLOWLIST.get(param, ()))
 
 
+def result_type_literal_not_counted(structure, owner):
+    write = f'let v = mint_instance("{structure}", fields);'
+    return (
+        Case(rust_fn(f'    let is_it = d.type_name == "{structure}";')),
+        Case(rust_fn(f'    let t = Type::StructureRef("{structure}".to_string());')),
+        Case(rust_fn(f'    // type_name: "{structure}"')),
+        Case(rust_fn(f'    let s = r#"type_name: "{structure}""#;')),
+        Case(rust_fn("    match d.type_name.as_str() {",
+                     f'        "{structure}" => true,',
+                     f'        "{structure}" | "Frame3" => true,',
+                     "        _ => false,",
+                     "    };")),
+        Case(cfg_test_module(write)),
+        Case(rust_fn("    " + write), rel=owner),
+        Case(rust_fn("    " + write), rel=COMPUTE_TARGETS + "modal_result/tests.rs"),
+        Case(rust_fn("    " + write), rel="crates/reify-stdlib/src/trajectory/test_support.rs"),
+    )
+
+
 INLINE_FAILED_NOT_COUNTED = (
     Case(rust_fn("    let failed = matches!(o, ComputeOutcome::Failed { .. });")),
     Case(rust_fn("    if let ComputeOutcome::Failed { diagnostics, .. } = o {",
@@ -476,20 +518,8 @@ NOT_COUNTED = {
         Case(rust_fn("    let m = reg.meta(reg.id_for(&d.type_name)?);")),
         Case(rust_fn("    // registry.meta(data.type_id)")),
     ),
-    "result-type-literal-mass-properties": (
-        Case(rust_fn('    let is_mp = d.type_name == "MassProperties";')),
-        Case(rust_fn('    let t = Type::StructureRef("MassProperties".to_string());')),
-        Case(rust_fn('    // type_name: "MassProperties"')),
-        Case(rust_fn('    let s = r#"type_name: "MassProperties""#;')),
-        Case(rust_fn("    match d.type_name.as_str() {",
-                     '        "MassProperties" => true,',
-                     '        "MassProperties" | "Frame3" => true,',
-                     "        _ => false,",
-                     "    };")),
-        Case(cfg_test_module('let v = mint_instance("MassProperties", fields);')),
-        Case(rust_fn('    let v = mint_instance("MassProperties", fields);'),
-             rel=MASS_PROPERTIES_OWNER),
-    ),
+    **{row_id: result_type_literal_not_counted(structure, owner)
+       for row_id, structure, owner, _ in RESULT_TYPE_LITERALS},
     **{row_id: decoded_param_not_counted(param) for row_id, param, _ in DECODED_PARAMS},
     "read-scalar-si": (
         Case(rust_fn("    // read_scalar_si(v) is gone")),
@@ -532,6 +562,24 @@ REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
     "    let a = StructureTypeId(u32::MAX);",
     "    let b = StructureTypeId( 0 );",
     "    let c = reify_ir::StructureTypeId(0);"))),)
+
+def result_type_literal_counted(structure):
+    return ((3, Case(rust_fn(
+        "    let a = StructureInstanceData {",
+        f'        type_name: "{structure}".to_string(),',
+        "    };",
+        f'    let b = StructureInstanceData::registry_free("{structure}", f);',
+        "    let c = mint_instance(",
+        f'        "{structure}",',
+        "        fields,",
+        "    );"))),
+        (1, Case(rust_fn(
+            "    let d = StructureInstanceData::registry_free(",
+            f'        "{structure}".to_string(),',
+            "        f,",
+            "    );"))),
+    )
+
 
 def decoded_param_counted(param):
     return ((4, Case(rust_fn(
@@ -600,22 +648,8 @@ COUNTED = {
             "    let c = registry.meta(&self.data.type_id);"))),
         (1, Case(rust_fn("    let m = registry.meta(data.type_id);"), rel=PRODUCER)),
     ),
-    "result-type-literal-mass-properties": (
-        (3, Case(rust_fn(
-            "    let a = StructureInstanceData {",
-            '        type_name: "MassProperties".to_string(),',
-            "    };",
-            '    let b = StructureInstanceData::registry_free("MassProperties", f);',
-            "    let c = mint_instance(",
-            '        "MassProperties",',
-            "        fields,",
-            "    );"))),
-        (1, Case(rust_fn(
-            "    let d = StructureInstanceData::registry_free(",
-            '        "MassProperties".to_string(),',
-            "        f,",
-            "    );"))),
-    ),
+    **{row_id: result_type_literal_counted(structure)
+       for row_id, structure, _, _ in RESULT_TYPE_LITERALS},
     **{row_id: decoded_param_counted(param) + DECODED_PARAM_EXTRA_COUNTED.get(row_id, ())
        for row_id, param, _ in DECODED_PARAMS},
     "read-scalar-si": (
@@ -677,8 +711,8 @@ class LiveTree(unittest.TestCase):
 
     def test_every_exclusion_names_a_live_path(self):
         allowlisted = tuple(rel for rels in PARAM_LABEL_ALLOWLIST.values() for rel in rels)
-        for entry in (EXCLUSIONS + GUI_TEST_ONLY + (MASS_PROPERTIES_OWNER, STDLIB_INPUTS)
-                      + allowlisted):
+        owners = tuple(owner for _, _, owner, _ in RESULT_TYPE_STRUCTURES)
+        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS,) + allowlisted):
             with self.subTest(entry):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 

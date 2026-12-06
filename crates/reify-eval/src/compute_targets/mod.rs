@@ -41,6 +41,8 @@ pub mod fea_diagnostics;
 pub mod form_find;
 /// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
 mod load_cases;
+/// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
+pub(crate) mod modal_result;
 pub mod multi_case;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
