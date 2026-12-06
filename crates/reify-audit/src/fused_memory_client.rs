@@ -514,6 +514,12 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         has_old_core_release: is_truthy(metadata.get("old_core_release")),
         has_deferred_watch: is_truthy(metadata.get("deferred_watch")),
         trigger_met: is_truthy(metadata.get("trigger_met")),
+        do_not_complete: metadata.get("do_not_complete") == Some(&Value::Bool(true)),
+        delivered_checks: metadata
+            .get("delivered_checks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
     })
 }
 

@@ -466,6 +466,12 @@ pub struct TaskMetadata {
     /// `metadata.trigger_met` is truthy (Python `bool()`, the scheduler's reading).
     #[serde(default)]
     pub trigger_met: bool,
+    /// `metadata.do_not_complete` is JSON `true` (strict, not `bool()`).
+    #[serde(default)]
+    pub do_not_complete: bool,
+    /// `metadata.delivered_checks`' rows, verbatim; empty when not an array.
+    #[serde(default)]
+    pub delivered_checks: Vec<serde_json::Value>,
 }
 
 /// `metadata.done_provenance` payload as written by reify-orchestrator's
@@ -713,6 +719,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         };
 
         let ctx = AuditContext::new("/tmp/fake-project", &conn, &git, &jc)

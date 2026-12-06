@@ -147,7 +147,8 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Note: --tasks-file must be a JSON array of TaskMetadata objects");
     let _ = writeln!(out, "(all 9 fields required: task_id, status, files, done_provenance,");
     let _ = writeln!(out, " title, prd, consumer_ref, audit_foundation, done_at; optional:");
-    let _ = writeln!(out, " dependencies, has_old_core_release, has_deferred_watch, trigger_met).");
+    let _ = writeln!(out, " dependencies, has_old_core_release, has_deferred_watch, trigger_met,");
+    let _ = writeln!(out, " do_not_complete, delivered_checks).");
 }
 
 // Use std::io::Write trait alias to accept both stdout and stderr.
@@ -2576,6 +2577,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             }
         }
 
