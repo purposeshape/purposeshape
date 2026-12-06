@@ -30,19 +30,21 @@
 
 mod phase_diagnostics;
 
+use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use reify_core::Diagnostic;
 use reify_core::persistent_cache::PersistentlyCacheable;
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan};
 use reify_ir::{
-    FeatureId, GeometryHandleId, KernelHandle, KernelId, OpaqueState, PersistentMap, Role,
-    SampledField, StructureInstanceData, TopologyAttribute, TopologyAttributeTable, Value,
+    FeatureId, GeometryHandleId, KernelHandle, KernelId, ModEntry, OpaqueState, PersistentMap,
+    Role, SampledField, StructureInstanceData, TopologyAttribute, TopologyAttributeTable, Value,
 };
 use reify_shell_extract::{
     MedialOptions, MesherOptions, MidSurfaceAttributes, MidSurfaceEdgeRecord, MidSurfaceMesh,
-    MidSurfaceOptions, PruneOptions, SegmentationOptions, SegmentationResult,
-    ShellExtractionResult, SingleBodyMask, compute_medial_mask, extract_mid_surface,
-    mesh_mid_surface, populate_mid_surface_attributes, prune_branches, segment_regions,
+    MidSurfaceOptions, PruneOptions, RegionClassification, RegionInfo, SegmentationOptions,
+    SegmentationResult, ShellExtractionResult, ShellExtractionResultError, SingleBodyMask,
+    compute_medial_mask, extract_mid_surface, mesh_mid_surface, populate_mid_surface_attributes,
+    prune_branches, segment_regions,
 };
 
 use crate::Engine;
@@ -52,446 +54,777 @@ use crate::compute_targets::stdlib_inputs::{
 use crate::engine_compute::{ComputeFn, ComputeOutcome, RealizationReadHandle};
 use crate::graph::CancellationHandle;
 
-// ── Value-projection helper ──────────────────────────────────────────────────
+// ── ShellExtractionResult ⇄ Value codec ──────────────────────────────────────
+//
+// One encode/decode pair between a `ShellExtractionResult` and the
+// `Value::StructureInstance("ShellExtractionResult")` the compute cache holds.
+// Every value, scalar or record, goes through `ValueCodec`; the structure type
+// names and field keys live once, in `ty` and `field`, and both directions
+// read them.
 
-/// Project a `ShellExtractionResult` into a `Value::StructureInstance`.
-///
-/// The projection is **deterministic**: same inputs → byte-identical output.
-/// This is essential for the in-memory compute-node cache (step-7/8 of task
-/// γ, #3834): after `run_compute_dispatch` the cache entry's content hash
-/// must be stable across re-dispatches.
-///
-/// Determinism is preserved by:
-/// - Iterating `mesh.vertices` / `mesh.triangles` / `mesh.thickness` in index
-///   order (not via `PersistentMap` walk, which is not guaranteed ordered).
-/// - Iterating `segmentation.regions` in their existing index order.
-/// - Leaving the diagnostics list in arrival order (empty on the success path).
-/// - **Projecting `solve_time_ms` as `Value::Int(0)` regardless of the actual
-///   elapsed time**: the measured timing is a non-deterministic side channel
-///   that would produce different content hashes across re-dispatches on the
-///   same inputs, breaking the cache short-circuit contract. The actual timing
-///   is used only for `cost_per_byte` (passed to the LRU heuristic) and is
-///   NOT folded into the projected `Value`. Consumers that need the timing for
-///   display should read it from `ShellExtractionResult.solve_time_ms` directly
-///   rather than from the cached `Value`.
-///
-/// PRD §5 cache-key composition forward link: `shell-extract-engine-bridge.md §5`.
-pub(crate) fn shell_extraction_result_to_value(result: &reify_shell_extract::ShellExtractionResult) -> Value {
-    // ── mid_surface ─────────────────────────────────────────────────────────
-    let vertices_value = Value::List(
-        result
-            .mid_surface
-            .vertices
-            .iter()
-            .map(|v| Value::List(v.iter().copied().map(Value::Real).collect::<Vec<_>>()))
-            .collect::<Vec<_>>(),
-    );
-    let triangles_value = Value::List(
-        result
-            .mid_surface
-            .triangles
-            .iter()
-            .map(|t| Value::List(t.iter().map(|&i| Value::Int(i as i64)).collect::<Vec<_>>()))
-            .collect::<Vec<_>>(),
-    );
-    let thickness_value = Value::List(
-        result
-            .mid_surface
-            .thickness
-            .iter()
-            .copied()
-            .map(Value::Real)
-            .collect::<Vec<_>>(),
-    );
-    let mut mid_surface_fields = PersistentMap::default();
-    mid_surface_fields.insert("vertices".to_string(), vertices_value);
-    mid_surface_fields.insert("triangles".to_string(), triangles_value);
-    mid_surface_fields.insert("thickness".to_string(), thickness_value);
-    let mid_surface_value = Value::StructureInstance(Box::new(
-        StructureInstanceData::registry_free("MidSurfaceMesh", mid_surface_fields),
-    ));
+/// Structure and enum type names of the encoded `Value`.
+mod ty {
+    pub(super) const RESULT: &str = "ShellExtractionResult";
+    pub(super) const MID_SURFACE: &str = "MidSurfaceMesh";
+    pub(super) const SEGMENTATION: &str = "SegmentationResult";
+    pub(super) const REGION: &str = "RegionInfo";
+    pub(super) const NAMING: &str = "MidSurfaceAttributes";
+    pub(super) const FACE_RECORD: &str = "MidSurfaceFaceRecord";
+    pub(super) const EDGE_RECORD: &str = "MidSurfaceEdgeRecord";
+    pub(super) const MOD_ENTRY: &str = "ModEntry";
+    pub(super) const DIAGNOSTIC: &str = "Diagnostic";
+    pub(super) const DIAGNOSTIC_LABEL: &str = "DiagnosticLabel";
+    pub(super) const REGION_CLASSIFICATION: &str = "RegionClassification";
+    pub(super) const SEVERITY: &str = "Severity";
+    pub(super) const DIAGNOSTIC_CODE: &str = "DiagnosticCode";
+}
 
-    // ── segmentation ─────────────────────────────────────────────────────────
-    // Iterate regions in index order to preserve determinism.
-    let regions_value = Value::List(
-        result
-            .segmentation
-            .regions
-            .iter()
-            .map(|r| {
-                let mut rf = PersistentMap::default();
-                rf.insert(
-                    "classification".to_string(),
-                    Value::String(format!("{:?}", r.classification)),
-                );
-                rf.insert("voxel_count".to_string(), Value::Int(r.voxels.len() as i64));
-                Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-                    "RegionInfo",
-                    rf,
-                )))
+/// Field keys of the encoded `Value`'s structures.
+mod field {
+    pub(super) const MID_SURFACE: &str = "mid_surface";
+    pub(super) const SEGMENTATION: &str = "segmentation";
+    pub(super) const NAMING: &str = "naming";
+    pub(super) const SOLVE_TIME_MS: &str = "solve_time_ms";
+    pub(super) const DIAGNOSTICS: &str = "diagnostics";
+    pub(super) const VERTICES: &str = "vertices";
+    pub(super) const TRIANGLES: &str = "triangles";
+    pub(super) const THICKNESS: &str = "thickness";
+    pub(super) const REGIONS: &str = "regions";
+    pub(super) const VERTEX_LABELS: &str = "vertex_labels";
+    pub(super) const TRIANGLE_LABELS: &str = "triangle_labels";
+    pub(super) const LABEL: &str = "label";
+    pub(super) const VOXELS: &str = "voxels";
+    pub(super) const MEAN_THICKNESS: &str = "mean_thickness";
+    pub(super) const EXTENT: &str = "extent";
+    pub(super) const THICKNESS_EXTENT_RATIO: &str = "thickness_extent_ratio";
+    pub(super) const CLASSIFICATION: &str = "classification";
+    pub(super) const FACE_COUNT: &str = "face_count";
+    pub(super) const EDGE_COUNT: &str = "edge_count";
+    pub(super) const FACE_RECORDS: &str = "face_records";
+    pub(super) const EDGES: &str = "edges";
+    pub(super) const FEATURE_ID: &str = "feature_id";
+    pub(super) const LOCAL_INDEX: &str = "local_index";
+    pub(super) const USER_LABEL: &str = "user_label";
+    pub(super) const MOD_HISTORY: &str = "mod_history";
+    pub(super) const REGION_PAIR: &str = "region_pair";
+    pub(super) const SPLITTING_FEATURE_ID: &str = "splitting_feature_id";
+    pub(super) const SPLIT_INDEX: &str = "split_index";
+    pub(super) const SEVERITY: &str = "severity";
+    pub(super) const MESSAGE: &str = "message";
+    pub(super) const LABELS: &str = "labels";
+    pub(super) const CODE: &str = "code";
+    pub(super) const CANDIDATES: &str = "candidates";
+    pub(super) const START: &str = "start";
+    pub(super) const END: &str = "end";
+}
+
+/// Why a `Value` is not the encoding of a `ShellExtractionResult`.
+#[derive(Debug)]
+struct ShellValueDecodeError {
+    /// Innermost step first: steps are pushed while the error unwinds.
+    path: Vec<PathStep>,
+    problem: Problem,
+}
+
+#[derive(Debug)]
+enum PathStep {
+    Field(&'static str),
+    Index(usize),
+}
+
+#[derive(Debug)]
+enum Problem {
+    Missing,
+    WrongKind {
+        expected: &'static str,
+        found: String,
+    },
+    OutOfRange {
+        expected: &'static str,
+        found: i64,
+    },
+    WrongArity {
+        expected: usize,
+        found: usize,
+    },
+    UnknownName {
+        kind: &'static str,
+        name: String,
+    },
+    CountMismatch {
+        stated: usize,
+        actual: usize,
+    },
+    InvalidResult(ShellExtractionResultError),
+}
+
+type Decoded<T> = Result<T, ShellValueDecodeError>;
+
+impl ShellValueDecodeError {
+    fn at_field(mut self, name: &'static str) -> Self {
+        self.path.push(PathStep::Field(name));
+        self
+    }
+
+    fn at_index(mut self, index: usize) -> Self {
+        self.path.push(PathStep::Index(index));
+        self
+    }
+}
+
+impl From<Problem> for ShellValueDecodeError {
+    fn from(problem: Problem) -> Self {
+        Self {
+            path: vec![],
+            problem,
+        }
+    }
+}
+
+impl fmt::Display for ShellValueDecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (position, step) in self.path.iter().rev().enumerate() {
+            match step {
+                PathStep::Field(name) if position == 0 => f.write_str(name)?,
+                PathStep::Field(name) => write!(f, ".{name}")?,
+                PathStep::Index(index) => write!(f, "[{index}]")?,
+            }
+        }
+        write!(f, ": {}", self.problem)
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::Missing => f.write_str("field is missing"),
+            Problem::WrongKind { expected, found } => {
+                write!(f, "expected {expected}, found {found}")
+            }
+            Problem::OutOfRange { expected, found } => {
+                write!(f, "{found} is out of range for {expected}")
+            }
+            Problem::WrongArity { expected, found } => {
+                write!(f, "expected {expected} elements, found {found}")
+            }
+            Problem::UnknownName { kind, name } => write!(f, "unknown {kind} `{name}`"),
+            Problem::CountMismatch { stated, actual } => {
+                write!(f, "states {stated} records but lists {actual}")
+            }
+            Problem::InvalidResult(error) => error.fmt(f),
+        }
+    }
+}
+
+fn wrong_kind(expected: &'static str, found: &Value) -> ShellValueDecodeError {
+    let found = match found {
+        Value::StructureInstance(data) => data.type_name.clone(),
+        other => other.kind_name().to_string(),
+    };
+    Problem::WrongKind { expected, found }.into()
+}
+
+fn unknown_name(kind: &'static str, name: &str) -> ShellValueDecodeError {
+    Problem::UnknownName {
+        kind,
+        name: name.to_string(),
+    }
+    .into()
+}
+
+/// A type with one `Value` encoding and the strict decode of it.
+trait ValueCodec: Sized {
+    fn to_value(&self) -> Value;
+    fn from_value(value: &Value) -> Decoded<Self>;
+}
+
+impl ValueCodec for f64 {
+    fn to_value(&self) -> Value {
+        Value::Real(*self)
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        match value {
+            Value::Real(real) => Ok(*real),
+            other => Err(wrong_kind("Real", other)),
+        }
+    }
+}
+
+/// Integers are `Value::Int`; decode range-checks and never wraps.
+macro_rules! int_codec {
+    ($($int:ty),+) => {$(
+        impl ValueCodec for $int {
+            fn to_value(&self) -> Value {
+                // Only a `u64` past `i64::MAX` (292 million years of
+                // milliseconds) saturates.
+                Value::Int(i64::try_from(*self).unwrap_or(i64::MAX))
+            }
+
+            fn from_value(value: &Value) -> Decoded<Self> {
+                match value {
+                    Value::Int(int) => <$int>::try_from(*int).map_err(|_| {
+                        Problem::OutOfRange { expected: stringify!($int), found: *int }.into()
+                    }),
+                    other => Err(wrong_kind("Int", other)),
+                }
+            }
+        }
+    )+};
+}
+
+int_codec!(u32, i32, u64, usize);
+
+impl ValueCodec for String {
+    fn to_value(&self) -> Value {
+        Value::String(self.clone())
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        match value {
+            Value::String(string) => Ok(string.clone()),
+            other => Err(wrong_kind("String", other)),
+        }
+    }
+}
+
+impl ValueCodec for FeatureId {
+    fn to_value(&self) -> Value {
+        Value::Feature(self.clone())
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        match value {
+            Value::Feature(feature_id) => Ok(feature_id.clone()),
+            other => Err(wrong_kind("Feature", other)),
+        }
+    }
+}
+
+impl<T: ValueCodec> ValueCodec for Option<T> {
+    fn to_value(&self) -> Value {
+        Value::Option(self.as_ref().map(|inner| Box::new(inner.to_value())))
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        match value {
+            Value::Option(inner) => inner.as_deref().map(T::from_value).transpose(),
+            other => Err(wrong_kind("Option", other)),
+        }
+    }
+}
+
+fn encode_list<T>(items: &[T], encode: impl Fn(&T) -> Value) -> Value {
+    Value::List(items.iter().map(encode).collect())
+}
+
+fn decode_list<T>(value: &Value, decode: impl Fn(&Value) -> Decoded<T>) -> Decoded<Vec<T>> {
+    let Value::List(items) = value else {
+        return Err(wrong_kind("List", value));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| decode(item).map_err(|error| error.at_index(index)))
+        .collect()
+}
+
+impl<T: ValueCodec> ValueCodec for Vec<T> {
+    fn to_value(&self) -> Value {
+        encode_list(self, T::to_value)
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        decode_list(value, T::from_value)
+    }
+}
+
+/// A fixed-arity row: a list of exactly `N` elements.
+impl<T: ValueCodec, const N: usize> ValueCodec for [T; N] {
+    fn to_value(&self) -> Value {
+        encode_list(self, T::to_value)
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        Vec::<T>::from_value(value)?
+            .try_into()
+            .map_err(|row: Vec<T>| {
+                Problem::WrongArity {
+                    expected: N,
+                    found: row.len(),
+                }
+                .into()
             })
-            .collect::<Vec<_>>(),
-    );
-    let vertex_labels_value = Value::List(
-        result
-            .segmentation
-            .vertex_labels
-            .iter()
-            .map(|&l| Value::Int(l as i64))
-            .collect::<Vec<_>>(),
-    );
-    let triangle_labels_value = Value::List(
-        result
-            .segmentation
-            .triangle_labels
-            .iter()
-            .map(|&l| Value::Int(l as i64))
-            .collect::<Vec<_>>(),
-    );
-    let mut seg_fields = PersistentMap::default();
-    seg_fields.insert("regions".to_string(), regions_value);
-    seg_fields.insert("vertex_labels".to_string(), vertex_labels_value);
-    seg_fields.insert("triangle_labels".to_string(), triangle_labels_value);
-    let segmentation_value = Value::StructureInstance(Box::new(
-        StructureInstanceData::registry_free("SegmentationResult", seg_fields),
-    ));
+    }
+}
 
-    // ── naming ───────────────────────────────────────────────────────────────
-    // ζ task #3596 step-2: project full face_records and edges lists so the
-    // engine-side fold hook (step-6) can reconstruct TopologyAttribute entries
-    // from the cached Value without re-running the producer.
-    //
-    // Each face record carries: feature_id (Feature) + local_index (Int).
-    // Role is implied by the list (face_records → MidSurfaceFace,
-    // edges → MidSurfaceEdge) and is not re-encoded.
-    // Iteration is in index order (deterministic).
-    let face_count = Value::Int(result.naming.face_records.len() as i64);
-    let edge_count = Value::Int(result.naming.edges.len() as i64);
-
-    let face_records_value = Value::List(
-        result
-            .naming
-            .face_records
-            .iter()
-            .map(|attr| {
-                let mut rf = PersistentMap::default();
-                rf.insert(
-                    "feature_id".to_string(),
-                    Value::Feature(attr.feature_id.clone()),
-                );
-                rf.insert(
-                    "local_index".to_string(),
-                    Value::Int(attr.local_index as i64),
-                );
-                Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-                    "MidSurfaceFaceRecord",
-                    rf,
-                )))
-            })
-            .collect::<Vec<_>>(),
-    );
-
-    // Edges: sorted order already guaranteed by populate_mid_surface_attributes
-    // (BTreeSet dedup → ascending (min,max) region-pair order).
-    let edges_value = Value::List(
-        result
-            .naming
-            .edges
-            .iter()
-            .map(|edge| {
-                let mut ef = PersistentMap::default();
-                ef.insert(
-                    "feature_id".to_string(),
-                    Value::Feature(edge.attribute.feature_id.clone()),
-                );
-                ef.insert(
-                    "local_index".to_string(),
-                    Value::Int(edge.attribute.local_index as i64),
-                );
-                Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-                    "MidSurfaceEdgeRecord",
-                    ef,
-                )))
-            })
-            .collect::<Vec<_>>(),
-    );
-
-    let mut naming_fields = PersistentMap::default();
-    naming_fields.insert("face_count".to_string(), face_count);
-    naming_fields.insert("edge_count".to_string(), edge_count);
-    naming_fields.insert("face_records".to_string(), face_records_value);
-    naming_fields.insert("edges".to_string(), edges_value);
-    let naming_value = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-        "MidSurfaceAttributes",
-        naming_fields,
-    )));
-
-    // ── diagnostics list ─────────────────────────────────────────────────────
-    // Arrival order preserved; empty on the success path.
-    let diags_value = Value::List(
-        result
-            .diagnostics
-            .iter()
-            .map(|d| Value::String(format!("{:?}", d.message)))
-            .collect::<Vec<_>>(),
-    );
-
-    // ── top-level StructureInstance ──────────────────────────────────────────
-    let mut fields = PersistentMap::default();
-    fields.insert("mid_surface".to_string(), mid_surface_value);
-    fields.insert("segmentation".to_string(), segmentation_value);
-    fields.insert("naming".to_string(), naming_value);
-    // Project solve_time_ms as 0 rather than the actual measured time.
-    // Rationale: the elapsed time is a non-deterministic measurement that
-    // would produce different content hashes across re-dispatches on the same
-    // inputs, breaking the cache short-circuit contract (see helper rustdoc
-    // and step-8 of task γ, #3834). The actual timing feeds only
-    // `cost_per_byte` and must not perturb the projected Value.
-    fields.insert("solve_time_ms".to_string(), Value::Int(0));
-    fields.insert("diagnostics".to_string(), diags_value);
-
+fn structure<const N: usize>(type_name: &str, fields: [(&'static str, Value); N]) -> Value {
+    let mut map = PersistentMap::default();
+    for (key, value) in fields {
+        map.insert(key.to_string(), value);
+    }
     Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-        "ShellExtractionResult",
-        fields,
+        type_name, map,
     )))
 }
 
-// ── Value-decode helpers for value_to_shell_extraction_result ───────────────
+/// A `StructureInstance` of a checked type name, read field by field.
+struct Record<'a>(&'a StructureInstanceData);
 
-/// Decode a `Value::List` of `Value::Real` elements into `Vec<f64>`.
-/// Returns `None` if `v` is not a `List` or any element is not `Real`.
-fn decode_real_list(v: &Value) -> Option<Vec<f64>> {
-    match v {
-        Value::List(vals) => {
-            let mut out = Vec::with_capacity(vals.len());
-            for val in vals {
-                match val {
-                    Value::Real(r) => out.push(*r),
-                    _ => return None,
-                }
-            }
-            Some(out)
+impl<'a> Record<'a> {
+    fn open(value: &'a Value, type_name: &'static str) -> Decoded<Self> {
+        match value {
+            Value::StructureInstance(data) if data.type_name == type_name => Ok(Self(data)),
+            other => Err(wrong_kind(type_name, other)),
         }
-        _ => None,
+    }
+
+    fn raw(&self, key: &'static str) -> Decoded<&'a Value> {
+        self.0
+            .fields
+            .get(key)
+            .ok_or_else(|| ShellValueDecodeError::from(Problem::Missing).at_field(key))
+    }
+
+    fn field_with<T>(
+        &self,
+        key: &'static str,
+        decode: impl FnOnce(&Value) -> Decoded<T>,
+    ) -> Decoded<T> {
+        decode(self.raw(key)?).map_err(|error| error.at_field(key))
+    }
+
+    fn field<T: ValueCodec>(&self, key: &'static str) -> Decoded<T> {
+        self.field_with(key, T::from_value)
+    }
+
+    fn check_count(&self, key: &'static str, actual: usize) -> Decoded<()> {
+        let stated: usize = self.field(key)?;
+        if stated == actual {
+            Ok(())
+        } else {
+            Err(
+                ShellValueDecodeError::from(Problem::CountMismatch { stated, actual })
+                    .at_field(key),
+            )
+        }
     }
 }
 
-/// Decode a `Value::List` of `Value::Int` elements into `Vec<u32>`.
-/// Returns `None` if `v` is not a `List` or any element is not `Int`.
-fn decode_int_list_as_u32(v: &Value) -> Option<Vec<u32>> {
-    match v {
-        Value::List(vals) => {
-            let mut out = Vec::with_capacity(vals.len());
-            for val in vals {
-                match val {
-                    Value::Int(n) => out.push(*n as u32),
-                    _ => return None,
-                }
-            }
-            Some(out)
-        }
-        _ => None,
+fn enum_value(type_name: &str, variant: &str) -> Value {
+    Value::Enum {
+        type_name: type_name.to_string(),
+        variant: variant.to_string(),
+        payload: vec![],
     }
 }
 
-/// Decode a `Value::List` of 3-element `Value::List<Real>` rows into
-/// `Vec<[f64; 3]>`.  Returns `None` if any row is not exactly 3 `Real`s.
-fn decode_real3_list(v: &Value) -> Option<Vec<[f64; 3]>> {
-    match v {
-        Value::List(rows) => {
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                match row {
-                    Value::List(coords) if coords.len() == 3 => {
-                        let x = match &coords[0] { Value::Real(r) => *r, _ => return None };
-                        let y = match &coords[1] { Value::Real(r) => *r, _ => return None };
-                        let z = match &coords[2] { Value::Real(r) => *r, _ => return None };
-                        out.push([x, y, z]);
-                    }
-                    _ => return None,
-                }
-            }
-            Some(out)
-        }
-        _ => None,
+fn variant_name<'a>(value: &'a Value, type_name: &'static str) -> Decoded<&'a str> {
+    match value {
+        Value::Enum {
+            type_name: found,
+            variant,
+            ..
+        } if found == type_name => Ok(variant),
+        other => Err(wrong_kind(type_name, other)),
     }
 }
 
-/// Decode a `Value::List` of 3-element `Value::List<Int>` rows into
-/// `Vec<[u32; 3]>`.  Returns `None` if any row is not exactly 3 `Int`s.
-fn decode_u32_3_list(v: &Value) -> Option<Vec<[u32; 3]>> {
-    match v {
-        Value::List(rows) => {
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                match row {
-                    Value::List(idxs) if idxs.len() == 3 => {
-                        let a = match &idxs[0] { Value::Int(n) => *n as u32, _ => return None };
-                        let b = match &idxs[1] { Value::Int(n) => *n as u32, _ => return None };
-                        let c = match &idxs[2] { Value::Int(n) => *n as u32, _ => return None };
-                        out.push([a, b, c]);
-                    }
-                    _ => return None,
-                }
-            }
-            Some(out)
-        }
-        _ => None,
+/// Decode an enum value whose variants are named by `name_of`.
+fn decode_named<T: Copy>(
+    value: &Value,
+    type_name: &'static str,
+    variants: &[T],
+    name_of: fn(T) -> &'static str,
+) -> Decoded<T> {
+    let name = variant_name(value, type_name)?;
+    variants
+        .iter()
+        .copied()
+        .find(|&variant| name_of(variant) == name)
+        .ok_or_else(|| unknown_name(type_name, name))
+}
+
+impl ValueCodec for MidSurfaceMesh {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::MID_SURFACE,
+            [
+                (field::VERTICES, self.vertices.to_value()),
+                (field::TRIANGLES, self.triangles.to_value()),
+                (field::THICKNESS, self.thickness.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::MID_SURFACE)?;
+        Ok(Self {
+            vertices: record.field(field::VERTICES)?,
+            triangles: record.field(field::TRIANGLES)?,
+            thickness: record.field(field::THICKNESS)?,
+        })
     }
 }
 
-/// Reconstruct a [`reify_shell_extract::ShellExtractionResult`] from a
-/// `Value::StructureInstance("ShellExtractionResult")` produced by
-/// [`shell_extraction_result_to_value`].
+fn classification_name(classification: RegionClassification) -> &'static str {
+    match classification {
+        RegionClassification::ShellEligible => "ShellEligible",
+        RegionClassification::TetEligible => "TetEligible",
+        RegionClassification::MixedComponentOfBody => "MixedComponentOfBody",
+    }
+}
+
+impl ValueCodec for RegionClassification {
+    fn to_value(&self) -> Value {
+        enum_value(ty::REGION_CLASSIFICATION, classification_name(*self))
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        decode_named(
+            value,
+            ty::REGION_CLASSIFICATION,
+            &[
+                RegionClassification::ShellEligible,
+                RegionClassification::TetEligible,
+                RegionClassification::MixedComponentOfBody,
+            ],
+            classification_name,
+        )
+    }
+}
+
+impl ValueCodec for RegionInfo {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::REGION,
+            [
+                (field::LABEL, self.label.to_value()),
+                (field::VOXELS, self.voxels.to_value()),
+                (field::MEAN_THICKNESS, self.mean_thickness.to_value()),
+                (field::EXTENT, self.extent.to_value()),
+                (
+                    field::THICKNESS_EXTENT_RATIO,
+                    self.thickness_extent_ratio.to_value(),
+                ),
+                (field::CLASSIFICATION, self.classification.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::REGION)?;
+        Ok(Self {
+            label: record.field(field::LABEL)?,
+            voxels: record.field(field::VOXELS)?,
+            mean_thickness: record.field(field::MEAN_THICKNESS)?,
+            extent: record.field(field::EXTENT)?,
+            thickness_extent_ratio: record.field(field::THICKNESS_EXTENT_RATIO)?,
+            classification: record.field(field::CLASSIFICATION)?,
+        })
+    }
+}
+
+impl ValueCodec for SegmentationResult {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::SEGMENTATION,
+            [
+                (field::REGIONS, self.regions.to_value()),
+                (field::VERTEX_LABELS, self.vertex_labels.to_value()),
+                (field::TRIANGLE_LABELS, self.triangle_labels.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::SEGMENTATION)?;
+        Ok(Self {
+            regions: record.field(field::REGIONS)?,
+            vertex_labels: record.field(field::VERTEX_LABELS)?,
+            triangle_labels: record.field(field::TRIANGLE_LABELS)?,
+        })
+    }
+}
+
+impl ValueCodec for ModEntry {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::MOD_ENTRY,
+            [
+                (
+                    field::SPLITTING_FEATURE_ID,
+                    self.splitting_feature_id.to_value(),
+                ),
+                (field::SPLIT_INDEX, self.split_index.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::MOD_ENTRY)?;
+        Ok(Self {
+            splitting_feature_id: record.field(field::SPLITTING_FEATURE_ID)?,
+            split_index: record.field(field::SPLIT_INDEX)?,
+        })
+    }
+}
+
+/// The fields a face record and an edge record share. The role is not one of
+/// them: it is implied by the list the record sits in.
+fn attribute_fields(attribute: &TopologyAttribute) -> [(&'static str, Value); 4] {
+    [
+        (field::FEATURE_ID, attribute.feature_id.to_value()),
+        (field::LOCAL_INDEX, attribute.local_index.to_value()),
+        (field::USER_LABEL, attribute.user_label.to_value()),
+        (field::MOD_HISTORY, attribute.mod_history.to_value()),
+    ]
+}
+
+fn decode_attribute(record: &Record, role: Role) -> Decoded<TopologyAttribute> {
+    Ok(TopologyAttribute {
+        feature_id: record.field(field::FEATURE_ID)?,
+        role,
+        local_index: record.field(field::LOCAL_INDEX)?,
+        user_label: record.field(field::USER_LABEL)?,
+        mod_history: record.field(field::MOD_HISTORY)?,
+    })
+}
+
+fn encode_face_record(attribute: &TopologyAttribute) -> Value {
+    structure(ty::FACE_RECORD, attribute_fields(attribute))
+}
+
+fn decode_face_record(value: &Value) -> Decoded<TopologyAttribute> {
+    decode_attribute(&Record::open(value, ty::FACE_RECORD)?, Role::MidSurfaceFace)
+}
+
+impl ValueCodec for MidSurfaceEdgeRecord {
+    fn to_value(&self) -> Value {
+        let [feature_id, local_index, user_label, mod_history] = attribute_fields(&self.attribute);
+        let (first, second) = self.region_pair;
+        structure(
+            ty::EDGE_RECORD,
+            [
+                feature_id,
+                local_index,
+                user_label,
+                mod_history,
+                (field::REGION_PAIR, [first, second].to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::EDGE_RECORD)?;
+        let [first, second] = record.field(field::REGION_PAIR)?;
+        Ok(Self {
+            attribute: decode_attribute(&record, Role::MidSurfaceEdge)?,
+            region_pair: (first, second),
+        })
+    }
+}
+
+impl ValueCodec for MidSurfaceAttributes {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::NAMING,
+            [
+                (field::FACE_COUNT, self.face_records.len().to_value()),
+                (field::EDGE_COUNT, self.edges.len().to_value()),
+                (
+                    field::FACE_RECORDS,
+                    encode_list(&self.face_records, encode_face_record),
+                ),
+                (field::EDGES, self.edges.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::NAMING)?;
+        let face_records = record.field_with(field::FACE_RECORDS, |records| {
+            decode_list(records, decode_face_record)
+        })?;
+        let edges: Vec<MidSurfaceEdgeRecord> = record.field(field::EDGES)?;
+        record.check_count(field::FACE_COUNT, face_records.len())?;
+        record.check_count(field::EDGE_COUNT, edges.len())?;
+        Ok(Self {
+            face_records,
+            edges,
+        })
+    }
+}
+
+impl ValueCodec for Severity {
+    fn to_value(&self) -> Value {
+        enum_value(ty::SEVERITY, self.as_wire_str())
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        decode_named(
+            value,
+            ty::SEVERITY,
+            &[Severity::Info, Severity::Warning, Severity::Error],
+            Severity::as_wire_str,
+        )
+    }
+}
+
+/// A code's stable name is its serde identifier, as in
+/// `persistent_cache::diagnostics_wire`.
+impl ValueCodec for DiagnosticCode {
+    fn to_value(&self) -> Value {
+        let name = match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => name,
+            other => {
+                // The decode rejects this name, so the entry reads as a miss
+                // rather than as a hit with the wrong code.
+                tracing::warn!(code = ?self, encoded = ?other, "DiagnosticCode has no plain serde name");
+                format!("{self:?}")
+            }
+        };
+        enum_value(ty::DIAGNOSTIC_CODE, &name)
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let name = variant_name(value, ty::DIAGNOSTIC_CODE)?;
+        serde_json::from_value(serde_json::Value::String(name.to_string()))
+            .map_err(|_| unknown_name(ty::DIAGNOSTIC_CODE, name))
+    }
+}
+
+impl ValueCodec for DiagnosticLabel {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::DIAGNOSTIC_LABEL,
+            [
+                (field::START, self.span.start.to_value()),
+                (field::END, self.span.end.to_value()),
+                (field::MESSAGE, self.message.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::DIAGNOSTIC_LABEL)?;
+        Ok(Self {
+            span: SourceSpan {
+                start: record.field(field::START)?,
+                end: record.field(field::END)?,
+            },
+            message: record.field(field::MESSAGE)?,
+        })
+    }
+}
+
+/// `Diagnostic` is `#[non_exhaustive]`, so decode rebuilds it through its
+/// builders.
+impl ValueCodec for Diagnostic {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::DIAGNOSTIC,
+            [
+                (field::SEVERITY, self.severity.to_value()),
+                (field::MESSAGE, self.message.to_value()),
+                (field::LABELS, self.labels.to_value()),
+                (field::CODE, self.code.to_value()),
+                (field::CANDIDATES, self.candidates.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::DIAGNOSTIC)?;
+        let message: String = record.field(field::MESSAGE)?;
+        let diagnostic = match record.field(field::SEVERITY)? {
+            Severity::Info => Diagnostic::info(message),
+            Severity::Warning => Diagnostic::warning(message),
+            Severity::Error => Diagnostic::error(message),
+        };
+        let labels: Vec<DiagnosticLabel> = record.field(field::LABELS)?;
+        let code: Option<DiagnosticCode> = record.field(field::CODE)?;
+        let candidates: Vec<String> = record.field(field::CANDIDATES)?;
+        let diagnostic = labels
+            .into_iter()
+            .fold(diagnostic, Diagnostic::with_label)
+            .with_candidates(candidates);
+        Ok(match code {
+            Some(code) => diagnostic.with_code(code),
+            None => diagnostic,
+        })
+    }
+}
+
+impl ValueCodec for ShellExtractionResult {
+    fn to_value(&self) -> Value {
+        structure(
+            ty::RESULT,
+            [
+                (field::MID_SURFACE, self.mid_surface.to_value()),
+                (field::SEGMENTATION, self.segmentation.to_value()),
+                (field::NAMING, self.naming.to_value()),
+                (field::SOLVE_TIME_MS, self.solve_time_ms.to_value()),
+                (field::DIAGNOSTICS, self.diagnostics.to_value()),
+            ],
+        )
+    }
+
+    fn from_value(value: &Value) -> Decoded<Self> {
+        let record = Record::open(value, ty::RESULT)?;
+        Self::new(
+            record.field(field::MID_SURFACE)?,
+            record.field(field::SEGMENTATION)?,
+            record.field(field::NAMING)?,
+            record.field(field::SOLVE_TIME_MS)?,
+            record.field(field::DIAGNOSTICS)?,
+        )
+        .map_err(|error| Problem::InvalidResult(error).into())
+    }
+}
+
+/// Encode a `ShellExtractionResult` as the `Value` the compute cache holds.
+///
+/// Lossless: [`value_to_shell_extraction_result`] reproduces `result` field
+/// for field. A naming record's `Role` is not encoded; the list it sits in
+/// implies it (`face_records` → `MidSurfaceFace`, `edges` →
+/// `MidSurfaceEdge`), as `populate_mid_surface_attributes` assigns them.
+///
+/// Deterministic: every list keeps the result's own index order, so equal
+/// results encode to equal `Value`s. `solve_time_ms` is carried as given.
+///
+/// `engine_admin::parse_shell_extraction_result` reads the `mid_surface`
+/// (`MidSurfaceMesh`: `vertices` rows of `Real`, `triangles` rows of `Int`)
+/// and `segmentation` (`SegmentationResult.triangle_labels`) shapes; keep them.
+///
+/// PRD §5 cache-key composition forward link: `shell-extract-engine-bridge.md §5`.
+pub(crate) fn shell_extraction_result_to_value(result: &ShellExtractionResult) -> Value {
+    result.to_value()
+}
+
+/// Decode the `Value` [`shell_extraction_result_to_value`] produced.
 ///
 /// This is the **persistent-cache rehydration bridge** for
-/// `"shell-extract::extract"` (task #4071 step-4).  It mirrors
-/// `elastic_result_from_value` in
-/// `crates/reify-eval/src/compute_targets/elastic_static.rs`.
+/// `"shell-extract::extract"` (task #4071); it mirrors `elastic_result_from_value`
+/// in `crates/reify-eval/src/compute_targets/elastic_static.rs`.
 ///
-/// # Lossy fields (defaults applied)
+/// Strict: `None` for a `Value` that is not a faithful encoding — a wrong type
+/// name at any structure level, a missing or mistyped field, a wrong row
+/// arity, an out-of-range integer, an unknown enum or diagnostic-code name, a
+/// `face_count` / `edge_count` that differs from its list, or a result that
+/// breaks the mid-surface length invariant. The reason is logged once at
+/// `warn`. The caller (persistent_lookup / persistent_write) treats `None` as
+/// a miss.
 ///
-/// `shell_extraction_result_to_value` is a **deliberately lossy** projection:
-/// `segmentation.regions` carries only `voxel_count` (not the voxel coordinates),
-/// `diagnostics` are collapsed to Debug strings, and `MidSurfaceEdgeRecord.region_pair`
-/// and `solve_time_ms` are dropped.  This function defaults those fields:
-/// - `segmentation.regions` → `vec![]`
-/// - `diagnostics` → `vec![]`
-/// - `MidSurfaceEdgeRecord.region_pair` → `(0, 0)`
-/// - `solve_time_ms` → `0`
-///
-/// Verified: the only two consumers that read a shell-extract `Value` back are:
-/// - the fold hook (`fold_mid_surface_attributes_into_table`) — reads only
-///   `naming.face_records/edges`
-/// - the GUI populator (`parse_shell_extraction_result`) — reads only
-///   `mid_surface` + `segmentation.triangle_labels`
-///
-/// Both are fully satisfied by the faithfully-recovered fields; no consumer
-/// reads `segmentation.regions` or `diagnostics` from the `Value`.  A disk-cache
-/// HIT therefore serves a functionally-identical `Value` to a cold MISS.
-///
-/// # Backward compatibility — no `Value::String` fallback needed
-///
-/// Both `feature_id` match arms accept only `Value::Feature`.  No
-/// `Value::String` fallback is wired in because the shell-extract `Value` is
-/// content-hash keyed: the content hash of the projected `Value` changed when
-/// `feature_id` switched from `Value::String` (string hash) to
-/// `Value::Feature` (tag 31 + structural bytes).  Any legacy
-/// `String`-encoded entry in a cache therefore has a *different* key and is
-/// re-projected before being read by this consumer — no stale
-/// `Value::String` entry can reach the match arm.
-///
-/// Returns `None` if `v` is not a `StructureInstance("ShellExtractionResult")`
-/// or any required field cannot be decoded.  The caller (persistent_lookup)
-/// treats `None` as a miss and falls through to the trampoline.
-pub(crate) fn value_to_shell_extraction_result(
-    v: &Value,
-) -> Option<reify_shell_extract::ShellExtractionResult> {
-    let outer = match v {
-        Value::StructureInstance(d) if d.type_name == "ShellExtractionResult" => d,
-        _ => return None,
-    };
-
-    // ── mid_surface ─────────────────────────────────────────────────────────
-    let mid_surface_data = match outer.fields.get("mid_surface") {
-        Some(Value::StructureInstance(d)) => d,
-        _ => return None,
-    };
-
-    let vertices = decode_real3_list(mid_surface_data.fields.get("vertices")?)?;
-    let triangles = decode_u32_3_list(mid_surface_data.fields.get("triangles")?)?;
-    let thickness = decode_real_list(mid_surface_data.fields.get("thickness")?)?;
-
-    // ── segmentation ─────────────────────────────────────────────────────────
-    let seg_data = match outer.fields.get("segmentation") {
-        Some(Value::StructureInstance(d)) => d,
-        _ => return None,
-    };
-
-    let vertex_labels = decode_int_list_as_u32(seg_data.fields.get("vertex_labels")?)?;
-    let triangle_labels = decode_int_list_as_u32(seg_data.fields.get("triangle_labels")?)?;
-
-    // ── naming ───────────────────────────────────────────────────────────────
-    let naming_data = match outer.fields.get("naming") {
-        Some(Value::StructureInstance(d)) => d,
-        _ => return None,
-    };
-
-    let face_records: Vec<TopologyAttribute> = match naming_data.fields.get("face_records") {
-        Some(Value::List(recs)) => {
-            let mut out = Vec::with_capacity(recs.len());
-            for rec in recs {
-                let rd = match rec {
-                    Value::StructureInstance(d) => d,
-                    _ => return None,
-                };
-                let feature_id = match rd.fields.get("feature_id") {
-                    Some(Value::Feature(fid)) => fid.clone(),
-                    _ => return None,
-                };
-                let li = match rd.fields.get("local_index") {
-                    Some(Value::Int(n)) => *n as u32,
-                    _ => return None,
-                };
-                out.push(TopologyAttribute {
-                    feature_id,
-                    role: Role::MidSurfaceFace,
-                    local_index: li,
-                    user_label: None,
-                    mod_history: vec![],
-                });
-            }
-            out
-        }
-        _ => return None,
-    };
-
-    let edges: Vec<MidSurfaceEdgeRecord> = match naming_data.fields.get("edges") {
-        Some(Value::List(recs)) => {
-            let mut out = Vec::with_capacity(recs.len());
-            for rec in recs {
-                let rd = match rec {
-                    Value::StructureInstance(d) => d,
-                    _ => return None,
-                };
-                let feature_id = match rd.fields.get("feature_id") {
-                    Some(Value::Feature(fid)) => fid.clone(),
-                    _ => return None,
-                };
-                let li = match rd.fields.get("local_index") {
-                    Some(Value::Int(n)) => *n as u32,
-                    _ => return None,
-                };
-                out.push(MidSurfaceEdgeRecord {
-                    attribute: TopologyAttribute {
-                        feature_id,
-                        role: Role::MidSurfaceEdge,
-                        local_index: li,
-                        user_label: None,
-                        mod_history: vec![],
-                    },
-                    region_pair: (0, 0), // lossy — not stored in Value
-                });
-            }
-            out
-        }
-        _ => return None,
-    };
-
-    // Length invariant: vertices.len() == thickness.len() — holds because both
-    // were faithfully recovered from the same projected Value lists.
-    reify_shell_extract::ShellExtractionResult::new(
-        MidSurfaceMesh { vertices, triangles, thickness },
-        SegmentationResult {
-            regions: vec![], // lossy — not recoverable from Value
-            vertex_labels,
-            triangle_labels,
-        },
-        MidSurfaceAttributes { face_records, edges },
-        0,      // solve_time_ms — projected as 0, lossy
-        vec![], // diagnostics — lossy
-    )
-    .ok()
+/// `feature_id` is read only as `Value::Feature`: the content hash of the
+/// cached `Value` changed when it left `Value::String`, so no legacy
+/// string-encoded entry shares a key with a current one.
+pub(crate) fn value_to_shell_extraction_result(value: &Value) -> Option<ShellExtractionResult> {
+    ShellExtractionResult::from_value(value)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "shell-extract result Value does not decode");
+        })
+        .ok()
 }
 
 // ── Options parsing helper ───────────────────────────────────────────────────
@@ -690,8 +1023,15 @@ pub fn shell_extract_compute_fn(
             // `.max(1)` guards the division on an empty result.
             let uncompressed_bytes = result.uncompressed_byte_size().max(1);
             let cost_per_byte = (result.solve_time_ms as f64) / (uncompressed_bytes as f64);
+            // The measured time differs run to run and feeds only
+            // `cost_per_byte`: the cached Value carries 0, so re-dispatches on
+            // the same inputs keep one content hash.
+            let cached = ShellExtractionResult {
+                solve_time_ms: 0,
+                ..result
+            };
             ComputeOutcome::Completed {
-                result: shell_extraction_result_to_value(&result),
+                result: shell_extraction_result_to_value(&cached),
                 new_warm_state: None,
                 cost_per_byte: Some(cost_per_byte),
                 diagnostics: vec![],
@@ -1108,10 +1448,6 @@ mod tests {
     /// measured `solve_time_ms`. No NaN: the round-trip is compared by
     /// `Debug` rendering, and NaN renders equal only by accident.
     fn fully_populated_result() -> ShellExtractionResult {
-        use reify_core::{DiagnosticCode, DiagnosticLabel, SourceSpan};
-        use reify_ir::ModEntry;
-        use reify_shell_extract::{RegionClassification, RegionInfo};
-
         let parent = FeatureId::realization("Bracket", 0);
         let derived = FeatureId::derived_mid_surface(&parent);
         let mid_surface = MidSurfaceMesh {
