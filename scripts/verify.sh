@@ -1664,21 +1664,17 @@ is_occt_crate() {
 #     driver_parity_auto_ctl.ri (the constant-pinned constructor auto that
 #     `reify check` and `reify build` must report Satisfied, run by
 #     cli_check_driver_parity.rs, task 6693)
+#     dcr_solver_load_dropped_dimensioned.ri (the dimensioned B1 solver scene,
+#     embedded by reify-eval-fea-tests solve_elastic_static_e2e.rs, task 6941;
+#     also read at runtime by reify-cli corpus_no_bare_scalar.rs)
 #   named by a WAIVER TABLE in a compiled test (task 5305): the before-image
-#     fixtures keyed by (file, param) in
+#     fixture keyed by (file, param) in
 #     harness_ctor_conformance_survey/disposition.rs's
-#     CTOR_CONFORMANCE_CORPUS_RESIDUAL — the dcr_* ones
-#     (dcr_load_ctor_dimension_silent.ri,
-#     dcr_material_dimension_silent.ri,
-#     dcr_reader_ctor_dimension_silent.ri,
-#     dcr_shaper_frequency_dimension_silent.ri,
-#     dcr_solver_load_dropped_dimensioned.ri,
-#     dcr_yield_stress_dimension_silent.ri) and
-#     s8_geometry_ctor_conformance_inline.ri.
+#     CTOR_CONFORMANCE_CORPUS_RESIDUAL, s8_geometry_ctor_conformance_inline.ri.
 #     That target compiles the whole tracked corpus and cross-checks each entry
 #     against the warning it excuses, and its gate-resident liveness guard
-#     compiles each file the table names, so an edit to one of these files makes
-#     its entry stale or its warning unexplained — two RED outcomes a docs-only
+#     compiles each file the table names, so an edit to that file makes an
+#     entry stale or its warning unexplained — two RED outcomes a docs-only
 #     commit would otherwise carry to main ungated.
 #   named by the SAME target's rejection table (task 5306): the
 #     struct_ctor_conformance_*.ri boundary-row fixtures, plus
@@ -1695,7 +1691,13 @@ is_occt_crate() {
 #     direction_b10_mass_properties_origin_rejected.ri,
 #     direction_b21_pressure_direction_string_rejected.ri,
 #     direction_b22_datum_slots_rejected.ri), the direction-typing PRD §4
-#     study probes direction_typing_p1_bad_*.ri, and
+#     study probes direction_typing_p1_bad_*.ri, the dimension-checked-readers
+#     wrong-dimension before-images reclassified by task 8008
+#     (dcr_load_ctor_dimension_silent.ri, dcr_material_dimension_silent.ri,
+#     dcr_reader_ctor_dimension_silent.ri,
+#     dcr_shaper_frequency_dimension_silent.ri,
+#     dcr_yield_stress_dimension_silent.ri; the load one is also read by
+#     reify-cli corpus_no_bare_scalar.rs), and
 #     s15_pressure_direction_unknown.ri (also listed above), keyed by
 #     (file, param) in CTOR_CONFORMANCE_REJECTION_FIXTURES, whose entries that
 #     target also cross-checks against the probe-set asserting each file is

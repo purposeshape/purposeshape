@@ -210,13 +210,14 @@ const FEA_LOAD_MAGNITUDE_FIELDS: [(&str, &str); 4] = [
     ("BodyForce", "force_density"),
 ];
 
-/// The deliberate bare spellings, one site per `(file, field)`, owned by #8008.
+/// The deliberate bare spellings, one site per `(file, field)`.
 ///
 /// They are before-images of the silent-unit defect, wrong on purpose, and the
-/// same three sites are deferred to #8008 in reify-compiler's
-/// `CTOR_CONFORMANCE_CORPUS_RESIDUAL`. A reify-cli test cannot import that
-/// const, so the facts are restated here and the guard reds when one of them
-/// stops naming exactly one live site.
+/// same three sites are PERMANENT intended rejections in reify-compiler's
+/// `CTOR_CONFORMANCE_REJECTION_FIXTURES` (reclassified by #8008), each backed
+/// by a `check` probe in tests/prd-gate/struct-ctor-conformance-probe-set.json.
+/// A reify-cli test cannot import that const, so the facts are restated here
+/// and the guard reds when one of them stops naming exactly one live site.
 const DELIBERATE_BARE_LOAD_MAGNITUDES: [(&str, &str); 3] = [
     (
         "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
@@ -478,7 +479,9 @@ fn corpus_has_no_bare_fea_load_magnitude() {
     assert!(
         stale.is_empty(),
         "each DELIBERATE_BARE_LOAD_MAGNITUDES entry must name exactly one live bare \
-         site; retire the entry with its site (owner #8008):\n{}",
+         site; any other count means the fixture's deliberate before-image was \
+         edited: restore it, or retire the entry together with its \
+         CTOR_CONFORMANCE_REJECTION_FIXTURES row and its probe:\n{}",
         stale.join("\n")
     );
 
