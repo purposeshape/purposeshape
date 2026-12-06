@@ -1165,8 +1165,12 @@ fn a_request_after_shutdown_names_its_op_and_reports_shutdown() {
     handle.shut_down_for_test();
     assert_eq!(handle.actor_state(), ActorState::Shutdown);
 
+    // After the same close, shutting_down_after_a_panic_keeps_the_panic_as_the_cause
+    // refuses `execute` with its payload; with no panic recorded, none rides here.
     match handle.execute(&box_op) {
-        Err(GeometryError::OperationFailed(m)) => assert!(m.contains("execute"), "{m:?}"),
+        Err(GeometryError::OperationFailed(m)) => {
+            assert!(m.contains("execute") && !m.contains("boom-9305"), "{m:?}")
+        }
         other => panic!("execute: expected OperationFailed, got {other:?}"),
     }
     match handle.query(&GeometryQuery::Volume(GeometryHandleId(1))) {
@@ -1186,6 +1190,10 @@ fn shutting_down_after_a_panic_keeps_the_panic_as_the_cause() {
             payload: "boom-9305".into()
         }
     );
+    match handle.execute(&unit_box()) {
+        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute"),
+        other => panic!("execute: expected OperationFailed, got {other:?}"),
+    }
 }
 
 #[test]
