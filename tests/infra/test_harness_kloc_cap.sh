@@ -577,6 +577,18 @@ run_harness_layout_scan() {
 }
 
 # ---------------------------------------------------------------------------
+# harness_advisory_warn_lines <scan_output>
+#
+# Print every `HARNESS_KLOC_CAP WARN ` line of a scan transcript verbatim, and
+# nothing else. WARN is advisory: this function only surfaces the lines and
+# never decides a verdict, so it always returns 0. Section 5 prints the live
+# WARN tier with it on every run; Section 4b pins it hermetically.
+# ---------------------------------------------------------------------------
+harness_advisory_warn_lines() {
+    printf '%s\n' "$1" | grep -E '^HARNESS_KLOC_CAP WARN ' || true
+}
+
+# ---------------------------------------------------------------------------
 # _bare_mod_decls <file> — print `<lineno>|<ident>` for every `mod <ident>;`
 # item declaration in <file> that is NOT carrying a `#[path = "…"]` attribute.
 #
@@ -2182,6 +2194,7 @@ _live_rc=0
 _live_out="$(run_harness_layout_scan "$BASELINE" "$CAP_LINES" "${_live_args[@]}")" || _live_rc=$?
 
 _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY ' || true)"
+_live_warns="$(harness_advisory_warn_lines "$_live_out")"
 
 # On a non-clean live scan, print the captured structured HARNESS_KLOC_CAP
 # lines verbatim to stdout BEFORE the asserts below, so the archived
@@ -2191,12 +2204,18 @@ _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY
 # empty), so a failing live scan's own offender lines never reached the
 # archived log (the 2026-07-20 incident: 4 live violations, zero offender
 # lines captured, four investigations blocked). Gated on failure so a clean
-# run's output is byte-for-byte unchanged.
+# run prints only the advisory WARN lines (the `elif` arm), not the transcript.
 if [ "$_live_rc" -ne 0 ] || ! printf '%s\n' "$_live_summary" \
         | grep -qE '^HARNESS_KLOC_CAP SUMMARY crates=5 violations=0 warnings=[0-9]+$'; then
     echo "  ---- Section 5: live scan output (captured, printed on failure) ----"
     printf '%s\n' "$_live_out"
     echo "  ---- Section 5: end live scan output ----"
+elif [ -n "$_live_warns" ]; then
+    # A green run still prints the advisory WARN tier, so the squeeze shows in
+    # routine gate output. The failure dump above already carries these lines.
+    echo "  ---- Section 5: ADVISORY approaching-cap units (never gating; rule (a)'s remedy is a split) ----"
+    printf '%s\n' "$_live_warns"
+    echo "  ---- Section 5: end advisory approaching-cap units ----"
 fi
 
 assert "5: live scan is green on the current tree (rc 0, zero violations)" \
