@@ -1096,6 +1096,40 @@ mod tests {
         let _ = build_solved_values(&params, &x);
     }
 
+    /// Money `minimize 1 USD × q` over `q ∈ [lo, hi]`: the #5618 headline
+    /// shape, whose Money objective is what switches the robustness floor on.
+    fn money_minimised_between(q: &ValueCellId, lo: f64, hi: f64) -> ResolutionProblem {
+        let money = Type::Scalar {
+            dimension: DimensionVector::MONEY,
+        };
+        let one_usd = CompiledExpr::literal(
+            Value::Scalar {
+                si_value: 1.0,
+                dimension: DimensionVector::MONEY,
+            },
+            money.clone(),
+        );
+        ResolutionProblem {
+            auto_params: vec![real_auto_param(q.clone())],
+            constraints: as_constraints(vec![
+                cmp_ref_lit(BinOp::Ge, q, lo),
+                cmp_ref_lit(BinOp::Le, q, hi),
+            ]),
+            current_values: ValueMap::new(),
+            objective: Some(ObjectiveSet::single(
+                ObjectiveSense::Minimize,
+                CompiledExpr::binop(BinOp::Mul, one_usd, real_ref(q), money),
+            )),
+            functions: vec![].into(),
+            dependent_cells: Vec::new(),
+        }
+    }
+
+    /// The point `problem`'s autos take at `xs`, as a solve's trial map holds it.
+    fn point_at(problem: &ResolutionProblem, xs: &[f64]) -> ValueMap {
+        super::build_trial_values(&super::TrialModel::from_problem(problem, None), xs)
+    }
+
     /// `solve_core`'s regime axis on the #5618 headline problem: Money
     /// `minimize 1 USD × q` over `q ∈ [1, 100]`, seeded over the table a solve
     /// derives, as `solve_with_table` seeds it.
@@ -1115,30 +1149,7 @@ mod tests {
     #[test]
     fn the_robustness_floor_is_synthesised_only_under_its_own_regime() {
         let q = ValueCellId::new("Bracketed", "q");
-        let money = Type::Scalar {
-            dimension: DimensionVector::MONEY,
-        };
-        let one_usd = CompiledExpr::literal(
-            Value::Scalar {
-                si_value: 1.0,
-                dimension: DimensionVector::MONEY,
-            },
-            money.clone(),
-        );
-        let problem = ResolutionProblem {
-            auto_params: vec![real_auto_param(q.clone())],
-            constraints: as_constraints(vec![
-                cmp_ref_lit(BinOp::Ge, &q, 1.0),
-                cmp_ref_lit(BinOp::Le, &q, 100.0),
-            ]),
-            current_values: ValueMap::new(),
-            objective: Some(ObjectiveSet::single(
-                ObjectiveSense::Minimize,
-                CompiledExpr::binop(BinOp::Mul, one_usd, real_ref(&q), money),
-            )),
-            functions: vec![].into(),
-            dependent_cells: Vec::new(),
-        };
+        let problem = money_minimised_between(&q, 1.0, 100.0);
         let table = domain_table_of(&problem);
         let initial = super::extract_initial_point(&problem, &table);
 
@@ -1157,5 +1168,84 @@ mod tests {
                 other => panic!("under {regime:?}, expected Solved, got {other:?}"),
             }
         }
+    }
+
+    /// Rung 1: a point the caller already holds that meets `target` IS the
+    /// witness, returned as given rather than re-searched. `q = 99.5` sits far
+    /// from the centre `50.5` that rung 2's centrality search lands near, so a
+    /// re-solve would show in the returned value.
+    #[test]
+    fn a_held_point_that_meets_the_target_is_the_witness_unchanged() {
+        let q = ValueCellId::new("Bracketed", "q");
+        let problem = money_minimised_between(&q, 1.0, 100.0);
+        let table = domain_table_of(&problem);
+        let held = point_at(&problem, &[99.5]);
+
+        let witness =
+            super::constraints_witness(&problem, &table, &problem.constraints, Some(&held), None)
+                .expect("q = 99.5 meets q ∈ [1, 100]");
+        let got = witness.get(&q).and_then(Value::as_f64);
+        assert_eq!(
+            got.map(f64::to_bits),
+            Some(99.5_f64.to_bits()),
+            "rung 1 must return the held point bit-for-bit, got q = {got:?}"
+        );
+    }
+
+    /// Rung 2: a held point that misses `target` is not the witness; the
+    /// floor-free, objective-free re-solve finds one inside the tight bracket
+    /// `q ∈ [10, 10.3]` instead.
+    #[test]
+    fn a_held_point_that_misses_the_target_falls_through_to_the_search() {
+        let q = ValueCellId::new("Tight", "q");
+        let problem = money_minimised_between(&q, 10.0, 10.3);
+        let table = domain_table_of(&problem);
+        let missed = point_at(&problem, &[20.0]);
+
+        let witness =
+            super::constraints_witness(&problem, &table, &problem.constraints, Some(&missed), None)
+                .expect("the search finds a point in q ∈ [10, 10.3]");
+        let got = witness
+            .get(&q)
+            .and_then(Value::as_f64)
+            .expect("the witness carries q");
+        assert!(
+            (10.0..=10.3).contains(&got),
+            "the witness must meet q ∈ [10, 10.3], got q = {got}"
+        );
+    }
+
+    /// The FLOORED set of the same tight bracket has no witness: the 2%
+    /// margins ask for `q ≥ 10.2` and `q ≤ 10.094`. The target and its table
+    /// are built as `floor_infeasible_diagnostic` builds its floored search.
+    #[test]
+    fn a_floored_set_no_point_meets_has_no_witness() {
+        let q = ValueCellId::new("Tight", "q");
+        let problem = money_minimised_between(&q, 10.0, 10.3);
+        let table = domain_table_of(&problem);
+        let seed = super::extract_initial_point(&problem, &table);
+        let mut floored = problem.constraints.clone();
+        super::synthesise_floor_constraints(
+            &problem.constraints,
+            &point_at(&problem, &seed),
+            &problem.functions,
+            &mut floored,
+            None,
+        );
+        assert!(
+            floored.len() > problem.constraints.len(),
+            "fixture integrity: a Money objective over an inequality synthesises the floor"
+        );
+        let floor_rows = super::ProblemParts {
+            constraints: &floored[problem.constraints.len()..],
+            ..super::ProblemParts::from(&problem)
+        };
+        let floored_table = table.narrowed_by(&super::sides_over(floor_rows, None));
+
+        let witness = super::constraints_witness(&problem, &floored_table, &floored, None, None);
+        assert!(
+            witness.is_none(),
+            "no point meets q ≥ 10.2 ∧ q ≤ 10.094, got {witness:?}"
+        );
     }
 }
