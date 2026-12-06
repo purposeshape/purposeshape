@@ -25,6 +25,8 @@
 //! docs/contributor/harness-layout-contract.md), while this one has ample headroom.
 #[path = "harness_geometry/box_positional_axes_e2e.rs"]
 mod box_positional_axes_e2e;
+#[path = "harness_geometry/dimensionless_positions_units_e2e.rs"]
+mod dimensionless_positions_units_e2e;
 #[path = "harness_geometry/dimensionless_sub_pose_diagnostic_e2e.rs"]
 mod dimensionless_sub_pose_diagnostic_e2e;
 #[path = "harness_geometry/direction_pattern_primitive_forms_e2e.rs"]
