@@ -66,7 +66,8 @@ impl<'a> InequalityLeaf<'a> {
 /// change teaches them another STRUCTURAL connective — splitting `Or`, the
 /// blind spot the abstention docs repeatedly name — it belongs here, once, and
 /// they all inherit it. Only the solver's cost, `constraint_violation`,
-/// composes `And` and `Or` by its own recursion and does not use this walk.
+/// composes the connectives (`And`, `Or`, `implies`) and `!` by its own
+/// polarity walk and does not use this walk.
 pub(crate) fn for_each_leaf_conjunct(expr: &CompiledExpr, f: &mut impl FnMut(&CompiledExpr)) {
     if let CompiledExprKind::BinOp {
         op: BinOp::And,

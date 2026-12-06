@@ -6,7 +6,7 @@ use reify_expr::EvalContext;
 use reify_expr::kleene::{KBool, KleeneOp, kleene_not};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, UnOp, Value, ValueMap};
 
-use crate::inequality::{for_each_inequality_leaf, for_each_leaf_conjunct};
+use crate::inequality::{InequalityLeaf, for_each_inequality_leaf, for_each_leaf_conjunct};
 use crate::trial::ctx_with;
 
 /// The convergence bound on SATISFIED residuals: the early exit treats a seed
@@ -262,54 +262,134 @@ fn comparison_violation(
     }
 }
 
-/// Compute the violation for a single constraint expression.
-///
-/// Tries to decompose comparison expressions for continuous violation.
-/// Falls back to binary penalty for non-decomposable expressions.
+/// Which way the penalty walk drives an expression: to hold, or to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    Hold,
+    Fail,
+}
+
+impl Aim {
+    fn flipped(self) -> Self {
+        match self {
+            Self::Hold => Self::Fail,
+            Self::Fail => Self::Hold,
+        }
+    }
+
+    fn is_met_by(self, truth: bool) -> bool {
+        truth == (self == Self::Hold)
+    }
+}
+
+/// The penalty one constraint expression adds to the Nelder-Mead cost: how
+/// far it is from holding, by [`violation`].
 fn constraint_violation(
     expr: &CompiledExpr,
     values: &ValueMap,
     functions: &[CompiledFunction],
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
 ) -> f64 {
-    // First try decomposing into a comparison
+    violation(expr, Aim::Hold, values, functions, dispatch)
+}
+
+/// How far `expr` is from meeting `aim`, 0 once it does: a polarity walk.
+/// `!` flips the aim, and the connectives follow De Morgan, so an implication
+/// costs what `!guard or body` costs, the smaller of the guard's release and
+/// the body's residual. A comparison is costed by [`comparison_violation`],
+/// under Fail as its complement. Anything else costs its evaluated truth.
+///
+/// At a guard's flip the release falls to the `(miss + 1e-12)²` floor every
+/// violated order leaf carries, and it is 0 on the false side: continuous,
+/// not differentiable (a one-sided quadratic, with a min kink where the two
+/// exits cost the same). A guard with no distance (`==`, a Bool cell)
+/// releases by a fixed 1.0. Nelder-Mead needs no derivatives and follows the
+/// slope to the nearer exit. As for any inequality, an objective pushing
+/// across the flip parks the penalty minimiser just past it, where acceptance
+/// rejects it (#6678's class). No trust-region path reads this cost:
+/// `trust_region::solve` serves relate rows only.
+fn violation(
+    expr: &CompiledExpr,
+    aim: Aim,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
     match &expr.kind {
-        CompiledExprKind::BinOp { op, left, right } => {
-            match op {
-                BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne => {
-                    comparison_violation(*op, left, right, values, functions, dispatch)
-                }
-                BinOp::And => {
-                    // AND: sum violations of both sides
-                    constraint_violation(left, values, functions, dispatch)
-                        + constraint_violation(right, values, functions, dispatch)
-                }
-                BinOp::Or => {
-                    // OR: minimum violation of both sides
-                    let lv = constraint_violation(left, values, functions, dispatch);
-                    let rv = constraint_violation(right, values, functions, dispatch);
-                    lv.min(rv)
-                }
-                _ => {
-                    // Not a logical/comparison op; evaluate as boolean
-                    match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
-                        Value::Bool(true) => 0.0,
-                        Value::Bool(false) => 1.0,
-                        Value::Undef => 10.0,
-                        _ => 1.0,
-                    }
-                }
+        CompiledExprKind::UnOp {
+            op: UnOp::Not,
+            operand,
+        } => violation(operand, aim.flipped(), values, functions, dispatch),
+        CompiledExprKind::BinOp { op, left, right } => match KleeneOp::try_from(*op) {
+            Ok(connective) => {
+                connective_violation(connective, aim, left, right, values, functions, dispatch)
             }
-        }
-        _ => {
-            // Non-binop expression (e.g., literal bool, function call)
-            match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
-                Value::Bool(true) => 0.0,
-                Value::Bool(false) => 1.0,
-                Value::Undef => 10.0,
-                _ => 1.0,
+            Err(BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne) => {
+                let (op, left, right) = aimed_comparison(expr, *op, left, right, aim);
+                comparison_violation(op, left, right, values, functions, dispatch)
             }
+            Err(_) => truth_violation(expr, aim, values, functions, dispatch),
+        },
+        _ => truth_violation(expr, aim, values, functions, dispatch),
+    }
+}
+
+/// `left op right` driven to `aim`, by De Morgan: to hold, a conjunction
+/// needs both sides (their sum) and a disjunction one (their min); to fail,
+/// the roles swap. `a implies b` is `!a or b`.
+fn connective_violation(
+    op: KleeneOp,
+    aim: Aim,
+    left: &CompiledExpr,
+    right: &CompiledExpr,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    let side = |expr: &CompiledExpr, aim| violation(expr, aim, values, functions, dispatch);
+    match (op, aim) {
+        (KleeneOp::And, Aim::Hold) | (KleeneOp::Or, Aim::Fail) => {
+            side(left, aim) + side(right, aim)
         }
+        (KleeneOp::Or, Aim::Hold) | (KleeneOp::And, Aim::Fail) => {
+            side(left, aim).min(side(right, aim))
+        }
+        (KleeneOp::Implies, Aim::Hold) => side(left, Aim::Fail).min(side(right, Aim::Hold)),
+        (KleeneOp::Implies, Aim::Fail) => side(left, Aim::Hold) + side(right, Aim::Fail),
+    }
+}
+
+/// The comparison that meets `aim` exactly where `expr` (`left op right`, one
+/// of the six) does: itself under Hold; under Fail its complement, an order
+/// leaf's by [`InequalityLeaf::negated`], `==` and `!=` swapped.
+fn aimed_comparison<'e>(
+    expr: &'e CompiledExpr,
+    op: BinOp,
+    left: &'e CompiledExpr,
+    right: &'e CompiledExpr,
+    aim: Aim,
+) -> (BinOp, &'e CompiledExpr, &'e CompiledExpr) {
+    match (aim, InequalityLeaf::of(expr)) {
+        (Aim::Hold, _) => (op, left, right),
+        (Aim::Fail, Some(leaf)) => leaf.negated(),
+        (Aim::Fail, None) if op == BinOp::Eq => (BinOp::Ne, left, right),
+        (Aim::Fail, None) => (BinOp::Eq, left, right),
+    }
+}
+
+/// An expression with no comparison or connective to measure, costed by its
+/// evaluated truth: 0 when it meets `aim`, 10.0 when Undef, 1.0 otherwise.
+fn truth_violation(
+    expr: &CompiledExpr,
+    aim: Aim,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
+        Value::Bool(truth) if aim.is_met_by(truth) => 0.0,
+        Value::Undef => 10.0,
+        _ => 1.0,
     }
 }
 
