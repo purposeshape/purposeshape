@@ -430,12 +430,13 @@ fn a_seed_independent_runtime_payload_is_an_honest_zero_row() {
 #[test]
 fn a_conditional_on_an_undef_comparison_refuses_rather_than_returning_a_row() {
     // The typed refusal η (#6675) actually consumes.  `eval_binop` short-
-    // circuits an `Undef` operand before any comparison helper sees it
-    // (lib.rs:3852-3855); the dual path calls `eval_eq` directly, which
-    // answers `Bool(false)` from an arm that never consults the right operand.
-    // The conditional then descends a branch and hands η a FINITE gradient row
-    // for a residual whose actual cost is `Undef` — a step along a direction
-    // the value path cannot even evaluate.
+    // circuits an `Undef` operand before any comparison helper sees it, and
+    // the comparison table the dual path calls, `crate::eval_comparison`,
+    // carries the same guard itself.  Without it, `eval_eq` answers
+    // `Bool(false)` from an arm that never consults the right operand, and the
+    // conditional descends a branch and hands η a FINITE gradient row for a
+    // residual whose actual cost is `Undef` — a step along a direction the
+    // value path cannot even evaluate.
     let mut values = ValueMap::new();
     values.insert(cell("x"), Value::Real(2.0));
     values.insert(cell("w"), mm(5.0));
