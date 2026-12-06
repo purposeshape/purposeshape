@@ -7,8 +7,8 @@
 //! cell reachable at all.
 
 use reify_constraints::{
-    ObjectiveConsumption, SolverRegistry, SubProblem, decompose_into_components,
-    decompose_problem, objective_consumption,
+    ObjectiveConsumption, SolverRegistry, SubProblem, decompose_into_components, decompose_problem,
+    objective_consumption,
 };
 use reify_core::{Type, ValueCellId};
 use reify_ir::{

@@ -87,10 +87,10 @@ pub enum ObjectiveConsumption {
 /// components it routes on and the [`ObjectiveConsumption`] verdict those
 /// components imply.
 ///
-/// This is the single source both `solve_inner` and the public
-/// [`objective_consumption`] read — not two copies kept in step, but one body
-/// with one caller each — so the routing decision and the reported fact cannot
-/// diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
+/// This is the single source `solve_inner` and the public
+/// [`objective_consumption`] and [`decompose_problem`] read — not copies kept
+/// in step, but one body — so the routing decision and the reported facts
+/// cannot diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
 /// `solve_inner`'s own early exit, so no decomposition work is added on that
 /// path.
 ///
@@ -266,6 +266,19 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
 /// and skipped entirely when the problem has no auto params.
 pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumption {
     decompose_and_classify(problem).1
+}
+
+/// The components [`SolverRegistry`] routes `problem` on: the decomposition
+/// half of `decompose_prelude`.
+///
+/// The objective's refs come from every [`ObjectiveSet`] term, expanded
+/// through `dependent_cells`. The vector is in first-constraint declaration
+/// order, and [`ObjectiveConsumption::Consumed`]'s `component` indexes into it.
+///
+/// A thin projection, deliberately NOT a second implementation: there is one
+/// prelude body, and this returns one of its three outputs.
+pub fn decompose_problem(problem: &ResolutionProblem) -> Vec<SubProblem> {
+    decompose_prelude(problem).components
 }
 
 /// A registry that dispatches constraint sub-problems to domain-specific solvers.
