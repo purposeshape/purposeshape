@@ -265,10 +265,7 @@ pub(crate) fn accept_length_value(
             // The wording is untouched — `ArgRejection::message` remains its sole
             // owner (see `DiagnosticCode::DimensionedArgRejected`'s doc), so the
             // ANGLE (PRD 3) and reader (PRD 5) follow-ups inherit identical text.
-            diagnostics.push(
-                Diagnostic::error(rej.message(&kind_label.to_string(), &name.to_string()))
-                    .with_code(reify_core::DiagnosticCode::DimensionedArgRejected),
-            );
+            diagnostics.push(rej.to_error(&kind_label.to_string(), &name.to_string()));
             LengthArg::Invalid
         }
     }
@@ -307,17 +304,19 @@ fn unresolved_arg_message(
 /// order reported, so an `Unresolved` member is never masked by a later
 /// `Invalid` one.
 ///
-/// `read` is the ONLY thing that varies between [`required_length_args`] and
-/// [`required_angle_args`], so the precedence rule above is stated once here
-/// rather than once per dimension.
-fn required_args_with<const N: usize>(
-    names: [&str; N],
-    mut read: impl FnMut(&str) -> Result<f64, String>,
+/// A member is whatever `read` needs to read one slot: a name for the
+/// named-arg group readers ([`required_length_args`], [`required_angle_args`]),
+/// or a name paired with its already-evaluated component for `scale`'s
+/// `factors`. Each member carries everything its read needs, so pairing a value
+/// with its name never rests on the order of the reads.
+fn required_args_with<T, const N: usize>(
+    members: [T; N],
+    mut read: impl FnMut(T) -> Result<f64, String>,
 ) -> Result<[f64; N], String> {
     let mut out = [0.0_f64; N];
     let mut first_err: Option<String> = None;
-    for (slot, name) in out.iter_mut().zip(names) {
-        match read(name) {
+    for (slot, member) in out.iter_mut().zip(members) {
+        match read(member) {
             Ok(si) => *slot = si,
             Err(e) => {
                 if first_err.is_none() {
@@ -544,10 +543,7 @@ fn accept_angle_value(
             // `resolve_angle_scalar_arg`, which stays a Warning: β added a hint
             // to a PRE-EXISTING reader whose callers continue on `None`, while
             // every caller of this one drops the op.
-            diagnostics.push(
-                Diagnostic::error(rej.message(&kind_label.to_string(), &name.to_string()))
-                    .with_code(reify_core::DiagnosticCode::DimensionedArgRejected),
-            );
+            diagnostics.push(rej.to_error(&kind_label.to_string(), &name.to_string()));
             Err(invalid_angle_message(name, kind_label))
         }
     }
@@ -3506,10 +3502,12 @@ fn transform_affine_apply(
 
 /// Lower the per-axis (non-rigid) `scale(geometry, factors: Vector3<Real>)`
 /// overload to `GeometryOp::ScaleNonUniform`. Mirrors `transform_affine_apply`:
-/// evaluate the `factors` arg, decode it to `[sx, sy, sz]`, and reject
-/// non-finite or zero components with a graceful "scale dropped" diagnostic
-/// (Err) rather than letting them reach the kernel. Negative components
-/// (reflections) are valid and pass through unchanged.
+/// evaluate the `factors` arg and decode it to `[sx, sy, sz]`, reading each
+/// component through [`accept_dimensionless_value`]: a unit on one is a coded
+/// `DimensionedArgRejected` Error, and a non-finite one a Warning. Only a zero
+/// component takes the graceful "scale dropped" path, rather than reaching the
+/// kernel. Negative components (reflections) are valid and pass through
+/// unchanged.
 fn transform_scale_non_uniform(
     kind: &reify_compiler::TransformKind,
     target_id: GeometryHandleId,
@@ -3526,26 +3524,21 @@ fn transform_scale_non_uniform(
     )
     .ok_or_else(|| "scale: 'factors' arg is missing".to_string())?;
 
-    let items = match &value {
-        reify_ir::Value::Vector(items) if items.len() == 3 => items,
-        _ => {
-            diagnostics.push(Diagnostic::warning(
-                "scale dropped: 'factors' arg is not a valid Vec3 of dimensionless reals"
-                    .to_string(),
-            ));
-            return Err("scale: 'factors' arg is not a valid Vec3".into());
-        }
+    let components: Option<&[reify_ir::Value; 3]> = match &value {
+        reify_ir::Value::Vector(items) => items.as_slice().try_into().ok(),
+        _ => None,
+    };
+    let Some([x, y, z]) = components else {
+        diagnostics.push(Diagnostic::warning(
+            "scale dropped: 'factors' arg is not a valid Vec3 of dimensionless reals".to_string(),
+        ));
+        return Err("scale: 'factors' arg is not a valid Vec3".into());
     };
 
-    // `required_args_with` reads each name exactly once, in order, so the
-    // component iterator stays aligned with the names.
-    let mut components = items.iter();
-    let [sx, sy, sz] = required_args_with(["factors.x", "factors.y", "factors.z"], |name| {
-        let component = components
-            .next()
-            .expect("a 3-Vector has one component per factor name");
-        accept_dimensionless_value(name, kind, component, diagnostics)
-    })?;
+    let [sx, sy, sz] = required_args_with(
+        [("factors.x", x), ("factors.y", y), ("factors.z", z)],
+        |(name, component)| accept_dimensionless_value(name, kind, component, diagnostics),
+    )?;
 
     if sx == 0.0 || sy == 0.0 || sz == 0.0 {
         diagnostics.push(Diagnostic::warning(format!(
