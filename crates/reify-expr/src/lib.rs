@@ -6458,6 +6458,15 @@ mod tests {
         assert_eq!(eval_ne(&mm_val(3.0), &mm_val(4.0)), Value::Bool(true));
     }
 
+    const COMPARISON_OPS: [BinOp; 6] = [
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+    ];
+
     #[test]
     fn eval_comparison_is_the_verdict_eval_expr_gives_each_comparison_op() {
         let mass = Value::Scalar {
@@ -6475,18 +6484,14 @@ mod tests {
                 Value::enum_unit("Fit", "Loose"),
                 Value::enum_unit("Fit", "Tight"),
             ),
-        ];
-        let comparison_ops = [
-            BinOp::Eq,
-            BinOp::Ne,
-            BinOp::Lt,
-            BinOp::Le,
-            BinOp::Gt,
-            BinOp::Ge,
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
         ];
         let values = ValueMap::new();
         for (left, right) in &operand_pairs {
-            for op in comparison_ops {
+            for op in COMPARISON_OPS {
                 let expr = CompiledExpr::binop(
                     op,
                     lit(left.clone(), left.infer_type()),
@@ -6516,6 +6521,35 @@ mod tests {
                 None,
                 "{op:?}"
             );
+            assert_eq!(
+                eval_comparison(op, &Value::Undef, &mm_val(3.0)),
+                None,
+                "{op:?} with an undef operand"
+            );
+        }
+    }
+
+    /// Defect explore:20261206T001352:1: an Undef operand has no comparison
+    /// verdict in the one comparison table itself, not only behind
+    /// `eval_binop`'s own guard, so a direct caller (the DimensionalSolver's
+    /// acceptance) cannot read `undef == Mode.A` as false.
+    #[test]
+    fn eval_comparison_has_no_verdict_on_an_undef_operand() {
+        let operand_pairs = [
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
+            (Value::Undef, Value::Bool(true)),
+        ];
+        for (left, right) in &operand_pairs {
+            for op in COMPARISON_OPS {
+                assert_eq!(
+                    eval_comparison(op, left, right),
+                    Some(Value::Undef),
+                    "{left:?} {op:?} {right:?}"
+                );
+            }
         }
     }
 

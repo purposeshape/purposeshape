@@ -523,6 +523,14 @@ mod tests {
             cell("x")
         }
 
+        fn mode() -> CompiledExpr {
+            CompiledExpr::value_ref(ValueCellId::new("P", "mode"), Type::Enum("Mode".into()))
+        }
+
+        fn mode_lit(variant: &str) -> CompiledExpr {
+            lit(Value::enum_unit("Mode", variant))
+        }
+
         fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
             CompiledExpr::binop(op, left, right, Type::Bool)
         }
@@ -678,6 +686,16 @@ mod tests {
                         lit(Value::String("b".into())),
                     ),
                     ValueMap::new(),
+                ),
+                (
+                    "mode == Mode.A with mode undef",
+                    cmp(BinOp::Eq, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
+                (
+                    "mode != Mode.A with mode undef",
+                    cmp(BinOp::Ne, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
                 ),
             ]
         }
@@ -878,6 +896,16 @@ mod tests {
                     cmp(BinOp::Eq, x(), len_lit(ONE_MM)),
                     cells(&[("x", Value::Undef)]),
                 ),
+                (
+                    "mode == Mode.A with mode undef",
+                    cmp(BinOp::Eq, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
+                (
+                    "mode != Mode.A with mode undef",
+                    cmp(BinOp::Ne, mode(), mode_lit("A")),
+                    cells(&[("mode", Value::Undef)]),
+                ),
                 ("an undef literal row", lit(Value::Undef), ValueMap::new()),
             ] {
                 assert_eq!(
@@ -886,6 +914,41 @@ mod tests {
                     "{label}"
                 );
                 assert!(!is_accepted(expr, &values), "{label}");
+            }
+        }
+
+        /// Defect explore:20261206T001352:1: an Undef Enum operand leaves
+        /// undecided every leaf it reaches, as the checker leaves it Undef,
+        /// so a connective around it cannot be accepted at any `x`.
+        #[test]
+        fn an_undef_enum_operand_decides_no_leaf_it_reaches() {
+            let values = cells(&[("mode", Value::Undef), ("x", length(ONE_MM))]);
+            let x_above_5mm = || cmp(BinOp::Gt, x(), len_lit(5.0 * ONE_MM));
+            for (label, leaf) in [
+                (
+                    "mode != Mode.Off or x > 5mm",
+                    or(cmp(BinOp::Ne, mode(), mode_lit("Off")), x_above_5mm()),
+                ),
+                (
+                    "mode == Mode.A implies x > 5mm",
+                    cmp(
+                        BinOp::Implies,
+                        cmp(BinOp::Eq, mode(), mode_lit("A")),
+                        x_above_5mm(),
+                    ),
+                ),
+            ] {
+                assert_eq!(
+                    reify_expr::eval_expr(&leaf, &ctx_with(&values, &[], None)),
+                    Value::Undef,
+                    "{label}: the checker"
+                );
+                assert_eq!(
+                    verdict_of(leaf.clone(), &values),
+                    LeafVerdict::Undecidable,
+                    "{label}"
+                );
+                assert!(!is_accepted(leaf, &values), "{label}");
             }
         }
 
