@@ -11,6 +11,8 @@ mod clock;
 #[cfg(has_occt)]
 mod part_extents;
 
+use std::time::SystemTimeError;
+
 use reify_foreign_module::{
     ForeignError, ForeignImport, ForeignModuleProvider, GeneratedModule, Generation, Materialized,
     ReaderVersion, regenerate_under_lock,
@@ -24,17 +26,23 @@ pub use clock::utc_now_rfc3339;
 #[derive(Clone, Copy, Debug)]
 pub struct StepImportProvider {
     /// RFC 3339 UTC; stamps each regeneration.
-    clock: fn() -> String,
+    clock: Clock,
     occt_soname: &'static str,
     reader: ReaderVersion,
 }
 
+/// Reads the current instant as RFC 3339 UTC; an error when the system clock
+/// reads before 1970.
+pub type Clock = fn() -> Result<String, SystemTimeError>;
+
 impl StepImportProvider {
+    // G-allow: consumed by ε #8059 (StepImportProvider::new)
     pub fn new() -> Result<StepImportProvider, ForeignError> {
         StepImportProvider::with_clock(utc_now_rfc3339)
     }
 
-    pub fn with_clock(clock: fn() -> String) -> Result<StepImportProvider, ForeignError> {
+    // G-allow: consumed by ε #8059 (StepImportProvider::with_clock)
+    pub fn with_clock(clock: Clock) -> Result<StepImportProvider, ForeignError> {
         let occt_soname =
             reify_kernel_occt::occt_soname().ok_or_else(|| ForeignError::Unavailable {
                 detail: "this build has no OCCT, so it cannot read STEP files".to_string(),
@@ -60,6 +68,12 @@ impl StepImportProvider {
         use reify_foreign_module::{GenerationInput, generate};
         use reify_kernel_occt::StepDocument;
 
+        let regenerated_at = (self.clock)().map_err(|error| ForeignError::Unavailable {
+            detail: format!(
+                "the system clock reads {:?} before 1970, so it cannot stamp a regeneration",
+                error.duration()
+            ),
+        })?;
         let doc = StepDocument::read(&req.resolved_source_path).map_err(|error| {
             ForeignError::SourceUnreadable {
                 path: req.resolved_source_path.clone(),
@@ -75,7 +89,7 @@ impl StepImportProvider {
             source: &source,
             freshness: &req.freshness,
             occt_soname: self.occt_soname,
-            regenerated_at: &(self.clock)(),
+            regenerated_at: &regenerated_at,
             previous,
         })
         .map_err(ForeignError::Generate)

@@ -16,10 +16,6 @@ impl Sha256Digest {
     pub fn of(bytes: &[u8]) -> Sha256Digest {
         Sha256Digest(Sha256::digest(bytes).into())
     }
-
-    pub fn as_bytes(&self) -> &[u8; DIGEST_BYTES] {
-        &self.0
-    }
 }
 
 /// Lowercase hex, 64 characters.

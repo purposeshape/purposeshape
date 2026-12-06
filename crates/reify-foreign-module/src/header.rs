@@ -356,6 +356,7 @@ impl GeneratedModule {
 
     /// The module's standing warnings, derived from its omitted records so
     /// every compile can re-emit them, not only the regenerating one.
+    // G-allow: consumed by ε #8059 (GeneratedModule::warnings)
     pub fn warnings(&self) -> Vec<GenerateWarning> {
         self.identity
             .omitted

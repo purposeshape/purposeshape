@@ -1,13 +1,17 @@
 //! The provider's wall clock: the current UTC instant as RFC 3339 with
 //! seconds precision (`YYYY-MM-DDTHH:MM:SSZ`), from std alone.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
-pub fn utc_now_rfc3339() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since_epoch| since_epoch.as_secs());
-    rfc3339_from_unix_seconds(seconds)
+/// The current instant; an error when the system clock reads before 1970,
+/// which no RFC 3339 stamp of this form can name.
+pub fn utc_now_rfc3339() -> Result<String, SystemTimeError> {
+    utc_rfc3339(SystemTime::now())
+}
+
+fn utc_rfc3339(instant: SystemTime) -> Result<String, SystemTimeError> {
+    let since_epoch = instant.duration_since(UNIX_EPOCH)?;
+    Ok(rfc3339_from_unix_seconds(since_epoch.as_secs()))
 }
 
 fn rfc3339_from_unix_seconds(seconds: u64) -> String {
@@ -60,8 +64,15 @@ mod tests {
 
     #[test]
     fn the_clock_reads_a_well_formed_instant() {
-        let now = utc_now_rfc3339();
+        let now = utc_now_rfc3339().expect("the host clock reads after 1970");
         assert_eq!(now.len(), "1970-01-01T00:00:00Z".len(), "{now}");
         assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
+    }
+
+    #[test]
+    fn an_instant_before_1970_is_an_error_not_the_epoch() {
+        let before = UNIX_EPOCH - std::time::Duration::from_secs(1);
+        let error = utc_rfc3339(before).expect_err("1969 has no stamp");
+        assert_eq!(error.duration(), std::time::Duration::from_secs(1));
     }
 }

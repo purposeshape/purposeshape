@@ -5,6 +5,7 @@
 #![cfg(has_occt)]
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTimeError, UNIX_EPOCH};
 
 use reify_core::ModulePath;
 use reify_foreign_module::{
@@ -16,8 +17,16 @@ use reify_step_import::StepImportProvider;
 
 const MODULE_KEY: &str = "site.generated.container";
 
-fn fixed_clock() -> String {
-    "2026-12-04T00:00:00Z".to_string()
+fn fixed_clock() -> Result<String, SystemTimeError> {
+    Ok("2026-12-04T00:00:00Z".to_string())
+}
+
+/// A system clock set to 1969-12-31T23:59:59Z.
+fn pre_epoch_clock() -> Result<String, SystemTimeError> {
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    Err(before
+        .duration_since(UNIX_EPOCH)
+        .expect_err("1969 is before the epoch"))
 }
 
 fn provider() -> StepImportProvider {
@@ -298,5 +307,21 @@ fn an_unreadable_source_is_a_typed_error_naming_it() {
             .contains(&request.resolved_source_path.display().to_string()),
         "{error}"
     );
+    assert!(!site.generated_path().exists());
+}
+
+#[test]
+fn a_clock_before_1970_is_a_typed_error_not_an_epoch_stamp() {
+    let site = Site::with_fixture("step_assembly_small.step");
+    let provider =
+        StepImportProvider::with_clock(pre_epoch_clock).expect("an OCCT build has a provider");
+    let error = provider
+        .materialize(&site.request(&provider))
+        .expect_err("no regeneration can be stamped");
+    assert!(
+        matches!(&error, ForeignError::Unavailable { detail } if detail.contains("1970")),
+        "{error:?}"
+    );
+    assert_eq!(error.code(), "E_FOREIGN_PROVIDER_UNAVAILABLE");
     assert!(!site.generated_path().exists());
 }

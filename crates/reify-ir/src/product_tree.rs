@@ -55,6 +55,7 @@ impl ProductRef {
 
     /// The inverse of [`Self::address`]. Splits at the last `#`; a bare name
     /// (no `#`) addresses dedupe 1.
+    // G-allow: decoded by β #8055 (ProductRef::from_address)
     pub fn from_address(address: &str) -> Result<ProductRef, ProductAddressError> {
         let fault = |kind| ProductAddressError {
             address: address.to_string(),
