@@ -146,6 +146,24 @@ fn remove_line(text: &str, marker: &str) -> String {
     kept.concat()
 }
 
+/// The 0-based index of the first line containing `marker`.
+fn line_index(lines: &[&str], marker: &str) -> usize {
+    lines
+        .iter()
+        .position(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("no line contains {marker:?}"))
+}
+
+/// `text` with a copy of the line containing `copied` inserted after the
+/// line containing `after`, and the copy's 1-based line number.
+fn with_copied_line(text: &str, copied: &str, after: &str) -> (String, usize) {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let copy = lines[line_index(&lines, copied)];
+    let at = line_index(&lines, after) + 1;
+    lines.insert(at, copy);
+    (lines.concat(), at + 1)
+}
+
 fn parse_err(text: &str) -> HeaderError {
     match GeneratedModule::parse(text) {
         Ok(_) => panic!("expected a HeaderError, but the text parsed:\n{text}"),
@@ -347,6 +365,41 @@ fn a_missing_body_digest_is_rejected() {
     let text = remove_line(&sample_text(), "\"record\":\"body-sha256\"");
     let error = parse_err(&text);
     assert!(matches!(error, HeaderError::BodyDigestMissing), "{error:?}");
+}
+
+#[test]
+fn an_identity_record_out_of_kind_order_is_misplaced() {
+    let text = sample_text();
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let occurrence = lines.remove(line_index(&lines, "\"record\":\"occurrence\""));
+    lines.insert(line_index(&lines, "\"record\":\"product\""), occurrence);
+    let first_product_line = line_index(&lines, "\"record\":\"product\"") + 1;
+
+    let error = parse_err(&lines.concat());
+    assert_eq!(
+        error,
+        HeaderError::MisplacedRecord {
+            line: first_product_line
+        }
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("line {first_product_line}:")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_second_preamble_or_body_digest_is_misplaced() {
+    for copied in ["\"record\":\"preamble\"", "\"record\":\"body-sha256\""] {
+        let (text, line) = with_copied_line(&sample_text(), copied, "\"record\":\"product\"");
+        assert_eq!(
+            parse_err(&text),
+            HeaderError::MisplacedRecord { line },
+            "a second {copied} record"
+        );
+    }
 }
 
 #[test]

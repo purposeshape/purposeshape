@@ -2,10 +2,10 @@
 //! test provider generates a fixture tree through `regenerate_under_lock`
 //! into a temporary site.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use reify_core::ModulePath;
 use reify_foreign_module::{
@@ -19,12 +19,11 @@ use crate::fixture_trees::{Fixture, OCCT_SONAME, REGENERATED_AT, freshness, modu
 const REFLECTION: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
 
 /// Generates its fixture through `regenerate_under_lock`, logging the
-/// freshness key of the previous module each production saw.
+/// freshness key of the previous module each production saw. Every
+/// production first proves it runs under the generated directory's lock.
 struct TestProvider {
     fixture: Fixture,
     productions: Arc<Mutex<Vec<Option<FreshnessKey>>>>,
-    /// How long a production holds the lock.
-    hold: Duration,
 }
 
 impl TestProvider {
@@ -32,7 +31,6 @@ impl TestProvider {
         TestProvider {
             fixture,
             productions: Arc::default(),
-            hold: Duration::ZERO,
         }
     }
 
@@ -48,11 +46,11 @@ impl ForeignModuleProvider for TestProvider {
 
     fn materialize(&self, req: &ForeignImport) -> Result<Materialized, ForeignError> {
         regenerate_under_lock(req, |previous| {
+            assert_directory_locked(&req.generated_path);
             self.productions
                 .lock()
                 .unwrap()
                 .push(previous.map(GeneratedModule::freshness_key));
-            thread::sleep(self.hold);
             let tree = self.fixture.tree();
             let source = req.source_path_from_generated()?;
             generate(&GenerationInput {
@@ -67,6 +65,16 @@ impl ForeignModuleProvider for TestProvider {
             })
             .map_err(ForeignError::Generate)
         })
+    }
+}
+
+/// A second open of the generated directory cannot take its lock: the
+/// advisory lock is held by another open file, not merely by this thread.
+fn assert_directory_locked(generated_path: &Path) {
+    let directory = File::open(generated_path.parent().unwrap()).unwrap();
+    match directory.try_lock() {
+        Err(TryLockError::WouldBlock) => {}
+        other => panic!("production runs without the directory lock: {other:?}"),
     }
 }
 
@@ -138,6 +146,36 @@ fn the_source_path_is_spelled_relative_to_the_generated_file() {
         site.request().source_path_from_generated().unwrap(),
         "../vendor/container.step"
     );
+}
+
+#[test]
+fn a_source_path_with_no_spelling_from_the_generated_file_is_a_typed_error() {
+    let site = Site::new();
+    let request = ForeignImport {
+        generated_path: PathBuf::from("generated/container.ri"),
+        ..site.request()
+    };
+    assert!(request.resolved_source_path.is_absolute());
+
+    let error = request
+        .source_path_from_generated()
+        .expect_err("an absolute source has no path relative to a relative directory");
+    assert_eq!(
+        error,
+        ForeignError::UnspellableSourcePath {
+            path: request.resolved_source_path.clone(),
+            generated_path: request.generated_path.clone(),
+        }
+    );
+    assert_eq!(error.code(), "E_FOREIGN_SOURCE_PATH_UNSPELLABLE");
+    let message = error.to_string();
+    for path in [&request.resolved_source_path, &request.generated_path] {
+        assert!(
+            message.contains(&path.display().to_string()),
+            "{} in {message}",
+            path.display()
+        );
+    }
 }
 
 #[test]
@@ -323,10 +361,7 @@ fn a_provider_is_a_shareable_trait_object() {
 #[test]
 fn concurrent_regenerations_of_one_module_produce_once() {
     let site = Site::new();
-    let provider = Arc::new(TestProvider {
-        hold: Duration::from_millis(100),
-        ..TestProvider::new(small())
-    });
+    let provider = Arc::new(TestProvider::new(small()));
     provider.materialize(&site.request()).unwrap();
 
     let stale = site.stale_request();

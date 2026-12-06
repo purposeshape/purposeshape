@@ -10,7 +10,7 @@ use reify_ir::{Component, ProductKind};
 use crate::fixture_trees::{
     Fixture, IDENTITY, REGENERATED_AT, aabb, component, part, pref, rotated, small,
 };
-use crate::generate_golden::{structure_block, sub_line, sub_names};
+use crate::module_text::{structure_block, sub_line, sub_names};
 
 const SECOND_AT: &str = "2026-12-05T00:00:00Z";
 const THIRD_AT: &str = "2026-12-06T00:00:00Z";

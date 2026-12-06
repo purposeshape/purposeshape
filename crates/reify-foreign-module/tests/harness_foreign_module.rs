@@ -9,6 +9,9 @@ mod codec;
 #[path = "harness_foreign_module/fixture_trees.rs"]
 mod fixture_trees;
 
+#[path = "harness_foreign_module/module_text.rs"]
+mod module_text;
+
 #[path = "harness_foreign_module/generate_golden.rs"]
 mod generate_golden;
 

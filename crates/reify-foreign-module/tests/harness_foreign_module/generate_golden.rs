@@ -15,6 +15,7 @@ use reify_foreign_module::{Change, GenerateError, GenerateWarning, GeneratedModu
 use crate::fixture_trees::{
     Fixture, REGENERATED_AT, aabb, component, module_key, part, pref, rotated, small, source_digest,
 };
+use crate::module_text::{structure_block, sub_line, sub_names};
 
 fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -38,34 +39,6 @@ fn assert_matches_golden(text: &str, name: &str) {
         text == golden,
         "{name} differs from the golden; generated text:\n{text}"
     );
-}
-
-/// The lines between `pub structure def <name> {` and its closing `}`.
-pub(crate) fn structure_block<'t>(text: &'t str, name: &str) -> Vec<&'t str> {
-    let opening = format!("pub structure def {name} {{");
-    let mut lines = text.lines().skip_while(|line| *line != opening);
-    assert!(
-        lines.next().is_some(),
-        "no `{opening}` in the generated text:\n{text}"
-    );
-    lines.take_while(|line| *line != "}").collect()
-}
-
-pub(crate) fn sub_names(block: &[&str]) -> Vec<String> {
-    block
-        .iter()
-        .filter_map(|line| line.trim_start().strip_prefix("sub "))
-        .map(|rest| rest.split(' ').next().unwrap().to_string())
-        .collect()
-}
-
-pub(crate) fn sub_line<'t>(block: &[&'t str], id: &str) -> &'t str {
-    let prefix = format!("    sub {id} = ");
-    block
-        .iter()
-        .copied()
-        .find(|line| line.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("no sub {id} in {block:#?}"))
 }
 
 fn hex() -> String {
@@ -238,6 +211,29 @@ fn a_zero_solid_product_is_omitted_and_warned_about() {
         [GenerateWarning::ProductNoSolids(pref("Label", 1))]
     );
     assert_eq!(warnings[0].code(), "W_STEP_PRODUCT_NO_SOLIDS");
+}
+
+#[test]
+fn a_first_root_that_is_a_part_is_placed_once_at_the_identity() {
+    let bracket = pref("Bracket", 1);
+    let fixture = Fixture {
+        products: vec![part("Bracket", 1, 1)],
+        roots: vec![bracket.clone()],
+        part_aabbs: HashMap::from([(bracket, aabb([0.1, 0.05, 0.02]))]),
+    };
+    let generation = fixture.generate(None, REGENERATED_AT).unwrap();
+    let text = &generation.text;
+    let placed = "    sub bracket = Bracket() at transform3(orient_basis(dir(1.0, 0.0, 0.0), \
+                  dir(0.0, 1.0, 0.0), dir(0.0, 0.0, 1.0)), vec3(0.0mm, 0.0mm, 0.0mm))";
+
+    let assembly = structure_block(text, "Assembly");
+    assert_eq!(sub_names(&assembly), ["bracket", "source"]);
+    assert_eq!(sub_line(&assembly, "bracket"), placed);
+    assert_eq!(structure_block(text, "Flat"), [placed]);
+    assert_eq!(structure_block(text, "Bracket").len(), 1);
+    assert_eq!(generation.delta.root_count, 1);
+    let parsed = reify_syntax::parse(text, module_key());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 }
 
 #[test]
