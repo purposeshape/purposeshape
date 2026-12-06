@@ -8,7 +8,7 @@
 use reify_ast::{
     Declaration, FieldDef, FnDef, ParsedModule, TraitDecl, TypeAliasDecl, UnitDecl,
 };
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 
 use crate::CompiledModule;
 use crate::annotations::is_known_module_pragma;
@@ -115,6 +115,8 @@ impl ExpectedPathOrigin {
 /// Returns a Warning coded [`DiagnosticCode::ModuleDeclMissing`] if the file declares none.
 /// Returns an Error coded [`DiagnosticCode::ModulePathMismatch`] if the declared path
 /// doesn't match; the error names the declaration that fixes it.
+/// Either diagnostic is labelled on the `module` declaration, or at the top of the file
+/// when it has none.
 ///
 /// It builds the same diagnostic the compile attaches to a file-located module, without
 /// a compilation context. Its callers are the GUI's New… template check and tests.
@@ -131,7 +133,14 @@ fn module_path_decl_diag(parsed: &ParsedModule, origin: ExpectedPathOrigin) -> O
                  expected `{}` (spec \u{00a7}7.1)",
                 module_declaration(expected)
             ))
-            .with_code(DiagnosticCode::ModuleDeclMissing),
+            .with_code(DiagnosticCode::ModuleDeclMissing)
+            .with_label(DiagnosticLabel::new(
+                header_span(parsed),
+                format!(
+                    "expected `{}` at the top of the file",
+                    module_declaration(expected)
+                ),
+            )),
         ),
         Some(d) if d != expected => Some(
             Diagnostic::error(format!(
@@ -142,7 +151,11 @@ fn module_path_decl_diag(parsed: &ParsedModule, origin: ExpectedPathOrigin) -> O
                 origin.describe(),
                 module_declaration(expected)
             ))
-            .with_code(DiagnosticCode::ModulePathMismatch),
+            .with_code(DiagnosticCode::ModulePathMismatch)
+            .with_label(DiagnosticLabel::new(
+                header_span(parsed),
+                format!("declares `{}`", module_declaration(d)),
+            )),
         ),
         Some(_) => None,
     }
@@ -158,6 +171,18 @@ pub(crate) fn attach_module_path_diag(
     if let Some(diag) = module_path_decl_diag(parsed, origin) {
         compiled.diagnostics.push(diag);
     }
+}
+
+/// Where a header diagnostic points: the `module` declaration, else the top of the file.
+fn header_span(parsed: &ParsedModule) -> SourceSpan {
+    parsed
+        .declarations
+        .iter()
+        .find_map(|decl| match decl {
+            Declaration::Module(m) => Some(m.span),
+            _ => None,
+        })
+        .unwrap_or(SourceSpan::empty(0))
 }
 
 /// The source spelling of a top-of-file declaration of `path`, e.g. `module sub.dep`.
