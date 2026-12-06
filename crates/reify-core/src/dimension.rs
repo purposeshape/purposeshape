@@ -210,6 +210,16 @@ impl DimensionVector {
     pub const ABSORBED_DOSE: DimensionVector = DimensionVector::from_exps(&[(0, 2), (2, -2)]);
     /// Angular velocity: rad·s⁻¹
     pub const ANGULAR_VELOCITY: DimensionVector = DimensionVector::from_exps(&[(2, -1), (7, 1)]);
+    /// Angular acceleration: rad·s⁻²
+    ///
+    /// The rate of [`ANGULAR_VELOCITY`](Self::ANGULAR_VELOCITY): the vector
+    /// stdlib `Rate<AngularVelocity>` already composes, named here. Under the
+    /// rad⁻² [`MOMENT_OF_INERTIA`](Self::MOMENT_OF_INERTIA) it is τ/I, so
+    /// τ = I·α closes on [`TORQUE`](Self::TORQUE) (pinned by the identity tests
+    /// below). Angular momentum L = I·ω is deliberately left unnamed
+    /// (docs/prds/v0_6/angle-dimension-completion.md D3/§11, task #6182).
+    pub const ANGULAR_ACCELERATION: DimensionVector =
+        DimensionVector::from_exps(&[(2, -2), (7, 1)]);
     /// Dynamic viscosity: kg·m⁻¹·s⁻¹
     pub const DYNAMIC_VISCOSITY: DimensionVector =
         DimensionVector::from_exps(&[(0, -1), (1, 1), (2, -1)]);
@@ -755,6 +765,9 @@ pub static NAMED_DIMENSIONS: &[(DimensionVector, &str)] = &[
     // Stiffness alias precedent (task 3603 / GHR-α convention).
     (DimensionVector::IMPULSE, "Impulse"),
     (DimensionVector::IMPULSE, "Momentum"),
+    // Task #6182 / angle-dimension-completion δ. Sole holder of rad·s⁻², so the
+    // position is not load-bearing.
+    (DimensionVector::ANGULAR_ACCELERATION, "AngularAcceleration"),
 ];
 
 /// SI base-unit symbol for each slot of a [`DimensionVector`], in slot order.
