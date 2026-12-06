@@ -26,7 +26,7 @@
 //! ## Honesty note
 //!
 //! The per-repr projection arms behind the crate-private β→γ seam
-//! (`project_realization_read_handle`, `realize_solid_sdf`) are unit-tested in
+//! (`project_realization_read_handle`) are unit-tested in
 //! `src/realization_content.rs`. The user-level
 //! `Value::GeometryHandle → realization_inputs` route is driven end to end
 //! through `Engine::build` by this file's γ-seam section on hermetic kernels,
@@ -51,7 +51,8 @@ use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::stdlib_defaults::stdlib_default_instance;
 use reify_test_support::volume_mesh_producer::VolumeMeshProducerKernel;
 use reify_test_support::{
-    MockConstraintChecker, make_simple_engine, parse_and_compile_with_stdlib,
+    MockConstraintChecker, assert_has_diagnostic, assert_no_error_diagnostics, make_simple_engine,
+    parse_and_compile_with_stdlib,
 };
 
 use std::sync::Arc;
@@ -1174,17 +1175,6 @@ fn build_volume_mesh_box(engine: &mut Engine) -> (Vec<Diagnostic>, Vec<Realizati
     (result.diagnostics, captured)
 }
 
-fn assert_no_error_diagnostics(diagnostics: &[Diagnostic]) {
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "build() must not produce error diagnostics; got: {errors:?}"
-    );
-}
-
 /// The production chain — VolumeMesh demand override → VolumeMesh call edge
 /// (gmsh slot meshes and stores) → handle hydration → redispatch → β lowering
 /// → γ projection → trampoline — delivers the gmsh slot's VolumeMesh to the
@@ -1200,7 +1190,7 @@ fn build_delivers_realized_volume_mesh_to_optimized_probe() {
 
     let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
 
-    assert_no_error_diagnostics(&diagnostics);
+    assert_no_error_diagnostics(&diagnostics, "build");
     let provenance = engine.realization_kernel_provenance();
     assert!(
         provenance
@@ -1229,22 +1219,19 @@ fn build_delivers_realized_volume_mesh_to_optimized_probe() {
 }
 
 /// With nothing able to mesh a volume in the gmsh slot, the VolumeMesh demand
-/// degrades to the BRep realization with a warning, and the probe still
-/// receives the body's handle — with no VolumeMesh content.
+/// degrades to the BRep realization with a warning. The probe still receives
+/// the body's handle, carrying no VolumeMesh but the BRep's SurfaceMesh: the
+/// post-build redispatch pre-tessellates a BRep body consumed by an
+/// `@optimized` node into the projection store (task #4726 step-4, "Part A"),
+/// and a redispatch whose handles all project to nothing is skipped.
 #[test]
 fn build_without_a_volume_mesh_producer_degrades_honestly_at_the_probe() {
     let mut engine = hermetic_volume_mesh_engine(Box::new(MockGeometryKernel::new()));
 
     let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
 
-    assert_no_error_diagnostics(&diagnostics);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Warning
-                && d.message.contains("gmsh tet meshing failed")),
-        "a failed VolumeMesh production must warn; got: {diagnostics:?}"
-    );
+    assert_no_error_diagnostics(&diagnostics, "build");
+    assert_has_diagnostic(&diagnostics, Severity::Warning, "gmsh tet meshing failed");
     let provenance = engine.realization_kernel_provenance();
     assert!(
         provenance.iter().all(|p| p.repr != ReprKind::VolumeMesh),
@@ -1270,5 +1257,44 @@ fn build_without_a_volume_mesh_producer_degrades_honestly_at_the_probe() {
     assert!(
         captured[0].volume_mesh().is_none(),
         "a degraded VolumeMesh demand must not hand the probe a VolumeMesh"
+    );
+    assert!(
+        captured[0].surface_mesh().is_some(),
+        "the redispatch must pre-tessellate the BRep body for its @optimized \
+         consumer (task #4726 step-4 Part A), handing the probe a SurfaceMesh"
+    );
+}
+
+/// A gmsh slot that meshes and stores but cannot read back leaves the body
+/// realized as a gmsh VolumeMesh whose projection fails: `build()` surfaces the
+/// projection Warning that β lowering collects from γ. With every handle
+/// projecting to nothing, the post-build redispatch is skipped (task #5951's
+/// content guard), so the probe keeps its empty first-dispatch inputs.
+#[test]
+fn build_surfaces_the_projection_warning_when_the_volume_mesh_cannot_be_read_back() {
+    let mut engine = hermetic_volume_mesh_engine(Box::new(VolumeMeshProducerKernel::write_only(
+        make_volume_mesh(),
+    )));
+
+    let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::VolumeMesh && p.kernel == KernelId::Gmsh),
+        "the stored mesh must still realize the body as a gmsh VolumeMesh; \
+         provenance: {provenance:?}"
+    );
+    assert_has_diagnostic(
+        &diagnostics,
+        Severity::Warning,
+        "VolumeMesh content projection unavailable",
+    );
+    assert!(
+        captured.is_empty(),
+        "a redispatch with no projectable content must be skipped (task #5951 \
+         content guard), so the probe must see no handle; captured: {captured:?}"
     );
 }
