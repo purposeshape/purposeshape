@@ -10,29 +10,60 @@ use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry,
 /// never declared by its structure.
 const OVERLAY_KEYS: [&str; 2] = [SOURCE_SPAN_KEY, MATERIALIZED_ANNOTATIONS_KEY];
 
+/// A field a builder writes although its structure does not declare it, admitted
+/// by [`key_set_parity`] until the task `owner` resolves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndeclaredWrite {
+    pub structure: &'static str,
+    pub field: &'static str,
+    pub owner: u32,
+}
+
+/// The interim undeclared-write list of PRD §4 C3 inv 3, which PVAC #7100's
+/// registry replaces; the one home, so no caller passes its own list.
+pub const UNDECLARED_WRITES: &[UndeclaredWrite] = &[UndeclaredWrite {
+    structure: "ModalResult",
+    field: "topology",
+    owner: 7097,
+}];
+
+impl fmt::Display for UndeclaredWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (#{})", self.field, self.owner)
+    }
+}
+
 /// How the fields a minted instance writes differ from the fields its structure
-/// declares; both lists sorted.
+/// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
+/// longer admit anything (their field is now declared, or the value does not
+/// write it); all lists sorted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySetMismatch {
     pub structure: String,
     pub undeclared_written: Vec<String>,
     pub declared_unwritten: Vec<String>,
+    pub stale_undeclared_writes: Vec<String>,
 }
 
 impl fmt::Display for KeySetMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: written but undeclared {:?}, declared but unwritten {:?}",
-            self.structure, self.undeclared_written, self.declared_unwritten
+            "{}: written but undeclared {:?}, declared but unwritten {:?}, \
+             stale undeclared-write entries {:?}",
+            self.structure,
+            self.undeclared_written,
+            self.declared_unwritten,
+            self.stale_undeclared_writes
         )
     }
 }
 
 /// `Ok` when `value` writes exactly the fields its structure declares in
-/// `registry`, resolved by `type_name`. The engine's overlay keys
-/// (`@@source_span`, `@@materialized_annotations`) are not written fields, so an
-/// engine-evaluated instance compares like the builder output it came from.
+/// `registry`, resolved by `type_name`, plus the fields [`UNDECLARED_WRITES`]
+/// admits for that structure, each of which it must write. The engine's overlay
+/// keys (`@@source_span`, `@@materialized_annotations`) are not written fields,
+/// so an engine-evaluated instance compares like the builder output it came from.
 ///
 /// # Panics
 ///
@@ -56,21 +87,37 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .map(String::as_str)
         .filter(|name| !OVERLAY_KEYS.contains(name))
         .collect();
+    let entries: Vec<&UndeclaredWrite> = UNDECLARED_WRITES
+        .iter()
+        .filter(|entry| entry.structure == data.type_name)
+        .collect();
+    let admitted: BTreeSet<&str> = entries.iter().map(|entry| entry.field).collect();
     let undeclared_written: Vec<String> = written
         .difference(&declared)
+        .filter(|name| !admitted.contains(*name))
         .map(|name| name.to_string())
         .collect();
     let declared_unwritten: Vec<String> = declared
         .difference(&written)
         .map(|name| name.to_string())
         .collect();
-    if undeclared_written.is_empty() && declared_unwritten.is_empty() {
+    let mut stale_undeclared_writes: Vec<String> = entries
+        .iter()
+        .filter(|entry| declared.contains(entry.field) || !written.contains(entry.field))
+        .map(|entry| entry.to_string())
+        .collect();
+    stale_undeclared_writes.sort_unstable();
+    if undeclared_written.is_empty()
+        && declared_unwritten.is_empty()
+        && stale_undeclared_writes.is_empty()
+    {
         Ok(())
     } else {
         Err(KeySetMismatch {
             structure: data.type_name.clone(),
             undeclared_written,
             declared_unwritten,
+            stale_undeclared_writes,
         })
     }
 }
