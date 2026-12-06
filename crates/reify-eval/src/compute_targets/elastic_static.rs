@@ -1028,13 +1028,14 @@ pub fn solve_elastic_static_trampoline(
     // or a P2 / malformed mesh) — honest degradation that falls back to the
     // synthetic box, numerically identical to the pre-4091 solver (the §7a grid
     // bounds equal the scalar dims to within floating-point round-off, not
-    // necessarily bit-for-bit; realization-read-api §3.2-5). Today the `.ri`
-    // `solve_elastic_static` signature has no geometry
-    // arg, so `realization_inputs` is empty in production and `provided_mesh`
-    // is always `None`; the consumption seam composes once a body arg is wired
-    // downstream (2930 / P2=4092). The hand-built-handle contract is pinned by
-    // the in-crate `#[cfg(test)]` tests. `realized_handle` / `provided_mesh`
-    // were selected at (3), before the loads were decoded for their path.
+    // necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
+    // overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
+    // delivers the realized body's VolumeMesh here, pinned end to end by
+    // tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads still
+    // arrive with an empty slice and take the synthetic-box fallback. The
+    // hand-built-handle contract is pinned by the in-crate `#[cfg(test)]`
+    // tests. `realized_handle` / `provided_mesh` were selected at (3), before
+    // the loads were decoded for their path.
 
     // task 4092: map each Load/Support `target` (already-resolved face handles)
     // onto the realized boundary → clamp/load node sets that supersede the
