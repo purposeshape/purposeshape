@@ -1230,6 +1230,29 @@ mod tests {
         assert_eq!(high_severity_exit_code(&many_high), 254);
     }
 
+    /// A `--tasks-file` entry written before the corpus carried
+    /// `do_not_complete` and `delivered_checks` still loads, with both at
+    /// their defaults.
+    #[test]
+    fn tasks_file_entry_without_the_status_lane_fields_loads_with_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tasks.json");
+        std::fs::write(
+            &path,
+            r#"[{"task_id": "4444", "status": "pending", "files": [],
+                "done_provenance": null, "title": "t", "prd": null,
+                "consumer_ref": null, "audit_foundation": null, "done_at": null}]"#,
+        )
+        .expect("write tasks.json");
+
+        let tasks = load_tasks_from_json_file(path.to_str().expect("utf-8 path"))
+            .expect("a legacy entry loads");
+
+        let task = &tasks["4444"];
+        assert!(!task.do_not_complete);
+        assert!(task.delivered_checks.is_empty());
+    }
+
     // -------------------------------------------------------------------
     // parse_args error-branch coverage
     //

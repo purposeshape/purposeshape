@@ -1067,6 +1067,59 @@ mod tests {
         );
     }
 
+    /// Strict, not `is_truthy`: only JSON `true` parks a task on its anchor,
+    /// the contract the pre-ε tasks.db read applied, so the parked-on-anchor
+    /// population does not change.
+    #[test]
+    fn wire_adapter_do_not_complete_is_only_json_true() {
+        let parked = |tm: &TaskMetadata| tm.do_not_complete;
+        assert_flag("do_not_complete", parked, &[Some(json!(true))], true);
+        assert_flag(
+            "do_not_complete",
+            parked,
+            &[
+                None,
+                Some(json!(null)),
+                Some(json!(false)),
+                Some(json!("true")),
+                Some(json!(1)),
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn wire_adapter_carries_delivered_checks_rows_verbatim() {
+        let rows = json!([
+            {"paths": ["crates/a/src/lib.rs"], "command": "cargo test -p a"},
+            {"paths": ["tests/infra/test_b.sh"], "note": 7},
+        ]);
+        let wire = pending_task_wire(json!({"metadata": {"delivered_checks": rows.clone()}}));
+        let tm = task_metadata_from_wire(&wire).expect("pending decode");
+        assert_eq!(Value::Array(tm.delivered_checks), rows);
+    }
+
+    #[test]
+    fn wire_adapter_delivered_checks_absent_null_or_non_array_is_empty() {
+        for value in [
+            None,
+            Some(json!(null)),
+            Some(json!({"paths": []})),
+            Some(json!("x")),
+        ] {
+            let mut metadata = json!({});
+            if let Some(value) = &value {
+                metadata["delivered_checks"] = value.clone();
+            }
+            let tm = task_metadata_from_wire(&pending_task_wire(json!({ "metadata": metadata })))
+                .expect("pending decode");
+            assert!(
+                tm.delivered_checks.is_empty(),
+                "metadata.delivered_checks = {value:?}"
+            );
+        }
+    }
+
     #[test]
     fn statuses_reply_decodes_the_id_to_status_mapping() {
         let statuses =
