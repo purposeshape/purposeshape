@@ -1,6 +1,8 @@
 pub mod boundary_topology;
+mod error;
 mod mesh;
 
+pub use error::*;
 pub use mesh::*;
 
 use std::collections::HashMap;
@@ -10,7 +12,7 @@ use reify_core::hash::ContentHash;
 use crate::boundary_attachment::BoundaryAssociation;
 use crate::dense_sdf::{DenseSdfGrid, ImplicitOptions};
 use crate::value::{SampledField, Value};
-use boundary_topology::{TessellatedBody, TopologyBuildError};
+use boundary_topology::TessellatedBody;
 
 pub use crate::geometry_id::{
     AxisSign, CapKind, DerivedKind, EdgeCurveKind, FaceSurfaceKind, FeatureId, FeatureIdParseError,
@@ -3134,205 +3136,6 @@ impl VolumeMesh {
     pub fn vertex_f64(&self, idx: u32) -> Option<[f64; 3]> {
         self.vertex(idx)
             .map(|[x, y, z]| [x as f64, y as f64, z as f64])
-    }
-}
-
-/// Errors from geometry operations.
-#[derive(Debug, Clone)]
-pub enum GeometryError {
-    /// Reference to a handle that doesn't exist.
-    InvalidReference(GeometryHandleId),
-    /// Operation failed (e.g., zero-dimension primitive).
-    OperationFailed(String),
-    /// Kernel initialization error.
-    InitFailed(String),
-    /// A kernel-emitted [`Mesh`] failed [`Mesh::validate`]'s producer
-    /// obligations (INV-GEO-1). Kernel-aware wiring sites obtain this from
-    /// the kernel-agnostic [`MeshContractViolation`] via
-    /// [`GeometryError::from_mesh_violation`].
-    MeshContractViolation {
-        /// Name of the kernel that produced the offending mesh (e.g.
-        /// `"occt"`, `"manifold"`).
-        kernel: &'static str,
-        /// The first obligation that failed.
-        invariant: MeshInvariant,
-        /// Per-category offender counts.
-        counts: MeshViolationCounts,
-        /// One concrete offender illustrating `invariant`.
-        witness: MeshWitness,
-    },
-    /// A kernel could not build a valid
-    /// [`TessellatedBody`]: its
-    /// triangulations could not be welded, or the welded value violated the
-    /// topology side-channel contract. `reify-ir` cannot know which kernel
-    /// built the value, so the kernel-aware wiring site attaches the kernel
-    /// name.
-    TopologyBuildFailed {
-        /// Name of the kernel that built the offending body (e.g. `"occt"`).
-        kernel: &'static str,
-        /// What failed, naming the offending ordinals.
-        error: TopologyBuildError,
-    },
-}
-
-impl fmt::Display for GeometryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            GeometryError::InvalidReference(id) => {
-                write!(f, "invalid geometry handle: {:?}", id)
-            }
-            GeometryError::OperationFailed(msg) => {
-                write!(f, "geometry operation failed: {}", msg)
-            }
-            GeometryError::InitFailed(msg) => {
-                write!(f, "geometry kernel init failed: {}", msg)
-            }
-            GeometryError::MeshContractViolation {
-                kernel,
-                invariant,
-                counts,
-                witness,
-            } => {
-                write!(
-                    f,
-                    "kernel '{kernel}' emitted a mesh violating the mesh contract: \
-                     {invariant:?} ({counts:?}, witness: {witness:?})"
-                )
-            }
-            GeometryError::TopologyBuildFailed { kernel, error } => write!(
-                f,
-                "kernel '{kernel}' could not build a tessellated body satisfying the \
-                 topology side-channel contract: {error}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for GeometryError {}
-
-/// Errors from export operations.
-#[derive(Debug, Clone)]
-pub enum ExportError {
-    InvalidHandle(GeometryHandleId),
-    IoError(String),
-    FormatError(String),
-}
-
-impl fmt::Display for ExportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ExportError::InvalidHandle(id) => write!(f, "invalid handle for export: {:?}", id),
-            ExportError::IoError(msg) => write!(f, "export I/O error: {}", msg),
-            ExportError::FormatError(msg) => write!(f, "export format error: {}", msg),
-        }
-    }
-}
-
-impl std::error::Error for ExportError {}
-
-/// Errors from tessellation.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum TessError {
-    InvalidHandle(GeometryHandleId),
-    TessellationFailed(String),
-}
-
-impl fmt::Display for TessError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TessError::InvalidHandle(id) => write!(f, "invalid handle for tessellation: {:?}", id),
-            TessError::TessellationFailed(msg) => write!(f, "tessellation failed: {}", msg),
-        }
-    }
-}
-
-impl std::error::Error for TessError {}
-
-/// Errors from geometry queries.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum QueryError {
-    InvalidHandle(GeometryHandleId),
-    QueryFailed(String),
-    /// A surface-differential query received a non-finite parametric input.
-    ///
-    /// Emitted by FFI guards (`OcctKernel::surface_normal_at`,
-    /// `OcctKernel::curvature_at`) when `u` or `v` is NaN or ±Infinity.
-    /// The variant echoes back the bad inputs so callers can surface
-    /// structured diagnostics without parsing message strings.
-    NonFiniteParameter {
-        u: f64,
-        v: f64,
-    },
-}
-
-impl fmt::Display for QueryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            QueryError::InvalidHandle(id) => write!(f, "invalid handle for query: {:?}", id),
-            QueryError::QueryFailed(msg) => write!(f, "geometry query failed: {}", msg),
-            QueryError::NonFiniteParameter { u, v } => write!(
-                f,
-                "geometry query received non-finite parameter: u={u}, v={v}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for QueryError {}
-
-// `InvalidReference` is the only invalid-handle case; every other
-// `GeometryError` is a failure carrying its cause.
-impl GeometryError {
-    fn into_failure_text(self) -> String {
-        match self {
-            GeometryError::OperationFailed(msg) => msg,
-            other => other.to_string(),
-        }
-    }
-
-    /// Attach the producing kernel's name to a kernel-agnostic
-    /// [`MeshContractViolation`], for the kernel-aware wiring sites (e.g. the
-    /// OCCT/Manifold ingest paths) that know which kernel produced the
-    /// offending mesh.
-    pub fn from_mesh_violation(
-        kernel: &'static str,
-        violation: MeshContractViolation,
-    ) -> GeometryError {
-        GeometryError::MeshContractViolation {
-            kernel,
-            invariant: violation.invariant,
-            counts: violation.counts,
-            witness: violation.witness,
-        }
-    }
-}
-
-impl From<GeometryError> for QueryError {
-    fn from(e: GeometryError) -> Self {
-        match e {
-            GeometryError::InvalidReference(id) => QueryError::InvalidHandle(id),
-            other => QueryError::QueryFailed(other.into_failure_text()),
-        }
-    }
-}
-
-impl From<GeometryError> for ExportError {
-    fn from(e: GeometryError) -> Self {
-        match e {
-            GeometryError::InvalidReference(id) => ExportError::InvalidHandle(id),
-            other => ExportError::FormatError(other.into_failure_text()),
-        }
-    }
-}
-
-impl From<GeometryError> for TessError {
-    fn from(e: GeometryError) -> Self {
-        match e {
-            GeometryError::InvalidReference(id) => TessError::InvalidHandle(id),
-            other => TessError::TessellationFailed(other.into_failure_text()),
-        }
     }
 }
 
@@ -11000,55 +10803,5 @@ mod tests {
                 .any(|d| d == GeometryOpDiscriminants::EllipseProfile),
             "iter() must yield GeometryOpDiscriminants::EllipseProfile"
         );
-    }
-
-    #[test]
-    fn geometry_error_mesh_contract_violation_display_and_from_mesh_violation() {
-        let counts = MeshViolationCounts {
-            reversed_edges: 3,
-            open_edges: 3,
-            ..Default::default()
-        };
-        let witness = MeshWitness::Edge { u: 0, v: 1 };
-        let violation = MeshContractViolation {
-            invariant: MeshInvariant::ConsistentWinding,
-            counts,
-            witness,
-        };
-
-        let occt_error = GeometryError::MeshContractViolation {
-            kernel: "occt",
-            invariant: violation.invariant,
-            counts: violation.counts,
-            witness: violation.witness,
-        };
-        let rendered = occt_error.to_string();
-        assert!(
-            rendered.contains("occt"),
-            "Display must name the kernel: {rendered}"
-        );
-        assert!(
-            rendered.contains("ConsistentWinding"),
-            "Display must name the invariant: {rendered}"
-        );
-        assert!(
-            rendered.contains('3'),
-            "Display must include the violation counts: {rendered}"
-        );
-
-        match GeometryError::from_mesh_violation("manifold", violation) {
-            GeometryError::MeshContractViolation {
-                kernel,
-                invariant,
-                counts: bridged_counts,
-                witness: bridged_witness,
-            } => {
-                assert_eq!(kernel, "manifold");
-                assert_eq!(invariant, MeshInvariant::ConsistentWinding);
-                assert_eq!(bridged_counts, counts);
-                assert_eq!(bridged_witness, witness);
-            }
-            other => panic!("expected MeshContractViolation, got {other:?}"),
-        }
     }
 }
