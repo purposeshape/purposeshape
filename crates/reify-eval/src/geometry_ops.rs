@@ -49,8 +49,10 @@ pub(crate) fn gate_query_capability(
 
 /// Look up a named argument in `args`, evaluate it, and return the resulting
 /// `Value`.  If the argument is absent, push a `Warning` diagnostic and return
-/// `None`.  Callers that need a finite `f64` should use [`eval_named_arg_f64`],
-/// which also emits a `Warning` when the value is non-numeric or non-finite.
+/// `None`.  Callers that need a finite `f64` should use a dimension-checked
+/// reader ([`required_length_arg`], [`required_angle_arg`] or
+/// [`required_dimensionless_arg`]), which also diagnoses a wrong dimension or a
+/// non-finite value.
 ///
 /// Fail-fast / anti-cascade contract: the caller is expected to propagate the
 /// `None` via `.ok_or_else(...)?` so `compile_geometry_op` short-circuits with
@@ -97,42 +99,6 @@ fn lookup_named_arg_value(
     Some(env.eval(expr))
 }
 
-/// Look up a named argument, evaluate it, and convert to a finite `f64`.
-/// Returns `None` with a diagnostic when the argument is absent (delegated
-/// to [`eval_named_arg`]) or when the argument is present but evaluates to a
-/// non-numeric or non-finite value (NaN, ±Infinity, or a non-`f64` type such
-/// as `String` or `Bool`).  In the latter case a `Warning` diagnostic is
-/// pushed with the message `"argument '{name}' for {kind} evaluated to
-/// non-numeric/non-finite value"`.
-///
-/// Non-numeric / non-finite path coverage is locked by
-/// `eval_named_arg_f64_{undef,nan,infinity}_value_returns_none_with_warning`.
-pub(crate) fn eval_named_arg_f64(
-    name: &str,
-    kind_label: impl std::fmt::Display + Copy,
-    args: &[(String, reify_ir::CompiledExpr)],
-    env: &OpEnv<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<f64> {
-    let value = eval_named_arg(
-        name,
-        kind_label,
-        args,
-        env,
-        diagnostics,
-    )?;
-    match value.as_f64() {
-        Some(v) if v.is_finite() => Some(v),
-        _ => {
-            diagnostics.push(Diagnostic::warning(format!(
-                "argument '{}' for {} evaluated to non-numeric/non-finite value",
-                name, kind_label
-            )));
-            None
-        }
-    }
-}
-
 /// Outcome of [`eval_named_arg_length`]. Three-state rather than `Option<f64>`
 /// so callers can report an UNRESOLVED argument accurately instead of claiming
 /// it was missing or wrongly-dimensioned (reviewer note, task 5214 amendment).
@@ -167,8 +133,8 @@ pub(crate) enum LengthArg {
 /// so they never pass through here at all. The authoritative position table —
 /// and what stays un-gated, with the task that owns it — lives in the
 /// `arg_acceptance` module doc, and is deliberately NOT restated here: one
-/// list, one place to update when the next family is gated. Unlike
-/// [`eval_named_arg_f64`] — whose `Value::as_f64` silently reads a BARE
+/// list, one place to update when the next family is gated. Unlike a bare
+/// `Value::as_f64` read, which silently reads a BARE
 /// `Value::Real(10.0)` as **10 SI metres** and a `10mm` Scalar as `0.01` m —
 /// this helper REJECTS a bare `Real`/`Int` or a wrong-dimension `Scalar`
 /// (one `Severity::Error` carrying
@@ -1462,10 +1428,8 @@ fn validate_pattern_count(
 }
 
 /// Read a REQUIRED pattern-count named argument (`count`, `count1`, `count2`)
-/// and validate it through [`validate_pattern_count`].
-///
-/// Absent, non-numeric and non-finite values are diagnosed by
-/// [`eval_named_arg_f64`]; the `Err` names the argument and the pattern kind.
+/// through [`required_dimensionless_arg`] and validate it through
+/// [`validate_pattern_count`].
 fn required_pattern_count(
     name: &str,
     kind_label: impl std::fmt::Display + Copy,
@@ -1473,14 +1437,7 @@ fn required_pattern_count(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<usize, String> {
-    let raw = eval_named_arg_f64(
-        name,
-        kind_label,
-        args,
-        env,
-        diagnostics,
-    )
-    .ok_or_else(|| format!("missing or non-finite argument '{name}' for {kind_label}"))?;
+    let raw = required_dimensionless_arg(name, kind_label, args, env, diagnostics)?;
     validate_pattern_count(raw, name, kind_label, diagnostics)
 }
 
@@ -1905,8 +1862,9 @@ pub(crate) fn compile_geometry_op(
 ///
 /// The error is never *silent* at its origin point.  Before each `Err`
 /// escapes, a `Warning`-severity `Diagnostic` is pushed (by the helpers
-/// [`eval_named_arg`] / [`eval_named_arg_f64`] for missing or non-finite
-/// args, or by the arm-level validation guards for semantic failures).  The
+/// [`eval_named_arg`] for missing args and the dimension-checked readers for
+/// non-finite ones, or by the arm-level validation guards for semantic
+/// failures).  The
 /// `Err(String)` is a short *summary* the caller uses for its one
 /// `Error`-severity diagnostic; the `Warning` carries the full, per-argument
 /// explanation.
