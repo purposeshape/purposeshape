@@ -84,7 +84,7 @@ pub(crate) fn conformance_accepts<'t>(
         Type::Vector { .. } => vector_verdict(param, arg),
         Type::Point { .. } => point_verdict(param, arg),
         Type::Matrix { .. } | Type::Tensor { .. } => matrix_tensor_verdict(param, arg),
-        Type::Field { .. } => field_verdict(arg),
+        Type::Field { domain, codomain } => field_verdict(domain, codomain, arg, enum_defs),
         // docs/prds/v0_6/direction-typing.md C7/D8: exact identity; D2 forbids any coercion.
         Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) => datum_verdict(param, arg),
         // Spec §4.9 Known limitation (#8101): a Geometry field accepts any argument.
@@ -148,12 +148,87 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// Field slots erase to `Field<Real, Real>`, so a field or lambda arg is Unverifiable until
-/// #9569 (PRD esc-8739-2 amendment); anything else is rejected (spec §4.9 Field row).
-fn field_verdict(arg: &Type) -> ArgVerdict<'static> {
+/// Spec §4.9 Field row: a field or one-param lambda arg is legal when its domain is legal at
+/// the param's domain and its codomain at the param's codomain; any other arg is illegal.
+fn field_verdict(
+    param_domain: &Type,
+    param_codomain: &Type,
+    arg: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    let (arg_domain, arg_codomain) = match field_arg_slots(arg) {
+        FieldArgSlots::Slots { domain, codomain } => (domain, codomain),
+        FieldArgSlots::Unjudged => return ArgVerdict::Unverifiable,
+        FieldArgSlots::NotFieldShaped => return ArgVerdict::Reject(ParamFamily::Field),
+    };
+    if domain_may_be_unannotated_lambda_default(arg_domain) {
+        return ArgVerdict::Unverifiable;
+    }
+    match (
+        field_slot_verdict(param_domain, arg_domain, enum_defs),
+        field_slot_verdict(param_codomain, arg_codomain, enum_defs),
+    ) {
+        (rejected @ ArgVerdict::Reject(_), _) | (_, rejected @ ArgVerdict::Reject(_)) => rejected,
+        (ArgVerdict::Accept, ArgVerdict::Accept) => ArgVerdict::Accept,
+        _ => ArgVerdict::Unverifiable,
+    }
+}
+
+/// The domain and codomain a [`field_verdict`] compares, read off the arg.
+enum FieldArgSlots<'t> {
+    Slots {
+        domain: &'t Type,
+        codomain: &'t Type,
+    },
+    /// A lambda of other than one param: reify-expr unpacks a point arg across several
+    /// params, and no rule here relates those params to a Point domain.
+    Unjudged,
+    NotFieldShaped,
+}
+
+fn field_arg_slots(arg: &Type) -> FieldArgSlots<'_> {
     match arg {
-        Type::Field { .. } | Type::Function { .. } => ArgVerdict::Unverifiable,
-        _ => ArgVerdict::Reject(ParamFamily::Field),
+        Type::Field { domain, codomain } => FieldArgSlots::Slots { domain, codomain },
+        Type::Function {
+            params,
+            return_type,
+        } => match params.as_slice() {
+            [param] => FieldArgSlots::Slots {
+                domain: param,
+                codomain: return_type,
+            },
+            _ => FieldArgSlots::Unjudged,
+        },
+        _ => FieldArgSlots::NotFieldShaped,
+    }
+}
+
+/// An unannotated lambda param is typed Real (crates/reify-compiler/src/expr.rs, Lambda arm),
+/// so a Real domain may be that default rather than a declared one (spec §4.9 Known
+/// limitation, #6543).
+fn domain_may_be_unannotated_lambda_default(arg_domain: &Type) -> bool {
+    *arg_domain == Type::dimensionless_scalar()
+}
+
+/// One Field slot pair, judged by this relation as a leaf pair. A wrapper pair is the
+/// walker's to recurse into and a trait-object slot the walker's to check, so neither is
+/// judged here.
+fn field_slot_verdict(
+    param_slot: &Type,
+    arg_slot: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    if is_wrapper_pair(param_slot, arg_slot) {
+        return ArgVerdict::Unverifiable;
+    }
+    match conformance_accepts(param_slot, arg_slot, enum_defs) {
+        ArgVerdict::Accept => ArgVerdict::Accept,
+        ArgVerdict::Reject(_) | ArgVerdict::QuantityConflict { .. } => {
+            ArgVerdict::Reject(ParamFamily::Field)
+        }
+        ArgVerdict::Unverifiable | ArgVerdict::RequiresTraitConformance(_) => {
+            ArgVerdict::Unverifiable
+        }
     }
 }
 
