@@ -2632,8 +2632,9 @@ pub enum MeshWitness {
 ///
 /// Deliberately has no `kernel` field: `reify-ir` has no kernel dependencies
 /// and cannot know which kernel produced the mesh. The kernel-aware wiring
-/// site attaches the kernel name to obtain a
-/// `GeometryError::MeshContractViolation` (see that variant's bridge).
+/// site attaches the kernel name with
+/// `GeometryError::from_mesh_violation` to obtain a
+/// `GeometryError::MeshContractViolation`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshContractViolation {
     /// The first obligation that failed.
@@ -2643,21 +2644,6 @@ pub struct MeshContractViolation {
     pub counts: MeshViolationCounts,
     /// One concrete offender illustrating `invariant`.
     pub witness: MeshWitness,
-}
-
-impl MeshContractViolation {
-    /// Attach the producing kernel's name, bridging this kernel-agnostic
-    /// violation into a [`GeometryError::MeshContractViolation`] for the
-    /// kernel-aware wiring sites (e.g. the OCCT/Manifold ingest paths) that
-    /// know which kernel produced the offending mesh.
-    pub fn into_geometry_error(self, kernel: &'static str) -> GeometryError {
-        GeometryError::MeshContractViolation {
-            kernel,
-            invariant: self.invariant,
-            counts: self.counts,
-            witness: self.witness,
-        }
-    }
 }
 
 /// Enforcement posture for the mesh contract (INV-GEO-1) at the kernel
@@ -3976,7 +3962,7 @@ pub enum GeometryError {
     /// A kernel-emitted [`Mesh`] failed [`Mesh::validate`]'s producer
     /// obligations (INV-GEO-1). Kernel-aware wiring sites obtain this from
     /// the kernel-agnostic [`MeshContractViolation`] via
-    /// [`MeshContractViolation::into_geometry_error`].
+    /// [`GeometryError::from_mesh_violation`].
     MeshContractViolation {
         /// Name of the kernel that produced the offending mesh (e.g.
         /// `"occt"`, `"manifold"`).
@@ -4116,6 +4102,22 @@ impl GeometryError {
         match self {
             GeometryError::OperationFailed(msg) => msg,
             other => other.to_string(),
+        }
+    }
+
+    /// Attach the producing kernel's name to a kernel-agnostic
+    /// [`MeshContractViolation`], for the kernel-aware wiring sites (e.g. the
+    /// OCCT/Manifold ingest paths) that know which kernel produced the
+    /// offending mesh.
+    pub fn from_mesh_violation(
+        kernel: &'static str,
+        violation: MeshContractViolation,
+    ) -> GeometryError {
+        GeometryError::MeshContractViolation {
+            kernel,
+            invariant: violation.invariant,
+            counts: violation.counts,
+            witness: violation.witness,
         }
     }
 }
@@ -4786,7 +4788,7 @@ pub trait GeometryKernel: Send + Sync {
     /// an override may reject an invalid mesh (bridging the
     /// `Err(MeshContractViolation)` from `validate` into
     /// `Err(GeometryError::MeshContractViolation)` via
-    /// [`MeshContractViolation::into_geometry_error`]) but must not reject
+    /// [`GeometryError::from_mesh_violation`]) but must not reject
     /// solely for being unwelded. A [`ValidatedMesh`] is the proof-carrying
     /// witness that these obligations held.
     ///

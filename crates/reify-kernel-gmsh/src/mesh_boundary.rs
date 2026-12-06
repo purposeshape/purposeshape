@@ -260,7 +260,7 @@ pub struct BoundaryAttributedReport {
 ///    in-bounds indices, non-degenerate triangles, closed + consistently
 ///    wound on the welded quotient), bridged to a
 ///    [`GeometryError::MeshContractViolation`] naming kernel `"gmsh"` via
-///    [`reify_ir::geometry::MeshContractViolation::into_geometry_error`].
+///    [`reify_ir::geometry::GeometryError::from_mesh_violation`].
 /// 2. [`Mesh::weldedness`] — the CONSUMER-CAPABILITY axis: is the raw index
 ///    buffer already welded? If not, a raw (unwelded) directed-edge scan
 ///    ([`raw_open_edge_census`]) computes a truthful open-edge count and a
@@ -273,7 +273,7 @@ pub struct BoundaryAttributedReport {
 pub fn preflight_watertight_surface(surface: &Mesh, tol: f64) -> Result<(), GeometryError> {
     surface
         .validate(tol)
-        .map_err(|violation| violation.into_geometry_error("gmsh"))?;
+        .map_err(|violation| GeometryError::from_mesh_violation("gmsh", violation))?;
 
     if !surface.weldedness(tol).raw_welded {
         let (open_edges, (u, v)) = raw_open_edge_census(surface);
