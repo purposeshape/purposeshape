@@ -19,13 +19,13 @@
 #                  binary is PRESENT, independent of staleness/RATCHET_SKIP.
 #   (d) ORPHANED-CITE HARD GATE (task #4733) — a cite to a done task is
 #                  classified orphaned→High → reify-audit exits non-zero.
-#                  Hermetic (sqlite3 seeded tasks.db + --tasks-file []).
-#                  Runs whenever binary is PRESENT and sqlite3 is available.
+#                  Hermetic (fixture statuses via --statuses-file + corpus via
+#                  --tasks-file).  Runs whenever the binary is PRESENT.
 #   (e) G-ALLOW ORPHANED HARD GATE (task #4754) — a // G-allow: owner-cite
 #                  pointing to a done task is classified g-allow-orphaned→High
-#                  → reify-audit exits non-zero.  Hermetic (sqlite3 seeded
-#                  tasks.db + --tasks-file []).  Mirrors scenario (d) for the
-#                  G-allow advisory→hard-gate flip.
+#                  → reify-audit exits non-zero.  Hermetic (--statuses-file +
+#                  --tasks-file).  Mirrors scenario (d) for the G-allow
+#                  advisory→hard-gate flip.
 #   (f) LANE δ-A HARD GATE (task #6087) — an #[allow(...dead_code...)]
 #                  attribute whose trailing rationale defers the work and cites
 #                  a done task is classified orphaned→High → reify-audit exits
@@ -118,18 +118,18 @@
 # without scan evidence, silent with it) by
 # tests/infra/test_reify_audit_ptodo_ratchet_vacuity.sh.
 #
-# DB-ABSENT FLOOR (task #7001).  Scenario (a) SETS REIFY_PTODO_TASKS_DB to
-# $PTODO_TASKS_DB_ABSENT rather than unsetting it (unsetting leaves §6.7's
-# default path free to resolve), and _ratchet_check_db_absent_evidence then
-# PROVES the mode from the same scan line's tasks_db token, so the path is
-# never trusted on its own.  Why the ratchet must run DB-absent: PRD §19, not
+# DB-ABSENT FLOOR (task #7001).  Scenario (a) passes the generator no
+# --fused-memory-url, its only status input (it never reads $FUSED_MEMORY_URL
+# or a local tasks.db), and _ratchet_check_db_absent_evidence then PROVES the
+# mode from the same scan line's tasks_db token, so the missing flag is never
+# trusted on its own.  Why the ratchet must run DB-absent: PRD §19, not
 # restated here.  Semantics are pinned by the in-file meta-test below; the
 # wiring, in both directions, by the same vacuity meta-test.
 #
 # ACCEPTED UNCOVERED SKIP: the required-tool loop below still exits 0 before
-# any scenario runs when git/cargo/comm/sort/sqlite3 is off PATH, and the
+# any scenario runs when git/cargo/comm/sort is off PATH, and the
 # floors above do not cover it.  They are scoped to detector usability; that
-# loop is an environment-capability check.  All five tools are present in the
+# loop is an environment-capability check.  All four tools are present in the
 # merge gate (verify.sh), and hard-failing there would break legitimate
 # dev-box `run_all.sh` runs, so it stays a graceful skip by design.
 #
@@ -145,10 +145,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# The REIFY_PTODO_TASKS_DB override that forces the generator DB-absent: no
-# path beneath a character device can exist (ENOTDIR).
-PTODO_TASKS_DB_ABSENT='/dev/null/tasks.db'
-
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh" >&2
     exit 1
@@ -156,7 +152,7 @@ PTODO_TASKS_DB_ABSENT='/dev/null/tasks.db'
 source "$SCRIPT_DIR/test_helpers.sh"
 
 # Graceful skip when required tools are absent.
-for _tool in git cargo comm sort sqlite3; do
+for _tool in git cargo comm sort; do
     if ! command -v "$_tool" >/dev/null 2>&1; then
         echo "test_reify_audit_ptodo.sh: $_tool not on PATH — skipping" >&2
         exit 0
@@ -212,8 +208,7 @@ _ratchet_check_no_stale_baseline() {
             "$(printf '%s\n' "$_stale" | grep -c .)"
         printf '%s\n' "$_stale" | sed 's/^/  - /'
         printf '  Remedy: regenerate DB-absent (~2 s, valid in any worktree), hand-inspect, and commit:\n'
-        printf '    REIFY_PTODO_TASKS_DB=%s target/release/ptodo-baseline-gen --project-root . > crates/reify-audit/ptodo-baseline.txt\n' \
-            "$PTODO_TASKS_DB_ABSENT"
+        printf '    target/release/ptodo-baseline-gen --project-root . > crates/reify-audit/ptodo-baseline.txt\n'
         printf '  Why the baseline must match the DB-absent live set: PRD §19\n'
         printf '  (docs/prds/reify-audit-ptodo-detector.md).\n'
     } >&2
@@ -364,8 +359,8 @@ _ratchet_check_db_absent_evidence() {
     {
         printf '@@RATCHET_DB_ABSENT_UNPROVEN@@\n'
         printf 'RATCHET DB-ABSENT UNPROVEN — %s.\n' "$_shape"
-        printf '  Scenario (a) runs the generator with REIFY_PTODO_TASKS_DB=%s and\n' "$PTODO_TASKS_DB_ABSENT"
-        printf '  requires its scan line to report tasks_db=absent.\n'
+        printf '  Scenario (a) runs the generator with no --fused-memory-url, its only\n'
+        printf '  status input, and requires its scan line to report tasks_db=absent.\n'
         printf '  Generator stderr as captured:\n'
         printf '%s\n' "$_stderr" | sed 's/^/    | /'
         printf '  Why the ratchet must run DB-absent: PRD §19\n'
@@ -395,8 +390,8 @@ assert "ratchet check is silent + rc0 when live set is empty" \
 # _ratchet_check_no_stale_baseline, the converse oracle (baseline ⊆ live,
 # PRD §19).  Same properties as the ITEM 3 block above.  The lines are
 # synthetic, under crates/does-not-exist/, with the marker assembled from $M
-# so this source stays clean; the remedy is checked against the constant it
-# is built from, not against prose.
+# so this source stays clean; the remedy is checked against the literal
+# regen command, which passes no --fused-memory-url.
 # -----------------------------------------------------------------------
 M="TODO"
 _STALE_A="crates/does-not-exist/a.rs :: untracked :: // $M: stale grandfather a"
@@ -411,9 +406,10 @@ assert "stale-baseline check fires (rc1 + machine token) and names every stale l
              case "$1" in *"$4"*) exit 0 ;; *) exit 1 ;; esac' \
     -- "$_STALE_DIAG" "$_STALE_RC" "$_STALE_A" "$_STALE_B"
 assert "stale-baseline remedy is the one-command DB-absent regen" \
-    bash -c 'case "$1" in *"REIFY_PTODO_TASKS_DB=$2"*) ;; *) exit 1 ;; esac
-             case "$1" in *"--project-root"*) exit 0 ;; *) exit 1 ;; esac' \
-    -- "$_STALE_DIAG" "$PTODO_TASKS_DB_ABSENT"
+    bash -c 'case "$1" in *"$2"*) ;; *) exit 1 ;; esac
+             case "$1" in *--fused-memory-url*) exit 1 ;; *) exit 0 ;; esac' \
+    -- "$_STALE_DIAG" \
+    'target/release/ptodo-baseline-gen --project-root . > crates/reify-audit/ptodo-baseline.txt'
 _STALE_EMPTY_RC=0
 _STALE_EMPTY_OUT="$(_ratchet_check_no_stale_baseline "" 2>&1)" || _STALE_EMPTY_RC=$?
 assert "stale-baseline check is silent + rc0 when every baseline line is live" \
@@ -809,8 +805,7 @@ run_audit() {
     local _attempt rc=0 _retried=0
     for _attempt in 1 2 3; do
         rc=0
-        env -u REIFY_PTODO_TASKS_DB \
-            "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?
+        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?
         # rc in {0,1} is authoritative — accept immediately, never retry.
         if [ "$rc" -le 1 ]; then
             break
@@ -842,6 +837,23 @@ run_audit() {
 }
 
 # -----------------------------------------------------------------------
+# _write_statuses <file> [<id>=<status>...]: write a recorded get_statuses
+# reply, {"statuses":{"<id>":"<status>",...}}, for reify-audit's
+# --statuses-file, the fixture form of the task API's status read.  A
+# --tasks-file run reads task statuses from that file alone; without it the
+# PTODO status lanes (liveness, inverse, G-allow) run degraded.
+# -----------------------------------------------------------------------
+_write_statuses() {
+    local _file="$1" _pair _sep='' _body=''
+    shift
+    for _pair in "$@"; do
+        _body+="${_sep}\"${_pair%%=*}\":\"${_pair#*=}\""
+        _sep=','
+    done
+    printf '{"statuses":{%s}}\n' "$_body" > "$_file"
+}
+
+# -----------------------------------------------------------------------
 # (a)+(b) RATCHET and HERMETIC FIXTURE — gen-driven, precision-sensitive.
 # Wrapped in RATCHET_SKIP==0 guard (task #4733).
 # -----------------------------------------------------------------------
@@ -859,15 +871,14 @@ if [ "${RATCHET_SKIP}" = "0" ] && [ -x "$GEN" ]; then
     echo ""
     echo "--- (a) Ratchet: DB-absent live fingerprints match the committed baseline ---"
 
-    # Run the generator DB-ABSENT: the override names a path that cannot exist,
-    # so it beats §6.7's default path wherever a tasks.db exists (PRD §19).
+    # Run the generator DB-ABSENT: it is given no --fused-memory-url, its only
+    # status input (PRD §19).
     # Stderr is CAPTURED, not discarded: it carries the scan line both floors
-    # below read (alongside the expected missing-DB breadcrumb).
+    # below read.
     # Do NOT use || true here: a non-zero exit from the generator signals a broken
-    # detector binary, not a missing DB.  The generator exits 0 regardless of
+    # detector binary, not DB-absence.  The generator exits 0 regardless of
     # finding count; a non-zero exit is an infrastructure failure that must go red.
-    REIFY_PTODO_TASKS_DB="$PTODO_TASKS_DB_ABSENT" "$GEN" --project-root "$REPO_ROOT" \
-        >"$LIVE_TMP" 2>"$GEN_ERR_TMP"
+    "$GEN" --project-root "$REPO_ROOT" >"$LIVE_TMP" 2>"$GEN_ERR_TMP"
 
     # VACUITY FLOOR (task #6241) — the precondition that makes the oracle
     # below meaningful (PRD §6.6).
@@ -923,8 +934,7 @@ if [ "${RATCHET_SKIP}" = "0" ] && [ -x "$GEN" ]; then
     git -C "$FIX" add -A
 
     # Run the generator on the hermetic fixture DB-absent, as scenario (a) does.
-    REIFY_PTODO_TASKS_DB="$PTODO_TASKS_DB_ABSENT" "$GEN" --project-root "$FIX" \
-        >"$FIX_LIVE" 2>/dev/null || true
+    "$GEN" --project-root "$FIX" >"$FIX_LIVE" 2>/dev/null || true
 
     # The fixture live set must contain at least one untracked line for fresh.rs.
     UNTRACKED_LINE="$(grep 'src/fresh.rs' "$FIX_LIVE" | grep ':: untracked ::' || true)"
@@ -952,15 +962,14 @@ fi
 #     VALIDATED DESIGN:
 #       - An empty 0-byte file is an acceptable --runs-db for --pattern PTODO
 #         (the CLI opens it but the PTODO lanes never read ctx.conn).
-#       - env -u REIFY_PTODO_TASKS_DB prevents a stale env var from routing
-#         liveness checks to an unexpected tasks DB.
 #       - --tasks-file [] (FIX_C_TASKS) bypasses the MCP task loader entirely;
 #         without it the binary tries to connect to fused-memory which may fail
 #         with EMFILE or other infra errors, causing exit 125 (not 1).
 #       - We test via EXIT CODE, not stream parsing (JSON goes to stderr;
 #         the gate cares only about the process exit code = High-count).
-#       - Uses structural High kind (untracked) which works without a
-#         tasks.db; orphaned (liveness High) is exercised in scenario (d).
+#       - Uses structural High kind (untracked), which needs no task
+#         statuses (no --statuses-file, so the status lanes run degraded);
+#         orphaned (liveness High) is exercised in scenario (d).
 #
 #     SELF-MATCH SAFETY: marker token assembled from $M at runtime.
 # -----------------------------------------------------------------------
@@ -1048,21 +1057,18 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     #       - Temp git repo with a single cited marker in src/cited.rs
     #         (assembled from $M + $CITE_ID so this source never contains the
     #         literal swept form — SELF-MATCH SAFETY).
-    #       - Seed <repo>/.taskmaster/tasks/tasks.db via sqlite3 with the
-    #         production tasks schema + INSERT (master,4444,'done').
-    #       - Write [] to a temp file for --tasks-file (bypasses MCP loader
-    #         while the PTODO β liveness lane still reads the sqlite3 tasks.db).
-    #       - env -u REIFY_PTODO_TASKS_DB prevents stale env from routing.
+    #       - Write {"statuses":{"4444":"done"}} for --statuses-file
+    #         (_write_statuses), the task statuses the PTODO β liveness lane reads.
+    #       - Write [] for --tasks-file: the task corpus, empty because no
+    #         metadata is needed; a fixtures run never contacts fused-memory.
     #
     #     Two assertions:
     #       (d-orphan)  cited.rs + task done → orphaned High → exit 1
-    #       (d-control) UPDATE task to pending → live cite → exit 0
+    #       (d-control) statuses rewritten to pending → live cite → exit 0
     #
     #     VALIDATED DESIGN (from crates/reify-audit/tests/cli.rs §8.3):
     #       - src/cited.rs has ONLY the cited marker (no bare markers) so the
     #         structural untracked lane does NOT fire → exactly 1 High (orphaned).
-    #       - The tasks.db is seeded AFTER git-add to mirror the untracked-in-
-    #         worktree reality of a real merge verify.
     # -----------------------------------------------------------------------
     echo ""
     echo "--- (d) Orphaned-cite hard gate: done-task cite → orphaned → High → non-zero exit ---"
@@ -1077,39 +1083,11 @@ if [ -x "$REIFY_AUDIT_BIN" ]; then
     printf '// %s(#%s): wire the orphaned-cite path\n' "$M" "$CITE_ID" > "$FIX_D/src/cited.rs"
     git -C "$FIX_D" add -A
 
-    # Seed tasks.db AFTER the git commit (mirrors untracked-in-worktree reality).
-    # Schema mirrors crates/reify-audit/tests/common/schema.rs TASKS_DB_SCHEMA.
-    mkdir -p "$FIX_D/.taskmaster/tasks"
-    # LD_LIBRARY_PATH="" so sqlite3 uses the system lib, not /opt/reify-deps/lib's
-    # newer libsqlite3 (set by verify.sh) which would crash with a header/source
-    # version mismatch (esc-4581-87).
-    #
-    # STILL NEEDED, but no longer the primary mechanism (task 5730). verify.sh
-    # now scrubs the loader path structurally: apply_env() captures the
-    # pre-OCCT ambient into REIFY_AMBIENT_LD_LIBRARY_PATH and every non-cargo
-    # plan line is emitted via add_tool(), which restores it — so under the gate
-    # this suite no longer inherits the conda prefix at all. These six inline
-    # scrubs are retained as DEFENCE IN DEPTH for the one case that fix cannot
-    # reach: a bare `bash tests/infra/test_reify_audit_ptodo.sh` run from a
-    # shell that already carries a hostile ambient loader path. They cost
-    # nothing, so do not "clean them up" — but equally, do not copy this
-    # per-call-site pattern into new code. A new verify.sh tool plan line
-    # belongs on add_tool(); see docs/notes/verify-pipeline-knobs.md
-    # ("Loader path") and tests/infra/test_verify_ld_library_path_scope.sh.
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_D/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
-"
+    FIX_D_STATUSES="$FIX_D/statuses.json"
+    _write_statuses "$FIX_D_STATUSES" "${CITE_ID}=done"
 
-    # Write an empty JSON array for --tasks-file (bypasses MCP; liveness lane
-    # still reads the sqlite3 tasks.db at <project_root>/.taskmaster/tasks/tasks.db).
+    # Write an empty JSON array for --tasks-file: the corpus, empty because no
+    # task metadata is needed (a fixtures run never contacts fused-memory).
     FIX_D_TASKS_FILE="$FIX_D/tasks.json"
     printf '[]' > "$FIX_D_TASKS_FILE"
 
@@ -1126,6 +1104,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
         --project-root "$FIX_D" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_D_TASKS_FILE" \
+        --statuses-file "$FIX_D_STATUSES" \
         --no-jcodemunch
     _exit_orphan=$?
     set -e
@@ -1133,11 +1112,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
     assert "(d-orphan) orphaned cite (#${CITE_ID}) → done-task → reify-audit exits 1 (exactly 1 High)" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_orphan"
 
-    # (d-control) UPDATE task status to pending → live cite → no High → exit 0.
-    # LD_LIBRARY_PATH="" — see the (d) seed site above (defence-in-depth for a
-    # standalone run; the gate itself is fixed structurally, task 5730).
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_D/.taskmaster/tasks/tasks.db" \
-        "UPDATE tasks SET status='pending' WHERE id=${CITE_ID};"
+    # (d-control) task status rewritten to pending → live cite → no High → exit 0.
+    _write_statuses "$FIX_D_STATUSES" "${CITE_ID}=pending"
 
     set +e
     run_audit \
@@ -1145,6 +1121,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
         --project-root "$FIX_D" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_D_TASKS_FILE" \
+        --statuses-file "$FIX_D_STATUSES" \
         --no-jcodemunch
     _exit_live=$?
     set -e
@@ -1172,7 +1149,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
     #
     #     Two assertions:
     #       (e-orphan)  gallow.rs + task done → g-allow-orphaned High → exit 1
-    #       (e-control) UPDATE task to pending → live cite → exit 0
+    #       (e-control) statuses rewritten to pending → live cite → exit 0
     #
     #     RED until step-3 removes the `f.severity = Severity::Medium` remap
     #     in check() — currently Medium findings are exit-neutral (exit 0).
@@ -1193,26 +1170,11 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID}, 'done');
     printf '// %s: task #%s owner reason\n' "$GA" "$CITE_ID_E" > "$FIX_E/src/gallow.rs"
     git -C "$FIX_E" add -A
 
-    # Seed tasks.db AFTER the git add (mirrors (d)'s untracked-in-worktree reality).
-    # Schema mirrors crates/reify-audit/tests/common/schema.rs TASKS_DB_SCHEMA.
-    mkdir -p "$FIX_E/.taskmaster/tasks"
-    # LD_LIBRARY_PATH="" so sqlite3 uses the system lib (esc-4581-87).
-    # Defence-in-depth only since task 5730 — verify.sh now scrubs the loader
-    # path structurally via add_tool(); see the (d) seed site above.
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_E/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_E}, 'done');
-"
+    FIX_E_STATUSES="$FIX_E/statuses.json"
+    _write_statuses "$FIX_E_STATUSES" "${CITE_ID_E}=done"
 
-    # Write an empty JSON array for --tasks-file (bypasses MCP; liveness lane
-    # still reads the sqlite3 tasks.db at <project_root>/.taskmaster/tasks/tasks.db).
+    # Write an empty JSON array for --tasks-file: the corpus, empty because no
+    # task metadata is needed (a fixtures run never contacts fused-memory).
     FIX_E_TASKS_FILE="$FIX_E/tasks.json"
     printf '[]' > "$FIX_E_TASKS_FILE"
 
@@ -1224,35 +1186,32 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_E}, 'done');
     # (e-orphan) done task → g-allow-orphaned → High → exit 1.
     # RED until check() removes the Medium remap (step-3 of task #4754).
     set +e
-    env -u REIFY_PTODO_TASKS_DB \
-        "$REIFY_AUDIT_BIN" \
-            --pattern PTODO \
-            --project-root "$FIX_E" \
-            --runs-db "$FIX2_RUNS" \
-            --tasks-file "$FIX_E_TASKS_FILE" \
-            --no-jcodemunch \
-            >/dev/null 2>/dev/null
+    "$REIFY_AUDIT_BIN" \
+        --pattern PTODO \
+        --project-root "$FIX_E" \
+        --runs-db "$FIX2_RUNS" \
+        --tasks-file "$FIX_E_TASKS_FILE" \
+        --statuses-file "$FIX_E_STATUSES" \
+        --no-jcodemunch \
+        >/dev/null 2>/dev/null
     _exit_gallow_orphan=$?
     set -e
 
     assert "(e-orphan) G-allow owner-cite (#${CITE_ID_E}) → done-task → g-allow-orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_gallow_orphan"
 
-    # (e-control) UPDATE task status to pending → live cite → no High → exit 0.
-    # LD_LIBRARY_PATH="" — see the (d) seed site above (defence-in-depth for a
-    # standalone run; the gate itself is fixed structurally, task 5730).
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_E/.taskmaster/tasks/tasks.db" \
-        "UPDATE tasks SET status='pending' WHERE id=${CITE_ID_E};"
+    # (e-control) task status rewritten to pending → live cite → no High → exit 0.
+    _write_statuses "$FIX_E_STATUSES" "${CITE_ID_E}=pending"
 
     set +e
-    env -u REIFY_PTODO_TASKS_DB \
-        "$REIFY_AUDIT_BIN" \
-            --pattern PTODO \
-            --project-root "$FIX_E" \
-            --runs-db "$FIX2_RUNS" \
-            --tasks-file "$FIX_E_TASKS_FILE" \
-            --no-jcodemunch \
-            >/dev/null 2>/dev/null
+    "$REIFY_AUDIT_BIN" \
+        --pattern PTODO \
+        --project-root "$FIX_E" \
+        --runs-db "$FIX2_RUNS" \
+        --tasks-file "$FIX_E_TASKS_FILE" \
+        --statuses-file "$FIX_E_STATUSES" \
+        --no-jcodemunch \
+        >/dev/null 2>/dev/null
     _exit_gallow_live=$?
     set -e
 
@@ -1268,16 +1227,15 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_E}, 'done');
     #     attribute whose trailing rationale defers the work AND cites a DONE
     #     task is classified orphaned→High → reify-audit exits NON-ZERO.
     #
-    #     A direct transposition of scenario (d), inheriting its three hard-won
-    #     fixes for free: the LD_LIBRARY_PATH="" sqlite3 workaround
-    #     (esc-4581-87), the gate-on-binary-not-on-RATCHET_SKIP structure
-    #     (#4733), and the no-silent-green RAN floor.
+    #     A direct transposition of scenario (d), inheriting its two hard-won
+    #     fixes for free: the gate-on-binary-not-on-RATCHET_SKIP structure
+    #     (#4733) and the no-silent-green RAN floor.
     #
     #     Three assertions — the third is the one the ratified FP-control
     #     requirement buys, proving the guards at the BINARY level and not only
     #     in unit tests:
     #       (f-orphan)  allowed.rs + task done  → orphaned High → exit 1
-    #       (f-control) UPDATE task to pending  → live cite     → exit 0
+    #       (f-control) statuses to pending     → live cite     → exit 0
     #       (f-benign)  non-deferral rationale  → no finding    → exit 0
     #
     #     SELF-MATCH SAFETY: this file is swept and is NOT allowlisted.  Lane
@@ -1306,24 +1264,11 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_E}, 'done');
         "$ADC" > "$FIX_F/src/benign.rs"
     git -C "$FIX_F" add -A
 
-    # Seed tasks.db AFTER the git add (mirrors (d)'s untracked-in-worktree reality).
-    # Schema mirrors crates/reify-audit/tests/common/schema.rs TASKS_DB_SCHEMA.
-    mkdir -p "$FIX_F/.taskmaster/tasks"
-    # LD_LIBRARY_PATH="" so sqlite3 uses the system lib (esc-4581-87).
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_F/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
-"
+    FIX_F_STATUSES="$FIX_F/statuses.json"
+    _write_statuses "$FIX_F_STATUSES" "${CITE_ID_F}=done"
 
-    # Write an empty JSON array for --tasks-file (bypasses MCP; liveness lane
-    # still reads the sqlite3 tasks.db at <project_root>/.taskmaster/tasks/tasks.db).
+    # Write an empty JSON array for --tasks-file: the corpus, empty because no
+    # task metadata is needed (a fixtures run never contacts fused-memory).
     FIX_F_TASKS_FILE="$FIX_F/tasks.json"
     printf '[]' > "$FIX_F_TASKS_FILE"
 
@@ -1341,6 +1286,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
         --project-root "$FIX_F" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_F_TASKS_FILE" \
+        --statuses-file "$FIX_F_STATUSES" \
         --no-jcodemunch
     _exit_adc_orphan=$?
     set -e
@@ -1348,9 +1294,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
     assert "(f-orphan) allow(dead_code) deferral cite (#${CITE_ID_F}) → done-task → orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_adc_orphan"
 
-    # (f-control) UPDATE task status to pending → live cite → no High → exit 0.
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_F/.taskmaster/tasks/tasks.db" \
-        "UPDATE tasks SET status='pending' WHERE id=${CITE_ID_F};"
+    # (f-control) task status rewritten to pending → live cite → no High → exit 0.
+    _write_statuses "$FIX_F_STATUSES" "${CITE_ID_F}=pending"
 
     set +e
     run_audit \
@@ -1358,6 +1303,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
         --project-root "$FIX_F" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_F_TASKS_FILE" \
+        --statuses-file "$FIX_F_STATUSES" \
         --no-jcodemunch
     _exit_adc_live=$?
     set -e
@@ -1407,9 +1353,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
     #     reify-audit exits NON-ZERO.
     #
     #     A direct transposition of scenario (f), inheriting the same hard-won
-    #     fixes: the LD_LIBRARY_PATH="" sqlite3 workaround (esc-4581-87), the
-    #     gate-on-binary-not-on-RATCHET_SKIP structure (#4733), and the
-    #     no-silent-green RAN floor (block-level, shared with (c)-(f)).
+    #     fixes: the gate-on-binary-not-on-RATCHET_SKIP structure (#4733) and
+    #     the no-silent-green RAN floor (block-level, shared with (c)-(f)).
     #
     #     The cite is seeded 'cancelled' rather than 'done' — the live
     #     deliverable this lane exists to surface
@@ -1419,15 +1364,15 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
     #
     #     Three assertions, matching (f)'s orphan/control/benign triple:
     #       (g-orphan)  deferred.rs + cancelled task → orphaned High → exit 1
-    #       (g-control) UPDATE task to pending       → live cite     → exit 0
+    #       (g-control) statuses to pending          → live cite     → exit 0
     #       (g-benign)  FP-guard control repo        → no finding    → exit 0
     #
     #     (g-benign) is the assertion that matters most, and it is deliberately
-    #     built to be DISCRIMINATING rather than merely quiet.  Its repo carries
-    #     a seeded tasks.db in which every cite is TERMINAL, so an over-firing
-    #     lane produces orphaned→High and flips the exit code.  Without that
-    #     seeding the liveness lane would degrade on a missing DB and the repo
-    #     would exit 0 whether the guards held or not — a control that cannot
+    #     built to be DISCRIMINATING rather than merely quiet.  Its run carries
+    #     a --statuses-file in which every cite is TERMINAL, so an over-firing
+    #     lane produces orphaned→High and flips the exit code.  Without those
+    #     statuses the liveness lane would run degraded and the repo would
+    #     exit 0 whether the guards held or not — a control that cannot
     #     fail.  Its four populations are exactly the ones task #6087 measured:
     #       class (a) the needle inside an IDENTIFIER (mark_pending_with_cause);
     #       class (b) a PRD-RELATIVE cite (deferred to PRD task #N) — §8.2;
@@ -1460,24 +1405,11 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_F}, 'done');
         "$DEFER_G" "$CITE_ID_G" > "$FIX_G/src/deferred.rs"
     git -C "$FIX_G" add -A
 
-    # Seed tasks.db AFTER the git add (mirrors (d)/(f)'s untracked-in-worktree
-    # reality).  Schema mirrors crates/reify-audit/tests/common/schema.rs.
-    mkdir -p "$FIX_G/.taskmaster/tasks"
-    # LD_LIBRARY_PATH="" so sqlite3 uses the system lib (esc-4581-87).
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_G/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_G}, 'cancelled');
-"
+    FIX_G_STATUSES="$FIX_G/statuses.json"
+    _write_statuses "$FIX_G_STATUSES" "${CITE_ID_G}=cancelled"
 
-    # Write an empty JSON array for --tasks-file (bypasses MCP; liveness lane
-    # still reads the sqlite3 tasks.db at <project_root>/.taskmaster/tasks/tasks.db).
+    # Write an empty JSON array for --tasks-file: the corpus, empty because no
+    # task metadata is needed (a fixtures run never contacts fused-memory).
     FIX_G_TASKS_FILE="$FIX_G/tasks.json"
     printf '[]' > "$FIX_G_TASKS_FILE"
 
@@ -1493,6 +1425,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_G}, 'cancelled')
         --project-root "$FIX_G" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_G_TASKS_FILE" \
+        --statuses-file "$FIX_G_STATUSES" \
         --no-jcodemunch
     _exit_db_orphan=$?
     set -e
@@ -1500,9 +1433,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_G}, 'cancelled')
     assert "(g-orphan) cited deferral comment (#${CITE_ID_G}) → cancelled task → orphaned High → reify-audit exits 1" \
         bash -c '[ "$1" -eq 1 ]' -- "$_exit_db_orphan"
 
-    # (g-control) UPDATE task status to pending → live cite → no High → exit 0.
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_G/.taskmaster/tasks/tasks.db" \
-        "UPDATE tasks SET status='pending' WHERE id=${CITE_ID_G};"
+    # (g-control) task status rewritten to pending → live cite → no High → exit 0.
+    _write_statuses "$FIX_G_STATUSES" "${CITE_ID_G}=pending"
 
     set +e
     run_audit \
@@ -1510,6 +1442,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_G}, 'cancelled')
         --project-root "$FIX_G" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_G_TASKS_FILE" \
+        --statuses-file "$FIX_G_STATUSES" \
         --no-jcodemunch
     _exit_db_live=$?
     set -e
@@ -1543,22 +1476,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_G}, 'cancelled')
     } > "$FIX_G2/src/benign.rs"
     git -C "$FIX_G2" add -A
 
-    mkdir -p "$FIX_G2/.taskmaster/tasks"
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_G2/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', 2330, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 4739, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 10, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 2, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 8888, 'done');
-"
+    FIX_G2_STATUSES="$FIX_G2/statuses.json"
+    _write_statuses "$FIX_G2_STATUSES" 2330=done 4739=done 10=done 2=done 8888=done
 
     FIX_G2_TASKS_FILE="$FIX_G2/tasks.json"
     printf '[]' > "$FIX_G2_TASKS_FILE"
@@ -1569,6 +1488,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 8888, 'done');
         --project-root "$FIX_G2" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_G2_TASKS_FILE" \
+        --statuses-file "$FIX_G2_STATUSES" \
         --no-jcodemunch
     _exit_db_benign=$?
     set -e
@@ -1599,7 +1519,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 8888, 'done');
     #         only (a committed .ri would join repo-wide .ri sweeps).
     #
     #       (h-orphan)  scenario21 + .ri, owners done → one High per owner line
-    #       (h-control) UPDATE the owners to pending    → exit 0
+    #       (h-control) owners' statuses to pending     → exit 0
     #       (h-benign)  scenario22, every cite terminal → exit 0
     #
     #     SELF-MATCH SAFETY: this .sh is swept but δ-C never reads a
@@ -1627,20 +1547,8 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 8888, 'done');
     H_RI_OWNER_LINES=1
     H_EXPECTED_HIGH=$(( H_FIXTURE_OWNER_LINES + H_RI_OWNER_LINES ))
 
-    mkdir -p "$FIX_H/.taskmaster/tasks"
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_H/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', 4578, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', ${CITE_ID_H_RI}, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 7097, 'pending');
-"
+    FIX_H_STATUSES="$FIX_H/statuses.json"
+    _write_statuses "$FIX_H_STATUSES" 4578=done "${CITE_ID_H_RI}=done" 7097=pending
 
     FIX_H_TASKS_FILE="$FIX_H/tasks.json"
     printf '[]' > "$FIX_H_TASKS_FILE"
@@ -1656,6 +1564,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 7097, 'pending');
         --project-root "$FIX_H" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_H_TASKS_FILE" \
+        --statuses-file "$FIX_H_STATUSES" \
         --no-jcodemunch
     _exit_h_orphan=$?
     set -e
@@ -1664,8 +1573,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 7097, 'pending');
         bash -c '[ "$1" -eq "$2" ]' -- "$_exit_h_orphan" "$H_EXPECTED_HIGH"
 
     # (h-control) owners pending → every promise honest → exit 0.
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_H/.taskmaster/tasks/tasks.db" \
-        "UPDATE tasks SET status='pending' WHERE id IN (4578, ${CITE_ID_H_RI});"
+    _write_statuses "$FIX_H_STATUSES" 4578=pending "${CITE_ID_H_RI}=pending" 7097=pending
 
     set +e
     run_audit \
@@ -1673,6 +1581,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 7097, 'pending');
         --project-root "$FIX_H" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_H_TASKS_FILE" \
+        --statuses-file "$FIX_H_STATUSES" \
         --no-jcodemunch
     _exit_h_live=$?
     set -e
@@ -1688,26 +1597,9 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 7097, 'pending');
     cp "$FIXTURES_H/scenario22_prose_promise_negatives.rs" "$FIX_H2/src/"
     git -C "$FIX_H2" add -A
 
-    mkdir -p "$FIX_H2/.taskmaster/tasks"
-    LD_LIBRARY_PATH="" sqlite3 "$FIX_H2/.taskmaster/tasks/tasks.db" "
-CREATE TABLE tasks (
-    tag TEXT NOT NULL DEFAULT 'master',
-    id INTEGER NOT NULL,
-    title TEXT,
-    status TEXT NOT NULL,
-    metadata TEXT,
-    PRIMARY KEY (tag, id)
-);
-INSERT INTO tasks (tag, id, status) VALUES ('master', 10, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 3441, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 4168, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 4578, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 5907, 'cancelled');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 5951, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 6082, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 6890, 'done');
-INSERT INTO tasks (tag, id, status) VALUES ('master', 7778, 'done');
-"
+    FIX_H2_STATUSES="$FIX_H2/statuses.json"
+    _write_statuses "$FIX_H2_STATUSES" 10=done 3441=done 4168=done 4578=done \
+        5907=cancelled 5951=done 6082=done 6890=done 7778=done
 
     FIX_H2_TASKS_FILE="$FIX_H2/tasks.json"
     printf '[]' > "$FIX_H2_TASKS_FILE"
@@ -1718,6 +1610,7 @@ INSERT INTO tasks (tag, id, status) VALUES ('master', 7778, 'done');
         --project-root "$FIX_H2" \
         --runs-db "$FIX2_RUNS" \
         --tasks-file "$FIX_H2_TASKS_FILE" \
+        --statuses-file "$FIX_H2_STATUSES" \
         --no-jcodemunch
     _exit_h_benign=$?
     set -e

@@ -95,7 +95,7 @@ fi
 # Mirror the underlying test_reify_audit_ptodo.sh tool set EXACTLY: if any of
 # these is missing that test exits 0 before any scenario runs, which would
 # cause spurious assertion failures here.
-for _tool in git cargo comm sort sqlite3; do
+for _tool in git cargo comm sort; do
     if ! command -v "$_tool" >/dev/null 2>&1; then
         echo "test_reify_audit_ptodo_ratchet_superset.sh: $_tool not on PATH — skipping" >&2
         exit 0
@@ -173,14 +173,12 @@ EOF
 # ---------------------------------------------------------------------------
 # _invoke_ptodo_test <stub> <baseline-file> <output-file> — run
 # test_reify_audit_ptodo.sh with the fresh binary, the stub generator and the
-# synthetic baseline, no cold build, and the ambient REIFY_PTODO_TASKS_DB
-# removed.  Captures combined output, prints its tail, and returns the child's
-# exit code.
+# synthetic baseline, and no cold build.  Captures combined output, prints its
+# tail, and returns the child's exit code.
 # ---------------------------------------------------------------------------
 _invoke_ptodo_test() {
     local _stub="$1" _baseline="$2" _out="$3" _rc=0
-    env -u REIFY_PTODO_TASKS_DB \
-        REIFY_AUDIT_BIN="$FRESH_BIN" \
+    REIFY_AUDIT_BIN="$FRESH_BIN" \
         REIFY_PTODO_GEN_BIN="$_stub" \
         REIFY_PTODO_BASELINE="$_baseline" \
         REIFY_AUDIT_NO_COLD_BUILD=1 \

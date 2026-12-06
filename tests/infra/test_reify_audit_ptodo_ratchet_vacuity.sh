@@ -27,12 +27,10 @@
 #   invocation 3 — scan line says
 #                  tasks_db=present      → the DB-absent floor FIRES.
 #
-# The HEALTHY stub simulates the main checkout, where §6.7's default tasks.db
-# path resolves: it reports `tasks_db=absent` only when REIFY_PTODO_TASKS_DB
-# names a path that does not exist, and `present` otherwise.  So a scenario (a)
-# that merely UNSETS the override (PRD §19 finding 2) reds invocation 2 on any
-# host, not only on the main checkout.  Each child runs with the ambient
-# override removed, so the caller's environment cannot mask that.
+# The HEALTHY stub follows the real generator's one status input: it reports
+# `tasks_db=present` iff its argv carries --fused-memory-url, and `absent`
+# otherwise.  So a scenario (a) that hands the generator a task store reds
+# invocation 2 on any host.
 #
 # Design:
 #   - FRESHNESS INVERSION.  test_reify_audit_ptodo_orphan_hardgate.sh copies
@@ -156,10 +154,16 @@ _write_stub_gen() {
 # tests/infra/test_reify_audit_ptodo_ratchet_vacuity.sh.  Never committed.
 set -u
 _root=""
+_fused_memory_url_given=0
 while [ "\$#" -gt 0 ]; do
     case "\$1" in
         --project-root)
             _root="\${2:-}"
+            shift
+            shift 2>/dev/null || true
+            ;;
+        --fused-memory-url)
+            _fused_memory_url_given=1
             shift
             shift 2>/dev/null || true
             ;;
@@ -185,13 +189,11 @@ EOF
 #   REIFY_PTODO_GEN_BIN=<stub>
 #   REIFY_PTODO_BASELINE=<empty file>   — hermetic against the committed file
 #   REIFY_AUDIT_NO_COLD_BUILD=1         — no cold build
-#   REIFY_PTODO_TASKS_DB removed        — scenario (a) must set it itself
 # Captures combined output, prints its tail, and returns the child's exit code.
 # ---------------------------------------------------------------------------
 _invoke_ptodo_test() {
     local _stub="$1" _out="$2" _rc=0
-    env -u REIFY_PTODO_TASKS_DB \
-        REIFY_AUDIT_BIN="$FRESH_BIN" \
+    REIFY_AUDIT_BIN="$FRESH_BIN" \
         REIFY_PTODO_GEN_BIN="$_stub" \
         REIFY_PTODO_BASELINE="$EMPTY_BASELINE" \
         REIFY_AUDIT_NO_COLD_BUILD=1 \
@@ -233,21 +235,20 @@ assert "exactly one assert failed (the floor, not collateral damage from the stu
 
 # ---------------------------------------------------------------------------
 # INVOCATION 2 — THE POSITIVE CONTROL for both floors.  Valid run evidence
-# every run, and a tasks_db token that follows §6.7 the way the main checkout
-# does: `absent` only when the override names a path that does not exist.
+# every run, and a tasks_db token that follows the real generator: `present`
+# only when its argv carries --fused-memory-url.
 # ---------------------------------------------------------------------------
 HEALTHY_GEN="$RVM_TMPDIR/ptodo-baseline-gen-healthy"
-_write_stub_gen "$HEALTHY_GEN" '# §6.7 as on the main checkout: the default tasks.db path resolves unless an
-# override names a path that does not exist.
-if [ -n "${REIFY_PTODO_TASKS_DB:-}" ] && [ ! -e "$REIFY_PTODO_TASKS_DB" ]; then
-    _tasks_db=absent
-else
+_write_stub_gen "$HEALTHY_GEN" '# As the real generator: task statuses come only from --fused-memory-url.
+if [ "$_fused_memory_url_given" = 1 ]; then
     _tasks_db=present
+else
+    _tasks_db=absent
 fi
 printf "@@PTODO_SCAN@@ files_scanned=1755 markers_examined=0 tasks_db=%s\n" "$_tasks_db" >&2'
 
 echo ""
-echo "--- Invoking test_reify_audit_ptodo.sh with a HEALTHY (§6.7-aware) generator ---"
+echo "--- Invoking test_reify_audit_ptodo.sh with a HEALTHY (status-input-aware) generator ---"
 RVM_HEALTHY_OUTPUT_FILE="$RVM_TMPDIR/ptodo-output-healthy"
 RVM_HEALTHY_EXIT=0
 _invoke_ptodo_test "$HEALTHY_GEN" "$RVM_HEALTHY_OUTPUT_FILE" || RVM_HEALTHY_EXIT=$?

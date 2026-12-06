@@ -29,10 +29,11 @@
 //!   (`@@PTODO_SCAN@@ files_scanned=<N> markers_examined=<M> tasks_db=<mode>`):
 //!   exactly one such line per run, carrying the REAL counts, never leaking
 //!   onto stdout, and still emitted when the tree is clean and stdout is empty.
-//!   The `tasks_db` token reports whether the DB-dependent lanes ran: `present`
-//!   when the default tasks.db resolves, `absent` when an unresolvable
-//!   `REIFY_PTODO_TASKS_DB` override beats it (the DB-absent mode PRD §19
-//!   requires of the ratchet). Graceful-skip if `git` is unavailable.
+//!   The `tasks_db` token reports whether the status lanes ran: `present` when
+//!   an explicit `--fused-memory-url` served the run's task statuses, `absent`
+//!   without that flag, whatever `$FUSED_MEMORY_URL` or a local tasks.db
+//!   offers (the DB-absent mode PRD §19 requires of the ratchet).
+//!   Graceful-skip if `git` is unavailable.
 //!
 //! (D) **fixture git-env hygiene** — always-on. Pins that the two fixture
 //!   command builders (C) drives the real binary through strip every
@@ -48,15 +49,18 @@
 //! SINGLE source of truth: it maps `ptodo::check` findings through the SAME
 //! `Finding::fingerprint` the ratchet uses, so generation and the ratchet check
 //! can never drift (PRD §6.6). Do NOT hand-derive fingerprints with `sed`/`jq`.
+//! Passing no `--fused-memory-url` is what makes the run DB-absent.
 //!   ```text
-//!   REIFY_PTODO_TASKS_DB=/dev/null/tasks.db \
-//!     cargo run --release -p reify-audit --bin ptodo-baseline-gen -- \
-//!       --project-root . > crates/reify-audit/ptodo-baseline.txt
+//!   cargo run --release -p reify-audit --bin ptodo-baseline-gen -- \
+//!     --project-root . > crates/reify-audit/ptodo-baseline.txt
 //!   ```
 
 mod common;
 
+use common::mcp_mock::MockServer;
+use common::task_store;
 use reify_audit::ptodo::{STRUCTURAL_KINDS, is_allowlisted, is_swept_ext};
+use serde_json::json;
 use std::path::Path;
 use std::process::Command;
 
@@ -67,18 +71,10 @@ fn baseline_path() -> std::path::PathBuf {
     test_package::manifest_dir().join("ptodo-baseline.txt")
 }
 
-/// A `REIFY_PTODO_TASKS_DB` override that can never resolve: no path beneath a
-/// character device can exist.
-const TASKS_DB_ABSENT: &str = "/dev/null/tasks.db";
-
-/// The one command that regenerates the baseline DB-absent (PRD §19).
-fn regen_db_absent() -> String {
-    format!(
-        "REIFY_PTODO_TASKS_DB={TASKS_DB_ABSENT} cargo run --release \
-         -p reify-audit --bin ptodo-baseline-gen -- --project-root . \
-         > crates/reify-audit/ptodo-baseline.txt"
-    )
-}
+/// The one command that regenerates the baseline DB-absent (PRD §19): it
+/// passes no `--fused-memory-url`, so no status source is opened.
+const REGEN_DB_ABSENT: &str = "cargo run --release -p reify-audit --bin ptodo-baseline-gen \
+                               -- --project-root . > crates/reify-audit/ptodo-baseline.txt";
 
 // -----------------------------------------------------------------------
 // (A) Always-on well-formedness test
@@ -113,8 +109,7 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
         return Err(format!(
             "kind {fp_kind:?} is not a structural kind {STRUCTURAL_KINDS:?}; the \
              baseline is structural-only by construction (PRD §19), so liveness and \
-             inverse kinds never enter it. Regenerate it DB-absent: {}",
-            regen_db_absent()
+             inverse kinds never enter it. Regenerate it DB-absent: {REGEN_DB_ABSENT}"
         ));
     }
     // path has a swept extension …
@@ -173,8 +168,7 @@ fn baseline_is_well_formed() {
     assert!(
         path.exists(),
         "ptodo-baseline.txt not found at {path:?}.\n\
-         Generate it DB-absent with the canonical generator:\n{}",
-        regen_db_absent()
+         Generate it DB-absent with the canonical generator:\n{REGEN_DB_ABSENT}"
     );
 
     let content = std::fs::read_to_string(&path)
@@ -379,9 +373,10 @@ fn staged_fixture(files: &[(&str, String)]) -> tempfile::TempDir {
     dir
 }
 
-/// The real generator binary aimed at `root`, with `REIFY_PTODO_TASKS_DB`
-/// removed (the β liveness lane then degrades fail-soft, which is what a
-/// hermetic fixture wants).
+/// The real generator binary aimed at `root`, with no `--fused-memory-url` and
+/// the ambient `FUSED_MEMORY_URL` removed, so no live task store can reach the
+/// run and its status lanes stay unread, which is what a hermetic fixture
+/// wants.
 ///
 /// Sanitized DIRECTLY rather than built through [`reify_git_env`]'s
 /// `git -C <root>` constructor: the program here is a reify binary that runs
@@ -391,7 +386,7 @@ fn generator_cmd(root: &Path) -> Command {
     let mut cmd = Command::new(test_package::bin_exe("ptodo-baseline-gen"));
     cmd.arg("--project-root")
         .arg(root)
-        .env_remove("REIFY_PTODO_TASKS_DB");
+        .env_remove("FUSED_MEMORY_URL");
     reify_git_env::sanitize(&mut cmd);
     cmd
 }
@@ -698,23 +693,42 @@ fn parse_scan_line_ignores_unrecognised_tokens() {
     );
 }
 
-/// A staged fixture whose one marker cites task 4444, with a tasks.db seeded
-/// AFTER staging at §6.7's default path (so it is reachable with no override
-/// and is never itself scanned) recording 4444 as `done`.
-fn cited_fixture_with_default_tasks_db() -> tempfile::TempDir {
-    let fixture = staged_fixture(&[("src/cited.rs", cited_marker(4444, "wire the fixture up"))]);
-    common::schema::seed_tasks_db_at(
-        &fixture.path().join(".taskmaster/tasks/tasks.db"),
-        &[("master", 4444, "done")],
-    );
-    fixture
+/// A staged fixture whose one marker cites task 4444.
+fn cited_fixture() -> tempfile::TempDir {
+    staged_fixture(&[("src/cited.rs", cited_marker(4444, "wire the fixture up"))])
 }
 
-/// (C4) CONTROL — with the default tasks.db reachable, the DB-dependent lanes
-/// run: the scan line says `tasks_db=present` and the done cite surfaces as
-/// one `orphaned` fingerprint.
+/// A mock fused-memory whose task statuses record 4444 as `done`.
+fn task_store_with_4444_done() -> MockServer {
+    task_store::spawn_task_store_mock(task_store::statuses_reply(&[("4444", "done")]), json!([]))
+}
+
+/// Stop `mock` and count the `tools/call` requests it answered.
+fn tools_calls_seen(mock: MockServer) -> usize {
+    let observed = mock.observed_handle();
+    mock.stop();
+    let requests = observed.lock().expect("observed-request log");
+    requests
+        .iter()
+        .filter(|r| r.rpc_method == "tools/call")
+        .count()
+}
+
+/// The `path :: kind :: text` kinds on the generator's baseline stream.
+fn fingerprint_kinds(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(" :: ").nth(1).unwrap_or(""))
+        .collect()
+}
+
+/// (C4) CONTROL — given an explicit `--fused-memory-url` serving the task
+/// statuses, the status lanes run: the scan line says `tasks_db=present`, the
+/// done cite surfaces as one `orphaned` fingerprint, and the store saw the
+/// read. That last point is what makes (C5)'s zero-read assertion meaningful.
 #[test]
-fn generator_emits_scan_evidence_tasks_db_present_when_default_db_resolves() {
+fn generator_emits_scan_evidence_tasks_db_present_with_explicit_url() {
     if std::process::Command::new("git")
         .arg("--version")
         .output()
@@ -724,8 +738,13 @@ fn generator_emits_scan_evidence_tasks_db_present_when_default_db_resolves() {
         return;
     }
 
-    let fixture = cited_fixture_with_default_tasks_db();
-    let out = run_generator(fixture.path());
+    let fixture = cited_fixture();
+    let mock = task_store_with_4444_done();
+    let out = generator_cmd(fixture.path())
+        .arg("--fused-memory-url")
+        .arg(mock.url())
+        .output()
+        .expect("ptodo-baseline-gen spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
 
@@ -737,38 +756,45 @@ fn generator_emits_scan_evidence_tasks_db_present_when_default_db_resolves() {
     assert_eq!(
         parse_scan_line(&stderr).tasks_db.as_deref(),
         Some("present"),
-        "a reachable default tasks.db must be reported; stderr:\n{stderr}"
+        "statuses served through --fused-memory-url must be reported; stderr:\n{stderr}"
     );
-    let kinds: Vec<&str> = stdout
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| l.split(" :: ").nth(1).unwrap_or(""))
-        .collect();
     assert_eq!(
-        kinds,
+        fingerprint_kinds(&stdout),
         ["orphaned"],
-        "the DB lanes must really run (one orphaned fingerprint); stdout:\n{stdout}"
+        "the status lanes must really run (one orphaned fingerprint); stdout:\n{stdout}"
+    );
+    assert!(
+        tools_calls_seen(mock) >= 1,
+        "the generator must have read its statuses from the mock"
     );
 }
 
-/// (C5) An unresolvable `REIFY_PTODO_TASKS_DB` override beats a reachable
-/// default: the scan line says `tasks_db=absent` and no DB-dependent
-/// fingerprint is emitted. This is the main-checkout case of PRD §19 finding 2,
-/// reproduced hermetically.
+/// (C5) Without `--fused-memory-url` the generator opens no status source,
+/// even with a seeded `.taskmaster/tasks/tasks.db` recording 4444 `done` under
+/// the project root and `FUSED_MEMORY_URL` naming a store that serves the same
+/// status: the scan line says `tasks_db=absent`, no status-lane fingerprint is
+/// emitted, and the store is never asked. This is the main-checkout case of
+/// PRD §19 finding 2, reproduced hermetically.
 #[test]
-fn generator_emits_scan_evidence_tasks_db_absent_when_override_is_unresolvable() {
+fn generator_emits_scan_evidence_tasks_db_absent_without_explicit_url() {
     if std::process::Command::new("git")
         .arg("--version")
         .output()
         .is_err()
     {
-        eprintln!("ptodo_baseline: skipping tasks_db override test — git not available");
+        eprintln!("ptodo_baseline: skipping tasks_db absent test — git not available");
         return;
     }
 
-    let fixture = cited_fixture_with_default_tasks_db();
+    let fixture = cited_fixture();
+    // Seeded after staging, so it is never itself scanned.
+    common::schema::seed_tasks_db_at(
+        &fixture.path().join(".taskmaster/tasks/tasks.db"),
+        &[("master", 4444, "done")],
+    );
+    let mock = task_store_with_4444_done();
     let out = generator_cmd(fixture.path())
-        .env("REIFY_PTODO_TASKS_DB", TASKS_DB_ABSENT)
+        .env("FUSED_MEMORY_URL", mock.url())
         .output()
         .expect("ptodo-baseline-gen spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -782,11 +808,16 @@ fn generator_emits_scan_evidence_tasks_db_absent_when_override_is_unresolvable()
     assert_eq!(
         parse_scan_line(&stderr).tasks_db.as_deref(),
         Some("absent"),
-        "an unresolvable override must force the DB-absent mode; stderr:\n{stderr}"
+        "no --fused-memory-url must mean the DB-absent mode; stderr:\n{stderr}"
     );
     assert!(
         stdout.is_empty(),
         "DB-absent, a cited marker yields no fingerprint; stdout:\n{stdout}"
+    );
+    assert_eq!(
+        tools_calls_seen(mock),
+        0,
+        "the generator must never read $FUSED_MEMORY_URL"
     );
 }
 
@@ -835,15 +866,14 @@ fn fixture_commands_remove_every_repo_redirect_var() {
         }
     }
 
-    // Separately: the hermeticity property (C1)/(C2) rest on. An ambient tasks
-    // DB would wake the β liveness lane and change the fingerprint set, so a
-    // rewrite of `generator_cmd` may not silently drop this removal.
+    // Separately: the hermeticity property (C1)/(C2) rest on. An ambient task
+    // store must never reach the generator, so a rewrite of `generator_cmd` may
+    // not silently drop this removal.
     let removed = reify_git_env::removed_vars(&generator_cmd(root));
     assert!(
-        removed.iter().any(|r| r == "REIFY_PTODO_TASKS_DB"),
-        "generator_cmd() must REMOVE `REIFY_PTODO_TASKS_DB` so the fixture stays \
-         hermetic (an ambient tasks DB wakes the β liveness lane and changes the \
-         fingerprint set); removals seen: {removed:?}"
+        removed.iter().any(|r| r == "FUSED_MEMORY_URL"),
+        "generator_cmd() must REMOVE `FUSED_MEMORY_URL` so the fixture stays \
+         hermetic (no ambient task store may reach the run); removals seen: {removed:?}"
     );
 }
 

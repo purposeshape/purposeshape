@@ -1776,10 +1776,11 @@ mod cli {
         );
 
         // Assert the WHOLE breadcrumb, pinned to the endpoint under test.
-        // Two loose substrings would not do: the binary also emits an
-        // unrelated "tasks.db unreachable at ..." PTODO diagnostic for this
-        // tempdir project root, so a bare `contains("unreachable")` is
-        // satisfied whether or not the jcodemunch arm ever ran.
+        // Loose substrings would not do: this sweep emits other fail-soft
+        // lines too (PTODO's "task statuses unavailable" breadcrumb among
+        // them, since a --tasks-file run given no --statuses-file has no
+        // statuses), so only the whole line naming `url` proves the
+        // jcodemunch arm itself ran.
         let breadcrumb = format!("jcodemunch unreachable at '{url}'");
         assert!(
             stderr.contains(&breadcrumb),
@@ -2690,37 +2691,45 @@ mod cli {
     /// helper's `REIFY_AUDIT_HOOK_ENV_REPLAY` guard is the second line of
     /// defence.
     ///
-    /// The floor of 5 is the selection measured today (`--list` with this
-    /// filter names `ptodo_degrades_fail_soft_when_tasks_db_absent`,
-    /// `ptodo_env_override_redirects_tasks_db`,
+    /// The floor of 6 is the selection measured today (`--list` with this
+    /// filter names `ptodo_degrades_fail_soft_when_statuses_unavailable`,
+    /// `ptodo_findings_carry_the_typed_wire_fields`,
     /// `ptodo_fixture_sweep_survives_ambient_hook_git_env`,
-    /// `ptodo_fixture_tree_emits_three_kinds_and_suppresses_allowlist_and_escape`
-    /// and `ptodo_orphaned_cite_resolved_against_default_tasks_db`). It exists
+    /// `ptodo_fixture_tree_emits_three_kinds_and_suppresses_allowlist_and_escape`,
+    /// `ptodo_ignores_a_planted_tasks_db`
+    /// and `ptodo_orphaned_cite_resolved_against_statuses_file`). It exists
     /// because libtest exits 0 on a zero-match filter: without the floor, a
     /// rename here would silently downgrade this harness to a vacuous pass.
     /// Adding a `ptodo_*` test raises the selection freely; losing one fails.
     #[test]
     fn hook_env_replay_of_ptodo_git_fixture_tests() {
-        common::replay::replay_self_under_hook_git_env(&["cli::ptodo_"], 5);
+        common::replay::replay_self_under_hook_git_env(&["cli::ptodo_"], 6);
     }
 
-    /// §6.7 PTODO liveness degradation (end-to-end): `--pattern PTODO` over a
-    /// repo with a cited marker and an untracked marker but NO
-    /// `.taskmaster/tasks/tasks.db` must (1) emit the EXACT §6.7 breadcrumb on
-    /// stderr, (2) still surface the untracked structural finding in the JSON,
-    /// and (3) exit 0 — never 125 (125 is reserved for arg/IO misconfig, not an
-    /// absent optional substrate). `.taskmaster/` is untracked, so this absent-DB
-    /// path is the common case during worktree verify.
-    ///
-    /// RED until step-12 emits the breadcrumb; the structural finding and exit 0
-    /// already hold under step-10's silent skip, so the breadcrumb assertions
-    /// are the only failing ones.
+    /// The stderr lines of the dispatcher's fail-soft breadcrumb for a PTODO
+    /// run whose status lanes had no task statuses.
+    fn ptodo_status_degrade_lines(stderr: &str) -> Vec<&str> {
+        stderr
+            .lines()
+            .filter(|line| {
+                line.contains("PTODO")
+                    && line.contains("task statuses unavailable")
+                    && line.contains("lanes degraded")
+            })
+            .collect()
+    }
+
+    /// §6.7 PTODO status-lane degradation (end-to-end): `--pattern PTODO` over
+    /// a repo with a cited marker and an untracked marker, on a `--tasks-file`
+    /// run given no `--statuses-file`, must (1) emit the dispatcher's uniform
+    /// breadcrumb naming PTODO exactly once, (2) still surface the untracked
+    /// structural finding in the JSON, and (3) exit by the High count — never
+    /// 125 (125 is reserved for arg/IO misconfig, not unavailable statuses).
     #[test]
-    fn ptodo_degrades_fail_soft_when_tasks_db_absent() {
+    fn ptodo_degrades_fail_soft_when_statuses_unavailable() {
         // Repo holds ONLY the two markers (so ls-files is exactly that set);
         // the tasks-file/runs-db live in a separate aux dir, never tracked. No
-        // .taskmaster/tasks/tasks.db is created anywhere → the liveness lane
-        // degrades fail-soft.
+        // --statuses-file is given → the status lanes degrade fail-soft.
         let repo = tempfile::tempdir().expect("create repo tempdir");
         let aux = tempfile::tempdir().expect("create aux tempdir");
 
@@ -2747,7 +2756,7 @@ mod cli {
                 runs_db.to_str().unwrap(),
             ])
             .output()
-            .expect("invoke reify-audit --pattern PTODO with no tasks.db");
+            .expect("invoke reify-audit --pattern PTODO with no --statuses-file");
 
         let stderr = String::from_utf8_lossy(&out.stderr);
 
@@ -2761,20 +2770,12 @@ mod cli {
             out.status.code()
         );
 
-        // (1) The EXACT §6.7 breadcrumb. The path between the anchors is the
-        // resolved <repo>/.taskmaster/tasks/tasks.db, asserted via its stable
-        // tail rather than pinned literally (tempdir prefix varies).
-        assert!(
-            stderr.contains("reify-audit: tasks.db unreachable at '"),
-            "missing breadcrumb prefix; stderr:\n{stderr}"
-        );
-        assert!(
-            stderr.contains("' — PTODO liveness (β), inverse (ζ), and G-allow advisory lanes degraded; structural checks still run"),
-            "missing breadcrumb suffix; stderr:\n{stderr}"
-        );
-        assert!(
-            stderr.contains(".taskmaster/tasks/tasks.db"),
-            "breadcrumb must name the resolved tasks.db path; stderr:\n{stderr}"
+        // (1) One breadcrumb line naming PTODO, the unavailable statuses and
+        // the degraded lanes.
+        assert_eq!(
+            ptodo_status_degrade_lines(&stderr).len(),
+            1,
+            "expected exactly one PTODO degradation breadcrumb; stderr:\n{stderr}"
         );
 
         // (2) The structural lane is unaffected: the untracked finding still
@@ -2793,7 +2794,7 @@ mod cli {
         // The cited marker yields no finding (β skipped, α suppresses cited lines).
         assert!(
             !findings.iter().any(|f| f["subject_key"].as_str() == Some("cited.rs")),
-            "cited file must yield no finding when the DB is absent; findings:\n{:#}",
+            "cited file must yield no finding when statuses are unavailable; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
     }
@@ -2839,14 +2840,13 @@ mod cli {
     }
 
     /// §8.3 orphaned end-to-end: `--pattern PTODO` over a repo with a cited
-    /// marker (#4444) and an untracked marker, resolved against an UNTRACKED
-    /// `<repo>/.taskmaster/tasks/tasks.db` (seeded AFTER the git commit, so it
-    /// mirrors the untracked-in-worktree reality) whose task 4444 = `done`. The
-    /// JSON must carry an `orphaned` finding for the cited file (summary names
-    /// `#4444` + `done`) alongside the untracked structural finding, exit 0, and
-    /// emit no degradation breadcrumb (the DB is present and readable).
+    /// marker (#4444) and an untracked marker, resolved against a
+    /// `--statuses-file` recording task 4444 = `done`. The JSON must carry an
+    /// `orphaned` finding for the cited file (summary names `#4444` + `done`)
+    /// alongside the untracked structural finding, exit by the High count, and
+    /// emit no degradation breadcrumb (the statuses are available).
     #[test]
-    fn ptodo_orphaned_cite_resolved_against_default_tasks_db() {
+    fn ptodo_orphaned_cite_resolved_against_statuses_file() {
         let repo = tempfile::tempdir().expect("create repo tempdir");
         let aux = tempfile::tempdir().expect("create aux tempdir");
 
@@ -2859,13 +2859,9 @@ mod cli {
             .expect("write untracked.rs");
         git_init_commit_all(repo.path());
 
-        // Seed the DB at the DEFAULT path AFTER the commit → untracked, as in a
-        // real worktree. Task 4444 is terminal (done) → the cite is orphaned.
-        crate::common::schema::seed_tasks_db_at(
-            &repo.path().join(".taskmaster/tasks/tasks.db"),
-            &[("master", 4444, "done")],
-        );
-
+        // Task 4444 is terminal (done) → the cite is orphaned.
+        let statuses_file =
+            common::task_store::write_statuses_file(aux.path(), &[("4444", "done")]);
         let tasks_file = write_tasks_json(aux.path(), &[]);
         let runs_db = write_empty_runs_db(aux.path());
 
@@ -2879,11 +2875,13 @@ mod cli {
                 repo.path().to_str().unwrap(),
                 "--tasks-file",
                 tasks_file.to_str().unwrap(),
+                "--statuses-file",
+                statuses_file.to_str().unwrap(),
                 "--runs-db",
                 runs_db.to_str().unwrap(),
             ])
             .output()
-            .expect("invoke reify-audit --pattern PTODO with seeded default tasks.db");
+            .expect("invoke reify-audit --pattern PTODO with a --statuses-file");
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         // task η (#4559): untracked=High + orphaned=High → 2 High findings → exit 2.
@@ -2924,20 +2922,20 @@ mod cli {
             serde_json::Value::Array(findings.clone())
         );
 
-        // DB present and readable → no degradation breadcrumb.
+        // Statuses available → no degradation breadcrumb.
         assert!(
             !stderr.contains("lanes degraded"),
-            "no degradation breadcrumb when the DB is present; stderr:\n{stderr}"
+            "no degradation breadcrumb when statuses are available; stderr:\n{stderr}"
         );
     }
 
-    /// §6.7 env override: with NO default-path DB but `REIFY_PTODO_TASKS_DB`
-    /// (set via `Command::env` — never in-process `set_var`, which is unsafe
-    /// under edition 2024) pointing at an aux-dir DB whose task 4444 = `done`,
-    /// the orphaned finding still appears — proving the override is honored over
-    /// the (absent) default path, with no degradation breadcrumb.
+    /// No direct read: PTODO's status lanes take task statuses only from the
+    /// run's status source, never from a `.taskmaster/tasks/tasks.db` under
+    /// `--project-root`. A real DB there holding task 4444 = `done`, on a
+    /// `--tasks-file` run given no `--statuses-file`, still leaves PTODO
+    /// degraded (its breadcrumb present) with no orphaned finding for the cite.
     #[test]
-    fn ptodo_env_override_redirects_tasks_db() {
+    fn ptodo_ignores_a_planted_tasks_db() {
         let repo = tempfile::tempdir().expect("create repo tempdir");
         let aux = tempfile::tempdir().expect("create aux tempdir");
 
@@ -2948,17 +2946,17 @@ mod cli {
         .expect("write cited.rs");
         git_init_commit_all(repo.path());
 
-        // The default path <repo>/.taskmaster/tasks/tasks.db is intentionally
-        // ABSENT; the override DB lives in the aux dir instead.
-        let override_db = aux.path().join("override-tasks.db");
-        crate::common::schema::seed_tasks_db_at(&override_db, &[("master", 4444, "done")]);
+        // Planted AFTER the commit → untracked, as in a real worktree.
+        crate::common::schema::seed_tasks_db_at(
+            &repo.path().join(".taskmaster/tasks/tasks.db"),
+            &[("master", 4444, "done")],
+        );
 
         let tasks_file = write_tasks_json(aux.path(), &[]);
         let runs_db = write_empty_runs_db(aux.path());
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
-            .env("REIFY_PTODO_TASKS_DB", &override_db)
             .args([
                 "--pattern",
                 "PTODO",
@@ -2971,37 +2969,28 @@ mod cli {
                 runs_db.to_str().unwrap(),
             ])
             .output()
-            .expect("invoke reify-audit with REIFY_PTODO_TASKS_DB override");
+            .expect("invoke reify-audit --pattern PTODO over a planted tasks.db");
 
         let stderr = String::from_utf8_lossy(&out.stderr);
-        // task η (#4559): orphaned → High → 1 High finding → exit 1.
+        // Only a status read could turn the cite into a (High) finding.
         assert_eq!(
             out.status.code(),
-            Some(1),
-            "orphaned (High) → exit 1; got {:?}\nstderr:\n{stderr}",
+            Some(0),
+            "a planted tasks.db must not be read; got {:?}\nstderr:\n{stderr}",
             out.status.code()
         );
-
+        assert_eq!(
+            ptodo_status_degrade_lines(&stderr).len(),
+            1,
+            "PTODO must still degrade beside a planted tasks.db; stderr:\n{stderr}"
+        );
         let findings = parse_findings_from_stderr(&stderr);
-        let orphaned = findings
-            .iter()
-            .find(|f| f["subject_key"].as_str() == Some("cited.rs"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "env override must resolve the cite → orphaned finding; findings:\n{:#}",
-                    serde_json::Value::Array(findings.clone())
-                )
-            });
-        let summary = orphaned["summary"].as_str().unwrap_or("");
-        assert!(summary.starts_with("orphaned:"), "summary: {summary}");
-        assert!(summary.contains("#4444"), "summary: {summary}");
-        assert!(summary.contains("done"), "summary: {summary}");
-
-        // The override DB is present → the default path's absence does NOT
-        // degrade the lane.
         assert!(
-            !stderr.contains("lanes degraded"),
-            "override DB is present → no degradation; stderr:\n{stderr}"
+            !findings
+                .iter()
+                .any(|f| f["subject_key"].as_str() == Some("cited.rs")),
+            "the planted DB's done task must not surface as orphaned; findings:\n{:#}",
+            serde_json::Value::Array(findings.clone())
         );
     }
 
@@ -4765,7 +4754,7 @@ mod freshness_gate {
         // applies, and the exact inverse of what B4/B5/B5b assert. A bare
         // `contains('[')` would be satisfied by any incidental diagnostic
         // line — `git check-ignore exited Some(..)`, a PTODO
-        // `tasks.db unreachable at ...` breadcrumb — so it would still pass
+        // `task statuses unavailable` breadcrumb — so it would still pass
         // if the findings array were never serialized at all.
         assert!(
             stderr_has_parseable_findings_array(&stderr),
