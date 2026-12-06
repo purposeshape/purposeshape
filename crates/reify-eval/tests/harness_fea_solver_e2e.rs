@@ -17,9 +17,9 @@
 //! in the root it moved to: `process_dfm_*` -> `harness_process_dfm.rs` (task #4880, at
 //! 20034 > 20000), and `stress_*` -> `harness_stress_scenarios.rs` (task #6121, at
 //! 19429/20000 = 97.1% — split while there was still headroom, prompted by the advisory
-//! WARN tier the same task added to `tests/infra/test_harness_kloc_cap.sh`). Neither was
-//! a behaviour change: both were layout-only moves that preserved every `<file>::<test>`
-//! module path.
+//! WARN tier the same task added to rule (a)
+//! (`docs/contributor/harness-layout-contract.md`)). Neither was a behaviour change:
+//! both were layout-only moves that preserved every `<file>::<test>` module path.
 //!
 //! `common` (tests/common/mod.rs) is declared ONCE here rather than once per includer:
 //! every consumer of `common::as_printed` lives in this unit, so this is the one reify-eval

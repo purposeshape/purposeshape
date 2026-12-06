@@ -12,8 +12,8 @@
 //! where a bare `mod <file>;` would resolve to the sibling `tests/<file>.rs`, not the
 //! `harness_syntax/` subdir — mirroring crates/reify-eval/tests/harness_geometry.rs.
 //!
-//! WHY THE LOWERING FAMILY LEFT. This unit was nearing
-//! `tests/infra/test_harness_kloc_cap.sh`'s rule (a) cap with `module_lines` dominating the
+//! WHY THE LOWERING FAMILY LEFT. This unit was nearing the rule (a) cap of
+//! `docs/contributor/harness-layout-contract.md` with `module_lines` dominating the
 //! breakdown, which §7 of the PRD resolves by SPLIT rather than by raising the cap.
 //! `harness_syntax_lowering.rs` carries the full rationale and the one copy of the measured
 //! before/after for both units; the guard re-derives the live numbers on demand, so they are

@@ -96,8 +96,8 @@
 //! know: its tests are named `units_length_closure_guard::<test>` in the
 //! `reify-eval::harness_geometry` binary, not bare in a binary of their own, and
 //! the whole `harness_geometry` compile unit measures ~12.8 kLOC against
-//! `test_harness_kloc_cap.sh`'s `CAP_LINES=20000` — well under the 90% advisory
-//! warn line, so no `_KLOC_WARN_KNOWN` row is owed either.
+//! rule (a)'s 20000-line cap in `docs/contributor/harness-layout-contract.md` —
+//! well under the 90% advisory warn line.
 //!
 //! **`.config/nextest.toml`: no override, deliberately.** That file is read by
 //! `cargo nextest`, so the runner that decides the question is nextest, which

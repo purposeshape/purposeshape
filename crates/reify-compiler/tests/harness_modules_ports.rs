@@ -12,8 +12,8 @@
 //! in a harness root rather than stylistic, what naming each module for its former
 //! file stem does and does not preserve about a test id, and how an include that
 //! escapes the module dir is charged to EACH including unit — is stated ONCE, in
-//! `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, and mechanically enforced
-//! by that guard's §6/§7. Deliberately not restated here: a restated contract is a
+//! `docs/contributor/harness-layout-contract.md` (C1/C2), which names the guard
+//! enforcing each rule. Deliberately not restated here: a restated contract is a
 //! copy that can drift from the one the guard actually enforces.
 //!
 //! Two facts specific to THIS unit:
