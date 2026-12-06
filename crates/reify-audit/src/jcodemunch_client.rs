@@ -3404,6 +3404,31 @@ mod tests {
             }
         }
 
+        /// A read bounded by the stub's lifetime rather than a deadline:
+        /// each read-timeout tick is retried until `stop` is raised, so
+        /// teardown, never host load, ends a pending read.
+        struct StopBoundedRead<'a, R> {
+            inner: R,
+            stop: &'a AtomicBool,
+        }
+
+        impl<R: Read> Read for StopBoundedRead<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                loop {
+                    match self.inner.read(buf) {
+                        // `TimedOut` is how non-Linux platforms report a
+                        // read-timeout tick.
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) && !self.stop.load(Ordering::Relaxed) => {}
+                        other => return other,
+                    }
+                }
+            }
+        }
+
         /// Read one complete HTTP/1.1 request, returning its lowercased
         /// headers and parsed JSON body. Assumes `Content-Length` is
         /// present, which `ureq`'s `send_json` always sets.
