@@ -673,6 +673,72 @@ fn required_angle_args<const N: usize>(
     })
 }
 
+/// The SINGLE owner of the caller-facing `Err` wording for a DIMENSIONLESS
+/// argument, read by both [`accept_dimensionless_value`]'s rejection arm and
+/// [`required_dimensionless_arg`]'s missing-arg arm, as [`invalid_angle_message`]
+/// is for ANGLE.
+fn invalid_dimensionless_message(
+    name: impl std::fmt::Display,
+    kind_label: impl std::fmt::Display,
+) -> String {
+    format!(
+        "missing or non-dimensionless argument '{}' for {}",
+        name, kind_label
+    )
+}
+
+/// The VALUE-LEVEL core of the DIMENSIONLESS gate: classify an evaluated
+/// `Value` as a finite plain number (`Real`, `Int` or a dimensionless
+/// `Scalar`), and push the rejection diagnostic when it is not.
+///
+/// The arm-for-arm counterpart of [`accept_angle_value`], differing only in its
+/// `ArgSpec`, and returning `Result` rather than a three-state enum for the
+/// reason recorded there: no dimensionless position is variadic.
+fn accept_dimensionless_value(
+    name: impl std::fmt::Display + Copy,
+    kind_label: impl std::fmt::Display + Copy,
+    value: &reify_ir::Value,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<f64, String> {
+    use crate::arg_acceptance::{Acceptance, accept_arg, dimensionless_spec};
+
+    match accept_arg(value, &dimensionless_spec()) {
+        Acceptance::Accepted(si) if si.is_finite() => Ok(si),
+        Acceptance::Accepted(_) => {
+            // Code-less by class, as in `accept_angle_value`: the dimension was
+            // accepted, so a non-finite value is a value-domain verdict.
+            diagnostics.push(Diagnostic::warning(format!(
+                "argument '{}' for {} evaluated to a non-finite number",
+                name, kind_label
+            )));
+            Err(format!("non-finite argument '{}' for {}", name, kind_label))
+        }
+        Acceptance::Undefined => Err(unresolved_arg_message(name, kind_label)),
+        Acceptance::Rejected(rej) => {
+            diagnostics.push(rej.to_error(&kind_label.to_string(), &name.to_string()));
+            Err(invalid_dimensionless_message(name, kind_label))
+        }
+    }
+}
+
+/// The named-arg route into the DIMENSIONLESS gate, for a REQUIRED plain-number
+/// slot: `scale`'s factor and the pattern counts. A unit on one is rejected.
+///
+/// The lookup goes through [`eval_named_arg`], so a missing argument gets its
+/// one Warning and no dimension rejection stacked on it.
+pub(crate) fn required_dimensionless_arg(
+    name: &str,
+    kind_label: impl std::fmt::Display + Copy,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<f64, String> {
+    let Some(value) = eval_named_arg(name, kind_label, args, env, diagnostics) else {
+        return Err(invalid_dimensionless_message(name, kind_label));
+    };
+    accept_dimensionless_value(name, kind_label, &value, diagnostics)
+}
+
 /// The GROUP form of [`required_length_value`]: read a whole set of
 /// length-semantic raw-`Value` fields in one call, diagnosing EVERY failing
 /// member, and re-wrap each as a LENGTH `Scalar`.
@@ -3324,13 +3390,7 @@ fn transform_scale(
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    let mut f64_arg = |name: &str| -> Result<f64, String> {
-        eval_named_arg_f64(name, kind, args, env, diagnostics)
-            .ok_or_else(|| {
-                format!("missing or non-finite argument '{}' for {}", name, kind)
-            })
-    };
-    let factor = f64_arg("factor")?;
+    let factor = required_dimensionless_arg("factor", kind, args, env, diagnostics)?;
     if factor < 0.0 {
         diagnostics.push(Diagnostic::warning(format!(
             "scale dropped: factor={} is negative (must be positive)",
@@ -3508,23 +3568,9 @@ fn transform_scale_non_uniform(
     )
     .ok_or_else(|| "scale: 'factors' arg is missing".to_string())?;
 
-    let components = match &value {
-        reify_ir::Value::Vector(items) if items.len() == 3 => {
-            match (
-                vec3_component_si(&items[0]),
-                vec3_component_si(&items[1]),
-                vec3_component_si(&items[2]),
-            ) {
-                (Some(x), Some(y), Some(z)) => Some([x, y, z]),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-
-    let [sx, sy, sz] = match components {
-        Some(c) => c,
-        None => {
+    let items = match &value {
+        reify_ir::Value::Vector(items) if items.len() == 3 => items,
+        _ => {
             diagnostics.push(Diagnostic::warning(
                 "scale dropped: 'factors' arg is not a valid Vec3 of dimensionless reals"
                     .to_string(),
@@ -3533,8 +3579,17 @@ fn transform_scale_non_uniform(
         }
     };
 
-    if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || sx == 0.0 || sy == 0.0 || sz == 0.0
-    {
+    // `required_args_with` reads each name exactly once, in order, so the
+    // component iterator stays aligned with the names.
+    let mut components = items.iter();
+    let [sx, sy, sz] = required_args_with(["factors.x", "factors.y", "factors.z"], |name| {
+        let component = components
+            .next()
+            .expect("a 3-Vector has one component per factor name");
+        accept_dimensionless_value(name, kind, component, diagnostics)
+    })?;
+
+    if sx == 0.0 || sy == 0.0 || sz == 0.0 {
         diagnostics.push(Diagnostic::warning(format!(
             "scale dropped: factors=({sx}, {sy}, {sz}) must be finite and non-zero \
              (produces degenerate zero-volume geometry otherwise)"
@@ -9446,20 +9501,6 @@ fn resolve_density_arg(
             );
             None
         }
-    }
-}
-
-/// Read a single Vec3 component: a `Value::Real` or a dimensionless
-/// `Value::Scalar`. Returns `None` for any dimensioned Scalar or non-numeric
-/// payload — `scale`'s `factors` are pure dimensionless numerics.
-fn vec3_component_si(value: &reify_ir::Value) -> Option<f64> {
-    match value {
-        reify_ir::Value::Real(v) => Some(*v),
-        reify_ir::Value::Scalar {
-            si_value,
-            dimension,
-        } if *dimension == reify_core::DimensionVector::DIMENSIONLESS => Some(*si_value),
-        _ => None,
     }
 }
 

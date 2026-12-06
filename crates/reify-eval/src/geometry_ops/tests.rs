@@ -3532,11 +3532,11 @@
         assert!(
             diagnostics.iter().any(|d| {
                 matches!(d.severity, reify_core::Severity::Warning)
-                    && d.message.contains("non-numeric/non-finite")
+                    && d.message.contains("non-finite")
                     && d.message.contains("factor")
                     && d.message.contains("scale")
             }),
-            "expected a Warning mentioning 'non-numeric/non-finite', 'factor', and 'scale', got: {:?}",
+            "expected a Warning mentioning 'non-finite', 'factor', and 'scale', got: {:?}",
             diagnostics
         );
     }
