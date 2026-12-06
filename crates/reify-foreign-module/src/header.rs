@@ -16,7 +16,8 @@
 //! of any shape round-trip exactly with no field grammar of our own. The body
 //! digest covers every byte after its own line: the identity table and the
 //! module text, but not the preamble, whose freshness fields the D4 key
-//! comparison owns.
+//! comparison owns. It reads CRLF line endings as LF, so a checkout that
+//! converts them (`core.autocrlf`) is not mistaken for an edit.
 
 use std::fmt;
 
@@ -185,11 +186,17 @@ pub fn render_module(header: &ModuleHeader, identity: &IdentityTable, body: &str
     push_record(
         &mut text,
         &HeaderRecord::BodySha256 {
-            sha256: Sha256Digest::of(hashed.as_bytes()),
+            sha256: body_digest(&hashed),
         },
     );
     text.push_str(&hashed);
     text
+}
+
+/// The digest of the hashed region, CRLF read as LF. The renderer writes no
+/// `\r`, so for rendered text this is the digest of its bytes.
+fn body_digest(hashed: &str) -> Sha256Digest {
+    Sha256Digest::of(hashed.replace("\r\n", "\n").as_bytes())
 }
 
 fn identity_records(identity: &IdentityTable) -> impl Iterator<Item = HeaderRecord> + '_ {
@@ -312,7 +319,7 @@ impl GeneratedModule {
             }
         }
 
-        let actual = Sha256Digest::of(&text.as_bytes()[hashed_from..]);
+        let actual = body_digest(&text[hashed_from..]);
         let integrity = if actual == recorded {
             Integrity::Intact
         } else {

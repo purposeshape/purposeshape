@@ -172,6 +172,23 @@ fn a_current_module_is_left_alone() {
 }
 
 #[test]
+fn a_current_module_checked_out_with_crlf_line_endings_is_left_alone() {
+    let site = Site::new();
+    let provider = TestProvider::new(small());
+    let request = site.request();
+    provider.materialize(&request).unwrap();
+    let crlf = String::from_utf8(site.generated_bytes())
+        .unwrap()
+        .replace('\n', "\r\n");
+    std::fs::write(site.generated_path(), &crlf).unwrap();
+
+    let again = provider.materialize(&request).expect("materializes");
+    assert_eq!(again.delta, None);
+    assert_eq!(provider.productions().len(), 1, "no second production");
+    assert_eq!(site.generated_bytes(), crlf.as_bytes());
+}
+
+#[test]
 fn a_stale_module_is_regenerated_from_its_previous_self() {
     let site = Site::new();
     let provider = TestProvider::new(small());

@@ -284,6 +284,26 @@ fn the_preamble_is_outside_the_hashed_region() {
 }
 
 #[test]
+fn a_module_checked_out_with_crlf_line_endings_is_intact() {
+    let crlf = sample_text().replace('\n', "\r\n");
+    let module = GeneratedModule::parse(&crlf).expect("a CRLF module parses");
+    assert_eq!(module.integrity(), Integrity::Intact);
+    assert_eq!(module.header(), &sample_header());
+    assert_eq!(module.identity(), &sample_identity());
+}
+
+#[test]
+fn an_edit_under_crlf_line_endings_is_still_detected() {
+    let crlf = sample_text().replace('\n', "\r\n");
+    let edited = edit_line(&crlf, "pub structure def Assembly", "Assembly", "Assemblx");
+    let module = GeneratedModule::parse(&edited).expect("an edited body still parses");
+    assert!(
+        matches!(module.integrity(), Integrity::Edited { .. }),
+        "an edit is an edit whatever the line endings"
+    );
+}
+
+#[test]
 fn a_hand_written_module_has_no_header() {
     let error = parse_err("module site.part\n\nstructure def Part {\n}\n");
     assert!(matches!(error, HeaderError::NoHeader), "{error:?}");
