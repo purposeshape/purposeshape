@@ -18,7 +18,7 @@ use crate::fixture_trees::{
 use crate::module_text::{structure_block, sub_line, sub_names};
 
 fn golden_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(name)
 }

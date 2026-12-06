@@ -34,11 +34,9 @@ fn provider() -> StepImportProvider {
 }
 
 fn fixture_bytes(name: &str) -> Vec<u8> {
-    let path = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../reify-kernel-occt/tests/fixtures"
-    ))
-    .join(name);
+    let path = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+        .join("../reify-kernel-occt/tests/fixtures")
+        .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
