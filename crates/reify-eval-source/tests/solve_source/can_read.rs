@@ -126,6 +126,22 @@ fn a_unit_that_may_make_instances_counts_all_it_reads_as_read_inside() {
     }
 }
 
+/// A parameter's default runs only when no argument replaces it, so a
+/// default that may make instances does not make the parameter read inside:
+/// an argument given in its place is its writer's (Leo's ruling, Q-I3).
+#[test]
+fn a_parameters_default_that_may_make_instances_does_not_read_the_parameter() {
+    let output = compiled(
+        "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+         structure def Motor { param mount : Flange = Flange(d: 6mm) }\n",
+    );
+    let motor = &definition(&output, "Motor").members.reads().inside;
+    assert!(
+        !motor.parameters.iter().any(|name| name.as_str() == "mount"),
+        "no constraint of Motor reads `mount`: {motor:?}"
+    );
+}
+
 /// Leo's ruling of 2026-12-01 (Q-I3): an instance an argument's expression
 /// makes is the writer's, never inside the instance receiving the argument.
 #[test]

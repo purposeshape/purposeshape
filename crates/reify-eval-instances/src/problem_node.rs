@@ -26,7 +26,7 @@ use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::kind_ids;
-use crate::placement::{Placement, each_member, gives_verdict};
+use crate::placement::{Placement, each_member};
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
@@ -146,7 +146,7 @@ impl Listing<'_> {
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
         let listed =
-            member.unknown || gives_verdict(member.kind) || member.objective.is_some() || child;
+            member.unknown || member.kind.gives_verdict() || member.objective.is_some() || child;
         if listed && placement.in_alternative {
             return Err(InstanceFailure::NoKindSupplied {
                 member: member.kind,
@@ -158,7 +158,7 @@ impl Listing<'_> {
             .into_iter()
             .map(GuardAt::own)
             .collect();
-        if gives_verdict(member.kind) {
+        if member.kind.gives_verdict() {
             let at = if site.in_braces() {
                 step_map::braces_constraint(*constraints)
             } else {
@@ -579,6 +579,24 @@ mod tests {
         let problem = of_asm("Top");
         assert_eq!(problem.outside.arguments, [name("span"), name("gap")]);
         assert_eq!(problem.outside.writer, [name("s")]);
+    }
+
+    /// Leo's ruling of 2026-12-01 (Q-I3): what an argument makes is its
+    /// writer's, even where the receiving parameter's default may make one.
+    #[test]
+    fn an_argument_replacing_a_default_that_makes_an_instance_is_not_read() {
+        let definitions = compiled(
+            "structure def Flange { param d : Length   constraint d >= 5mm }\n\
+             structure def Motor {\n    param shaft_d : Length = auto\n    constraint shaft_d \
+             >= 4mm\n    param mount : Flange = Flange(d: 6mm)\n}\n\
+             structure def RigA { sub m : Motor { mount = Flange(d: shaft_d) } }\n",
+        );
+        let problem = problem(&definitions, "Motor", Some(("RigA", "m"))).expect("m's problem");
+        assert!(
+            problem.outside.arguments.is_empty(),
+            "{:?}",
+            problem.outside
+        );
     }
 
     #[test]

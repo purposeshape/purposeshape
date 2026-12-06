@@ -107,7 +107,7 @@ use crate::guards;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::member_lists::{self, Contained};
-use crate::placement::{Placement, each_member, gives_verdict};
+use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::unit_key;
@@ -681,7 +681,7 @@ fn declared_constraints(
         site,
         &Placement::default(),
         &mut |member, placement| {
-            if gives_verdict(member.kind) {
+            if member.kind.gives_verdict() {
                 constraints.push(DeclaredConstraint {
                     evaluated_by: constraint_evaluation(member, placement, member_kinds, site),
                     guards: placement.under(site, member.guard),

@@ -406,8 +406,10 @@ impl<'d> Pass<'d> {
             for unit in own_units(member) {
                 if frame.units.get(unit).may_make_instances() {
                     inside.absorb(&self.units_read(frame, [unit]));
+                    // A parameter's default runs only when no argument
+                    // replaces it, and what an argument makes is its writer's.
                     if let Some(name) = member.name.as_ref().filter(|_| frame.writer.is_none()) {
-                        inside.absorb(&Readable::of_member(name, member.parameter));
+                        inside.absorb(&Readable::of_member(name, false));
                     }
                 }
             }

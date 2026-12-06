@@ -13,14 +13,14 @@ fn path(text: &str) -> InstancePath {
         .unwrap_or_else(|error| panic!("`{text}` is a path: {error}"))
 }
 
-/// `source` loaded with its root `Asm` under a limit of 10 children per node.
-fn loaded_under_a_limit_of_ten(source: &str) -> (Host, Loaded) {
+/// `source` loaded with its root `Asm` under a limit of 16 children per node.
+fn loaded_under_a_limit_of_sixteen(source: &str) -> (Host, Loaded) {
     let definitions = compile_entry(Path::new("/nonexistent/children-limit.ri"), source)
         .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"))
         .definitions;
     let asm = DefinitionName::new(None, PathName::new("Asm").expect("an identifier"));
     let settings = Settings {
-        children_per_node: Some(10),
+        children_per_node: Some(16),
         ..Settings::default()
     };
     let mut host = Host::new();
@@ -28,17 +28,17 @@ fn loaded_under_a_limit_of_ten(source: &str) -> (Host, Loaded) {
     (host, loaded)
 }
 
-/// Under a limit of 10 children per node, `Asm` is present: it declares
+/// Under a limit of 16 children per node, `Asm` is present: it declares
 /// `defs`, `vents`, `count[vents]`, its four fixed children (`summary`,
-/// `arguments`, `as-value`, `problem`) and its three member lists, ten. The
-/// collection `Asm.vents` fails `limit`: its value declares 10^12 elements
-/// and its summary, past 10. A path below it, `Asm.vents[0]`, answers the
+/// `arguments`, `as-value`, `problem`) and its three member lists, ten,
+/// leaving room for more fixed children. The collection `Asm.vents` fails
+/// `limit`: its value declares 10^12 elements and its summary, past 16. A path below it, `Asm.vents[0]`, answers the
 /// failure of that node. So many elements cannot be held in memory, so the
 /// answer also shows that the limit check counts a collection's steps only
 /// up to one past the setting.
 #[test]
 fn a_node_declaring_more_children_than_the_setting_fails_limit() {
-    let (mut host, loaded) = loaded_under_a_limit_of_ten(
+    let (mut host, loaded) = loaded_under_a_limit_of_sixteen(
         "structure def Vent { param w : Length = 2mm }\n\
          structure def Asm { sub vents : List<Vent>  constraint vents.count == 1000000000000 }\n",
     );
@@ -49,16 +49,16 @@ fn a_node_declaring_more_children_than_the_setting_fails_limit() {
     assert_eq!(host.answer(&loaded, &path("Asm.vents[0]")), limit);
 }
 
-/// Under a limit of 10 children per node, `Asm` is present, and the forall
+/// Under a limit of 16 children per node, `Asm` is present, and the forall
 /// block `Asm/constraint[0]` fails `limit`: its value declares one
-/// constraint per value of `0..1000000000000` and its summary, past 10. A
+/// constraint per value of `0..1000000000000` and its summary, past 16. A
 /// path below it, `Asm/constraint[0][0]`, answers the failure of that node.
 /// So many values cannot be held in memory, so the answer also shows that
 /// the block holds its range by its first and last values and yields its
 /// steps without building them.
 #[test]
 fn a_forall_block_over_a_range_of_more_values_than_the_setting_fails_limit() {
-    let (mut host, loaded) = loaded_under_a_limit_of_ten(
+    let (mut host, loaded) = loaded_under_a_limit_of_sixteen(
         "structure def Asm { forall i in 0..1000000000000 : constraint i >= 0 }\n",
     );
 

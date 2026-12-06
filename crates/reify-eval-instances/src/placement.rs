@@ -2,7 +2,7 @@
 //! outermost first, and whether that is at or below an alternative.
 
 use reify_eval_core::Step;
-use reify_eval_source::{Guard, Member, MemberKind, MemberTable};
+use reify_eval_source::{Guard, Member, MemberTable};
 
 use crate::table_site::TableSite;
 
@@ -66,11 +66,4 @@ pub(crate) fn each_member<'t>(
             each_member(branch, site, &placement.inside(site, member, at), visit);
         }
     }
-}
-
-/// Whether a member of kind `kind` gives a verdict, and so is numbered
-/// among an instance's constraints; a count constraint gives its
-/// collection's count instead.
-pub(crate) fn gives_verdict(kind: MemberKind) -> bool {
-    kind.gives_verdict()
 }
