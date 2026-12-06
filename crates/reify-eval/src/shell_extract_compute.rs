@@ -1094,22 +1094,21 @@ fn synthetic_mid_surface_handle_id(
     GeometryHandleId(id)
 }
 
-/// Fold the MidSurfaceAttributes records from a projected `ShellExtractionResult`
-/// Value into `table`.
+/// Fold the naming records of a cached `ShellExtractionResult` `Value` into
+/// `table`.
 ///
-/// Decodes `result.naming.face_records` and `result.naming.edges` (projected by
-/// `shell_extraction_result_to_value` in step-2) and records one
-/// `TopologyAttribute` per entry using deterministic synthetic
-/// `GeometryHandleId`s (see `synthetic_mid_surface_handle_id`).
+/// Decodes the whole result with [`value_to_shell_extraction_result`] and
+/// records every `result.naming.face_records` and `result.naming.edges`
+/// attribute exactly as decoded, under a deterministic synthetic
+/// `GeometryHandleId` (see `synthetic_mid_surface_handle_id`).
 ///
 /// # Error handling
 ///
 /// Mirrors the auxiliary-metadata convention of the existing per-op populators
 /// (`populate_extrude/revolve/loft_attributes` in
-/// `topology_attribute_propagation.rs`): on any decode anomaly (missing or
-/// mistyped field) the record is silently skipped and a `tracing::warn!` is
-/// emitted.  The function never panics and never causes the dispatch to regress
-/// to `Failed`.
+/// `topology_attribute_propagation.rs`): a `Value` the codec rejects folds
+/// nothing (the decode has logged why), and the dispatch never regresses to
+/// `Failed`.
 ///
 /// # Hash collision detection
 ///
@@ -1138,161 +1137,52 @@ pub(crate) fn fold_mid_surface_attributes_into_table(
     table: &mut TopologyAttributeTable,
     result: &Value,
 ) {
-    let outer = match result {
-        Value::StructureInstance(d) => d,
-        _ => {
-            tracing::warn!("fold_mid_surface_attributes: result is not a StructureInstance");
-            return;
-        }
+    let Some(result) = value_to_shell_extraction_result(result) else {
+        return;
     };
+    let MidSurfaceAttributes {
+        face_records,
+        edges,
+    } = result.naming;
+    let faces = face_records.into_iter().map(|attribute| (attribute, false));
+    let edges = edges.into_iter().map(|edge| (edge.attribute, true));
+    for (attribute, is_edge) in faces.chain(edges) {
+        record_mid_surface_attribute(table, attribute, is_edge);
+    }
+}
 
-    let naming = match outer.fields.get("naming") {
-        Some(Value::StructureInstance(d)) => d,
-        _ => {
-            tracing::warn!(
-                "fold_mid_surface_attributes: naming field missing or not a StructureInstance"
-            );
-            return;
-        }
+fn record_mid_surface_attribute(
+    table: &mut TopologyAttributeTable,
+    attribute: TopologyAttribute,
+    is_edge: bool,
+) {
+    // `.to_string()` (Display), not `content_hash_bytes()`: the id must stay
+    // byte-identical across restarts, and the latter would renumber every
+    // existing synthetic handle (Display is stable via the Display↔FromStr
+    // round-trip invariant, α #4806).
+    let id = synthetic_mid_surface_handle_id(
+        &attribute.feature_id.to_string(),
+        is_edge,
+        attribute.local_index,
+    );
+    // Interim single-kernel Occt (#4351): mid-surface naming is OCCT-only and
+    // outside the resolver / ad-hoc-selector scope threading.
+    let kernel_handle = KernelHandle {
+        kernel: KernelId::Occt,
+        id,
     };
-
-    // ── face_records → MidSurfaceFace entries ────────────────────────────────
-    if let Some(Value::List(face_records)) = naming.fields.get("face_records") {
-        for (i, rec) in face_records.iter().enumerate() {
-            let rec_data = match rec {
-                Value::StructureInstance(d) => d,
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: face_records[{i}] is not a StructureInstance"
-                    );
-                    continue;
-                }
-            };
-            let feature_id = match rec_data.fields.get("feature_id") {
-                Some(Value::Feature(fid)) => fid.clone(),
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: face_records[{i}].feature_id missing or not Feature"
-                    );
-                    continue;
-                }
-            };
-            let local_index = match rec_data.fields.get("local_index") {
-                Some(Value::Int(n)) => *n as u32,
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: face_records[{i}].local_index missing or not Int"
-                    );
-                    continue;
-                }
-            };
-            // `.to_string()` (Display) intentionally: synthetic_mid_surface_handle_id
-            // hashes the feature_id *string* into 30 bits, and the resulting
-            // GeometryHandleId must be byte-identical across process restarts.
-            // FeatureId::Display is stable via the Display↔FromStr round-trip
-            // invariant (α #4806).  Using content_hash_bytes() here would
-            // silently renumber all existing synthetic mid-surface face handles.
-            let id = synthetic_mid_surface_handle_id(&feature_id.to_string(), false, local_index);
-            let attr = TopologyAttribute {
-                feature_id,
-                role: Role::MidSurfaceFace,
-                local_index,
-                user_label: None,
-                mod_history: vec![],
-            };
-            // Detect 30-bit FxHash collision at record time: warn if the synthetic
-            // id is already occupied by a *different* feature_id — silent overwrite
-            // would be undetectable data loss (see "Hash collision detection" in doc).
-            //
-            // Non-threaded reader/writer (interim single-kernel Occt, #4351):
-            // mid-surface naming is OCCT-only today and is not part of the
-            // resolver/ad-hoc-selector scope threading this task adds
-            // (step-6); mixed-kernel scoping here is downstream work.
-            let kernel_handle = KernelHandle {
-                kernel: KernelId::Occt,
-                id,
-            };
-            if let Some(existing) = table.lookup(kernel_handle)
-                && existing.feature_id != attr.feature_id
-            {
-                tracing::warn!(
-                    "fold_mid_surface_attributes: id {:#018x} 30-bit FxHash collision: \
-                     existing feature_id={:?} overwritten by {:?}",
-                    id.0,
-                    existing.feature_id,
-                    attr.feature_id,
-                );
-            }
-            table.record(kernel_handle, attr);
-        }
-    } else {
-        tracing::warn!("fold_mid_surface_attributes: naming.face_records missing or not a List");
+    if let Some(existing) = table.lookup(kernel_handle)
+        && existing.feature_id != attribute.feature_id
+    {
+        tracing::warn!(
+            "fold_mid_surface_attributes: id {:#018x} 30-bit FxHash collision: \
+             existing feature_id={:?} overwritten by {:?}",
+            id.0,
+            existing.feature_id,
+            attribute.feature_id,
+        );
     }
-
-    // ── edges → MidSurfaceEdge entries ───────────────────────────────────────
-    if let Some(Value::List(edges)) = naming.fields.get("edges") {
-        for (i, rec) in edges.iter().enumerate() {
-            let rec_data = match rec {
-                Value::StructureInstance(d) => d,
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: edges[{i}] is not a StructureInstance"
-                    );
-                    continue;
-                }
-            };
-            let feature_id = match rec_data.fields.get("feature_id") {
-                Some(Value::Feature(fid)) => fid.clone(),
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: edges[{i}].feature_id missing or not Feature"
-                    );
-                    continue;
-                }
-            };
-            let local_index = match rec_data.fields.get("local_index") {
-                Some(Value::Int(n)) => *n as u32,
-                _ => {
-                    tracing::warn!(
-                        "fold_mid_surface_attributes: edges[{i}].local_index missing or not Int"
-                    );
-                    continue;
-                }
-            };
-            // Same `.to_string()` rationale as above (face-records block): edge
-            // handle IDs must remain byte-identical across restarts; FeatureId::Display
-            // is stable and matches the string previously fed from Value::String.
-            let id = synthetic_mid_surface_handle_id(&feature_id.to_string(), true, local_index);
-            let attr = TopologyAttribute {
-                feature_id,
-                role: Role::MidSurfaceEdge,
-                local_index,
-                user_label: None,
-                mod_history: vec![],
-            };
-            // Detect 30-bit FxHash collision at record time (see face-records
-            // block above for the full rationale). Non-threaded reader/writer
-            // (interim single-kernel Occt, #4351) — see rationale above.
-            let kernel_handle = KernelHandle {
-                kernel: KernelId::Occt,
-                id,
-            };
-            if let Some(existing) = table.lookup(kernel_handle)
-                && existing.feature_id != attr.feature_id
-            {
-                tracing::warn!(
-                    "fold_mid_surface_attributes: id {:#018x} 30-bit FxHash collision: \
-                     existing feature_id={:?} overwritten by {:?}",
-                    id.0,
-                    existing.feature_id,
-                    attr.feature_id,
-                );
-            }
-            table.record(kernel_handle, attr);
-        }
-    } else {
-        tracing::warn!("fold_mid_surface_attributes: naming.edges missing or not a List");
-    }
+    table.record(kernel_handle, attribute);
 }
 
 // ── Unit tests for fold helper ────────────────────────────────────────────────
