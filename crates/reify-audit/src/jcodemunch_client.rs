@@ -3404,6 +3404,10 @@ mod tests {
             }
         }
 
+        /// How often a read blocked on a silent client wakes to re-check
+        /// the stop flag: a liveness tick, not a deadline.
+        const READ_POLL: Duration = Duration::from_millis(50);
+
         /// A read bounded by the stub's lifetime rather than a deadline:
         /// each read-timeout tick is retried until `stop` is raised, so
         /// teardown, never host load, ends a pending read.
@@ -3432,8 +3436,11 @@ mod tests {
         /// Read one complete HTTP/1.1 request, returning its lowercased
         /// headers and parsed JSON body. Assumes `Content-Length` is
         /// present, which `ureq`'s `send_json` always sets.
-        fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
-            let mut reader = BufReader::new(stream.try_clone().ok()?);
+        fn read_request(stream: &TcpStream, stop: &AtomicBool) -> Option<Recorded> {
+            let mut reader = BufReader::new(StopBoundedRead {
+                inner: stream.try_clone().ok()?,
+                stop,
+            });
             // Request line: read and discard. The stub serves every path.
             let mut request_line = String::new();
             if reader.read_line(&mut request_line).ok()? == 0 {
@@ -3573,11 +3580,12 @@ mod tests {
                             continue;
                         }
                     };
-                    // Restore blocking semantics for BufReader, but bound
-                    // the read so a stalled peer can't wedge the join.
+                    // Blocking reads that poll `stop` every `READ_POLL` tick:
+                    // a slow client is waited for, and a stalled one cannot
+                    // wedge the join.
                     let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let recorded = match read_request(&mut stream) {
+                    let _ = stream.set_read_timeout(Some(READ_POLL));
+                    let recorded = match read_request(&stream, &stop_thread) {
                         Some(r) => r,
                         None => continue,
                     };
@@ -3756,7 +3764,10 @@ mod tests {
         fn a_pending_read_waits_out_silent_ticks_while_the_stub_runs() {
             let stop = AtomicBool::new(false);
             let mut reader = StopBoundedRead {
-                inner: SilentForTicks { ticks: 3, data: b"late request" },
+                inner: SilentForTicks {
+                    ticks: 3,
+                    data: b"late request",
+                },
                 stop: &stop,
             };
 
@@ -3775,7 +3786,10 @@ mod tests {
         fn a_pending_read_ends_at_the_first_silent_tick_once_the_stub_is_stopped() {
             let stop = AtomicBool::new(true);
             let mut reader = StopBoundedRead {
-                inner: SilentForTicks { ticks: 1, data: b"late request" },
+                inner: SilentForTicks {
+                    ticks: 1,
+                    data: b"late request",
+                },
                 stop: &stop,
             };
 
@@ -3805,8 +3819,7 @@ mod tests {
         #[test]
         fn a_client_that_stalls_between_connect_and_send_is_still_answered() {
             let stub = RecordingStub::start();
-            let mut conn =
-                TcpStream::connect(stub.addr).expect("connect to the recording stub");
+            let mut conn = TcpStream::connect(stub.addr).expect("connect to the recording stub");
 
             conn.set_read_timeout(Some(CLIENT_STALL))
                 .expect("set the stall timeout");
