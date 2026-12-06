@@ -69,10 +69,13 @@ use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projec
 use reader::{CellReader, RoundReader};
 use scope_chain::{Frame, ScopeChain};
 
-/// Maximum evaluation nesting depth. Every child [`EvalContext`] frame (a lambda
-/// body, a user-function body or let-binding, a variant-bind arm, a constructor
-/// member initialiser) adds one level; a user-function call or lambda application
-/// made at this depth evaluates to `Value::Undef` instead of descending further.
+/// Maximum evaluation nesting depth. Every child [`EvalContext`] frame adds one
+/// level, whichever evaluator opens it. For example: a lambda body, a user-function
+/// body or let-binding, a variant-bind arm, a constructor member initialiser, a
+/// `forall`/`exists` predicate evaluation, and the corresponding frames of the dual
+/// (automatic-differentiation) evaluator. A user-function call or lambda
+/// application made at this depth evaluates to `Value::Undef` instead of
+/// descending further.
 pub const MAX_RECURSION_DEPTH: u32 = 256;
 
 /// Narrow callback for point-in-region containment used by
