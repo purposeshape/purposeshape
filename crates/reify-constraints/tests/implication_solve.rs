@@ -110,17 +110,25 @@ fn a_guarded_constraint_converges_to_the_optimum_where_its_guard_flips() {
 fn with_no_objective_a_violated_guarded_constraint_leaves_by_its_nearer_exit() {
     let release_nearer = (3.0, 5.0);
     let result = solve_from(release_nearer, None);
-    let (x, _) = solved_point(&result, release_nearer);
+    let (x, y) = solved_point(&result, release_nearer);
     assert!(
         x <= 1.0,
         "seed {release_nearer:?}: the guard (2m away) is nearer than the body (3m); {result:?}"
     );
+    assert!(
+        y < 8.0,
+        "seed {release_nearer:?}: the far exit, the body, must stay closed; {result:?}"
+    );
 
     let body_nearer = (9.0, 7.0);
     let result = solve_from(body_nearer, None);
-    let (_, y) = solved_point(&result, body_nearer);
+    let (x, y) = solved_point(&result, body_nearer);
     assert!(
         y >= 8.0,
         "seed {body_nearer:?}: the body (1m away) is nearer than the guard (8m); {result:?}"
+    );
+    assert!(
+        x > 1.0,
+        "seed {body_nearer:?}: the far exit, the guard, must stay closed; {result:?}"
     );
 }

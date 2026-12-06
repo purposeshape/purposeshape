@@ -300,14 +300,15 @@ fn constraint_violation(
 /// under Fail as its complement. Anything else costs its evaluated truth.
 ///
 /// At a guard's flip the release falls to the `(miss + 1e-12)²` floor every
-/// violated order leaf carries, and it is 0 on the false side: continuous,
-/// not differentiable (a one-sided quadratic, with a min kink where the two
-/// exits cost the same). A guard with no distance (`==`, a Bool cell)
-/// releases by a fixed 1.0. Nelder-Mead needs no derivatives and follows the
-/// slope to the nearer exit. As for any inequality, an objective pushing
-/// across the flip parks the penalty minimiser just past it, where acceptance
-/// rejects it (#6678's class). No trust-region path reads this cost:
-/// `trust_region::solve` serves relate rows only.
+/// violated order leaf carries, and it is 0 on the false side: continuous up
+/// to the 1e-24 step that the floor leaves at the bound (as for every order
+/// leaf), and not differentiable (a one-sided quadratic, with a min kink
+/// where the two exits cost the same). A guard with no distance (`==`, a
+/// Bool cell) releases by a fixed 1.0. Nelder-Mead needs no derivatives and
+/// follows the slope to the nearer exit. As for any inequality, an objective
+/// pushing across the flip parks the penalty minimiser just past it, where
+/// acceptance rejects it (#6678's class). No trust-region path reads this
+/// cost: `trust_region::solve` serves relate rows only.
 fn violation(
     expr: &CompiledExpr,
     aim: Aim,
@@ -315,6 +316,9 @@ fn violation(
     functions: &[CompiledFunction],
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
 ) -> f64 {
+    if let Some((op, left, right)) = aimed_comparison(expr, aim) {
+        return comparison_violation(op, left, right, values, functions, dispatch);
+    }
     match &expr.kind {
         CompiledExprKind::UnOp {
             op: UnOp::Not,
@@ -323,10 +327,6 @@ fn violation(
         CompiledExprKind::BinOp { op, left, right } => match KleeneOp::try_from(*op) {
             Ok(connective) => {
                 connective_violation(connective, aim, left, right, values, functions, dispatch)
-            }
-            Err(BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne) => {
-                let (op, left, right) = aimed_comparison(expr, *op, left, right, aim);
-                comparison_violation(op, left, right, values, functions, dispatch)
             }
             Err(_) => truth_violation(expr, aim, values, functions, dispatch),
         },
@@ -359,21 +359,26 @@ fn connective_violation(
     }
 }
 
-/// The comparison that meets `aim` exactly where `expr` (`left op right`, one
-/// of the six) does: itself under Hold; under Fail its complement, an order
-/// leaf's by [`InequalityLeaf::negated`], `==` and `!=` swapped.
-fn aimed_comparison<'e>(
-    expr: &'e CompiledExpr,
-    op: BinOp,
-    left: &'e CompiledExpr,
-    right: &'e CompiledExpr,
+/// For `expr` one of the six comparisons, the comparison that meets `aim`
+/// exactly where `expr` does: itself under Hold; under Fail its complement,
+/// `==` and `!=` swapped, an order leaf's by [`InequalityLeaf::negated`].
+/// `None` for anything else.
+fn aimed_comparison(
+    expr: &CompiledExpr,
     aim: Aim,
-) -> (BinOp, &'e CompiledExpr, &'e CompiledExpr) {
-    match (aim, InequalityLeaf::of(expr)) {
-        (Aim::Hold, _) => (op, left, right),
-        (Aim::Fail, Some(leaf)) => leaf.negated(),
-        (Aim::Fail, None) if op == BinOp::Eq => (BinOp::Ne, left, right),
-        (Aim::Fail, None) => (BinOp::Eq, left, right),
+) -> Option<(BinOp, &CompiledExpr, &CompiledExpr)> {
+    let CompiledExprKind::BinOp { op, left, right } = &expr.kind else {
+        return None;
+    };
+    let (left, right) = (&**left, &**right);
+    match (aim, op) {
+        (Aim::Hold, BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne) => {
+            Some((*op, left, right))
+        }
+        (Aim::Hold, _) => None,
+        (Aim::Fail, BinOp::Eq) => Some((BinOp::Ne, left, right)),
+        (Aim::Fail, BinOp::Ne) => Some((BinOp::Eq, left, right)),
+        (Aim::Fail, _) => InequalityLeaf::of(expr).map(|leaf| leaf.negated()),
     }
 }
 
@@ -728,12 +733,42 @@ mod tests {
                     cost(x_unequal_1m(), &values),
                     "!(x == 1m) at x = {x} m"
                 );
+                assert_eq!(
+                    cost(not(x_unequal_1m()), &values),
+                    cost(x_equals_1m(), &values),
+                    "!(x != 1m) at x = {x} m"
+                );
             }
             for (label, values) in grid() {
                 assert_eq!(
                     cost(implies(not(x_above_1m()), y_at_least_8m()), &values),
                     cost(or(x_above_1m(), y_at_least_8m()), &values),
                     "the else-arm shape, {label}"
+                );
+            }
+        }
+
+        /// A negated connective costs what its De Morgan dual over the
+        /// sides' complements costs: `and` becomes `or`, `or` becomes `and`,
+        /// and `guard implies body` becomes `guard and !body`.
+        #[test]
+        fn a_negated_connective_costs_what_its_de_morgan_dual_costs() {
+            let y_below_8m = || cmp(BinOp::Lt, cell("y"), len_lit(8.0));
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(not(and(x_above_1m(), y_at_least_8m())), &values),
+                    cost(or(x_at_most_1m(), y_below_8m()), &values),
+                    "!(x > 1m and y >= 8m), {label}"
+                );
+                assert_eq!(
+                    cost(not(or(x_above_1m(), y_at_least_8m())), &values),
+                    cost(and(x_at_most_1m(), y_below_8m()), &values),
+                    "!(x > 1m or y >= 8m), {label}"
+                );
+                assert_eq!(
+                    cost(not(implies(x_above_1m(), y_at_least_8m())), &values),
+                    cost(and(x_above_1m(), y_below_8m()), &values),
+                    "!(x > 1m implies y >= 8m), {label}"
                 );
             }
         }
