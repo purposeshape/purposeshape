@@ -5,7 +5,7 @@
 //! input nothing reads, and asks again: the solve's body runs again and
 //! gives the answer it gave before.
 
-use reify_eval_core::{Binding, Declaration, Failure, Kind, Limit};
+use reify_eval_core::{Declaration, Failure, Kind, Limit};
 
 use crate::toy::{self, Part, Solution, Solve};
 
@@ -19,16 +19,10 @@ fn no_candidate_holds() -> Failure {
 
 #[test]
 fn a_solve_that_opens_a_view_and_never_reads_through_it_runs_again_after_an_unrelated_edit() {
-    let no_constraints: [Binding; 0] = [];
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["k"])],
-        no_constraints,
-    );
     let mut inputs = Vec::from(toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve),
+            ("solve", toy::solve_over(&["k"], &[])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
         ]),
     ));
@@ -52,16 +46,11 @@ fn a_solve_that_opens_a_view_and_never_reads_through_it_runs_again_after_an_unre
 #[test]
 fn a_solve_under_whose_trials_a_node_that_depended_has_too_many_children_runs_again_after_an_unrelated_edit()
  {
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["k"])],
-        [toy::sibling(&["c0"])],
-    );
     let site = |at| toy::site(&[at], false, 0, Declaration::new(toy::Cell::ID));
     let mut inputs = Vec::from(toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             (
                 "call",
@@ -88,15 +77,10 @@ fn a_solve_under_whose_trials_a_node_that_depended_has_too_many_children_runs_ag
 /// ring under each trial, among nodes that depended on k.
 #[test]
 fn a_solve_under_whose_trials_nodes_that_depended_form_a_ring_runs_again_after_an_unrelated_edit() {
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["k"])],
-        [toy::sibling(&["c0"])],
-    );
     let mut inputs = Vec::from(toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             (
                 "c0",

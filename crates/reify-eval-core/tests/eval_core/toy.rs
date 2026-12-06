@@ -765,6 +765,16 @@ pub fn solve(
     solve_shaped(Solve::ID, problem, unknowns, constraints)
 }
 
+/// A toy solve of the problem at input "problem" over the unknown at
+/// sibling `unknown`, whose constraints are the siblings `constraints`.
+pub fn solve_over(unknown: &[&str], constraints: &[&[&str]]) -> Declaration {
+    solve(
+        input("problem"),
+        [sibling(unknown)],
+        constraints.iter().map(|steps| sibling(steps)),
+    )
+}
+
 /// A declaration of `kind` bound as a toy solve is: "problem", the unknowns
 /// "u0", "u1", … and the constraints "c0", "c1", … in order.
 pub fn solve_shaped(
@@ -1473,6 +1483,15 @@ pub fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> Problem 
 pub fn answer_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
     let (request, events) = evaluate_to_idle(core, snapshot, &[at]);
     the_answer(&events, &request, at)
+}
+
+/// The answer at `at` to a fresh request for it alone on `snapshot`, the
+/// request ended once at rest.
+pub fn answer_alone_and_end(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+    let (request, events) = evaluate_to_idle(core, snapshot, &[at]);
+    let answer = the_answer(&events, &request, at);
+    core.end(request);
+    answer
 }
 
 /// The answers to a fresh request for `paths` on `snapshot`, one for each

@@ -3,9 +3,7 @@
 //! view of its own, in the order they were first read, and stops at the
 //! first whose content differs now.
 
-use reify_eval_core::{
-    Answer, Builder, Core, Declaration, Erased, Input, InputKey, Kind, Path, Snapshot,
-};
+use reify_eval_core::{Builder, Declaration, Input, InputKey, Kind};
 
 use crate::toy::{self, Pair, Part, Solution, Solve};
 
@@ -21,11 +19,6 @@ fn with_pairs() -> Builder {
 /// set, c0 reads an input, then a node, then t; with it unset, the input
 /// alone.
 fn an_input_read_before_a_node(gate: Option<i64>, p0: i64) -> Vec<(InputKey, Input)> {
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["t"])],
-        [toy::sibling(&["c0"])],
-    );
     let n = Declaration::new(Pair::ID)
         .bind("0", toy::input("p0"))
         .bind("1", toy::input("p1"));
@@ -37,7 +30,7 @@ fn an_input_read_before_a_node(gate: Option<i64>, p0: i64) -> Vec<(InputKey, Inp
     let mut inputs = Vec::from(toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve),
+            ("solve", toy::solve_over(&["t"], &[&["c0"]])),
             ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
             ("n", n),
             ("c0", c0),
@@ -52,15 +45,6 @@ fn an_input_read_before_a_node(gate: Option<i64>, p0: i64) -> Vec<(InputKey, Inp
     inputs
 }
 
-/// The answer to a request for `at` alone on `snapshot`, ended once at
-/// rest.
-fn asked(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
-    let (request, events) = toy::evaluate_to_idle(core, snapshot, &[at]);
-    let answer = toy::the_answer(&events, &request, at);
-    core.end(request);
-    answer
-}
-
 /// The record's members in first-read order are the input "gate", then n.
 /// On the second snapshot "gate" is unset and p0 changed: the check stops
 /// at "gate", so n is never answered in its view, and the solve's run,
@@ -72,7 +56,7 @@ fn a_check_stops_at_the_first_changed_member_in_first_read_order_where_an_input_
     let mut core = with_pairs().build();
     let first = core.snapshot(an_input_read_before_a_node(Some(0), 1));
     assert_eq!(
-        toy::value_of::<Solution>(asked(&mut core, &first, &solve)),
+        toy::value_of::<Solution>(toy::answer_alone_and_end(&mut core, &first, &solve)),
         Solution(vec![Part::Int(-2)]),
         "0 + 2 + t >= 0 first holds at t = -2"
     );
@@ -80,7 +64,7 @@ fn a_check_stops_at_the_first_changed_member_in_first_read_order_where_an_input_
 
     let second = core.snapshot(an_input_read_before_a_node(None, 5));
     assert_eq!(
-        toy::value_of::<Solution>(asked(&mut core, &second, &solve)),
+        toy::value_of::<Solution>(toy::answer_alone_and_end(&mut core, &second, &solve)),
         Solution(vec![Part::Int(-3)]),
         "with \"gate\" absent c0 sums nothing, and holds at the first candidate"
     );

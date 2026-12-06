@@ -16,15 +16,10 @@ use crate::toy::{self, Part, Solution, Solve};
 /// beside it in root, so that every node that depended lies at the
 /// solve's own depth, 1. It answers 2.
 fn a_solve_beside_its_trial_nodes() -> Vec<(InputKey, Input)> {
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["k"])],
-        [toy::sibling(&["c0"])],
-    );
     let mut inputs = Vec::from(toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             (
                 "c0",
@@ -41,11 +36,7 @@ fn a_solve_beside_its_trial_nodes() -> Vec<(InputKey, Input)> {
 /// its binding "solve": every node that depended lies one step below the
 /// solve. It answers 2.
 fn a_solve_above_its_trial_nodes() -> Vec<(InputKey, Input)> {
-    let solve = toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&["s", "k"])],
-        [toy::sibling(&["s", "c0"])],
-    );
+    let solve = toy::solve_over(&["s", "k"], &[&["s", "c0"]]);
     let s = toy::scope("s.members").bind("solve", toy::sibling(&["solve"]));
     let mut inputs = Vec::from(toy::root_scope(
         "root",
@@ -100,9 +91,7 @@ fn a_solve_whose_trial_nodes_all_lie_below_it_is_found_after_an_unrelated_edit()
 /// `solve` alone on `snapshot`, ended once at rest.
 fn asked(core: &mut Core, snapshot: &Snapshot, solve: &Path) -> (u64, Answer<Erased>) {
     let before = core.counters().body_runs(Solve::ID);
-    let (request, events) = toy::evaluate_to_idle(core, snapshot, &[solve]);
-    let answer = toy::the_answer(&events, &request, solve);
-    core.end(request);
+    let answer = toy::answer_alone_and_end(core, snapshot, solve);
     (core.counters().body_runs(Solve::ID) - before, answer)
 }
 

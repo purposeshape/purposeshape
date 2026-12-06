@@ -6,23 +6,10 @@ use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, S
 use super::family::{Family, Holds, Varied};
 use crate::toy;
 
-/// The problem of one int unknown tried at each of `values` in order,
-/// with `constraints` constraints.
+/// The input of `toy::ints`: one int unknown tried at each of `values` in
+/// order, with `constraints` constraints.
 fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> Input {
-    let candidates = values.into_iter().map(|value| vec![toy::Part::Int(value)]);
-    toy::input_of(toy::problem(candidates, constraints))
-}
-
-/// A toy solve of the problem at input "problem" over the sibling
-/// `unknown`, whose constraints are the siblings `constraints`.
-fn solve_over(unknown: &str, constraints: &[&str]) -> Declaration {
-    toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&[unknown])],
-        constraints
-            .iter()
-            .map(|constraint| toy::sibling(&[constraint])),
-    )
+    toy::input_of(toy::ints(values, constraints))
 }
 
 /// The input `name`, taking each of `values` under its label.
@@ -55,12 +42,12 @@ fn child_at(site: u64) -> Step {
 /// each trial that c0 holds in.
 fn members_over_a_call_s_child(and_the_call: bool) -> toy::Members {
     let child = Binding::Declarer(vec![Step::named("call"), child_at(1)]);
-    let constraints: &[&str] = match and_the_call {
-        true => &["c0", "c1"],
-        false => &["c0"],
+    let constraints: &[&[&str]] = match and_the_call {
+        true => &[&["c0"], &["c1"]],
+        false => &[&["c0"]],
     };
     toy::members([
-        ("solve", solve_over("k", constraints)),
+        ("solve", toy::solve_over(&["k"], constraints)),
         ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
         (
             "call",
@@ -227,7 +214,7 @@ pub fn a_solve_over_a_call_s_grandchild_at_two_depths() -> Family {
             toy::named(
                 "instance.members",
                 toy::members([
-                    ("solve", solve_over("k", &["c0"])),
+                    ("solve", toy::solve_over(&["k"], &[&["c0"]])),
                     ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
                     (
                         "call",
@@ -267,7 +254,7 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
     let [members, root] = toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve_over("k", &["c0"])),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             ("call", call),
             ("c0", toy::cell_over([toy::constant(-3), child])),
@@ -321,7 +308,7 @@ pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_de
     let [members, root] = toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve_over("k", &["c0"])),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             ("call", call),
             ("c0", toy::cell_over([toy::constant(-3), r])),
@@ -362,7 +349,7 @@ pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_de
 fn instance_members() -> Input {
     let other = Binding::Passed(Ref::binding("other"));
     toy::input_of(toy::members([
-        ("solve", solve_over("u", &["c0", "c1"])),
+        ("solve", toy::solve_over(&["u"], &[&["c0"], &["c1"]])),
         ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
         ("c0", toy::cell_over([toy::sibling(&["u"])])),
         (
@@ -469,7 +456,7 @@ fn members_over_plain_cells(reads: Reads, slack: i64) -> Option<Input> {
         Reads::C1 => "c1",
     };
     Some(toy::input_of(toy::members([
-        ("solve", solve_over("t", &[constraint])),
+        ("solve", toy::solve_over(&["t"], &[&[constraint]])),
         ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
         ("b", toy::cell(&["bias"])),
         ("c0", over_bias(slack)),
@@ -594,7 +581,7 @@ pub fn roots_of_one_source_binding_k() -> Family {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     let r1 = |k: Binding| Some(toy::root("r1", sharing_k(k)).1);
     let shared = toy::members([
-        ("solve", solve_over("u", &["c"])),
+        ("solve", toy::solve_over(&["u"], &[&["c"]])),
         ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
         (
             "c",
