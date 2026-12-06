@@ -41,7 +41,7 @@ The refusal names its cause with an `E_JC_INDEX_STALE` / `E_JC_INDEX_EMPTY` / `E
 
 **Exit 125 is overloaded — never read it as a single cause.** Inside `reify-audit` it spans infra/setup errors (malformed argv, a rejected `--pre-done` flag combination, an unloadable tasks source, an unopenable runs-db) and, since the freshness gate, an unusable index. It is **not** confined to those: a literal **125 High findings** collides with it, because `high_severity_exit_code` returns `count.min(254)` — which is why parsing the tempfile as a JSON array is mandatory *before* reading any 125 as infra (`references/cli-invocation.md` §3.1) — and on the D-1 pre-done path the predone wrapper's `E_AUDIT_BIN_STALE` / `E_AUDIT_BIN_MISSING` binary-freshness refusals exit 125 as well (§5, *`--pre-done` landing gate*). Take the complete list from `references/cli-invocation.md` §3.1, §4.1 and §5 — not from this paragraph. A serve that cannot be reached has **never** exited 125 — it fail-softs, per the *Serve unreachable* arm above. The marker token in stderr is the discriminator **when there is one** — a 125 whose message names freshness but carries no token is the unreadable-HEAD case above, not a dead serve.
 
-**The structural lanes are unaffected by jcodemunch outages**, but the two that read `tasks.db` degrade without it — and a skipped PDCHECK reports zero findings that mean "not checked", not "clean". Which lanes those are, their stderr breadcrumbs and the recovery: `references/cli-invocation.md` §4.1. Use `--no-jcodemunch` to force the inert stub and silence the jcodemunch breadcrumb: a declared scope reduction (the per-run artifact records the argv), so it records **no** unexamined finding.
+**The structural lanes are unaffected by jcodemunch outages**, but the two that read task statuses (PTODO's status lanes and PDCHECK) degrade when the statuses are unavailable — and a degraded PDCHECK reports zero findings that mean "not checked", not "clean". Which lanes those are, the stderr breadcrumb and the recovery: `references/cli-invocation.md` §4.1. Use `--no-jcodemunch` to force the inert stub and silence the jcodemunch breadcrumb: a declared scope reduction (the per-run artifact records the argv), so it records **no** unexamined finding.
 
 ## Advisory jcodemunch patterns (PDEAD / PUNTESTED)
 
@@ -71,7 +71,7 @@ See `references/cli-invocation.md` §2 and §4.1 for full flag documentation and
 
 ## PTODO — TODO-tracking invariant
 
-PTODO detects violations of the project's TODO citation invariant (per `docs/prds/reify-audit-ptodo-detector.md` §8). It is deterministic (grep + read-only sqlite; **no LLM/jcodemunch/MCP**) and runs in the **no-`--pattern` default sweep**. It is distinct from the opt-in advisory P-* detectors above.
+PTODO detects violations of the project's TODO citation invariant (per `docs/prds/reify-audit-ptodo-detector.md` §8). It is deterministic (grep, plus task statuses read through the task API with one `get_statuses` per run; **no LLM/jcodemunch**) and runs in the **no-`--pattern` default sweep**. It is distinct from the opt-in advisory P-* detectors above.
 
 **Violation taxonomy (§8.3) — severity as of task η, #4559:**
 
@@ -79,10 +79,10 @@ PTODO detects violations of the project's TODO citation invariant (per `docs/prd
 |------|----------|---------|
 | `untracked` | **High** → non-zero exit | Marker present in a tracked source file but cites no task ID |
 | `bare-ignore` | **High** → non-zero exit | `#[ignore]` attribute with no reason string |
-| `orphaned` | **High** → non-zero exit | Cited task is terminal (done/cancelled). Liveness lane: High only where tasks.db exists |
+| `orphaned` | **High** → non-zero exit | Cited task is terminal (done/cancelled). Liveness lane: High only where task statuses are available |
 | `malformed-cite` | Medium | Marker has a cite but not in canonical `#NNNN` form (Greek letter, PRD-relative, legacy) |
-| `phantom-tracking` | Medium | Source cite `#N` is in the tasks DB but the cited task does not list this file |
-| `unknown-id` | Medium | Cited `#NNNN` not found in the tasks DB (a DB-sync race must not hard-fail verify) |
+| `phantom-tracking` | Medium | Source cite `#N` is in the task store but the cited task does not list this file |
+| `unknown-id` | Medium | Cited `#NNNN` not found in the task store's statuses (a sync race must not hard-fail verify) |
 | `task-cites-deleted-path` | Medium (advisory) | A non-terminal task's `metadata.files` path has git history but is no longer tracked |
 | `task-cites-renamed-path` | Medium (advisory) | A non-terminal task's `metadata.files` path was renamed; the new path is still tracked at HEAD and is named in the finding |
 
@@ -92,20 +92,20 @@ Lanes added after η emit kinds this table does not list, `g-allow-orphaned` (Hi
 
 **What actually gates verify (corrected 2026-08-27, esc-6088-2 ruling; task 6088 cancelled as vacuous):** *not* this exit code. `tests/infra/test_reify_audit_ptodo.sh` runs every one of its nine exit-code assertions against **hermetic fixture repos** built in `mktemp -d`; its only invocation against the real repo is the **fingerprint ratchet** (`ptodo-baseline-gen --project-root "$REPO_ROOT"`, asserting `comm -23 <live> <baseline>` is empty against `crates/reify-audit/ptodo-baseline.txt`). Because `ptodo::fingerprint` is `path :: kind :: normalized text`, severity plays no part: the real-tree gate blocks **any new fingerprint of any kind, at any severity**, and correspondingly never observes the High count. Severity is therefore load-bearing for this skill's routing ladder below, not for the merge gate. Canonical record: `docs/prds/reify-audit-ptodo-detector.md` §8.4.
 
-**Degradation:** when `tasks.db` is absent/unreadable, PTODO's `tasks.db`-backed lanes are skipped behind one stderr breadcrumb (which lanes: `references/cli-invocation.md` §4.1); the structural lane (`untracked`/`malformed-cite`/`bare-ignore`) still runs. So the structural High kinds fire everywhere, and the `tasks.db`-backed High kinds only where tasks.db exists.
+**Degradation:** when the task statuses are unavailable (fused-memory unreachable or answering without a statuses map, or a `--tasks-file` run given no `--statuses-file`), PTODO's status lanes contribute nothing and the dispatcher prints one uniform stderr breadcrumb naming PTODO (which lanes: `references/cli-invocation.md` §4.1); the structural lane (`untracked`/`malformed-cite`/`bare-ignore`) still runs. So the structural High kinds fire everywhere, and the status-lane High kinds only where task statuses are available.
 
 **Default-sweep membership:** PTODO High kinds (the current list is in `references/modes.md` §4 PTODO notes) drive a non-zero exit when violations are present. **Main is not a clean tree** (corrected 2026-08-27, esc-6088-2). Measured on main 2026-08-27: **65 findings, 11 High, exit code 11.** Composition — 10 `untracked` + 1 `orphaned` (High), 3 `malformed-cite`, 51 `task-cites-deleted-path` (ζ inverse lane; that measurement predates the renamed/deleted split — after #5654 the same ζ population splits between `task-cites-deleted-path` and `task-cites-renamed-path`, with the total and the exit code unchanged because the two kinds are mutually exclusive per cited path and both Medium). **Exit 11 is the steady state on main, not a regression signal**; do not treat a non-zero PTODO exit as evidence that something newly broke. Only the 14 path-keyed source-marker findings are ratcheted, collapsing to the 5 fingerprints in `ptodo-baseline.txt` (fingerprints drop line numbers, so the 8 identical `#[allow(dead_code)] // T12 layer-B seam …` markers in `engine_build.rs` are one baseline line). The 51 ζ findings are keyed by task ID, so `ptodo-baseline-gen`'s `is_swept_ext` filter excludes them from the baseline — they are outside the ratchet *and* exit-neutral, i.e. gated by nothing. To see what is actually new, diff live fingerprints against the baseline.
 
 ## Structural lanes: PDSSENTINEL, PDIAG, PDOCCOVER, PDCHECK, PCITE, PPRDSTATUS, PLINECITE, POLDCORE
 
-Eight more deterministic detectors that, like PTODO, read the tracked tree and never contact jcodemunch. PDCHECK also reads `tasks.db`; PPRDSTATUS and POLDCORE instead read the task corpus the fused-memory live loader returns, never `tasks.db`:
+Eight more deterministic detectors that, like PTODO, read the tracked tree and never contact jcodemunch. PDCHECK also reads the run's task statuses (one `get_statuses` per run) and its rows from the task corpus; PPRDSTATUS and POLDCORE read only the task corpus the fused-memory live loader returns:
 
 | Pattern | Detects |
 |---|---|
 | `PDSSENTINEL` | A `dimensionless_scalar()` fallback within a bounded window after an `UnresolvedType` diagnostic push in the scoped compiler files, without a `// ds-sentinel:allow <reason>` marker (`docs/prds/dimensionless-scalar-sentinel-stampout.md`) |
 | `PDIAG` | Code-less `Diagnostic::error`/`Diagnostic::warning` sites counted against `crates/reify-audit/pdiag-baseline.txt` (INV-SF-6). The merge gate `tests/infra/test_reify_audit_pdiag.sh` also runs it |
 | `PDOCCOVER` | Name drift between the builtin registries and the MCP language chunks: undocumented and fabricated names |
-| `PDCHECK` | `metadata.delivered_checks` grep rows that name no tracked path. Needs `tasks.db` |
+| `PDCHECK` | `metadata.delivered_checks` grep rows that name no tracked path. Needs task statuses (fused-memory) |
 | `PCITE` | Symbols a `docs/prds/**/*.capability-manifest.md` row cites as `grep:` evidence that no tracked non-prose file contains. Medium only (report-only) |
 | `PPRDSTATUS` | PRD status-prose drift: PRDs whose decomposition leaves are all terminal but whose Status header is not, and `#NNNN` cites whose status parenthetical contradicts the cited task. Reads the loaded task corpus |
 | `PLINECITE` | Hard line cites (`foo.rs:12` and the other lead-ins of `docs/prds/reify-audit-stale-line-cite-detector.md` §4) in source comments (stdlib `.ri`, `crates/*/src` `.rs`). Medium only (report-only) |
