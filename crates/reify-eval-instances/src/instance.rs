@@ -1068,10 +1068,8 @@ mod tests {
     use crate::member_kinds::MemberKinds;
     use crate::member_lists::{Listed, MemberValues};
     use crate::step_map;
-    use crate::test_support::{compiled, declared_steps, in_entry, member_of};
+    use crate::test_support::{compiled, declared_steps, in_entry, member_of, written_by};
     use crate::unit_key;
-    use crate::written_arguments::WrittenArguments;
-    use crate::written_braces::WrittenBraces;
 
     /// A cell, a sub, a name declared in both branches of a `where` block,
     /// whose guard is the instance's one guard, a member with no name, and a
@@ -1123,24 +1121,7 @@ mod tests {
 
     /// The instance `Asm.p` of `BRACES_SOURCE`, below a root.
     fn instance_of_p() -> PresentInstance {
-        let definitions = compiled(BRACES_SOURCE);
-        let plate = in_entry("Plate");
-        let p = member_of(&definitions, "Asm", "p");
-        let arguments = WrittenArguments::new(in_entry("Asm"), p.arguments.clone());
-        let braces = WrittenBraces {
-            writer: in_entry("Asm"),
-            table: p.braces.clone().expect("`p` is written with braces"),
-        };
-        let written = Written {
-            definition: &plate,
-            table: &definitions
-                .get(&plate)
-                .expect("BRACES_SOURCE defines Plate")
-                .members,
-            arguments: Some(&arguments),
-            braces: Some(&braces),
-        };
-        written.present(false, &MemberKinds::built())
+        instance_of_sub(BRACES_SOURCE, "p", "Plate")
     }
 
     /// The instance of the sub `sub` that `Asm` declares in `source`, an
@@ -1148,12 +1129,7 @@ mod tests {
     fn instance_of_sub(source: &str, sub: &str, definition: &str) -> PresentInstance {
         let definitions = compiled(source);
         let target = in_entry(definition);
-        let written_sub = member_of(&definitions, "Asm", sub);
-        let arguments = WrittenArguments::new(in_entry("Asm"), written_sub.arguments.clone());
-        let braces = written_sub.braces.clone().map(|table| WrittenBraces {
-            writer: in_entry("Asm"),
-            table,
-        });
+        let (arguments, braces) = written_by(&definitions, "Asm", sub);
         let written = Written {
             definition: &target,
             table: &definitions

@@ -75,7 +75,7 @@ async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Pr
 /// The problem of an instance of `definition`, whose member table is
 /// `table`, given `arguments` and `braces` by its declarer; a root is given
 /// neither.
-pub(crate) fn problem_of(
+fn problem_of(
     definition: &DefinitionName,
     table: &MemberTable,
     arguments: Option<&WrittenArguments>,
