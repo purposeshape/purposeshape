@@ -8,12 +8,12 @@
 
 use reify_constraints::{
     ObjectiveConsumption, SolverRegistry, SubProblem, decompose_into_components,
-    objective_consumption,
+    decompose_problem, objective_consumption,
 };
 use reify_core::{Type, ValueCellId};
 use reify_ir::{
-    AutoParam, BinOp, CompiledExpr, ConstraintDomain, ConstraintSolver, ObjectiveSense,
-    ObjectiveSet, ResolutionProblem, SolveResult, Value, ValueMap,
+    AutoParam, BinOp, CompiledExpr, ConstraintDomain, ConstraintSolver, ObjectiveCombination,
+    ObjectiveSense, ObjectiveSet, ObjectiveTerm, ResolutionProblem, SolveResult, Value, ValueMap,
 };
 use reify_test_support::*;
 use std::collections::{HashMap, HashSet};
@@ -454,5 +454,87 @@ fn a_logical_constraint_reaching_an_enum_whose_only_literal_is_in_another_compon
         "`fit`'s own component holds no `Fit` literal, so CP-SAT cannot build \
          its domain there. `Logical` means the enumeration probe counted a \
          literal from ANOTHER component",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `decompose_problem` is the decomposition the registry routes on, objective
+// included: its refs come from EVERY term, and `objective_consumption`'s
+// component index points into the same vector.
+// ---------------------------------------------------------------------------
+
+/// `a == 6mm` and `b == 4mm`: two constraints sharing no auto.
+fn two_independent_lengths(objective: Option<ObjectiveSet>) -> ResolutionProblem {
+    problem(
+        vec![length_auto("a"), length_auto("b")],
+        vec![
+            (cnid(E, 0), eq(len_ref("a"), literal(mm(6.0)))),
+            (cnid(E, 1), eq(len_ref("b"), literal(mm(4.0)))),
+        ],
+        vec![],
+        objective,
+    )
+}
+
+#[test]
+fn a_multi_term_objective_couples_the_autos_of_every_term() {
+    assert_eq!(
+        decompose_problem(&two_independent_lengths(None)).len(),
+        2,
+        "fixture integrity: without the objective the two constraints are \
+         independent, or the merge below proves nothing",
+    );
+
+    let objective = ObjectiveSet {
+        terms: vec![
+            ObjectiveTerm::new(ObjectiveSense::Minimize, len_ref("a")),
+            ObjectiveTerm::new(ObjectiveSense::Minimize, len_ref("b")),
+        ],
+        combination: ObjectiveCombination::WeightedSum,
+        cost_robustness_lambda: None,
+    };
+    let components = decompose_problem(&two_independent_lengths(Some(objective)));
+
+    assert_eq!(
+        components.len(),
+        1,
+        "the objective's terms read `a` and `b`, so it couples them into one \
+         component. Two components means only SOME terms' refs were unioned, \
+         and the solver optimizes the other term's auto in a component that \
+         never sees the objective; got {components:?}",
+    );
+    assert_eq!(
+        components[0].auto_params,
+        ordered(["a", "b"]),
+        "the merged component must hold the autos of every objective term",
+    );
+}
+
+#[test]
+fn objective_consumptions_component_index_names_a_decompose_problem_component() {
+    let p = two_independent_lengths(Some(ObjectiveSet::single(
+        ObjectiveSense::Minimize,
+        len_ref("b"),
+    )));
+
+    assert_eq!(
+        objective_consumption(&p),
+        ObjectiveConsumption::Consumed { component: 1 },
+        "`minimize b` reads only `b`, whose constraint is declared second, so \
+         its component is index 1 in first-constraint order",
+    );
+    let components = decompose_problem(&p);
+    assert_eq!(
+        components.len(),
+        2,
+        "fixture integrity: `minimize b` reads only `b`, so `a`'s constraint \
+         stays a component of its own; got {components:?}",
+    );
+    assert_eq!(
+        components[1].auto_params,
+        ordered(["b"]),
+        "`Consumed {{ component: 1 }}` must name the component holding `b` in \
+         `decompose_problem`'s vector. Any other component there means the \
+         verdict and the decomposition read two different decompositions",
     );
 }
