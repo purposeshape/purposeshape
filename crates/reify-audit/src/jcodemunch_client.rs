@@ -3292,7 +3292,7 @@ mod tests {
     mod session_contract {
         use super::*;
 
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{self, BufRead, BufReader, Write};
         use std::net::{SocketAddr, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -3702,6 +3702,63 @@ mod tests {
                     let _ = handle.join();
                 }
             }
+        }
+
+        /// A reader that stays silent for its first `ticks` reads, each
+        /// reported as `WouldBlock` (what Linux reports when `SO_RCVTIMEO`
+        /// expires), then yields `data`, then EOF.
+        struct SilentForTicks {
+            ticks: usize,
+            data: &'static [u8],
+        }
+
+        impl Read for SilentForTicks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.ticks > 0 {
+                    self.ticks -= 1;
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let n = self.data.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+
+        /// A client that is slow to speak is waited for: while the stub
+        /// runs, a read-timeout tick is not the end of a pending read.
+        #[test]
+        fn a_pending_read_waits_out_silent_ticks_while_the_stub_runs() {
+            let stop = AtomicBool::new(false);
+            let mut reader = StopBoundedRead {
+                inner: SilentForTicks { ticks: 3, data: b"late request" },
+                stop: &stop,
+            };
+
+            let mut received = Vec::new();
+            reader
+                .read_to_end(&mut received)
+                .expect("silent ticks must be waited out while the stub runs");
+
+            assert_eq!(received, b"late request");
+        }
+
+        /// Teardown still ends a pending read: once the stub is stopped,
+        /// the first silent tick surfaces instead of being retried, so a
+        /// stalled peer cannot wedge `RecordingStub`'s `Drop`/join.
+        #[test]
+        fn a_pending_read_ends_at_the_first_silent_tick_once_the_stub_is_stopped() {
+            let stop = AtomicBool::new(true);
+            let mut reader = StopBoundedRead {
+                inner: SilentForTicks { ticks: 1, data: b"late request" },
+                stop: &stop,
+            };
+
+            let err = reader
+                .read(&mut [0u8; 32])
+                .expect_err("a stopped stub must not keep waiting, nor deliver data");
+
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         }
 
         /// Contract item 1: the `initialize` POST carries NO
