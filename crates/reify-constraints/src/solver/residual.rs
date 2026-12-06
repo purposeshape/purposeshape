@@ -919,12 +919,14 @@ mod tests {
 
         /// Defect explore:20261206T001352:1: an Undef Enum operand leaves
         /// undecided every leaf it reaches, as the checker leaves it Undef,
-        /// so a connective around it cannot be accepted at any `x`.
+        /// so a connective around it cannot be accepted at an `x` that fails
+        /// `x > 5mm`. At an `x` that passes it, Kleene absorption decides the
+        /// connective true without the Enum side, for the checker and the
+        /// solver alike: the Undef guard decides nothing on its own.
         #[test]
         fn an_undef_enum_operand_decides_no_leaf_it_reaches() {
-            let values = cells(&[("mode", Value::Undef), ("x", length(ONE_MM))]);
             let x_above_5mm = || cmp(BinOp::Gt, x(), len_lit(5.0 * ONE_MM));
-            for (label, leaf) in [
+            let connectives = [
                 (
                     "mode != Mode.Off or x > 5mm",
                     or(cmp(BinOp::Ne, mode(), mode_lit("Off")), x_above_5mm()),
@@ -937,18 +939,27 @@ mod tests {
                         x_above_5mm(),
                     ),
                 ),
+            ];
+            for (x_mm, checker, verdict, accepted) in [
+                (1.0, Value::Undef, LeafVerdict::Undecidable, false),
+                (
+                    6.0,
+                    Value::Bool(true),
+                    LeafVerdict::Satisfied { residual: 0.0 },
+                    true,
+                ),
             ] {
-                assert_eq!(
-                    reify_expr::eval_expr(&leaf, &ctx_with(&values, &[], None)),
-                    Value::Undef,
-                    "{label}: the checker"
-                );
-                assert_eq!(
-                    verdict_of(leaf.clone(), &values),
-                    LeafVerdict::Undecidable,
-                    "{label}"
-                );
-                assert!(!is_accepted(leaf, &values), "{label}");
+                let values = cells(&[("mode", Value::Undef), ("x", length(x_mm * ONE_MM))]);
+                for (label, leaf) in &connectives {
+                    let label = format!("{label} at x = {x_mm}mm");
+                    assert_eq!(
+                        reify_expr::eval_expr(leaf, &ctx_with(&values, &[], None)),
+                        checker,
+                        "{label}: the checker"
+                    );
+                    assert_eq!(verdict_of(leaf.clone(), &values), verdict, "{label}");
+                    assert_eq!(is_accepted(leaf.clone(), &values), accepted, "{label}");
+                }
             }
         }
 
