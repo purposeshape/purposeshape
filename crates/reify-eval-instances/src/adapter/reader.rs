@@ -103,7 +103,7 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
     let query = match &reference.read {
         ReferenceRead::Value | ReferenceRead::Presence => None,
         ReferenceRead::Query(query) => Some(*query),
-        ReferenceRead::ArgumentUnknown { .. } => return Err(Unbuilt::ArgumentUnknown),
+        ReferenceRead::ArgumentUnknown { .. } => return Err(Unbuilt::Unknown),
     };
     let binding = match reference.root {
         ReferenceRoot::Instance => INSTANCE,

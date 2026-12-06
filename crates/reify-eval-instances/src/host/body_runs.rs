@@ -26,9 +26,36 @@ impl BodyRuns {
         }))
     }
 
+    /// The runs of the kind whose id text is `kind`.
+    ///
+    /// # Panics
+    ///
+    /// If `kind` is not a kind this crate registers: the host counts every
+    /// one, so a missing id is a caller's error, never a kind that ran none.
+    // G-allow: a measurement of the host's core; read by scenario_s1, and by μ₁ (#10655)
+    pub fn of_kind(&self, kind: &str) -> u64 {
+        self.by_kind.get(kind).copied().unwrap_or_else(|| {
+            panic!(
+                "`{kind}` is not a kind this crate registers; it registers {:?}",
+                self.by_kind.keys()
+            )
+        })
+    }
+
     /// The runs of every kind together.
     // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
     pub fn total(&self) -> u64 {
         self.by_kind.values().sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BodyRuns;
+
+    #[test]
+    #[should_panic(expected = "instances.not-a-kind")]
+    fn of_kind_refuses_a_kind_the_core_does_not_register() {
+        BodyRuns::of([("instances.cell", 0)]).of_kind("instances.not-a-kind");
     }
 }

@@ -1323,10 +1323,12 @@ fn non_prismatic_two_case_build_realizes_body_exactly_once() {
 /// (4) deliberately does NOT require every component to be finite. The PRD row
 /// this test encodes says so verbatim: `displacement` is "finite at grid points
 /// inside the solid, `NaN` outside"
-/// (`docs/prds/v0_4/fea-result-model.md:100`, the normative field-contract row),
-/// and §3's grid rationale calls that out-of-solid `f64::NAN` a load-bearing
-/// sentinel, "skipped uniformly by the reductions' `is_finite()` discipline"
-/// (:82). The producer side of the same contract is the `displacement` and
+/// (`docs/prds/v0_4/fea-result-model.md` §4.1's `displacement` row, the
+/// normative field-contract row), and §3's grid rationale calls that
+/// out-of-solid `f64::NAN` a load-bearing sentinel, "skipped uniformly by the
+/// reductions' `is_finite()` discipline" (§3's "Why a regular grid is the field
+/// domain" paragraph). The producer side of the same contract is the
+/// `displacement` and
 /// `stress` bullets of `compute_targets/elastic_static.rs`'s
 /// "Field-population contract" module doc, each of which states the
 /// out-of-solid `f64::NAN` for its own component count. On the REALIZED path
@@ -1388,7 +1390,7 @@ fn non_prismatic_two_case_build_realizes_body_exactly_once() {
 /// `redispatch_template_order_regression` module.
 /// The `all(is_finite)` clause was an embellishment added along with that
 /// attribution — B9's normative content is the cache-reuse row
-/// (`docs/prds/v0_4/fea-result-model.md:243`) plus the §3 field contract, and
+/// (`docs/prds/v0_4/fea-result-model.md` §5 boundary row B9) plus the §3 field contract, and
 /// neither ever asked for it.
 ///
 /// The `NON_PRISMATIC_MULTI_CASE_BODY_SOURCE` doc's separate claim that the

@@ -36,7 +36,8 @@
 //! over a range or a list of values binds its body, instance and writer
 //! likewise, and the unit of what it ranges over; each constraint it
 //! declares binds its block's body, instance and writer, and its value as a
-//! constant element.
+//! constant element. An instance's problem is passed its table, definition,
+//! arguments and braces, and reads nothing evaluated.
 
 use reify_core::{DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Input, InputKey, KindId, Ref, Step};
@@ -305,6 +306,18 @@ pub(crate) fn as_value(reads: &AsValueReads) -> Declaration {
             PARAMETERS,
             Binding::Constant(Input::of(reads.clone(), content_of(reads))),
         )
+}
+
+/// What its declarer tells a solve: passed the declarer's table,
+/// definition, and the arguments and braces it was given, which a root,
+/// and a list's element, was not.
+pub(crate) fn problem() -> Declaration {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    Declaration::new(kind_ids::PROBLEM)
+        .bind(TABLE, passed(TABLE))
+        .bind(DEFINITION, passed(DEFINITION))
+        .bind(ARGUMENTS, passed(ARGUMENTS))
+        .bind(BRACES, passed(BRACES))
 }
 
 /// A list of the values `values` names, below its declarer.

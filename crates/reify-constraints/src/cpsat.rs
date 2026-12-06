@@ -1152,9 +1152,12 @@ impl CpSatSolver {
                 // on any fold it cannot order. So every score reaching the heap
                 // is a finite, well-ordered, minimisation-sense f64 (F-result
                 // I2).
-                let Ok(score) =
-                    crate::solver::eval_objective_set(objective, &full, &problem.functions, None)
-                else {
+                let Ok(score) = crate::solver::cost::eval_objective_set(
+                    objective,
+                    &full,
+                    &problem.functions,
+                    None,
+                ) else {
                     // A model that did not score is DROPPED from the ranking,
                     // mirroring `solve_ranked_impl`'s "Solved-but-unscored
                     // candidate is dropped". Carrying it would mean a candidate

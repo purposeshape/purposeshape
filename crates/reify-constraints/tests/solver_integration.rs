@@ -1879,10 +1879,10 @@ fn infeasible_diagnostic_carries_constraint_unsatisfiable_code() {
 /// still reaches the residual path. A plain `x == 1mm ∧ x == 2mm` pair is now refuted before
 /// any solve (`interval_refutation_reports_eq_pair_before_any_solve`).
 ///
-/// Specific refactor this guards: if `solver.rs` is split so that the early-exit bounds-cap
-/// branch and the residual-gradient branch each construct their own `Infeasible` emission,
-/// the residual branch could omit `.code` (reverting to `None`) without breaking the existing
-/// bounds-cap test. This test catches that omission independently.
+/// Specific refactor this guards: if `solve_core` (solver/core.rs) is split so that the
+/// early-exit bounds-cap branch and the residual-gradient branch each construct their own
+/// `Infeasible` emission, the residual branch could omit `.code` (reverting to `None`) without
+/// breaking the existing bounds-cap test. This test catches that omission independently.
 #[test]
 fn infeasible_residual_diagnostic_carries_constraint_unsatisfiable_code() {
     let solver = DimensionalSolver;
@@ -2871,7 +2871,7 @@ fn solve_ranked_override_no_objective_feasibility_only() {
 //
 // PRD docs/prds/v0_6/whole-model-objective-coupling.md §5.3, §11 Q4: a dim>=2
 // objective-bearing problem must best-of-K multistart over the K = 2*(dim+1)
-// deterministic seeds from `multistart_points` (solver.rs) and surface the
+// deterministic seeds from `multistart_points` (solver/cost.rs) and surface the
 // full ranked candidate set. Today `DimensionalSolver::solve_ranked` always
 // calls `solve_with_meta` once (the historical single seed) and returns
 // exactly 1 candidate regardless of dimension — RED until step-4 rewires the
@@ -3143,7 +3143,7 @@ fn solve_ranked_multistart_ties_broken_by_ascending_start_index() {
         functions: vec![].into(),
     };
 
-    // Expected multistart order (solver.rs::multistart_points): the seed,
+    // Expected multistart order (solver/cost.rs::multistart_points): the seed,
     // then the all-midpoint point, then per-axis (low, high) with the other
     // axis held at midpoint.
     let expected: [(f64, f64); 6] =
@@ -3341,7 +3341,7 @@ fn solve_ranked_multistart_escapes_worse_local_optimum() {
 /// pass 2): every multistart fixture above uses `ObjectiveSense::Minimize`.
 /// The winner-selection logic entirely depends on `eval_objective_set`
 /// normalizing `Maximize` into a lower-is-better score (`acc -= term.weight
-/// * v`, solver.rs) before `scored.sort_by` picks the ascending-score winner
+/// * v`, solver/cost.rs) before `scored.sort_by` picks the ascending-score winner
 /// — a regression in that sign flip (or the sort direction) would silently
 /// make a `Maximize` problem select the WORST candidate, and no test above
 /// would catch it (they never exercise the `Maximize` arm).

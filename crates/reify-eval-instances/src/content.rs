@@ -4,7 +4,7 @@
 //!
 //! A member table's content is hashed field by field: `Member`, `Argument`,
 //! `Guard`, `DeclaredType`, `MemberOrigin`, `Visibility`, `ArgumentScope`,
-//! `CollectionMember`, `ForallOver`, `CollectionRoot` and `KeyedEntry` are
+//! `Sense`, `CollectionMember`, `ForallOver`, `CollectionRoot` and `KeyedEntry` are
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 use reify_eval_core::Hash128;
 use reify_eval_source::{
     Argument, ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, Guard,
-    KeyedEntry, Member, MemberOrigin, MemberTable, UnitId, Visibility,
+    KeyedEntry, Member, MemberOrigin, MemberTable, Sense, UnitId, Visibility,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -41,12 +41,14 @@ impl Hash for Table<'_> {
     }
 }
 
-/// A member table, hashed as its count, then each member in order.
+/// A member table, hashed as its count, then each member in order, then
+/// what its constraints can read.
 pub(crate) fn hash_table<H: Hasher>(table: &MemberTable, state: &mut H) {
     state.write_usize(table.len());
     for member in table {
         hash_member(member, state);
     }
+    table.reads().hash(state);
 }
 
 fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
@@ -59,6 +61,8 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         visibility,
         parameter,
         unit,
+        unknown,
+        objective,
         arguments,
         collection,
         branches,
@@ -73,6 +77,8 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     hash_visibility(*visibility, state);
     parameter.hash(state);
     hash_unit(*unit, state);
+    unknown.hash(state);
+    hash_objective(*objective, state);
     hash_arguments(arguments, state);
     hash_collection(collection.as_ref(), state);
     state.write_usize(branches.len());
@@ -81,6 +87,14 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     }
     hash_braces(braces.as_ref(), state);
     rejected.hash(state);
+}
+
+fn hash_objective<H: Hasher>(objective: Option<Sense>, state: &mut H) {
+    match objective {
+        None => state.write_u8(0),
+        Some(Sense::Minimize) => state.write_u8(1),
+        Some(Sense::Maximize) => state.write_u8(2),
+    }
 }
 
 /// The members braces write besides their assignments, hashed as whether
@@ -109,6 +123,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         written,
         guard,
         unit,
+        unknown,
     } = argument;
     parameter.hash(state);
     match written {
@@ -117,6 +132,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     }
     hash_guard(*guard, state);
     hash_unit(*unit, state);
+    unknown.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {
