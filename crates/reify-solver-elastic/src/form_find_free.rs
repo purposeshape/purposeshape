@@ -670,9 +670,12 @@ impl<'p> QSource<'p> {
     /// How the relax step uses the projection onto the null space of the
     /// iterate's `D`. A fixed `q` projects before every descent. A searched
     /// source re-derives `q` at every geometry, so it projects only to finish
-    /// a descent that has stalled, and only onto an equilibrium: a projection
-    /// kept on a weaker test lets a non-equilibrium geometry wander until the
-    /// budget runs out.
+    /// a descent that has stalled, keeping the trial only if it meets the stop
+    /// test at the iterate's densities. The next search re-derives `q` at the
+    /// kept geometry, so the next iterate need not meet the stop test.
+    /// `combined_group_ratios_membrane_dominated_stall_is_reported_as_one`
+    /// pins that a membrane-dominated solve still ends at the stall guard
+    /// rather than spending the budget.
     fn projection(&self) -> Projection {
         match self {
             QSource::FixedQ(_) => Projection::BeforeDescent,
@@ -689,7 +692,8 @@ enum Projection {
     /// iterate's, then descend from wherever that left the geometry.
     BeforeDescent,
     /// Descend from the iterate. Only when the descent finds no downhill
-    /// step, project, keeping the trial only if it meets the stop test.
+    /// step, project, keeping the trial only if it meets the stop test at the
+    /// iterate's densities.
     AfterStalledDescent,
 }
 
@@ -2076,9 +2080,16 @@ mod tests {
         // With g0 == 0.0 the finite-difference gradient is also all-zero (D
         // stays identically zero at every FD-perturbed geometry too, since
         // the densities are zero and no surface acts, regardless of x), so the
-        // backtracking search can find no strictly-downhill trial and must
-        // return the geometry unchanged — pinning the claim that a premature
+        // backtracking search finds no strictly-downhill trial: a premature
         // "perfect" score cannot masquerade as progress.
+        assert!(
+            RelaxStep::new().descend(&problem, &zero_q, &x).is_none(),
+            "the descent must find no downhill step when the objective is already 0.0",
+        );
+
+        // The relax step then tries its finishing projection, and leaves the
+        // geometry unchanged only because the stop test also rejects the
+        // trial: an all-zero D's residual is infinite.
         let iterate = CombinedIterate::new(&problem, zero_q.clone(), x.clone(), Mat::zeros(6, 6));
         assert_eq!(
             RelaxStep::new().relax(&problem, &iterate, Projection::AfterStalledDescent),
@@ -2356,8 +2367,14 @@ mod tests {
         );
     }
 
+    /// A relax step whose descent finds no downhill step: a zero step makes
+    /// every backtrack trial the start itself.
+    fn stalled_relax_step() -> RelaxStep {
+        RelaxStep { descent_step: 0.0 }
+    }
+
     #[test]
-    fn a_stalled_descent_keeps_a_projection_only_if_it_meets_the_stop_test() {
+    fn a_stalled_descent_drops_a_projection_short_of_the_stop_test() {
         let membrane = PrismMembrane::new();
         let guess = perturbed_prism_guess();
         let q = closed_form_combined_q(PrismMembrane::SIGMA);
@@ -2368,23 +2385,52 @@ mod tests {
             guess.clone(),
             membrane.surface_matrix(&guess),
         );
-        // A zero step makes every backtrack trial the start itself, so the
-        // descent finds no downhill step.
-        let stalled = || RelaxStep { descent_step: 0.0 };
         let trial = RelaxStep::projection_trial(&problem, &first)
             .expect("the guess admits a projection trial");
         assert!(trial.residual <= first.residual);
         assert!(!meets_stop_test(trial.residual));
 
         assert_eq!(
-            stalled().relax(&problem, &first, Projection::AfterStalledDescent),
+            stalled_relax_step().relax(&problem, &first, Projection::AfterStalledDescent),
             first.nodes,
             "a stalled descent must not keep a projection short of the stop test",
         );
         assert_eq!(
-            stalled().relax(&problem, &first, Projection::BeforeDescent),
+            stalled_relax_step().relax(&problem, &first, Projection::BeforeDescent),
             trial.nodes,
             "projecting before the descent keeps a trial whose residual does not grow",
+        );
+    }
+
+    #[test]
+    fn a_stalled_descent_keeps_a_projection_that_meets_the_stop_test() {
+        let membrane = PrismMembrane::new();
+        // The canonical prism moved 1e-7 of the way to the perturbed guess:
+        // short of the stop test, as at the small-σ floor, but close enough
+        // that its projection meets it.
+        let near_golden: Vec<[f64; 3]> = canonical_prism()
+            .iter()
+            .zip(perturbed_prism_guess())
+            .map(|(c, p)| std::array::from_fn(|axis| c[axis] + 1e-7 * (p[axis] - c[axis])))
+            .collect();
+        let q = closed_form_combined_q(PrismMembrane::SIGMA);
+        let problem = membrane.problem(&near_golden, FreeSpec::Explicit(&q));
+        let iterate = CombinedIterate::new(
+            &problem,
+            q.clone(),
+            near_golden.clone(),
+            membrane.surface_matrix(&near_golden),
+        );
+        let trial = RelaxStep::projection_trial(&problem, &iterate)
+            .expect("the near-golden iterate admits a projection trial");
+        assert!(!iterate.is_equilibrium());
+        assert!(meets_stop_test(trial.residual));
+        assert_ne!(trial.nodes, iterate.nodes);
+
+        assert_eq!(
+            stalled_relax_step().relax(&problem, &iterate, Projection::AfterStalledDescent),
+            trial.nodes,
+            "a stalled descent must keep a projection that meets the stop test",
         );
     }
 
