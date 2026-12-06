@@ -237,8 +237,8 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.kept + self.outside_protect if not p.is_file()],
                          [], "with ample free space the trim evicted inside the age window")
 
-    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
-        self.write_stub("df", STUB_DF_ONE_GIB)
+    def assertEvictsOutsideTheProtectWindowOnly(self, df_stub):
+        self.write_stub("df", df_stub)
         records = self.records()
 
         result = self.run_unit()
@@ -247,17 +247,12 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.outside_protect if p.exists()], [])
         self.assertEqual([str(p) for p in self.kept if not p.is_file()], [])
         self.assertEqual([str(p) for p in records if not p.is_file()], [])
+
+    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB)
 
     def test_one_gib_under_the_lane_disk_target_the_service_evicts_units_outside_the_protect_window(self):
-        self.write_stub("df", STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET)
-        records = self.records()
-
-        result = self.run_unit()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([str(p) for p in self.outside_protect if p.exists()], [])
-        self.assertEqual([str(p) for p in self.kept if not p.is_file()], [])
-        self.assertEqual([str(p) for p in records if not p.is_file()], [])
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET)
 
     def test_the_laptop_trim_never_removes_a_fingerprint_record(self):
         """On this persistent target a removed record is gone for good, and
