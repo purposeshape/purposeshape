@@ -11,13 +11,15 @@
 use reify_eval_core::{Builder, Core, Kind, Store};
 
 use super::families::{
-    a_call_declaring_its_child_only_when_on, a_constraint_over_a_call_s_child,
-    a_constraint_over_a_child_an_independent_call_declared,
+    a_call_declaring_its_child_only_when_on, a_call_with_too_many_children_under_a_trial,
+    a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared,
+    a_constraint_over_a_call_s_child, a_constraint_over_a_child_an_independent_call_declared,
     a_grandchild_under_a_call_declaring_its_child_only_when_on,
-    a_solve_over_a_call_s_child_at_two_depths, a_solve_over_its_unknown_through_a_cell_or_directly,
-    a_solve_over_plain_cells, an_opaque_view_opener_telling_whether_its_read_depended,
-    cells_behind_a_guard, limits_on_a_call_and_its_child_under_a_trial,
-    roots_of_one_source_binding_k, sibling_instances_of_one_source, slots_reading_their_arguments,
+    a_solve_over_a_call_s_child_at_two_depths, a_solve_over_a_call_s_grandchild_at_two_depths,
+    a_solve_over_its_unknown_through_a_cell_or_directly, a_solve_over_plain_cells,
+    an_opaque_view_opener_telling_whether_its_read_depended, cells_behind_a_guard,
+    limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
+    sibling_instances_of_one_source, slots_reading_their_arguments,
 };
 use super::family::{Family, Holds};
 use super::inheriting;
@@ -187,14 +189,40 @@ fn a_solve_stored_under_limit_settings_is_found_only_where_a_fresh_run_gives_it(
 }
 
 #[test]
+fn a_solve_stored_under_one_children_setting_is_found_only_where_a_fresh_run_gives_it() {
+    walked(
+        &a_call_with_too_many_children_under_a_trial(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
 fn a_solve_stored_at_one_depth_is_found_at_another_only_where_a_fresh_run_gives_it() {
     walked(&a_solve_over_a_call_s_child_at_two_depths(), &Extent::GATE);
+}
+
+#[test]
+fn a_solve_over_a_grandchild_stored_at_one_depth_is_found_at_another_only_where_a_fresh_run_gives_it()
+ {
+    walked(
+        &a_solve_over_a_call_s_grandchild_at_two_depths(),
+        &Extent::GATE,
+    );
 }
 
 #[test]
 fn a_solve_over_a_child_an_independent_call_declared_is_never_found_in_the_store() {
     walked(
         &a_constraint_over_a_child_an_independent_call_declared(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
+fn a_solve_over_a_binding_passed_through_a_child_an_independent_call_declared_is_never_found_in_the_store()
+ {
+    walked(
+        &a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared(),
         &Extent::GATE,
     );
 }

@@ -7,10 +7,16 @@
 //! `p_parent = rotation · p_local + translation`, in metres with a row-major
 //! rotation carried exactly as read: not orthonormalised and possibly improper.
 //! Validating it is the generator's job (C2.4).
+//!
+//! [`ProductRef::address`] is the one spelling of a product reference inside
+//! generated Reify text (the product argument of `step_solid`/`step_body`),
+//! and [`ProductRef::from_address`] is its one decoder.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
+
+use crate::ri_literal::string_literal_carries;
 
 /// Name + 1-based dedupe index: the stable address of one product.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +30,111 @@ impl fmt::Display for ProductRef {
         write!(f, "{}#{}", self.name, self.dedupe_index)
     }
 }
+
+impl ProductRef {
+    /// The name with every character a plain Reify string literal cannot
+    /// carry ([`crate::string_literal_carries`]), plus `#` and `%`, written as
+    /// its UTF-8 bytes `%XX` (uppercase hex), then `#<dedupe>`:
+    /// `CornerCasting#1`, `Bolt %22M8%22#1`, and the C1 control U+0096 as
+    /// `Bracket%C2%96A#1`. Every other character, non-ASCII included, is
+    /// kept verbatim: `Gehäuse#1`.
+    pub fn address(&self) -> String {
+        let mut address = String::with_capacity(self.name.len() + 4);
+        for character in self.name.chars() {
+            if is_address_escaped(character) {
+                for byte in character.encode_utf8(&mut [0; 4]).bytes() {
+                    address.push_str(&format!("%{byte:02X}"));
+                }
+            } else {
+                address.push(character);
+            }
+        }
+        address.push_str(&format!("#{}", self.dedupe_index));
+        address
+    }
+
+    /// The inverse of [`Self::address`]. Splits at the last `#`; a bare name
+    /// (no `#`) addresses dedupe 1.
+    // G-allow: decoded by β #8055 (ProductRef::from_address)
+    pub fn from_address(address: &str) -> Result<ProductRef, ProductAddressError> {
+        let fault = |kind| ProductAddressError {
+            address: address.to_string(),
+            kind,
+        };
+        let (encoded_name, dedupe_index) = match address.rsplit_once('#') {
+            None => (address, 1),
+            Some((encoded_name, dedupe)) => {
+                let dedupe_index = parse_decimal(dedupe)
+                    .ok_or_else(|| fault(ProductAddressFault::InvalidDedupe))?;
+                if dedupe_index == 0 {
+                    return Err(fault(ProductAddressFault::ZeroDedupe));
+                }
+                (encoded_name, dedupe_index)
+            }
+        };
+        let name = percent_decode(encoded_name).map_err(fault)?;
+        Ok(ProductRef { name, dedupe_index })
+    }
+}
+
+fn is_address_escaped(character: char) -> bool {
+    matches!(character, '#' | '%') || !string_literal_carries(character)
+}
+
+fn parse_decimal(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn percent_decode(text: &str) -> Result<String, ProductAddressFault> {
+    let hex_digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let high = bytes.next().and_then(hex_digit);
+        let low = bytes.next().and_then(hex_digit);
+        let (high, low) = high.zip(low).ok_or(ProductAddressFault::MalformedEscape)?;
+        decoded.push((high << 4 | low) as u8);
+    }
+    String::from_utf8(decoded).map_err(|_| ProductAddressFault::InvalidUtf8)
+}
+
+/// An address [`ProductRef::from_address`] cannot decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductAddressError {
+    pub address: String,
+    pub kind: ProductAddressFault,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProductAddressFault {
+    ZeroDedupe,
+    InvalidDedupe,
+    MalformedEscape,
+    InvalidUtf8,
+}
+
+impl fmt::Display for ProductAddressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.kind {
+            ProductAddressFault::ZeroDedupe => "dedupe index 0 (indices are 1-based)",
+            ProductAddressFault::InvalidDedupe => {
+                "the text after the last `#` is not a dedupe index"
+            }
+            ProductAddressFault::MalformedEscape => "a `%` is not followed by two hex digits",
+            ProductAddressFault::InvalidUtf8 => "the decoded name is not UTF-8",
+        };
+        write!(f, "product address {:?}: {reason}", self.address)
+    }
+}
+
+impl std::error::Error for ProductAddressError {}
 
 /// A component's pose in its parent product's frame (metres, row-major rotation).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -418,5 +529,91 @@ mod tests {
                 .to_string()
                 .contains("A#2")
         );
+    }
+
+    fn address_cases() -> Vec<(ProductRef, &'static str)> {
+        vec![
+            (pref("CornerCasting", 1), "CornerCasting#1"),
+            (pref("Pin", 2), "Pin#2"),
+            (pref("Bolt \"M8\"", 1), "Bolt %22M8%22#1"),
+            (pref("a#b", 3), "a%23b#3"),
+            (pref("50%", 1), "50%25#1"),
+            (pref("{x}\\", 1), "%7Bx%7D%5C#1"),
+            (pref("tab\there", 1), "tab%09here#1"),
+            (pref("del\u{7f}", 1), "del%7F#1"),
+            (pref("Gehäuse", 1), "Gehäuse#1"),
+            (pref("", 1), "#1"),
+            (pref("Bracket\u{96}A", 1), "Bracket%C2%96A#1"),
+            (pref("nel\u{85}", 1), "nel%C2%85#1"),
+            (pref("\u{9f}", 1), "%C2%9F#1"),
+        ]
+    }
+
+    #[test]
+    fn address_percent_encodes_only_literal_breaking_bytes_then_appends_the_dedupe() {
+        for (product, expected) in address_cases() {
+            assert_eq!(product.address(), expected, "{product:?}");
+        }
+    }
+
+    #[test]
+    fn from_address_inverts_address() {
+        for (product, address) in address_cases() {
+            assert_eq!(
+                ProductRef::from_address(address),
+                Ok(product),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_address_is_carried_by_a_string_literal_and_decodes_back() {
+        let characters = (0..=0xFFFF)
+            .filter_map(char::from_u32)
+            .chain(['\u{10000}', '\u{10FFFF}']);
+        for character in characters {
+            let code_point = u32::from(character);
+            let product = pref(&format!("a{character}b"), 2);
+            let address = product.address();
+            assert_eq!(
+                crate::first_unrepresentable_char(&address),
+                None,
+                "{character:?} (U+{code_point:04X}): address {address:?} is not a string literal"
+            );
+            assert_eq!(
+                ProductRef::from_address(&address),
+                Ok(product),
+                "{character:?} (U+{code_point:04X}): address {address:?} does not decode back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_name_addresses_dedupe_1() {
+        assert_eq!(
+            ProductRef::from_address("CornerCasting"),
+            Ok(pref("CornerCasting", 1))
+        );
+    }
+
+    #[test]
+    fn malformed_addresses_are_rejected_with_typed_errors() {
+        let cases = [
+            ("Pin#0", ProductAddressFault::ZeroDedupe),
+            ("Pin#x", ProductAddressFault::InvalidDedupe),
+            ("Pin#", ProductAddressFault::InvalidDedupe),
+            ("50%2#1", ProductAddressFault::MalformedEscape),
+            ("50%#1", ProductAddressFault::MalformedEscape),
+            ("50%zz#1", ProductAddressFault::MalformedEscape),
+            ("%FF#1", ProductAddressFault::InvalidUtf8),
+        ];
+        for (address, kind) in cases {
+            let error = ProductRef::from_address(address)
+                .expect_err(&format!("{address:?} must be rejected"));
+            assert_eq!(error.kind, kind, "{address:?}");
+            assert_eq!(error.address, address);
+            assert!(error.to_string().contains(address), "{error}");
+        }
     }
 }

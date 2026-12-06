@@ -88,7 +88,7 @@ fn all_subs(source: &str) -> Vec<SubDecl> {
 /// Filtering on the task cite rather than on the full message keeps the
 /// assertions robust to wording edits while staying exact about *which*
 /// diagnostic is meant: `#5482` is the canonical, greppable marker β deletes.
-fn interim_diagnostics(source: &str) -> Vec<reify_ast::decl::ParseError> {
+fn interim_diagnostics(source: &str) -> Vec<reify_ast::ParseError> {
     reify_syntax::parse(source, ModulePath::single("test"))
         .errors
         .iter()

@@ -251,8 +251,8 @@ fn matrix_quantity_slot_rejects_other_dimension() {
     .assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has quantity 'Scalar[m]' but param 'm' requires quantity \
-         'Scalar[m^2·kg]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise accepted \
-         at 'Matrix3x3<Scalar[m^2·kg]>'; only the quantity slot disagrees)",
+         'Scalar[m^2·kg·rad^-2]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise \
+         accepted at 'Matrix3x3<Scalar[m^2·kg·rad^-2]>'; only the quantity slot disagrees)",
     )]);
 }
 

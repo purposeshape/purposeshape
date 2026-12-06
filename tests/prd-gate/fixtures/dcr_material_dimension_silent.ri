@@ -32,12 +32,27 @@ import std.units
 //     Pressure is declared.
 //   CHOKEPOINT: compile-time struct-ctor field conformance. Eval stops at
 //   compile, so prb_cantilever_beam and material_field_si never run and no
-//   spring_rate is produced. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   spring_rate is produced. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   The positive twin `dcr_material_dimension_correct.ri` re-measured EXIT 0,
 //   spring_rate 1.3802083333333335, unchanged.
 //   How β (#6941) reads B4 instead: docs/notes/ctor-conformance-flip-leaf-signals.md.
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. The `m` binding's ctor
+//   ArgTypeMismatch (youngs_modulus)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension `m`: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * β, row B4:
+//       crates/reify-eval-fea-tests/tests/flexure_e2e.rs
+//         ::dimension_checked_readers::b4_a_length_youngs_modulus_is_refused_and_named
 
 structure def DcrMaterialDimensionSilent {
     let m = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200mm)

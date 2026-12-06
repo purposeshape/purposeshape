@@ -5,8 +5,9 @@
 //! (PRD 5.4), each counted apart.
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Link,
-    Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step, Wanted,
+    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Failure, Hash128, Input, InputKey,
+    Kind, KindId, Limit, Link, Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step,
+    Wanted,
 };
 
 use crate::toy::{
@@ -253,6 +254,51 @@ impl Kind for Fan {
     }
 }
 
+/// Reads the bool at "on", then the declaration at "child"; absent or a
+/// failure there is its answer. While on is true its run declares the
+/// child at the step "a" and reads it, a failure of the child being its
+/// answer. Either way its value declares the child as its member a, so its
+/// content is the same whether on or off.
+struct SwitchingDeclarer;
+
+impl Kind for SwitchingDeclarer {
+    type Out = Members;
+    const ID: KindId = KindId("inherited_children.switching_declarer");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        let on = match cx.read::<bool>(&Ref::binding("on")).await {
+            Outcome::Value(on) => *on,
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        let child = match cx.read::<Declaration>(&Ref::binding("child")).await {
+            Outcome::Value(child) => (*child).clone(),
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        if on
+            && let Outcome::Failure(failure) =
+                cx.child::<i64>(Step::named("a"), child.clone()).await
+        {
+            return Produced::Outcome(Outcome::Failure(failure));
+        }
+        Produced::Outcome(Outcome::of(toy::members([("a", child)])))
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Scope::content(out)
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        Scope::declares(out, step)
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        Scope::steps(out)
+    }
+}
+
 /// A builder with the toy cells, scopes and calls and every kind of this
 /// module.
 fn builder() -> Builder {
@@ -265,6 +311,7 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<Analysis>())
         .and_then(|builder| builder.kind::<Maker>())
         .and_then(|builder| builder.kind::<Fan>())
+        .and_then(|builder| builder.kind::<SwitchingDeclarer>())
         .expect("this module's kind ids are its own")
 }
 
@@ -672,6 +719,84 @@ fn a_call_and_its_child_are_not_kept_by_one_another() {
     core.end(request);
 }
 
+/// The kinds whose body runs `a_call_beside_a_cell`'s work counts.
+const CALL_BESIDE_A_CELL: [KindId; 3] = [Call::ID, Fea::ID, Cell::ID];
+
+/// What a request for R/call and its child on S2 cost and was told, on a
+/// core whose store holds what S0 filed for the two. S0, S1 and S2 are
+/// snapshots of `inputs` with the input "unrelated", which nothing reads,
+/// set to 0, 1 and 2: S0 and S1 are made apart, so they share no index,
+/// and S2 is an edit of S1. S1 has a request on R/other live throughout;
+/// with `wanted`, a request for the call and its child on S1 was made, ran
+/// no body, and was ended.
+fn call_and_child_after_an_unrelated_edit(
+    mut inputs: Vec<(InputKey, Input)>,
+    wanted: bool,
+) -> (Work, [Answer<Erased>; 2]) {
+    let mut core = builder().build();
+    let call = toy::below("R", &["call"]);
+    let child = call.child(toy::call_step(&[1], None));
+    let other = toy::below("R", &["other"]);
+    inputs.push(toy::named("unrelated", 1_i64));
+    let s0 = core.snapshot(with_changed(&inputs, &[toy::named("unrelated", 0_i64)]));
+    let (filing, _) = toy::evaluate_to_idle(&mut core, &s0, &[&call, &child]);
+    core.end(filing);
+
+    let s1 = core.snapshot(inputs);
+    let (staying, _) = toy::evaluate_to_idle(&mut core, &s1, &[&other]);
+    if wanted {
+        let before = Work::of(&core, &CALL_BESIDE_A_CELL);
+        let (wanting, _) = toy::evaluate_to_idle(&mut core, &s1, &[&call, &child]);
+        let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
+        assert_eq!(work.runs(), 0, "S1 finds what S0 filed: {work:?}");
+        core.end(wanting);
+    }
+
+    let s2 = edited(&s1, [toy::named("unrelated", 2_i64)]);
+    let before = Work::of(&core, &CALL_BESIDE_A_CELL);
+    let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &[&call, &child]);
+    let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
+    let told = [&call, &child].map(|path| toy::answer_at(&events, &request, path));
+    core.end(request);
+    core.end(staying);
+    (work, told)
+}
+
+/// A call and the child its run declared, both found in the store, do
+/// not keep each other either: the child reads its own declaration back
+/// from the call. Once the request that wanted them is ended, S2 inherits
+/// neither and looks both up again, as it does where S1 never wanted them.
+#[test]
+fn a_call_and_its_child_found_in_the_store_are_not_kept_by_one_another() {
+    let (work, told) = call_and_child_after_an_unrelated_edit(a_call_beside_a_cell(10), true);
+    let (unwanted, unwanted_told) =
+        call_and_child_after_an_unrelated_edit(a_call_beside_a_cell(10), false);
+    let told = told.map(toy::value_of::<i64>);
+    assert_eq!(told, [70, 70], "the child is load * 7, the call its child");
+    assert_eq!(told, unwanted_told.map(toy::value_of::<i64>));
+    assert_eq!(work, unwanted, "S2's work against S1 never wanting them");
+}
+
+/// A call's child past the depth setting answers that failure with no
+/// lookup, reading only its own declaration back from the call; the call
+/// is blocked by it. Once the request that wanted them is ended, S2
+/// inherits neither, as where S1 never wanted them.
+#[test]
+fn a_call_and_its_child_past_the_depth_setting_are_not_kept_by_one_another() {
+    let mut inputs = a_call_beside_a_cell(10);
+    inputs.push(toy::limit(Limit::Depth, 1));
+    let (work, told) = call_and_child_after_an_unrelated_edit(inputs.clone(), true);
+    let (unwanted, unwanted_told) = call_and_child_after_an_unrelated_edit(inputs, false);
+    let failed = told.map(toy::failed);
+    let step = toy::call_step(&[1], None);
+    assert_eq!(
+        failed,
+        [toy::blocked_by_child(step), Failure::TooDeep { limit: 1 }]
+    );
+    assert_eq!(failed, unwanted_told.map(toy::failed));
+    assert_eq!(work, unwanted, "S2's work against S1 never wanting them");
+}
+
 /// R's members: call, a toy call over the input a whose one child, at call
 /// step [1], is a cell; and maker, whose run declares a scope with the
 /// member leaf, a cell over a.
@@ -907,4 +1032,106 @@ fn a_kept_grandchild_under_a_child_no_longer_declared_is_absent() {
     assert_eq!(told, fresh, "a fresh core's answers");
     core.end(first);
     core.end(second);
+}
+
+/// The input child: a cell over the constant `w`.
+fn child_over(w: i64) -> (InputKey, Input) {
+    toy::named("child", toy::cell_over([toy::constant(w)]))
+}
+
+/// Roots K, a switching declarer over the input on, set to `on`, and the
+/// input `child_over(w)`; and other, a cell over the input one.
+fn switching_design(on: bool, w: i64) -> Vec<(InputKey, Input)> {
+    let k = Declaration::new(SwitchingDeclarer::ID)
+        .bind("on", toy::input("on"))
+        .bind("child", toy::input("child"));
+    vec![
+        toy::named("on", on),
+        child_over(w),
+        toy::named("one", 1_i64),
+        toy::root("K", k),
+        toy::root("other", toy::cell(&["one"])),
+    ]
+}
+
+/// K's member a, the step K's run declares while on.
+fn switching_child() -> Path {
+    toy::at("K").child(Step::named("a"))
+}
+
+/// K/a, declared by K's run in S1 (on), is declared by K's value alone in
+/// S2 (off), where K's content is unchanged. Each ask wants K and K/a, its
+/// request live until the next is at rest. An edit of the child in S3
+/// reaches K/a through K's value, as a fresh core answers.
+#[test]
+fn a_child_its_declarer_s_run_stops_declaring_follows_the_declarer_s_value_on_a_later_edit() {
+    let mut core = builder().build();
+    let (k, a) = (toy::at("K"), switching_child());
+    let only_a = std::slice::from_ref(&a);
+    let s1 = core.snapshot(switching_design(true, 1));
+    let (first, events) = toy::evaluate_to_idle(&mut core, &s1, &[&k, &a]);
+    assert_eq!(told_i64(&events, &first, only_a), [1], "S1's K runs a");
+
+    let s2 = edited(&s1, [toy::named("on", false)]);
+    let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&k, &a]);
+    core.end(first);
+    let told = told_i64(&events, &second, only_a);
+    assert_eq!(told, [1], "S2's K declares a by its value");
+    assert_eq!(
+        told,
+        fresh_i64(builder(), switching_design(false, 1), only_a)
+    );
+
+    let s3 = edited(&s2, [child_over(2)]);
+    let (third, events) = toy::evaluate_to_idle(&mut core, &s3, &[&k, &a]);
+    core.end(second);
+    let fresh = fresh_i64(builder(), switching_design(false, 2), only_a);
+    assert_eq!(fresh, [2], "a fresh core's answer");
+    assert_eq!(
+        told_i64(&events, &third, only_a),
+        fresh,
+        "a is the new child"
+    );
+    core.end(third);
+}
+
+/// K/a, declared by K's value alone in S1 (off), is declared by K's run in
+/// S2 (on). Once the requests that wanted K and K/a are ended, nothing
+/// kept reads either: the two do not keep each other. An edit of the child
+/// in S3 then costs K no body run, while a request on other stays live.
+#[test]
+fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
+    let mut core = builder().build();
+    let (k, a, other) = (toy::at("K"), switching_child(), toy::at("other"));
+    let only_a = std::slice::from_ref(&a);
+    let s1 = core.snapshot(switching_design(false, 1));
+    let (first, _) = toy::evaluate_to_idle(&mut core, &s1, &[&k, &a]);
+
+    let s2 = edited(&s1, [toy::named("on", true)]);
+    let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&k, &a]);
+    let told = told_i64(&events, &second, only_a);
+    assert_eq!(told, [1], "S2's K runs a");
+    assert_eq!(
+        told,
+        fresh_i64(builder(), switching_design(true, 1), only_a)
+    );
+    core.end(first);
+    let (staying, _) = toy::evaluate_to_idle(&mut core, &s2, &[&other]);
+    core.end(second);
+
+    let runs = core.counters().body_runs(SwitchingDeclarer::ID);
+    let s3 = edited(&s2, [child_over(2)]);
+    let (request, events) = toy::evaluate_to_idle(&mut core, &s3, &[&other]);
+    assert_eq!(
+        core.counters().body_runs(SwitchingDeclarer::ID),
+        runs,
+        "nothing wants K in S3"
+    );
+    let others = std::slice::from_ref(&other);
+    assert_eq!(
+        told_i64(&events, &request, others),
+        fresh_i64(builder(), switching_design(true, 2), others)
+    );
+    core.end(staying);
+    core.end(request);
 }

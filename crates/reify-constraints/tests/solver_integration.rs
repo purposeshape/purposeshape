@@ -648,8 +648,8 @@ fn maximize_with_feasible_initial_point() {
                 "maximized x should be near 50mm upper bound, got {} m",
                 si
             );
-            // The box constraint x <= 50mm holds to the solver's acceptance:
-            // a solved point's residual is at most FEASIBILITY_THRESHOLD (1e-12).
+            // Acceptance compares x <= 50mm exactly, as the checker does; the
+            // assertion keeps a 1e-12 margin for the 50mm literal's rounding.
             assert!(
                 si <= 0.050 + 1e-12,
                 "maximized x should not exceed param upper bound (50mm), got {} m",
@@ -1276,8 +1276,8 @@ fn multi_param_warm_start_with_objective() {
 /// because p1=10mm). Crucially, p1's box constraints are [1mm, 15mm] — the
 /// optimizer CANNOT reach p1 > 20mm. p1's constraints read it through the cell
 /// `let q1 = p1`, which the domain derivation cannot read, so the conflict
-/// reaches the solver rather than being refuted before it runs. Since max_constraint_residual checks ALL
-/// constraints, this partially-feasible point is treated as infeasible
+/// reaches the solver rather than being refuted before it runs. Since the solver's
+/// acceptance judges ALL constraints, this partially-feasible point is treated as infeasible
 /// (initially_feasible = false) and with no feasible region reachable, the
 /// solver must return Infeasible.
 ///
@@ -1879,10 +1879,10 @@ fn infeasible_diagnostic_carries_constraint_unsatisfiable_code() {
 /// still reaches the residual path. A plain `x == 1mm ∧ x == 2mm` pair is now refuted before
 /// any solve (`interval_refutation_reports_eq_pair_before_any_solve`).
 ///
-/// Specific refactor this guards: if `solver.rs` is split so that the early-exit bounds-cap
-/// branch and the residual-gradient branch each construct their own `Infeasible` emission,
-/// the residual branch could omit `.code` (reverting to `None`) without breaking the existing
-/// bounds-cap test. This test catches that omission independently.
+/// Specific refactor this guards: if `solve_core` (solver/core.rs) is split so that the
+/// early-exit bounds-cap branch and the residual-gradient branch each construct their own
+/// `Infeasible` emission, the residual branch could omit `.code` (reverting to `None`) without
+/// breaking the existing bounds-cap test. This test catches that omission independently.
 #[test]
 fn infeasible_residual_diagnostic_carries_constraint_unsatisfiable_code() {
     let solver = DimensionalSolver;
@@ -1944,7 +1944,7 @@ fn infeasible_residual_diagnostic_carries_constraint_unsatisfiable_code() {
 // ── interval refutation before any solve (task #6655) ─────────────────────────
 //
 // An HC4 contraction of every original constraint from the whole real line,
-// relaxed by the solver's own acceptance, that empties the box is a PROOF of
+// relaxed by at least the solver's acceptance, that empties the box is a PROOF of
 // infeasibility. It is reported as `ConstraintRefuted` naming the narrowing
 // constraint, before Nelder-Mead evaluates anything.
 
@@ -2153,7 +2153,7 @@ fn interval_refutation_covers_the_ranked_multistart_path() {
 }
 
 #[test]
-fn feasible_and_within_acceptance_models_are_not_refuted() {
+fn feasible_and_within_refutation_slack_models_are_not_refuted() {
     let feasible = refutation_problem(
         "Plate",
         vec![strict_length_auto("Plate", "w")],
@@ -2177,7 +2177,7 @@ fn feasible_and_within_acceptance_models_are_not_refuted() {
     );
     assert_not_refuted(
         &DimensionalSolver.solve(&within_threshold),
-        "a contradiction within FEASIBILITY_THRESHOLD",
+        "a contradiction within the refutation's slack",
     );
 }
 
@@ -2871,7 +2871,7 @@ fn solve_ranked_override_no_objective_feasibility_only() {
 //
 // PRD docs/prds/v0_6/whole-model-objective-coupling.md §5.3, §11 Q4: a dim>=2
 // objective-bearing problem must best-of-K multistart over the K = 2*(dim+1)
-// deterministic seeds from `multistart_points` (solver.rs) and surface the
+// deterministic seeds from `multistart_points` (solver/cost.rs) and surface the
 // full ranked candidate set. Today `DimensionalSolver::solve_ranked` always
 // calls `solve_with_meta` once (the historical single seed) and returns
 // exactly 1 candidate regardless of dimension — RED until step-4 rewires the
@@ -3143,7 +3143,7 @@ fn solve_ranked_multistart_ties_broken_by_ascending_start_index() {
         functions: vec![].into(),
     };
 
-    // Expected multistart order (solver.rs::multistart_points): the seed,
+    // Expected multistart order (solver/cost.rs::multistart_points): the seed,
     // then the all-midpoint point, then per-axis (low, high) with the other
     // axis held at midpoint.
     let expected: [(f64, f64); 6] =
@@ -3341,7 +3341,7 @@ fn solve_ranked_multistart_escapes_worse_local_optimum() {
 /// pass 2): every multistart fixture above uses `ObjectiveSense::Minimize`.
 /// The winner-selection logic entirely depends on `eval_objective_set`
 /// normalizing `Maximize` into a lower-is-better score (`acc -= term.weight
-/// * v`, solver.rs) before `scored.sort_by` picks the ascending-score winner
+/// * v`, solver/cost.rs) before `scored.sort_by` picks the ascending-score winner
 /// — a regression in that sign flip (or the sort direction) would silently
 /// make a `Maximize` problem select the WORST candidate, and no test above
 /// would catch it (they never exercise the `Maximize` arm).

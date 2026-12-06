@@ -489,14 +489,24 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     sample_field_at(&evaluated_args[0], &evaluated_args[1], ctx)
                 }
                 "gradient" if evaluated_args.len() == 1 => {
-                    calculus::compute_gradient(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_gradient(&args[0])
+                    })
                 }
                 "divergence" if evaluated_args.len() == 1 => {
-                    calculus::compute_divergence(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_divergence(&args[0])
+                    })
                 }
-                "curl" if evaluated_args.len() == 1 => calculus::compute_curl(&evaluated_args[0]),
+                "curl" if evaluated_args.len() == 1 => {
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_curl(&args[0])
+                    })
+                }
                 "laplacian" if evaluated_args.len() == 1 => {
-                    calculus::compute_laplacian(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        calculus::compute_laplacian(&args[0])
+                    })
                 }
                 // fn_field(lambda): wrap a user lambda as FieldSourceKind::Analytical.
                 //
@@ -568,25 +578,33 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_von_mises(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_von_mises(&args[0])
+                    })
                 }
                 "principal_stresses"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_principal_stresses(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_principal_stresses(&args[0])
+                    })
                 }
                 "max_shear"
                     if evaluated_args.len() == 1
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_max_shear(&evaluated_args[0])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_max_shear(&args[0])
+                    })
                 }
                 "safety_factor"
                     if evaluated_args.len() == 2
                         && matches!(&evaluated_args[0], Value::Field { .. }) =>
                 {
-                    analysis::compute_safety_factor(&evaluated_args[0], &evaluated_args[1])
+                    construct_field_op_recording_failure(ctx, &evaluated_args, |args| {
+                        analysis::compute_safety_factor(&args[0], &args[1])
+                    })
                 }
                 // Field reductions (eager): collapse a Sampled field to a
                 // single scalar (max/min) or a single point (argmax/argmin).
@@ -857,14 +875,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                     // No matching arm found.
                     Value::Undef
                 }
-                _ => {
-                    #[cfg(debug_assertions)]
-                    eprintln!(
-                        "[reify-expr] match expression on non-enum value: {:?}",
-                        disc_val
-                    );
-                    Value::Undef
-                }
+                _ => refuse_input(ctx, &disc_val),
             }
         }
 
@@ -3379,20 +3390,21 @@ fn push_eval_error(ctx: &EvalContext, msg: &str, code: DiagnosticCode) {
 
 /// Push an `UndefCause::OpContractFailed` into the undef-cause sink (task 4323 γ).
 ///
-/// Called at the two op/builtin push sites that return `Value::Undef` with ALL
-/// inputs determined (genuine contract failure, not propagated undef):
+/// Contract: push wherever an op, builtin or intercept returns `Value::Undef`
+/// because it refused inputs that are ALL determined — a genuine contract
+/// failure, never propagated undef. Push only on the branch that detected the
+/// refusal, so an Undef that a lambda body or arm produced is never
+/// misattributed. The strict `is_undef()` short-circuit alone does not prove an
+/// input determined: a field can carry propagated undef in its lambda slot (see
+/// [`is_undetermined`]), so a site refusing a field-shaped input goes through
+/// [`refuse_input`].
 ///
-/// 1. The `FunctionCall` arm in `eval_expr`, after `reify_stdlib::eval_builtin`
-///    returns `Value::Undef` (reachable only because the strict undef-arg
-///    short-circuit at lib.rs:206 already filtered out Undef args).
-/// 2. `eval_binop`, after the strict undef-propagation check (both operands
-///    are determined at that point; an Undef result is a genuine contract failure).
-///
-/// Both push the generic `OpContractViolation`. The one SPECIFIC cause is
+/// The generic code is `OpContractViolation`. The one SPECIFIC cause is
 /// `DimensionedArgRejected` (PRD-5 §7 I5, task 6922), pushed by
 /// [`record_classified_cause`] when a classifier hook rejects an argument's
-/// dimension; every hook runs before site 1, and the engine keeps the first
-/// `OpContractFailed` per cell, so the specific code wins.
+/// dimension; every hook runs before the `eval_builtin` fallthrough, and the
+/// engine keeps the first `OpContractFailed` per cell, so the specific code
+/// wins.
 ///
 /// Uses an **empty placeholder span** (`SourceSpan::default()`) because
 /// `CompiledExpr` carries no span (spans are lost at compile). The engine's
@@ -3413,6 +3425,61 @@ fn push_op_contract_failure(ctx: &EvalContext, code: DiagnosticCode) {
             span: SourceSpan::empty(0),
         });
     }
+}
+
+/// Whether `value` carries propagated undef: `Value::Undef` itself, or a
+/// `Value::Field` whose lambda slot is `Value::Undef`.
+///
+/// reify-eval's `elaborate_field` builds the second shape when it cannot
+/// determine a field's backing (a failed import, an unbuildable sampled grid,
+/// an Analytical expression that evaluated to Undef). It passes the strict
+/// `is_undef()` short-circuit, so an op refusing it must not record a contract
+/// failure.
+fn is_undetermined(value: &Value) -> bool {
+    match value {
+        Value::Field { lambda, .. } => lambda.is_undef(),
+        other => other.is_undef(),
+    }
+}
+
+/// Refuse `input` with `Value::Undef`, recording a contract failure unless
+/// `input` [is undetermined](is_undetermined), whose Undef is propagated
+/// rather than refused.
+fn refuse_input(ctx: &EvalContext, input: &Value) -> Value {
+    if !is_undetermined(input) {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+    }
+    Value::Undef
+}
+
+/// Run a validate-and-wrap field-op constructor (`calculus::compute_gradient`,
+/// `analysis::compute_von_mises`, …) over `args` and record a contract failure
+/// when it refuses.
+///
+/// Precondition: called only from `eval_expr`'s `FunctionCall` arm, after its
+/// strict undef-arg short-circuit. An argument that still
+/// [is undetermined](is_undetermined) propagates Undef without a cause, which
+/// every constructor would return for it anyway. Every remaining argument is
+/// determined, and these constructors evaluate nothing, so every `Value::Undef`
+/// they return is a refusal of determined input.
+///
+/// Staying `#[inline(never)]` keeps the constructed `Value` out of
+/// `eval_expr`'s recursive frame (pinned by
+/// `eval_user_fn_recursion_depth_exceeded`).
+#[inline(never)]
+fn construct_field_op_recording_failure(
+    ctx: &EvalContext,
+    args: &[Value],
+    construct: impl FnOnce(&[Value]) -> Value,
+) -> Value {
+    if args.iter().any(is_undetermined) {
+        return Value::Undef;
+    }
+    let field = construct(args);
+    if field.is_undef() {
+        push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
+    }
+    field
 }
 
 /// Evaluate the `map_or(o, dflt, f)` arrow-type combinator (task 4595).
@@ -3656,9 +3723,7 @@ fn sample_field_at(field: &Value, at: &Value, ctx: &EvalContext) -> Value {
     } = field
     {
         match (lambda.as_ref(), source) {
-            (Value::Lambda { .. }, _) => {
-                apply_lambda_with_point_unpacking(lambda, at, ctx)
-            }
+            (Value::Lambda { .. }, _) => sample_lambda_at(lambda, at, ctx),
             // Sampled-field dispatch (task 2341): runtime helper extracts query
             // coords, detects OOB, and dispatches to interp::interpolate_Nd.
             (Value::SampledField(sf), FieldSourceKind::Sampled) => {
@@ -3779,22 +3844,10 @@ fn sample_field_at(field: &Value, at: &Value, ctx: &EvalContext) -> Value {
             (Value::List(items), FieldSourceKind::AsPrintedZones) if items.len() == 7 => {
                 sample_as_printed_zones(items, at)
             }
-            _ => {
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "[reify-expr] sample: Field lambda is not a Lambda: {:?}",
-                    lambda
-                );
-                Value::Undef
-            }
+            _ => refuse_input(ctx, field),
         }
     } else {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "[reify-expr] sample: first argument is not a Field: {:?}",
-            field
-        );
-        Value::Undef
+        refuse_input(ctx, field)
     }
 }
 
@@ -3818,16 +3871,36 @@ pub(crate) fn apply_lambda_with_point_unpacking(
     ctx: &EvalContext,
 ) -> Value {
     if let Value::Lambda { params, .. } = lambda {
-        if params.len() > 1
-            && let Value::Point(items) | Value::Vector(items) = point
-            && params.len() == items.len()
-        {
-            return apply_lambda(lambda, items.as_slice(), ctx);
-        }
-        apply_lambda(lambda, std::slice::from_ref(point), ctx)
+        apply_lambda(lambda, point_lambda_args(params.len(), point), ctx)
     } else {
         Value::Undef
     }
+}
+
+/// The arguments a lambda of `arity` parameters receives for `point` under
+/// [`apply_lambda_with_point_unpacking`]: the point's components when there is
+/// one per parameter (and more than one), otherwise the whole point.
+fn point_lambda_args(arity: usize, point: &Value) -> &[Value] {
+    if arity > 1
+        && let Value::Point(items) | Value::Vector(items) = point
+        && arity == items.len()
+    {
+        return items.as_slice();
+    }
+    std::slice::from_ref(point)
+}
+
+/// Sample a field's callable `lambda` at `point`, refusing a point that fits
+/// neither calling convention for the lambda's arity: one component per
+/// parameter, or the whole point as a single parameter. The lambda is
+/// determined, so the refusal records a cause exactly when `point` is.
+fn sample_lambda_at(lambda: &Value, point: &Value, ctx: &EvalContext) -> Value {
+    if let Value::Lambda { params, .. } = lambda
+        && point_lambda_args(params.len(), point).len() != params.len()
+    {
+        return refuse_input(ctx, point);
+    }
+    apply_lambda_with_point_unpacking(lambda, point, ctx)
 }
 
 /// Sample an `AsPrintedZones` material field (task δ / 3786).
@@ -4057,12 +4130,9 @@ fn eval_binop(op: BinOp, left: &CompiledExpr, right: &CompiledExpr, ctx: &EvalCo
         BinOp::Div => eval_div(&lv, &rv),
         BinOp::Mod => eval_mod(&lv, &rv),
         BinOp::Pow => eval_pow(&lv, &rv),
-        BinOp::Eq => eval_eq(&lv, &rv),
-        BinOp::Ne => eval_ne(&lv, &rv),
-        BinOp::Lt => eval_cmp(&lv, &rv, |a, b| a < b),
-        BinOp::Le => eval_cmp(&lv, &rv, |a, b| a <= b),
-        BinOp::Gt => eval_cmp(&lv, &rv, |a, b| a > b),
-        BinOp::Ge => eval_cmp(&lv, &rv, |a, b| a >= b),
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            eval_comparison(op, &lv, &rv).expect("every comparison op has a verdict")
+        }
         BinOp::And | BinOp::Or | BinOp::Implies => unreachable!(),
     };
     // Push OpContractFailed when the result is Undef AND a sink is attached.
@@ -5187,10 +5257,10 @@ fn dimensions_incomparable(lv: &Value, rv: &Value) -> bool {
 
 /// The language's `==` verdict on two evaluated operands: `Undef` when
 /// [`dimensions_incomparable`] holds. Scalar and Real operands compare through
-/// [`reify_core::scalar_tolerance`]; public so the DimensionalSolver's
-/// equality-row acceptance calls this same function (#6653) instead of
-/// re-deriving the dimension and Int dispatch.
-pub fn eval_eq(lv: &Value, rv: &Value) -> Value {
+/// [`reify_core::scalar_tolerance`]. It is the `==` arm of
+/// [`eval_comparison`], the one public comparison table, which answers an
+/// Undef operand before reaching it.
+pub(crate) fn eval_eq(lv: &Value, rv: &Value) -> Value {
     if dimensions_incomparable(lv, rv) {
         return Value::Undef;
     }
@@ -5243,6 +5313,31 @@ pub(crate) fn eval_ne(lv: &Value, rv: &Value) -> Value {
         Value::Bool(b) => Value::Bool(!b),
         other => other,
     }
+}
+
+/// The language's verdict on the comparison `lv op rv` for the six comparison
+/// ops (`==` `!=` `<` `<=` `>` `>=`), `None` for any other op: the one
+/// comparison table. An Undef operand has no verdict, so every caller
+/// (`eval_binop`, the DimensionalSolver's acceptance, the dual path) shares
+/// that guard. Public so the DimensionalSolver's acceptance calls the
+/// checker's own verdict instead of re-deriving the dimension and Enum
+/// dispatch.
+pub fn eval_comparison(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
+    let verdict = match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            if lv.is_undef() || rv.is_undef() =>
+        {
+            Value::Undef
+        }
+        BinOp::Eq => eval_eq(lv, rv),
+        BinOp::Ne => eval_ne(lv, rv),
+        BinOp::Lt => eval_cmp(lv, rv, |a, b| a < b),
+        BinOp::Le => eval_cmp(lv, rv, |a, b| a <= b),
+        BinOp::Gt => eval_cmp(lv, rv, |a, b| a > b),
+        BinOp::Ge => eval_cmp(lv, rv, |a, b| a >= b),
+        _ => return None,
+    };
+    Some(verdict)
 }
 
 /// The language's order verdict on two evaluated operands: `Undef` when
@@ -6367,6 +6462,101 @@ mod tests {
 
         assert_eq!(eval_eq(&mm_val(3.0), &mm_val(3.0)), Value::Bool(true));
         assert_eq!(eval_ne(&mm_val(3.0), &mm_val(4.0)), Value::Bool(true));
+    }
+
+    const COMPARISON_OPS: [BinOp; 6] = [
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+    ];
+
+    #[test]
+    fn eval_comparison_is_the_verdict_eval_expr_gives_each_comparison_op() {
+        let mass = Value::Scalar {
+            si_value: 1.0,
+            dimension: DimensionVector::MASS,
+        };
+        let operand_pairs = [
+            (mm_val(3.0), mm_val(4.0)),
+            (mm_val(4.0), mm_val(3.0)),
+            (mm_val(3.0), mm_val(3.0)),
+            (mm_val(10.0), mm_val(10.0005)),
+            (mm_val(1.0), mass),
+            (Value::Int(2), Value::Real(2.5)),
+            (
+                Value::enum_unit("Fit", "Loose"),
+                Value::enum_unit("Fit", "Tight"),
+            ),
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
+        ];
+        let values = ValueMap::new();
+        for (left, right) in &operand_pairs {
+            for op in COMPARISON_OPS {
+                let expr = CompiledExpr::binop(
+                    op,
+                    lit(left.clone(), left.infer_type()),
+                    lit(right.clone(), right.infer_type()),
+                    Type::Bool,
+                );
+                assert_eq!(
+                    eval_comparison(op, left, right),
+                    Some(eval_expr(&expr, &EvalContext::simple(&values))),
+                    "{left:?} {op:?} {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn eval_comparison_has_no_verdict_for_a_non_comparison_op() {
+        for op in [
+            BinOp::Add,
+            BinOp::Mul,
+            BinOp::And,
+            BinOp::Or,
+            BinOp::Implies,
+        ] {
+            assert_eq!(
+                eval_comparison(op, &mm_val(3.0), &mm_val(3.0)),
+                None,
+                "{op:?}"
+            );
+            assert_eq!(
+                eval_comparison(op, &Value::Undef, &mm_val(3.0)),
+                None,
+                "{op:?} with an undef operand"
+            );
+        }
+    }
+
+    /// Defect explore:20261206T001352:1: an Undef operand has no comparison
+    /// verdict in the one comparison table itself, not only behind
+    /// `eval_binop`'s own guard, so a direct caller (the DimensionalSolver's
+    /// acceptance) cannot read `undef == Mode.A` as false.
+    #[test]
+    fn eval_comparison_has_no_verdict_on_an_undef_operand() {
+        let operand_pairs = [
+            (Value::Undef, Value::enum_unit("Mode", "A")),
+            (Value::enum_unit("Mode", "A"), Value::Undef),
+            (Value::Undef, mm_val(5.0)),
+            (Value::Undef, Value::Undef),
+            (Value::Undef, Value::Bool(true)),
+        ];
+        for (left, right) in &operand_pairs {
+            for op in COMPARISON_OPS {
+                assert_eq!(
+                    eval_comparison(op, left, right),
+                    Some(Value::Undef),
+                    "{left:?} {op:?} {right:?}"
+                );
+            }
+        }
     }
 
     // ── Enum eval tests ──────────────────────────────────

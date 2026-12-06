@@ -4049,7 +4049,7 @@ impl Engine {
                     // Task 2874, step-6 wiring: per-realization demanded
                     // tolerance for the cache-key triple `(entity_id,
                     // ReprKind::BRep, demanded_tol)`. Priority chain is
-                    // `demanded_tolerance_for_output(template_name, entity)
+                    // `demanded_tolerance_for_realization(template_name, entity)
                     // → active_tolerance_for(entity)`; when both return
                     // `None` no cache entry is written (the helper
                     // preserves historical "no tolerance contract → no
@@ -4419,7 +4419,7 @@ impl Engine {
     ///    emit AFTER their respective constraint check.
     /// 2. **Per-realization demanded tolerance** — computes
     ///    `(template_name, entity) → Option<f64>` via the
-    ///    [`Engine::demanded_tolerance_for_output`] →
+    ///    [`Engine::demanded_tolerance_for_realization`] →
     ///    [`Engine::active_tolerance_for`] priority chain AFTER `check()`.
     ///    Eval preservation (task 3103) ensures the scope survives the
     ///    internal `eval()` round-trip inside `check()`.
@@ -4576,7 +4576,7 @@ impl Engine {
 
         // Task 2874 step-6: precompute per-realization demanded tolerance
         // AFTER `self.check(module)` — eval() now preserves active_purpose_bindings
-        // (task 3103), so the priority chain `demanded_tolerance_for_output →
+        // (task 3103), so the priority chain `demanded_tolerance_for_realization →
         // active_tolerance_for` correctly reads the preserved/re-injected scope.
         // `build_snapshot` does NOT call eval, so its placement (after the
         // constraint check) was already semantically correct.
@@ -6437,7 +6437,7 @@ impl Engine {
     /// per-stage budget, RealizationCache population) on this surface
     /// simultaneously. The single difference vs. `build`: this surface
     /// applies the budget at the `kernel.tessellate(handle, budget)` call
-    /// site (the per-output budgeted tolerance directly drives the
+    /// site (the per-realization budgeted tolerance directly drives the
     /// tessellation precision), whereas `build` applies it at the
     /// realization-cache key.
     pub fn tessellate_realizations(&mut self, module: &CompiledModule) -> TessellateResult {
@@ -6466,7 +6466,7 @@ impl Engine {
 
         // Task 2874 step-6: precompute per-realization demanded tolerance
         // AFTER `self.check(module)` — eval() now preserves active_purpose_bindings
-        // (task 3103), so the priority chain `demanded_tolerance_for_output →
+        // (task 3103), so the priority chain `demanded_tolerance_for_realization →
         // active_tolerance_for` correctly reads the preserved/re-injected scope.
         // Missing keys are treated as `None` by `tessellate_from_values` callers.
         let demanded_tols = self.compute_demanded_tols(module);
@@ -6564,9 +6564,9 @@ impl Engine {
     ///
     /// **Role since task 2874 step-12**: this remains the module-pragma
     /// fallback that the per-realization budget pipeline consults when no
-    /// per-output demanded tolerance exists. The active fallback chain at
+    /// per-realization demanded tolerance exists. The active fallback chain at
     /// the `kernel.tessellate` call site is now:
-    /// `demanded_tolerance_for_output(template_name, entity)` →
+    /// `demanded_tolerance_for_realization(template_name, entity)` →
     /// `active_tolerance_for(entity)` → `effective_tessellation_tolerance(module)`.
     /// The first available entry feeds
     /// [`Self::compute_realization_tolerance_budget`], and the budget is
@@ -6716,9 +6716,10 @@ impl Engine {
     /// `[template_idx][realization_idx]` — zero String clones, zero hashing,
     /// O(1) lookup (task 3227).
     ///
-    /// Resolves each entry via [`Engine::demanded_tolerance_for_output`],
-    /// which folds both an output-level `RepresentationWithin` constraint
-    /// (when `eval_state` is populated) and the active-tolerance contributor
+    /// Resolves each entry via [`Engine::demanded_tolerance_for_realization`],
+    /// which folds both a `RepresentationWithin` bound the template declares
+    /// about itself (when `eval_state` is populated; a bound about another
+    /// structure does not count, task 6189) and the active-tolerance contributor
     /// for the subject entity into a single `Option<f64>` — returning `None`
     /// only when neither contributor is present.  Callers that need the f64
     /// fallback (typically the tessellation-budget computation) chain through
@@ -6735,7 +6736,7 @@ impl Engine {
             .map(|t| {
                 t.realizations
                     .iter()
-                    .map(|r| self.demanded_tolerance_for_output(&t.name, &r.id.entity))
+                    .map(|r| self.demanded_tolerance_for_realization(&t.name, &r.id.entity))
                     .collect()
             })
             .collect()
@@ -6850,7 +6851,7 @@ impl Engine {
     /// step-12 / task 3227 refactor). The slice carries the budgeted tolerance
     /// — the demanded tolerance routed through the dispatcher's per-stage
     /// allocation primitive, with fallback to
-    /// [`Self::effective_tessellation_tolerance`] when no per-output demand
+    /// [`Self::effective_tessellation_tolerance`] when no per-realization demand
     /// exists — that this helper hands to `kernel.tessellate(handle, budget)`.
     /// Both slices are indexed directly by `[t_idx][r_idx]` (task 3297):
     /// the producers (`compute_demanded_tols`, `compute_tessellation_budgets`)
@@ -7646,7 +7647,7 @@ impl Engine {
     ///
     /// **`demanded_tol` + `realization_cache`** (task 2874, step-6 wiring): the
     /// caller pre-computes the demanded tolerance for the realization via
-    /// [`Engine::demanded_tolerance_for_output`] (with fallback to
+    /// [`Engine::demanded_tolerance_for_realization`] (with fallback to
     /// [`Engine::active_tolerance_for`]) and threads it in alongside a mutable
     /// borrow of [`Engine::realization_cache`]. After a fully-successful
     /// realization (the `step_handles[handle_start..].last()` branch that

@@ -158,6 +158,8 @@ fn main() {
         );
         "7.8".to_string()
     });
+    // The one record of the linked SONAME for Rust code: `occt_soname()`.
+    println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");
     let xde_toolkits = NativeDep::Occt.xde_toolkits().iter().map(String::as_str);
     for lib in occt_libs.into_iter().chain(xde_toolkits) {
         // `dylib:+verbatim` passes the literal name to the linker without the

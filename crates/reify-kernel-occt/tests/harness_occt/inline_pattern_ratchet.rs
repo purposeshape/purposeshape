@@ -1385,9 +1385,13 @@ const ROW_IX: HomedRow = HomedRow {
         "query_volume_measurement",
     ],
     receivers: Some(&["ffi::"]),
-    homes: &[("query.rs", "query"), ("query.rs", "volume_measurement")],
+    homes: &[
+        ("query.rs", "query"),
+        ("query.rs", "volume_measurement"),
+        ("query.rs", "bounds"),
+    ],
     baseline: 0,
-    remedy: "answer through query::query / query::volume_measurement",
+    remedy: "answer through query::query / query::volume_measurement / query::bounds",
 };
 
 #[test]

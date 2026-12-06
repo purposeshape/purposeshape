@@ -46,11 +46,34 @@ import std.units
 //   * ArgTypeMismatch, FDMCouponOverride.ex on `coupon_wrong_dim`: Scalar[m]
 //     at Pressure, through the Option.
 //   `shaper_correct` raises nothing. CHOKEPOINT: compile-time struct-ctor field
-//   conformance. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   conformance. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   How ε and η (#6922) and ζ (#6941) read their signals instead:
 //   docs/notes/ctor-conformance-flip-leaf-signals.md.
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. Each wrong binding's ctor
+//   ArgTypeMismatch (mass, target_frequency, line_width, ex)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension a wrong binding: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * ε, MassProperties.mass:
+//       crates/reify-eval/tests/harness_dynamics/dynamics_reader_dimensions.rs
+//         ::mass_properties_reader_rejects_a_wrong_dimension_field
+//   * η, AsPrintedOptions.line_width and FDMCouponOverride.ex:
+//       crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs
+//         ::as_printed_trampoline_rejects_a_bare_line_width
+//       crates/reify-eval/tests/harness_fea_solver_e2e/as_printed_trampoline.rs
+//         ::as_printed_trampoline_rejects_a_length_coupon_modulus
+//   * ζ, ZVShaper.target_frequency:
+//       crates/reify-eval/tests/input_shape_tots_compute_node.rs
+//         ::impulse_shapers_refuse_an_angular_velocity_target_frequency
 
 structure def DcrReaderCtorDimensionSilent {
     let mass_wrong_dim   = MassProperties(mass: 2m, com: point3(0mm, 0mm, 0mm))

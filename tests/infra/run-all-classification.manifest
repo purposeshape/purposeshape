@@ -164,6 +164,7 @@ test_jcodemunch_index_reify.sh pool
 test_jcodemunch_index_units.sh pool
 test_jobserver_acceptance.sh pool
 test_jobserver_balancer.sh pool
+test_jobserver_balancer_units.sh pool
 test_jobserver_canary.sh pool
 test_jobserver_role_fifo.sh pool
 test_jobserver_tuning_harness.sh pool
@@ -269,6 +270,7 @@ test_run_all_member_lifetime.sh pool
 test_run_all_member_tmpdir.sh pool
 test_run_all_phase_log.sh pool
 test_run_all_pool_lock_host_global.sh pool
+test_run_all_spawn_order.sh pool
 test_run_all_tiering.sh pool
 test_run_all_timing.sh pool
 test_run_gui_scripts.sh pool
@@ -281,6 +283,7 @@ test_seed_depinfo_relocation.sh pool
 test_seed_warm_base_initial.sh pool
 test_seed_warm_lane.sh pool
 test_seed_warm_lane_canon_stamp.sh pool
+test_setup_dev_jobserver_units.sh pool
 test_setup_dev_no_ldconfig.sh pool
 test_setup_worktree_debug_port.sh pool
 test_sidecar_typecheck_test_path.sh pool

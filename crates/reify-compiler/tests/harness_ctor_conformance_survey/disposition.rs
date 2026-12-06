@@ -129,18 +129,16 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 ///
 /// Every site below is a committed RED before-image for another PRD, and the
 /// conformance violation IS the fixture's content. Each listed fixture's header
-/// records its post-δ state. The `dcr_*` files record, SHA-stamped, that they
-/// evaluated clean at decompose, then a POST-δ block names THIS chokepoint as
-/// the source of their current exit 1.
-/// How each owning leaf reads its signal instead is recorded once, in
-/// `docs/notes/ctor-conformance-flip-leaf-signals.md`.
-/// Every reader gate those files were written for has landed (#6922, #6941) and
-/// reads its signal below the compiler, so what is left is the deliberately
-/// wrong spelling itself: dimension it and the defect the file pins is gone.
-/// #8008 owns deciding each entry's permanent disposition.
+/// records its post-δ state.
 ///
 /// So these are NOT un-migrated call sites that nobody got around to. That
 /// distinction is the entire reason this table carries a `why` column.
+///
+/// The dimension-checked-readers `dcr_*` before-images sat here until their
+/// reader gates read their signals below the compiler. Each wrong-dimension
+/// site was then reclassified by #8008 as an intended rejection, and lives in
+/// [`CTOR_CONFORMANCE_REJECTION_FIXTURES`]: dimension one and the defect its
+/// file pins is gone, so nobody will ever retire them.
 ///
 /// # This is a γ RULING, recorded where it can be checked
 ///
@@ -160,12 +158,7 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 /// `generate_ctor_conformance_corpus_survey`, which reports a stale entry and
 /// an unexplained site as two different defects.
 ///
-/// The `why` column's Greek leaf labels are
-/// `docs/prds/v0_6/dimension-checked-readers.md`'s, kept alongside the `#NNNN`
-/// cite so the attribution stays legible if those cluster tasks are re-split:
-/// γ1/ε/η are #6922, γ2/β/ζ are #6941. Those cites name the leaf whose reader
-/// gate landed; the owner column names who retires the entry. The `s8_*` rows'
-/// η is S8-η #8898 of
+/// The `s8_*` rows' Greek leaf label η is S8-η #8898 of
 /// `docs/prds/v0_6/builtin-registry-migration-and-interception-classifier.md`.
 ///
 /// # Sibling of `CTOR_CONFORMANCE_MIGRATION_DEBT`, not a merge of it
@@ -184,90 +177,6 @@ fn pinned_clean_files_emit_no_ctor_conformance_diagnostic() {
 /// and a ctor-conformance diagnostic at a different param in the same file is
 /// an unexplained site.
 pub(crate) const CTOR_CONFORMANCE_CORPUS_RESIDUAL: &[(&str, &str, &str, &str)] = &[
-    (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "force",
-        "#8008",
-        "deliberately bare before-image `bare_point = PointLoad(point: \"tip\", force: \
-         5000.0)`: since γ2 #6941 declared PointLoad.force : Force it fails at compile \
-         (#5306 ArgTypeMismatch), on the opposite binding from the pre-γ2 \
-         `dimensioned_point` site",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "force_density",
-        "#8008",
-        "deliberately bare before-image `body_force = BodyForce(body: \"all\", \
-         force_density: -77000.0)`: since γ2 #6941 declared BodyForce.force_density : \
-         ForceDensity it fails at compile (#5306 ArgTypeMismatch)",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
-        "magnitude",
-        "#8008",
-        "deliberately bare before-image `bare_pressure = PressureLoad(magnitude: \
-         1000000.0)`: since γ2 #6941 declared PressureLoad.magnitude : Pressure it fails \
-         at compile (#5306 ArgTypeMismatch)",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_material_dimension_silent.ri",
-        "youngs_modulus",
-        "#8008",
-        "deliberately-wrong before-image `Material(youngs_modulus: 200mm)` (row B4), kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6941 (β), \
-         whose flexure readers reject a LENGTH youngs_modulus as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "ex",
-        "#8008",
-        "deliberately-wrong before-image `FDMCouponOverride(ex: 2mm)`, kept failing at \
-         compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 (η), which \
-         rejects a LENGTH ex as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "line_width",
-        "#8008",
-        "deliberately-wrong before-image `AsPrintedOptions(line_width: 0.4)`, kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 \
-         (η), which rejects a bare line_width as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "mass",
-        "#8008",
-        "deliberately-wrong before-image `MassProperties(mass: 2m)`, kept failing at \
-         compile (#5306 ArgTypeMismatch); the reader gate landed in #6922 (ε), whose \
-         MassProperties reader rejects a LENGTH mass as DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
-        "target_frequency",
-        "#8008",
-        "deliberately-wrong before-image `ZVShaper(target_frequency: 50rad/s)`, kept \
-         failing at compile (#5306 ArgTypeMismatch); the reader gate landed in #6941 (ζ), \
-         whose shaper reader rejects an ANGULAR_VELOCITY target_frequency as \
-         DimensionedArgRejected",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_shaper_frequency_dimension_silent.ri",
-        "target_frequency",
-        "#8008",
-        "deliberately-wrong before-image `shaper_rads = ZVShaper(target_frequency: \
-         50rad/s)` consumed via input_shape, kept failing at compile (#5306 \
-         ArgTypeMismatch); the reader gate landed in #6941 (ζ), which refuses it as \
-         DimensionedArgRejected below the compiler",
-    ),
-    (
-        "tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri",
-        "yield_stress",
-        "#8008",
-        "deliberately-wrong before-image `Steel_AISI_1045(yield_stress: some(310mm))` \
-         (row B5), kept failing at compile (#5306 ArgTypeMismatch); the reader gate \
-         landed in #6941 (β), whose flexure readers reject a LENGTH yield_stress as \
-         DimensionedArgRejected",
-    ),
     (
         "tests/prd-gate/fixtures/s8_geometry_ctor_conformance_inline.ri",
         "len",
@@ -396,8 +305,10 @@ const REJECTION_PROBE_SET_REL: &str = "tests/prd-gate/struct-ctor-conformance-pr
 
 /// Sites whose ctor-conformance violation IS the deliverable: committed
 /// rejection fixtures — δ's (#5306) struct-ctor PRD §7 boundary rows, other
-/// PRDs' rejection-observed fixtures, and release-note migration before-images —
-/// each asserted to reject by a `check` probe in [`REJECTION_PROBE_SET_REL`].
+/// PRDs' rejection-observed fixtures, release-note migration before-images, and
+/// a reader PRD's wrong-dimension before-images whose reader signal moved below
+/// the compiler — each asserted to reject by a `check` probe in
+/// [`REJECTION_PROBE_SET_REL`].
 ///
 /// Each entry is `(repo-relative file, param or `None`, why)`. The param is the
 /// one [`SurveySite::field`] recovers, taken off the generator's MEASURED panic
@@ -424,7 +335,10 @@ const REJECTION_PROBE_SET_REL: &str = "tests/prd-gate/struct-ctor-conformance-pr
 /// [`REJECTION_PROBE_SET_REL`] that asserts `reify check` rejects it
 /// (`every_rejection_fixture_is_asserted_by_a_committed_cli_probe`), so a file
 /// can be declared an intended rejection only while a committed gate
-/// independently asserts that it DOES reject.
+/// independently asserts that it DOES reject. That guard is per file, so each
+/// entry must also still claim a live site of its own
+/// (`ctor_conformance_rejection_fixtures_are_all_live`): an entry cannot outlive
+/// its site behind a sibling site's probe.
 const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
     (
         "crates/reify-cli/tests/fixtures/joint_direction_axis_rejections.ri",
@@ -443,6 +357,119 @@ const CTOR_CONFORMANCE_REJECTION_FIXTURES: &[(&str, Option<&str>, &str)] = &[
          bt14-pose-at-at-rejected / bt14-pose-at-pointmass-rejected): a coordinate pose at a \
          Point3<Length> field is rejected by the param type; asserted to exit 1 by the `check` \
          probe for this file in tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("force"),
+        "dimension-checked-readers γ2/γ3, row B2's `.ri` spelling \
+         (docs/prds/v0_6/dimension-checked-readers.md): the deliberately bare PointLoad force of \
+         `bare_point` (`5000.0` at `force : Force`), a ctor ArgTypeMismatch since #5306, kept \
+         bare on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("force_density"),
+        "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare BodyForce force density of `body_force` (`-77000.0` at \
+         `force_density : ForceDensity`), a ctor ArgTypeMismatch since #5306, kept bare on purpose \
+         because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri",
+        Some("magnitude"),
+        "dimension-checked-readers γ2 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare PressureLoad magnitude of `bare_pressure` (`1000000.0` at `magnitude : \
+         Pressure`), a ctor ArgTypeMismatch since #5306, kept bare on purpose because dimensioning \
+         it erases the defect (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the \
+         leaf's own signal is named once, in this fixture's PERMANENT COMPILE-TIME REJECTION \
+         FIXTURE header block; reclassified by task 8008; asserted to exit 1 by the `check` probe \
+         for this site in tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_material_dimension_silent.ri",
+        Some("youngs_modulus"),
+        "dimension-checked-readers β, row B4 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `Material(youngs_modulus: 200mm)`, a ctor ArgTypeMismatch since #5306, \
+         kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("ex"),
+        "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `FDMCouponOverride(ex: 2mm)`, a ctor ArgTypeMismatch since #5306, kept \
+         wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("line_width"),
+        "dimension-checked-readers η (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately bare `AsPrintedOptions(line_width: 0.4)`, a ctor ArgTypeMismatch since \
+         #5306, kept bare on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("mass"),
+        "dimension-checked-readers ε (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `MassProperties(mass: 2m)`, a ctor ArgTypeMismatch since #5306, kept \
+         wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri",
+        Some("target_frequency"),
+        "dimension-checked-readers ζ (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `ZVShaper(target_frequency: 50rad/s)`, a ctor ArgTypeMismatch since \
+         #5306, kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_shaper_frequency_dimension_silent.ri",
+        Some("target_frequency"),
+        "dimension-checked-readers ζ (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `shaper_rads = ZVShaper(target_frequency: 50rad/s)` consumed via \
+         `input_shape(profile, shaper_rads)`, a ctor ArgTypeMismatch since #5306, kept wrong on \
+         purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
+    ),
+    (
+        "tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri",
+        Some("yield_stress"),
+        "dimension-checked-readers β, row B5 (docs/prds/v0_6/dimension-checked-readers.md): the \
+         deliberately wrong `Steel_AISI_1045(yield_stress: some(310mm))`, a ctor ArgTypeMismatch \
+         since #5306, kept wrong on purpose because dimensioning it erases the defect \
+         (docs/notes/ctor-conformance-flip-leaf-signals.md rule 2); the leaf's own signal is \
+         named once, in this fixture's PERMANENT COMPILE-TIME REJECTION FIXTURE header block; \
+         reclassified by task 8008; asserted to exit 1 by the `check` probe for this site in \
+         tests/prd-gate/struct-ctor-conformance-probe-set.json",
     ),
     (
         "tests/prd-gate/fixtures/direction_b06_revolute_axis_rejected.ri",
@@ -1541,9 +1568,10 @@ fn ctor_conformance_corpus_residual_is_disjoint_from_migration_debt() {
 //
 // δ's five were the table's FIRST members, not its only ones. Any committed
 // fixture whose violation is its own deliverable belongs here on the same terms
-// — another PRD's rejection-observed fixture, or a release note's migration
-// before-image — and each is backed the same way, by a `check` probe in the
-// same probe-set.
+// — another PRD's rejection-observed fixture, a release note's migration
+// before-image, or a reader PRD's wrong-dimension before-image whose reader
+// signal moved below the compiler — and each is backed the same way, by a
+// `check` probe in the same probe-set.
 
 /// The first [`CTOR_CONFORMANCE_REJECTION_FIXTURES`] entry that carries a param,
 /// or `None` when the table holds none.
@@ -1800,6 +1828,69 @@ fn every_rejection_fixture_is_asserted_by_a_committed_cli_probe() {
     );
 }
 
+/// Expiry guard, GATE-RESIDENT and per SITE: every
+/// [`CTOR_CONFORMANCE_REJECTION_FIXTURES`] entry must still name a live site
+/// that [`disposition_of`] resolves to [`Disposition::IntendedRejection`].
+///
+/// [`every_rejection_fixture_is_asserted_by_a_committed_cli_probe`] is per FILE.
+/// A file with several entries stays watched while ANY of its rejecting probes
+/// survives, so it cannot see one of those sites dimensioned, renamed or
+/// deleted, and nothing ties an entry to the probe for its own site. This test
+/// matches the same `(file, param)` pair the resolver does, the `None`-param
+/// arity entry included, so an entry that outlives its site reds here BY NAME
+/// at gate cadence, independent of the probe-set and of the `#[ignore]`d
+/// generator.
+///
+/// Cost and `partial` tolerance are as for
+/// [`ctor_conformance_corpus_residual_entries_are_all_live`]: each distinct file
+/// is compiled once, and a file in [`SurveyRun::partial`] is tolerated for the
+/// reason given there.
+#[test]
+fn ctor_conformance_rejection_fixtures_are_all_live() {
+    let mut corpus: Vec<String> = CTOR_CONFORMANCE_REJECTION_FIXTURES
+        .iter()
+        .map(|(path, _, _)| (*path).to_owned())
+        .collect();
+    corpus.sort();
+    corpus.dedup();
+    let run = survey_corpus(workspace_root(), &corpus);
+
+    assert!(
+        run.not_surveyed.is_empty(),
+        "every file named by CTOR_CONFORMANCE_REJECTION_FIXTURES must reach the compile \
+         phase, else its entries cannot be checked at all; unreachable: {:?}\n\n\
+         A read or parse failure here means the fixture was moved, renamed or broken, \
+         NOT that its rejection was retired.",
+        run.not_surveyed,
+    );
+
+    let stale: Vec<String> = CTOR_CONFORMANCE_REJECTION_FIXTURES
+        .iter()
+        .filter(|(path, param, _)| {
+            !run.sites.iter().any(|s| {
+                s.file == *path
+                    && s.field.as_deref() == *param
+                    && matches!(disposition_of(s), Disposition::IntendedRejection)
+            })
+        })
+        .map(|(path, param, _)| format!("  {path} :: param {param:?}"))
+        .collect();
+
+    assert!(
+        stale.is_empty(),
+        "CTOR_CONFORMANCE_REJECTION_FIXTURES has {} stale entry/entries — each claims no \
+         live site:\n{}\n\n\
+         An entry says `reify check` rejects this site ON PURPOSE. If the site was \
+         deliberately changed, delete the entry AND the `check` probe for that site in \
+         {REJECTION_PROBE_SET_REL}, in the same diff. If it was not, the fixture lost the \
+         violation it exists to pin: restore it. Many entries going stale at once is \
+         instead the param-extraction or CTOR_CONFORMANCE_SITE_SEVERITY drift that \
+         ctor_conformance_corpus_residual_entries_are_all_live describes.",
+        stale.len(),
+        stale.join("\n"),
+    );
+}
+
 /// Every [`CTOR_CONFORMANCE_CORPUS_RESIDUAL`] entry says WHY it is deferred.
 ///
 /// The owner cite says who retires the site; the `why` says what would break if
@@ -1842,13 +1933,14 @@ fn ctor_conformance_corpus_residual_entries_say_why() {
 ///
 /// # `partial` is tolerated here, unlike the clean pin
 ///
-/// These files are RED before-images, and since δ (#5306) the `dcr_*` files carry
-/// Error-severity diagnostics TODAY (their POST-δ headers say so) — a partially
-/// compiled member still contributes its ctor sites. No vacuity follows: this
-/// assertion needs the sites to be PRESENT, so a file that stops contributing them
-/// turns its entries stale and reds this test BY NAME. `not_surveyed` is still
-/// asserted, not because it could hide a pass, but because "this fixture no longer
-/// parses" and "this site was retired" want opposite fixes.
+/// A file lands in [`SurveyRun::partial`] only when an Error other than its
+/// ctor-conformance sites fires (that field's doc defines the bucket), and such a
+/// file may contribute fewer sites. No vacuity follows: this assertion needs the
+/// sites to be PRESENT, so a site that stops being collected, for whatever
+/// reason, turns its entry stale and reds this test BY NAME.
+/// `not_surveyed` is still asserted, not because it could hide a pass, but
+/// because "this fixture no longer parses" and "this site was retired" want
+/// opposite fixes.
 #[test]
 fn ctor_conformance_corpus_residual_entries_are_all_live() {
     let mut corpus: Vec<String> = CTOR_CONFORMANCE_CORPUS_RESIDUAL
