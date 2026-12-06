@@ -655,37 +655,6 @@ pub(crate) fn eigensolve_modal(
     }
 }
 
-/// Core free-vibration FEA eigensolve over a prebuilt [`ModalMesh`]: a thin
-/// composition of [`assemble_modal_km`] (assemble `K` + consistent `M` — the
-/// expensive, BC-/`n_modes`-independent step the task-κ warm-state cache reuses)
-/// and [`eigensolve_modal`] (free-DOF projection + generalized eigensolve +
-/// scatter-back).
-///
-/// Splitting the two lets the trampoline cache the assembled `(K, M)` across
-/// calls that differ only in `n_modes`/BCs (task κ); callers with no cache — the
-/// unit tests, and any non-caching path — compose them here and get behaviour
-/// bit-identical to the pre-split `solve_modal_core`. See [`assemble_modal_km`]
-/// for the P1/P2 assembly and [`eigensolve_modal`] for the `reference_direction`
-/// / free-DOF-subspace semantics.
-///
-/// `#[allow(dead_code)]`: since task κ the production trampoline composes
-/// [`assemble_modal_km`] + [`eigensolve_modal`] directly (to thread the cache
-/// between them), so this convenience wrapper is exercised only by the
-/// `modal_ops` unit tests (which assert the composed path stays bit-identical).
-#[allow(dead_code)]
-// G-allow: modal::free_vibration ComputeFn pipeline (task #4066, done) — composed assemble+eigensolve wrapper reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Exercised by the modal_ops unit tests.
-pub(crate) fn solve_modal_core(
-    mesh: ModalMesh<'_>,
-    density: f64,
-    material: &IsotropicElastic,
-    reference_direction: [f64; 3],
-    bcs: &[DirichletBc],
-    eigen_opts: &EigenSolverOptions,
-) -> ModalCoreResult {
-    let assembly = assemble_modal_km(mesh, density, material);
-    eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
-}
-
 /// Promote a P1 [`BeamMesh`] to a P2 (10-node) tet mesh by inserting
 /// edge-midpoint nodes, returning the promoted `(nodes, tets)`.
 ///
