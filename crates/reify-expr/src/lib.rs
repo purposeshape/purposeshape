@@ -5317,12 +5317,18 @@ pub(crate) fn eval_ne(lv: &Value, rv: &Value) -> Value {
 
 /// The language's verdict on the comparison `lv op rv` for the six comparison
 /// ops (`==` `!=` `<` `<=` `>` `>=`), `None` for any other op: the one
-/// comparison table, which `eval_binop` routes through. Public so the
-/// DimensionalSolver's acceptance calls the checker's own verdict, as it
-/// calls [`eval_eq`] for equality rows (#6653), instead of re-deriving the
-/// dimension and Enum dispatch.
+/// comparison table. An Undef operand has no verdict, so every caller
+/// (`eval_binop`, the DimensionalSolver's acceptance, the dual path) shares
+/// that guard. Public so the DimensionalSolver's acceptance calls the
+/// checker's own verdict instead of re-deriving the dimension and Enum
+/// dispatch.
 pub fn eval_comparison(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
     let verdict = match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            if lv.is_undef() || rv.is_undef() =>
+        {
+            Value::Undef
+        }
         BinOp::Eq => eval_eq(lv, rv),
         BinOp::Ne => eval_ne(lv, rv),
         BinOp::Lt => eval_cmp(lv, rv, |a, b| a < b),
