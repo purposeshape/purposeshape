@@ -1313,57 +1313,62 @@ mod tests {
         }))
     }
 
-    /// Build a minimal ShellExtractionResult-shaped Value with known face/edge
-    /// records for testing fold_mid_surface_attributes_into_table.
-    ///
-    /// Uses `Value::Feature` (not `Value::String`) to match the production
-    /// shape after task #4809 step-4.
+    /// A mid-surface naming record of `role`, as the producer assigns them:
+    /// no user label and no modification history.
+    fn mid_surface_attribute(
+        feature_id: FeatureId,
+        role: Role,
+        local_index: u32,
+    ) -> TopologyAttribute {
+        TopologyAttribute {
+            feature_id,
+            role,
+            local_index,
+            user_label: None,
+            mod_history: vec![],
+        }
+    }
+
+    /// The encoding of a result with an empty mesh and segmentation (which
+    /// `ShellExtractionResult::new` admits) carrying the given face and edge
+    /// records, each a `(feature_id, local_index)` pair.
     fn make_result_value(face_records: &[(&str, u32)], edges: &[(&str, u32)]) -> Value {
-        let face_records_val = Value::List(
-            face_records
+        let attribute = |&(feature_id, local_index): &(&str, u32), role| {
+            let feature_id = feature_id
+                .parse::<FeatureId>()
+                .expect("test fixture feature_id must be a valid FeatureId");
+            mid_surface_attribute(feature_id, role, local_index)
+        };
+        let naming = MidSurfaceAttributes {
+            face_records: face_records
                 .iter()
-                .map(|(fid, li)| {
-                    let mut rf = PersistentMap::default();
-                    rf.insert(
-                        "feature_id".to_string(),
-                        Value::Feature(
-                            fid.parse::<FeatureId>()
-                                .expect("test fixture feature_id must be a valid FeatureId"),
-                        ),
-                    );
-                    rf.insert("local_index".to_string(), Value::Int(*li as i64));
-                    si("MidSurfaceFaceRecord", rf)
-                })
-                .collect::<Vec<_>>(),
-        );
-        let edges_val = Value::List(
-            edges
+                .map(|record| attribute(record, Role::MidSurfaceFace))
+                .collect(),
+            edges: edges
                 .iter()
-                .map(|(fid, li)| {
-                    let mut ef = PersistentMap::default();
-                    ef.insert(
-                        "feature_id".to_string(),
-                        Value::Feature(
-                            fid.parse::<FeatureId>()
-                                .expect("test fixture feature_id must be a valid FeatureId"),
-                        ),
-                    );
-                    ef.insert("local_index".to_string(), Value::Int(*li as i64));
-                    si("MidSurfaceEdgeRecord", ef)
+                .map(|record| MidSurfaceEdgeRecord {
+                    attribute: attribute(record, Role::MidSurfaceEdge),
+                    region_pair: (0, 0),
                 })
-                .collect::<Vec<_>>(),
-        );
-        let mut naming_fields = PersistentMap::default();
-        naming_fields.insert(
-            "face_count".to_string(),
-            Value::Int(face_records.len() as i64),
-        );
-        naming_fields.insert("edge_count".to_string(), Value::Int(edges.len() as i64));
-        naming_fields.insert("face_records".to_string(), face_records_val);
-        naming_fields.insert("edges".to_string(), edges_val);
-        let mut outer_fields = PersistentMap::default();
-        outer_fields.insert("naming".to_string(), si("MidSurfaceAttributes", naming_fields));
-        si("ShellExtractionResult", outer_fields)
+                .collect(),
+        };
+        let result = ShellExtractionResult::new(
+            MidSurfaceMesh {
+                vertices: vec![],
+                triangles: vec![],
+                thickness: vec![],
+            },
+            SegmentationResult {
+                regions: vec![],
+                vertex_labels: vec![],
+                triangle_labels: vec![],
+            },
+            naming,
+            0,
+            vec![],
+        )
+        .expect("an empty mesh satisfies the length invariant");
+        shell_extraction_result_to_value(&result)
     }
 
     /// step-3: fold_mid_surface_attributes_into_table populates one
@@ -1510,23 +1515,27 @@ mod tests {
             .expect("one thickness per vertex")
     }
 
-    /// Rebuild `value` with the field at `path` (outermost key first)
-    /// replaced by `replacement`, keeping every other field and each level's
-    /// type name.
-    fn with_field_replaced(value: &Value, path: &[&str], replacement: Value) -> Value {
+    /// Rebuild `value` with the field at `path` (outermost key first) replaced
+    /// by `map` of its old content, keeping every other field and each
+    /// level's type name.
+    fn with_field_mapped(value: &Value, path: &[&str], map: impl FnOnce(&Value) -> Value) -> Value {
         let Value::StructureInstance(data) = value else {
-            panic!("with_field_replaced: not a StructureInstance: {value:?}");
+            panic!("with_field_mapped: not a StructureInstance: {value:?}");
         };
         let (key, rest) = path.split_first().expect("path must name a field");
+        let old_field = data.fields.get(*key).expect("path segment must exist");
         let new_field = if rest.is_empty() {
-            replacement
+            map(old_field)
         } else {
-            let inner = data.fields.get(*key).expect("path segment must exist");
-            with_field_replaced(inner, rest, replacement)
+            with_field_mapped(old_field, rest, map)
         };
         let mut data = (**data).clone();
         data.fields.insert((*key).to_string(), new_field);
         Value::StructureInstance(Box::new(data))
+    }
+
+    fn with_field_replaced(value: &Value, path: &[&str], replacement: Value) -> Value {
+        with_field_mapped(value, path, |_| replacement)
     }
 
     /// Replace the field at `path` in the encoding of `fully_populated_result()`.
@@ -1623,13 +1632,7 @@ mod tests {
             vertex_labels: vec![0, 0, 0],
             triangle_labels: vec![0],
         };
-        let attribute = |role| TopologyAttribute {
-            feature_id: feature_id.clone(),
-            role,
-            local_index: 0,
-            user_label: None,
-            mod_history: vec![],
-        };
+        let attribute = |role| mid_surface_attribute(feature_id.clone(), role, 0);
         let naming = MidSurfaceAttributes {
             face_records: vec![attribute(Role::MidSurfaceFace)],
             edges: vec![MidSurfaceEdgeRecord {
@@ -1640,6 +1643,66 @@ mod tests {
         let result = ShellExtractionResult::new(mid_surface, segmentation, naming, 0, vec![])
             .expect("one thickness per vertex");
         shell_extraction_result_to_value(&result)
+    }
+
+    /// The table holds exactly what the result carries, whole attributes
+    /// included: a face record's `user_label` and `mod_history` are not
+    /// reset to the producer defaults.
+    #[test]
+    fn fold_records_each_naming_record_of_the_result_verbatim() {
+        let result = fully_populated_result();
+        let mut table = TopologyAttributeTable::default();
+
+        fold_mid_surface_attributes_into_table(
+            &mut table,
+            &shell_extraction_result_to_value(&result),
+        );
+
+        let recorded = |role: Role| -> Vec<TopologyAttribute> {
+            table
+                .iter()
+                .filter(|(_, attribute)| attribute.role == role)
+                .map(|(_, attribute)| attribute.clone())
+                .collect()
+        };
+        let edge_attributes: Vec<TopologyAttribute> = result
+            .naming
+            .edges
+            .iter()
+            .map(|edge| edge.attribute.clone())
+            .collect();
+        assert_eq!(recorded(Role::MidSurfaceFace), result.naming.face_records);
+        assert_eq!(recorded(Role::MidSurfaceEdge), edge_attributes);
+    }
+
+    /// A `Value` the codec rejects folds nothing, even where its naming
+    /// section is intact.
+    #[test]
+    fn fold_records_nothing_for_a_value_the_codec_rejects() {
+        let unknown_classification = Value::Enum {
+            type_name: "RegionClassification".to_string(),
+            variant: "NoSuchClassification".to_string(),
+            payload: vec![],
+        };
+        let rejected = with_field_mapped(
+            &shell_extraction_result_to_value(&fully_populated_result()),
+            &["segmentation", "regions"],
+            |regions| {
+                let Value::List(regions) = regions else {
+                    panic!("the encoded regions are a List: {regions:?}");
+                };
+                let mut regions = regions.clone();
+                regions[0] =
+                    with_field_replaced(&regions[0], &["classification"], unknown_classification);
+                Value::List(regions)
+            },
+        );
+        let mut table = TopologyAttributeTable::default();
+
+        fold_mid_surface_attributes_into_table(&mut table, &rejected);
+
+        assert!(value_to_shell_extraction_result(&rejected).is_none());
+        assert!(table.is_empty(), "folded {} entries", table.len());
     }
 
     /// Both consumers must accept a structured `Value::Feature` `feature_id`
