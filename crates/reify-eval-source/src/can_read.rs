@@ -13,9 +13,10 @@
 //! counts all it reads as read inside the instance whose text it is: an
 //! argument is its writer's, so an instance it makes never counts for the
 //! instance receiving it (Leo's ruling of 2026-12-01); a parameter's default
-//! is its own definition's text. What a reference does not see into, a
-//! binder, a forall block's element, a structural query, the instance
-//! itself, is read whole.
+//! is its own definition's text, and runs only when no argument replaces it,
+//! so it reads the parameter's cell and never the argument that may give it.
+//! What a reference does not see into, a binder, a forall block's element, a
+//! structural query, the instance itself, is read whole.
 
 use std::collections::{HashMap, HashSet};
 
@@ -351,7 +352,11 @@ impl<'d> Pass<'d> {
             &mut Vec::new(),
             &mut |member, enclosing| {
                 if let Some(name) = &member.name {
-                    let mut read = Readable::of_member(name, member.parameter);
+                    let mut read = if member.parameter {
+                        Readable::of_parameter(name)
+                    } else {
+                        Readable::of_cell(name)
+                    };
                     read.absorb(
                         &self.units_read(frame, enclosing.iter().copied().chain(own_units(member))),
                     );
@@ -406,10 +411,8 @@ impl<'d> Pass<'d> {
             for unit in own_units(member) {
                 if frame.units.get(unit).may_make_instances() {
                     inside.absorb(&self.units_read(frame, [unit]));
-                    // A parameter's default runs only when no argument
-                    // replaces it, and what an argument makes is its writer's.
                     if let Some(name) = member.name.as_ref().filter(|_| frame.writer.is_none()) {
-                        inside.absorb(&Readable::of_member(name, false));
+                        inside.absorb(&Readable::of_cell(name));
                     }
                 }
             }
@@ -520,7 +523,7 @@ impl<'d> Pass<'d> {
         for name in &read.writer {
             match closures.members.get(name) {
                 Some(member) => lifted.absorb(member),
-                None => lifted.absorb(&Readable::of_member(name, false)),
+                None => lifted.absorb(&Readable::of_cell(name)),
             };
         }
         if let Some(given) = closures.given.get(holder) {
@@ -533,7 +536,7 @@ impl<'d> Pass<'d> {
         if !read.parameters.is_empty() || !read.cells.is_empty() {
             match closures.members.get(&holder.sub) {
                 Some(sub) => lifted.absorb(sub),
-                None => lifted.absorb(&Readable::of_member(&holder.sub, false)),
+                None => lifted.absorb(&Readable::of_cell(&holder.sub)),
             };
         }
         lifted

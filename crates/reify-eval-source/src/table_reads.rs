@@ -28,11 +28,13 @@ pub struct TableReads {
 /// cells, its subs' arguments, and units that may make instances.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Readable {
-    /// The instance's parameters it can read: those an argument may give.
+    /// The instance's parameters whose arguments it can read: those an
+    /// argument may give.
     pub parameters: Names,
     /// The instance's members it can read, its parameters included: a cell,
     /// or a sub or a collection it reads into, by the first step from the
-    /// instance.
+    /// instance. A parameter read as a cell alone, never through what an
+    /// argument gives it, is here and not in `parameters`.
     pub cells: Names,
     /// The names of the scope that wrote the braces the table is written in;
     /// empty for a definition's table.
@@ -40,13 +42,19 @@ pub struct Readable {
 }
 
 impl Readable {
-    /// A read of the instance's member `name`, a parameter or not.
-    pub(crate) fn of_member(name: &PathName, parameter: bool) -> Self {
+    /// A read of the instance's member `name` as a cell, never of what an
+    /// argument gives it.
+    pub(crate) fn of_cell(name: &PathName) -> Self {
         let mut read = Readable::default();
         read.cells.insert(name);
-        if parameter {
-            read.parameters.insert(name);
-        }
+        read
+    }
+
+    /// A read of the instance's parameter `name`: of its cell, and of the
+    /// argument that may give it.
+    pub(crate) fn of_parameter(name: &PathName) -> Self {
+        let mut read = Readable::of_cell(name);
+        read.parameters.insert(name);
         read
     }
 
