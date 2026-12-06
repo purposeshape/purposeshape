@@ -404,6 +404,48 @@ fn awkward_product_names_are_representable() {
 }
 
 #[test]
+fn a_part_named_with_a_c1_control_generates_and_parses() {
+    let mut fixture: Fixture = small();
+    let bracket = pref("Bracket\u{96}A", 1);
+    fixture.components_mut("Container").push(component(
+        bracket.clone(),
+        "Bracket-1",
+        crate::fixture_trees::IDENTITY,
+        [0.5, 0.5, 0.0],
+    ));
+    fixture.products.push(part(&bracket.name, 1, 1));
+    fixture
+        .part_aabbs
+        .insert(bracket.clone(), aabb([0.02, 0.02, 0.01]));
+
+    let text = fixture
+        .generate(None, REGENERATED_AT)
+        .expect("a C1 control in a part name generates")
+        .text;
+    let expected = format!(
+        "param geometry : Solid = step_solid(\"../vendor/container.step\", \
+         \"Bracket%C2%96A#1\", \"{}\")",
+        hex()
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == expected),
+        "no `{expected}` line in the generated text:\n{text}"
+    );
+    let parsed = reify_syntax::parse(&text, module_key());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let module = GeneratedModule::parse(&text).expect("the generated module reads back");
+    assert!(
+        module
+            .identity()
+            .products
+            .iter()
+            .any(|record| record.product.name == bracket.name && record.product.dedupe == 1),
+        "{:#?}",
+        module.identity().products
+    );
+}
+
+#[test]
 fn a_source_path_a_string_literal_cannot_carry_is_rejected() {
     for source in ["../vendor/{container}.step", "../vendor/\"container\".step"] {
         let error = small()

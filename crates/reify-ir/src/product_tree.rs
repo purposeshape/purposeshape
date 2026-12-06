@@ -535,6 +535,9 @@ mod tests {
             (pref("del\u{7f}", 1), "del%7F#1"),
             (pref("Gehäuse", 1), "Gehäuse#1"),
             (pref("", 1), "#1"),
+            (pref("Bracket\u{96}A", 1), "Bracket%C2%96A#1"),
+            (pref("nel\u{85}", 1), "nel%C2%85#1"),
+            (pref("\u{9f}", 1), "%C2%9F#1"),
         ]
     }
 
@@ -552,6 +555,28 @@ mod tests {
                 ProductRef::from_address(address),
                 Ok(product),
                 "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_address_is_carried_by_a_string_literal_and_decodes_back() {
+        let characters = (0..=0xFFFF)
+            .filter_map(char::from_u32)
+            .chain(['\u{10000}', '\u{10FFFF}']);
+        for character in characters {
+            let code_point = u32::from(character);
+            let product = pref(&format!("a{character}b"), 2);
+            let address = product.address();
+            assert_eq!(
+                crate::first_unrepresentable_char(&address),
+                None,
+                "{character:?} (U+{code_point:04X}): address {address:?} is not a string literal"
+            );
+            assert_eq!(
+                ProductRef::from_address(&address),
+                Ok(product),
+                "{character:?} (U+{code_point:04X}): address {address:?} does not decode back"
             );
         }
     }
