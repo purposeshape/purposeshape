@@ -107,3 +107,5 @@ kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/r
 # scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
 # in no heredoc.
 jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
