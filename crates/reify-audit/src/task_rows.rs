@@ -95,10 +95,6 @@ impl StatusSource {
         }
     }
 
-    pub fn is_unavailable(&self) -> bool {
-        matches!(self, StatusSource::Unavailable { .. })
-    }
-
     /// Why there is no census, when there is none.
     pub fn unavailable_cause(&self) -> Option<&str> {
         match self {
@@ -121,7 +117,7 @@ pub enum DbUse {
 /// reports it did not read one. A row that reads no statuses is never
 /// degraded by them.
 pub fn tasks_db_degraded(reads_tasks_db: bool, source: &StatusSource, used: DbUse) -> bool {
-    reads_tasks_db && (source.is_unavailable() || used != DbUse::Read)
+    reads_tasks_db && (source.statuses().is_none() || used != DbUse::Read)
 }
 
 /// Membership test shared by both lanes: `true` when `path` (trailing-slash-

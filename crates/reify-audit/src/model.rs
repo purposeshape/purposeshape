@@ -3,6 +3,7 @@
 use crate::git_ops::GitOps;
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
+use crate::task_rows::StatusSource;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -495,6 +496,7 @@ pub struct AuditContext<'a> {
     git: &'a dyn GitOps,
     jcodemunch: &'a dyn JCodemunchOps,
     task_metadata: HashMap<String, TaskMetadata>,
+    status_source: StatusSource,
     target_task_id: Option<String>,
     now: i64,
 }
@@ -514,6 +516,9 @@ impl<'a> AuditContext<'a> {
             git,
             jcodemunch,
             task_metadata: HashMap::new(),
+            status_source: StatusSource::Unavailable {
+                cause: "no status source was opened for this run".to_string(),
+            },
             target_task_id: None,
             now: system_clock_epoch_seconds(),
         }
@@ -522,6 +527,12 @@ impl<'a> AuditContext<'a> {
     /// The task corpus the detectors examine.
     pub fn with_tasks(mut self, task_metadata: HashMap<String, TaskMetadata>) -> Self {
         self.task_metadata = task_metadata;
+        self
+    }
+
+    /// The run's one handle on task statuses, which the status lanes read.
+    pub fn with_status_source(mut self, status_source: StatusSource) -> Self {
+        self.status_source = status_source;
         self
     }
 
@@ -560,6 +571,12 @@ impl<'a> AuditContext<'a> {
 
     pub fn task_metadata(&self) -> &HashMap<String, TaskMetadata> {
         &self.task_metadata
+    }
+
+    /// The run's task statuses: opened once before any detector runs, and
+    /// `Unavailable` unless a caller supplied a source.
+    pub fn status_source(&self) -> &StatusSource {
+        &self.status_source
     }
 
     /// When `Some`, the periodic-sweep [`p5_phantom_done::check`](crate::p5_phantom_done::check) entry point

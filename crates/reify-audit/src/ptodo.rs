@@ -39,12 +39,11 @@ use crate::ptodo_promise::is_owner_position;
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::{contains_word, is_word_byte};
 use crate::kind::{Kind, PtodoKind, enum_with_all};
-use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
-use rusqlite::OptionalExtension;
-use std::collections::HashSet;
-// §8.4 terminal set and the §6.3 membership test now live in the shared
-// task-DB scaffolding, which the PDCHECK lane reads too.
-use crate::task_rows::{is_terminal_status, path_present_in_tracked};
+use crate::{AuditContext, EvidenceRef, Finding, Severity, TaskMetadata, TrackedFiles};
+use std::collections::{HashMap, HashSet};
+// §8.4 terminal set, the §6.3 membership test and the run's status census
+// live in the shared status-lane scaffolding, which the PDCHECK lane reads too.
+use crate::task_rows::{DbUse, TaskStatuses, is_terminal_status, path_present_in_tracked};
 use std::path::{Path, PathBuf};
 
 // -----------------------------------------------------------------------
@@ -1541,36 +1540,36 @@ pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 /// [`crate::GitOps::rename_target_for_path`]) degrades to the deleted kind, so
 /// the lane never trades one misleading finding for another.
 ///
-/// Task selection, permissive metadata parse and the git memo live in
-/// [`crate::task_rows`], shared with the PDCHECK lane. Fail-soft on DB errors
-/// (propagated as `Err` so the caller's `and_then`-based degradation handles
-/// them alongside the liveness lane).
+/// The tasks considered are the corpus tasks the status census holds in a
+/// non-terminal status ([`TaskStatuses::is_non_terminal`]); a corpus task the
+/// census does not know is skipped. The terminal set and the git memo live in
+/// [`crate::task_rows`], shared with the PDCHECK lane.
 ///
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
 // G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and check() (same module); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
 pub fn resolve_inverse(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
-    tracked: &std::collections::HashSet<String>,
-) -> rusqlite::Result<Vec<Finding>> {
+    tracked: &HashSet<String>,
+) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     let mut history = crate::task_rows::PathHistory::default();
 
-    for (id, metadata) in crate::task_rows::non_terminal_master_tasks(conn)? {
-        let files: Vec<String> = crate::task_rows::metadata_array(&metadata, "files")
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-
-        for path in files {
-            if path_present_in_tracked(&path, tracked) {
+    for task in corpus
+        .values()
+        .filter(|task| statuses.is_non_terminal(&task.task_id))
+    {
+        let id = &task.task_id;
+        for path in &task.files {
+            if path_present_in_tracked(path, tracked) {
                 continue;
             }
             // Path absent from the tracked set — ask git. `None` → the path
             // never existed → presumed to-be-created → pass (no finding).
-            let Some((commit, rename_target)) = history.resolve(git, tracked, &path) else {
+            let Some((commit, rename_target)) = history.resolve(git, tracked, path) else {
                 continue;
             };
             // Did that same commit RENAME the path rather than delete it?
@@ -1620,7 +1619,7 @@ pub fn resolve_inverse(
     // from `tracked` so there is no cross-lane sort key collision.
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
 
-    Ok(out)
+    out
 }
 
 /// The `metadata.files` entry an inverse-lane finding cites: the first entry
@@ -1638,34 +1637,27 @@ fn cited_path(finding: &Finding) -> String {
 
 /// Resolve G-allow OWNER cites for liveness, emitting distinct finding kinds.
 ///
-/// Per `(path, line, owner_cites, text)` input tuple, queries each owner cite
-/// against the master-tag `tasks` table:
+/// Per `(path, line, owner_cites, text)` input tuple, looks each owner cite up
+/// in the run's status census:
 ///
 /// - terminal (`is_terminal_status`) → `g-allow-orphaned` [`Severity::High`]
-/// - absent from DB → `g-allow-unknown-id` [`Severity::Medium`] (fail-soft;
-///   DB-sync race must not hard-fail verify)
+/// - absent from the census → `g-allow-unknown-id` [`Severity::Medium`]
+///   (fail-soft; a task-store sync race must not hard-fail verify)
 /// - live (present and non-terminal) → no finding
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike [`resolve_liveness`]).
 /// Owner semantics require ALL owner cites to be live.
-///
-/// A statement-prepare error is propagated as `Err`; callers degrade fail-soft.
 // G-allow: test-facing pub fn (sole external caller: tests/ptodo.rs + tests/engine_seam_g_allow_cites_live.rs — separate crates that cannot see crate-private items).
 pub fn resolve_g_allow_owner_liveness(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
     cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    let mut stmt =
-        conn.prepare("SELECT status FROM tasks WHERE tag = 'master' AND id = ?1")?;
+) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, line, owner_cites, text) in cited {
         for &id in owner_cites {
-            let status: Option<String> = stmt
-                .query_row(rusqlite::params![id], |row| row.get(0))
-                .optional()?;
-            match status {
-                Some(s) if is_terminal_status(&s) => {
+            match statuses.status(&id.to_string()) {
+                Some(s) if is_terminal_status(s) => {
                     out.push(liveness_finding(
                         path,
                         Severity::High,
@@ -1687,29 +1679,13 @@ pub fn resolve_g_allow_owner_liveness(
             }
         }
     }
-    Ok(out)
-}
-
-/// Parse the `metadata` TEXT column (a JSON string) from the `tasks` table and
-/// return `true` iff the key `"do_not_complete"` is present and set to `true`.
-///
-/// Contract: `NULL` metadata (i.e. `None`) → `false`; malformed JSON → `false`;
-/// key absent → `false`; `"do_not_complete": false` → `false`. Only the
-/// precise structured flag fires — bare `"deferred"` status and
-/// `"do_not_dispatch"` alone are both `false` (avoids false-positives on
-/// genuine paused/human-owned tasks).
-///
-/// Mirrors the `resolve_inverse` serde_json parse pattern (ptodo.rs, near
-/// `SELECT id, status, metadata FROM tasks WHERE tag='master'`).
-fn metadata_do_not_complete(metadata_opt: Option<&str>) -> bool {
-    metadata_opt
-        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-        .and_then(|v| v.get("do_not_complete").and_then(|b| b.as_bool()))
-        .unwrap_or(false)
+    out
 }
 
 /// §8.2/§8.3 liveness resolution: per cited marker, resolve each `#NNNN` id's
-/// status against the task DB and classify.
+/// status against the run's status census and classify. A cite's
+/// `do_not_complete` flag is read from its corpus entry, and is false when the
+/// corpus does not hold the task.
 ///
 /// §8.2 multi-cite rule — "one genuinely-live cite suffices for tracking":
 /// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete. If ANY cite
@@ -1718,56 +1694,31 @@ fn metadata_do_not_complete(metadata_opt: Option<&str>) -> bool {
 /// - present + terminal (done / cancelled) → `orphaned` (High; task η, #4559)
 /// - present + non-terminal + `do_not_complete == true` → `parked-on-anchor`
 ///   (Medium; task ι, #4644): permanently-parked anchor, "parked not promised"
-/// - absent → `unknown-id` (Medium; DB-sync race must not hard-fail verify)
+/// - absent → `unknown-id` (Medium; a task-store sync race must not hard-fail
+///   verify)
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
 /// (see [`Finding::at_line`]).
-///
-/// A statement-prepare error (missing `tasks` table / corrupt DB) is propagated
-/// as `Err` so [`check`] degrades fail-soft (§6.7) instead of panicking.
 // G-allow: test-facing pub fn (mirrors resolve_inverse's pattern). MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its callers are check() (same module) and the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items.
 pub fn resolve_liveness(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    // §6.7 normative (PRD `reify-audit-ptodo-detector.md` line 181, "rows
-    // filtered to `tag='master'`"): the reify task DB uses the single canonical
-    // `master` tag context, so a cite is resolved ONLY there. Consequence — an id
-    // that exists solely under a non-master tag is invisible to this query and
-    // classifies as `unknown-id` (neither tracked nor orphaned); this is the
-    // intended master-only semantics, pinned by the integration test
-    // `liveness::non_master_tag_resolves_as_unknown_id` (tests/ptodo.rs). Should a
-    // multi-tag task DB ever be introduced, revisit this filter alongside §8.2.
-    //
-    // Extend to read `metadata` alongside `status` so the parked-on-anchor lane
-    // (task ι, #4644) can call `metadata_do_not_complete` per cite. The extra
-    // column is nullable — a NULL metadata row decodes to `None`, which
-    // `metadata_do_not_complete(None)` maps to false (no finding).
-    let mut stmt = conn
-        .prepare("SELECT status, metadata FROM tasks WHERE tag = 'master' AND id = ?1")?;
+) -> Vec<Finding> {
     let mut out = Vec::new();
 
     for (path, line, ids, text) in cited {
         // Resolve every cite once; remember each id's (status, dnc) pair.
-        // `status` = None means the id is absent from the DB.
-        // `dnc`    = metadata_do_not_complete flag (false when status is None).
-        let mut resolved: Vec<(u32, Option<String>, bool)> = Vec::with_capacity(ids.len());
+        // `status` = None means the census does not hold the id.
+        // `dnc`    = the corpus entry's do_not_complete (false when absent).
+        let mut resolved: Vec<(u32, Option<&str>, bool)> = Vec::with_capacity(ids.len());
         let mut any_live = false;
         for &id in ids {
-            let row: Option<(String, Option<String>)> = stmt
-                .query_row(rusqlite::params![id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })
-                .optional()?;
-            let (status, dnc) = match row {
-                Some((s, meta)) => {
-                    let dnc = metadata_do_not_complete(meta.as_deref());
-                    (Some(s), dnc)
-                }
-                None => (None, false),
-            };
+            let key = id.to_string();
+            let status = statuses.status(&key);
+            let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
             // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.as_deref().is_some_and(|s| !is_terminal_status(s)) && !dnc {
+            if status.is_some_and(|s| !is_terminal_status(s)) && !dnc {
                 any_live = true;
             }
             resolved.push((id, status, dnc));
@@ -1780,7 +1731,7 @@ pub fn resolve_liveness(
 
         for (id, status, dnc) in resolved {
             let finding = match status {
-                Some(s) if is_terminal_status(&s) => {
+                Some(s) if is_terminal_status(s) => {
                     // Present and terminal → orphaned.
                     // task η (#4559): orphaned is actionable source-marker debt → High.
                     liveness_finding(
@@ -1814,7 +1765,7 @@ pub fn resolve_liveness(
                     // debug/test builds while the release-mode audit sweep continues rather
                     // than aborting every running pattern. Fallback: skip this cite silently
                     // (emitting it as `unknown-id` would be confusing since that kind is
-                    // documented to mean "absent from the DB"; omission is the safer
+                    // documented to mean "absent from the census"; omission is the safer
                     // release-mode degradation).
                     debug_assert!(
                         false,
@@ -1825,8 +1776,8 @@ pub fn resolve_liveness(
                     continue;
                 }
                 // Absent → unknown-id.
-                // Stays Medium: a DB-sync race (freshly-filed cite not yet in tasks.db)
-                // must not hard-fail verify (PRD §8.4 D-unknown-id).
+                // Stays Medium: a sync race (a freshly-filed cite not yet in the
+                // census) must not hard-fail verify (PRD §8.4 D-unknown-id).
                 None => liveness_finding(
                     path,
                     Severity::Medium,
@@ -1839,7 +1790,7 @@ pub fn resolve_liveness(
         }
     }
 
-    Ok(out)
+    out
 }
 
 /// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
@@ -1911,30 +1862,9 @@ pub struct ScanStats {
     pub files_scanned: usize,
     /// [`scan_file`]-classified marker lines across those files.
     pub markers_examined: usize,
-    /// Whether the DB-dependent lanes ran. It exists so the §6.6 ratchet can
-    /// PROVE it ran DB-absent (PRD §19).
-    pub tasks_db: TasksDbMode,
-}
-
-/// Whether [`check_with_stats`] resolved the task DB.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TasksDbMode {
-    /// The §6.7 degrade path fired (the DB is missing, unreadable, or failed to
-    /// resolve), so no DB-dependent lane (β, ζ, G-allow) contributed.
-    #[default]
-    Absent,
-    /// The DB opened and all three DB-dependent lanes resolved.
-    Present,
-}
-
-impl TasksDbMode {
-    /// The token the scan-evidence line carries for this mode.
-    pub const fn as_token(self) -> &'static str {
-        match self {
-            TasksDbMode::Absent => "absent",
-            TasksDbMode::Present => "present",
-        }
-    }
+    /// Whether the status lanes (β, ζ, G-allow) read the run's status census.
+    /// It exists so the §6.6 ratchet can PROVE it ran DB-absent (PRD §19).
+    pub tasks_db: DbUse,
 }
 
 /// PTODO sweep (§5/§8) — see [`check_with_stats`], of which this is the
@@ -1956,18 +1886,18 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 ///
 /// That one pass feeds the structural (α) and liveness (β) lanes:
 /// [`LineClass::Structural`] lines become α structural findings;
-/// [`LineClass::Cited`] markers are resolved against the task DB by β.
+/// [`LineClass::Cited`] markers are resolved against the status census by β.
 /// For `.rs` files, [`scan_g_allow_markers`] additionally collects
 /// `// G-allow:` owner-cite lines for the G-allow owner-cite lane.
 ///
-/// The task DB is opened read-only at [`tasks_db_path`]; when it is absent or
-/// unreadable all three DB-backed lanes (β, ζ, G-allow) degrade together under
-/// the single §6.7 breadcrumb.  `g-allow-orphaned` (a cite to a terminal task)
-/// is a **hard gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO
-/// orphaned (task η #4559).  `g-allow-unknown-id` stays `Severity::Medium`
-/// (DB-sync race — absent cite must not hard-fail verify).  When tasks.db is
-/// absent or unreadable the whole DB-backed lane degrades fail-soft (zero
-/// findings, one breadcrumb line on stderr).
+/// The three status lanes (β, ζ, G-allow) read the run's status census,
+/// [`AuditContext::status_source`](crate::AuditContext::status_source). When
+/// the run has none they contribute nothing and [`ScanStats::tasks_db`] stays
+/// [`DbUse::NotRead`]; the dispatcher, not this detector, reports that
+/// degradation. `g-allow-orphaned` (a cite to a terminal task) is a **hard
+/// gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO orphaned
+/// (task η #4559). `g-allow-unknown-id` stays `Severity::Medium` (a sync race
+/// on a freshly-filed cite must not hard-fail verify).
 ///
 /// Findings are returned in deterministic `(path, line)` order across all
 /// path-keyed lanes; the ζ inverse lane appends as a trailing sorted block.
@@ -2031,37 +1961,20 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
         })
         .collect();
 
-    // β liveness lane + ζ inverse lane + G-allow advisory lane: open the task
-    // DB read-only; on success resolve all three so they degrade together under
-    // the single §6.7 breadcrumb.
-    // A missing/unreadable DB (open error) OR a prepare/probe failure on an
-    // existing-but-corrupt DB (resolve error) degrades all DB-backed lanes fail-soft.
-    // The exit class is untouched (Medium-neutral) — 125 is reserved for genuine
-    // arg/IO misconfig, never an absent optional substrate.
-    let db_path = tasks_db_path(ctx.project_root());
+    // β liveness lane + ζ inverse lane + G-allow advisory lane: all three read
+    // the run's status census, so they run or stay silent together.
     let mut inverse_findings: Vec<Finding> = Vec::new();
-    match open_tasks_db(&db_path).and_then(|conn| {
-        let live = resolve_liveness(&conn, &cited)?;
-        let inv = resolve_inverse(&conn, ctx.git(), &tracked_set)?;
-        let g_allow = resolve_g_allow_owner_liveness(&conn, &g_allow_cited)?;
-        Ok((live, inv, g_allow))
-    }) {
-        Ok((live, inv, g_allow)) => {
-            stats.tasks_db = TasksDbMode::Present;
-            path_keyed.extend(live);
-            // G-allow findings sort with the other path-keyed lanes.
-            // Severities flow through unchanged from
-            // resolve_g_allow_owner_liveness: g-allow-orphaned = Severity::High
-            // (hard gate, exactly like PTODO orphaned; task η #4559) and
-            // g-allow-unknown-id = Severity::Medium (DB-sync race, fail-soft;
-            // same reasoning as PTODO unknown-id staying Medium — PRD §8.4).
-            path_keyed.extend(g_allow);
-            inverse_findings = inv;
-        }
-        Err(_) => eprintln!(
-            "reify-audit: tasks.db unreachable at '{}' — PTODO liveness (β), inverse (ζ), and G-allow advisory lanes degraded; structural checks still run",
-            db_path.display()
-        ),
+    if let Some(statuses) = ctx.status_source().statuses() {
+        let corpus = ctx.task_metadata();
+        stats.tasks_db = DbUse::Read;
+        path_keyed.extend(resolve_liveness(statuses, corpus, &cited));
+        // G-allow findings sort with the other path-keyed lanes. Severities
+        // flow through unchanged: g-allow-orphaned = Severity::High (hard
+        // gate, exactly like PTODO orphaned; task η #4559) and
+        // g-allow-unknown-id = Severity::Medium (sync race, fail-soft; same
+        // reasoning as PTODO unknown-id staying Medium — PRD §8.4).
+        path_keyed.extend(resolve_g_allow_owner_liveness(statuses, &g_allow_cited));
+        inverse_findings = resolve_inverse(statuses, corpus, ctx.git(), &tracked_set);
     }
 
     // Deterministic merged order across structural + liveness + G-allow lanes:
@@ -3754,21 +3667,6 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    // -------------------------------------------------------------------
-    // §6.7 task-DB path resolution (β liveness lane) — `tasks_db_path`
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn tasks_db_path_defaults_under_project_root() {
-        // With REIFY_PTODO_TASKS_DB unset (the normal cargo-test env), the path
-        // resolves to <project_root>/.taskmaster/tasks/tasks.db. The env-override
-        // branch is covered end-to-end by the subprocess test (no unsafe set_var).
-        assert_eq!(
-            tasks_db_path(std::path::Path::new("/repo")),
-            std::path::PathBuf::from("/repo/.taskmaster/tasks/tasks.db"),
-        );
-    }
-
     /// §8.2 PREMISE CHECK for [`PRD_RELATIVE_MAX_ID`] — runs wherever the real
     /// task DB is reachable, graceful-skips where it is not.
     ///
@@ -4050,27 +3948,6 @@ mod tests {
             vec![],
             "doc-comment with 'stub mode' must not trigger the detector",
         );
-    }
-
-    // -------------------------------------------------------------------
-    // metadata_do_not_complete() — pure helper parser
-    // -------------------------------------------------------------------
-
-    /// Step-1 (RED): the helper does not exist yet → this test must fail to compile.
-    #[test]
-    fn metadata_do_not_complete_parsing() {
-        // None → false (no metadata)
-        assert!(!metadata_do_not_complete(None));
-        // Malformed JSON → false (graceful)
-        assert!(!metadata_do_not_complete(Some("{not json")));
-        // Valid JSON, key missing → false
-        assert!(!metadata_do_not_complete(Some(r#"{"files":[]}"#)));
-        // do_not_complete: true → true (the signal)
-        assert!(metadata_do_not_complete(Some(r#"{"do_not_complete":true}"#)));
-        // do_not_complete: false → false
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_complete":false}"#)));
-        // do_not_dispatch only (no do_not_complete) → false (FP guard)
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_dispatch":true}"#)));
     }
 
     // -------------------------------------------------------------------

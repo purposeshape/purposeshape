@@ -28,7 +28,7 @@
 //! | 0         | No High-severity findings |
 //! | 1–254     | Count of High-severity findings (capped at 254) |
 //! | 125       | Infrastructure/setup error (arg parse, IO, serialization, empty task corpus for a corpus-only run set) |
-//! | 255       | `--require-tasks-db` and the PTODO lanes cannot use the task DB at the resolved path |
+//! | 255       | `--require-tasks-db` and task statuses are unavailable to a status-reading detector |
 //!
 //! Exit code 125 is reserved for errors so it never collides with a
 //! finding-count result — callers (D-1 hook, T-5 skill) can branch on
@@ -70,6 +70,7 @@ use std::process::ExitCode;
 use reify_audit::{
     AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
+    task_rows::{DbUse, StatusSource, tasks_db_degraded},
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -96,6 +97,8 @@ fn print_usage(out: &mut dyn Write) {
     );
     let _ = writeln!(out, "                           PDIAG: INV-SF-6 codes-mandatory ratchet (opt-in; see docs/notes/diagnostic-severity-policy.md)");
     let _ = writeln!(out, "  --tasks-file <path>      TaskMetadata JSON-array test fixture; overrides the live loader (fixtures only)");
+    let _ = writeln!(out, "  --statuses-file <path>   Recorded get_statuses reply giving a --tasks-file run its task statuses");
+    let _ = writeln!(out, "                           (fixtures only; requires --tasks-file, else exit 125)");
     let _ = writeln!(out, "  --fused-memory-url <url> MCP endpoint (default: $FUSED_MEMORY_URL or http://localhost:8002/mcp)");
     let _ = writeln!(out, "  --runs-db <path>         SQLite runs.db path (default: data/orchestrator/runs.db)");
     let _ = writeln!(out, "  --project-root <path>    Repo root for git ops + fused-memory project key (default: .)");
@@ -104,9 +107,9 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "  --jcodemunch-index-dir <path> jcodemunch index directory for the freshness gate (default: $JCODEMUNCH_INDEX_DIR, else $CODE_INDEX_PATH, else $HOME/.code-index)");
     let _ = writeln!(out, "  --no-jcodemunch          Use inert stub (offline/test): P1 and P5's H2 pass yield nothing;");
     let _ = writeln!(out, "                           no connection, and no unexamined finding is recorded");
-    let _ = writeln!(out, "  --require-tasks-db       Refuse (exit 255, naming the resolved path) when the PTODO lanes");
-    let _ = writeln!(out, "                           cannot use the task DB, instead of degrading them; the run set");
-    let _ = writeln!(out, "                           must include PTODO (else exit 125)");
+    let _ = writeln!(out, "  --require-tasks-db       Refuse (exit 255, naming the cause) when task statuses are");
+    let _ = writeln!(out, "                           unavailable to a status-reading detector, instead of degrading");
+    let _ = writeln!(out, "                           its lanes; the run set must include one (else exit 125)");
     let _ = writeln!(out, "  --print-repo-id          Print the derived (or --jcodemunch-repo-overridden) jcodemunch");
     let _ = writeln!(out, "                           repo id for --project-root, then exit (no task/git/runs-db work)");
     let _ = writeln!(out, "  --help, -h               Show this help");
@@ -133,6 +136,9 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "  get_task; otherwise one get_tasks). Every production caller (the pre-done");
     let _ = writeln!(out, "  wrapper, the /audit skill) uses this live loader. --tasks-file <path> is");
     let _ = writeln!(out, "  for test fixtures only.");
+    let _ = writeln!(out, "  Task statuses, for the detectors that read them, come from one paged");
+    let _ = writeln!(out, "  get_statuses per run at the same endpoint; a --tasks-file run reads them");
+    let _ = writeln!(out, "  only from --statuses-file and never contacts the endpoint.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Output:");
     let _ = writeln!(out, "  stderr: JSON array of Finding objects");
@@ -141,8 +147,8 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "  exit 1-254: count of High-severity findings (capped at 254)");
     let _ = writeln!(out, "  exit 125:  infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
     let _ = writeln!(out, "             empty task corpus when every selected detector needs it)");
-    let _ = writeln!(out, "  exit 255:  --require-tasks-db and the PTODO lanes cannot use the task DB at the");
-    let _ = writeln!(out, "             resolved path");
+    let _ = writeln!(out, "  exit 255:  --require-tasks-db and task statuses unavailable to a status-reading");
+    let _ = writeln!(out, "             detector");
     let _ = writeln!(out);
     let _ = writeln!(out, "Note: --tasks-file must be a JSON array of TaskMetadata objects");
     let _ = writeln!(out, "(all 9 fields required: task_id, status, files, done_provenance,");
@@ -199,40 +205,80 @@ fn enforce_index_freshness(args: &Args, git: &RealGitOps, repo_id: &str) -> Resu
 }
 
 // -----------------------------------------------------------------------
-// §6.7 amendment — the opt-in task-DB precondition
+// §6.7 amendment — the run's status source and the opt-in requirement
 // -----------------------------------------------------------------------
 
-/// The refusal message for a task DB at `path` the PTODO lanes cannot use.
-/// One renderer, so the fast-path and the outcome refusal read alike.
-fn tasks_db_refusal(path: &Path, cause: &str) -> String {
+/// The `--require-tasks-db` refusal for a run whose task statuses are
+/// unavailable to a status-reading detector. One renderer, so the fast path
+/// and the dispatcher's per-row refusal read alike.
+fn tasks_db_refusal(cause: &str) -> String {
     format!(
-        "--require-tasks-db: task DB unusable at '{}' — {cause}; refusing rather \
-         than letting the DB-backed lanes report a vacuous clean (point \
-         REIFY_PTODO_TASKS_DB or --project-root at a tasks.db)",
-        path.display()
+        "--require-tasks-db: task statuses unavailable — {cause}; refusing rather \
+         than letting the status-reading lanes report a vacuous clean"
     )
 }
 
-/// The fast path: refuse a task DB that cannot even be opened before any
-/// task load or detector, so the common misconfiguration costs milliseconds.
-/// Returns the rendered refusal on `Err`.
-///
-/// Not the authority. A file that is not a tasks DB opens here and only fails
-/// inside the lanes; [`tasks_db_requirement_unmet`] enforces against that
-/// outcome. Resolves and opens through the calls `ptodo::check_with_stats`
-/// uses, so `REIFY_PTODO_TASKS_DB` is honoured alike.
-fn enforce_tasks_db_opens(project_root: &Path) -> Result<(), String> {
-    let path = ptodo::tasks_db_path(project_root);
-    ptodo::open_tasks_db(&path)
-        .map(drop)
-        .map_err(|e| tasks_db_refusal(&path, &e.to_string()))
+/// The fail-soft breadcrumb for one status-reading row that ran degraded.
+fn tasks_db_degraded_breadcrumb(token: &str, cause: &str) -> String {
+    format!(
+        "reify-audit: {token}: task statuses unavailable — {cause}; its status \
+         lanes degraded, so its findings are NOT a clean bill of health"
+    )
 }
 
-/// The authority: whether a `--require-tasks-db` run's detector degraded its
-/// DB-backed lanes, judged by what the run itself reports
-/// ([`ptodo::ScanStats::tasks_db`]) rather than by a separate probe.
-fn tasks_db_requirement_unmet(require_tasks_db: bool, output: &DetectorOutput) -> bool {
-    require_tasks_db && output.tasks_db == Some(ptodo::TasksDbMode::Absent)
+/// The run's one status source, opened before the task load and before any
+/// detector. A run set with no status-reading detector never consults it.
+fn open_status_source(args: &Args) -> StatusSource {
+    if !run_set_reads_tasks_db(args) {
+        return StatusSource::Unavailable {
+            cause: "no selected detector reads task statuses".to_string(),
+        };
+    }
+    match &args.task_source {
+        TaskSource::Live { url } => {
+            fused_memory_client::open_status_source(url, Path::new(&args.project_root))
+        }
+        TaskSource::Fixtures {
+            statuses_file: Some(path),
+            ..
+        } => read_statuses_file(path),
+        TaskSource::Fixtures {
+            statuses_file: None,
+            ..
+        } => StatusSource::Unavailable {
+            cause: "a --tasks-file run reads task statuses only from --statuses-file, \
+                    and none was given"
+                .to_string(),
+        },
+    }
+}
+
+/// A `--statuses-file` fixture: a recorded `get_statuses` reply, decoded by
+/// the same function as the live pages.
+fn read_statuses_file(path: &str) -> StatusSource {
+    let decoded = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        .and_then(|reply| {
+            fused_memory_client::task_statuses_from_reply(&reply).map_err(|e| e.to_string())
+        });
+    match decoded {
+        Ok(statuses) => StatusSource::Open(statuses),
+        Err(e) => StatusSource::Unavailable {
+            cause: format!("--statuses-file '{path}': {e}"),
+        },
+    }
+}
+
+/// The tokens of every row that reads task statuses, for messages that name
+/// what `--require-tasks-db` can guard.
+fn status_reading_tokens() -> String {
+    DETECTORS
+        .iter()
+        .filter(|detector| detector.reads_tasks_db)
+        .map(|detector| detector.token)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // -----------------------------------------------------------------------
@@ -277,14 +323,8 @@ struct Args {
     /// The detectors this run dispatches: `--pattern`, resolved once in
     /// [`parse_args`], or the default sweep when it is absent.
     run_set: RunSet,
-    /// `Some(path)` → load TaskMetadata from a JSON fixture (test path).
-    /// `None` → load live from fused-memory MCP at `fused_memory_url`.
-    /// Default is `None` (live loader); `--tasks-file` opts into the
-    /// fixture path for integration tests.
-    tasks_file: Option<String>,
-    /// MCP HTTP endpoint, falls back to `FUSED_MEMORY_URL` env or
-    /// `http://localhost:8002/mcp`. Ignored when `tasks_file` is `Some`.
-    fused_memory_url: String,
+    /// Where every task fact (the corpus and the statuses) comes from.
+    task_source: TaskSource,
     runs_db: String,
     project_root: String,
     /// jcodemunch MCP endpoint for P1; falls back to `JCODEMUNCH_URL` env
@@ -335,11 +375,27 @@ struct Args {
     /// `--project-root` to stdout and exit, touching none of the
     /// task/runs-db/git machinery below.
     print_repo_id: bool,
-    /// `--require-tasks-db`: opt-in. When set, a task DB the PTODO lanes
-    /// cannot use at the `ptodo::tasks_db_path`-resolved path is a refusal
-    /// ([`TASKS_DB_ABSENT_EXIT`]) rather than the §6.7 fail-soft. Valid only
-    /// for a run set that reads the DB ([`run_set_reads_tasks_db`]).
+    /// `--require-tasks-db`: opt-in. When set, task statuses unavailable to a
+    /// status-reading detector are a refusal ([`TASKS_DB_ABSENT_EXIT`]) rather
+    /// than the §6.7 fail-soft. Valid only for a run set that reads them
+    /// ([`run_set_reads_tasks_db`]).
     require_tasks_db: bool,
+}
+
+/// The one axis task facts come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskSource {
+    /// The fused-memory MCP endpoint: `get_task`/`get_tasks` for the corpus,
+    /// one paged `get_statuses` for the statuses. The default, at
+    /// `--fused-memory-url`, else `$FUSED_MEMORY_URL`, else localhost.
+    Live { url: String },
+    /// Test fixtures: `--tasks-file` for the corpus and, optionally,
+    /// `--statuses-file` for the statuses. The endpoint is never contacted, so
+    /// without a statuses file the statuses are unavailable.
+    Fixtures {
+        tasks_file: String,
+        statuses_file: Option<String>,
+    },
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -347,6 +403,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut pre_done = false;
     let mut run_set = RunSet::DefaultSweep;
     let mut tasks_file: Option<String> = None;
+    let mut statuses_file: Option<String> = None;
     let mut fused_memory_url = fused_memory_client::default_url();
     let mut runs_db = "data/orchestrator/runs.db".to_string();
     let mut project_root = ".".to_string();
@@ -420,6 +477,14 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                         .clone(),
                 );
             }
+            "--statuses-file" => {
+                i += 1;
+                statuses_file = Some(
+                    argv.get(i)
+                        .ok_or("--statuses-file requires a value")?
+                        .clone(),
+                );
+            }
             "--fused-memory-url" => {
                 i += 1;
                 fused_memory_url = argv
@@ -479,12 +544,26 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
 
+    let task_source = match (tasks_file, statuses_file) {
+        (Some(tasks_file), statuses_file) => TaskSource::Fixtures {
+            tasks_file,
+            statuses_file,
+        },
+        (None, None) => TaskSource::Live {
+            url: fused_memory_url,
+        },
+        (None, Some(_)) => {
+            return Err("--statuses-file is the fixtures-only partner of --tasks-file \
+                        and cannot be used without it"
+                .to_string());
+        }
+    };
+
     Ok(Args {
         task_id,
         pre_done,
         run_set,
-        tasks_file,
-        fused_memory_url,
+        task_source,
         runs_db,
         project_root,
         jcodemunch_url,
@@ -655,8 +734,9 @@ fn task_corpus_only_run_set(args: &Args) -> bool {
     }
 }
 
-/// Return true when the run set includes a detector that reads the task DB,
-/// so `--require-tasks-db` has a lane to guard. `--pre-done` runs P5 alone.
+/// Return true when the run set includes a detector that reads task statuses,
+/// so `--require-tasks-db` has a lane to guard and the run opens a status
+/// source. `--pre-done` runs P5 alone.
 fn run_set_reads_tasks_db(args: &Args) -> bool {
     !args.pre_done
         && args
@@ -685,8 +765,8 @@ struct Detector {
     /// mixed run [`run_detector`] skips it with a "skipped" breadcrumb. Either
     /// way no caller can read the unchecked detector as clean.
     refuses_empty_task_corpus: bool,
-    /// Whether it reads the task DB, and so reports in
-    /// [`DetectorOutput::tasks_db`] whether its DB-backed lanes ran.
+    /// Whether it reads the run's task statuses, and so reports in
+    /// [`DetectorOutput::tasks_db`] whether its status lanes read them.
     reads_tasks_db: bool,
     check: Check,
     /// Whether it queries jcodemunch, and how a run whose seam was unavailable
@@ -831,16 +911,16 @@ impl RunSet {
 /// What one detector run produced.
 struct DetectorOutput {
     findings: Vec<Finding>,
-    /// Whether a [`Detector::reads_tasks_db`] detector's DB-backed lanes ran;
-    /// `None` for one that reads no task DB or was not run.
-    tasks_db: Option<ptodo::TasksDbMode>,
+    /// Whether the detector's status lanes read the run's task statuses;
+    /// [`DbUse::NotRead`] for one that reads none or was not run.
+    tasks_db: DbUse,
 }
 
 impl From<Vec<Finding>> for DetectorOutput {
     fn from(findings: Vec<Finding>) -> Self {
         DetectorOutput {
             findings,
-            tasks_db: None,
+            tasks_db: DbUse::NotRead,
         }
     }
 }
@@ -849,7 +929,7 @@ impl From<(Vec<Finding>, ptodo::ScanStats)> for DetectorOutput {
     fn from((findings, stats): (Vec<Finding>, ptodo::ScanStats)) -> Self {
         DetectorOutput {
             findings,
-            tasks_db: Some(stats.tasks_db),
+            tasks_db: stats.tasks_db,
         }
     }
 }
@@ -861,9 +941,10 @@ type Enumeration = OnceCell<Result<TrackedFiles, EnumerationError>>;
 /// followed by its jcodemunch-unexamined record when `seam_unavailable`.
 ///
 /// The tracked tree is enumerated once, when the first [`Check::Tree`] row
-/// actually runs, and every Tree row reads that one listing. `Err` is the
-/// rendered `--require-tasks-db` refusal of a run whose task-DB lanes
-/// degraded, returned before any findings are reported.
+/// actually runs, and every Tree row reads that one listing. A
+/// status-reading row that ran degraded ([`tasks_db_degraded`]) is refused
+/// under `--require-tasks-db`, as the rendered `Err` returned before any
+/// findings are reported, and otherwise gets one stderr breadcrumb.
 fn dispatch<'d>(
     detectors: impl IntoIterator<Item = &'d Detector>,
     ctx: &AuditContext<'_>,
@@ -874,12 +955,15 @@ fn dispatch<'d>(
     let mut findings = Vec::new();
     for detector in detectors {
         let output = run_detector(detector, ctx, &enumeration);
-        if tasks_db_requirement_unmet(require_tasks_db, &output) {
-            let path = ptodo::tasks_db_path(ctx.project_root());
-            return Err(tasks_db_refusal(
-                &path,
-                "it opened, but the lanes degraded on it",
-            ));
+        if tasks_db_degraded(detector.reads_tasks_db, ctx.status_source(), output.tasks_db) {
+            let cause = ctx
+                .status_source()
+                .unavailable_cause()
+                .unwrap_or("the detector did not read them");
+            if require_tasks_db {
+                return Err(tasks_db_refusal(cause));
+            }
+            eprintln!("{}", tasks_db_degraded_breadcrumb(detector.token, cause));
         }
         findings.extend(output.findings);
         if let Some(reason) = seam_unavailable
@@ -1059,35 +1143,38 @@ fn main() -> ExitCode {
         return ExitCode::from(ERROR_EXIT);
     }
 
-    // A flag with no lane to guard would read as "the DB requirement held".
+    // A flag with no lane to guard would read as "the requirement held".
     if args.require_tasks_db && !run_set_reads_tasks_db(&args) {
         eprintln!(
-            "reify-audit: error: --require-tasks-db guards the PTODO task-DB lanes, \
-             and this run set does not include PTODO"
+            "reify-audit: error: --require-tasks-db guards the detectors that read \
+             task statuses ({}), and this run set includes none of them",
+            status_reading_tokens()
         );
         return ExitCode::from(ERROR_EXIT);
     }
 
-    // Before any task load, runs.db open, git op, jcodemunch connect or
-    // detector, so a refusal costs milliseconds and emits no findings JSON.
+    // Opened once, before any task load, runs.db open, git op, jcodemunch
+    // connect or detector, so a refusal costs milliseconds and emits no
+    // findings JSON.
+    let status_source = open_status_source(&args);
     if args.require_tasks_db
-        && let Err(msg) = enforce_tasks_db_opens(Path::new(&args.project_root))
+        && let Some(cause) = status_source.unavailable_cause()
     {
-        eprintln!("reify-audit: {msg}");
+        eprintln!("reify-audit: {}", tasks_db_refusal(cause));
         return ExitCode::from(TASKS_DB_ABSENT_EXIT);
     }
 
     // Load tasks: JSON-file fixture (tests) OR live fused-memory MCP (prod).
-    let task_metadata: HashMap<String, TaskMetadata> = match &args.tasks_file {
-        Some(path) => match load_tasks_from_json_file(path) {
+    let task_metadata: HashMap<String, TaskMetadata> = match &args.task_source {
+        TaskSource::Fixtures { tasks_file, .. } => match load_tasks_from_json_file(tasks_file) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("reify-audit: {}", e);
                 return ExitCode::from(ERROR_EXIT);
             }
         },
-        None => match load_tasks_from_fused_memory(
-            &args.fused_memory_url,
+        TaskSource::Live { url } => match load_tasks_from_fused_memory(
+            url,
             &args.project_root,
             args.task_id.as_deref().filter(|_| args.pre_done),
         ) {
@@ -1144,7 +1231,8 @@ fn main() -> ExitCode {
     }
 
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &conn, &git, seam.ops())
-        .with_tasks(task_metadata);
+        .with_tasks(task_metadata)
+        .with_status_source(status_source);
     let ctx = match args.task_id.as_deref() {
         Some(id) => ctx.targeting(id),
         None => ctx,
@@ -1276,7 +1364,7 @@ mod tests {
         assert!(args.task_id.is_none());
         assert!(!args.pre_done);
         assert!(matches!(args.run_set, RunSet::DefaultSweep));
-        assert!(args.tasks_file.is_none());
+        assert!(matches!(args.task_source, TaskSource::Live { .. }));
         assert_eq!(args.runs_db, "data/orchestrator/runs.db");
         assert_eq!(args.project_root, ".");
         // New jcodemunch flags: no_jcodemunch has a deterministic default;
@@ -1413,7 +1501,13 @@ mod tests {
         assert_eq!(args.task_id.as_deref(), Some("3242"));
         assert!(args.pre_done);
         assert_eq!(tokens(&args.run_set), [pattern_flag::P5]);
-        assert_eq!(args.tasks_file.as_deref(), Some("/tmp/tasks.json"));
+        assert_eq!(
+            args.task_source,
+            TaskSource::Fixtures {
+                tasks_file: "/tmp/tasks.json".to_string(),
+                statuses_file: None,
+            }
+        );
         assert_eq!(args.runs_db, "/tmp/runs.db");
         assert_eq!(args.project_root, "/tmp/repo");
         assert_eq!(args.jcodemunch_url, "http://127.0.0.1:9/mcp");
@@ -1509,8 +1603,7 @@ mod tests {
             task_id: None,
             pre_done,
             run_set: run_set(pattern),
-            tasks_file: None,
-            fused_memory_url: String::new(),
+            task_source: TaskSource::Live { url: String::new() },
             runs_db: String::new(),
             project_root: String::new(),
             jcodemunch_url: String::new(),
@@ -2711,12 +2804,13 @@ mod tests {
             assert_eq!(git.ls_files_calls(), 1);
         }
 
-        /// `Detector::reads_tasks_db` gates the `--require-tasks-db` fast path
-        /// ([`run_set_reads_tasks_db`]), while the `From` impl a row's check
-        /// converts through feeds the authority ([`tasks_db_requirement_unmet`]).
-        /// Nothing in the row's type ties the two together, so a row whose
-        /// check stopped reporting `tasks_db` would silently blind the
-        /// authority; this pins them to agree on every row.
+        /// `Detector::reads_tasks_db` decides whether the run opens a status
+        /// source and which rows [`tasks_db_degraded`] judges, while the `From`
+        /// impl a row's check converts through reports whether it read the
+        /// statuses. Nothing in the row's type ties the two together, so a row
+        /// whose check stopped reading them would be reported degraded on every
+        /// run, and a row that reads them undeclared would never be judged;
+        /// this pins them to agree on every row under an open source.
         #[test]
         fn every_row_reports_tasks_db_iff_it_declares_reading_it() {
             let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
@@ -2725,6 +2819,9 @@ mod tests {
             let jc = MockJCodemunchOps::new();
             let ctx = AuditContext::new(PathBuf::from(ROOT), &conn, &git, &jc)
                 .with_tasks(HashMap::from([("7001".to_string(), done_task("7001"))]))
+                .with_status_source(StatusSource::Open(
+                    [("7001".to_string(), "done".to_string())].into_iter().collect(),
+                ))
                 .at_time(NOW);
 
             assert!(DETECTORS.iter().any(Detector::reads_tasks_db));
@@ -2732,8 +2829,8 @@ mod tests {
                 let output = run_detector(detector, &ctx, &Enumeration::new());
                 assert_eq!(
                     detector.reads_tasks_db(),
-                    output.tasks_db.is_some(),
-                    "{}: `reads_tasks_db` must match whether its check reports `tasks_db`",
+                    output.tasks_db == DbUse::Read,
+                    "{}: `reads_tasks_db` must match whether its check reads the statuses",
                     detector.token
                 );
             }

@@ -13,15 +13,18 @@
 //!
 //! Usage:
 //! ```text
-//! REIFY_PTODO_TASKS_DB=/dev/null/tasks.db \
-//!   cargo run --release -p reify-audit --bin ptodo-baseline-gen -- \
-//!     --project-root . > crates/reify-audit/ptodo-baseline.txt
+//! cargo run --release -p reify-audit --bin ptodo-baseline-gen -- \
+//!   --project-root . > crates/reify-audit/ptodo-baseline.txt
 //! ```
 //!
 //! The committed baseline is structural-only and is generated DB-absent, as
-//! above (PRD §19). With a reachable tasks.db the liveness kinds are emitted
-//! too: fine for diagnostics, never valid for the committed baseline, because
-//! `baseline_is_well_formed` rejects them. The fingerprint set is keyed only by
+//! above (PRD §19): task statuses are read only from an explicit
+//! `--fused-memory-url <url>`, never from `$FUSED_MEMORY_URL`, so a run
+//! without that flag has no status source by construction. With the flag the
+//! liveness kinds are emitted too: fine for diagnostics, never valid for the
+//! committed baseline, because `baseline_is_well_formed` rejects them. Such a
+//! run loads no task corpus, so it reports only the status-only liveness
+//! kinds (no parked-on-anchor, no inverse-lane finding). The fingerprint set is keyed only by
 //! findings on a swept source path — the same boundary `baseline_is_well_formed`
 //! enforces — so ζ inverse-lane task-keyed findings are correctly excluded.
 //!
@@ -50,9 +53,9 @@
 //! A binary predating this contract emits no such line, so a stale/reverted
 //! generator fails the floor on evidence rather than on a freshness heuristic.
 //!
-//! `tasks_db` is `ScanStats::tasks_db`: `present` iff the task DB opened and
-//! the DB-dependent lanes (β, ζ, G-allow) resolved, `absent` iff the §6.7
-//! degrade path fired. It is an ADDITIVE field under §6.6's extensibility
+//! `tasks_db` is `absent` iff `task_rows::tasks_db_degraded` holds for this
+//! run: no status source, or PTODO's status lanes (β, ζ, G-allow) did not read
+//! it; `present` otherwise. It is an ADDITIVE field under §6.6's extensibility
 //! rule, so the vacuity floor and `parse_scan_line`'s required-field check
 //! ignore it. Scenario (a)'s DB-absent floor in the same shell test requires
 //! `tasks_db=absent` (PRD §19).
@@ -77,12 +80,17 @@ use std::process::ExitCode;
 // jcodemunch seam, but `AuditContext` requires the field.
 use reify_audit::kind::Kind;
 use reify_audit::ratchet_ledger::regenerator::enumerate_or_refuse;
-use reify_audit::{AuditContext, Finding, NoopJCodemunchOps, RealGitOps, Subject};
+use reify_audit::task_rows::{StatusSource, tasks_db_degraded};
+use reify_audit::{
+    AuditContext, Finding, NoopJCodemunchOps, RealGitOps, Subject, fused_memory_client,
+};
 
 fn main() -> ExitCode {
-    // Minimal arg parse: `--project-root <path>` (default "."). A bare first
-    // positional argument is also accepted as the project root for convenience.
+    // Minimal arg parse: `--project-root <path>` (default ".") and an optional
+    // `--fused-memory-url <url>`. A bare first positional argument is also
+    // accepted as the project root for convenience.
     let mut project_root = ".".to_string();
+    let mut fused_memory_url: Option<String> = None;
     let mut argv = std::env::args().skip(1);
     while let Some(arg) = argv.next() {
         match arg.as_str() {
@@ -92,10 +100,17 @@ fn main() -> ExitCode {
                     std::process::exit(2);
                 });
             }
+            "--fused-memory-url" => {
+                fused_memory_url = Some(argv.next().unwrap_or_else(|| {
+                    eprintln!("ptodo-baseline-gen: --fused-memory-url requires a value");
+                    std::process::exit(2);
+                }));
+            }
             "-h" | "--help" => {
                 eprintln!(
-                    "Usage: ptodo-baseline-gen [--project-root <path>]\n\
-                     For the committed baseline, run DB-absent: REIFY_PTODO_TASKS_DB=/dev/null/tasks.db.\n\
+                    "Usage: ptodo-baseline-gen [--project-root <path>] [--fused-memory-url <url>]\n\
+                     For the committed baseline, pass no --fused-memory-url: the run is then\n\
+                     DB-absent by construction ($FUSED_MEMORY_URL is never read).\n\
                      Emits sorted, deduplicated `path :: kind :: text` fingerprints to stdout."
                 );
                 // Exit 2, NOT 0: help renders no baseline, and the documented
@@ -121,15 +136,26 @@ fn main() -> ExitCode {
         Ok(tracked) => tracked,
         Err(refused) => return refused,
     };
-    // `ptodo::check` opens its own tasks DB via `tasks_db_path(project_root)`
-    // (honoring REIFY_PTODO_TASKS_DB); `conn`/`task_metadata` here are inert
-    // placeholders the PTODO lanes never read.
+    let status_source = match &fused_memory_url {
+        Some(url) => fused_memory_client::open_status_source(url, &root),
+        None => StatusSource::Unavailable {
+            cause: "no --fused-memory-url: the committed baseline is DB-absent by \
+                    construction (PRD §19)"
+                .to_string(),
+        },
+    };
+    // `conn` is an inert placeholder the PTODO lanes never read.
     let conn = rusqlite::Connection::open_in_memory()
         .expect("in-memory sqlite connection for AuditContext placeholder");
     let jc = NoopJCodemunchOps;
-    let ctx = AuditContext::new(root, &conn, &git, &jc);
+    let ctx = AuditContext::new(root, &conn, &git, &jc).with_status_source(status_source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), stats.tasks_db) {
+        "absent"
+    } else {
+        "present"
+    };
 
     // Keep only source-marker findings: swept source path (same boundary as
     // `baseline_is_well_formed`) AND not a G-allow advisory finding.
@@ -168,9 +194,7 @@ fn main() -> ExitCode {
     // diagnostic. Grammar and consumer are documented in the module doc above.
     eprintln!(
         "@@PTODO_SCAN@@ files_scanned={} markers_examined={} tasks_db={}",
-        stats.files_scanned,
-        stats.markers_examined,
-        stats.tasks_db.as_token()
+        stats.files_scanned, stats.markers_examined, tasks_db
     );
     eprintln!("ptodo-baseline-gen: {} fingerprint(s) emitted", fingerprints.len());
     ExitCode::SUCCESS

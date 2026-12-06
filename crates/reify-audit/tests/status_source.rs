@@ -134,7 +134,7 @@ fn an_unreachable_endpoint_is_unavailable_naming_the_url() {
 
     let source = open_status_source(&url, root.path());
 
-    assert!(source.is_unavailable());
+    assert!(source.statuses().is_none());
     let cause = unavailable_cause(&source);
     assert!(cause.contains(&url), "cause must name the URL: {cause}");
 }
@@ -147,7 +147,7 @@ fn an_answer_that_is_not_a_statuses_mapping_is_unavailable() {
     let source = open_status_source(mock.url(), root.path());
 
     assert!(
-        source.is_unavailable(),
+        source.statuses().is_none(),
         "a get_tasks-shaped reply is not a census"
     );
 }
@@ -171,7 +171,7 @@ fn a_page_that_makes_no_forward_progress_is_unavailable() {
 
     let source = open_status_source(mock.url(), root.path());
 
-    assert!(source.is_unavailable());
+    assert!(source.statuses().is_none());
     assert_eq!(
         calls.lock().unwrap().len(),
         1,
@@ -192,7 +192,7 @@ fn a_merged_census_smaller_than_the_server_total_is_unavailable() {
 
     let source = open_status_source(mock.url(), root.path());
 
-    assert!(source.is_unavailable());
+    assert!(source.statuses().is_none());
     let cause = unavailable_cause(&source);
     assert!(
         cause.contains('6') && cause.contains('5'),
