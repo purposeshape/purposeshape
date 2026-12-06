@@ -28,12 +28,13 @@ use std::collections::{HashMap, HashSet};
 
 /// §8.4 terminal statuses: a cite resolving to one of these is "dead" and
 /// orphans its marker. Every other present status (pending / in-progress /
-/// blocked / deferred) is nominally live — but see `metadata_do_not_complete`:
-/// a non-terminal task carrying `do_not_complete == true` is classified as
-/// `parked-on-anchor` (Medium) rather than live (task ι, #4644). η flips
-/// `orphaned` to High; β keeps all other liveness kinds Medium.
+/// blocked / deferred) is nominally live — but a non-terminal task whose
+/// corpus entry carries `do_not_complete` is classified as `parked-on-anchor`
+/// (Medium) rather than live (task ι, #4644). η flips `orphaned` to High; β
+/// keeps all other liveness kinds Medium.
 ///
-/// Both DB lanes apply this same skip: only a task that can still land can
+/// The inverse lane and PDCHECK apply this same skip, through
+/// [`TaskStatuses::is_non_terminal`]: only a task that can still land can
 /// block a dependent.
 pub(crate) fn is_terminal_status(status: &str) -> bool {
     status == "done" || status == "cancelled"
@@ -149,54 +150,6 @@ pub(crate) fn path_present_in_tracked(path: &str, tracked: &HashSet<String>) -> 
     // `partition_point`-based prefix search to reduce this to O(log n).
     let prefix = format!("{}/", path);
     tracked.iter().any(|f| f.starts_with(&prefix))
-}
-
-/// Every non-terminal `master` task, paired with its parsed metadata.
-///
-/// Metadata is read permissively because it is written by another repo: NULL
-/// or unparseable JSON lands as [`serde_json::Value::Null`], on which every
-/// [`metadata_array`] lookup is empty. Nothing here may fail a task — let
-/// alone panic — over a shape it does not recognise.
-///
-/// Fail-soft on DB errors, propagated as `Err` for the caller to degrade.
-pub(crate) fn non_terminal_master_tasks(
-    conn: &rusqlite::Connection,
-) -> rusqlite::Result<Vec<(i64, serde_json::Value)>> {
-    let mut stmt = conn.prepare("SELECT id, status, metadata FROM tasks WHERE tag = 'master'")?;
-    let rows: Vec<(i64, String, Option<String>)> = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    Ok(rows
-        .into_iter()
-        .filter(|(_, status, _)| !is_terminal_status(status))
-        .map(|(id, _, metadata)| {
-            let parsed = metadata
-                .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
-                .unwrap_or(serde_json::Value::Null);
-            (id, parsed)
-        })
-        .collect())
-}
-
-/// A task-metadata array field. A missing key, a null, and a non-array value
-/// are all the empty slice — see [`non_terminal_master_tasks`] on why every
-/// shape must be inert rather than fatal.
-pub(crate) fn metadata_array<'a>(
-    metadata: &'a serde_json::Value,
-    key: &str,
-) -> &'a [serde_json::Value] {
-    metadata
-        .get(key)
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
 }
 
 /// Per-run memo over what git knows about paths a lane has found absent.

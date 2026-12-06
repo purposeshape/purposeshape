@@ -44,17 +44,18 @@ pub fn insert_task_completed_event(conn: &Connection, task_id: &str) {
 }
 
 // -----------------------------------------------------------------------
-// PTODO liveness lane — `.taskmaster/tasks/tasks.db` `tasks` table
+// A real `.taskmaster/tasks/tasks.db` that no detector may read
 // -----------------------------------------------------------------------
 
-/// Minimal `tasks`-table schema, mirroring the live `.taskmaster/tasks/tasks.db`
-/// (`PRIMARY KEY(tag, id)`, `id INTEGER`, `status TEXT NOT NULL`). Only the
-/// columns the PTODO liveness/inverse queries read (`tag`, `id`, `status`,
-/// `metadata`) are pinned; the production table has more columns the detector
-/// ignores. The `metadata` column is nullable (defaults to NULL) so all
-/// existing `insert_task(tag, id, status)` call sites remain unaffected.
-#[allow(dead_code)]
-pub const TASKS_DB_SCHEMA: &str = r#"
+/// The `tasks` table of a `.taskmaster/tasks/tasks.db`
+/// (`PRIMARY KEY(tag, id)`, `id INTEGER`, `status TEXT NOT NULL`, nullable
+/// `metadata`).
+///
+/// No detector reads this file: task statuses come only through the task API.
+/// It exists so the no-direct-read regression tests can plant a real one under
+/// `--project-root`, holding rows a reader WOULD flag, and prove that nothing
+/// reads it.
+const TASKS_DB_SCHEMA: &str = r#"
 CREATE TABLE tasks (
     tag TEXT NOT NULL DEFAULT 'master',
     id INTEGER NOT NULL,
@@ -65,72 +66,42 @@ CREATE TABLE tasks (
 );
 "#;
 
-/// Open an in-memory SQLite connection and seed the `tasks`-table schema.
-/// Rows are added with [`insert_task`]. Used by `resolve_liveness` unit tests.
-#[allow(dead_code)]
-pub fn seed_tasks_db() -> Connection {
-    let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-    conn.execute_batch(TASKS_DB_SCHEMA).expect("create tasks schema");
-    conn
+/// Plant an on-disk `tasks.db` at `path` (creating parent dirs) holding each
+/// `(tag, id, status, metadata)` row; `metadata` is raw JSON TEXT or NULL.
+fn plant_tasks_db(path: &Path, rows: &[(&str, i64, &str, Option<&str>)]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create_dir_all tasks.db parent");
+    }
+    let conn = Connection::open(path).expect("open on-disk tasks.db");
+    conn.execute_batch(TASKS_DB_SCHEMA)
+        .expect("create tasks schema");
+    for (tag, id, status, metadata) in rows {
+        conn.execute(
+            "INSERT INTO tasks (tag, id, status, metadata) VALUES (?, ?, ?, ?)",
+            rusqlite::params![tag, id, status, metadata],
+        )
+        .expect("insert a planted task row");
+    }
 }
 
-/// Seed a single `(tag, id, status)` row into the `tasks` table.
-#[allow(dead_code)]
-pub fn insert_task(conn: &Connection, tag: &str, id: i64, status: &str) {
-    conn.execute(
-        "INSERT INTO tasks (tag, id, status) VALUES (?, ?, ?)",
-        rusqlite::params![tag, id, status],
-    )
-    .unwrap();
-}
-
-/// Create an on-disk `tasks.db` at `path` (creating parent dirs), seed the
-/// `tasks` schema, and insert each `(tag, id, status)` row. Used by `check()`
-/// / CLI tests to seed the default `<root>/.taskmaster/tasks/tasks.db` so the
-/// liveness lane resolves cites against it without any env override.
+/// Plant a `tasks.db` at `path` holding each `(tag, id, status)` row, with no
+/// metadata.
 #[allow(dead_code)]
 pub fn seed_tasks_db_at(path: &Path, rows: &[(&str, i64, &str)]) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all tasks.db parent");
-    }
-    let conn = Connection::open(path).expect("open on-disk tasks.db");
-    conn.execute_batch(TASKS_DB_SCHEMA).expect("create tasks schema");
-    for (tag, id, status) in rows {
-        insert_task(&conn, tag, *id, status);
-    }
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(tag, id, status)| (*tag, *id, *status, None))
+        .collect();
+    plant_tasks_db(path, &rows);
 }
 
-/// Seed a single `(tag, id, status, metadata)` row into the `tasks` table.
-/// `metadata` is a raw JSON TEXT string (e.g. `r#"{"files":["a.rs"]}"#`).
-/// Backward-compatible with the existing schema: `metadata` defaults to NULL
-/// for rows inserted via [`insert_task`].
-#[allow(dead_code)]
-pub fn insert_task_with_metadata(
-    conn: &Connection,
-    tag: &str,
-    id: i64,
-    status: &str,
-    metadata: &str,
-) {
-    conn.execute(
-        "INSERT INTO tasks (tag, id, status, metadata) VALUES (?, ?, ?, ?)",
-        rusqlite::params![tag, id, status, metadata],
-    )
-    .unwrap();
-}
-
-/// Create an on-disk `tasks.db` at `path` (creating parent dirs), seed the
-/// `tasks` schema, and insert each `(tag, id, status, metadata)` row. The
-/// `metadata` element is a raw JSON TEXT string (e.g. `r#"{"files":["a.rs"]}"#`).
-/// Used by `check()` integration tests for the ζ inverse lane (task 4558).
+/// Plant a `tasks.db` at `path` holding each `(tag, id, status, metadata)`
+/// row, `metadata` being raw JSON TEXT (e.g. `r#"{"files":["a.rs"]}"#`).
 #[allow(dead_code)]
 pub fn seed_tasks_db_at_with_metadata(path: &Path, rows: &[(&str, i64, &str, &str)]) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all tasks.db parent");
-    }
-    let conn = Connection::open(path).expect("open on-disk tasks.db");
-    conn.execute_batch(TASKS_DB_SCHEMA).expect("create tasks schema");
-    for (tag, id, status, metadata) in rows {
-        insert_task_with_metadata(&conn, tag, *id, status, metadata);
-    }
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(tag, id, status, metadata)| (*tag, *id, *status, Some(*metadata)))
+        .collect();
+    plant_tasks_db(path, &rows);
 }

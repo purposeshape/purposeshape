@@ -292,12 +292,13 @@ fn status_reading_tokens() -> String {
 /// misconfigured invocations separately from finding counts.
 const ERROR_EXIT: u8 = 125;
 
-/// `--require-tasks-db`'s refusal when the PTODO lanes cannot use the task DB.
+/// `--require-tasks-db`'s refusal when task statuses are unavailable to a
+/// status-reading detector.
 ///
 /// Dedicated: outside the 1–254 High-count band, and distinct from
-/// [`ERROR_EXIT`], which PRD §6.7 forbids for DB absence. Its consumer is
-/// dark-factory 5796's cadenced sweep, which must tell a misconfigured DB
-/// path from a clean run without parsing stderr.
+/// [`ERROR_EXIT`], which PRD §6.7 forbids for absent statuses. Its consumer is
+/// dark-factory 5796's cadenced sweep, which must tell an unreachable task
+/// store from a clean run without parsing stderr.
 const TASKS_DB_ABSENT_EXIT: u8 = 255;
 
 /// Count High-severity findings and clamp to u8.
@@ -851,7 +852,7 @@ const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::PDSSENTINEL, in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDsSentinel, |ctx, tracked| pdssentinel::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDIAG,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDiag, |ctx, tracked| pdiag::check(ctx, tracked).into()),           jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDOCCOVER,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDocCover, |ctx, tracked| pdoccover::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDeliveredCheckPath, |ctx, tracked| pdcheck::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  check: Check::Tree(Pattern::PDeliveredCheckPath, |ctx, tracked| pdcheck::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PCITE,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PManifestCite, |ctx, tracked| pcite::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PPRDSTATUS,  in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, check: Check::Tree(Pattern::PPrdStatus, |ctx, tracked| pprdstatus::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
@@ -922,6 +923,12 @@ impl From<Vec<Finding>> for DetectorOutput {
             findings,
             tasks_db: DbUse::NotRead,
         }
+    }
+}
+
+impl From<(Vec<Finding>, DbUse)> for DetectorOutput {
+    fn from((findings, tasks_db): (Vec<Finding>, DbUse)) -> Self {
+        DetectorOutput { findings, tasks_db }
     }
 }
 
@@ -2358,13 +2365,13 @@ mod tests {
         );
     }
 
-    /// PDCHECK is `ls_files` plus a read-only sqlite open — never the
+    /// PDCHECK is `ls_files` plus the run's task statuses — never the
     /// jcodemunch serve, so it must not force a connect.
     #[test]
     fn needs_jcodemunch_pdcheck_routes_false() {
         assert!(
             !needs_jcodemunch(&make_args(false, Some("PDCHECK"))),
-            "PDCHECK reads the tracked-file list and .taskmaster/tasks/tasks.db; \
+            "PDCHECK reads the tracked-file list and the run's task statuses; \
              it must not open a jcodemunch connection"
         );
         assert!(

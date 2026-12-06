@@ -9,15 +9,16 @@
 //!   (mirroring P2's `line_matches_stub`/`scan_file_added_lines` split, no
 //!   `regex` dependency per design §12).
 //! - **Liveness lane (β)** — every canonical `#NNNN` cite the structural lane
-//!   treats as "tracked" is resolved against `.taskmaster/tasks/tasks.db`
-//!   (opened read-only): a cite whose status is terminal (done / cancelled) →
-//!   `orphaned`; a cite resolving to a non-terminal task with
-//!   `metadata.do_not_complete == true` (a permanently-parked anchor) →
-//!   `parked-on-anchor` (Medium, advisory); a cite absent from the DB →
-//!   `unknown-id`. Per §8.2 one genuinely-live cite (present, non-terminal,
-//!   ¬do_not_complete) suffices to track a marker. The lane degrades fail-soft
-//!   (§6.7): a missing/unreadable DB is skipped with a single stderr breadcrumb
-//!   while the structural lane still runs in full.
+//!   treats as "tracked" is resolved against the run's task-status census
+//!   (read once per run through the task API): a cite whose status is terminal
+//!   (done / cancelled) → `orphaned`; a cite resolving to a non-terminal task
+//!   whose corpus entry carries `do_not_complete` (a permanently-parked
+//!   anchor) → `parked-on-anchor` (Medium, advisory); a cite absent from the
+//!   census → `unknown-id`. Per §8.2 one genuinely-live cite (present,
+//!   non-terminal, ¬do_not_complete) suffices to track a marker. The lane
+//!   degrades fail-soft (§6.7): with no census it contributes nothing, the
+//!   dispatcher leaves one stderr breadcrumb, and the structural lane still
+//!   runs in full.
 //! - **Owner-position prose cites (lane δ-C)** — an ordinary `//` comment
 //!   naming a task as the owner of future work (`owned by #N`, `deferred to
 //!   task N`, `#N will …`, `until #N lands`) feeds that cite to β, while a
@@ -26,9 +27,9 @@
 //!
 //! A single precedence-correct `scan_file` pass feeds both lanes so they
 //! never drift. Only content reads (`AuditContext::read_relative`, which owns
-//! the fail-safe contract) and the read-only task-DB open touch IO, inside
-//! [`check`]; the tracked-file enumeration is the caller's, handed in as a
-//! [`TrackedFiles`].
+//! the fail-safe contract) touch IO, inside [`check`]; the tracked-file
+//! enumeration and the task facts are the caller's, handed in as a
+//! [`TrackedFiles`] and through the [`AuditContext`].
 //!
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
@@ -44,7 +45,6 @@ use std::collections::{HashMap, HashSet};
 // §8.4 terminal set, the §6.3 membership test and the run's status census
 // live in the shared status-lane scaffolding, which the PDCHECK lane reads too.
 use crate::task_rows::{DbUse, TaskStatuses, is_terminal_status, path_present_in_tracked};
-use std::path::{Path, PathBuf};
 
 // -----------------------------------------------------------------------
 // §8.1 marker recognition (pure, hand-rolled — no `regex` dep per design §12)
@@ -1488,34 +1488,6 @@ fn dedup_in_place(ids: &mut Vec<u32>) {
             true
         }
     });
-}
-
-// -----------------------------------------------------------------------
-// §6.7 liveness lane — task-DB path resolution
-// -----------------------------------------------------------------------
-
-/// §6.7 task-DB path resolution: the `REIFY_PTODO_TASKS_DB` env override (used
-/// verbatim when set and non-empty), else `<project_root>/.taskmaster/tasks/
-/// tasks.db`. `std::env::var_os` is a *read*, which is safe under edition 2024
-/// (unlike `set_var`); tests exercise the override only via subprocess env.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that need the DB path for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn tasks_db_path(project_root: &Path) -> PathBuf {
-    if let Some(v) = std::env::var_os("REIFY_PTODO_TASKS_DB")
-        && !v.is_empty()
-    {
-        return PathBuf::from(v);
-    }
-    project_root.join(".taskmaster/tasks/tasks.db")
-}
-
-/// §6.7 read-only open of the task DB. `SQLITE_OPEN_READ_ONLY` never creates
-/// the file and errors when it is absent (the degradation trigger), and dodges
-/// the URI `file:…?mode=ro` path-escaping fragility on tempdir paths. An
-/// existing-but-unreadable DB surfaces later as a prepare error in
-/// [`resolve_liveness`], which also degrades.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that open the real tasks.db for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 // -----------------------------------------------------------------------
