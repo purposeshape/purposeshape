@@ -225,6 +225,16 @@ pub(crate) fn volume_measurement(
         .map_err(|e| QueryError::QueryFailed(e.to_string()))
 }
 
+/// The axis-aligned bounding box of `id` in metres, `[min, max]`.
+pub(crate) fn bounds(
+    store: &ShapeStore,
+    id: GeometryHandleId,
+) -> Result<[[f64; 3]; 2], QueryError> {
+    let bb = ffi::ffi::query_bbox(store.get(id)?)
+        .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+    Ok([[bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]])
+}
+
 pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, QueryError> {
     match query {
         GeometryQuery::Volume(id) => {
@@ -262,12 +272,9 @@ pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, 
             Ok(Value::String(centroid_json(pt)))
         }
         GeometryQuery::BoundingBox(id) => {
-            let shape = store.get(*id)?;
-            let bb = ffi::ffi::query_bbox(shape)
-                .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+            let [[xmin, ymin, zmin], [xmax, ymax, zmax]] = bounds(store, *id)?;
             Ok(Value::String(format!(
-                "{{\"xmin\":{},\"ymin\":{},\"zmin\":{},\"xmax\":{},\"ymax\":{},\"zmax\":{}}}",
-                bb.xmin, bb.ymin, bb.zmin, bb.xmax, bb.ymax, bb.zmax
+                "{{\"xmin\":{xmin},\"ymin\":{ymin},\"zmin\":{zmin},\"xmax\":{xmax},\"ymax\":{ymax},\"zmax\":{zmax}}}"
             )))
         }
         GeometryQuery::Distance { from, to } => {

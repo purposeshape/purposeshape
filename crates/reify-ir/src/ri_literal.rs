@@ -443,7 +443,7 @@ fn int_is_exactly_f64_representable(i: i64) -> bool {
     as_f64 as i64 == i && as_f64.abs() <= (2f64).powi(53)
 }
 
-/// The first character a `.ri` string literal cannot carry verbatim.
+/// Whether a plain `.ri` string literal can carry `character` verbatim.
 ///
 /// `lower_string_literal` strips the outer quotes and performs NO escape
 /// decoding, so `"` and `\` cannot appear at all, and neither can a control
@@ -451,9 +451,14 @@ fn int_is_exactly_f64_representable(i: i64) -> bool {
 /// separately: they fail the `string_literal` token and divert the text to
 /// `interpolated_string`, which DOES decode escapes and treats `{expr}` as a
 /// hole — a brace-bearing string could therefore evaluate source.
-fn first_unrepresentable_char(s: &str) -> Option<char> {
-    s.chars()
-        .find(|c| matches!(c, '"' | '\\' | '{' | '}') || c.is_control())
+pub fn string_literal_carries(character: char) -> bool {
+    !(matches!(character, '"' | '\\' | '{' | '}') || character.is_control())
+}
+
+/// The first character of `text` a plain `.ri` string literal cannot carry
+/// ([`string_literal_carries`]).
+pub fn first_unrepresentable_char(text: &str) -> Option<char> {
+    text.chars().find(|&c| !string_literal_carries(c))
 }
 
 /// The magnitude that would be written in front of `unit`, but ONLY when it
