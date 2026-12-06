@@ -965,8 +965,9 @@ enum UseForm {
     Any,
     /// Only a use immediately preceded by one of these texts.
     After(&'static [&'static str]),
-    /// Only a struct expression or pattern: the token is followed by `{` and
-    /// is not the type named by a declaration, an impl header or a return type.
+    /// Only a struct expression or pattern: the token, or `Self` inside an
+    /// impl whose self type is the token, is followed by `{` and is not the
+    /// type named by a declaration, an impl header or a return type.
     StructExpr,
 }
 
@@ -1000,6 +1001,73 @@ fn is_struct_expr(text: &str, at: usize, ident: &str) -> bool {
     braced && !names_a_type
 }
 
+/// `header` with a leading generic parameter list `<…>` removed.
+fn after_generics(header: &str) -> &str {
+    let header = header.trim_start();
+    if !header.starts_with('<') {
+        return header;
+    }
+    let bytes = header.as_bytes();
+    let mut depth = 0usize;
+    for (k, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if k > 0 && bytes[k - 1] == b'-' => {}
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &header[k + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// The last path segment of the self type an impl header names, the header
+/// being the text between `impl` and its `{`: `<T> Tr for a::Foo<T> where …`
+/// names `Foo`. `None` for a self type that is not a path, such as `&Foo`.
+fn impl_self_type(header: &str) -> Option<&str> {
+    let header = ident_offsets(header, "where")
+        .next()
+        .map_or(header, |at| &header[..at]);
+    let ty = match ident_offsets(header, "for").last() {
+        Some(at) => &header[at + "for".len()..],
+        None => after_generics(header),
+    }
+    .trim_start();
+    let end = ty
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(ty.len());
+    ty[..end].rsplit("::").next().filter(|seg| !seg.is_empty())
+}
+
+/// Offsets of `Self` struct expressions and patterns in the body of an impl
+/// whose self type is one of the row's identifiers. An `impl Trait` type in a
+/// signature reads as naming its trait, never a row's struct, so it adds none.
+fn self_struct_exprs(row: &HomedRow, text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let no_literals = vec![false; bytes.len()];
+    let bodies: Vec<(usize, usize)> = ident_offsets(text, "impl")
+        .filter_map(|at| {
+            let open = at + text[at..].find('{')?;
+            let ty = impl_self_type(&text[at + "impl".len()..open])?;
+            row.idents
+                .contains(&ty)
+                .then(|| (open, matching_brace(bytes, &no_literals, open)))
+        })
+        .collect();
+    ident_offsets(text, "Self")
+        .filter(|&at| is_struct_expr(text, at, "Self"))
+        .filter(|at| {
+            bodies
+                .iter()
+                .any(|&(open, close)| (open..close).contains(at))
+        })
+        .collect()
+}
+
 /// Byte offsets of every use of the row's identifiers in `text`, in order.
 fn use_offsets(row: &HomedRow, text: &str) -> Vec<usize> {
     let mut offsets: Vec<usize> = row
@@ -1014,6 +1082,9 @@ fn use_offsets(row: &HomedRow, text: &str) -> Vec<usize> {
         })
         .map(|(_, at)| at)
         .collect();
+    if let UseForm::StructExpr = row.form {
+        offsets.extend(self_struct_exprs(row, text));
+    }
     offsets.sort_unstable();
     offsets
 }
@@ -1537,10 +1608,11 @@ fn row_xii_op_history_ffi_declarations_within_baseline() {
 
 // ── row (xiii): channel death built only in chan_died ───────────────────────
 
-// A struct expression or pattern of `ChannelDied` counts; its declaration, impl
-// headers and return types do not. Blind spot: a hand-written conversion such
-// as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))` names
-// no `ChannelDied` token, so the per-family panic tests in
+// A struct expression or pattern of `ChannelDied` counts, and so does one of
+// `Self` inside an `impl ChannelDied` or `impl Trait for ChannelDied` body; its
+// declaration, impl headers and return types do not. Blind spot: a hand-written
+// conversion such as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))`
+// names no `ChannelDied` token, so the per-family panic tests in
 // harness_occt_kernel/handle.rs hold the `?` conversion instead.
 const ROW_XIII: HomedRow = HomedRow {
     id: "xiii",
@@ -2861,4 +2933,36 @@ mod tests {
     let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
     assert!(scan.live.is_empty(), "{scan:?}");
     assert!(scan.homes_seen.is_empty(), "{scan:?}");
+}
+
+#[test]
+fn row_xiii_flags_self_builds_and_patterns_only_inside_an_impl_of_channel_died() {
+    let src = snippet(
+        r#"
+impl ChannelDied {
+    fn shutdown(op: &'static str) -> Self {
+        Self { op, state: ActorState::Shutdown }
+    }
+    fn chan_died(&self, op: &'static str) -> Self { Self { op, state: self.state.read() } }
+}
+impl<T> Clone for crate::handle::ChannelDied where T: for<'a> Fn(&'a u8) {
+    fn clone(&self) -> Self { let Self { op, state } = self; }
+}
+impl From<ChannelDied> for GeometryError {
+    fn from(died: ChannelDied) -> Self {
+        Self { message: died.to_string() }
+    }
+}
+impl<F: Fn() -> ChannelDied> Wrapper<F> {
+    fn wrap(f: F) -> Self { Self { f } }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![3, 8]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
 }
