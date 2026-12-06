@@ -276,6 +276,7 @@ pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumptio
 ///
 /// A thin projection, deliberately NOT a second implementation: there is one
 /// prelude body, and this returns one of its three outputs.
+// G-allow: public test seam over SolverRegistry's decomposition prelude; consumers are reify-constraints' integration tests (component_routing_tests, decompose_tests, registry_tests' sole_component_domain and registry_mixed_dimensional_and_geometric, resolution_seam_determinism), which cannot reach a pub(crate) item
 pub fn decompose_problem(problem: &ResolutionProblem) -> Vec<SubProblem> {
     decompose_prelude(problem).components
 }
