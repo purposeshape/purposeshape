@@ -1,0 +1,51 @@
+module rotational_closure
+
+import std.si_units
+
+// rotational_closure.ri — the rotational identities of a small flywheel on a
+// torsion spring, each written as a TYPED param so the compiler checks it:
+//
+//     E = ½·I·ω²      rot_ke         : Energy
+//     τ = I·α         alpha          : AngularAcceleration   (α = τ/I)
+//     τ = dL/dt       l_rate         : Torque   (L = I·ω, averaged over spin_up)
+//     τ = k·θ         spring_torque  : Torque
+//     E = ½·k·θ²      spring_energy  : Energy
+//
+// They close ONLY because MomentOfInertia is kg·m²/rad² and Torque is N·m/rad
+// (RotationalStiffness N·m/rad²). Angular momentum L = I·ω has no named
+// dimension; it appears only inline, inside l_rate.
+//
+// Each annotation is an assertion. `reify check` compares a param's declared
+// dimension with the dimension its initializer evaluates to, and exits 1 when
+// they differ — so if any identity stopped closing, this file would stop
+// checking clean.
+//
+// `omega_from_f` is the frequency → angular-frequency crossing: 2π rad per
+// cycle, a different constant from the η = 1 rad arc-measure crossing. Hz is
+// not rad/s. See "The 2π rad/cycle distinction (D4)" in
+// docs/legibility/design-invariants.md.
+//
+// See also:
+//   - rotational_closure_mistakes.ri, the classic wrong declarations of these
+//     same initializers, each rejected;
+//   - crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs,
+//     the gate pinning every param's declared and inferred dimension here and
+//     the exact rejection set of the mistakes file;
+//   - the crossing catalogue in docs/legibility/design-invariants.md;
+//   - docs/prds/v0_6/angle-dimension-completion.md §4.
+structure def RotationalClosure {
+    param inertia : MomentOfInertia     = 0.02kg*m^2/rad^2
+    param omega   : AngularVelocity     = 300rad/s
+    param tau     : Torque              = 0.5N*m/rad
+    param spin_up : Time                = 2s
+    param k       : RotationalStiffness = 3N*m/rad^2
+    param theta   : Angle               = 30deg
+    param f       : Frequency           = 50Hz
+
+    param rot_ke        : Energy              = 0.5 * inertia * omega * omega
+    param alpha         : AngularAcceleration = tau / inertia
+    param l_rate        : Torque              = (inertia * omega) / spin_up
+    param spring_torque : Torque              = k * theta
+    param spring_energy : Energy              = 0.5 * k * theta * theta
+    param omega_from_f  : AngularVelocity     = 2 * pi * f * 1rad
+}
