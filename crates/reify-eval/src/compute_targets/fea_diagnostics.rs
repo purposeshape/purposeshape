@@ -59,16 +59,58 @@ pub fn fea_diagnostic_to_core(failure: &FeaFailure, span: Option<SourceSpan>) ->
     diag
 }
 
-/// Map a `FeaFailure` to its optional typed structured overlay payload.
+/// Map a `FeaFailure` to its optional structured overlay, as the
+/// contract-owned [`reify_compute_contract::FeaDetail`] payload.
 ///
-/// This is the single eval-layer entry point for consumer task 2966
-/// (`gui/src-tauri` depends on `reify-eval`, not `reify-solver-elastic` directly).
-///
-/// Delegates directly to [`FeaFailure::structured_detail`]; the re-export of
-/// [`DofDirection`], [`ElementId`], and [`FeaDiagnosticDetail`] from this module
-/// gives 2966 a single import path for all FEA-overlay types.
-pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDiagnosticDetail> {
-    failure.structured_detail()
+/// `None` when the failure carries no geometry, or when a problem element's
+/// id does not fit the contract's u32 [`reify_compute_contract::ElementId`]:
+/// the overlay is dropped whole rather than pointing at a different element,
+/// and the failure's diagnostic still reports.
+pub fn fea_structured_detail(failure: &FeaFailure) -> Option<reify_compute_contract::FeaDetail> {
+    failure.structured_detail().and_then(fea_detail_from_solver)
+}
+
+fn fea_detail_from_solver(
+    detail: FeaDiagnosticDetail,
+) -> Option<reify_compute_contract::FeaDetail> {
+    use reify_compute_contract::FeaDetail;
+    match detail {
+        FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => Some(FeaDetail::Unconstrained {
+            rigid_body_modes: rigid_body_modes
+                .into_iter()
+                .map(rigid_body_mode_from_solver)
+                .collect(),
+        }),
+        FeaDiagnosticDetail::ProblemElements { ids } => ids
+            .into_iter()
+            .map(|id| match u32::try_from(id.0) {
+                Ok(narrow) => Some(reify_compute_contract::ElementId(narrow)),
+                Err(_) => {
+                    tracing::warn!(
+                        element_id = id.0,
+                        "FEA problem element id does not fit in u32; dropping the overlay"
+                    );
+                    None
+                }
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|ids| FeaDetail::ProblemElements { ids }),
+        FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
+            Some(FeaDetail::UnresolvedSelector { selector_path })
+        }
+    }
+}
+
+fn rigid_body_mode_from_solver(direction: DofDirection) -> reify_compute_contract::RigidBodyMode {
+    use reify_compute_contract::RigidBodyMode;
+    match direction {
+        DofDirection::TranslationX => RigidBodyMode::TranslationX,
+        DofDirection::TranslationY => RigidBodyMode::TranslationY,
+        DofDirection::TranslationZ => RigidBodyMode::TranslationZ,
+        DofDirection::RotationX => RigidBodyMode::RotationX,
+        DofDirection::RotationY => RigidBodyMode::RotationY,
+        DofDirection::RotationZ => RigidBodyMode::RotationZ,
+    }
 }
 
 // ── Unit tests ───────────────────────────────────────────────────────────────
@@ -341,6 +383,9 @@ mod tests {
                 ids: vec![ElementId(u32::MAX)],
             }),
         );
-        assert_eq!(fea_structured_detail(&singular_stiffness_at(largest + 1)), None);
+        assert_eq!(
+            fea_structured_detail(&singular_stiffness_at(largest + 1)),
+            None
+        );
     }
 }
