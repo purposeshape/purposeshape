@@ -1777,6 +1777,13 @@ entries:
     manifested_phase: unknown
     note: A chained sleep plus cat/tail poll of a background task's output file was blocked by the sandbox guard, which is the mechanism this entry names.
     evidence_quote: '[blocked:] <tool_use_error>Blocked: sleep 100 followed by: cat /tmp/claude-1000/-home-leo-src-reify/1add72ca-af3c-45dd-8cb5-36f1eac23269/tasks/bkqrue0y9.output tail -5'
+  - date: '2026-12-05'
+    project: reify
+    session: 1779cb20-44de-47f1-b9e7-b78f28690862
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent chained sleep 60 with cat/tail on a background task's output file, and the sandbox guard blocked it. This is the sleep-chain polling mechanism the entry names.
+    evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-25/1779cb20-44de-47f1-b9e7-b78f28690862/tasks/bfp9vvobz.output tail -5. To wait for a condition, use Monitor with an until-loop'
 - id: entry-cand-20260728-5
   title: grep with 2>/dev/null conflates 'no matches' with a real path/argument error
   severity: medium
@@ -5103,6 +5110,13 @@ entries:
     manifested_phase: ops
     note: The same bounded watcher-rearm command (--timeout 3600) was re-issued identically after hitting its own CEILING (exit 124), at records 267 and 280.
     evidence_quote: 'Bash x6 (2 designed-outcome results: [exit 124] [watcher-rearm-declared])'
+  - date: '2026-12-05'
+    project: reify
+    session: 57d51328-b156-4ee4-877e-34041a4b3b63
+    origin_phase: ops
+    manifested_phase: ops
+    note: The same bounded watcher-rearm wait is re-issued after each CEILING exit=124. The re-issues change only the timeout value or add an elapsed-time echo prefix, so the agent retries the ceiling-hit command without changing its approach.
+    evidence_quote: 'WATCHER_REARM_OUTCOME: CEILING exit=124 ... Bash x5 (1 designed-outcome results: [exit 124] [watcher-rearm-declared]): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600"'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -6265,6 +6279,13 @@ entries:
     origin_phase: unknown
     manifested_phase: ops
     note: The agent guessed the task-meta path as /home/leo/src/warm-lanes/*/.task-meta/_lane-1 with stderr suppressed and got exit 1. The real location was warm-lanes/worktrees/.task-meta/_lane-1, which it only found on the next command.
+  - date: '2026-12-05'
+    project: reify
+    session: 4ee68f6f-7506-4616-9759-3cc1acf74fe1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent assumed the warm-lane task-meta directory sits at the warm-lanes root. The digest shows that path does not exist and the real layout is under worktrees/.task-meta/.
+    evidence_quote: the warm-lanes root (`/home/leo/src/warm-lanes/.task-meta/_lane-42/`), which does not exist; the actual layout nests it under `worktrees/.task-meta/_lane-42/`, one level down from where the agent expected it.
   last_seen_runs:
   - census-reify-20261022
 - id: entry-cand-20260728-8
@@ -9321,6 +9342,20 @@ entries:
     manifested_phase: unknown
     note: The agent's grep of the per-lane iterations.jsonl at its expected .task/ location fails with exit 2. The symlink there points into .task-meta/task-5425, and the grep reports the file as missing. The digest does not show the phase.
     evidence_quote: 'grep: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-05'
+    project: reify
+    session: 4ee68f6f-7506-4616-9759-3cc1acf74fe1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The per-lane task-meta iterations.jsonl is absent at the expected .task-meta path. Probes return exit code 2 and 'no such file' across several turns.
+    evidence_quote: .task-meta/_lane-1/iterations.jsonl 2>/dev/null -> Exit code 2; (turn 80) does not exist; (turn 136) no such file or directory
+  - date: '2026-12-05'
+    project: reify
+    session: b7f55866-4723-478c-b767-1a16611e1c63
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent read .task/iterations.jsonl from the warm-lane worktree and got a missing-file error, which is the per-lane task-meta iterations.jsonl absent at the expected path. The digest does not establish a phase.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -12680,6 +12715,13 @@ entries:
     manifested_phase: unknown
     note: The chain's reported exit 1 comes from the final `cat ... 2>/dev/null` subcommand, while the earlier git diff stat and `which cargo` output had already printed the needed data.
     evidence_quote: 'Bash({"command": "git add crates/reify-lsp/src/diagnostics.rs && git diff --cached --stat HEAD -- crates/reify-lsp | tail -5; which cargo; cat target/.reify-build-root 2>/dev/null"}) -> [exit 1] Exit code 1'
+  - date: '2026-12-05'
+    project: reify
+    session: 05189c29-6dc3-462d-82d6-de4775c7f094
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A semicolon-chained diagnostic reports exit 1 from its final subcommand (tail on a missing modal log), while earlier subcommands already returned log output. The digest does not show the phase.
+    evidence_quote: '(record 377) Bash({"command": "cat /tmp/rv9287-ratchet.log 2>/dev/null | tail -15; echo ---; tail -5 /tmp/rv9287-contract.log 2>/dev/null; echo ---; tail -5 /tmp/rv9287-modal.log 2>/dev/null", "description": "Check bac...) -> [exit 1] Exit code 1'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -34044,6 +34086,58 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: run_all currently emits N per-member `No such file or directory` FAILED lines that DF classifies as test failures.
+- id: cand-20261205-1
+  title: Task spec prose names a not-yet-landed dependency or field as existing substrate
+  cause: 'Task specs reference substrate that does not exist yet (a parity harness pending in #5521, a field absent from the type). The agent must detect and work around each reference, and an agent without that check could cite or build on nonexistent code.'
+  area: task spec / dependency prose
+  first_seen: '2026-12-05'
+  disposition: pending
+  sightings:
+  - date: '2026-12-05'
+    project: reify
+    session: 3b3565ca-ea49-40c1-afd8-97b0bccaf357
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: 'DO NOT cite the η/#5521 cross-driver parity harness as substrate: it does not exist yet (#5521 is pending), and no in-tree test asserts cross-driver diagnostic-set equality today.'
+- id: cand-20261205-2
+  title: Warm-lane .task/metadata.json assumed present but absent while plan.json exists at the same path
+  cause: The agent reads .task/metadata.json in the warm-lane worktree on the assumption it exists. It is missing there while plan.json is present, so the agent spends repeated turns on failed reads and has to re-derive the bootstrap layout.
+  area: warm-lane worktree task bootstrap (.task/ artifacts)
+  first_seen: '2026-12-05'
+  disposition: pending
+  sightings:
+  - date: '2026-12-05'
+    project: reify
+    session: 4ee68f6f-7506-4616-9759-3cc1acf74fe1
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'cat: /home/leo/src/warm-lanes/worktrees/_lane-13/.task/metadata.json: No such file or directory; plan.json at same path (.task/) exists and readable'
+- id: cand-20261205-3
+  title: Heal tasks marked applied via task-store metadata.files with no repository commits on the task branch
+  cause: Task-store updates that record file lists (metadata.files) are treated as applied repository changes, so tasks show already-applied heals while the branch has 0 commits over main and the referenced paths do not exist in main. Agents cannot reconcile store state with the repository and stall the escalation.
+  area: task-store metadata vs repository state
+  first_seen: '2026-12-05'
+  disposition: pending
+  sightings:
+  - date: '2026-12-05'
+    project: reify
+    session: c10fb0e9-33a0-4524-908e-cb1ac2b84f13
+    origin_phase: unknown
+    manifested_phase: ops
+    evidence_quote: the architect found all 3 heals ALREADY APPLIED in the task store via update_task (files key only), so the task has no repository deliverable (branch task/11216 has 0 commits over main 04ff3c732a)
+- id: cand-20261205-4
+  title: Task spec references a file path that no longer exists on main after a refactor folded it elsewhere, leaving the task blocked with an empty branch
+  cause: The task's target path (crates/reify-eval/src/compute_targets/fea_loads.rs) is absent from main. A prior refactor commit (eb237f0a2e) relocated the mechanism into std.modal.analysis, and the task branch has zero commits. The agent must reconstruct the current target from git history and the reaper's blocked-status record, which costs context and risks acting on a stale premise.
+  area: orchestration
+  first_seen: '2026-12-05'
+  disposition: pending
+  sightings:
+  - date: '2026-12-05'
+    project: reify
+    session: 54be9930-6f93-4bb5-ac11-7da050f68416
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'fatal: path ''crates/reify-eval/src/compute_targets/fea_loads.rs'' does not exist in ''main'''
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
