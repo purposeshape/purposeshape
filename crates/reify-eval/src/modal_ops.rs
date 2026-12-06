@@ -4179,7 +4179,9 @@ mod tests {
         solve_modal_analysis_trampoline, solve_transient_response_trampoline,
         support_targets,
     };
-    use crate::compute_targets::modal_result::{ModeParts, build_mode};
+    use crate::compute_targets::modal_result::{
+        ModalResultParts, ModeParts, build_modal_result, build_mode,
+    };
     use crate::{CancellationHandle, ComputeOutcome};
     /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
     /// the graded-`B` pencil, the singular Neumann `K`) come from the solver
@@ -10428,6 +10430,111 @@ mod tests {
             }
             other => panic!("an Undef ModalResult.modes must fail quietly, got {other:?}"),
         }
+    }
+
+    /// `displacement_at` over `history` at the fundamental antinode along ẑ.
+    fn displacement_at_tip(history: Value) -> ComputeOutcome {
+        displacement_at_trampoline(
+            &[history, Value::String("tip".to_string()), tip_direction()],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// ζ #8693: `displacement_at` refuses a present but malformed `ModalResult`
+    /// through the decode `transient_response` uses, instead of reading it as
+    /// zero modes into an all-zero series.
+    #[test]
+    fn displacement_at_refuses_a_modal_result_without_modes_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let history = displacement_history(modal_result_with_modes(vec![]), &[0.0], &[]);
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "ModalResult.modes",
+        );
+    }
+
+    /// ζ #8693: a `Mode.shape` that is defined but not a list is malformed, not
+    /// read as an empty shape.
+    #[test]
+    fn displacement_at_refuses_a_non_list_mode_shape_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let Value::StructureInstance(mut mode) = mode_struct(10.0, 0.01, &[0.0, 0.0, 1.0]) else {
+            unreachable!("mode_struct builds a Mode instance")
+        };
+        mode.fields.insert("shape".to_string(), Value::Real(1.0));
+        let history = displacement_history(
+            modal_result_with_modes(vec![Value::StructureInstance(mode)]),
+            &[0.0, 0.1],
+            &[vec![1.0, 2.0]],
+        );
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "Mode.shape",
+        );
+    }
+
+    /// A mechanism-shaped `ModalResult`: two lumped modes with no per-node
+    /// shape and no participation mass, as `run_mechanism_modal` builds it.
+    fn mechanism_shaped_modal_result() -> Value {
+        let lumped = |frequency_hz| ModeParts {
+            frequency_hz,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: 0.0,
+        };
+        build_modal_result(ModalResultParts {
+            modes: vec![lumped(5.0), lumped(40.0)],
+            boundary_conditions: Value::Undef,
+            damping: Value::Undef,
+            mass_matrix_norm: 2.1,
+            stiffness_matrix_norm: 5.1e4,
+        })
+    }
+
+    /// Characterization (ζ #8693, "transient_response results unchanged"): a
+    /// mechanism-shaped `ModalResult` has no shapes to project the forcing onto,
+    /// so the transient completes with every modal coordinate zero.
+    #[test]
+    fn transient_response_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let outcome = run_transient_with_valid_forcing_and_grid(mechanism_shaped_modal_result());
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let Some(Value::List(mode_coords)) = super::field_ref(&result, "mode_coords") else {
+            panic!("DisplacementTimeHistory.mode_coords must be a List; got {result:?}");
+        };
+        assert_eq!(mode_coords.len(), 2, "one series per lumped mode");
+        for (i, series) in mode_coords.iter().enumerate() {
+            let coords = si_list(series);
+            assert!(!coords.is_empty(), "mode {i}: an empty series is vacuous");
+            assert!(
+                coords.iter().all(|&c| c == 0.0),
+                "mode {i}: no shape means no forcing projection; got {coords:?}"
+            );
+        }
+    }
+
+    /// Characterization (ζ #8693): `displacement_at` over a history echoing a
+    /// mechanism-shaped `ModalResult` completes with an all-zero series.
+    #[test]
+    fn displacement_at_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let history = displacement_history(
+            mechanism_shaped_modal_result(),
+            &[0.0, 0.1, 0.2],
+            &[vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
+        );
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let series = si_list(&result);
+        assert_eq!(series.len(), 3, "one entry per timestep");
+        assert!(series.iter().all(|&u| u == 0.0), "{series:?}");
     }
 
     /// The 2-mode, 3-node `displacement_at` reconstruction fixture, shared by

@@ -2,7 +2,10 @@ use reify_core::DimensionVector;
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::result_parity::key_set_parity;
 
-use super::{ModalResultParts, ModeParts, build_modal_result, build_mode};
+use super::{
+    ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+};
+use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
 
 /// A free-vibration (FEA) mode: every field computed.
 fn fea_mode() -> ModeParts {
@@ -142,4 +145,80 @@ fn built_modal_results_write_exactly_the_declared_fields() {
             assert_eq!(key_set_parity(registry, mode), Ok(()), "{shape} modes[{i}]");
         }
     }
+}
+
+/// `value`, a structure instance, with `field` set to `to`, or removed for `None`.
+fn with_field(value: Value, field: &str, to: Option<Value>) -> Value {
+    let Value::StructureInstance(mut data) = value else {
+        panic!("expected a structure instance, got {value:?}");
+    };
+    match to {
+        Some(to) => data.fields.insert(field.to_string(), to),
+        None => data.fields.remove(&field.to_string()),
+    }
+    Value::StructureInstance(data)
+}
+
+#[test]
+fn mode_decode_inverts_build_mode() {
+    for parts in [fea_mode(), mechanism_mode()] {
+        assert_eq!(ModeParts::decode(&build_mode(parts.clone())), Ok(parts));
+    }
+}
+
+#[test]
+fn modal_result_modes_decode_to_the_built_mode_parts() {
+    for parts in [fea_result_parts(), mechanism_result_parts()] {
+        let modes = parts.modes.clone();
+        assert_eq!(
+            decode_modal_result_modes(&build_modal_result(parts)),
+            Ok(modes)
+        );
+    }
+}
+
+#[test]
+fn a_mode_without_participation_mass_is_missing() {
+    let mode = with_field(build_mode(fea_mode()), "participation_mass", None);
+    assert_eq!(
+        ModeParts::decode(&mode),
+        Err(InputDecodeError::new(
+            "Mode",
+            Some("participation_mass"),
+            DecodeFailure::Missing
+        ))
+    );
+}
+
+#[test]
+fn a_defined_non_list_shape_is_the_wrong_shape() {
+    let mode = with_field(build_mode(fea_mode()), "shape", Some(Value::Real(1.0)));
+    let err = ModeParts::decode(&mode).expect_err("a Real shape is not a list of Vector3");
+    assert_eq!((err.input, err.field), ("Mode", Some("shape")));
+    assert!(
+        matches!(err.failure, DecodeFailure::WrongShape { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_non_structure_mode_entry_is_not_a_structure() {
+    let modal_result = with_field(
+        build_modal_result(fea_result_parts()),
+        "modes",
+        Some(Value::List(vec![Value::Real(1.0)])),
+    );
+    let err = decode_modal_result_modes(&modal_result).expect_err("a Real is not a Mode");
+    assert_eq!((err.input, err.field), ("Mode", None));
+    assert!(
+        matches!(err.failure, DecodeFailure::NotAStructure { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn an_undef_frequency_is_unresolved() {
+    let mode = with_field(build_mode(fea_mode()), "frequency", Some(Value::Undef));
+    let err = ModeParts::decode(&mode).expect_err("an Undef frequency has not resolved");
+    assert!(err.is_unresolved(), "{err:?}");
 }
