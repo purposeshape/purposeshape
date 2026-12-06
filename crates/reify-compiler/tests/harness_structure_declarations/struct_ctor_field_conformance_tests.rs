@@ -1979,12 +1979,13 @@ fn scalar_param_at_rank0_tensor_param_stays_clean() {
 // above cover only the LOOSE accepts (nested list literal, `Vector` →
 // `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0 `Tensor`).
 
-// ── (b) excluded family: Field ← erased Field<Real, Real> ────────────────────
+// ── (b) excluded family: Field ← Real-domain Field<Real, Real> ───────────────
 //
-// An analytical `field def` erases both slots to the numeric fallback, so its
-// result_type is `Field<Real, Real>` whatever the declared domain/codomain.
-// Shape from examples/fea_shell_channels.ri, which alone emitted six such
-// warnings (top / mid / bottom / displacement / stress / frame).
+// A `field def` carries its declared domain/codomain, and this one declares
+// `Real -> Real`. A Real arg domain is not judged, because an unannotated
+// lambda param is also typed Real. Shape from examples/fea_shell_channels.ri,
+// which alone emitted six such warnings (top / mid / bottom / displacement /
+// stress / frame).
 const SRC_FAMILY_FIELD: &str = r#"module test.family_field
 field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }
 structure def Holder { param mode_shape : Field<Point3<Length>, Vector3<Length>> }
@@ -1995,27 +1996,22 @@ structure def Root {
 
 /// Clean fixture for the promoted `Field` family.
 ///
-/// BOTH slots of a `Field` erase to the expression compiler's numeric fallback:
-/// an analytical `field def` carries `result_type = Field<Real, Real>` however
-/// its domain/codomain were declared. Comparing the declaration against that
-/// placeholder would be comparing a declaration against a hole, which is exactly
-/// why the dedicated arm added for this family is SHAPE-based and is not routed
-/// through `type_compatible` (same posture as the adjacent `Type::Vector` arm).
-///
-/// Before task 5465 this passed via blanket family exclusion; it now passes
-/// because the `Type::Field` arm accepts any `Type::Field { .. }` regardless of
-/// domain/codomain. This is the same 6-warning shape
+/// The field def carries its declared `Field<Real, Real>`. The `Type::Field`
+/// arm leaves a Real arg domain Unverifiable, because the relation cannot tell
+/// a declared Real domain from an unannotated lambda param, which is typed
+/// Real whatever slot it targets. The judged cases (a non-Real domain, a
+/// mismatched codomain) are pinned by `field_judges_typed_args_and_skips_real_domain`
+/// in `acceptance_divergence_parity_tests.rs`. This is the same 6-warning shape
 /// `examples/fea_shell_channels.ri` exhibited (top / mid / bottom /
 /// displacement / stress / frame).
 #[test]
-fn field_param_given_erased_analytical_field_stays_clean() {
+fn field_param_given_real_domain_field_def_stays_clean() {
     let module = compile_source_with_stdlib(SRC_FAMILY_FIELD);
     let diags = ctor_conformance_diags(&module);
     assert!(
         diags.is_empty(),
-        "a Field<Point3<Length>, Vector3<Length>> param given an analytical field whose \
-         result_type erases to Field<Real, Real> must emit ZERO ctor-conformance diagnostics. \
-         Got: {diags:#?}"
+        "a Field<Point3<Length>, Vector3<Length>> param given a Real -> Real field def \
+         must emit ZERO ctor-conformance diagnostics. Got: {diags:#?}"
     );
 }
 
@@ -2029,8 +2025,9 @@ structure def Root {
 /// Value floor for the promoted `Field` family: a `String` at a `Field` slot is
 /// not field-shaped by any reading and must be rejected.
 ///
-/// The arm's OTHER accept — a lambda, i.e. a `Type::Function` arg — is pinned by
-/// `field_param_accepts_function_arg` in `conformance/mod.rs`'s own `mod tests`.
+/// The arm's lambda leg — a `Type::Function` arg — is pinned by
+/// `field_param_does_not_judge_real_domain_function_arg` in `conformance/mod.rs`'s
+/// own `mod tests`.
 #[test]
 fn field_param_given_string_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -3215,8 +3212,10 @@ fn g_i5_dimensioned_slot_given_int_still_errors() {
 // The quantity slot of `Vector`/`Point`/`Matrix`/`Tensor` is dimension-checked
 // under strict equality: reject iff BOTH sides name a dimension and they
 // disagree, where a dimensionless `Scalar` and `Int` name DIMENSIONLESS (task
-// 5766, V2 since task 9568). `Field` is HELD LOOSE by decision (it has no
-// quantity slot — see `field_hold_*` below and the normative block in
+// 5766, V2 since task 9568). `Field` has no quantity slot of its own: its arm
+// judges the domain / codomain slots through the same relation (see
+// `field_judges_typed_args_and_skips_real_domain` in
+// `acceptance_divergence_parity_tests.rs` and the provenance block in
 // `crates/reify-core/src/ty.rs`).
 //
 // The four tests below pin the whole boundary of the `Vector` half in one place.
