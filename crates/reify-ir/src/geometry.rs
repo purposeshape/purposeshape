@@ -12651,7 +12651,7 @@ mod tests {
     }
 
     #[test]
-    fn geometry_error_mesh_contract_violation_display_and_bridge() {
+    fn geometry_error_mesh_contract_violation_display_and_from_mesh_violation() {
         let counts = MeshViolationCounts {
             reversed_edges: 3,
             open_edges: 3,
@@ -12684,7 +12684,7 @@ mod tests {
             "Display must include the violation counts: {rendered}"
         );
 
-        match violation.into_geometry_error("manifold") {
+        match GeometryError::from_mesh_violation("manifold", violation) {
             GeometryError::MeshContractViolation {
                 kernel,
                 invariant,
