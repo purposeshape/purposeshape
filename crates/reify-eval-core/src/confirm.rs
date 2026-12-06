@@ -456,7 +456,7 @@ impl Confirmer {
             let content = match place {
                 Place::OwnDeclaration => match paths.parent(path) {
                     Some((parent, step)) => {
-                        match self.own_declaration(path, parent, step, index, kinds) {
+                        match self.reread_own_declaration(path, parent, step, index, kinds) {
                             Ok(read) => read,
                             Err(check) => return check,
                         }
@@ -491,12 +491,13 @@ impl Confirmer {
         Check::Same
     }
 
-    /// What the entry inherited at `path`, at `step` below `parent`, reads
-    /// as its own declaration in `index`, as `declared_below` gives it. It
-    /// differs where it comes with run declarers other than the entry's
-    /// own, which decide which of its reads are back reads; it awaits the
-    /// parent where no run declared it and the parent is unanswered.
-    fn own_declaration(
+    /// Reads again what the entry inherited at `path`, at `step` below
+    /// `parent`, reads as its own declaration in `index`, as
+    /// `declared_below` gives it, or ends the re-check: it differs where it
+    /// comes with run declarers other than the entry's own, which decide
+    /// which of its reads are back reads; it awaits the parent where no run
+    /// declared it and the parent is unanswered.
+    fn reread_own_declaration(
         &self,
         path: PathId,
         parent: PathId,

@@ -287,15 +287,15 @@ impl Kind for SwitchingDeclarer {
     }
 
     fn content(out: &Members) -> Option<Hash128> {
-        Some(out.content())
+        Scope::content(out)
     }
 
     fn declares(out: &Members, step: &Step) -> Option<Declaration> {
-        out.0.get(step).cloned()
+        Scope::declares(out, step)
     }
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
-        out.0.keys().cloned()
+        Scope::steps(out)
     }
 }
 
