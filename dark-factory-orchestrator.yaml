@@ -288,7 +288,8 @@ verify_command_timeout_secs: 7200
 # by 10800 minus the others — an earlier revision of this comment claimed a
 # 300s margin and was wrong on both the model and the arithmetic.
 #
-# What tests/infra/test_occt_flock_gate.sh T10 guards is accordingly NOT a
+# What the merge outer-wall check in tests/infra/test_verify_role_policy.py
+# (formerly test_occt_flock_gate.sh T10) guards is accordingly NOT a
 # worst case but a NECESSARY-CONDITION lower bound over a deliberately chosen
 # SUBSET: the two terminal nextest passes, debug(3600s) + release(5400s) =
 # 9000s <= 10800s. Rationale for that subset: those two passes run back-to-back

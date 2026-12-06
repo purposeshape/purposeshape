@@ -50,7 +50,8 @@ occt = { max-threads = 24 }
 #     gate. Members: GATE_RESIDENT_FILTERS in
 #     tests/infra/test_nextest_slow_priority.sh (Assertion K). Each carries an
 #     LPT priority and must be REACHABLE by DA6's rule (the wall minus the
-#     ceiling exceeds the start offset), not merely under the wall.
+#     ceiling exceeds the start offset), not merely under the wall; that
+#     reachability is checked by tests/infra/test_verify_role_policy.py.
 #   - heavy: 2160s = 120s x 18, on every member of
 #     REIFY_HEAVY_NEXTEST_FILTER (scripts/heavy-test-filter-lib.sh). Was 43200s
 #     (12h) until task 7552, which measured the heavy set for the first time and
@@ -80,10 +81,11 @@ occt = { max-threads = 24 }
 # given its own [[profile.default.overrides]] slow-timeout — otherwise nextest
 # will SIGTERM it at 1200s, indistinguishable in the log from a genuine hang.
 # Adding one is enough; classifying it is not optional. Until task 6485 this
-# comment WAS the completeness guard. It no longer has to be: Assertions J/K/L in
-# tests/infra/test_nextest_slow_priority.sh derive the heavy set and the role
-# walls from their own sources and red on any override that classifies as
-# neither heavy nor gate-resident.
+# comment WAS the completeness guard. It no longer has to be: Assertions J/K in
+# tests/infra/test_nextest_slow_priority.sh classify every override and red on
+# any that is neither heavy nor gate-resident, and
+# tests/infra/test_verify_role_policy.py checks both tiers' reachability against
+# role walls read from `verify.py --print-role-policy`.
 #
 # ACCEPTED RESIDUAL — NONE. Task 7552 retired all three paths that used to be
 # listed here (a bare `cargo nextest run`; a manual scripts/verify.sh run with
@@ -91,23 +93,14 @@ occt = { max-threads = 24 }
 # sweep). They closed together and for one reason: the ceiling now sits below
 # every wall verify.sh defines, so it is the binding bound wherever a wall exists
 # and a bare run has no wall for it to be unreachable under. Reachability is
-# mechanised, not asserted — Assertion L in
-# tests/infra/test_nextest_slow_priority.sh derives every role's binding wall
-# from verify.sh and reds on any role the ceiling does not fit under.
+# mechanised, not asserted — tests/infra/test_verify_role_policy.py derives
+# every heavy-running role's binding wall under the gate's
+# REIFY_GATE_EXCLUDE_HEAVY=1 and reds on any role the ceiling does not fit under.
 #
-# The CONTRACT survives the list, and is the live instruction for a future
-# residual: a role is allowed to be unreachable only if it is named BOTH in this
-# paragraph and in that test's L_RESIDUAL_ROLES allowlist, and L reds when either
-# outlives the other.
-#
-# RECORD SUCH A ROLE AS AN ENTRY LINE, in this paragraph, in exactly this shape:
-#   <role> — <why its wall cannot reach the ceiling>
-# The guard matches that SHAPE, not the role name anywhere in the paragraph, and
-# the difference is load-bearing rather than stylistic. The sentence above names
-# `background` in the course of saying its gap CLOSED; under a word match that
-# sentence counted as a residual record, so the paragraph could have gone on
-# reading "NONE" while the guard believed the gap was written down here. Prose
-# about a retired path stays readable above and votes on nothing.
+# There is no residual allowlist any more (task 9103). A role whose wall cannot
+# reach a ceiling reds that member. Fix it by raising the wall, lowering the
+# ceiling, or excluding heavy from the role; accepting a gap is a deliberate
+# edit to that test.
 [profile.default]
 slow-timeout = { period = "120s", terminate-after = 10 }
 
