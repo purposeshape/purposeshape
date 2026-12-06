@@ -40,6 +40,7 @@ REPO_ROOT = INFRA_DIR.parents[1]
 VERIFY_PY = REPO_ROOT / "scripts" / "verify.py"
 NEXTEST_TOML = REPO_ROOT / ".config" / "nextest.toml"
 HEAVY_FILTER_LIB = REPO_ROOT / "scripts" / "heavy-test-filter-lib.sh"
+ORCH_YAML = REPO_ROOT / "dark-factory-orchestrator.yaml"
 HANG_GUARD_SECS = 300
 
 # Worst-case seconds from `cargo nextest run` to a test's process start, measured.
@@ -49,6 +50,9 @@ START_OFFSET_BUDGET_SECONDS = 1079
 
 DURATION_RE = re.compile(r"([0-9]+)([smhd]?)")
 UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+MERGE_OUTER_WALL_RE = re.compile(
+    r"^merge_verify_cold_command_timeout_secs:[ \t]*([0-9]+)[ \t]*$", re.MULTILINE
+)
 
 
 def query_env(**overrides):
@@ -223,6 +227,48 @@ def gap_roles(gaps):
     return {gap.role for gap in gaps}
 
 
+def merge_row(rows):
+    for row in rows:
+        if row.role == "merge":
+            return row
+    raise AssertionError(f"no merge role among {sorted(row.role for row in rows)}")
+
+
+def merge_outer_wall_seconds(path):
+    """The top-level yaml key. Stdlib has no YAML parser, so it is read by the
+    anchored line test_merge_verify_cold_outer_timeout.sh also uses."""
+    matches = MERGE_OUTER_WALL_RE.findall(Path(path).read_text())
+    if len(matches) != 1:
+        raise AssertionError(
+            f"{path}: want one top-level merge_verify_cold_command_timeout_secs line, "
+            f"found {len(matches)}"
+        )
+    return int(matches[0])
+
+
+@dataclass(frozen=True)
+class MergeOuterWallShortfall:
+    walls: tuple
+    outer: int
+
+    def render(self):
+        passes = " + ".join(f"{profile} {seconds}s" for profile, seconds in self.walls)
+        total = sum(seconds for _, seconds in self.walls)
+        return (
+            f"merge outer wall ({self.outer}s, merge_verify_cold_command_timeout_secs) is below "
+            f"the merge role's terminal nextest walls ({passes} = {total}s), so it can fire "
+            f"before the last pass reaches its own wall"
+        )
+
+
+def merge_outer_wall_shortfall(rows, outer):
+    merge = merge_row(rows)
+    walls = tuple((profile, merge.wall(profile)) for profile in merge.profiles)
+    if outer >= sum(seconds for _, seconds in walls):
+        return None
+    return MergeOuterWallShortfall(walls, outer)
+
+
 def real_tiers():
     return tier_ceilings(slow_timeout_ceilings(NEXTEST_TOML), heavy_atoms())
 
@@ -263,6 +309,26 @@ class TestGateResidentReachability(unittest.TestCase):
             self.rows, self.gate_resident, RoleRow.runs_non_heavy, START_OFFSET_BUDGET_SECONDS
         )
         self.assertEqual(gaps, [], rendered(gaps))
+
+
+class TestMergeOuterWall(unittest.TestCase):
+    """The merge outer wall covers the merge role's terminal nextest walls (formerly T10).
+
+    A NECESSARY-CONDITION lower bound over the two terminal nextest passes, not a
+    worst-case sum. The model: the merge_verify_cold_command_timeout_secs comment
+    block in dark-factory-orchestrator.yaml.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = role_rows()
+
+    def test_floor(self):
+        self.assertTrue(merge_row(self.rows).profiles)
+
+    def test_outer_wall_covers_the_terminal_passes(self):
+        shortfall = merge_outer_wall_shortfall(self.rows, merge_outer_wall_seconds(ORCH_YAML))
+        self.assertIsNone(shortfall, shortfall and shortfall.render())
 
 
 class TestCheckersReject(unittest.TestCase):
@@ -331,6 +397,12 @@ class TestCheckersReject(unittest.TestCase):
         rows = self.debug_wall_rows(self.max_gate_resident + START_OFFSET_BUDGET_SECONDS)
         expected = self.debug_bound_roles(rows, RoleRow.runs_non_heavy)
         self.assertEqual(gap_roles(self.gate_resident_gaps(rows)), expected)
+
+    def test_merge_release_wall_at_the_outer_wall(self):
+        outer = merge_outer_wall_seconds(ORCH_YAML)
+        rows = role_rows(REIFY_VERIFY_TEST_TIMEOUT_RELEASE=f"{outer}s")
+        self.assertEqual(merge_row(rows).wall("release"), outer)
+        self.assertIsNotNone(merge_outer_wall_shortfall(rows, outer))
 
     def test_gate_resident_wall_one_second_past_the_boundary(self):
         rows = self.debug_wall_rows(self.max_gate_resident + START_OFFSET_BUDGET_SECONDS + 1)

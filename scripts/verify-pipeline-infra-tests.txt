@@ -1223,11 +1223,15 @@ scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
 # S18 η1 (#9103; docs/prds/offline-deep-test-lane.md DA6): the role reachability member. It reads
-# the ceilings from .config/nextest.toml, the heavy atoms from the filter lib, and every role's walls
+# the ceilings from .config/nextest.toml, the heavy atoms from the filter lib, the merge outer wall
+# from dark-factory-orchestrator.yaml (formerly test_occt_flock_gate.sh T10), and every role's walls
 # from verify.py --print-role-policy; scripts/verify.sh, scripts/verify.py and the package modules
-# select it through their tests/infra/test_verify_*.sh rows.
+# select it through their tests/infra/test_verify_*.sh rows. The yaml row is load-bearing: the yaml
+# is not a full-gate path, so without it a yaml-only retune of the outer wall would select nothing
+# (the same reason as the test_verify_admission_knob_parity.sh row).
 .config/nextest.toml    tests/infra/test_verify_role_policy.sh
 scripts/heavy-test-filter-lib.sh    tests/infra/test_verify_role_policy.sh
+dark-factory-orchestrator.yaml    tests/infra/test_verify_role_policy.sh
 tests/infra/test_verify_role_policy.py    tests/infra/test_verify_role_policy.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_role_policy.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
