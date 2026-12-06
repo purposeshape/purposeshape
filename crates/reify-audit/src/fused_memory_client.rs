@@ -932,6 +932,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn statuses_reply_decodes_the_id_to_status_mapping() {
+        let statuses =
+            task_statuses_from_reply(&json!({"statuses": {"1": "done", "2": "pending"}}))
+                .expect("a statuses mapping decodes");
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses.status("1"), Some("done"));
+        assert_eq!(statuses.status("2"), Some("pending"));
+        assert_eq!(statuses.status("3"), None);
+    }
+
+    /// A refusal the server answers in-band carries the server's message.
+    #[test]
+    fn statuses_reply_error_payload_is_a_protocol_error_naming_the_server_message() {
+        let reply = json!({
+            "error": "'/tmp/x' is not inside a git working tree",
+            "error_type": "ValidationError",
+        });
+        match task_statuses_from_reply(&reply) {
+            Err(LoadError::Protocol(m)) => {
+                assert!(m.contains("not inside a git working tree"), "message: {m}")
+            }
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
+    }
+
+    /// A server that answers, but not with a statuses mapping, is refused
+    /// rather than read as an empty census.
+    #[test]
+    fn statuses_reply_without_a_statuses_mapping_is_a_protocol_error() {
+        for reply in [
+            json!({"tasks": []}),
+            json!({"statuses": ["1", "done"]}),
+            json!({"statuses": null}),
+        ] {
+            assert!(
+                matches!(task_statuses_from_reply(&reply), Err(LoadError::Protocol(_))),
+                "reply {reply} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn statuses_reply_non_string_status_is_a_protocol_error_naming_the_id() {
+        let reply = json!({"statuses": {"1": "done", "4444": 7}});
+        match task_statuses_from_reply(&reply) {
+            Err(LoadError::Protocol(m)) => assert!(m.contains("4444"), "message: {m}"),
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
+    }
+
     /// Task #10532 as the store served it before it was held: two of its
     /// three files are held old-core files, and it had no edge on the holder.
     #[test]
