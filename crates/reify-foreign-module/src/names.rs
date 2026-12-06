@@ -16,17 +16,39 @@ pub const PROVENANCE: &str = "Provenance";
 pub const SOLID: &str = "Solid";
 pub const SOURCE_MEMBER: &str = "source";
 
-/// Names the generated module itself declares or imports at module scope.
+/// The builtins the module text calls. The emitter spells every call with
+/// these, and the scopes that call them reserve them, so no generated
+/// identifier shadows one.
+pub const TRANSFORM3: &str = "transform3";
+pub const ORIENT_BASIS: &str = "orient_basis";
+pub const DIR: &str = "dir";
+pub const VEC3: &str = "vec3";
+pub const STEP_SOLID: &str = "step_solid";
+pub const STEP_BODY: &str = "step_body";
+
+/// Names the generated module itself declares, imports or calls at module
+/// scope.
 pub const MODULE_RESERVED: &[&str] = &[
     ASSEMBLY_STRUCTURE,
     FLAT_STRUCTURE,
     STEP_INPUT,
     PROVENANCE,
     SOLID,
+    TRANSFORM3,
+    ORIENT_BASIS,
+    DIR,
+    VEC3,
+    STEP_SOLID,
+    STEP_BODY,
 ];
 
-/// Members `Assembly` declares beside the root product's occurrences.
-pub const ROOT_MEMBER_RESERVED: &[&str] = &[SOURCE_MEMBER];
+/// The builtins every placed member's pose calls, reserved in each scope of
+/// placed members.
+pub const MEMBER_RESERVED: &[&str] = &[TRANSFORM3, ORIENT_BASIS, DIR, VEC3];
+
+/// `MEMBER_RESERVED`, plus the member `Assembly` declares beside the root
+/// product's occurrences.
+pub const ROOT_MEMBER_RESERVED: &[&str] = &[SOURCE_MEMBER, TRANSFORM3, ORIENT_BASIS, DIR, VEC3];
 
 /// The snake-case identifier base of an occurrence's instance name: words
 /// split at camel-case boundaries (`HTTPServer` → `http_server`), every run
@@ -195,12 +217,34 @@ mod tests {
     #[test]
     fn module_scope_never_hands_out_a_fixed_reserved_name() {
         let mut names = IdentifierAllocator::new(MODULE_RESERVED);
-        for reserved in ["Assembly", "Flat", "STEPInput", "Provenance", "Solid"] {
+        for reserved in [
+            "Assembly",
+            "Flat",
+            "STEPInput",
+            "Provenance",
+            "Solid",
+            "transform3",
+            "orient_basis",
+            "dir",
+            "vec3",
+            "step_solid",
+            "step_body",
+        ] {
             assert_eq!(
                 names.allocate(reserved, "Product"),
                 format!("{reserved}_2"),
                 "{reserved}"
             );
+        }
+    }
+
+    #[test]
+    fn member_scopes_reserve_the_pose_builtins() {
+        for reserved in [MEMBER_RESERVED, ROOT_MEMBER_RESERVED] {
+            let mut names = IdentifierAllocator::new(reserved);
+            for builtin in ["transform3", "orient_basis", "dir", "vec3"] {
+                assert_eq!(names.allocate(builtin, "part"), format!("{builtin}_2"));
+            }
         }
     }
 

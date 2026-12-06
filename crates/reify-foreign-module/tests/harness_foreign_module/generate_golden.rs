@@ -438,6 +438,31 @@ fn awkward_product_names_are_representable() {
 }
 
 #[test]
+fn names_of_the_builtins_the_text_calls_are_never_handed_out() {
+    let mut fixture: Fixture = small();
+    let vec3 = pref("vec3", 1);
+    fixture.components_mut("Container").push(component(
+        vec3.clone(),
+        "dir",
+        crate::fixture_trees::IDENTITY,
+        [0.5, 0.5, 0.0],
+    ));
+    fixture.products.push(part(&vec3.name, 1, 1));
+    fixture.part_aabbs.insert(vec3, aabb([0.01, 0.01, 0.01]));
+
+    let text = fixture.first_text();
+    assert!(!text.contains("pub structure def vec3 {"), "{text}");
+    assert_eq!(structure_block(&text, "vec3_2").len(), 1);
+    let assembly = structure_block(&text, "Assembly");
+    assert!(
+        sub_line(&assembly, "dir_2").starts_with("    sub dir_2 = vec3_2() at transform3("),
+        "{assembly:#?}"
+    );
+    let parsed = reify_syntax::parse(&text, module_key());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}
+
+#[test]
 fn a_part_named_with_a_c1_control_generates_and_parses() {
     let mut fixture: Fixture = small();
     let bracket = pref("Bracket\u{96}A", 1);

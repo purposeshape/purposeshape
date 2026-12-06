@@ -19,7 +19,9 @@ use crate::identity::{
 use crate::matching::{
     Candidate, ScopeIdentity, scope_identity, structure_identifiers, vanished_scope_retirements,
 };
-use crate::names::{IdentifierAllocator, ROOT_MEMBER_RESERVED, occurrence_base, positional_base};
+use crate::names::{
+    IdentifierAllocator, MEMBER_RESERVED, ROOT_MEMBER_RESERVED, occurrence_base, positional_base,
+};
 use crate::pose::{RigidPose, UnposablePlacement, round_mm};
 
 pub struct GenerationInput<'a> {
@@ -116,10 +118,10 @@ pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError
                     bound_mm: bound_mm(&bounds, &posed.component.product).unwrap_or(0.0),
                 })
                 .collect();
-            let reserved: &[&str] = if &product.node.product == first_root {
+            let reserved = if &product.node.product == first_root {
                 ROOT_MEMBER_RESERVED
             } else {
-                &[]
+                MEMBER_RESERVED
             };
             scope_identity(
                 &product.node.product,

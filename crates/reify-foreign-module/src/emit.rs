@@ -10,7 +10,8 @@ use reify_core::ModulePath;
 
 use crate::diagnostics::GenerateError;
 use crate::names::{
-    ASSEMBLY_STRUCTURE, FLAT_STRUCTURE, PROVENANCE, SOLID, SOURCE_MEMBER, STEP_INPUT,
+    ASSEMBLY_STRUCTURE, FLAT_STRUCTURE, PROVENANCE, SOLID, SOURCE_MEMBER, STEP_BODY, STEP_INPUT,
+    STEP_SOLID,
 };
 use crate::pose::RigidPose;
 
@@ -164,7 +165,7 @@ fn structure_blocks(
         StructureBody::Assembly { members } => Ok(vec![block(name, &member_lines(plan, members))]),
         StructureBody::Part { solid_count: 1 } => {
             let call = format!(
-                "step_solid({}, {}, {})",
+                "{STEP_SOLID}({}, {}, {})",
                 literal(plan.source)?,
                 literal(&structure.address)?,
                 literal(&plan.source_hash)?
@@ -180,7 +181,7 @@ fn structure_blocks(
             let mut blocks = vec![block(name, &subs)];
             for k in bodies {
                 let call = format!(
-                    "step_body({}, {}, {}, {})",
+                    "{STEP_BODY}({}, {}, {}, {})",
                     literal(plan.source)?,
                     literal(&structure.address)?,
                     literal(&plan.source_hash)?,
@@ -195,4 +196,91 @@ fn structure_blocks(
 
 fn geometry_param(call: &str) -> String {
     format!("param geometry : {SOLID} = {call}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::names::{MEMBER_RESERVED, MODULE_RESERVED};
+
+    fn member(identifier: &str, structure: usize) -> MemberPlan {
+        MemberPlan {
+            identifier: identifier.to_string(),
+            structure,
+            pose: RigidPose::IDENTITY,
+        }
+    }
+
+    fn structure(identifier: &str, body: StructureBody) -> StructurePlan {
+        StructurePlan {
+            identifier: identifier.to_string(),
+            address: format!("{identifier}#1"),
+            body,
+        }
+    }
+
+    /// Every identifier in `text` directly followed by `(`.
+    fn called(text: &str) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        let mut start = None;
+        for (index, character) in text.char_indices() {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                start.get_or_insert(index);
+                continue;
+            }
+            if let Some(start) = start.take()
+                && character == '('
+                && !text[start..].starts_with(|c: char| c.is_ascii_digit())
+            {
+                names.insert(&text[start..index]);
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn every_builtin_the_text_calls_is_reserved_where_it_is_called() {
+        let module_key = ModulePath::from_dotted("site.generated.container").unwrap();
+        let plan = ModulePlan {
+            module_key: &module_key,
+            source: "../vendor/container.step",
+            source_hash: "0".repeat(64),
+            occt_soname: "7.8",
+            regenerated_at: "2026-12-04T00:00:00Z",
+            assembly: vec![member("frame_1", 0), member("pin_1", 2)],
+            structures: vec![
+                structure(
+                    "Frame",
+                    StructureBody::Assembly {
+                        members: vec![member("bracket_1", 1)],
+                    },
+                ),
+                structure("Bracket", StructureBody::Part { solid_count: 1 }),
+                structure("Pin", StructureBody::Part { solid_count: 2 }),
+            ],
+        };
+        let text = module_body(&plan).expect("the plan's strings are literals");
+        let declared: BTreeSet<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("pub structure def "))
+            .filter_map(|rest| rest.strip_suffix(" {"))
+            .collect();
+
+        let module_calls: Vec<&str> = called(&text).difference(&declared).copied().collect();
+        assert!(!module_calls.is_empty(), "{text}");
+        for name in &module_calls {
+            assert!(MODULE_RESERVED.contains(name), "{name} is called: {text}");
+        }
+        let pose_calls: BTreeSet<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once(") at ").map(|(_, pose)| pose))
+            .flat_map(called)
+            .collect();
+        assert!(!pose_calls.is_empty(), "{text}");
+        for name in &pose_calls {
+            assert!(MEMBER_RESERVED.contains(name), "{name} is called: {text}");
+        }
+    }
 }

@@ -8,6 +8,8 @@
 
 use reify_ir::Placement;
 
+use crate::names::{DIR, ORIENT_BASIS, TRANSFORM3, VEC3};
+
 type Vec3 = [f64; 3];
 
 /// A proper rigid motion, `p_parent = R · p_local + translation_m`, where the
@@ -80,10 +82,10 @@ impl RigidPose {
     pub fn to_reify(self) -> String {
         let [x, y, z] = self.basis.map(|axis| {
             let [a, b, c] = axis.map(format_unit);
-            format!("dir({a}, {b}, {c})")
+            format!("{DIR}({a}, {b}, {c})")
         });
         let [tx, ty, tz] = self.translation_m.map(format_mm);
-        format!("transform3(orient_basis({x}, {y}, {z}), vec3({tx}mm, {ty}mm, {tz}mm))")
+        format!("{TRANSFORM3}({ORIENT_BASIS}({x}, {y}, {z}), {VEC3}({tx}mm, {ty}mm, {tz}mm))")
     }
 }
 
