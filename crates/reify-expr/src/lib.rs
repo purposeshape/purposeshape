@@ -69,8 +69,11 @@ use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projec
 use reader::{CellReader, RoundReader};
 use scope_chain::{Frame, ScopeChain};
 
-/// Maximum recursion depth for user-defined function calls.
-const MAX_RECURSION_DEPTH: u32 = 256;
+/// Maximum evaluation nesting depth. Every child [`EvalContext`] frame (a lambda
+/// body, a user-function body or let-binding, a variant-bind arm, a constructor
+/// member initialiser) adds one level; a user-function call or lambda application
+/// made at this depth evaluates to `Value::Undef` instead of descending further.
+pub const MAX_RECURSION_DEPTH: u32 = 256;
 
 /// Narrow callback for point-in-region containment used by
 /// `sample(restrict(field, region), point)`.
@@ -205,25 +208,6 @@ impl<'a> EvalContext<'a> {
             values,
             functions: &[],
             recursion_depth: 0,
-            meta: None,
-            determinacy: None,
-            diagnostics: None,
-            undef_causes: None,
-            containment: None,
-            compute_dispatch: None,
-            symbolic_selector_ctor: None,
-            realized: None,
-            scope: ScopeChain::over(values),
-        }
-    }
-
-    /// Create a simple context with an explicit recursion depth — **test-only**.
-    #[doc(hidden)]
-    pub fn _test_at_depth(values: &'a ValueMap, depth: u32) -> Self {
-        Self {
-            values,
-            functions: &[],
-            recursion_depth: depth,
             meta: None,
             determinacy: None,
             diagnostics: None,
@@ -3706,7 +3690,7 @@ impl<'e> CombinatorArg<'e> {
 /// Returns Undef if:
 /// - The value is not a Lambda
 /// - Argument count doesn't match param count
-/// - Recursion depth has reached MAX_RECURSION_DEPTH
+/// - Recursion depth has reached [`MAX_RECURSION_DEPTH`]
 pub fn apply_lambda(lambda: &Value, args: &[Value], ctx: &EvalContext) -> Value {
     match lambda {
         Value::Lambda {

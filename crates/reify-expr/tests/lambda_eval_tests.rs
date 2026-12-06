@@ -695,7 +695,7 @@ fn nested_lambda_chain(levels: u32) -> Value {
         params: vec![Type::Int],
         return_type: Box::new(Type::Int),
     };
-    let param_id = |level: u32| ValueCellId::new(&format!("$lambda{level}.S"), "x");
+    let param_id = |level: u32| ValueCellId::new(format!("$lambda{level}.S"), "x");
 
     let innermost_id = param_id(levels - 1);
     let innermost_body = CompiledExpr::binop(
@@ -720,7 +720,11 @@ fn nested_lambda_chain(levels: u32) -> Value {
         );
         let body = CompiledExpr::user_function_call(
             "map_or".to_string(),
-            vec![some_x, CompiledExpr::literal(Value::Int(0), Type::Int), expr],
+            vec![
+                some_x,
+                CompiledExpr::literal(Value::Int(0), Type::Int),
+                expr,
+            ],
             Type::Int,
         );
         expr = CompiledExpr::lambda(
