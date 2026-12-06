@@ -5257,10 +5257,10 @@ fn dimensions_incomparable(lv: &Value, rv: &Value) -> bool {
 
 /// The language's `==` verdict on two evaluated operands: `Undef` when
 /// [`dimensions_incomparable`] holds. Scalar and Real operands compare through
-/// [`reify_core::scalar_tolerance`]; public so the DimensionalSolver's
-/// equality-row acceptance calls this same function (#6653) instead of
-/// re-deriving the dimension and Int dispatch.
-pub fn eval_eq(lv: &Value, rv: &Value) -> Value {
+/// [`reify_core::scalar_tolerance`]. It is the `==` arm of
+/// [`eval_comparison`], the one public comparison table, which answers an
+/// Undef operand before reaching it.
+pub(crate) fn eval_eq(lv: &Value, rv: &Value) -> Value {
     if dimensions_incomparable(lv, rv) {
         return Value::Undef;
     }

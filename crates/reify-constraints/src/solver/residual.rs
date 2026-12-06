@@ -15,7 +15,7 @@ use crate::trial::ctx_with;
 /// of the pre-solve refutation (`Walk::refute_by_contraction` in derive.rs).
 /// It is no acceptance slack: an order row is accepted exactly, as the
 /// checker compares, and an equality row by the toleranced `==` verdict
-/// (`reify_expr::eval_eq`, i.e. `reify_core::scalar_tolerance`; task #6653).
+/// (`reify_expr::eval_comparison`, i.e. `reify_core::scalar_tolerance`; task #6653).
 pub(super) const FEASIBILITY_THRESHOLD: f64 = 1e-12;
 
 // `NM_SD_TOLERANCE` guarantees only that a converged residual reaches
