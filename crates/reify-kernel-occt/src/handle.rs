@@ -46,6 +46,14 @@ pub enum ActorState {
     Shutdown,
 }
 
+impl ActorState {
+    fn panicked(payload: &(dyn std::any::Any + Send)) -> Self {
+        ActorState::Panicked {
+            payload: panic_payload_to_string(payload),
+        }
+    }
+}
+
 /// The [`ActorState`] shared by a handle and its kernel thread.
 #[derive(Debug, Default)]
 struct ActorCell(Mutex<ActorState>);
@@ -142,14 +150,32 @@ fn job<R: Send + 'static>(
         let result = match catch_unwind(AssertUnwindSafe(|| f(kernel))) {
             Ok(result) => Some(result),
             Err(payload) => {
-                let payload = panic_payload_to_string(&*payload);
-                cell.stop(ActorState::Panicked { payload });
+                cell.stop(ActorState::panicked(&*payload));
                 None
             }
         };
         let _ = reply.send(result);
     });
     (request, answer)
+}
+
+/// Serve requests against a fresh `OcctKernel` until the channel closes or a
+/// request panics.
+fn serve(rx: &mut mpsc::Receiver<Job>, state: &ActorCell) {
+    let mut kernel = OcctKernel::new();
+    while let Some(request) = rx.blocking_recv() {
+        request(&mut kernel);
+        if !state.is_running() {
+            break;
+        }
+    }
+}
+
+/// Join the kernel thread, recording a panic that escaped it.
+fn reap(thread: std::thread::JoinHandle<()>, state: &ActorCell) {
+    if let Err(payload) = thread.join() {
+        state.stop(ActorState::panicked(&*payload));
+    }
 }
 
 /// Thread-safe handle to an OCCT kernel running on a dedicated thread.
@@ -189,15 +215,12 @@ impl OcctKernelHandle {
         let cell = Arc::clone(&state);
 
         let thread = std::thread::spawn(move || {
-            let mut kernel = OcctKernel::new();
-            while let Some(request) = rx.blocking_recv() {
-                request(&mut kernel);
-                if !cell.is_running() {
-                    // A request panicked: dropping rx refuses every later one.
-                    break;
-                }
+            match catch_unwind(AssertUnwindSafe(|| serve(&mut rx, &cell))) {
+                Ok(()) => cell.stop(ActorState::Shutdown),
+                Err(payload) => cell.stop(ActorState::panicked(&*payload)),
             }
-            // Channel closed (sender dropped) → exit cleanly.
+            // Only now may a caller find the channel dead: the cell says why.
+            drop(rx);
         });
 
         Self {
@@ -272,15 +295,29 @@ impl OcctKernelHandle {
     /// thread has fully exited (and OCCT resources are freed) by the time
     /// this future resolves.
     pub async fn shutdown(mut self) {
-        // Close the channel by replacing the sender with a dummy.
-        let (dummy_tx, _) = mpsc::channel::<Job>(1);
-        let _ = std::mem::replace(&mut self.tx, dummy_tx);
-
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = self.close_channel() {
+            let state = Arc::clone(&self.state);
             // Join on a blocking thread to avoid blocking the async worker.
-            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+            // A JoinError here would be reap's own; reap inspects the kernel
+            // thread's join result itself.
+            let _ = tokio::task::spawn_blocking(move || reap(thread, &state)).await;
         }
-        // self.thread is now None, so Drop will be a no-op.
+        // self.thread is now None, so Drop has nothing left to join.
+    }
+
+    /// Close the request channel by replacing the sender with a closed dummy,
+    /// so the kernel thread's serve loop ends, and take its join handle.
+    fn close_channel(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        let (closed, _) = mpsc::channel::<Job>(1);
+        drop(std::mem::replace(&mut self.tx, closed));
+        self.thread.take()
+    }
+
+    /// Close the request channel and join the kernel thread.
+    fn close(&mut self) {
+        if let Some(thread) = self.close_channel() {
+            reap(thread, &self.state);
+        }
     }
 }
 
@@ -296,6 +333,12 @@ impl OcctKernelHandle {
     ) -> Result<(), GeometryError> {
         let op = "panic_on_kernel_thread_for_test";
         Ok(self.call::<()>(op, move |_| std::panic::resume_unwind(payload))?)
+    }
+
+    /// The close path a sync drop runs, keeping the handle so a later request
+    /// can observe it.
+    pub fn shut_down_for_test(&mut self) {
+        self.close()
     }
 }
 
@@ -317,34 +360,28 @@ fn off_async_worker<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 impl Drop for OcctKernelHandle {
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            // Replace tx with a dummy sender, dropping the original. This closes
-            // the channel, causing the kernel thread's recv loop to exit.
-            let (dummy_tx, _) = mpsc::channel::<Job>(1);
-            let _ = std::mem::replace(&mut self.tx, dummy_tx);
-
-            // Detect whether we're inside an async execution context.
-            if tokio::runtime::Handle::try_current().is_ok() {
-                // Inside async context: do NOT call thread.join() — it would
-                // block the tokio worker thread. The kernel thread will exit
-                // naturally when its recv loop sees the closed channel.
-                // OCCT resources are freed when the thread exits (just
-                // asynchronously). For deterministic cleanup, use shutdown().
-                //
-                // FORWARD-LOOKING HAZARD (task 5212, harmless today): skipping
-                // thread.join() here is safe ONLY because the OcctKernelHandle
-                // session is never dropped-and-rebuilt inside the tokio runtime
-                // today. If an 'open file' / session-swap flow is ever wired to
-                // recreate this handle inside the async runtime, the old kernel
-                // thread could still be draining while a new one spawns — two
-                // OS threads mutating OCCT's process-global state concurrently
-                // (UB). Such a flow must route teardown through shutdown()
-                // (which joins via spawn_blocking) rather than relying on Drop.
-            } else {
-                // Outside async context: safe to block on join for
-                // deterministic cleanup.
-                let _ = thread.join();
-            }
+        // Detect whether we're inside an async execution context.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // Inside async context: do NOT call thread.join() — it would
+            // block the tokio worker thread. The kernel thread will exit
+            // naturally when its recv loop sees the closed channel.
+            // OCCT resources are freed when the thread exits (just
+            // asynchronously). For deterministic cleanup, use shutdown().
+            //
+            // FORWARD-LOOKING HAZARD (task 5212, harmless today): skipping
+            // thread.join() here is safe ONLY because the OcctKernelHandle
+            // session is never dropped-and-rebuilt inside the tokio runtime
+            // today. If an 'open file' / session-swap flow is ever wired to
+            // recreate this handle inside the async runtime, the old kernel
+            // thread could still be draining while a new one spawns — two
+            // OS threads mutating OCCT's process-global state concurrently
+            // (UB). Such a flow must route teardown through shutdown()
+            // (which joins via spawn_blocking) rather than relying on Drop.
+            drop(self.close_channel());
+        } else {
+            // Outside async context: safe to block on join for
+            // deterministic cleanup.
+            self.close();
         }
     }
 }
