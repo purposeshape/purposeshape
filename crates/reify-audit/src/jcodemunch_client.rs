@@ -3786,6 +3786,80 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         }
 
+        /// How long the raw client below stays silent after connecting. It
+        /// spans many of the stub's read ticks, so a stub whose read is
+        /// bounded by a deadline shorter than this hangs up on the client.
+        const CLIENT_STALL: Duration = Duration::from_secs(1);
+
+        /// esc-8620-1: under heavy host load the client thread can be
+        /// descheduled between `connect()` and its first write. The stub
+        /// must wait for such a client and answer it; hanging up reaches
+        /// `ureq` as `Network Error: Unexpected EOF` where the status line
+        /// should be.
+        ///
+        /// A raw `TcpStream` stages the stall because `JcodemunchClient`
+        /// cannot be made to stall. The stall is observed through a
+        /// client-side read timeout rather than slept through, and nothing
+        /// bounds it from above: host load can only lengthen it, which the
+        /// stub tolerates by construction.
+        #[test]
+        fn a_client_that_stalls_between_connect_and_send_is_still_answered() {
+            let stub = RecordingStub::start();
+            let mut conn =
+                TcpStream::connect(stub.addr).expect("connect to the recording stub");
+
+            conn.set_read_timeout(Some(CLIENT_STALL))
+                .expect("set the stall timeout");
+            let stalled = conn.read(&mut [0u8; 1]);
+            assert!(
+                matches!(
+                    &stalled,
+                    Err(e) if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    )
+                ),
+                "the stub hung up (or sent unprompted) on a connected client \
+                 that had not yet sent its request; got {stalled:?}. `ureq` \
+                 reports this as `Network Error: Unexpected EOF` (esc-8620-1)",
+            );
+
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {},
+            })
+            .to_string();
+            let request = format!(
+                "POST /mcp HTTP/1.1\r\n\
+                 Host: {}\r\n\
+                 Content-Type: application/json\r\n\
+                 Content-Length: {}\r\n\
+                 \r\n\
+                 {body}",
+                stub.addr,
+                body.len(),
+            );
+            let written = conn.write_all(request.as_bytes());
+
+            // A hang guard at the production client's own patience, not a
+            // timing assertion. The stub replies `Connection: close`, so
+            // EOF ends the read.
+            conn.set_read_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+                .expect("set the hang guard");
+            let mut reply = String::new();
+            let read = conn.read_to_string(&mut reply);
+
+            assert!(
+                reply.starts_with("HTTP/1.1 200")
+                    && reply.contains(&format!("Mcp-Session-Id: {ASSIGNED_SESSION}")),
+                "the late `initialize` must be answered with a session; \
+                 write: {written:?}, read: {read:?}, reply: {reply:?}",
+            );
+            stub.request_for("initialize");
+        }
+
         /// Contract item 1: the `initialize` POST carries NO
         /// `mcp-session-id` request header.
         ///
