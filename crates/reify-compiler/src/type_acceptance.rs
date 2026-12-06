@@ -148,8 +148,9 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// Spec §4.9 Field row: a field or one-param lambda arg is legal when its domain is legal at
-/// the param's domain and its codomain at the param's codomain; any other arg is illegal.
+/// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
+/// the param's domain and its codomain at the param's codomain; an arg that is neither a
+/// field nor a lambda is illegal.
 fn field_verdict(
     param_domain: &Type,
     param_codomain: &Type,
@@ -181,7 +182,8 @@ enum FieldArgSlots<'t> {
         codomain: &'t Type,
     },
     /// A lambda of other than one param: reify-expr unpacks a point arg across several
-    /// params, and no rule here relates those params to a Point domain.
+    /// params, and no rule here relates those params to a Point domain (spec §4.9 Known
+    /// limitation, #11341).
     Unjudged,
     NotFieldShaped,
 }
@@ -205,14 +207,15 @@ fn field_arg_slots(arg: &Type) -> FieldArgSlots<'_> {
 
 /// An unannotated lambda param is typed Real (crates/reify-compiler/src/expr.rs, Lambda arm),
 /// so a Real domain may be that default rather than a declared one (spec §4.9 Known
-/// limitation, #6543).
+/// limitation, #11326).
 fn domain_may_be_unannotated_lambda_default(arg_domain: &Type) -> bool {
     *arg_domain == Type::dimensionless_scalar()
 }
 
-/// One Field slot pair, judged by this relation as a leaf pair. A wrapper pair is the
-/// walker's to recurse into and a trait-object slot the walker's to check, so neither is
-/// judged here.
+/// One Field slot pair, judged by this relation as a leaf pair. A wrapper pair needs the
+/// walker's recursion and a trait-object slot its conformance check, and the walker does not
+/// yet apply either to a Field's slots (spec §4.9 Known limitation, #11341), so neither is
+/// judged.
 fn field_slot_verdict(
     param_slot: &Type,
     arg_slot: &Type,
