@@ -168,12 +168,16 @@ _probe_lock_held() {
 # <ready-marker>. Sets _LOCK_HOLDER_PID (a command substitution would make the
 # background job a child of the substitution) and registers it for cleanup.
 #
-# Causal handshake: the subshell touches the ready marker only AFTER it has
-# acquired flock -x, so the probe fires against a provably held lock.
+# Causal handshake: the marker appears only AFTER flock -x is acquired, so the
+# probe fires against a provably held lock. Invariant L1b relies on: once the
+# marker is visible the holder PID is the only process carrying fd 9, so
+# reaping it releases the lock; a child that inherits fd 9 keeps the flock past
+# its parent's death. flock(1) is reaped by `&&` before the marker can exist,
+# the marker writer closes fd 9, and `exec` makes the sleeper the holder PID.
 _LOCK_HOLDER_PID=""
 _start_lock_holder() {
     local lock="$1" ready="$2"
-    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &
+    ( flock -x 9 && touch "$ready" 9>&- && exec sleep 300 ) 9>"$lock" &
     _LOCK_HOLDER_PID=$!
     _BGPIDS+=("$_LOCK_HOLDER_PID")
 }
