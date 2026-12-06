@@ -102,3 +102,8 @@ raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 
 # by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
 # module_pragmas.rs quotes no kernel registry name outside a // comment.
 kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/reify-compiler/src/module_pragmas.rs | 0 | ι₁ #8987
+# jobserver-heredoc-import: the balancer's in-process unit oracle is
+# tests/infra/test_jobserver_balancer_units.py, which loads
+# scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
+# in no heredoc.
+jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
