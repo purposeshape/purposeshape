@@ -234,13 +234,13 @@ enum Kept {
     Rematched(Rematch),
 }
 
-/// The D8 rules over one scope, one match per candidate:
-/// 1. same product name and same non-empty instance name, the first such
-///    row; a move beyond the bound is kept but rematched;
-/// 2. for candidates still unmatched, in order, the nearest remaining row
-///    of the same product name (ties → the earlier row) within the bound,
-///    rematched by placement unless it is the same instance in the same
-///    place.
+/// The D8 rules over one scope, one match per candidate, in order:
+/// 1. the nearest remaining row of the same product name and the same
+///    non-empty instance name (ties → the earlier row); a move beyond the
+///    bound is kept but rematched;
+/// 2. for candidates still unmatched, the nearest remaining row of the same
+///    product name (ties → the earlier row) within the bound, rematched by
+///    placement unless it is the same instance in the same place.
 fn match_scope(rows: &[&OccurrenceRecord], candidates: &[Candidate<'_>]) -> Vec<Match> {
     let mut taken = vec![false; rows.len()];
     let mut matches = vec![Match::New; candidates.len()];
@@ -248,15 +248,12 @@ fn match_scope(rows: &[&OccurrenceRecord], candidates: &[Candidate<'_>]) -> Vec<
         if candidate.instance.is_empty() {
             continue;
         }
-        let Some(row) = (0..rows.len()).find(|&row| {
-            !taken[row]
-                && rows[row].product.name == candidate.product.name
-                && rows[row].instance == candidate.instance
+        let Some((row, distance_mm)) = nearest_remaining(rows, &taken, candidate, |row| {
+            row.instance == candidate.instance
         }) else {
             continue;
         };
         taken[row] = true;
-        let distance_mm = distance_mm(rows[row].at_mm, candidate.at_mm);
         let kept = if distance_mm > candidate.bound_mm {
             Kept::Rematched(Rematch::MovedBeyondBound {
                 distance_mm,
@@ -273,10 +270,7 @@ fn match_scope(rows: &[&OccurrenceRecord], candidates: &[Candidate<'_>]) -> Vec<
         if *matched != Match::New {
             continue;
         }
-        let nearest = (0..rows.len())
-            .filter(|&row| !taken[row] && rows[row].product.name == candidate.product.name)
-            .map(|row| (row, distance_mm(rows[row].at_mm, candidate.at_mm)))
-            .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        let nearest = nearest_remaining(rows, &taken, candidate, |_| true);
         let Some((row, distance_mm)) = nearest.filter(|(_, d)| *d <= candidate.bound_mm) else {
             continue;
         };
@@ -289,6 +283,22 @@ fn match_scope(rows: &[&OccurrenceRecord], candidates: &[Candidate<'_>]) -> Vec<
         *matched = Match::Kept { row, kept };
     }
     matches
+}
+
+/// The row not yet taken, of the candidate's product name and satisfying
+/// `also`, nearest the candidate (ties → the earlier row), with its distance.
+fn nearest_remaining(
+    rows: &[&OccurrenceRecord],
+    taken: &[bool],
+    candidate: &Candidate<'_>,
+    also: impl Fn(&OccurrenceRecord) -> bool,
+) -> Option<(usize, f64)> {
+    (0..rows.len())
+        .filter(|&row| {
+            !taken[row] && rows[row].product.name == candidate.product.name && also(rows[row])
+        })
+        .map(|row| (row, distance_mm(rows[row].at_mm, candidate.at_mm)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
 }
 
 fn distance_mm(a: [f64; 3], b: [f64; 3]) -> f64 {

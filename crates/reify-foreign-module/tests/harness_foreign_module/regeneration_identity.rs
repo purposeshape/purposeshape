@@ -112,6 +112,50 @@ fn with_dashed_side_wall(mut fixture: Fixture) -> Fixture {
     fixture
 }
 
+/// `small` plus a part `Bolt#1` placed by two components both named
+/// "Bolt", at `placements` in component order.
+fn with_two_bolts(placements: [[f64; 3]; 2]) -> Fixture {
+    let mut fixture = small();
+    let bolt = pref("Bolt", 1);
+    for at in placements {
+        fixture
+            .components_mut("Container")
+            .push(component(bolt.clone(), "Bolt", IDENTITY, at));
+    }
+    fixture.products.push(part(&bolt.name, 1, 1));
+    fixture.part_aabbs.insert(bolt, aabb([0.008, 0.008, 0.03]));
+    fixture
+}
+
+#[test]
+fn same_named_instances_reordered_keep_their_identifiers_in_place() {
+    const NEAR: [f64; 3] = [0.5, 0.5, 0.0];
+    const FAR: [f64; 3] = [0.6, 0.5, 0.0];
+    let gen1 = with_two_bolts([NEAR, FAR]).first_text();
+    let assembly = structure_block(&gen1, "Assembly");
+    assert!(sub_line(&assembly, "bolt").ends_with("vec3(500.0mm, 500.0mm, 0.0mm))"));
+    assert!(sub_line(&assembly, "bolt_2").ends_with("vec3(600.0mm, 500.0mm, 0.0mm))"));
+
+    let gen2 = regenerate(&with_two_bolts([FAR, NEAR]), &gen1, SECOND_AT);
+    assert!(
+        gen2.delta.occurrences.is_empty(),
+        "{:?}",
+        gen2.delta.occurrences
+    );
+    let module = parse(&gen2.text);
+    assert!(module.identity().rematched.is_empty(), "{module:#?}");
+    assert!(module.identity().retired.is_empty(), "{module:#?}");
+    let assembly = structure_block(&gen2.text, "Assembly");
+    assert!(
+        sub_line(&assembly, "bolt").ends_with("vec3(500.0mm, 500.0mm, 0.0mm))"),
+        "{assembly:#?}"
+    );
+    assert!(
+        sub_line(&assembly, "bolt_2").ends_with("vec3(600.0mm, 500.0mm, 0.0mm))"),
+        "{assembly:#?}"
+    );
+}
+
 #[test]
 fn a_move_within_the_bound_keeps_the_identifier_and_reports_the_move() {
     let gen1 = small().first_text();
