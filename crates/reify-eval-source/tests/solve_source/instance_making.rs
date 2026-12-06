@@ -4,10 +4,8 @@
 //! result may hold a structure, unless that built-in only selects or passes
 //! a value along.
 //!
-//! No built-in whose result is a structure value compiles in a small
-//! source, and `filter`, `max_by` and their kin take a function argument,
-//! which alone makes a unit one that may make instances; so the closed
-//! list of selecting built-ins is covered by the implementation only.
+//! The closed list of selecting built-ins is checked by the test of
+//! `src/instance_making.rs`, against a source that calls each.
 
 use std::path::Path;
 
