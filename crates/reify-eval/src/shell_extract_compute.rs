@@ -20,6 +20,16 @@
 //! PRDs' namespaces collide): α=#4507, β=#4508, δ=#4510, γ=#4514, ε=#4511.
 //! See `docs/prds/v0_6/realization-read-api.md` for the full migration plan.
 //!
+//! # Value codec and fold
+//!
+//! Besides the trampoline and its registration, this module owns the one
+//! lossless, strict `ShellExtractionResult` ⇄ `Value` codec
+//! (`shell_extraction_result_to_value` / `value_to_shell_extraction_result`,
+//! built on the private `ValueCodec` trait), and the fold of a cached result's
+//! naming records into a `TopologyAttributeTable`
+//! (`fold_mid_surface_attributes_into_table`), which reads through that same
+//! decode.
+//!
 //! # Cancellation granularity
 //!
 //! Per PRD §11 OQ-5 (decided during γ, #3834): cancellation is polled at
@@ -170,6 +180,24 @@ impl ShellValueDecodeError {
         self.path.push(PathStep::Index(index));
         self
     }
+
+    /// Where in the `Value` the problem sits, as `naming.edges[2].region_pair`;
+    /// `<result>` for the root itself.
+    fn location(&self) -> String {
+        if self.path.is_empty() {
+            return "<result>".to_string();
+        }
+        self.path
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(position, step)| match step {
+                PathStep::Field(name) if position == 0 => name.to_string(),
+                PathStep::Field(name) => format!(".{name}"),
+                PathStep::Index(index) => format!("[{index}]"),
+            })
+            .collect()
+    }
 }
 
 impl From<Problem> for ShellValueDecodeError {
@@ -183,14 +211,7 @@ impl From<Problem> for ShellValueDecodeError {
 
 impl fmt::Display for ShellValueDecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (position, step) in self.path.iter().rev().enumerate() {
-            match step {
-                PathStep::Field(name) if position == 0 => f.write_str(name)?,
-                PathStep::Field(name) => write!(f, ".{name}")?,
-                PathStep::Index(index) => write!(f, "[{index}]")?,
-            }
-        }
-        write!(f, ": {}", self.problem)
+        write!(f, "{}: {}", self.location(), self.problem)
     }
 }
 
@@ -252,13 +273,23 @@ impl ValueCodec for f64 {
 }
 
 /// Integers are `Value::Int`; decode range-checks and never wraps.
+///
+/// Encode is lossless for every value that fits `i64`. A `u64` or `usize` past
+/// `i64::MAX` (for milliseconds, 292 million years) cannot be carried: it
+/// saturates and logs a `warn`, rather than panicking on a result that may
+/// have been read back from a corrupt on-disk entry.
 macro_rules! int_codec {
     ($($int:ty),+) => {$(
         impl ValueCodec for $int {
             fn to_value(&self) -> Value {
-                // Only a `u64` past `i64::MAX` (292 million years of
-                // milliseconds) saturates.
-                Value::Int(i64::try_from(*self).unwrap_or(i64::MAX))
+                Value::Int(i64::try_from(*self).unwrap_or_else(|_| {
+                    tracing::warn!(
+                        value = %self,
+                        "{} exceeds i64::MAX; the shell-extract Value saturates it",
+                        stringify!($int),
+                    );
+                    i64::MAX
+                }))
             }
 
             fn from_value(value: &Value) -> Decoded<Self> {
@@ -339,22 +370,38 @@ impl<T: ValueCodec> ValueCodec for Vec<T> {
     }
 }
 
-/// A fixed-arity row: a list of exactly `N` elements.
-impl<T: ValueCodec, const N: usize> ValueCodec for [T; N] {
+/// A fixed-arity row: a list of exactly `N` elements, decoded straight into the
+/// array (a mesh holds one row per vertex and triangle, so no `Vec` per row).
+///
+/// `T: Default` fills the slots after a failed element; the first failure is
+/// the one reported and the filled row is discarded.
+impl<T: ValueCodec + Default, const N: usize> ValueCodec for [T; N] {
     fn to_value(&self) -> Value {
         encode_list(self, T::to_value)
     }
 
     fn from_value(value: &Value) -> Decoded<Self> {
-        Vec::<T>::from_value(value)?
-            .try_into()
-            .map_err(|row: Vec<T>| {
-                Problem::WrongArity {
-                    expected: N,
-                    found: row.len(),
-                }
-                .into()
+        let Value::List(items) = value else {
+            return Err(wrong_kind("List", value));
+        };
+        if items.len() != N {
+            return Err(Problem::WrongArity {
+                expected: N,
+                found: items.len(),
+            }
+            .into());
+        }
+        let mut first_failure = None;
+        let row = std::array::from_fn(|index| {
+            T::from_value(&items[index]).unwrap_or_else(|error| {
+                first_failure.get_or_insert(error.at_index(index));
+                T::default()
             })
+        });
+        match first_failure {
+            Some(failure) => Err(failure),
+            None => Ok(row),
+        }
     }
 }
 
@@ -430,6 +477,19 @@ fn variant_name<'a>(value: &'a Value, type_name: &'static str) -> Decoded<&'a st
     }
 }
 
+/// Declare `$list`, the one list of `$enum`'s variants that decode searches.
+///
+/// The exhaustive `match` makes the compiler reject a list that omits a
+/// variant, so a variant added later cannot encode yet fail to decode.
+macro_rules! variant_list {
+    ($list:ident: $enum:ident { $($variant:ident),+ $(,)? }) => {
+        const $list: &[$enum] = &[$($enum::$variant),+];
+        const _: fn($enum) = |value| match value {
+            $($enum::$variant => ()),+
+        };
+    };
+}
+
 /// Decode an enum value whose variants are named by `name_of`.
 fn decode_named<T: Copy>(
     value: &Value,
@@ -475,6 +535,12 @@ fn classification_name(classification: RegionClassification) -> &'static str {
     }
 }
 
+variant_list!(REGION_CLASSIFICATIONS: RegionClassification {
+    ShellEligible,
+    TetEligible,
+    MixedComponentOfBody,
+});
+
 impl ValueCodec for RegionClassification {
     fn to_value(&self) -> Value {
         enum_value(ty::REGION_CLASSIFICATION, classification_name(*self))
@@ -484,11 +550,7 @@ impl ValueCodec for RegionClassification {
         decode_named(
             value,
             ty::REGION_CLASSIFICATION,
-            &[
-                RegionClassification::ShellEligible,
-                RegionClassification::TetEligible,
-                RegionClassification::MixedComponentOfBody,
-            ],
+            REGION_CLASSIFICATIONS,
             classification_name,
         )
     }
@@ -656,18 +718,15 @@ impl ValueCodec for MidSurfaceAttributes {
     }
 }
 
+variant_list!(SEVERITIES: Severity { Info, Warning, Error });
+
 impl ValueCodec for Severity {
     fn to_value(&self) -> Value {
         enum_value(ty::SEVERITY, self.as_wire_str())
     }
 
     fn from_value(value: &Value) -> Decoded<Self> {
-        decode_named(
-            value,
-            ty::SEVERITY,
-            &[Severity::Info, Severity::Warning, Severity::Error],
-            Severity::as_wire_str,
-        )
+        decode_named(value, ty::SEVERITY, SEVERITIES, Severity::as_wire_str)
     }
 }
 
@@ -1437,6 +1496,52 @@ mod tests {
         )
     }
 
+    /// `list` with its element at `index` replaced by `map` of the old element.
+    fn with_item_mapped(list: &Value, index: usize, map: impl FnOnce(&Value) -> Value) -> Value {
+        let Value::List(items) = list else {
+            panic!("with_item_mapped: not a List: {list:?}");
+        };
+        let mut items = items.clone();
+        items[index] = map(&items[index]);
+        Value::List(items)
+    }
+
+    /// Rebuild `value` without the field at `path` (outermost key first).
+    fn with_field_removed(value: &Value, path: &[&str]) -> Value {
+        let (key, parent) = path.split_last().expect("path must name a field");
+        let without_key = |record: &Value| {
+            let Value::StructureInstance(data) = record else {
+                panic!("with_field_removed: not a StructureInstance: {record:?}");
+            };
+            let mut data = (**data).clone();
+            data.fields.remove(&key.to_string());
+            Value::StructureInstance(Box::new(data))
+        };
+        if parent.is_empty() {
+            without_key(value)
+        } else {
+            with_field_mapped(value, parent, without_key)
+        }
+    }
+
+    /// Why `value` does not decode as a `ShellExtractionResult`.
+    fn decode_failure(value: &Value) -> ShellValueDecodeError {
+        ShellExtractionResult::from_value(value).expect_err("the Value must not decode")
+    }
+
+    /// Assert that decoding `value` fails at `location`, with a `Problem`
+    /// matching the pattern: the rule under test rejected it, not some other.
+    macro_rules! assert_decode_fails_with {
+        ($value:expr, $location:literal, $problem:pat $(if $guard:expr)?) => {{
+            let error = decode_failure($value);
+            assert_eq!(error.location(), $location, "{error}");
+            assert!(
+                matches!(&error.problem, $problem $(if $guard)?),
+                "wrong problem: {error}",
+            );
+        }};
+    }
+
     /// The codec contract: `decode(encode(r))` reproduces `r` for a result
     /// with every field populated. `ShellExtractionResult` and `Diagnostic`
     /// have no `PartialEq`, so whole-result equality is the equality of the
@@ -1462,7 +1567,31 @@ mod tests {
 
         let value = encoded_fixture_with(&["mid_surface", "triangles"], triangles);
 
+        assert_decode_fails_with!(
+            &value,
+            "mid_surface.triangles[0][0]",
+            Problem::OutOfRange {
+                expected: "u32",
+                found: -1
+            }
+        );
         assert!(value_to_shell_extraction_result(&value).is_none());
+    }
+
+    #[test]
+    fn decode_rejects_an_integer_above_u32_max() {
+        let past_u32 = Value::List(vec![Value::Int(i64::from(u32::MAX) + 1)]);
+
+        let value = encoded_fixture_with(&["segmentation", "triangle_labels"], past_u32);
+
+        assert_decode_fails_with!(
+            &value,
+            "segmentation.triangle_labels[0]",
+            Problem::OutOfRange {
+                expected: "u32",
+                found: 4_294_967_296
+            }
+        );
     }
 
     /// The type name is checked at every nesting level, not only the outer one.
@@ -1479,7 +1608,11 @@ mod tests {
 
         let value = with_field_replaced(&encoded, &["mid_surface"], retyped);
 
-        assert!(value_to_shell_extraction_result(&value).is_none());
+        assert_decode_fails_with!(
+            &value,
+            "mid_surface",
+            Problem::WrongKind { expected: "MidSurfaceMesh", found } if found == "NotAMidSurface"
+        );
     }
 
     /// A vertex is exactly three coordinates.
@@ -1494,12 +1627,144 @@ mod tests {
 
         let value = encoded_fixture_with(&["mid_surface", "vertices"], vertices);
 
-        assert!(value_to_shell_extraction_result(&value).is_none());
+        assert_decode_fails_with!(
+            &value,
+            "mid_surface.vertices[0]",
+            Problem::WrongArity {
+                expected: 3,
+                found: 2
+            }
+        );
+    }
+
+    /// A row with several bad elements reports the first one, by index.
+    #[test]
+    fn decode_reports_the_first_bad_element_of_a_row() {
+        let int = Value::Int(0);
+        let vertices = Value::List(vec![Value::List(vec![
+            int.clone(),
+            Value::Real(0.0),
+            int.clone(),
+        ])]);
+
+        let value = encoded_fixture_with(&["mid_surface", "vertices"], vertices);
+
+        assert_decode_fails_with!(
+            &value,
+            "mid_surface.vertices[0][0]",
+            Problem::WrongKind { expected: "Real", found } if found == int.kind_name()
+        );
     }
 
     #[test]
+    fn decode_rejects_a_missing_field() {
+        let encoded = shell_extraction_result_to_value(&fully_populated_result());
+
+        let value = with_field_removed(&encoded, &["mid_surface", "thickness"]);
+
+        assert_decode_fails_with!(&value, "mid_surface.thickness", Problem::Missing);
+    }
+
+    /// `face_count` and `edge_count` must state the length of their list.
+    #[test]
+    fn decode_rejects_a_count_that_differs_from_its_list() {
+        let face_count = encoded_fixture_with(&["naming", "face_count"], Value::Int(5));
+        assert_decode_fails_with!(
+            &face_count,
+            "naming.face_count",
+            Problem::CountMismatch {
+                stated: 5,
+                actual: 1
+            }
+        );
+
+        let edge_count = encoded_fixture_with(&["naming", "edge_count"], Value::Int(0));
+        assert_decode_fails_with!(
+            &edge_count,
+            "naming.edge_count",
+            Problem::CountMismatch {
+                stated: 0,
+                actual: 1
+            }
+        );
+    }
+
+    #[test]
+    fn decode_rejects_an_unknown_diagnostic_code() {
+        let unknown_code = Value::Option(Some(Box::new(enum_value(
+            ty::DIAGNOSTIC_CODE,
+            "NoSuchDiagnosticCode",
+        ))));
+        let encoded = shell_extraction_result_to_value(&fully_populated_result());
+
+        let value = with_field_mapped(&encoded, &["diagnostics"], |diagnostics| {
+            with_item_mapped(diagnostics, 0, |diagnostic| {
+                with_field_replaced(diagnostic, &["code"], unknown_code)
+            })
+        });
+
+        assert_decode_fails_with!(
+            &value,
+            "diagnostics[0].code",
+            Problem::UnknownName { kind: "DiagnosticCode", name } if name == "NoSuchDiagnosticCode"
+        );
+    }
+
+    /// The failure names the root, and the message has no empty location.
+    #[test]
     fn decode_rejects_a_value_that_is_not_a_result() {
         assert!(value_to_shell_extraction_result(&Value::Undef).is_none());
+
+        let error = decode_failure(&Value::Undef);
+
+        assert_eq!(error.location(), "<result>");
+        assert!(
+            matches!(
+                &error.problem,
+                Problem::WrongKind {
+                    expected: "ShellExtractionResult",
+                    ..
+                }
+            ),
+            "wrong problem: {error}"
+        );
+        assert!(error.to_string().starts_with("<result>: "), "{error}");
+    }
+
+    /// Every variant the codec admits encodes under a name of its own and reads
+    /// back as itself, so a variant missing from, or mistyped in, the codec's
+    /// name table fails here.
+    fn assert_every_variant_round_trips<T>(variants: &[T])
+    where
+        T: ValueCodec + Copy + PartialEq + fmt::Debug,
+    {
+        for &variant in variants {
+            let decoded = T::from_value(&variant.to_value()).expect("a variant decodes");
+            assert_eq!(decoded, variant);
+        }
+        let encodings: std::collections::HashSet<String> = variants
+            .iter()
+            .map(|variant| format!("{:?}", variant.to_value()))
+            .collect();
+        assert_eq!(encodings.len(), variants.len(), "two variants share a name");
+    }
+
+    #[test]
+    fn every_region_classification_round_trips() {
+        assert_every_variant_round_trips(REGION_CLASSIFICATIONS);
+    }
+
+    #[test]
+    fn every_severity_round_trips() {
+        assert_every_variant_round_trips(SEVERITIES);
+    }
+
+    /// Past `i64::MAX` a `u64` cannot be a `Value::Int`: encode saturates (and
+    /// logs) instead of panicking.
+    #[test]
+    fn an_integer_past_i64_max_saturates_rather_than_panicking() {
+        assert_eq!(u64::MAX.to_value(), Value::Int(i64::MAX));
+        assert_eq!(7_u64.to_value(), Value::Int(7));
     }
 
     /// Build a complete `ShellExtractionResult` `Value` (1 triangle / 3 verts /
@@ -1569,22 +1834,14 @@ mod tests {
     /// section is intact.
     #[test]
     fn fold_records_nothing_for_a_value_the_codec_rejects() {
-        let unknown_classification = Value::Enum {
-            type_name: "RegionClassification".to_string(),
-            variant: "NoSuchClassification".to_string(),
-            payload: vec![],
-        };
+        let unknown_classification = enum_value(ty::REGION_CLASSIFICATION, "NoSuchClassification");
         let rejected = with_field_mapped(
             &shell_extraction_result_to_value(&fully_populated_result()),
             &["segmentation", "regions"],
             |regions| {
-                let Value::List(regions) = regions else {
-                    panic!("the encoded regions are a List: {regions:?}");
-                };
-                let mut regions = regions.clone();
-                regions[0] =
-                    with_field_replaced(&regions[0], &["classification"], unknown_classification);
-                Value::List(regions)
+                with_item_mapped(regions, 0, |region| {
+                    with_field_replaced(region, &["classification"], unknown_classification)
+                })
             },
         );
         let mut table = TopologyAttributeTable::default();
