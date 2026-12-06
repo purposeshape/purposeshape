@@ -120,7 +120,8 @@ impl Member {
 /// What a record holds besides its members: the opener's own
 /// declaration, the limit settings it was recorded under, the least and
 /// greatest depth, from the opener's, of a node that depended, and the
-/// recipe of each such node a kind produced, in order.
+/// recipes of the nodes that depended which a kind produced, each once,
+/// sorted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Frame {
     declaration: Hash128,
