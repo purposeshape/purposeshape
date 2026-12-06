@@ -379,9 +379,15 @@ WARN_PCT=90
 # 17593 across 30 module files + 391 external); bare main was already 17893,
 # 107 under the warn line. Its rule (a) split is #9503. #9400 moves the root to
 # harness_modules_ports/main.rs and must re-path this row in the same diff.
+#
+# harness_occt.rs measured 18008/20000 = 90% at task #8056 (root 152 + 17856
+# across 51 module files + 0 external); bare main was already 17949, 51 under
+# the warn line. Its rule (a) split is #11293. #9399 moves the root to
+# harness_occt/main.rs and must re-path this row in the same diff.
 _KLOC_WARN_KNOWN=(
     "crates/reify-syntax/tests/harness_syntax.rs"
     "crates/reify-compiler/tests/harness_modules_ports.rs"
+    "crates/reify-kernel-occt/tests/harness_occt.rs"
 )
 
 # The checked-in grandfather-baseline ratchet (resolved via the shared lib so
