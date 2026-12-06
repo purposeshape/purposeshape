@@ -4,16 +4,21 @@ use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 
 use super::{CellRead, CellReader, PendingReader, RoundReader};
+use crate::MakeRequest;
 
 fn cell(member: &str) -> ValueCellId {
     ValueCellId::new("Probe", member)
 }
 
-/// A store with some cells here and some not here yet.
+/// A store with some cells here and some not here yet, which records every
+/// make it is asked and answers the chains in `makes_not_here_yet` not here
+/// yet and every other `Here(Undef)`.
 #[derive(Default)]
 struct StubStore {
     here: HashMap<ValueCellId, Value>,
     not_here_yet: BTreeSet<ValueCellId>,
+    makes_not_here_yet: BTreeSet<Vec<u64>>,
+    made: std::cell::RefCell<Vec<Vec<u64>>>,
 }
 
 impl PendingReader for StubStore {
@@ -22,6 +27,15 @@ impl PendingReader for StubStore {
             return CellRead::NotHereYet;
         }
         CellRead::Here(self.here.get(id).cloned().unwrap_or(Value::Undef))
+    }
+
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        self.made.borrow_mut().push(request.chain.to_vec());
+        if self.makes_not_here_yet.contains(request.chain) {
+            CellRead::NotHereYet
+        } else {
+            CellRead::Here(Value::Undef)
+        }
     }
 }
 
@@ -71,4 +85,22 @@ fn a_value_map_reader_never_answers_not_here_yet() {
     reader.read(&cell("absent"));
     assert!(!reader.may_answer_not_here_yet());
     assert_eq!(reader.not_here_yet_count(), 0);
+}
+
+#[test]
+fn a_round_reader_asks_its_store_to_make_and_counts_a_make_not_here_yet_like_a_read() {
+    let mut store = stub_store();
+    store.makes_not_here_yet.insert(vec![1]);
+    let round = RoundReader::new(&store);
+    let request = |chain: &'static [u64]| MakeRequest {
+        definition: "Plate",
+        chain,
+        order: crate::ChainOrder::Ordered,
+        arguments: &[],
+    };
+    assert_eq!(round.make(&request(&[0])), Value::Undef);
+    assert_eq!(round.not_here_yet_count(), 0);
+    assert_eq!(round.make(&request(&[1])), Value::Undef);
+    assert_eq!(round.not_here_yet_count(), 1);
+    assert_eq!(*store.made.borrow(), vec![vec![0], vec![1]]);
 }

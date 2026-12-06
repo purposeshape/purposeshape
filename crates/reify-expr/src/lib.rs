@@ -18,6 +18,7 @@ mod dual_seeds;
 mod field_reductions;
 pub mod interp;
 pub mod kleene;
+mod making;
 mod non_differentiable;
 mod option_recovery;
 mod reader;
