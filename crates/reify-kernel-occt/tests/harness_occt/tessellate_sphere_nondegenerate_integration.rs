@@ -9,7 +9,7 @@
 //! buffer: `Mesh::validate`'s `NonDegenerate` obligation computes the
 //! `(b-a) × (c-a)` cross product from raw `Mesh.vertices` positions indexed
 //! by raw `Mesh.indices` — see `reify_ir::geometry::Mesh::check_contract`,
-//! `crates/reify-ir/src/geometry.rs:2838-2880` — so no welding is needed for
+//! `crates/reify-ir/src/geometry/mesh.rs` — so no welding is needed for
 //! two coincident raw positions to zero out the cross product).
 //!
 //! Exercised at TWO deflections (1e-4 and 1e-3) to prove the artifact is

@@ -1879,7 +1879,7 @@ mod tests {
     /// a `Mesh::check_mesh_contract_welded`-wiring regression. Isolating the
     /// `MANIFOLD_INGEST_TOL` boundary claim from that upstream dependency
     /// would need a direct `Mesh::check_mesh_contract_welded(0.0, ..)` unit
-    /// assertion in `reify-ir` (`crates/reify-ir/src/geometry.rs`) — outside
+    /// assertion in `reify-ir` (`crates/reify-ir/src/geometry/mesh.rs`) — outside
     /// this task's locked scope (`kernel.rs` only), so noted here rather than
     /// added blind.
     #[test]

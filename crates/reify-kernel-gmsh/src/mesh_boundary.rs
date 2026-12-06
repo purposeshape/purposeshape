@@ -1061,7 +1061,7 @@ mod tests {
     //    §9 NEAR-TERM preflight leaf; INV-GEO-1) ─────────────────────────────
     //
     // These fixtures hand-rebuild the shapes of the private
-    // `reify_ir::geometry::tests::{tetra_positions,tetra_faces,
+    // `reify_ir::geometry::mesh::tests::{tetra_positions,tetra_faces,
     // welded_tetra_mesh,per_face_block_tetra_mesh}` fixtures (a different
     // crate's private test module, not reusable here) so
     // `preflight_watertight_surface` — a pure fn with no gmsh/OCCT
