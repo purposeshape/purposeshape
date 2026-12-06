@@ -1,6 +1,8 @@
 // crates/reify-eval/src/compute_targets/fea_diagnostics.rs
 //
-// Maps a solver-side `FeaFailure` to a `reify_core::Diagnostic`.
+// Maps a solver-side `FeaFailure` to a `reify_core::Diagnostic`, and its
+// structured detail to the contract-owned `reify_compute_contract::FeaDetail`
+// payload. Front ends read those payload types from reify-eval's crate root.
 //
 // This module lives in reify-eval because:
 //   - reify-solver-elastic has no reify-core dependency (neutral types only).
@@ -18,12 +20,9 @@
 // is kept for future-proofing beyond this one wired case: the label is only
 // attached when `span` is `Some`.
 
+use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
-use reify_solver_elastic::FeaFailure;
-
-// Re-export the new kernel types as the single eval-layer entry point for
-// consumer task 2966 (gui/src-tauri depends on reify-eval, not reify-solver-elastic).
-pub use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+use reify_solver_elastic::{DofDirection, FeaDiagnosticDetail, FeaFailure};
 
 /// Map a `FeaFailure` to a `reify_core::Diagnostic`.
 ///
@@ -60,20 +59,17 @@ pub fn fea_diagnostic_to_core(failure: &FeaFailure, span: Option<SourceSpan>) ->
 }
 
 /// Map a `FeaFailure` to its optional structured overlay, as the
-/// contract-owned [`reify_compute_contract::FeaDetail`] payload.
+/// contract-owned [`FeaDetail`] payload.
 ///
 /// `None` when the failure carries no geometry, or when a problem element's
-/// id does not fit the contract's u32 [`reify_compute_contract::ElementId`]:
-/// the overlay is dropped whole rather than pointing at a different element,
-/// and the failure's diagnostic still reports.
-pub fn fea_structured_detail(failure: &FeaFailure) -> Option<reify_compute_contract::FeaDetail> {
+/// id does not fit the contract's u32 [`ElementId`]: the overlay is dropped
+/// whole rather than pointing at a different element, and the failure's
+/// diagnostic still reports.
+pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDetail> {
     failure.structured_detail().and_then(fea_detail_from_solver)
 }
 
-fn fea_detail_from_solver(
-    detail: FeaDiagnosticDetail,
-) -> Option<reify_compute_contract::FeaDetail> {
-    use reify_compute_contract::FeaDetail;
+fn fea_detail_from_solver(detail: FeaDiagnosticDetail) -> Option<FeaDetail> {
     match detail {
         FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => Some(FeaDetail::Unconstrained {
             rigid_body_modes: rigid_body_modes
@@ -84,7 +80,7 @@ fn fea_detail_from_solver(
         FeaDiagnosticDetail::ProblemElements { ids } => ids
             .into_iter()
             .map(|id| match u32::try_from(id.0) {
-                Ok(narrow) => Some(reify_compute_contract::ElementId(narrow)),
+                Ok(narrow) => Some(ElementId(narrow)),
                 Err(_) => {
                     tracing::warn!(
                         element_id = id.0,
@@ -101,8 +97,7 @@ fn fea_detail_from_solver(
     }
 }
 
-fn rigid_body_mode_from_solver(direction: DofDirection) -> reify_compute_contract::RigidBodyMode {
-    use reify_compute_contract::RigidBodyMode;
+fn rigid_body_mode_from_solver(direction: DofDirection) -> RigidBodyMode {
     match direction {
         DofDirection::TranslationX => RigidBodyMode::TranslationX,
         DofDirection::TranslationY => RigidBodyMode::TranslationY,

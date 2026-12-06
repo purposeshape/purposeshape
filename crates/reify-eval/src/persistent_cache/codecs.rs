@@ -483,8 +483,9 @@ mod tests {
     use crate::persistent_cache::{
         CacheEntryHeader, ENGINE_VERSION_HASH, entry_bin_path, read_entry, write_entry,
     };
-    use reify_compute_contract::{AposterioriEstimate, ElasticResult};
-    use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+    use reify_compute_contract::{
+        AposterioriEstimate, ElasticResult, ElementId, FeaDetail, RigidBodyMode,
+    };
 
     // ── step-1 RED (task #3459): BucklingResultCache round-trip ──────────────
     //
@@ -689,13 +690,11 @@ mod tests {
 
         let oversized = WithDiagnostics {
             diagnostics: vec![],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: (0..(MAX_DIAGNOSTICS_BLOCK_BYTES as usize / 8 + 1))
-                        .map(ElementId)
-                        .collect(),
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: (0..(MAX_DIAGNOSTICS_BLOCK_BYTES / 8 + 1) as u32)
+                    .map(ElementId)
+                    .collect(),
+            })],
             value: make_sample_result(),
         };
         assert!(
@@ -715,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_detail_rejects_an_unknown_dof_direction_byte() {
+    fn structured_detail_rejects_an_unknown_rigid_body_mode_byte() {
         // Hand-encoded block: an empty diagnostics list, then one
         // Fea(Unconstrained) overlay carrying a single rigid-body-mode byte.
         let entry_with_mode_byte = |mode: u8| -> Vec<u8> {
@@ -741,21 +740,19 @@ mod tests {
         .expect("a well-formed block must decode");
         assert_eq!(
             valid.structured_detail,
-            vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::Unconstrained {
-                    rigid_body_modes: vec![DofDirection::RotationZ],
-                }
-            )]
+            vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+                rigid_body_modes: vec![RigidBodyMode::RotationZ],
+            })]
         );
 
         let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
             &mut entry_with_mode_byte(6).as_slice(),
         )
-        .expect_err("an unknown DofDirection byte must not decode");
+        .expect_err("an unknown RigidBodyMode byte must not decode");
         assert_eq!(
             err.kind(),
             io::ErrorKind::InvalidData,
-            "expected InvalidData (never a silently wrong direction), got {err:?}"
+            "expected InvalidData (never a silently wrong mode), got {err:?}"
         );
         assert!(
             err.to_string().contains('6'),
@@ -765,8 +762,6 @@ mod tests {
 
     #[test]
     fn structured_detail_rejects_an_element_id_beyond_u32() {
-        use reify_compute_contract::{ElementId, FeaDetail};
-
         // Hand-encoded block: an empty diagnostics list, then one
         // Fea(ProblemElements) overlay carrying a single element id.
         let entry_with_element_id = |id: u64| -> Vec<u8> {
@@ -980,13 +975,13 @@ mod tests {
                     .with_candidates(["c"]),
             ],
             structured_detail: vec![
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::Unconstrained {
-                    rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+                StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+                    rigid_body_modes: RigidBodyMode::ALL.into(),
                 }),
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::ProblemElements {
+                StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
                     ids: vec![ElementId(3)],
                 }),
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::UnresolvedSelector {
+                StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
                     selector_path: "top".into(),
                 }),
             ],

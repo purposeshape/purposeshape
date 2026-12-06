@@ -61,8 +61,8 @@ pub(crate) use engine_compute::OptimizedComputeDispatcher;
 // crate-root `reify_eval::{Type}` paths downstream crates depend on
 // (INV-2 / BT-3) keep resolving unchanged.
 pub use reify_compute_contract::{
-    ComputeFn, ComputeOutcome, DispatchError, RealizationReadHandle, RealizedContent,
-    StructuredComputeDetail,
+    ComputeFn, ComputeOutcome, DispatchError, ElementId, FeaDetail, RealizationReadHandle,
+    RealizedContent, RigidBodyMode, StructuredComputeDetail,
 };
 pub use graph::CancellationHandle;
 pub use graph::RealizationKernelProvenance;

@@ -18357,15 +18357,14 @@ fn examples_appearance_viewport_egress_display_output_defaults_pane_and_raw_stay
 /// Test A: build_gui_state with Unconstrained structured_detail → fea_diagnostics has 6 modes.
 ///
 /// Setup: loaded session + injected CheckResult with structured_detail containing
-/// FeaDiagnosticDetail::Unconstrained (6 rigid-body modes). Asserts that
+/// FeaDetail::Unconstrained (6 rigid-body modes). Asserts that
 /// build_gui_state returns fea_diagnostics with the 6-mode mirror.
 ///
 /// RED until step-4 populates fea_diagnostics in the build_gui_state success literal.
 #[test]
 fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detail() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
@@ -18381,11 +18380,9 @@ fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detai
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -18420,8 +18417,7 @@ fn build_gui_state_fea_diagnostics_populated_from_unconstrained_structured_detai
 #[test]
 fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{ElementId, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{ElementId, FeaDetail, StructuredComputeDetail};
     use crate::types::FeaDiagnosticInfo;
 
     let checker = SimpleConstraintChecker;
@@ -18438,11 +18434,9 @@ fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve(
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::ProblemElements {
-                ids: vec![ElementId(4)],
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+            ids: vec![ElementId(4)],
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -18483,15 +18477,14 @@ fn build_gui_state_fea_diagnostics_populated_and_channels_empty_on_failed_solve(
 ///
 /// Setup: loaded session + injected CheckResult with a multi-case value map
 /// (so set_active_fea_case succeeds) AND structured_detail containing
-/// FeaDiagnosticDetail::Unconstrained (6 rigid-body modes). Asserts that
+/// FeaDetail::Unconstrained (6 rigid-body modes). Asserts that
 /// the GuiState returned by set_active_fea_case has fea_diagnostics == 6-mode mirror.
 ///
 /// RED until step-6 populates fea_diagnostics in the set_active_fea_case literal.
 #[test]
 fn set_active_fea_case_carries_fea_diagnostics_from_structured_detail() {
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
@@ -18509,11 +18502,9 @@ fn set_active_fea_case_carries_fea_diagnostics_from_structured_detail() {
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
 
@@ -18582,8 +18573,7 @@ impl crate::engine::FeaDiagnosticsEmitter for RecordingFeaDiagnosticsEmitter {
 fn fea_diagnostics_emitter_fires_unconstrained_modes() {
     use std::sync::Arc;
     use reify_eval::CheckResult;
-    use reify_eval::compute_targets::fea_diagnostics::{DofDirection, FeaDiagnosticDetail};
-    use reify_eval::StructuredComputeDetail;
+    use reify_eval::{FeaDetail, RigidBodyMode, StructuredComputeDetail};
     use crate::types::{DofDirectionInfo, FeaDiagnosticInfo};
 
     let checker = SimpleConstraintChecker;
@@ -18599,11 +18589,9 @@ fn fea_diagnostics_emitter_fires_unconstrained_modes() {
         constraint_results: vec![],
         diagnostics: vec![],
         resolved_params: std::collections::HashMap::new(),
-        structured_detail: vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )],
+        structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })],
     };
     session.inject_check_for_test(check);
     session.emit_fea_diagnostics_for_test();

@@ -12,6 +12,7 @@ use reify_core::{Diagnostic, Severity};
 use reify_ir::{OpaqueState, Value};
 
 use crate::CancellationHandle;
+use crate::fea_detail::FeaDetail;
 use crate::realization::RealizationReadHandle;
 
 /// Function-pointer type for a synchronous compute trampoline.
@@ -40,11 +41,11 @@ pub type ComputeFn = fn(
 
 /// Typed structured-detail overlay for a single compute outcome.
 ///
-/// Carries solver-specific diagnostic detail that cannot be expressed by the
-/// flat `Vec<Diagnostic>` channel — e.g. exact rigid-body-mode axes or the
-/// element IDs of a degenerate element.  Wrapped in a crate-level enum so
-/// `reify-eval` remains the boundary owner and future non-FEA structured
-/// details can be added without touching `reify-solver-elastic`.
+/// Carries diagnostic detail that cannot be expressed by the flat
+/// `Vec<Diagnostic>` channel — e.g. exact rigid-body-mode axes or the element
+/// IDs of a degenerate element. Every payload is a contract-owned type: a
+/// producer converts its solver's own detail into it, so a consumer reads an
+/// overlay without depending on any solver.
 ///
 /// `NO serde` — IPC serialisation is the responsibility of the R3b-2 consumer
 /// (`gui/src-tauri` via task #4818); keeping this type serde-free keeps
@@ -53,8 +54,8 @@ pub type ComputeFn = fn(
 /// See `docs/prds/v0_4/fea-result-model.md` §4.6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StructuredComputeDetail {
-    /// An FEA-specific typed overlay (rigid-body modes, problem elements, etc.).
-    Fea(reify_solver_elastic::FeaDiagnosticDetail),
+    /// An FEA overlay (rigid-body modes, problem elements, an unresolved selector).
+    Fea(FeaDetail),
 }
 
 /// Outcome of a synchronous [`ComputeFn`] invocation.
