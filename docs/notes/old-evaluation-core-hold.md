@@ -61,8 +61,12 @@ work entails it (project owner, 2026-12-06). Apply this in order:
    arm, and adds no state, pass, change of evaluation order or new function
    carrying logic. About 25 code lines is the guide, not a gate. Then the
    whole task is released.
-4. Where the held part is larger, the kept part is split out and released if
-   it stands alone with a test of its own, and the rest stays held.
+4. Where the held part is larger, the task is split only when the kept part
+   is worth a merge of its own: about 500 lines or more of new work, coherent
+   and testable in isolation, and still relevant on the new core. Merges are
+   limited by verify throughput, at about the same cost for every task, so a
+   small kept part is poor value. If any of the three is in doubt, the whole
+   task stays held.
 5. A branch far behind main counts as cost, not as progress. A released task
    runs at low priority and never ahead of a new-core task.
 
