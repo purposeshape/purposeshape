@@ -446,6 +446,34 @@ fn a_part_named_with_a_c1_control_generates_and_parses() {
 }
 
 #[test]
+fn a_string_no_literal_can_carry_is_a_typed_error_not_a_panic() {
+    let cases = [
+        ("2026-12-04T00:00:00Z\"", '"'),
+        ("2026-12-04T00:00:00Z\u{96}", '\u{96}'),
+    ];
+    for (regenerated_at, offending) in cases {
+        let error = small()
+            .generate(None, regenerated_at)
+            .expect_err(&format!("{regenerated_at:?} must be rejected"));
+        assert!(
+            matches!(
+                &error,
+                GenerateError::UnrepresentableLiteral { text, character }
+                    if text == regenerated_at && *character == offending
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), "E_STEP_UNREPRESENTABLE_LITERAL");
+        assert!(
+            error
+                .to_string()
+                .starts_with("E_STEP_UNREPRESENTABLE_LITERAL"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn a_source_path_a_string_literal_cannot_carry_is_rejected() {
     for source in ["../vendor/{container}.step", "../vendor/\"container\".step"] {
         let error = small()
