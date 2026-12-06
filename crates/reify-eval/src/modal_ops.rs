@@ -55,13 +55,13 @@ use crate::arg_acceptance::{
     time_spec,
 };
 use crate::compute_targets::modal_result::{
-    MODAL_RESULT, MODE, ModalResultParts, ModeParts, build_modal_result, placeholder_part,
+    ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, InputDecodeError, MechanismModalOptions,
     ModalOptions, SupportSpec, Target, positional, read_direction, read_list, read_positional,
-    read_vec3, required_direction, required_field, required_value, structure_fields,
+    required_direction, required_field, required_value, structure_fields,
     support_structure_name,
 };
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
@@ -2376,85 +2376,15 @@ fn modal_result_missing_outcome() -> ComputeOutcome {
     modal_failure(vec![diagnostic])
 }
 
-/// The modes a transient superposes over: `ModalResult.modes`, a non-empty
-/// list. A non-structure, an absent `modes`, or a `modes` that is not a
-/// non-empty list is malformed input; an Undef `modes` is unresolved.
-fn decode_modal_result_modes(modal_result: &Value) -> Result<&[Value], InputDecodeError> {
-    const MODES: &str = "modes";
-    let data = structure_fields(modal_result, MODAL_RESULT)?;
-    match required_value(data, MODAL_RESULT, MODES)? {
-        Value::List(modes) if !modes.is_empty() => Ok(modes),
-        Value::Undef => Err(InputDecodeError::new(
-            MODAL_RESULT,
-            Some(MODES),
-            DecodeFailure::Unresolved,
-        )),
-        Value::List(_) => Err(InputDecodeError::wrong_shape(
-            MODAL_RESULT,
-            Some(MODES),
-            "at least one Mode",
-            "an empty list".to_string(),
-        )),
-        other => Err(InputDecodeError::wrong_shape(
-            MODAL_RESULT,
-            Some(MODES),
-            "a list of Mode",
-            format!("{other:?}"),
-        )),
-    }
-}
-
 /// Fetch field `name` from a StructureInstance `val` by reference (no clone);
 /// `None` if `val` is not a StructureInstance or lacks the field. Used by the
-/// transient trampolines to read forcing / mode sub-values without cloning the
-/// whole field map.
+/// transient trampolines to read forcing / history sub-values without cloning
+/// the whole field map.
 fn field_ref<'a>(val: &'a Value, name: &str) -> Option<&'a Value> {
     if let Value::StructureInstance(data) = val {
         return data.fields.get(name);
     }
     None
-}
-
-/// The `modes` list of a `ModalResult` StructureInstance, by reference; an empty
-/// slice if absent / mis-shaped.
-fn modal_result_modes(modal_result: &Value) -> &[Value] {
-    if let Value::StructureInstance(data) = modal_result
-        && let Some(Value::List(modes)) = data.fields.get("modes")
-    {
-        return modes;
-    }
-    &[]
-}
-
-/// Read one `Mode`'s `shape` field (a `List<Vector3<Real>>`) into per-node
-/// `[f64; 3]` displacements, each component dimensionless. A shape that is not
-/// a list reads as empty: the mechanism solve degrades `shape` to `Undef`.
-fn read_mode_shape(mode: &Value) -> Result<Vec<[f64; 3]>, InputDecodeError> {
-    match field_ref(mode, "shape") {
-        Some(Value::List(nodes)) => nodes
-            .iter()
-            .map(|node| read_vec3(node, MODE, Some("shape"), &dimensionless_spec()))
-            .collect(),
-        _ => Ok(Vec::new()),
-    }
-}
-
-/// Per-mode node shapes Φᵢ of a `ModalResult`'s `modes` (one `Vec<[f64; 3]>`
-/// per mode).
-/// Shared by [`solve_transient_response_trampoline`] (forcing projection) and
-/// [`displacement_at_trampoline`] (reconstruction) — both form Φᵢ[node]·dir.
-fn extract_mode_shapes(modes: &[Value]) -> Result<Vec<Vec<[f64; 3]>>, InputDecodeError> {
-    modes.iter().map(read_mode_shape).collect()
-}
-
-/// One `Mode`'s `(frequency_hz, damping_ratio)`: `frequency : Frequency` and
-/// `damping_ratio : Real`, both required.
-fn read_mode_params(mode: &Value) -> Result<(f64, f64), InputDecodeError> {
-    let data = structure_fields(mode, MODE)?;
-    Ok((
-        required_field(data, MODE, "frequency", &frequency_spec())?,
-        required_field(data, MODE, "damping_ratio", &dimensionless_spec())?,
-    ))
 }
 
 /// The forcing sources of a `ForcingTimeHistory` StructureInstance, cloned; empty
@@ -2807,7 +2737,9 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// `reify-stdlib` dependency-free).
 ///
 /// CONVENTION (post-32218afeb6): all field reads use borrowed `&str` literal
-/// keys (e.g. `field_ref(mode, "frequency")`), NOT `.get(&"x".to_string())`.
+/// keys (e.g. `field_ref(src, "at")`), NOT `.get(&"x".to_string())`. The modes
+/// are not read field by field: they decode through
+/// [`decode_modal_result_modes`].
 pub(crate) fn run_transient_response(
     value_inputs: &[Value],
     prior_warm_state: Option<&OpaqueState>,
@@ -2849,7 +2781,7 @@ pub(crate) fn run_transient_response(
     // ── (1b) the modes to superpose: a non-empty list, else malformed ────────
     // A defined ModalResult with no modes would otherwise sum over zero modes
     // into a silent all-zero history.
-    let modes = match decode_modal_result_modes(&modal_result) {
+    let modes: Vec<ModeParts> = match decode_modal_result_modes(&modal_result) {
         Ok(modes) => modes,
         Err(err) => return TransientTrampolineRun::decode_failed(err),
     };
@@ -2868,17 +2800,19 @@ pub(crate) fn run_transient_response(
     // forcing projection, not the cached coefficients; the echoed modal_result
     // supplies them, so a key match over (freq, zeta, dt, t_range) fully certifies
     // the cached payload — mode shapes are explicitly excluded from the key).
-    let shapes = match extract_mode_shapes(modes) {
-        Ok(shapes) => shapes,
-        Err(err) => return TransientTrampolineRun::decode_failed(err),
-    };
+    // A mode without a per-node shape (the lumped mechanism solve) projects no
+    // forcing.
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
 
     // Collect (frequency_hz, damping_ratio) pairs for the cache key; also used
     // to compute omega below.
-    let mode_params: Vec<(f64, f64)> = match modes.iter().map(read_mode_params).collect() {
-        Ok(params) => params,
-        Err(err) => return TransientTrampolineRun::decode_failed(err),
-    };
+    let mode_params: Vec<(f64, f64)> = modes
+        .iter()
+        .map(|mode| (mode.frequency_hz, mode.damping_ratio))
+        .collect();
 
     // ── (4) cache lookup: try to reuse the grid + prepared integrators ────────
     // Key excludes `forcing` (cheap-varying) and mode shapes (not needed by
@@ -2919,7 +2853,7 @@ pub(crate) fn run_transient_response(
 
     // ── (5) forcing projection (always, even on a cache HIT) ─────────────────
     // Per source: resolve node, direction, sample p_src(tⱼ) over the grid.
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     struct SourceProjection {
         node: usize,
         dir: [f64; 3],
@@ -2962,7 +2896,7 @@ pub(crate) fn run_transient_response(
             };
         }
 
-        let shape_i: &[[f64; 3]] = shapes.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        let shape_i: &[[f64; 3]] = shapes.get(i).copied().unwrap_or(&[]);
         let omega = 2.0 * PI * mode_params[i].0;
         let _ = (zeta, omega); // used via prepared[i] below
 
@@ -3112,13 +3046,19 @@ fn reconstruct_displacement_at(
 
     // The echoed ModalResult carries both the per-mode node shapes Φᵢ (Φᵢ[node]
     // supplies each projection coefficient) and — task 4122 R3b — the `topology`
-    // field a `Selector` location resolves against. Borrowed off the history.
+    // field a `Selector` location resolves against. Borrowed off the history. A
+    // present one decodes as transient_response's input does; an absent one
+    // reads as no modes (the DisplacementTimeHistory has no decode of its own).
     let modal_result = field_ref(history, "modal_result");
-    let shapes = match modal_result {
-        Some(mr) => extract_mode_shapes(modal_result_modes(mr))?,
+    let modes = match modal_result {
+        Some(mr) => decode_modal_result_modes(mr)?,
         None => Vec::new(),
     };
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     // Dispatch on the location Value: String → 3823 resolver; Selector → carried-
     // topology resolution → representative node; absent → permissive antinode.
     let node = match location {

@@ -1,14 +1,21 @@
 //! The modal family's `ModalResult` and `Mode` values: their one builder pair
-//! (`docs/prds/v0_6/trampoline-decode-and-result-build.md` §4 C3, ζ #8693).
-//! Every modal producer builds through it.
+//! and its inverse decode (`docs/prds/v0_6/trampoline-decode-and-result-build.md`
+//! §4 C3, ζ #8693). Every modal producer builds through it, and every reader of a
+//! `ModalResult`'s modes decodes through it.
 
 use reify_core::DimensionVector;
 use reify_ir::{StructureInstanceData, Value};
 
+use crate::arg_acceptance::{dimensionless_spec, frequency_spec};
+use crate::compute_targets::stdlib_inputs::{
+    DecodeFailure, DecodeStdlibInput, InputDecodeError, read_vec3, required_field,
+    required_value, structure_fields,
+};
+
 /// The stdlib structure [`build_modal_result`] writes.
-pub(crate) const MODAL_RESULT: &str = "ModalResult";
+const MODAL_RESULT: &str = "ModalResult";
 /// The stdlib structure [`build_mode`] writes.
-pub(crate) const MODE: &str = "Mode";
+const MODE: &str = "Mode";
 
 /// One `Mode`. A `None` is the honest `Undef` of a path that cannot compute that
 /// field: the lumped mechanism model has no per-node shape and no spatial
@@ -107,6 +114,78 @@ pub(crate) fn build_modal_result(parts: ModalResultParts) -> Value {
 /// analysed body's `GeometryHandleRef` join key, which #7097 owns.
 pub(crate) fn placeholder_part() -> Value {
     registry_free_instance("Part", [])
+}
+
+/// The inverse of [`build_mode`]: every declared field is read, and an `Undef`
+/// `shape` or `participation_mass` decodes to `None`.
+impl DecodeStdlibInput for ModeParts {
+    const STRUCTURE: &'static str = MODE;
+
+    fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        let shape = match required_value(data, MODE, "shape")? {
+            Value::Undef => None,
+            Value::List(nodes) => Some(
+                nodes
+                    .iter()
+                    .map(|node| read_vec3(node, MODE, Some("shape"), &dimensionless_spec()))
+                    .collect::<Result<_, _>>()?,
+            ),
+            other => {
+                return Err(InputDecodeError::wrong_shape(
+                    MODE,
+                    Some("shape"),
+                    "a list of Vector3",
+                    format!("{other:?}"),
+                ));
+            }
+        };
+        let participation_mass = match required_value(data, MODE, "participation_mass")? {
+            Value::Undef => None,
+            _ => Some(required_field(
+                data,
+                MODE,
+                "participation_mass",
+                &dimensionless_spec(),
+            )?),
+        };
+        Ok(Self {
+            frequency_hz: required_field(data, MODE, "frequency", &frequency_spec())?,
+            shape,
+            participation_mass,
+            damping_ratio: required_field(data, MODE, "damping_ratio", &dimensionless_spec())?,
+        })
+    }
+}
+
+/// The modes of a `ModalResult`: its `modes`, a non-empty list of `Mode`, each
+/// decoded by [`ModeParts`]' decode. A non-structure, an absent `modes`, or a
+/// `modes` that is not a non-empty list is malformed input; an `Undef` `modes`
+/// is unresolved.
+pub(crate) fn decode_modal_result_modes(
+    modal_result: &Value,
+) -> Result<Vec<ModeParts>, InputDecodeError> {
+    const MODES: &str = "modes";
+    let data = structure_fields(modal_result, MODAL_RESULT)?;
+    match required_value(data, MODAL_RESULT, MODES)? {
+        Value::List(modes) if !modes.is_empty() => modes.iter().map(ModeParts::decode).collect(),
+        Value::Undef => Err(InputDecodeError::new(
+            MODAL_RESULT,
+            Some(MODES),
+            DecodeFailure::Unresolved,
+        )),
+        Value::List(_) => Err(InputDecodeError::wrong_shape(
+            MODAL_RESULT,
+            Some(MODES),
+            "at least one Mode",
+            "an empty list".to_string(),
+        )),
+        other => Err(InputDecodeError::wrong_shape(
+            MODAL_RESULT,
+            Some(MODES),
+            "a list of Mode",
+            format!("{other:?}"),
+        )),
+    }
 }
 
 #[cfg(test)]
