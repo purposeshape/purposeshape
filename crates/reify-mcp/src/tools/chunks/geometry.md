@@ -257,8 +257,8 @@ component of a per-axis `vec3` too) is rejected at eval as `DimensionedArgReject
 `scale(g, 2mm)` is an error rather than a scale by 0.002, and a count is a plain number. `nurbs`'
 degree, `n_points`, weights and knots are not checked yet (#9256): write them bare because that is
 what you mean.
-A `Direction`-typed argument is the exception: the four directional selectors, `angle`'s operands,
-`rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s normal,
+A `Direction`-typed argument is a typed slot, not a dimensionless one: the four directional selectors,
+`angle`'s operands, `rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s normal,
 `offset_curve`'s and `linear_pattern`'s direction, `linear_pattern_2d`'s two directions and the
 direction of `revolve`, `revolve_full`,
 `extrude_infinite` and `extrude_infinite_symmetric` take a typed operand, so a `vec3(…)` there, dimensioned or not, is rejected (at check for all but
