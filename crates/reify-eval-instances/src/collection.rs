@@ -168,6 +168,7 @@ mod tests {
                 written: ArgumentScope::Braces,
                 guard: None,
                 unit: None,
+                unknown: false,
             })
             .collect();
         WrittenEntry {

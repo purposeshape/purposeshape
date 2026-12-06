@@ -15,7 +15,8 @@
 //! keyed, never both); and a list collection's count cell, by the
 //! collection's name, in space `count`, apart from the members, so a member
 //! and a count of one name never collide. An instance's value, `/as-value`,
-//! is a fixed child, apart from a member called `as_value`. An instance's
+//! is a fixed child, apart from a member called `as_value`, as is what it
+//! tells a solve, `/problem`. An instance's
 //! member lists, `children`, `members` and `descendants`, and a
 //! collection's `descendants`, are in space `query`, apart from members of
 //! those names; no typed step names them, so a host cannot ask for one, and
@@ -57,6 +58,8 @@ const SUMMARY_WORD: &str = "summary";
 const ARGUMENTS_WORD: &str = "arguments";
 /// The fixed child holding an instance read as a value.
 const AS_VALUE_WORD: &str = "as-value";
+/// The fixed child holding what an instance tells a solve.
+const PROBLEM_WORD: &str = "problem";
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -89,6 +92,11 @@ pub(crate) fn arguments() -> Step {
 /// The fixed child holding an instance read as a value.
 pub(crate) fn as_value() -> Step {
     Step::new(FIXED, StepKey::Name(AS_VALUE_WORD.into()))
+}
+
+/// The fixed child holding what an instance tells a solve.
+pub(crate) fn problem() -> Step {
+    Step::new(FIXED, StepKey::Name(PROBLEM_WORD.into()))
 }
 
 /// The list a structural query `query` reads of an instance, or, for
@@ -297,6 +305,7 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Element(e) => Some(vec![element(e)]),
         PathStep::Count(collection) => Some(vec![count(collection)]),
         PathStep::AsValue => Some(vec![as_value()]),
+        PathStep::Problem => Some(vec![problem()]),
         PathStep::Braces
         | PathStep::Purpose(_)
         | PathStep::At(_)
@@ -304,8 +313,33 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         | PathStep::MadeList
         | PathStep::Made(_)
         | PathStep::Open(_)
-        | PathStep::Problem
         | PathStep::Solves => None,
+    }
+}
+
+/// The typed steps of `step`, one of the steps a problem holds below its
+/// instance: a member, a constraint, a guard cell, a count cell, an
+/// element, or a braces member, constraint or guard cell, which is two.
+/// Panics on any other, which no problem holds.
+pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
+    if let Some(name) = member_name(step) {
+        vec![PathStep::Member(name)]
+    } else if let Some(k) = constraint_index(step) {
+        vec![PathStep::Constraint(k)]
+    } else if let Some(k) = guard_index(step) {
+        vec![PathStep::Guard(k)]
+    } else if let Some(collection) = count_name(step) {
+        vec![PathStep::Count(collection)]
+    } else if let Some(element) = element_of(step) {
+        vec![PathStep::Element(element)]
+    } else if let Some(name) = braces_member_name(step) {
+        vec![PathStep::Braces, PathStep::Member(name)]
+    } else if let Some(k) = braces_constraint_index(step) {
+        vec![PathStep::Braces, PathStep::Constraint(k)]
+    } else if let Some(k) = braces_guard_index(step) {
+        vec![PathStep::Braces, PathStep::Guard(k)]
+    } else {
+        panic!("a problem holds no step of {step:?}'s space")
     }
 }
 
@@ -595,8 +629,8 @@ mod tests {
             );
         }
         assert_eq!(
-            core_steps(&[PathStep::Problem, PathStep::Member(t)]),
-            Err(&PathStep::Problem)
+            core_steps(&[PathStep::Solves, PathStep::Member(t)]),
+            Err(&PathStep::Solves)
         );
     }
 

@@ -1,0 +1,163 @@
+//! What an instance tells a solve, from source alone (PRD 5.6 item 5):
+//! its unknowns with the guards each is present under, the `auto`
+//! parameters its declarer gives under a guard, its constraints (those
+//! written in its braces included), its objectives, what its constraints
+//! can read from outside, and its children as data. Every step is the core
+//! step below the problem's own instance, so a problem holds no path
+//! (contract 5.4).
+
+use std::hash::{Hash, Hasher};
+
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
+use reify_eval_core::{Hash128, InputKey, Step};
+use reify_eval_source::{Argument, MemberTable, Sense};
+
+use crate::content::{content_of, hash_arguments, hash_table};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Problem {
+    pub(crate) unknowns: Vec<ProblemUnknown>,
+    pub(crate) constraints: Vec<ProblemConstraint>,
+    pub(crate) objectives: Vec<ProblemObjective>,
+    pub(crate) outside: OutsideReads,
+    pub(crate) children: Vec<ProblemChild>,
+}
+
+impl Problem {
+    pub(crate) fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// A guard cell, by the core steps from the problem's instance down to it:
+/// one step for the instance's own, more for one its child holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct GuardAt {
+    pub(crate) steps: Vec<Step>,
+}
+
+impl GuardAt {
+    /// The instance's own guard cell at `step`.
+    pub(crate) fn own(step: Step) -> Self {
+        Self { steps: vec![step] }
+    }
+
+    /// The guard cell at `step` of the child at `child`.
+    pub(crate) fn of_child(child: &[Step], step: Step) -> Self {
+        Self {
+            steps: child.iter().cloned().chain([step]).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProblemUnknown {
+    pub(crate) at: UnknownAt,
+    /// The guard cells it is present under, outermost first.
+    pub(crate) guards: Vec<GuardAt>,
+    /// For an `auto` parameter its declarer gives under a guard, that
+    /// guard: the unknown is the instance's only while it is false.
+    pub(crate) given_under: Option<GuardAt>,
+}
+
+/// Where an unknown is written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum UnknownAt {
+    /// A named unknown, the member at this step.
+    Member(Step),
+    /// An `auto` written as an argument, with no name of its own until its
+    /// node is built (#10655).
+    Argument(AutoSite),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProblemConstraint {
+    pub(crate) at: Step,
+    pub(crate) guards: Vec<GuardAt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProblemObjective {
+    pub(crate) sense: Sense,
+    /// The key of the objective's expression: of the definition's own
+    /// units, or of the writer's for one written in braces.
+    pub(crate) unit: InputKey,
+    pub(crate) guards: Vec<GuardAt>,
+}
+
+/// What the instance's constraints can read from outside it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub(crate) struct OutsideReads {
+    /// The parameters whose arguments, as its declarer wrote them, they
+    /// can read, in written order.
+    pub(crate) arguments: Vec<PathName>,
+    /// The names of the scope that wrote its braces they can read.
+    pub(crate) writer: Vec<PathName>,
+}
+
+/// A sub or a collection the instance declares, as written: nothing of it
+/// is evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProblemChild {
+    pub(crate) member: PathName,
+    pub(crate) definition: DefinitionName,
+    pub(crate) guards: Vec<GuardAt>,
+    pub(crate) instances: ChildInstances,
+}
+
+/// The instances a child member declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChildInstances {
+    /// A single sub, with what its declarer writes for it.
+    One {
+        arguments: Vec<Argument>,
+        braces: Option<MemberTable>,
+    },
+    /// A list collection, as many as its count cell holds.
+    Counted { count: Step },
+    /// A keyed collection, one per entry.
+    Keyed(Vec<KeyedChild>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyedChild {
+    pub(crate) key: PathKey,
+    pub(crate) arguments: Vec<Argument>,
+    pub(crate) braces: Option<MemberTable>,
+}
+
+impl Hash for ChildInstances {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            ChildInstances::One { arguments, braces } => {
+                state.write_u8(0);
+                hash_written(arguments, braces.as_ref(), state);
+            }
+            ChildInstances::Counted { count } => {
+                state.write_u8(1);
+                count.hash(state);
+            }
+            ChildInstances::Keyed(entries) => {
+                state.write_u8(2);
+                state.write_usize(entries.len());
+                for entry in entries {
+                    entry.key.hash(state);
+                    hash_written(&entry.arguments, entry.braces.as_ref(), state);
+                }
+            }
+        }
+    }
+}
+
+/// What a declarer writes for one instance: its arguments, then whether it
+/// wrote braces and their table.
+fn hash_written<H: Hasher>(arguments: &[Argument], braces: Option<&MemberTable>, state: &mut H) {
+    hash_arguments(arguments, state);
+    match braces {
+        None => state.write_u8(0),
+        Some(table) => {
+            state.write_u8(1);
+            hash_table(table, state);
+        }
+    }
+}
