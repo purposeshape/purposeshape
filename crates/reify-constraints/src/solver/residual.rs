@@ -482,41 +482,245 @@ mod tests {
         );
     }
 
-    mod verdicts {
+    /// Expression and value builders shared by the verdict and the
+    /// implication tests: Length cells of the entity `P`, one row per expr.
+    mod build {
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
-        use reify_expr::kleene::{KleeneOp, kleene_not};
-        use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, UnOp, Value, ValueMap};
+        use reify_ir::{BinOp, CompiledExpr, UnOp, Value, ValueMap};
 
-        use super::super::{LeafVerdict, judge_constraints, leaf_verdicts};
-        use crate::trial::ctx_with;
-
-        const ONE_MM: f64 = 1e-3;
-
-        fn length(si_value: f64) -> Value {
+        pub(super) fn length(si_value: f64) -> Value {
             Value::Scalar {
                 si_value,
                 dimension: DimensionVector::LENGTH,
             }
         }
 
+        pub(super) fn lit(value: Value) -> CompiledExpr {
+            let ty = value.infer_type();
+            CompiledExpr::literal(value, ty)
+        }
+
+        pub(super) fn len_lit(si_value: f64) -> CompiledExpr {
+            lit(length(si_value))
+        }
+
+        pub(super) fn cell(member: &str) -> CompiledExpr {
+            CompiledExpr::value_ref(ValueCellId::new("P", member), Type::length())
+        }
+
+        pub(super) fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            CompiledExpr::binop(op, left, right, Type::Bool)
+        }
+
+        pub(super) fn or(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::Or, left, right)
+        }
+
+        pub(super) fn and(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::And, left, right)
+        }
+
+        pub(super) fn not(operand: CompiledExpr) -> CompiledExpr {
+            CompiledExpr::unop(UnOp::Not, operand, Type::Bool)
+        }
+
+        pub(super) fn rows(exprs: Vec<CompiledExpr>) -> Vec<(ConstraintNodeId, CompiledExpr)> {
+            exprs
+                .into_iter()
+                .zip(0..)
+                .map(|(expr, index)| (ConstraintNodeId::new("P", index), expr))
+                .collect()
+        }
+
+        pub(super) fn cells(entries: &[(&str, Value)]) -> ValueMap {
+            let mut values = ValueMap::new();
+            for (member, value) in entries {
+                values.insert(ValueCellId::new("P", *member), value.clone());
+            }
+            values
+        }
+    }
+
+    /// The penalty cost of an implication and of a negation, read through
+    /// `compute_total_violation`: `x > 1m` guards `y >= 8m`.
+    mod implication {
+        use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
+
+        use super::super::compute_total_violation;
+        use super::build::{and, cell, cells, cmp, len_lit, length, lit, not, or, rows};
+
+        fn implies(guard: CompiledExpr, body: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::Implies, guard, body)
+        }
+
+        fn x_above_1m() -> CompiledExpr {
+            cmp(BinOp::Gt, cell("x"), len_lit(1.0))
+        }
+
+        fn x_at_most_1m() -> CompiledExpr {
+            cmp(BinOp::Le, cell("x"), len_lit(1.0))
+        }
+
+        fn y_at_least_8m() -> CompiledExpr {
+            cmp(BinOp::Ge, cell("y"), len_lit(8.0))
+        }
+
+        fn at(x: f64, y: f64) -> ValueMap {
+            cells(&[("x", length(x)), ("y", length(y))])
+        }
+
+        fn cost(expr: CompiledExpr, values: &ValueMap) -> f64 {
+            compute_total_violation(&rows(vec![expr]), values, &[], None)
+        }
+
+        /// Guard false; guard true with the body met; guard true with the
+        /// release nearer; guard true with the body nearer; a NaN guard.
+        fn grid() -> Vec<(&'static str, ValueMap)> {
+            vec![
+                ("guard false", at(0.5, 5.0)),
+                ("body met", at(3.0, 9.0)),
+                ("release nearer", at(1.001, 5.0)),
+                ("body nearer", at(100.0, 7.9)),
+                ("NaN x", at(f64::NAN, 5.0)),
+            ]
+        }
+
+        /// Exact: the release of `x > 1m` is `1m >= x`, which misses by the
+        /// same `|l − r|` as `x <= 1m` and decides the same truth.
+        #[test]
+        fn an_implication_costs_what_its_disjunction_costs() {
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(implies(x_above_1m(), y_at_least_8m()), &values),
+                    cost(or(x_at_most_1m(), y_at_least_8m()), &values),
+                    "{label}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_guard_far_from_flipping_leaves_the_body_residual() {
+            let values = at(100.0, 5.0);
+            assert_eq!(
+                cost(implies(x_above_1m(), y_at_least_8m()), &values),
+                cost(y_at_least_8m(), &values)
+            );
+        }
+
+        #[test]
+        fn the_residual_falls_continuously_to_zero_as_the_guard_flips() {
+            let mut previous = f64::INFINITY;
+            for delta in [1e-1, 1e-4, 1e-8] {
+                let values = at(1.0 + delta, 5.0);
+                let residual = cost(implies(x_above_1m(), y_at_least_8m()), &values);
+                assert_eq!(
+                    residual,
+                    cost(x_at_most_1m(), &values),
+                    "δ = {delta:e}: the release is the nearer exit"
+                );
+                assert!(
+                    residual < previous,
+                    "δ = {delta:e}: {residual:e} must fall below {previous:e}"
+                );
+                previous = residual;
+            }
+            assert!(previous < 1e-15, "δ = 1e-8: {previous:e}");
+            assert_eq!(
+                cost(implies(x_above_1m(), y_at_least_8m()), &at(1.0, 5.0)),
+                0.0,
+                "at x = 1m the guard is false"
+            );
+        }
+
+        #[test]
+        fn a_negation_costs_what_its_complement_costs() {
+            let x_equals_1m = || cmp(BinOp::Eq, cell("x"), len_lit(1.0));
+            let x_unequal_1m = || cmp(BinOp::Ne, cell("x"), len_lit(1.0));
+            for x in [0.5, 1.0, 1.5] {
+                let values = at(x, 5.0);
+                assert_eq!(
+                    cost(not(x_above_1m()), &values),
+                    cost(x_at_most_1m(), &values),
+                    "!(x > 1m) at x = {x} m"
+                );
+                assert_eq!(
+                    cost(not(x_equals_1m()), &values),
+                    cost(x_unequal_1m(), &values),
+                    "!(x == 1m) at x = {x} m"
+                );
+            }
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(implies(not(x_above_1m()), y_at_least_8m()), &values),
+                    cost(or(x_above_1m(), y_at_least_8m()), &values),
+                    "the else-arm shape, {label}"
+                );
+            }
+        }
+
+        /// The shapes the cost handled before implications had a residual,
+        /// each at its closed form: a violated order leaf `(|l − r| + 1e-12)²`,
+        /// `==` `(l − r)²`, a violated `!=` 1.0, `and` the sum and `or` the
+        /// min of their sides, a false row 1.0, an Undef row 10.0, a NaN
+        /// comparison 1.0.
+        #[test]
+        fn unguarded_residuals_keep_their_closed_forms() {
+            let values = at(0.5, 5.0);
+            let x_short = ((0.5f64 - 1.0).abs() + 1e-12).powi(2);
+            let y_short = ((5.0f64 - 8.0).abs() + 1e-12).powi(2);
+            for (label, expr, values, expected) in [
+                ("x > 1m violated", x_above_1m(), values.clone(), x_short),
+                ("y >= 8m violated", y_at_least_8m(), values.clone(), y_short),
+                ("x <= 1m satisfied", x_at_most_1m(), values.clone(), 0.0),
+                (
+                    "x == 1m at 1.5 m",
+                    cmp(BinOp::Eq, cell("x"), len_lit(1.0)),
+                    at(1.5, 5.0),
+                    (1.5f64 - 1.0).powi(2),
+                ),
+                (
+                    "x != 1m at 1 m",
+                    cmp(BinOp::Ne, cell("x"), len_lit(1.0)),
+                    at(1.0, 5.0),
+                    1.0,
+                ),
+                (
+                    "x > 1m and y >= 8m",
+                    and(x_above_1m(), y_at_least_8m()),
+                    values.clone(),
+                    x_short + y_short,
+                ),
+                (
+                    "x > 1m or y >= 8m",
+                    or(x_above_1m(), y_at_least_8m()),
+                    values.clone(),
+                    x_short.min(y_short),
+                ),
+                ("a false row", lit(Value::Bool(false)), values.clone(), 1.0),
+                ("an Undef row", lit(Value::Undef), values.clone(), 10.0),
+                ("x > 1m at NaN", x_above_1m(), at(f64::NAN, 5.0), 1.0),
+            ] {
+                assert_eq!(cost(expr, &values), expected, "{label}");
+            }
+        }
+    }
+
+    mod verdicts {
+        use reify_core::{DimensionVector, Type, ValueCellId};
+        use reify_expr::kleene::{KleeneOp, kleene_not};
+        use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, Value, ValueMap};
+
+        use super::super::{LeafVerdict, judge_constraints, leaf_verdicts};
+        use super::build::{and, cell, cells, cmp, len_lit, length, lit, not, or, rows};
+        use crate::trial::ctx_with;
+
+        const ONE_MM: f64 = 1e-3;
+
         fn real(si_value: f64) -> Value {
             Value::Scalar {
                 si_value,
                 dimension: DimensionVector::DIMENSIONLESS,
             }
-        }
-
-        fn lit(value: Value) -> CompiledExpr {
-            let ty = value.infer_type();
-            CompiledExpr::literal(value, ty)
-        }
-
-        fn len_lit(si_value: f64) -> CompiledExpr {
-            lit(length(si_value))
-        }
-
-        fn cell(member: &str) -> CompiledExpr {
-            CompiledExpr::value_ref(ValueCellId::new("P", member), Type::length())
         }
 
         fn x() -> CompiledExpr {
@@ -529,38 +733,6 @@ mod tests {
 
         fn mode_lit(variant: &str) -> CompiledExpr {
             lit(Value::enum_unit("Mode", variant))
-        }
-
-        fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            CompiledExpr::binop(op, left, right, Type::Bool)
-        }
-
-        fn or(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            cmp(BinOp::Or, left, right)
-        }
-
-        fn and(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            cmp(BinOp::And, left, right)
-        }
-
-        fn not(operand: CompiledExpr) -> CompiledExpr {
-            CompiledExpr::unop(UnOp::Not, operand, Type::Bool)
-        }
-
-        fn rows(exprs: Vec<CompiledExpr>) -> Vec<(ConstraintNodeId, CompiledExpr)> {
-            exprs
-                .into_iter()
-                .zip(0..)
-                .map(|(expr, index)| (ConstraintNodeId::new("P", index), expr))
-                .collect()
-        }
-
-        fn cells(entries: &[(&str, Value)]) -> ValueMap {
-            let mut values = ValueMap::new();
-            for (member, value) in entries {
-                values.insert(ValueCellId::new("P", *member), value.clone());
-            }
-            values
         }
 
         fn at_x(si_value: f64) -> ValueMap {
