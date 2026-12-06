@@ -35,8 +35,7 @@
 //! `is_geometry_consumer_call`, `is_symbolic_eval_wired_selector_ctor`) are
 //! `pub(crate)` — unreachable from an external integration test under
 //! `reify-eval/tests/`. This module lives as a crate-root sibling of
-//! `geometry_ops` (hooked from `lib.rs`, mirroring the
-//! `realization_read_test_support` precedent) rather than inside
+//! `geometry_ops` (hooked from `lib.rs`) rather than inside
 //! `geometry_ops.rs` itself, to keep that ~10k-line file — under active L5
 //! refactor — unlocked.
 //!
