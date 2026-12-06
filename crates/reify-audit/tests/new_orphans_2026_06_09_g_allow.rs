@@ -63,7 +63,7 @@
 //! Public API producers landed ahead of their consumer; no in-tree caller
 //! exists yet but the function is intentionally exposed as a library surface.
 //!
-//! - `crates/reify-ir/src/geometry/mod.rs`: `write_stl_ascii`
+//! - `crates/reify-ir/src/geometry/export.rs`: `write_stl_ascii`
 //! - `crates/reify-eval/src/engine_admin.rs`: `shell_gui_mesh_data`
 //! - `crates/reify-mesh-morph/src/diagnostics.rs`: `reset` — asserted at the
 //!   NARROW `crates/reify-mesh-morph/src` scope, not the wide one; see
@@ -445,7 +445,7 @@ fn library_api_and_test_support_are_g_allow_marked() {
     const PINS: &[(&str, &str)] = &[
         // library API: STL ASCII export, no CLI/GUI consumer wired yet
         (
-            "crates/reify-ir/src/geometry/mod.rs",
+            "crates/reify-ir/src/geometry/export.rs",
             "write_stl_ascii",
         ),
         // library API: shell-extract GUI bridge pending
