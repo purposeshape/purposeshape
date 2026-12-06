@@ -1158,6 +1158,37 @@ fn after_a_panic_every_error_family_refuses_with_the_recorded_payload_and_its_ow
 }
 
 #[test]
+fn a_request_after_shutdown_names_its_op_and_reports_shutdown() {
+    let mut handle = OcctKernelHandle::spawn();
+    let box_op = unit_box();
+    handle.execute(&box_op).unwrap();
+    handle.shut_down_for_test();
+    assert_eq!(handle.actor_state(), ActorState::Shutdown);
+
+    match handle.execute(&box_op) {
+        Err(GeometryError::OperationFailed(m)) => assert!(m.contains("execute"), "{m:?}"),
+        other => panic!("execute: expected OperationFailed, got {other:?}"),
+    }
+    match handle.query(&GeometryQuery::Volume(GeometryHandleId(1))) {
+        Err(QueryError::QueryFailed(m)) => assert!(m.contains("query"), "{m:?}"),
+        other => panic!("query: expected QueryFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn shutting_down_after_a_panic_keeps_the_panic_as_the_cause() {
+    let mut handle = OcctKernelHandle::spawn();
+    let _ = handle.panic_on_kernel_thread_for_test(Box::new("boom-9305"));
+    handle.shut_down_for_test();
+    assert_eq!(
+        handle.actor_state(),
+        ActorState::Panicked {
+            payload: "boom-9305".into()
+        }
+    );
+}
+
+#[test]
 fn a_non_string_panic_payload_records_the_fixed_placeholder() {
     let handle = OcctKernelHandle::spawn();
     let _ = handle.panic_on_kernel_thread_for_test(Box::new(7_u32));
