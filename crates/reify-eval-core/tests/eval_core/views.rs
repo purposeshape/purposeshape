@@ -327,6 +327,50 @@ fn a_substituted_count_declares_that_many_elements() {
     );
 }
 
+struct SupposedMembers;
+
+impl Plan for SupposedMembers {
+    const ID: KindId = KindId("views.probe.supposed_members");
+
+    fn trials() -> Vec<Trial> {
+        let members = toy::members([("m", toy::cell(&["five"]))]);
+        let supposed = Outcome::of(toy::input_of(members));
+        let member = |name| Read::Int(Ref::binding("s").step(Step::named(name)));
+        vec![Trial {
+            substitution: Substitution::of([(Ref::binding("s"), supposed)]),
+            reads: vec![member("m"), member("n")],
+        }]
+    }
+}
+
+/// A node a view supposes declares what its kind declares from the
+/// supposed value, as any other answer does: s, a scope whose own member
+/// is n, supposed to have the member m alone, declares m, a cell over
+/// five, and no n.
+#[test]
+fn a_supposed_scope_declares_the_members_of_its_supposed_value() {
+    let mut core = with_probe::<SupposedMembers>(toy::with_scope()).build();
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("s", toy::scope("s.members")),
+            ("probe", probe::<SupposedMembers>(&["s"])),
+        ]),
+    );
+    let snapshot = core.snapshot([
+        members,
+        root,
+        toy::named("five", 5_i64),
+        toy::named("one", 1_i64),
+        toy::named("s.members", toy::members([("n", toy::cell(&["one"]))])),
+    ]);
+
+    assert_eq!(
+        probed(&mut core, &snapshot),
+        vec![saw(Seen::Int(5), true), saw(Seen::Absent, true)]
+    );
+}
+
 struct SupposesAnInput;
 
 impl Plan for SupposesAnInput {
