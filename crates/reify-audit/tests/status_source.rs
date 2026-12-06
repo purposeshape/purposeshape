@@ -68,7 +68,10 @@ fn pages_to_completion_advancing_by_the_served_page_size() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let pages = vec![
         (0, page(json!({"1": "done", "2": "pending"}), 0, 2, 5, true)),
-        (2, page(json!({"3": "cancelled", "4": "blocked"}), 2, 2, 5, true)),
+        (
+            2,
+            page(json!({"3": "cancelled", "4": "blocked"}), 2, 2, 5, true),
+        ),
         (4, page(json!({"5": "in-progress"}), 4, 2, 5, false)),
     ];
     let mock = spawn_mock_mcp(paged_responder(pages, Arc::clone(&calls)));
@@ -87,9 +90,17 @@ fn pages_to_completion_advancing_by_the_served_page_size() {
     let calls = calls.lock().unwrap();
     let offsets: Vec<u64> = calls
         .iter()
-        .map(|a| a.get("offset").and_then(Value::as_u64).expect("offset sent"))
+        .map(|a| {
+            a.get("offset")
+                .and_then(Value::as_u64)
+                .expect("offset sent")
+        })
         .collect();
-    assert_eq!(offsets, vec![0, 2, 4], "offset advances by the SERVED page_size");
+    assert_eq!(
+        offsets,
+        vec![0, 2, 4],
+        "offset advances by the SERVED page_size"
+    );
     for args in calls.iter() {
         let page_size = args
             .get("page_size")
@@ -135,7 +146,10 @@ fn an_answer_that_is_not_a_statuses_mapping_is_unavailable() {
 
     let source = open_status_source(mock.url(), root.path());
 
-    assert!(source.is_unavailable(), "a get_tasks-shaped reply is not a census");
+    assert!(
+        source.is_unavailable(),
+        "a get_tasks-shaped reply is not a census"
+    );
 }
 
 #[test]
@@ -158,7 +172,11 @@ fn a_page_that_makes_no_forward_progress_is_unavailable() {
     let source = open_status_source(mock.url(), root.path());
 
     assert!(source.is_unavailable());
-    assert_eq!(calls.lock().unwrap().len(), 1, "a stuck page is refused, not re-asked");
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "a stuck page is refused, not re-asked"
+    );
 }
 
 #[test]
@@ -176,5 +194,8 @@ fn a_merged_census_smaller_than_the_server_total_is_unavailable() {
 
     assert!(source.is_unavailable());
     let cause = unavailable_cause(&source);
-    assert!(cause.contains('6') && cause.contains('5'), "cause names both sizes: {cause}");
+    assert!(
+        cause.contains('6') && cause.contains('5'),
+        "cause names both sizes: {cause}"
+    );
 }

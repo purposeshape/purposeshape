@@ -49,9 +49,8 @@ pub mod plinecite;
 pub mod plinecite_baseline;
 pub mod poldcore;
 pub mod pattern_flag;
-/// Crate-internal: shared scaffolding for the lanes that read the task DB.
-/// Not part of the detector API surface — the lanes are.
-pub(crate) mod task_rows;
+/// The run's status-source handle and the scaffolding the status lanes share.
+pub mod task_rows;
 /// Crate-internal: shared text-scanning primitives for the structural
 /// detectors. Not part of the detector API surface — the detectors are.
 pub(crate) mod scan_util;

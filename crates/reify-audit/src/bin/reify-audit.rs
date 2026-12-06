@@ -69,7 +69,7 @@ use std::process::ExitCode;
 // remains test-only via the `test-support` feature.
 use reify_audit::{
     AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
-    fused_memory_client::FusedMemoryClient,
+    fused_memory_client::{self, FusedMemoryClient},
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -346,16 +346,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut pre_done = false;
     let mut run_set = RunSet::DefaultSweep;
     let mut tasks_file: Option<String> = None;
-    // Default uses `/mcp` (no trailing slash) — `/mcp/` triggers a 307
-    // redirect that drops the `mcp-session-id` header and breaks the
-    // MCP handshake. The smoke script (`scripts/smoke-predone-hook.sh`)
-    // pins `/mcp` for the same reason.
-    let mut fused_memory_url = std::env::var("FUSED_MEMORY_URL")
-        .unwrap_or_else(|_| "http://localhost:8002/mcp".to_string());
+    let mut fused_memory_url = fused_memory_client::default_url();
     let mut runs_db = "data/orchestrator/runs.db".to_string();
     let mut project_root = ".".to_string();
-    // Default uses `/mcp` (no trailing slash) — same redirect-avoidance
-    // rationale as fused_memory_url above.
+    // Default uses `/mcp` (no trailing slash): `/mcp/` triggers a 307
+    // redirect that drops the `mcp-session-id` header and breaks the MCP
+    // handshake.
     let mut jcodemunch_url = std::env::var("JCODEMUNCH_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8901/mcp".to_string());
     // No default: `None` means derive per §4.2 from the project root. See the
@@ -562,11 +558,7 @@ fn load_tasks_from_fused_memory(
         None => FusedMemoryClient::new(url),
     }
     .map_err(|e| format!("error connecting to fused-memory at '{}': {}", url, e))?;
-    // Canonicalize project_root so `.` (the hook's inherited cwd) becomes
-    // the absolute path fused-memory keys its DB on.
-    let project_root_abs = std::fs::canonicalize(project_root)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| project_root.to_string());
+    let project_root_abs = fused_memory_client::project_key(Path::new(project_root));
 
     if let Some(task_id) = pre_done_task_id {
         let tm = client
