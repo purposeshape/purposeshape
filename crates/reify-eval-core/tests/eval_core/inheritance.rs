@@ -1123,19 +1123,13 @@ fn a_kept_ring_broken_by_an_edit_is_answered_afresh() {
     assert_eq!(fresh, [2], "a fresh core's answer");
 }
 
-/// Root's members a = 1 and c = gate + a: with the input "gate" set, c
-/// reads it and then a. S1, with "gate" 0, asks for c and stays live, so
-/// it keeps c and, through c's read, a. S2 removes "gate" and inherits
-/// both: c is re-checked, its read of "gate" changed, and its body runs
-/// again, reading "gate" alone. Filing c's new answer lets go of what the
-/// kept one read: a, an inherited entry not yet confirmed that only c
-/// kept, leaves the index, and that is the one other entry filing c
-/// touches (`Indexes::file`). With the two re-checks the walk makes and c
-/// filed, S2 touches four entries.
-#[test]
-fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as_it_leaves() {
-    let mut core = toy::with_scope().build();
-    let mut inputs = vec![toy::named("gate", 0_i64)];
+/// Root's members a = 1 and c = gate + a, with the input "gate" set to
+/// `gate` or unset: with it set, c reads it and then a.
+fn gate_then_a(gate: Option<i64>) -> Vec<(InputKey, Input)> {
+    let mut inputs: Vec<_> = gate
+        .map(|gate| toy::named("gate", gate))
+        .into_iter()
+        .collect();
     inputs.extend(toy::root_scope(
         "root",
         toy::members([
@@ -1146,7 +1140,21 @@ fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as
             ),
         ]),
     ));
-    let s1 = core.snapshot(inputs);
+    inputs
+}
+
+/// S1, `gate_then_a` with "gate" 0, asks for c and stays live, so it
+/// keeps c and, through c's read, a. S2 removes "gate" and inherits both.
+/// It touches four entries: c, which the walk re-checks as its read of
+/// "gate" changed; root, the scope that declares c, which c's re-check
+/// awaits, re-checked for it and confirmed; c's new answer, its body run
+/// again reading "gate" alone; and a, an inherited entry not yet confirmed
+/// that only c kept, which leaves the index as filing c lets go of what
+/// the kept c read (`Indexes::file`).
+#[test]
+fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as_it_leaves() {
+    let mut core = toy::with_scope().build();
+    let s1 = core.snapshot(gate_then_a(Some(0)));
     let c = toy::member("c");
     let (first, answer) = live_i64(&mut core, &s1, &c);
     assert_eq!(answer, Answer::Final(Outcome::of(1_i64)));
@@ -1155,12 +1163,24 @@ fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as
     let s2 = s1.edit([(InputKey::named("gate"), None)]);
     let (second, answer) = live_i64(&mut core, &s2, &c);
     let work = Work::of(&core, &COUNTED).since(&before);
-    assert_eq!(answer, Answer::Final(Outcome::of(0_i64)), "c sums nothing");
+    core.end(first);
+    core.end(second);
+
+    let fresh = fresh_i64(
+        toy::with_scope(),
+        gate_then_a(None),
+        std::slice::from_ref(&c),
+    );
+    assert_eq!(fresh, [0], "c sums nothing");
+    assert_eq!(
+        answer,
+        Answer::Final(Outcome::of(fresh[0])),
+        "c is a fresh core's"
+    );
     assert_eq!(work.runs_of(Cell::ID), 1, "c runs again");
     assert_eq!(
         work.touched, 4,
-        "two re-checks, c's new answer, and a, which leaves as filing c lets it go"
+        "c re-checked by the walk, root re-checked for c's re-check, c's new answer, \
+         and a, which leaves as filing c lets it go"
     );
-    core.end(first);
-    core.end(second);
 }
