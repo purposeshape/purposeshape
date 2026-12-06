@@ -55,7 +55,7 @@
 //!   are author-time evidence.
 //! - Terminal-header PRDs: frozen AS-AUTHORED records.
 
-use crate::ptodo::canonical_cite_occurrences;
+use crate::cite_grammar::canonical_cite_occurrences;
 use crate::kind::{Kind, PprdStatusKind};
 use crate::{AuditContext, Finding, Severity, TaskMetadata, TrackedFiles};
 use std::collections::{BTreeMap, HashMap};

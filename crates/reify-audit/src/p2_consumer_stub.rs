@@ -42,6 +42,7 @@
 //!
 //! Reference: `docs/architecture-audit/f-infra-design.md` §5 P2.
 
+use crate::cite_grammar::canonical_cite_occurrences;
 use crate::ptodo;
 use crate::task_rows::is_terminal_status;
 use crate::kind::Kind;
@@ -267,7 +268,7 @@ fn scan_file_added_lines(added: &[(usize, String)]) -> Vec<(usize, String, &'sta
 /// PTODO's liveness lane reads the same cite grammar against the same
 /// terminal set.
 fn cites_live_owner(line: &str, introducer: &str, tasks: &HashMap<String, TaskMetadata>) -> bool {
-    ptodo::canonical_cite_occurrences(line).any(|(_, id)| {
+    canonical_cite_occurrences(line).any(|(_, id)| {
         let id = id.to_string();
         id != introducer
             && tasks

@@ -59,6 +59,9 @@ pub(crate) mod scan_util;
 pub(crate) mod comment_lex;
 /// Crate-internal: PTODO lane δ-C's owner-position grammar for task cites.
 pub(crate) mod ptodo_promise;
+/// Crate-internal: the §8.2 cite grammar PTODO and PPRDSTATUS share. Not part
+/// of the detector API surface — the detectors are.
+pub(crate) mod cite_grammar;
 /// Crate-internal: the old-core hold list's format, invariants and matching rule.
 pub(crate) mod old_core_hold;
 /// Not a detector: public only so the live-serve test harnesses decode MCP

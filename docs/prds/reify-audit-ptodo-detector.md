@@ -632,7 +632,7 @@ any lane: no member of the δ-B population and no marker-lane line carries one, 
 them would change no finding today. Adding a family is therefore governed by the §14/§16 rule
 that applies to every widening — a fresh live-corpus enumeration, a hand-inspected FP count
 and a dated §16 row — not by a one-line edit to the recogniser. `crates/reify-audit/src/
-ptodo.rs`'s `prd_relative_cite` rustdoc points here rather than restating it.
+cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating it.
 
 **The legacy `task NNNN` spelling anchors liveness in lane δ-C only (task #7098).**
 
