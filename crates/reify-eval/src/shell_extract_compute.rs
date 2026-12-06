@@ -1100,244 +1100,210 @@ mod tests {
         assert_eq!(entries1, entries2, "fold must be deterministic");
     }
 
-    /// step-3 (task #4071): `value_to_shell_extraction_result` round-trips all
-    /// fields that any consumer reads from the cached Value:
-    ///   - `mid_surface.vertices/triangles/thickness` (GUI populator)
-    ///   - `segmentation.vertex_labels/triangle_labels` (GUI populator)
-    ///   - `naming.face_records/edges` feature_id + local_index (fold hook)
-    ///   - roles: face_records → MidSurfaceFace, edges → MidSurfaceEdge
-    ///
-    /// Also asserts `value_to_shell_extraction_result(&Value::Undef) == None`.
-    ///
-    /// RED: fails to compile until step-4 adds `value_to_shell_extraction_result`.
-    #[test]
-    fn value_to_shell_extraction_result_round_trips_observed_fields() {
-        use reify_ir::Role;
-        use reify_shell_extract::{
-            MidSurfaceAttributes, MidSurfaceEdgeRecord, MidSurfaceMesh, SegmentationResult,
-        };
+    /// A `ShellExtractionResult` with every field non-default, for the codec
+    /// round-trip: signed-zero and infinite `f64`s, a negative voxel
+    /// coordinate, a `u32::MAX` label sentinel, two classified regions, a
+    /// face and an edge record carrying `user_label` / `mod_history` /
+    /// `region_pair`, a coded labelled diagnostic with candidates, and a
+    /// measured `solve_time_ms`. No NaN: the round-trip is compared by
+    /// `Debug` rendering, and NaN renders equal only by accident.
+    fn fully_populated_result() -> ShellExtractionResult {
+        use reify_core::{DiagnosticCode, DiagnosticLabel, SourceSpan};
+        use reify_ir::ModEntry;
+        use reify_shell_extract::{RegionClassification, RegionInfo};
 
-        // Build a small ShellExtractionResult with known field values.
-        let verts = vec![[0.0_f64, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let tris = vec![[0u32, 1, 2]];
-        let thickness = vec![0.5_f64, 0.6, 0.7];
+        let parent = FeatureId::realization("Bracket", 0);
+        let derived = FeatureId::derived_mid_surface(&parent);
         let mid_surface = MidSurfaceMesh {
-            vertices: verts.clone(),
-            triangles: tris.clone(),
-            thickness: thickness.clone(),
+            vertices: vec![[0.0, -0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.5]],
+            triangles: vec![[0, 1, 2], [2, 1, 0]],
+            thickness: vec![0.5, 0.25, 0.75],
         };
-
-        let vertex_labels = vec![0u32, 0, 0];
-        let triangle_labels = vec![0u32];
         let segmentation = SegmentationResult {
-            regions: vec![], // lossy field — not recovered from Value
-            vertex_labels: vertex_labels.clone(),
-            triangle_labels: triangle_labels.clone(),
-        };
-
-        let face_attr = TopologyAttribute {
-            feature_id: FeatureId::derived_mid_surface(&FeatureId::realization("test", 0)),
-            role: Role::MidSurfaceFace,
-            local_index: 0,
-            user_label: None,
-            mod_history: vec![],
-        };
-        let edge_attr = TopologyAttribute {
-            feature_id: FeatureId::derived_mid_surface(&FeatureId::realization("test", 0)),
-            role: Role::MidSurfaceEdge,
-            local_index: 0,
-            user_label: None,
-            mod_history: vec![],
+            regions: vec![
+                RegionInfo {
+                    label: 0,
+                    voxels: vec![[0, 0, 0], [-1, 2, 3]],
+                    mean_thickness: 0.25,
+                    extent: 1.0,
+                    thickness_extent_ratio: 0.25,
+                    classification: RegionClassification::ShellEligible,
+                },
+                RegionInfo {
+                    label: 1,
+                    voxels: vec![[5, 5, 5]],
+                    mean_thickness: 1.0,
+                    extent: 0.0,
+                    thickness_extent_ratio: f64::INFINITY,
+                    classification: RegionClassification::MixedComponentOfBody,
+                },
+            ],
+            vertex_labels: vec![0, 1, u32::MAX],
+            triangle_labels: vec![0, u32::MAX],
         };
         let naming = MidSurfaceAttributes {
-            face_records: vec![face_attr],
+            face_records: vec![TopologyAttribute {
+                feature_id: derived.clone(),
+                role: Role::MidSurfaceFace,
+                local_index: 7,
+                user_label: Some("user-face".to_string()),
+                mod_history: vec![ModEntry {
+                    splitting_feature_id: parent,
+                    split_index: 3,
+                }],
+            }],
             edges: vec![MidSurfaceEdgeRecord {
-                attribute: edge_attr,
+                attribute: TopologyAttribute {
+                    feature_id: derived,
+                    role: Role::MidSurfaceEdge,
+                    local_index: 0,
+                    user_label: Some("user-edge".to_string()),
+                    mod_history: vec![],
+                },
                 region_pair: (0, 1),
             }],
         };
-
-        let original = reify_shell_extract::ShellExtractionResult::new(
-            mid_surface,
-            segmentation,
-            naming,
-            42,     // solve_time_ms (projected as 0, lossy)
-            vec![], // diagnostics (lossy)
-        )
-        .expect("length invariant holds: 3 verts, 3 thickness");
-
-        // Project to Value, then reconstruct.
-        let value = shell_extraction_result_to_value(&original);
-
-        // B10 (task #4809): the projected Value must carry Value::Feature for
-        // feature_id — not Value::String — proving the producer was flipped.
-        let expected_fid_val =
-            Value::Feature(FeatureId::derived_mid_surface(&FeatureId::realization("test", 0)));
-        let outer_si = match &value {
-            Value::StructureInstance(d) => d,
-            _ => panic!("shell_extraction_result_to_value must return a StructureInstance"),
-        };
-        let naming_si = match outer_si.fields.get("naming") {
-            Some(Value::StructureInstance(d)) => d,
-            other => panic!("naming field must be a StructureInstance, got {other:?}"),
-        };
-        let face_recs_list = match naming_si.fields.get("face_records") {
-            Some(Value::List(l)) => l,
-            other => panic!("face_records must be a List, got {other:?}"),
-        };
-        let face_rec_0_si = match &face_recs_list[0] {
-            Value::StructureInstance(d) => d,
-            other => panic!("face_records[0] must be StructureInstance, got {other:?}"),
-        };
-        assert_eq!(
-            face_rec_0_si.fields.get("feature_id"),
-            Some(&expected_fid_val),
-            "face_records[0].feature_id in projected Value must be Value::Feature (B10)"
-        );
-        let edges_list = match naming_si.fields.get("edges") {
-            Some(Value::List(l)) => l,
-            other => panic!("edges must be a List, got {other:?}"),
-        };
-        let edge_rec_0_si = match &edges_list[0] {
-            Value::StructureInstance(d) => d,
-            other => panic!("edges[0] must be StructureInstance, got {other:?}"),
-        };
-        assert_eq!(
-            edge_rec_0_si.fields.get("feature_id"),
-            Some(&expected_fid_val),
-            "edges[0].feature_id in projected Value must be Value::Feature (B10)"
-        );
-
-        let reconstructed = value_to_shell_extraction_result(&value)
-            .expect("value_to_shell_extraction_result must return Some for a valid Value");
-
-        // mid_surface — all three arrays must be faithfully recovered.
-        assert_eq!(reconstructed.mid_surface.vertices, verts, "vertices mismatch");
-        assert_eq!(reconstructed.mid_surface.triangles, tris, "triangles mismatch");
-        for (i, (got, want)) in reconstructed
-            .mid_surface
-            .thickness
-            .iter()
-            .zip(&thickness)
-            .enumerate()
-        {
-            assert!(
-                (got - want).abs() < 1e-15,
-                "thickness[{i}]: got {got} want {want}"
-            );
-        }
-
-        // segmentation — labels recovered; regions defaults to vec![].
-        assert_eq!(
-            reconstructed.segmentation.vertex_labels,
-            vertex_labels,
-            "vertex_labels mismatch"
-        );
-        assert_eq!(
-            reconstructed.segmentation.triangle_labels,
-            triangle_labels,
-            "triangle_labels mismatch"
-        );
-        assert!(
-            reconstructed.segmentation.regions.is_empty(),
-            "regions must default to vec![] (lossy field)"
-        );
-
-        // naming.face_records — feature_id (structural ==), local_index, role.
-        let expected_fid = FeatureId::derived_mid_surface(&FeatureId::realization("test", 0));
-        assert_eq!(reconstructed.naming.face_records.len(), 1, "face_records len");
-        assert_eq!(
-            reconstructed.naming.face_records[0].feature_id,
-            expected_fid,
-            "face_records[0].feature_id must round-trip as a structured FeatureId"
-        );
-        assert_eq!(reconstructed.naming.face_records[0].local_index, 0);
-        assert_eq!(reconstructed.naming.face_records[0].role, Role::MidSurfaceFace);
-
-        // naming.edges — feature_id (structural ==), local_index, role (region_pair defaults to (0,0)).
-        assert_eq!(reconstructed.naming.edges.len(), 1, "edges len");
-        assert_eq!(
-            reconstructed.naming.edges[0].attribute.feature_id,
-            expected_fid,
-            "edges[0].attribute.feature_id must round-trip as a structured FeatureId"
-        );
-        assert_eq!(reconstructed.naming.edges[0].attribute.local_index, 0);
-        assert_eq!(reconstructed.naming.edges[0].attribute.role, Role::MidSurfaceEdge);
-
-        // Value::Undef must return None.
-        assert!(
-            value_to_shell_extraction_result(&Value::Undef).is_none(),
-            "Value::Undef must return None"
-        );
+        let diagnostic = Diagnostic::warning("clipped mid-surface near the domain boundary")
+            .with_code(DiagnosticCode::ShellBadThreshold)
+            .with_label(DiagnosticLabel::new(
+                SourceSpan::new(10, 25),
+                "label-message",
+            ))
+            .with_candidates(["cand-a", "cand-b"]);
+        ShellExtractionResult::new(mid_surface, segmentation, naming, 4242, vec![diagnostic])
+            .expect("one thickness per vertex")
     }
 
-    /// Build a complete ShellExtractionResult-shaped `Value` (1 triangle / 3 verts /
-    /// 3 thickness; segmentation: vertex_labels + triangle_labels; naming:
-    /// face_records[0] and edges[0]) whose `feature_id` fields are
+    /// Rebuild `value` with the field at `path` (outermost key first)
+    /// replaced by `replacement`, keeping every other field and each level's
+    /// type name.
+    fn with_field_replaced(value: &Value, path: &[&str], replacement: Value) -> Value {
+        let Value::StructureInstance(data) = value else {
+            panic!("with_field_replaced: not a StructureInstance: {value:?}");
+        };
+        let (key, rest) = path.split_first().expect("path must name a field");
+        let new_field = if rest.is_empty() {
+            replacement
+        } else {
+            let inner = data.fields.get(*key).expect("path segment must exist");
+            with_field_replaced(inner, rest, replacement)
+        };
+        let mut data = (**data).clone();
+        data.fields.insert((*key).to_string(), new_field);
+        Value::StructureInstance(Box::new(data))
+    }
+
+    /// Replace the field at `path` in the encoding of `fully_populated_result()`.
+    fn encoded_fixture_with(path: &[&str], replacement: Value) -> Value {
+        with_field_replaced(
+            &shell_extraction_result_to_value(&fully_populated_result()),
+            path,
+            replacement,
+        )
+    }
+
+    /// The codec contract: `decode(encode(r))` reproduces `r` for a result
+    /// with every field populated. `ShellExtractionResult` and `Diagnostic`
+    /// have no `PartialEq`, so whole-result equality is the equality of the
+    /// two `Debug` renderings, which cover every nested field.
+    #[test]
+    fn decode_of_encode_equals_a_fully_populated_result() {
+        let result = fully_populated_result();
+
+        let decoded = value_to_shell_extraction_result(&shell_extraction_result_to_value(&result))
+            .expect("the encoding of a result decodes");
+
+        assert_eq!(format!("{decoded:#?}"), format!("{result:#?}"));
+    }
+
+    /// An index outside `u32` is a decode failure, not a wrapped index.
+    #[test]
+    fn decode_rejects_a_negative_triangle_index() {
+        let triangles = Value::List(vec![Value::List(vec![
+            Value::Int(-1),
+            Value::Int(1),
+            Value::Int(2),
+        ])]);
+
+        let value = encoded_fixture_with(&["mid_surface", "triangles"], triangles);
+
+        assert!(value_to_shell_extraction_result(&value).is_none());
+    }
+
+    /// The type name is checked at every nesting level, not only the outer one.
+    #[test]
+    fn decode_rejects_a_nested_structure_of_the_wrong_type() {
+        let encoded = shell_extraction_result_to_value(&fully_populated_result());
+        let Value::StructureInstance(outer) = &encoded else {
+            panic!("the encoding is a StructureInstance");
+        };
+        let Some(Value::StructureInstance(mid_surface)) = outer.fields.get("mid_surface") else {
+            panic!("the encoding carries a mid_surface structure");
+        };
+        let retyped = si("NotAMidSurface", mid_surface.fields.clone());
+
+        let value = with_field_replaced(&encoded, &["mid_surface"], retyped);
+
+        assert!(value_to_shell_extraction_result(&value).is_none());
+    }
+
+    /// A vertex is exactly three coordinates.
+    #[test]
+    fn decode_rejects_a_vertex_row_of_the_wrong_arity() {
+        let row = |coords: &[f64]| Value::List(coords.iter().copied().map(Value::Real).collect());
+        let vertices = Value::List(vec![
+            row(&[0.0, 0.0]),
+            row(&[1.0, 0.0, 0.0]),
+            row(&[0.0, 1.0, 0.5]),
+        ]);
+
+        let value = encoded_fixture_with(&["mid_surface", "vertices"], vertices);
+
+        assert!(value_to_shell_extraction_result(&value).is_none());
+    }
+
+    #[test]
+    fn decode_rejects_a_value_that_is_not_a_result() {
+        assert!(value_to_shell_extraction_result(&Value::Undef).is_none());
+    }
+
+    /// Build a complete `ShellExtractionResult` `Value` (1 triangle / 3 verts /
+    /// 3 thickness; segmentation labels; naming: face_records[0] and
+    /// edges[0]) whose `feature_id` fields are
     /// `Value::Feature(FeatureId::derived_mid_surface(&FeatureId::realization("c", 0)))`.
     ///
     /// Used by [`consumers_read_value_feature_feature_id`] to verify that both
     /// consumers correctly read a structured `Value::Feature` `feature_id` and
     /// carry it through without any `Display`/`FromStr` conversion (PRD C3).
     fn make_full_result_value_feature() -> Value {
-        let feature_id_val =
-            Value::Feature(FeatureId::derived_mid_surface(&FeatureId::realization("c", 0)));
-
-        // mid_surface: 1 triangle / 3 verts / 3 thickness
-        let mut mid_surface_fields = PersistentMap::default();
-        mid_surface_fields.insert(
-            "vertices".to_string(),
-            Value::List(vec![
-                Value::List(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(0.0)]),
-                Value::List(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
-                Value::List(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]),
-            ]),
-        );
-        mid_surface_fields.insert(
-            "triangles".to_string(),
-            Value::List(vec![Value::List(vec![
-                Value::Int(0),
-                Value::Int(1),
-                Value::Int(2),
-            ])]),
-        );
-        mid_surface_fields.insert(
-            "thickness".to_string(),
-            Value::List(vec![Value::Real(0.5), Value::Real(0.5), Value::Real(0.5)]),
-        );
-        let mid_surface_val = si("MidSurfaceMesh", mid_surface_fields);
-
-        // segmentation: vertex_labels + triangle_labels
-        let mut seg_fields = PersistentMap::default();
-        seg_fields.insert(
-            "vertex_labels".to_string(),
-            Value::List(vec![Value::Int(0), Value::Int(0), Value::Int(0)]),
-        );
-        seg_fields.insert("triangle_labels".to_string(), Value::List(vec![Value::Int(0)]));
-        let segmentation_val = si("SegmentationResult", seg_fields);
-
-        // naming: face_records[0] and edges[0] with Value::Feature feature_id
-        let mut face_rf = PersistentMap::default();
-        face_rf.insert("feature_id".to_string(), feature_id_val.clone());
-        face_rf.insert("local_index".to_string(), Value::Int(0));
-        let face_rec = si("MidSurfaceFaceRecord", face_rf);
-
-        let mut edge_rf = PersistentMap::default();
-        edge_rf.insert("feature_id".to_string(), feature_id_val.clone());
-        edge_rf.insert("local_index".to_string(), Value::Int(0));
-        let edge_rec = si("MidSurfaceEdgeRecord", edge_rf);
-
-        let mut naming_fields = PersistentMap::default();
-        naming_fields.insert("face_count".to_string(), Value::Int(1));
-        naming_fields.insert("edge_count".to_string(), Value::Int(1));
-        naming_fields.insert("face_records".to_string(), Value::List(vec![face_rec]));
-        naming_fields.insert("edges".to_string(), Value::List(vec![edge_rec]));
-
-        let mut outer_fields = PersistentMap::default();
-        outer_fields.insert("mid_surface".to_string(), mid_surface_val);
-        outer_fields.insert("segmentation".to_string(), segmentation_val);
-        outer_fields.insert("naming".to_string(), si("MidSurfaceAttributes", naming_fields));
-        si("ShellExtractionResult", outer_fields)
+        let feature_id = FeatureId::derived_mid_surface(&FeatureId::realization("c", 0));
+        let mid_surface = MidSurfaceMesh {
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            thickness: vec![0.5, 0.5, 0.5],
+        };
+        let segmentation = SegmentationResult {
+            regions: vec![],
+            vertex_labels: vec![0, 0, 0],
+            triangle_labels: vec![0],
+        };
+        let attribute = |role| TopologyAttribute {
+            feature_id: feature_id.clone(),
+            role,
+            local_index: 0,
+            user_label: None,
+            mod_history: vec![],
+        };
+        let naming = MidSurfaceAttributes {
+            face_records: vec![attribute(Role::MidSurfaceFace)],
+            edges: vec![MidSurfaceEdgeRecord {
+                attribute: attribute(Role::MidSurfaceEdge),
+                region_pair: (0, 0),
+            }],
+        };
+        let result = ShellExtractionResult::new(mid_surface, segmentation, naming, 0, vec![])
+            .expect("one thickness per vertex");
+        shell_extraction_result_to_value(&result)
     }
 
     /// Both consumers must accept a structured `Value::Feature` `feature_id`
