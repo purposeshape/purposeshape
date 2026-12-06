@@ -61,8 +61,7 @@ use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, InputDecodeError, MechanismModalOptions,
     ModalOptions, SupportSpec, Target, positional, read_direction, read_list, read_positional,
-    required_direction, required_field, required_value, structure_fields,
-    support_structure_name,
+    required_direction, required_field, required_value, structure_fields, support_structure_name,
 };
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};

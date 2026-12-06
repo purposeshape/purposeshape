@@ -8,8 +8,8 @@ use reify_ir::{StructureInstanceData, Value};
 
 use crate::arg_acceptance::{dimensionless_spec, frequency_spec};
 use crate::compute_targets::stdlib_inputs::{
-    DecodeFailure, DecodeStdlibInput, InputDecodeError, read_vec3, required_field,
-    required_value, structure_fields,
+    DecodeFailure, DecodeStdlibInput, InputDecodeError, read_vec3, required_field, required_value,
+    structure_fields,
 };
 
 /// The stdlib structure [`build_modal_result`] writes.
