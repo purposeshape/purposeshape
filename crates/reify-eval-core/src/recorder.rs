@@ -9,6 +9,7 @@ use crate::dependence::Dependence;
 use crate::failure::Failure;
 use crate::index::{Entry, Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
+use crate::kinds::Kinds;
 use crate::outcome::Outcome;
 use crate::path_table::{PathId, PathTable};
 use crate::recipe::Recipe;
@@ -237,13 +238,13 @@ pub(crate) fn declared_by_independent_run(
     }
 }
 
-/// Notes the final answer `entry` at `key`, which the kind `recipe` names
-/// produced, if a kind did: one with a declaration, from a body or a
-/// lookup.
+/// Notes the final answer `entry` at `key`, with the recipe of the kind
+/// of `kinds` its declaration names, if it has one: the kind whose body or
+/// lookup produced it.
 pub(crate) fn answered(
     key: NodeKey,
     entry: &Entry,
-    recipe: Option<Recipe>,
+    kinds: &Kinds,
     indexes: &Indexes,
     paths: &PathTable,
     tasks: &mut BTreeMap<NodeKey, Task>,
@@ -256,6 +257,10 @@ pub(crate) fn answered(
     );
     if let Some(recording) = of(key.state, indexes, tasks) {
         let depended = entry.dependence.is_own(indexes.of(key.state).level());
+        let recipe = entry
+            .declaration
+            .as_deref()
+            .and_then(|declaration| kinds.recipe_of(declaration));
         recording.answered(key, depended, paths.depth(key.path), about_paths, recipe);
     }
 }

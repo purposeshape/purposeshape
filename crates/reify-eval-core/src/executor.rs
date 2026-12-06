@@ -452,10 +452,8 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
-                    let kind = entry.declaration.as_deref().map(Declaration::kind);
-                    let recipe = kind.and_then(|kind| self.kinds.recipe(kind));
-                    let (indexes, paths) = (&self.indexes, &self.paths);
-                    recorder::answered(key, &entry, recipe, indexes, paths, &mut self.tasks);
+                    let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
+                    recorder::answered(key, &entry, kinds, indexes, paths, &mut self.tasks);
                     let answer = Answer::Final(entry.outcome.clone());
                     self.counters.count_index_entry_touched();
                     let change = self.confirming.change(key, &entry, &self.indexes);
@@ -761,7 +759,7 @@ impl Executor {
             (None, Some(task)) => task.declaration(),
             (None, None) => return None,
         };
-        self.kinds.recipe(declaration.kind())
+        self.kinds.recipe_of(declaration)
     }
 
     /// Re-checks the inherited entry at `key`, not yet confirmed, against

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use crate::declaration::Declaration;
 use crate::erased_kind::{ErasedKind, Of};
 use crate::kind::Kind;
 use crate::kind_id::KindId;
@@ -33,6 +34,11 @@ impl Kinds {
     /// The recipe of the kind registered under `id`, if one is.
     pub fn recipe(&self, id: KindId) -> Option<Recipe> {
         self.get(id).map(|kind| kind.recipe())
+    }
+
+    /// The recipe of the kind `declaration` names, if one is registered.
+    pub fn recipe_of(&self, declaration: &Declaration) -> Option<Recipe> {
+        self.recipe(declaration.kind())
     }
 
     /// Whether the kind `recipe` names is registered at its version.

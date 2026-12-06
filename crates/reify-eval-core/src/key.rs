@@ -65,6 +65,11 @@ impl Key {
 
 /// Hashes the items of a read request, each with the content it read.
 fn read(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content]) {
+    assert_eq!(
+        wanted.len(),
+        contents.len(),
+        "each item of a read request read one content, or the key would leave some out"
+    );
     encoder.sequence(wanted.iter().zip(contents), |encoder, (item, content)| {
         item.encode(encoder);
         encoder.hash(content.hash());
@@ -74,6 +79,14 @@ fn read(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content]) {
 /// Hashes the items of a read request through a view, each with the
 /// content it read and whether it depended on the view's own substitution.
 fn read_viewed(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content], depended: &[bool]) {
+    assert!(
+        contents.len() == wanted.len() && depended.len() == wanted.len(),
+        "each item of a read request through a view read one content and has one dependence \
+         flag, or the key would leave some out: {} items, {} contents, {} flags",
+        wanted.len(),
+        contents.len(),
+        depended.len(),
+    );
     let items = wanted.iter().zip(contents).zip(depended);
     encoder.sequence(items, |encoder, ((item, content), depended)| {
         item.encode(encoder);
