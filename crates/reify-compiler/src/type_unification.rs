@@ -174,8 +174,8 @@ pub(crate) fn unify(
         // (e.g. the leaky `Applied{"Result", [T, E]}` itself, which is not a
         // `Type::TypeParam` at its own head): two differing CONCRETE bindings
         // still hard-conflict even when one of them is such a headed type.
-        // `unify_concrete_vs_headed_concrete_still_conflicts` below pins that
-        // boundary with a negative-path proof.
+        // `type_unification/tests.rs::unify_concrete_vs_headed_concrete_still_conflicts`
+        // pins that boundary with a negative-path proof.
         (Type::TypeParam(p), _) => match subst.get(p) {
             None => {
                 subst.insert(p.clone(), arg.clone());

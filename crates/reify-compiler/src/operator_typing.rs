@@ -326,7 +326,7 @@ fn complex_complex_dimension_mismatch(left: &Type, right: &Type) -> bool {
 /// so gradualism holds structurally with no separate skip-set (contrast the
 /// broader Mul/Div `is_mul_div_gradualism_skip`).
 ///
-/// Pure and unit-tested below (see the
+/// Pure and unit-tested in `operator_typing/tests.rs` (the
 /// `add_sub_dimensioned_complex_reject_*`/`is_dimensioned_complex_*` tests);
 /// poisoning `result_type` and emitting the diagnostic happen at the
 /// `expr.rs` call site.
@@ -768,10 +768,11 @@ pub(crate) fn is_mul_div_gradualism_skip(ty: &Type) -> bool {
 /// `Type::Error` takes priority when operands mix skip kinds, matching
 /// `infer_binop_type`'s own pre-match early-return.
 ///
-/// Regression pins: `mul_div_result_or_placeholder_error_propagates_not_int`,
+/// Regression pins in `operator_typing/tests.rs`:
+/// `mul_div_result_or_placeholder_error_propagates_not_int`,
 /// `_int_times_error_propagates_not_int`, `_type_param_propagates_not_int`,
-/// `_int_times_type_param_propagates_not_int` below, plus the `Projection`/
-/// `ScalarParam` pins nearby. Integration-level symptom of the gap this
+/// `_int_times_type_param_propagates_not_int`, plus the `Projection`/
+/// `ScalarParam` pins beside them. Integration-level symptom of the gap this
 /// closes: `undef_literal_compile_tests::binary_with_undef_emits_no_unresolved_name_diagnostic`.
 pub(crate) fn mul_div_result_or_placeholder(
     inferred: Result<Type, MulDivRefusal>,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::type_test_fixtures::{length_ty, mass_ty};
+use crate::type_test_fixtures::mass_ty;
 
 // ── Selector conformance + Selector→List<Geometry> coercion (task 4117 / β) ─
 
@@ -224,7 +224,7 @@ fn type_compatible_dimensionless_scalar_accepts_int() {
 #[test]
 fn constraint_arg_type_conforms_bool_for_length_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&length_ty(), &Type::Bool),
+        !constraint_arg_type_conforms(&Type::length(), &Type::Bool),
         "Bool passed as Length param must be rejected"
     );
 }
@@ -233,7 +233,7 @@ fn constraint_arg_type_conforms_bool_for_length_is_false() {
 #[test]
 fn constraint_arg_type_conforms_int_for_length_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&length_ty(), &Type::Int),
+        !constraint_arg_type_conforms(&Type::length(), &Type::Int),
         "Int passed as Length param must be rejected"
     );
 }
@@ -242,7 +242,7 @@ fn constraint_arg_type_conforms_int_for_length_is_false() {
 #[test]
 fn constraint_arg_type_conforms_length_arg_for_int_param_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&Type::Int, &length_ty()),
+        !constraint_arg_type_conforms(&Type::Int, &Type::length()),
         "Length arg passed as Int param must be rejected"
     );
 }
@@ -271,7 +271,7 @@ fn constraint_arg_type_conforms_int_for_dimensionless_is_true() {
 #[test]
 fn constraint_arg_type_conforms_mass_for_length_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&length_ty(), &mass_ty()),
+        !constraint_arg_type_conforms(&Type::length(), &mass_ty()),
         "Mass scalar passed as Length param must be rejected (cross-dimension)"
     );
 }
@@ -281,7 +281,7 @@ fn constraint_arg_type_conforms_mass_for_length_is_false() {
 #[test]
 fn constraint_arg_type_conforms_dimensionless_for_length_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&length_ty(), &Type::dimensionless_scalar()),
+        !constraint_arg_type_conforms(&Type::length(), &Type::dimensionless_scalar()),
         "dimensionless Real scalar passed as Length param must be rejected (cross-dimension)"
     );
 }
@@ -291,7 +291,7 @@ fn constraint_arg_type_conforms_dimensionless_for_length_is_false() {
 #[test]
 fn constraint_arg_type_conforms_length_for_dimensionless_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&Type::dimensionless_scalar(), &length_ty()),
+        !constraint_arg_type_conforms(&Type::dimensionless_scalar(), &Type::length()),
         "Length scalar passed as dimensionless Real param must be rejected (cross-dimension)"
     );
 }
@@ -301,7 +301,7 @@ fn constraint_arg_type_conforms_length_for_dimensionless_is_false() {
 #[test]
 fn constraint_arg_type_conforms_scalar_param_arg_for_length_is_true() {
     assert!(
-        constraint_arg_type_conforms(&length_ty(), &Type::ScalarParam("Q".into())),
+        constraint_arg_type_conforms(&Type::length(), &Type::ScalarParam("Q".into())),
         "ScalarParam arg passed as Length param must be accepted (dimension-generic fence)"
     );
 }
@@ -311,7 +311,7 @@ fn constraint_arg_type_conforms_scalar_param_arg_for_length_is_true() {
 #[test]
 fn constraint_arg_type_conforms_length_arg_for_scalar_param_is_true() {
     assert!(
-        constraint_arg_type_conforms(&Type::ScalarParam("Q".into()), &length_ty()),
+        constraint_arg_type_conforms(&Type::ScalarParam("Q".into()), &Type::length()),
         "Length arg passed as ScalarParam param must be accepted (dimension-generic fence)"
     );
 }
@@ -362,7 +362,7 @@ fn constraint_arg_type_conforms_scalar_param_arg_for_bool_param_is_false() {
 #[test]
 fn constraint_arg_type_conforms_length_for_length_is_true() {
     assert!(
-        constraint_arg_type_conforms(&length_ty(), &length_ty()),
+        constraint_arg_type_conforms(&Type::length(), &Type::length()),
         "Length vs Length must be accepted"
     );
 }
@@ -399,7 +399,7 @@ fn constraint_arg_type_conforms_bool_for_bool_is_true() {
 #[test]
 fn constraint_arg_type_conforms_error_param_is_true() {
     assert!(
-        constraint_arg_type_conforms(&Type::Error, &length_ty()),
+        constraint_arg_type_conforms(&Type::Error, &Type::length()),
         "Error param must be accepted (anti-cascade)"
     );
 }
@@ -408,7 +408,7 @@ fn constraint_arg_type_conforms_error_param_is_true() {
 #[test]
 fn constraint_arg_type_conforms_error_arg_is_true() {
     assert!(
-        constraint_arg_type_conforms(&length_ty(), &Type::Error),
+        constraint_arg_type_conforms(&Type::length(), &Type::Error),
         "Error arg must be accepted (anti-cascade)"
     );
 }
@@ -417,7 +417,7 @@ fn constraint_arg_type_conforms_error_arg_is_true() {
 #[test]
 fn constraint_arg_type_conforms_string_for_length_is_false() {
     assert!(
-        !constraint_arg_type_conforms(&length_ty(), &Type::String),
+        !constraint_arg_type_conforms(&Type::length(), &Type::String),
         "String passed as Length param must be rejected"
     );
 }

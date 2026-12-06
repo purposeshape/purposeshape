@@ -1,14 +1,10 @@
-//! Anti-cascade guard tests (task-448): `Type::Error` operands must
-//! propagate `Type::Error`, not fall back to any op-specific result type.
-//!
-//! Renamed from `infer_binop_type_error_tests` per amendment-round-2 S5
-//! to match the codebase-standard `mod tests` convention.
+//! Unit tests for `operator_typing`'s static operator-typing rules.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, SourceSpan, Type};
 use reify_ir::BinOp;
 
 use super::*;
-use crate::type_test_fixtures::{length_ty, mass_ty};
+use crate::type_test_fixtures::mass_ty;
 
 // --- format_dimension_mismatch_diagnostic tests (step-5) ---
 
@@ -74,7 +70,8 @@ fn fmt_dim_mismatch_force_vs_money_has_secondary_label() {
 /// (c) Length-vs-Mass produces secondary label naming both.
 #[test]
 fn fmt_dim_mismatch_length_vs_mass_has_secondary_label() {
-    let d = format_dimension_mismatch_diagnostic("addition", &length_ty(), &mass_ty(), test_span());
+    let d =
+        format_dimension_mismatch_diagnostic("addition", &Type::length(), &mass_ty(), test_span());
     let has_canonical_hint = d
         .labels
         .iter()
@@ -141,6 +138,8 @@ fn fmt_dim_mismatch_non_scalar_does_not_panic() {
     assert_eq!(d.code, Some(DiagnosticCode::DimensionMismatch));
 }
 
+/// Anti-cascade guard (task-448): a `Type::Error` operand must propagate
+/// `Type::Error`, not fall back to any op-specific result type.
 #[test]
 fn binop_add_left_error_yields_error() {
     assert_eq!(
@@ -563,13 +562,13 @@ fn modulo_operands_real_real_is_false() {
 /// `(Scalar{LENGTH}, Scalar{LENGTH})` — dimensioned types are not Int → `false`.
 #[test]
 fn modulo_operands_scalar_scalar_is_false() {
-    assert!(!modulo_operands_are_int(&length_ty(), &length_ty()));
+    assert!(!modulo_operands_are_int(&Type::length(), &Type::length()));
 }
 
 /// `(Scalar{LENGTH}, Int)` — left is dimensioned → `false`.
 #[test]
 fn modulo_operands_scalar_int_is_false() {
-    assert!(!modulo_operands_are_int(&length_ty(), &Type::Int));
+    assert!(!modulo_operands_are_int(&Type::length(), &Type::Int));
 }
 
 /// `(Bool, Int)` — Bool is not Int → `false`.
@@ -1138,7 +1137,8 @@ fn infer_mul_div_result_bool_operand_is_none() {
 
 /// `ScalarParam(Q) * ScalarParam(Q)` is deliberately left unhandled: the
 /// combined dimension ("Q²") is not representable by `ScalarParam`'s
-/// bare-name form (see the `ScalarParam` arms' doc comment above) — a
+/// bare-name form (see the doc comment on `infer_mul_div_result`'s
+/// `ScalarParam` arms in `operator_typing.rs`) — a
 /// static representational gap, not a runtime error, so the `expr.rs`
 /// guard defers (gradualism skip) rather than poisoning; regression pin
 /// for that documented decision at the `infer_mul_div_result` level. See
@@ -1155,7 +1155,8 @@ fn infer_mul_div_result_scalar_param_times_scalar_param_is_none() {
 }
 
 /// `Int / ScalarParam(Q)` is deliberately left unhandled: the `Int ⊗
-/// ScalarParam` arms above cover only `Mul` (dimension-preserving); `Div`
+/// ScalarParam` arms of `infer_mul_div_result` (`operator_typing.rs`)
+/// cover only `Mul` (dimension-preserving); `Div`
 /// (reciprocal dimension) has no `ScalarParam` arm — regression pin for
 /// that documented decision.
 #[test]
@@ -1225,7 +1226,7 @@ fn infer_binop_type_delegates_to_infer_mul_div_result_for_vector_scale() {
 /// `x: Scalar<Length>` misreading as `Int + Scalar<Length>` in the
 /// Add/Sub dimension guard). Regression pin for the gradualism gap closed
 /// alongside the `Type::Projection` arm in `infer_binop_type`'s Mul/Div
-/// case above.
+/// case (`operator_typing.rs`).
 #[test]
 fn infer_binop_type_scalar_div_projection_propagates_projection_not_int() {
     let projection = Type::Projection {
@@ -1278,35 +1279,16 @@ fn infer_binop_type_int_div_scalar_param_propagates_q_not_int() {
     assert_eq!(infer_binop_type(BinOp::Div, &Type::Int, &q), q);
 }
 
-/// `TypeParam(_) * Int` (e.g. `Type::TypeParam("StructureMember")`, a
-/// purpose-subject member access's static type — `subject.a` in
-/// `purpose marg(subject: Widget) { let m = subject.a - subject.b; let n =
-/// m * 2; constraint n > 0mm }`) must propagate the `TypeParam` itself,
-/// NOT collapse to the `Type::Int` placeholder.
-///
-/// Deliberately calls `mul_div_result_or_placeholder` directly rather than
-/// `infer_binop_type`: `infer_binop_type`'s own pre-match early-return
-/// (this file, `infer_binop_type`'s `BinOp::Add | BinOp::Sub | BinOp::Mul
-/// | BinOp::Div | BinOp::Mod | BinOp::Pow` guard) already short-circuits a
-/// `TypeParam` operand BEFORE reaching this function, so a test that goes
-/// through `infer_binop_type` cannot observe a regression here.
-/// `expr.rs::compile_binop` calls `infer_mul_div_result` and
-/// `mul_div_result_or_placeholder` DIRECTLY for `*`/`/` (see this
-/// function's own doc), bypassing `infer_binop_type`'s early-return
-/// entirely — so this function needed its OWN `TypeParam` propagation arm
-/// to close the same gradualism gap on that path. Without it, `n` above
-/// statically typed `Int`, and `constraint n > 0mm` produced a false `Int
-/// vs Scalar[m]` mismatch (`purpose_let_multi_let_earlier_let_visibility`
-/// integration regression, `crates/reify-compiler/tests/harness_compilation_surface/purpose_compile_tests.rs`).
 /// `Type::Error * Int` (e.g. `undef * 5`, since `undef` compiles to
 /// `Literal(Value::Undef, Type::Error)`) must propagate `Type::Error`
 /// itself, NOT collapse to the `Type::Int` placeholder — same
-/// gradualism-leak class as the `TypeParam`/`Projection`/`ScalarParam`
-/// pins below. `infer_binop_type`'s own pre-match `is_error()`
-/// early-return (above) already handles this case when callers go
-/// through `infer_binop_type` — but `expr.rs::compile_binop` calls
-/// `infer_mul_div_result` and this function DIRECTLY for `*`/`/`,
-/// bypassing that early-return entirely, so without this arm `5 * undef`
+/// gradualism-leak class as the `TypeParam` pins below and the
+/// `Projection`/`ScalarParam` pins above. `infer_binop_type`'s own
+/// pre-match `is_error()` early-return (in `operator_typing.rs`) already
+/// handles this case when callers go through `infer_binop_type` — but
+/// `expr.rs::compile_binop` calls `infer_mul_div_result` and
+/// `mul_div_result_or_placeholder` DIRECTLY for `*`/`/`, bypassing that
+/// early-return entirely, so without its `Type::Error` arm `5 * undef`
 /// statically typed `Int` instead of the anti-cascade `Error`. The
 /// `expr.rs` guard deliberately skips re-poisoning an already-`Error`
 /// operand (gradualism), so nothing downstream corrects the leak.
@@ -1338,6 +1320,27 @@ fn mul_div_result_or_placeholder_int_times_error_propagates_not_int() {
     );
 }
 
+/// `TypeParam(_) * Int` (e.g. `Type::TypeParam("StructureMember")`, a
+/// purpose-subject member access's static type — `subject.a` in
+/// `purpose marg(subject: Widget) { let m = subject.a - subject.b; let n =
+/// m * 2; constraint n > 0mm }`) must propagate the `TypeParam` itself,
+/// NOT collapse to the `Type::Int` placeholder.
+///
+/// Deliberately calls `mul_div_result_or_placeholder` directly rather than
+/// `infer_binop_type`: `infer_binop_type`'s own pre-match early-return
+/// (its `BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod |
+/// BinOp::Pow` guard in `operator_typing.rs`) already short-circuits a
+/// `TypeParam` operand BEFORE reaching `mul_div_result_or_placeholder`, so
+/// a test that goes through `infer_binop_type` cannot observe a regression
+/// here. `expr.rs::compile_binop` calls `infer_mul_div_result` and
+/// `mul_div_result_or_placeholder` DIRECTLY for `*`/`/` (see
+/// `mul_div_result_or_placeholder`'s own doc), bypassing
+/// `infer_binop_type`'s early-return entirely — so
+/// `mul_div_result_or_placeholder` needed its OWN `TypeParam` propagation
+/// arm to close the same gradualism gap on that path. Without it, `n`
+/// above statically typed `Int`, and `constraint n > 0mm` produced a false
+/// `Int vs Scalar[m]` mismatch (`purpose_let_multi_let_earlier_let_visibility`
+/// integration regression, `crates/reify-compiler/tests/harness_compilation_surface/purpose_compile_tests.rs`).
 #[test]
 fn mul_div_result_or_placeholder_type_param_propagates_not_int() {
     let t = Type::TypeParam("StructureMember".to_string());
