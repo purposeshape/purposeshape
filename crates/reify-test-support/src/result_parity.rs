@@ -81,18 +81,18 @@ mod tests {
     use reify_core::{SourceSpan, Type};
     use reify_ir::{StructureInstanceData, StructureMeta, StructureRegistry, Value};
 
-    /// A registry declaring one structure, `Pair { a, b }`.
-    fn pair_registry() -> StructureRegistry {
+    /// A registry declaring one structure, `structure { declared.. }`.
+    fn registry_declaring(structure: &str, declared: &[&str]) -> StructureRegistry {
         let mut registry = StructureRegistry::new();
         registry.intern(
-            "Pair",
+            structure,
             StructureMeta {
-                name: "Pair".to_string(),
+                name: structure.to_string(),
                 version: 1,
                 declared_trait_bounds: Vec::new(),
                 source: None,
-                field_layout: ["a", "b"]
-                    .into_iter()
+                field_layout: declared
+                    .iter()
                     .map(|name| (name.to_string(), Type::dimensionless_scalar()))
                     .collect(),
             },
@@ -100,15 +100,31 @@ mod tests {
         registry
     }
 
-    /// A registry-free `Pair` instance writing exactly `fields`.
-    fn pair_writing(fields: &[&str]) -> Value {
+    /// A registry-free `structure` instance writing exactly `fields`.
+    fn instance_writing(structure: &str, fields: &[&str]) -> Value {
         Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-            "Pair",
+            structure,
             fields
                 .iter()
                 .map(|name| (name.to_string(), Value::Real(0.0)))
                 .collect(),
         )))
+    }
+
+    /// A registry declaring one structure, `Pair { a, b }`.
+    fn pair_registry() -> StructureRegistry {
+        registry_declaring("Pair", &["a", "b"])
+    }
+
+    /// A registry-free `Pair` instance writing exactly `fields`.
+    fn pair_writing(fields: &[&str]) -> Value {
+        instance_writing("Pair", fields)
+    }
+
+    /// A registry declaring `ModalResult { modes }`: the shape the interim
+    /// undeclared-write entry `(ModalResult, topology, #7097)` applies to.
+    fn modal_result_registry() -> StructureRegistry {
+        registry_declaring("ModalResult", &["modes"])
     }
 
     #[test]
@@ -151,5 +167,56 @@ mod tests {
         assert_eq!(mismatch.structure, "Pair");
         assert_eq!(mismatch.declared_unwritten, ["b"]);
         assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn an_interim_undeclared_write_is_admitted() {
+        assert_eq!(
+            key_set_parity(
+                &modal_result_registry(),
+                &instance_writing("ModalResult", &["modes", "topology"])
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_interim_entry_whose_field_is_now_declared_is_stale() {
+        let mismatch = key_set_parity(
+            &registry_declaring("ModalResult", &["modes", "topology"]),
+            &instance_writing("ModalResult", &["modes", "topology"]),
+        )
+        .expect_err("an entry for a declared field must be reported stale");
+        let rendered = mismatch.to_string();
+        assert!(
+            rendered.contains("topology") && rendered.contains("7097"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn an_interim_entry_the_value_does_not_write_is_stale() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes"]),
+        )
+        .expect_err("an entry admitting nothing must be reported stale");
+        let rendered = mismatch.to_string();
+        assert!(
+            rendered.contains("topology") && rendered.contains("7097"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn the_interim_list_admits_only_its_own_entries() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes", "topology", "warm_started"]),
+        )
+        .expect_err("a write the list does not name must break parity");
+        assert_eq!(mismatch.structure, "ModalResult");
+        assert_eq!(mismatch.undeclared_written, ["warm_started"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
     }
 }

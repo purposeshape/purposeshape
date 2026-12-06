@@ -9594,16 +9594,10 @@ mod tests {
         }
     }
 
-    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
-    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
-    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
-    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
-    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
-    /// (steps 15/17) cover only release-gated and end-to-end.
-    #[test]
-    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
-        let (alpha, beta) = (0.5_f64, 1e-6_f64);
-        let value_inputs = vec![
+    /// The free-vibration trampoline's happy-path inputs: a 20 × 50 × 100 mm
+    /// steel beam clamped at `x_min`, three modes, `RayleighDamping(alpha, beta)`.
+    fn rayleigh_clamped_beam_inputs(alpha: f64, beta: f64) -> Vec<Value> {
+        vec![
             material_with_density(Some(STEEL_DENSITY)),
             length_scalar(0.02), // length
             length_scalar(0.05), // width
@@ -9620,7 +9614,55 @@ mod tests {
                     reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ]),
-        ];
+        ]
+    }
+
+    /// Assert C4 parity (written == declared, against the prelude's registry)
+    /// on a `ModalResult` and on every entry of its `modes`.
+    fn assert_modal_result_key_set_parity(result: &Value) {
+        use reify_test_support::result_parity::key_set_parity;
+        let engine = reify_test_support::make_engine();
+        let registry = engine.structure_registry();
+        assert_eq!(key_set_parity(registry, result), Ok(()), "ModalResult");
+        let Value::StructureInstance(data) = result else {
+            panic!("expected a ModalResult StructureInstance, got {result:?}");
+        };
+        let Some(Value::List(modes)) = data.fields.get("modes") else {
+            panic!("ModalResult.modes must be a List; got {:?}", data.fields.get("modes"));
+        };
+        assert!(!modes.is_empty(), "parity over zero modes is vacuous");
+        for (i, mode) in modes.iter().enumerate() {
+            assert_eq!(key_set_parity(registry, mode), Ok(()), "modes[{i}]");
+        }
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the free-vibration producer writes exactly
+    /// the fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn free_vibration_modal_result_writes_exactly_the_declared_fields() {
+        let outcome = solve_modal_analysis_trampoline(
+            &rayleigh_clamped_beam_inputs(0.5, 1e-6),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        assert_modal_result_key_set_parity(&result);
+    }
+
+    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
+    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
+    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
+    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
+    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
+    /// (steps 15/17) cover only release-gated and end-to-end.
+    #[test]
+    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
+        let (alpha, beta) = (0.5_f64, 1e-6_f64);
+        let value_inputs = rayleigh_clamped_beam_inputs(alpha, beta);
 
         let outcome = solve_modal_analysis_trampoline(
             &value_inputs,
@@ -12708,6 +12750,20 @@ mod tests {
             Value::StructureInstance(d) if d.type_name == "ModalResult" => d,
             other => panic!("expected a ModalResult StructureInstance, got {other:?}"),
         }
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the mechanism producer writes exactly the
+    /// fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn mechanism_modal_result_writes_exactly_the_declared_fields() {
+        let mech = two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        );
+        let data = solved_mechanism_modal_result(mech, modal_options(vec![]));
+        assert_modal_result_key_set_parity(&Value::StructureInstance(data));
     }
 
     /// Task #7012: the fields the lumped generalized-coordinate model cannot
