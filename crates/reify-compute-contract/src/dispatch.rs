@@ -51,7 +51,10 @@ pub type ComputeFn = fn(
 /// (`gui/src-tauri` via task #4818); keeping this type serde-free keeps
 /// `reify-eval` free of a `serde` feature flag.
 ///
-/// See `docs/prds/v0_4/fea-result-model.md` §4.6.
+/// The payload shape (contract-owned `FeaDetail`) is specified by
+/// `docs/prds/v0_6/analysis-stratum.md` D5; the channel contract (variant →
+/// outcome mapping, GUI IPC mirror) by `docs/prds/v0_4/fea-result-model.md`
+/// §4.6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StructuredComputeDetail {
     /// An FEA overlay (rigid-body modes, problem elements, an unresolved selector).
