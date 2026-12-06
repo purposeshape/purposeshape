@@ -87,12 +87,11 @@ pub enum ObjectiveConsumption {
 /// components it routes on and the [`ObjectiveConsumption`] verdict those
 /// components imply.
 ///
-/// This is the single source `solve_inner` and the public
-/// [`objective_consumption`] and [`decompose_problem`] read — not copies kept
-/// in step, but one body — so the routing decision and the reported facts
-/// cannot diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
-/// `solve_inner`'s own early exit, so no decomposition work is added on that
-/// path.
+/// `solve_inner`, the public [`objective_consumption`] and the public
+/// [`decompose_problem`] all read this one body, not copies kept in step, so
+/// the routing decision and the reported facts cannot diverge (G7). The
+/// `auto_params.is_empty()` short-circuit mirrors `solve_inner`'s own early
+/// exit, so no decomposition work is added on that path.
 ///
 /// Sharing the whole prelude, rather than just the decomposition call, is what
 /// makes the claim hold for LET-INDIRECTED objectives (task #5417 step-18,
