@@ -117,16 +117,24 @@ const GEOMETRY_INDETERMINATE: &str =
 const ALLOW_INDETERMINATE: &str = "tests/prd-gate/fixtures/driver_contract_allow_indeterminate.ri";
 
 fn workspace_path(relative: &str) -> String {
-    common::workspace_root()
-        .join(relative)
-        .to_string_lossy()
-        .into_owned()
+    let path = common::workspace_root().join(relative);
+    assert!(
+        path.exists(),
+        "fixture {relative} missing at {}; if it was renamed or moved, update this call site",
+        path.display()
+    );
+    path.to_string_lossy().into_owned()
 }
 
-// Driver-contract BT4 forward: a geometry-dependent @test without
-// @allow_indeterminate exits non-zero. Until the runner has a BRep kernel
-// (#6781) the verdict is Indeterminate; after it, the constraint is Violated.
-// Both exit non-zero, so only that and "not a PASS" are pinned.
+// Driver-contract BT4 forward: an Indeterminate @test without
+// @allow_indeterminate exits non-zero. The fixture's Indeterminate comes from
+// its call to `cube`, which does not exist (the primitive is `box`), not from
+// the runner lacking a BRep kernel: see
+// docs/notes/unresolved-function-warn-sweep-2026-08-29.md, follow-up ticket
+// tkt_0RT1CEJYCY0QCVNRN1PVQNV6M1. Once `cube` becomes `box` the verdict stays
+// Indeterminate under the kernel-free runner, and becomes Violated once #6781
+// lets the runner evaluate geometry. All of these exit non-zero, so only that
+// and "not a PASS" are pinned.
 #[test]
 fn test_command_exits_failure_on_the_geometry_indeterminate_fixture() {
     let (status, stdout, stderr) =

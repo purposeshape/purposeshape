@@ -4828,9 +4828,14 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
     /// (task #6793, driver-contract λ).
     ///
-    /// Emitted when a bare-marker annotation (today only `@allow_indeterminate`)
-    /// is written with arguments. The arguments are ignored and the marker
-    /// still applies, so an argument such as `(false)` cannot opt out silently.
+    /// Emitted when `@allow_indeterminate`, a bare marker, is written with
+    /// arguments. The arguments are ignored and the marker still applies, so
+    /// an argument such as `(false)` cannot opt out silently.
+    ///
+    /// Not yet uniform: `@solid`'s equivalent "takes no arguments" warning
+    /// (`check_solid_args`) and the `@shell` / `@display` "extra arguments will
+    /// be ignored" warnings are still uncoded, so a filter on this code misses
+    /// them.
     ///
     /// Canonical message: `"@allow_indeterminate takes no arguments; the
     /// arguments are ignored and the Indeterminate tolerance applies"`.
