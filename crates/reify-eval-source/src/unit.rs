@@ -12,7 +12,6 @@ use reify_core::{
 };
 use reify_ir::CompiledExpr;
 
-use crate::auto_placement::is_auto;
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
 use crate::instance_making;
@@ -22,6 +21,7 @@ use crate::reference_table::{ElementOf, ReferenceTable};
 use crate::table_collections::element_written;
 use crate::unit_content::UnitContent;
 use crate::unit_id::UnitId;
+use crate::written_auto::is_auto;
 
 /// One unit of source: its compiled tree, what the tree reads, and what it
 /// means. Two units are equal when they mean the same.

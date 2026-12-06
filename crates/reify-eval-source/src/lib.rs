@@ -38,7 +38,9 @@ mod table_reads;
 mod unit;
 mod unit_content;
 mod unit_id;
+mod unlisted_unknowns;
 mod uses;
+mod written_auto;
 
 use std::path::Path;
 

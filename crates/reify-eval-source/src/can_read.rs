@@ -688,7 +688,7 @@ impl<'d> Pass<'d> {
                     .braces
                     .expect("braces_tables lists only braces written");
                 let mut reads = TableReads {
-                    unlisted: table.reads().unlisted.clone(),
+                    unlisted: table.unlisted_in_syntax().to_vec(),
                     ..TableReads::default()
                 };
                 if let Some(target) = self.target(written.target) {
@@ -711,7 +711,7 @@ impl<'d> Pass<'d> {
 /// `problem` cannot list yet: those its syntax tree shows, then those its
 /// units and arguments write.
 fn unlisted(frame: Frame<'_>, table: &MemberTable) -> Vec<UnlistedUnknown> {
-    let mut found = table.reads().unlisted.clone();
+    let mut found = table.unlisted_in_syntax().to_vec();
     found.extend(unlisted_in_units(frame, table, true));
     found
 }

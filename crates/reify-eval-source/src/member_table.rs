@@ -17,7 +17,6 @@ use reify_core::{
     Type,
 };
 
-use crate::auto_placement;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
@@ -33,11 +32,13 @@ use crate::module_context::{ModuleContext, ModuleSet, identifier};
 use crate::objective::Sense;
 use crate::recursion::SubEdge;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
-use crate::table_reads::TableReads;
+use crate::table_reads::{TableReads, UnlistedUnknown};
 use crate::unit::{
     self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
 };
 use crate::unit_id::UnitId;
+use crate::unlisted_unknowns;
+use crate::written_auto::is_auto;
 
 /// One member of a definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +209,9 @@ pub struct KeyedEntry {
 pub struct MemberTable {
     members: Vec<Member>,
     reads: TableReads,
+    /// The unknowns the table's syntax tree shows its `problem` cannot list
+    /// yet, which the pass of [`crate::can_read`] records in `reads`.
+    unlisted_in_syntax: Vec<UnlistedUnknown>,
 }
 
 impl MemberTable {
@@ -225,6 +229,12 @@ impl MemberTable {
     /// [`crate::can_read`] calls it.
     pub(crate) fn set_reads(&mut self, reads: TableReads) {
         self.reads = reads;
+    }
+
+    /// The unknowns the table's syntax tree shows its `problem` cannot list
+    /// yet, its groups' branches included.
+    pub(crate) fn unlisted_in_syntax(&self) -> &[UnlistedUnknown] {
+        &self.unlisted_in_syntax
     }
 
     /// Each member, for the pass to record its braces tables' reads.
@@ -375,7 +385,8 @@ pub(crate) fn lower_definition<'p, 'm>(
         .chain(inherited.iter().map(|member| member.decl));
     let members = MemberTable {
         members,
-        reads: unlisted_reads(written),
+        reads: TableReads::default(),
+        unlisted_in_syntax: unlisted_unknowns::in_syntax(written),
     };
     collection_counts::check(
         &members.count_rules(),
@@ -550,6 +561,7 @@ impl Lowering<'_> {
                 .map(|decl| self.member(decl, written))
                 .collect(),
             reads: TableReads::default(),
+            unlisted_in_syntax: Vec::new(),
         }
     }
 
@@ -931,7 +943,7 @@ impl Lowering<'_> {
                 lets,
             };
             MemberTable {
-                reads: unlisted_reads(members),
+                unlisted_in_syntax: unlisted_unknowns::in_syntax(members),
                 ..self.table(members, &written.in_braces(&braces))
             }
         });
@@ -1021,7 +1033,7 @@ impl Lowering<'_> {
                 (None, Some(_)) => {
                     WrittenMember::new(self.cell_type(&binding.name, binding.span, written))
                 }
-                (None, None) if auto_placement::is_auto(&binding.value) => {
+                (None, None) if is_auto(&binding.value) => {
                     WrittenMember::new(DeclaredType::Value(Type::Error))
                         .with_unit(OwnUnit::Withheld)
                 }
@@ -1151,26 +1163,12 @@ impl Lowering<'_> {
     }
 }
 
-/// The reads of a table whose members are written as `written`, before the
-/// pass records them: the unknowns the syntax tree shows it cannot list.
-fn unlisted_reads<'d>(written: impl IntoIterator<Item = &'d MemberDecl>) -> TableReads {
-    TableReads {
-        unlisted: written
-            .into_iter()
-            .flat_map(|decl| auto_placement::unlisted(std::slice::from_ref(decl)))
-            .collect(),
-        ..TableReads::default()
-    }
-}
-
 /// Whether `decl` is a `param` whose default, or a typed `let` whose value,
 /// is written `auto`.
 fn is_unknown(decl: &MemberDecl) -> bool {
     match decl {
-        MemberDecl::Param(param) => param.default.as_ref().is_some_and(auto_placement::is_auto),
-        MemberDecl::Let(binding) => {
-            binding.type_expr.is_some() && auto_placement::is_auto(&binding.value)
-        }
+        MemberDecl::Param(param) => param.default.as_ref().is_some_and(is_auto),
+        MemberDecl::Let(binding) => binding.type_expr.is_some() && is_auto(&binding.value),
         _ => false,
     }
 }
