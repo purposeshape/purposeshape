@@ -14,7 +14,8 @@ use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
     TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases_kinded, resolve_type_with_aliases,
+    resolve_type_expr_with_aliases, resolve_type_expr_with_aliases_kinded,
+    resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
 
@@ -977,27 +978,41 @@ pub(crate) fn compile_assoc_function(
     Some(compiled)
 }
 
-/// Resolve a type name in field context. Builtins, aliases, declared structures
-/// (StructureRef) and declared traits (TraitObject) resolve normally; only a name
-/// none of those hold (e.g. bare `Point3`/`Vector3`) coerces to StructureRef with
-/// a warning.
+/// Resolve a named field domain/codomain type. Builtins, aliases, declared
+/// structures (StructureRef) and declared traits (TraitObject) resolve normally,
+/// and an applied name (`Point3<Length>`, `Tensor<2, 3, Pressure>`) resolves in
+/// full, type args included. Only a name none of those hold (e.g. bare
+/// `Point3`/`Vector3`) coerces to StructureRef of its base name with a warning.
 pub(crate) fn resolve_field_type_name(
+    type_expr: &reify_ast::TypeExpr,
     name: &str,
-    span: reify_core::SourceSpan,
+    type_args: &[reify_ast::TypeExpr],
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     let empty_params = HashSet::new();
-    resolve_type_with_aliases(
-        name,
-        &empty_params,
-        alias_registry,
-        structure_names,
-        trait_names,
-    )
-    .unwrap_or_else(|| {
+    let resolved = if type_args.is_empty() {
+        resolve_type_with_aliases(
+            name,
+            &empty_params,
+            alias_registry,
+            structure_names,
+            trait_names,
+        )
+    } else {
+        resolve_type_expr_with_aliases(
+            type_expr,
+            &empty_params,
+            alias_registry,
+            diagnostics,
+            structure_names,
+            trait_names,
+        )
+    };
+    let span = type_expr.span;
+    resolved.unwrap_or_else(|| {
         diagnostics.push(
             Diagnostic::warning(format!(
                 "unresolved field type '{}', treating as structure reference",
@@ -1047,9 +1062,10 @@ pub(crate) fn compile_field(
     // the Function/arrow arms keep Type::dimensionless_scalar() — the arrow type
     // resolves fine, it is merely disallowed in this position (see those arms below).
     let domain_type = match &field_def.domain_type.kind {
-        reify_ast::TypeExprKind::Named { name, .. } => resolve_field_type_name(
+        reify_ast::TypeExprKind::Named { name, type_args } => resolve_field_type_name(
+            &field_def.domain_type,
             name.as_str(),
-            field_def.domain_type.span,
+            type_args,
             alias_registry,
             structure_names,
             trait_names,
@@ -1129,9 +1145,10 @@ pub(crate) fn compile_field(
         }
     };
     let codomain_type = match &field_def.codomain_type.kind {
-        reify_ast::TypeExprKind::Named { name, .. } => resolve_field_type_name(
+        reify_ast::TypeExprKind::Named { name, type_args } => resolve_field_type_name(
+            &field_def.codomain_type,
             name.as_str(),
-            field_def.codomain_type.span,
+            type_args,
             alias_registry,
             structure_names,
             trait_names,
