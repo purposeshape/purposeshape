@@ -11,6 +11,7 @@ mod auto_placement;
 mod braces;
 mod braces_let_types;
 mod can_read;
+mod constructor_sites;
 mod collection_counts;
 mod count_constraint;
 mod default_roots;
