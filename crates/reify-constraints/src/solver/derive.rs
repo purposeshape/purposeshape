@@ -44,7 +44,7 @@
 //!     one representable value inside it, and the λ=1 answer is a value
 //!     acceptance takes (it compares exactly, as `reify check` does).  This is a THIRD
 //!     named case, not a widening of the second; see `SolveRegime::TradeoffBlend`'s
-//!     variant doc and the `bounds` match arm in `solve_core_with_sd_tolerance`.
+//!     variant doc and the `bounds` match arm in `solve_core` (solver/core.rs).
 //!
 //! The clamp is load-bearing, not just the seed.  Minimising `q + PENALTY_WEIGHT ·
 //! (1.02 − q)²` places the penalty method's unconstrained minimiser ~5e-7 BELOW the

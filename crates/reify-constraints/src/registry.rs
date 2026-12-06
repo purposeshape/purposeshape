@@ -547,7 +547,7 @@ impl SolverRegistry {
             //
             // It is kept because that cost is paid ONCE PER COMPONENT, not per
             // trial, while the sub-problem it builds then drives a best-of-K
-            // multistart (`multistart_points` in solver.rs, K rising with the
+            // multistart (`multistart_points` in solver/cost.rs, K rising with the
             // component's dimension), each start running Nelder-Mead for up to
             // a `FEASIBLE_OPT_ITERS_PER_DIM`-scaled iteration budget when
             // warm-started, or `MAX_ITERS` cold.  EVERY one of those iterations
@@ -1295,7 +1295,7 @@ mod tests {
     /// COMPILE-TIME DRIFT TRIPWIRE for the `ResolutionProblem` field set
     /// (task #5721 item 2) — registry half of a two-file pin.
     ///
-    /// SIX production sites in this crate build a `ResolutionProblem` with
+    /// SEVEN production sites in this crate build a `ResolutionProblem` with
     /// functional-update syntax, inheriting every field their literal does not
     /// name:
     ///
@@ -1304,6 +1304,7 @@ mod tests {
     ///   single-priority `ws_problem`
     /// - `solver.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
     ///   `rob_problem` and `blend_problem`
+    /// - `solver/core.rs`: `constraints_witness`'s `feasibility_problem`
     ///
     /// Anchors only, deliberately. An earlier revision restated each literal's
     /// override/inherit set here, and that prose is exactly what drifts — this
