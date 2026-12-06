@@ -4349,7 +4349,7 @@ mod tests {
         ModalSolveFault, shift_window_is_reportable,
         solve_generalized_eigen,
         solve_mechanism_modal_trampoline,
-        solve_modal_analysis_trampoline, solve_modal_core, solve_transient_response_trampoline,
+        solve_modal_analysis_trampoline, solve_transient_response_trampoline,
         support_targets,
     };
     use crate::{CancellationHandle, ComputeOutcome};
@@ -4398,7 +4398,7 @@ mod tests {
     ///
     /// The face is identified by node coordinate (`x ≈ 0`) read from the shared
     /// [`build_beam_mesh`] mesh, so the test stays robust to the internal node
-    /// numbering of `solve_modal_core` (which meshes via the same helper).
+    /// numbering of the solve (its callers pass the same [`build_beam_mesh`] mesh).
     fn clamp_x_min_face(nodes: &[[f64; 3]]) -> (Vec<DirichletBc>, Vec<usize>) {
         let mut bcs = Vec::new();
         let mut dofs = Vec::new();
@@ -4414,6 +4414,21 @@ mod tests {
             }
         }
         (bcs, dofs)
+    }
+
+    /// Composes [`assemble_modal_km`] and [`eigensolve_modal`] over one prebuilt
+    /// mesh — the uncached path [`run_modal_analysis`] takes on a cache miss — so
+    /// a fixture can drive the whole modal solve in one call.
+    fn solve_modal_core(
+        mesh: ModalMesh<'_>,
+        density: f64,
+        material: &IsotropicElastic,
+        reference_direction: [f64; 3],
+        bcs: &[DirichletBc],
+        eigen_opts: &EigenSolverOptions,
+    ) -> ModalCoreResult {
+        let assembly = assemble_modal_km(mesh, density, material);
+        eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
     }
 
     /// step-3 (RED → GREEN in step-4): shape + sanity pin for `solve_modal_core`.
@@ -8432,7 +8447,7 @@ mod tests {
     ///
     /// A corner node shared by two named faces is visited once per face, so the
     /// un-deduped union emits several `DirichletBc`s for the same `dof`. That is
-    /// harmless for the modal solve (`solve_modal_core`'s `is_constrained` map is
+    /// harmless for the modal solve (`eigensolve_modal`'s `is_constrained` map is
     /// idempotent) but the same shape debug-PANICS in
     /// `reify-solver-elastic/src/boundary/dirichlet.rs:175-188`
     /// ("duplicate DirichletBc dof"), so the emitted vector must be unique.
