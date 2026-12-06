@@ -102,7 +102,7 @@ raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 
 # whose `bash ... --print-plan` line also carries the closing )". A capture
 # through a helper function, or one whose opener and closer sit on lines
 # without --print-plan, is invisible to both rows.
-unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 54 | #11047
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 17 | #11047
 # kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
 # by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
 # module_pragmas.rs quotes no kernel registry name outside a // comment.
