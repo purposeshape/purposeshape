@@ -254,6 +254,51 @@ impl Kind for Fan {
     }
 }
 
+/// Reads the bool at "on", then the declaration at "child"; absent or a
+/// failure there is its answer. While on is true its run declares the
+/// child at the step "a" and reads it, a failure of the child being its
+/// answer. Either way its value declares the child as its member a, so its
+/// content is the same whether on or off.
+struct SwitchingDeclarer;
+
+impl Kind for SwitchingDeclarer {
+    type Out = Members;
+    const ID: KindId = KindId("inherited_children.switching_declarer");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        let on = match cx.read::<bool>(&Ref::binding("on")).await {
+            Outcome::Value(on) => *on,
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        let child = match cx.read::<Declaration>(&Ref::binding("child")).await {
+            Outcome::Value(child) => (*child).clone(),
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        if on
+            && let Outcome::Failure(failure) =
+                cx.child::<i64>(Step::named("a"), child.clone()).await
+        {
+            return Produced::Outcome(Outcome::Failure(failure));
+        }
+        Produced::Outcome(Outcome::of(toy::members([("a", child)])))
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+}
+
 /// A builder with the toy cells, scopes and calls and every kind of this
 /// module.
 fn builder() -> Builder {
@@ -266,6 +311,7 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<Analysis>())
         .and_then(|builder| builder.kind::<Maker>())
         .and_then(|builder| builder.kind::<Fan>())
+        .and_then(|builder| builder.kind::<SwitchingDeclarer>())
         .expect("this module's kind ids are its own")
 }
 
@@ -986,4 +1032,106 @@ fn a_kept_grandchild_under_a_child_no_longer_declared_is_absent() {
     assert_eq!(told, fresh, "a fresh core's answers");
     core.end(first);
     core.end(second);
+}
+
+/// The input child: a cell over the constant `w`.
+fn child_over(w: i64) -> (InputKey, Input) {
+    toy::named("child", toy::cell_over([toy::constant(w)]))
+}
+
+/// Roots K, a switching declarer over the input on, set to `on`, and the
+/// input `child_over(w)`; and other, a cell over the input one.
+fn switching_design(on: bool, w: i64) -> Vec<(InputKey, Input)> {
+    let k = Declaration::new(SwitchingDeclarer::ID)
+        .bind("on", toy::input("on"))
+        .bind("child", toy::input("child"));
+    vec![
+        toy::named("on", on),
+        child_over(w),
+        toy::named("one", 1_i64),
+        toy::root("K", k),
+        toy::root("other", toy::cell(&["one"])),
+    ]
+}
+
+/// K's member a, the step K's run declares while on.
+fn switching_child() -> Path {
+    toy::at("K").child(Step::named("a"))
+}
+
+/// K/a, declared by K's run in S1 (on), is declared by K's value alone in
+/// S2 (off), where K's content is unchanged. Each ask wants K and K/a, its
+/// request live until the next is at rest. An edit of the child in S3
+/// reaches K/a through K's value, as a fresh core answers.
+#[test]
+fn a_child_its_declarer_s_run_stops_declaring_follows_the_declarer_s_value_on_a_later_edit() {
+    let mut core = builder().build();
+    let (k, a) = (toy::at("K"), switching_child());
+    let only_a = std::slice::from_ref(&a);
+    let s1 = core.snapshot(switching_design(true, 1));
+    let (first, events) = toy::evaluate_to_idle(&mut core, &s1, &[&k, &a]);
+    assert_eq!(told_i64(&events, &first, only_a), [1], "S1's K runs a");
+
+    let s2 = edited(&s1, [toy::named("on", false)]);
+    let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&k, &a]);
+    core.end(first);
+    let told = told_i64(&events, &second, only_a);
+    assert_eq!(told, [1], "S2's K declares a by its value");
+    assert_eq!(
+        told,
+        fresh_i64(builder(), switching_design(false, 1), only_a)
+    );
+
+    let s3 = edited(&s2, [child_over(2)]);
+    let (third, events) = toy::evaluate_to_idle(&mut core, &s3, &[&k, &a]);
+    core.end(second);
+    let fresh = fresh_i64(builder(), switching_design(false, 2), only_a);
+    assert_eq!(fresh, [2], "a fresh core's answer");
+    assert_eq!(
+        told_i64(&events, &third, only_a),
+        fresh,
+        "a is the new child"
+    );
+    core.end(third);
+}
+
+/// K/a, declared by K's value alone in S1 (off), is declared by K's run in
+/// S2 (on). Once the requests that wanted K and K/a are ended, nothing
+/// kept reads either: the two do not keep each other. An edit of the child
+/// in S3 then costs K no body run, while a request on other stays live.
+#[test]
+fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
+    let mut core = builder().build();
+    let (k, a, other) = (toy::at("K"), switching_child(), toy::at("other"));
+    let only_a = std::slice::from_ref(&a);
+    let s1 = core.snapshot(switching_design(false, 1));
+    let (first, _) = toy::evaluate_to_idle(&mut core, &s1, &[&k, &a]);
+
+    let s2 = edited(&s1, [toy::named("on", true)]);
+    let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&k, &a]);
+    let told = told_i64(&events, &second, only_a);
+    assert_eq!(told, [1], "S2's K runs a");
+    assert_eq!(
+        told,
+        fresh_i64(builder(), switching_design(true, 1), only_a)
+    );
+    core.end(first);
+    let (staying, _) = toy::evaluate_to_idle(&mut core, &s2, &[&other]);
+    core.end(second);
+
+    let runs = core.counters().body_runs(SwitchingDeclarer::ID);
+    let s3 = edited(&s2, [child_over(2)]);
+    let (request, events) = toy::evaluate_to_idle(&mut core, &s3, &[&other]);
+    assert_eq!(
+        core.counters().body_runs(SwitchingDeclarer::ID),
+        runs,
+        "nothing wants K in S3"
+    );
+    let others = std::slice::from_ref(&other);
+    assert_eq!(
+        told_i64(&events, &request, others),
+        fresh_i64(builder(), switching_design(true, 2), others)
+    );
+    core.end(staying);
+    core.end(request);
 }
