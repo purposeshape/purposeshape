@@ -4498,14 +4498,15 @@ mod tests {
     /// `eigensolve_modal` split that lets the warm-state cache hold the
     /// BC-/n_modes-independent assembled `(K, M)`.
     ///
-    /// `solve_modal_core` is split into a `assemble_modal_km` (the expensive
-    /// per-element K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and
-    /// n_modes-independent) and a cheap `eigensolve_modal` (free-DOF projection +
-    /// eigensolve). This pins both halves on the coarse cantilever fixture:
+    /// The solve is split into `assemble_modal_km` (the expensive per-element
+    /// K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and n_modes-independent)
+    /// and a cheap `eigensolve_modal` (free-DOF projection + eigensolve). This
+    /// pins both halves on the coarse cantilever fixture:
     ///
-    /// (a) the `ModalAssembly`'s `n_nodes` and norms BIT-equal what a full
-    ///     `solve_modal_core` reports for the same inputs — equal by construction
-    ///     because step-4 MOVES the assembly + Frobenius-norm code unchanged.
+    /// (a) `eigensolve_modal` passes the assembly's `n_nodes` and norms through
+    ///     bit-unchanged: the test-local `solve_modal_core` composition
+    ///     (`assemble_modal_km` → `eigensolve_modal`) reports the same values
+    ///     as the `ModalAssembly` it assembled.
     /// (b) ONE assembled `ModalAssembly` is reusable across requests that differ
     ///     only in `n_modes`: `eigensolve_modal` run with n_modes = 2 then 4 on
     ///     the SAME assembly returns 2 and 4 modes, and the fundamental is
@@ -4526,7 +4527,7 @@ mod tests {
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let reference_direction = [0.0, 0.0, 1.0];
 
-        // ── (a) assembly n_nodes / norms equal a full solve_modal_core's ──────
+        // ── (a) eigensolve_modal passes the assembly's n_nodes / norms through ─
         let assembly: ModalAssembly =
             assemble_modal_km(ModalMesh::P1(&mesh), STEEL_DENSITY, &steel());
         let opts2 = EigenSolverOptions {
@@ -4550,12 +4551,12 @@ mod tests {
         assert_eq!(
             assembly.mass_matrix_norm.to_bits(),
             core.mass_matrix_norm.to_bits(),
-            "assembly ‖M‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖M‖_F must bit-equal core's",
         );
         assert_eq!(
             assembly.stiffness_matrix_norm.to_bits(),
             core.stiffness_matrix_norm.to_bits(),
-            "assembly ‖K‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖K‖_F must bit-equal core's",
         );
 
         // ── (b) one assembly, two eigensolves differing only in n_modes ───────
@@ -9931,9 +9932,9 @@ mod tests {
     /// `ModalOptions.element_order` end-to-end.
     ///
     /// `solve_modal_analysis_trampoline` must read the `element_order` enum field
-    /// and dispatch `solve_modal_core` at that order. An `ElementOrder.P2` option
-    /// promotes the beam mesh (inserting edge-midpoint nodes) BEFORE assembling
-    /// K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
+    /// and assemble K/M (`assemble_modal_km` over the order's `ModalMesh`) at that
+    /// order. An `ElementOrder.P2` option promotes the beam mesh (inserting
+    /// edge-midpoint nodes) BEFORE assembling K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
     /// PROMOTED node — strictly more than the P1 node count. A missing
     /// `element_order` field must keep the P1 path (back-compat), so its shape
     /// length equals the P1 mesh node count.

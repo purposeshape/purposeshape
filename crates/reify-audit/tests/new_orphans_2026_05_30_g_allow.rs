@@ -248,7 +248,7 @@ fn assert_pins_are_g_allow_marked(result: &serde_json::Value, pins: &[(&str, &st
 /// Bucket 1 — `modal::free_vibration` ComputeFn pipeline
 /// (`crates/reify-eval/src/modal_ops.rs`).
 ///
-/// These 4 `pub(crate) fn` are reached only via the `modal::free_vibration`
+/// These `pub(crate) fn` are reached only via the `modal::free_vibration`
 /// fn-pointer registered in `compute_targets::register_compute_fns`
 /// (mod.rs:140), which the orphan audit cannot trace — so they read as
 /// zero-caller orphans despite being live and tested.  PERMANENT bucket-1 pins.
