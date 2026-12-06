@@ -713,24 +713,30 @@ mod tests {
         );
     }
 
+    /// A hand-encoded `WithDiagnostics<ElasticResult>` entry whose block holds
+    /// an empty diagnostics list and one `Fea` overlay: the `PersistedFeaDetail`
+    /// variant tag, then that variant's payload bytes.
+    fn entry_with_fea_overlay(variant_tag: u32, payload: &[u8]) -> Vec<u8> {
+        let mut block: Vec<u8> = Vec::new();
+        block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
+        block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
+        block.extend_from_slice(&0u32.to_le_bytes()); // Fea
+        block.extend_from_slice(&variant_tag.to_le_bytes());
+        block.extend_from_slice(payload);
+        let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&block);
+        make_sample_result()
+            .serialize_to_writer(&mut bytes)
+            .expect("serialize_to_writer into a Vec must not fail");
+        bytes
+    }
+
     #[test]
     fn structured_detail_rejects_an_unknown_rigid_body_mode_byte() {
-        // Hand-encoded block: an empty diagnostics list, then one
-        // Fea(Unconstrained) overlay carrying a single rigid-body-mode byte.
         let entry_with_mode_byte = |mode: u8| -> Vec<u8> {
-            let mut block: Vec<u8> = Vec::new();
-            block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
-            block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
-            block.extend_from_slice(&0u32.to_le_bytes()); // Fea
-            block.extend_from_slice(&0u32.to_le_bytes()); // Unconstrained
-            block.extend_from_slice(&1u64.to_le_bytes()); // one mode
-            block.push(mode);
-            let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
-            bytes.extend_from_slice(&block);
-            make_sample_result()
-                .serialize_to_writer(&mut bytes)
-                .expect("serialize_to_writer into a Vec must not fail");
-            bytes
+            let mut payload = 1u64.to_le_bytes().to_vec(); // one mode
+            payload.push(mode);
+            entry_with_fea_overlay(0, &payload) // Unconstrained
         };
 
         // Non-vacuity: the same bytes with the last valid code decode cleanly.
@@ -762,22 +768,10 @@ mod tests {
 
     #[test]
     fn structured_detail_rejects_an_element_id_beyond_u32() {
-        // Hand-encoded block: an empty diagnostics list, then one
-        // Fea(ProblemElements) overlay carrying a single element id.
         let entry_with_element_id = |id: u64| -> Vec<u8> {
-            let mut block: Vec<u8> = Vec::new();
-            block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
-            block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
-            block.extend_from_slice(&0u32.to_le_bytes()); // Fea
-            block.extend_from_slice(&1u32.to_le_bytes()); // ProblemElements
-            block.extend_from_slice(&1u64.to_le_bytes()); // one id
-            block.extend_from_slice(&id.to_le_bytes());
-            let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
-            bytes.extend_from_slice(&block);
-            make_sample_result()
-                .serialize_to_writer(&mut bytes)
-                .expect("serialize_to_writer into a Vec must not fail");
-            bytes
+            let mut payload = 1u64.to_le_bytes().to_vec(); // one id
+            payload.extend_from_slice(&id.to_le_bytes());
+            entry_with_fea_overlay(1, &payload) // ProblemElements
         };
 
         // Non-vacuity: the largest id that fits u32 decodes cleanly.
