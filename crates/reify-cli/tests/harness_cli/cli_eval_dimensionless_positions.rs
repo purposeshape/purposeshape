@@ -9,6 +9,7 @@ use std::process::ExitStatus;
 use crate::common;
 
 const SCALE_FACTOR: &str = "tests/prd-gate/fixtures/kernel_interface_scale_dimensioned_factor.ri";
+const PATTERN_COUNT: &str = "tests/prd-gate/fixtures/kernel_interface_pattern_dimensioned_count.ri";
 const EXEMPLAR: &str = "examples/best_practices/dimensioned_arguments.ri";
 
 /// `reify <subcommand>` over the workspace-relative `fixture`, which must exist
@@ -58,5 +59,21 @@ fn eval_dimensioned_arguments_exemplar_stays_green() {
     assert!(
         status.success() && error_lines(&stderr).is_empty(),
         "the exemplar must evaluate clean; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn eval_dimensioned_pattern_count_exits_1_naming_linear_pattern() {
+    let (status, stdout, stderr) = run("eval", PATTERN_COUNT);
+    assert!(
+        !status.success(),
+        "a dimensioned pattern count must fail eval; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let errors = error_lines(&stderr);
+    assert!(
+        errors
+            .iter()
+            .any(|line| line.contains("linear_pattern: count argument expects Real")),
+        "expected an error naming the linear_pattern count; got: {errors:?}"
     );
 }

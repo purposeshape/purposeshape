@@ -243,3 +243,121 @@ fn unresolved_non_numeric_and_non_finite_factors_take_their_own_arms() {
         );
     }
 }
+
+fn is_linear_pattern(op: &GeometryOp) -> bool {
+    matches!(op, GeometryOp::LinearPattern { .. })
+}
+
+fn is_linear_pattern_2d(op: &GeometryOp) -> bool {
+    matches!(op, GeometryOp::LinearPattern2D { .. })
+}
+
+fn is_circular_pattern(op: &GeometryOp) -> bool {
+    matches!(op, GeometryOp::CircularPattern { .. })
+}
+
+#[test]
+fn dimensioned_pattern_counts_drop_the_op_with_a_coded_error() {
+    struct Row {
+        call: &'static str,
+        builtin: &'static str,
+        counts: &'static [&'static str],
+        is_target: fn(&GeometryOp) -> bool,
+    }
+    let rows = [
+        Row {
+            call: "linear_pattern(box(10mm, 10mm, 10mm), dir(1, 0, 0), 3mm, 20mm)",
+            builtin: "linear_pattern",
+            counts: &["count"],
+            is_target: is_linear_pattern,
+        },
+        Row {
+            call: "linear_pattern_2d(box(10mm, 10mm, 10mm), dir(1, 0, 0), 2mm, 20mm, \
+                   dir(0, 1, 0), 3mm, 20mm)",
+            builtin: "linear_pattern_2d",
+            counts: &["count1", "count2"],
+            is_target: is_linear_pattern_2d,
+        },
+        Row {
+            call: "circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), \
+                   4mm, 360deg)",
+            builtin: "circular_pattern",
+            counts: &["count"],
+            is_target: is_circular_pattern,
+        },
+    ];
+
+    for row in rows {
+        let (diagnostics, ops) = build_capturing_ops(&structure_with(row.call));
+        let coded = coded_rejections(&diagnostics);
+        assert_eq!(
+            coded.len(),
+            row.counts.len(),
+            "{}: one DimensionedArgRejected per dimensioned count expected; got: {diagnostics:?}",
+            row.builtin
+        );
+        for (rejection, count) in coded.iter().zip(row.counts) {
+            assert_eq!(rejection.severity, Severity::Error, "got: {rejection:?}");
+            let anchored = format!("{count} argument expects");
+            for needle in [row.builtin, anchored.as_str()] {
+                assert!(
+                    rejection.message.contains(needle),
+                    "{}: the rejection must contain {needle:?}; got: {:?}",
+                    row.builtin,
+                    rejection.message
+                );
+            }
+        }
+        let built: Vec<_> = ops.iter().filter(|op| (row.is_target)(op)).collect();
+        assert!(
+            built.is_empty(),
+            "{}: a dimensioned count must drop the op; got: {built:?}",
+            row.builtin
+        );
+    }
+}
+
+#[test]
+fn bare_and_ratio_pattern_counts_build_unchanged() {
+    for count in ["3", "3.0", "30mm / 10mm"] {
+        let (diagnostics, ops) = build_capturing_ops(&structure_with(&format!(
+            "linear_pattern(box(10mm, 10mm, 10mm), dir(1, 0, 0), {count}, 20mm)"
+        )));
+        assert!(
+            errors(&diagnostics).is_empty(),
+            "count {count}: no Error expected; got: {diagnostics:?}"
+        );
+        let counts: Vec<usize> = ops
+            .iter()
+            .filter_map(|op| match op {
+                GeometryOp::LinearPattern { count, .. } => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            vec![3],
+            "count {count}: one LinearPattern of 3 expected; got: {ops:?}"
+        );
+    }
+
+    let (diagnostics, ops) = build_capturing_ops(&structure_with(
+        "circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), 4, 360deg)",
+    ));
+    assert!(
+        errors(&diagnostics).is_empty(),
+        "circular count 4: no Error expected; got: {diagnostics:?}"
+    );
+    let counts: Vec<usize> = ops
+        .iter()
+        .filter_map(|op| match op {
+            GeometryOp::CircularPattern { count, .. } => Some(*count),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        vec![4],
+        "one CircularPattern of 4 expected; got: {ops:?}"
+    );
+}
