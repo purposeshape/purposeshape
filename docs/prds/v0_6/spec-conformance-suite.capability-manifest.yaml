@@ -903,8 +903,12 @@ tasks:
       PRD (uncommitted at this decompose, so no edge could be wired). (corrected 2026-12-06:
       superseded — #5521 merged 2026-11-18 and its harness is tracked at
       `crates/reify-cli/tests/harness_cli_surface/cross_surface_resolution_parity.rs`,
-      comparing check/eval/GUI/LSP diagnostics as (severity, message) multisets; χ''s
-      per-fixture Ring-1 vs Ring-2 verdict tier remains new work built on it)'
+      comparing check/eval/GUI/LSP diagnostics as (severity, message) multisets. χ''s
+      per-fixture Ring-1 vs Ring-2 verdict tier remains new work, and "built on top
+      of it" means a shape template for per-driver observation, not shared code: the
+      harness''s observers are private functions of reify-cli''s `harness_cli_surface`
+      test binary, which `crates/reify-spec-conformance` cannot import. The absence
+      claim above is PRD §3''s, not §6''s.)'
     verdict: PASS
     delivered_check:
       kind: manual
