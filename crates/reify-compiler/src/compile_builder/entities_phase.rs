@@ -51,16 +51,14 @@ use crate::entity::{
 };
 use crate::expr::compile_expr;
 use crate::name_env;
+use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
-use crate::type_compat::{
-    OverloadResolution, resolve_function_overload, type_carries_trait_object,
-    type_carries_type_param, unify,
-};
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,
 };
+use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
     CompiledTrait, EntityKind, PreludeRegistries, TopologyTemplate, ValueCellDecl, ValueCellKind,
@@ -68,6 +66,7 @@ use crate::types::{
 };
 use crate::units::UnitRegistry;
 use reify_core::ValueCellId;
+use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
 
 /// Run phase-11, the unified source-order pass, over `parsed.declarations`.
 ///

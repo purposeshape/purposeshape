@@ -46,7 +46,6 @@ crates/reify-cli/tests/harness_cli/cli_eval_result_recovery.rs :: crates/reify-e
 crates/reify-compiler/src/compile_builder/shadow_lint.rs :: crates/reify-compiler/tests/shadowing_warning_tests.rs
 crates/reify-compiler/src/expr.rs :: crates/reify-compiler/tests/expr_error_sentinel_tests.rs
 crates/reify-compiler/src/geometry.rs :: crates/reify-compiler/tests/rounded_primitives_tests.rs
-crates/reify-compiler/src/type_compat.rs :: crates/reify-compiler/tests/purpose_compile_tests.rs
 crates/reify-compiler/src/type_resolution.rs :: crates/reify-compiler/tests/assoc_type_projection_reduction_tests.rs
 crates/reify-compiler/stdlib/materials_electrical.ri :: crates/reify-compiler/tests/polymorphic_zero_tests.rs
 crates/reify-compiler/stdlib/units.ri :: crates/reify-compiler/tests/si_units_tests.rs
