@@ -3,10 +3,11 @@
 //! every count of what the walk reached above zero wherever the family and
 //! the setting let a stored result be found; then walked once more with
 //! each request left live until the next, every record kept, with
-//! something told from what a snapshot inherited. A family whose trials
-//! run a kind is walked once more with each session's store handed to a
-//! core with that kind one version on. The wider walk
-//! (`store_validity_wider`) walks the same families further.
+//! something told from what a snapshot inherited. A family about kind
+//! versions is walked instead with each session's store handed to a core
+//! with the toy cell one version on (`walked_across_a_version_bump`), and
+//! makes neither of those walks. The wider walk (`store_validity_wider`)
+//! walks the same families further.
 
 use reify_eval_core::{Builder, Core, Kind, Store};
 
@@ -53,21 +54,44 @@ impl Extent {
     };
 }
 
-/// How a core registers the toy cell's id: the toy cell, or the toy
-/// cell one version on.
-const TOY_CELL: toy::Register = Builder::kind::<toy::Cell>;
-const NEGATED_CELL: toy::Register = Builder::kind::<toy::NegatedCell>;
+/// The kinds of the cores a store walk compares with the sessions'
+/// cores, which hold every toy kind.
+#[derive(Clone, Copy)]
+enum Compared {
+    /// The sessions' kinds.
+    SameKinds,
+    /// The sessions' kinds but the toy cell one version on, negated, under
+    /// the toy cell's id.
+    CellOneVersionOn,
+}
 
-/// A core with every toy kind, the toy cell's id registered by `cell`,
-/// and the probe and its log's reader, on `store`, keeping `alternatives`
-/// alternative records. It has no toy kernel: no family holds a shape.
-fn core_with(cell: toy::Register, alternatives: Alternatives, store: Store) -> Core {
-    let mut registers = toy::TOY_KINDS
-        .iter()
-        .map(|&(id, register)| if id == toy::Cell::ID { cell } else { register })
-        .chain([Builder::kind::<Probe>, Builder::kind::<DependedReads>]);
-    let builder = registers
-        .try_fold(Builder::new(), |builder, register| register(builder))
+impl Compared {
+    /// How the compared cores register the toy cell's id.
+    fn cell(self) -> toy::Register {
+        match self {
+            Compared::SameKinds => Builder::kind::<toy::Cell>,
+            Compared::CellOneVersionOn => Builder::kind::<toy::NegatedCell>,
+        }
+    }
+
+    /// What a walk's report and failures add to its setting.
+    fn setting(self) -> &'static str {
+        match self {
+            Compared::SameKinds => "",
+            Compared::CellOneVersionOn => {
+                ", the store handed to a core with the toy cell one version on"
+            }
+        }
+    }
+}
+
+/// A core with the kinds `compared` names, and the probe and its log's
+/// reader, on `store`, keeping `alternatives` alternative records. It has
+/// no toy kernel: no family holds a shape.
+fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Core {
+    let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
+        .kind::<Probe>()
+        .and_then(|builder| builder.kind::<DependedReads>())
         .expect("kind ids are distinct")
         .on_store(store);
     match alternatives {
@@ -76,9 +100,9 @@ fn core_with(cell: toy::Register, alternatives: Alternatives, store: Store) -> C
     }
 }
 
-/// `core_with` the toy cell.
+/// `core_with` the sessions' kinds.
 fn toy_core(alternatives: Alternatives, store: Store) -> Core {
-    core_with(TOY_CELL, alternatives, store)
+    core_with(Compared::SameKinds, alternatives, store)
 }
 
 /// The counts of solves: all of them, and the one that needs two places.
@@ -110,7 +134,7 @@ fn is_as_expected(unreached: &[&str], holds: Holds, alternatives: Alternatives) 
 /// then with each request left live until the next, failing on a mismatch
 /// or on a count the walk should have reached and did not.
 pub fn walked(family: &Family, extent: &Extent) {
-    walked_on_store(family, extent, TOY_CELL, "");
+    walked_on_store(family, extent, Compared::SameKinds);
     walked_inheriting(family, extent.longest);
 }
 
@@ -121,22 +145,24 @@ pub fn walked(family: &Family, extent: &Extent) {
 /// have reached and did not. It makes no inheriting walk: one core holds
 /// one version of a kind.
 pub fn walked_across_a_version_bump(family: &Family, extent: &Extent) {
-    let bump = ", the store handed to a core with the toy cell one version on";
-    walked_on_store(family, extent, NEGATED_CELL, bump);
+    walked_on_store(family, extent, Compared::CellOneVersionOn);
 }
 
 /// The store walk of `walked`, at each of `extent`'s settings, with each
-/// session on cores with the toy cell and the cores compared registering
-/// its id by `cell`, as `bump` says.
-fn walked_on_store(family: &Family, extent: &Extent, cell: toy::Register, bump: &str) {
+/// session on cores with every toy kind, and the cores compared with them
+/// holding the kinds `compared` names.
+fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
     let alternatives = match family.holds {
         Holds::NoSolve => &[None],
         _ => extent.alternatives,
     };
     for alternatives in alternatives {
         let make_session_core = |store| toy_core(*alternatives, store);
-        let make_core = |store| core_with(cell, *alternatives, store);
-        let setting = format!("rested-on alternatives {alternatives:?}{bump}");
+        let make_core = |store| core_with(compared, *alternatives, store);
+        let setting = format!(
+            "rested-on alternatives {alternatives:?}{}",
+            compared.setting()
+        );
         let reached = walk(family, &make_session_core, &make_core, extent.longest)
             .unwrap_or_else(|mismatch| panic!("with {setting}: {mismatch}"));
         println!("{}, {setting}: {reached}", family.name);

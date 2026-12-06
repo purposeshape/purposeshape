@@ -1037,9 +1037,18 @@ pub const TOY_KINDS: [(KindId, Register); 10] = [
 ];
 
 pub fn with_every_kind() -> Builder {
-    TOY_KINDS
-        .iter()
-        .try_fold(Builder::new(), |builder, (_, register)| register(builder))
+    with_registered(TOY_KINDS.map(|(_, register)| register))
+}
+
+/// Every toy kind, but the kind under `id` registered by `register`.
+pub fn with_every_kind_but(id: KindId, register: Register) -> Builder {
+    with_registered(TOY_KINDS.map(|(kind, toy)| if kind == id { register } else { toy }))
+}
+
+fn with_registered(registers: impl IntoIterator<Item = Register>) -> Builder {
+    registers
+        .into_iter()
+        .try_fold(Builder::new(), |builder, register| register(builder))
         .expect("toy kind ids are distinct")
 }
 
