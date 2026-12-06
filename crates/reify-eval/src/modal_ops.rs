@@ -7,9 +7,11 @@
 //! `reify-solver-elastic` (which `reify-stdlib` does not depend on); `reify-eval`
 //! depends on both. Mirrors `compute_targets/buckling.rs`.
 //!
-//! `solve_modal_core` is the core FEA eigensolve; the public
-//! `solve_modal_analysis_trampoline` wires it into the `@optimized` dispatch
-//! path (registered as `modal::free_vibration` in `compute_targets::mod`). The
+//! `assemble_modal_km` (K/M assembly, cached across calls) and
+//! `eigensolve_modal` (free-DOF eigensolve) are the core FEA solve;
+//! `run_modal_analysis` and the public `solve_modal_analysis_trampoline` wire
+//! them into the `@optimized` dispatch path (registered as
+//! `modal::free_vibration` in `compute_targets::mod`). The
 //! trampoline transitively reaches the mesh / projection / density-guard helpers,
 //! so they need no `#[allow(dead_code)]`. `ModalCoreResult` keeps a struct-level
 //! `#[allow(dead_code)]`: several fields (eigenvalues, `phi_free`, the `m_free`
@@ -66,7 +68,7 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 // Beam mesh
 // ---------------------------------------------------------------------------
 
-/// P1-tet beam mesh shared by [`solve_modal_core`] and its unit tests.
+/// P1-tet beam mesh shared by [`run_modal_analysis`] and its unit tests.
 ///
 /// Layout: X = beam axis (length), Y = width, Z = height (bending axis) —
 /// identical to `compute_targets::elastic_static::solve_cantilever_fea`.
@@ -144,7 +146,7 @@ pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh 
     BeamMesh { nodes, tets }
 }
 
-/// The finite-element discretization [`solve_modal_core`] assembles `K`/`M` over,
+/// The finite-element discretization [`assemble_modal_km`] assembles `K`/`M` over,
 /// with the element order carried by the variant.
 ///
 /// `P1` borrows the original 4-node [`BeamMesh`] and assembles the constant-strain
@@ -153,8 +155,7 @@ pub(crate) fn build_beam_mesh(length: f64, width: f64, height: f64) -> BeamMesh 
 /// here lets the Dirichlet BC realization and the K/M assembly share a single
 /// `promote_beam_mesh_to_p2` walk instead of each recomputing it — eliminating the
 /// duplicated O(elements) promotion and the latent risk of the two promotion sites
-/// drifting (the trampoline previously promoted once for BCs and `solve_modal_core`
-/// promoted again for assembly).
+/// drifting.
 pub(crate) enum ModalMesh<'a> {
     /// P1 constant-strain path: the 4-node beam mesh, used directly.
     P1(&'a BeamMesh),
@@ -182,7 +183,7 @@ impl ModalMesh<'_> {
 // Core modal solve
 // ---------------------------------------------------------------------------
 
-/// Output of [`solve_modal_core`].
+/// Output of [`eigensolve_modal`].
 ///
 /// Field consumption is staged: `frequencies` / `phi_full` / `n_nodes` are
 /// pinned now (step 3/4); `eigenvalues` / `phi_free` / `m_free` feed mass
@@ -271,10 +272,10 @@ pub(crate) struct ModalAssembly {
 /// [`ModalMesh`] at its element order, returning a [`ModalAssembly`] (the
 /// matrices plus their `‖K‖_F`/`‖M‖_F` norms and the node count).
 ///
-/// The expensive, BC-/`n_modes`-independent half of [`solve_modal_core`] — the
-/// product the task-κ warm-state cache holds so it can be amortized across calls
-/// that change only the eigensolve inputs. The assembly logic is MOVED verbatim
-/// from the original `solve_modal_core`, so its output is bit-identical.
+/// The expensive, BC-/`n_modes`-independent half of the modal solve
+/// ([`eigensolve_modal`] is the other half) — the product the task-κ warm-state
+/// cache holds so it can be amortized across calls that change only the
+/// eigensolve inputs.
 ///
 /// P1 keeps the original constant-strain path bit-for-bit. P2 receives a
 /// pre-promoted 10-node mesh (edge-midpoint nodes already inserted by the
@@ -363,7 +364,7 @@ fn modal_convergence_warning(
 /// subspace, solve `K_free φ = λ M_free φ`, and scatter the mode shapes back to
 /// the full DOF space.
 ///
-/// The cheap, BC-/`n_modes`-dependent half of [`solve_modal_core`]: it consumes
+/// The cheap, BC-/`n_modes`-dependent half of the modal solve: it consumes
 /// an assembly that [`assemble_modal_km`] (or the task-κ cache) produced, so the
 /// expensive assembly is never redone for a call that only changes the BCs or an
 /// eigen knob. `n_nodes` and the `‖K‖_F`/`‖M‖_F` norms are read straight off the
@@ -654,37 +655,6 @@ pub(crate) fn eigensolve_modal(
     }
 }
 
-/// Core free-vibration FEA eigensolve over a prebuilt [`ModalMesh`]: a thin
-/// composition of [`assemble_modal_km`] (assemble `K` + consistent `M` — the
-/// expensive, BC-/`n_modes`-independent step the task-κ warm-state cache reuses)
-/// and [`eigensolve_modal`] (free-DOF projection + generalized eigensolve +
-/// scatter-back).
-///
-/// Splitting the two lets the trampoline cache the assembled `(K, M)` across
-/// calls that differ only in `n_modes`/BCs (task κ); callers with no cache — the
-/// unit tests, and any non-caching path — compose them here and get behaviour
-/// bit-identical to the pre-split `solve_modal_core`. See [`assemble_modal_km`]
-/// for the P1/P2 assembly and [`eigensolve_modal`] for the `reference_direction`
-/// / free-DOF-subspace semantics.
-///
-/// `#[allow(dead_code)]`: since task κ the production trampoline composes
-/// [`assemble_modal_km`] + [`eigensolve_modal`] directly (to thread the cache
-/// between them), so this convenience wrapper is exercised only by the
-/// `modal_ops` unit tests (which assert the composed path stays bit-identical).
-#[allow(dead_code)]
-// G-allow: modal::free_vibration ComputeFn pipeline (task #4066, done) — composed assemble+eigensolve wrapper reached only via the fn-pointer registered in compute_targets::register_compute_fns (mod.rs:140), which the orphan audit cannot trace. Exercised by the modal_ops unit tests.
-pub(crate) fn solve_modal_core(
-    mesh: ModalMesh<'_>,
-    density: f64,
-    material: &IsotropicElastic,
-    reference_direction: [f64; 3],
-    bcs: &[DirichletBc],
-    eigen_opts: &EigenSolverOptions,
-) -> ModalCoreResult {
-    let assembly = assemble_modal_km(mesh, density, material);
-    eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
-}
-
 /// Promote a P1 [`BeamMesh`] to a P2 (10-node) tet mesh by inserting
 /// edge-midpoint nodes, returning the promoted `(nodes, tets)`.
 ///
@@ -694,7 +664,7 @@ pub(crate) fn solve_modal_core(
 /// the eval-side P2 modal path and the kernel-side benchmark promote with
 /// identical node numbering. The trampoline calls this once and feeds the
 /// promoted `(nodes, tets)` into BOTH the Dirichlet BC realization and
-/// [`solve_modal_core`] (as a [`ModalMesh::P2`]), so the BC DOF indices and the
+/// [`assemble_modal_km`] (as a [`ModalMesh::P2`]), so the BC DOF indices and the
 /// assembled `K`/`M` node numbering come from a single shared promotion.
 fn promote_beam_mesh_to_p2(mesh: &BeamMesh) -> (Vec<[f64; 3]>, Vec<[usize; 10]>) {
     reify_solver_elastic::assembly::test_support::promote_tets_to_p2(&mesh.nodes, &mesh.tets)
@@ -816,7 +786,7 @@ fn csr_nnz(a: &SparseRowMat<usize, f64>) -> usize {
 /// `items[order[i]]`, moving elements out (no deep clone) via `std::mem::take`.
 /// `order` must be a permutation of `0..items.len()` (each index used exactly
 /// once) — guaranteed by the sort that produces it — so no element is taken
-/// twice. Applies the ascending-frequency sort across `solve_modal_core`'s
+/// twice. Applies the ascending-frequency sort across `eigensolve_modal`'s
 /// parallel per-mode arrays in lockstep.
 fn permute_by<T: Default>(mut items: Vec<T>, order: &[usize]) -> Vec<T> {
     order
@@ -1424,7 +1394,8 @@ impl ModalTrampolineRun {
 /// Reconstructs the beam mesh from length/width/height (no Part→trampoline
 /// geometry channel — the same deviation `solve_buckling` documents,
 /// design_decision #1), realizes the Dirichlet BCs from the `boundary_conditions`
-/// faces, runs [`solve_modal_core`], and shapes a `ModalResult`
+/// faces, assembles K/M with [`assemble_modal_km`] (or reuses the cached
+/// assembly), solves with [`eigensolve_modal`], and shapes a `ModalResult`
 /// `Value::StructureInstance` (6 fields, α struct-def; `StructureTypeId(u32::MAX)`
 /// sentinel). Each mode is a `Mode` StructureInstance `{ frequency: Scalar<Frequency>(Hz),
 /// shape: List<Vector3<Dimensionless>>, participation_mass: Real, damping_ratio: Real }`,
@@ -1561,7 +1532,7 @@ pub(crate) fn run_modal_analysis(
     };
     // P2 promotes the beam mesh to 10-node tets ONCE here; the promoted node set
     // then drives BOTH the Dirichlet BC realization AND the K/M assembly in
-    // `solve_modal_core` (handed across as `ModalMesh::P2`). P2 promotion inserts
+    // `assemble_modal_km` (handed across as `ModalMesh::P2`). P2 promotion inserts
     // edge-midpoint nodes, so the face-coordinate BC selection must run over the
     // PROMOTED nodes — otherwise a clamped/pinned face would miss its midpoint
     // nodes and be only partially constrained. Promoting once (instead of once for
@@ -1656,7 +1627,7 @@ pub(crate) fn run_modal_analysis(
     }
 
     // ── (6) modes list: one Mode StructureInstance per returned mode ─────────
-    // phi_full and frequencies are pushed in lockstep by solve_modal_core; assert
+    // phi_full and frequencies are pushed in lockstep by eigensolve_modal; assert
     // the invariant in debug builds so a future upstream change trips loudly.
     debug_assert_eq!(
         core.phi_full.len(),
@@ -3619,7 +3590,7 @@ fn plan_modal_damping(
 /// the clamped-clamped analytic 900.7 Hz).
 ///
 /// Takes only the node coordinates (`&[[f64; 3]]`) of the discretization the
-/// trampoline hands to [`solve_modal_core`] — BC selection is coordinate-only and
+/// trampoline hands to [`assemble_modal_km`] — BC selection is coordinate-only and
 /// never touches element connectivity, so the node slice is the whole contract
 /// (no half-populated `BeamMesh` sentinel needed for the P2 path). The DOF indices
 /// line up with the solve's mesh because both index the same node set.
@@ -3628,7 +3599,7 @@ fn plan_modal_damping(
 /// The returned vector is **sorted by `dof` and deduplicated**. A corner node
 /// shared by two named faces is visited once per face, so the raw union repeats
 /// that node's DOFs. That is harmless for the modal solve itself
-/// (`solve_modal_core` records constraints idempotently via `is_constrained`),
+/// (`eigensolve_modal` records constraints idempotently via `is_constrained`),
 /// but the same shape debug-PANICS in `apply_dirichlet_row_elimination`
 /// (`reify-solver-elastic/src/boundary/dirichlet.rs:175-188`, "duplicate
 /// DirichletBc dof"), so the uniqueness is part of this function's contract
@@ -3961,7 +3932,7 @@ fn face_nodes(
 ///
 /// Required by `apply_dirichlet_row_elimination`'s debug assertion
 /// (`reify-solver-elastic/src/boundary/dirichlet.rs:175-188`), which panics on a
-/// duplicate `dof`, even though `solve_modal_core`'s own `is_constrained` map is
+/// duplicate `dof`, even though `eigensolve_modal`'s own `is_constrained` map is
 /// idempotent. Every BC [`build_dirichlet_bcs`] emits carries `value: 0.0`, so
 /// collapsing by `dof` alone can never discard a distinct prescribed value.
 fn normalize_bcs(mut bcs: Vec<DirichletBc>) -> Vec<DirichletBc> {
@@ -4349,7 +4320,7 @@ mod tests {
         ModalSolveFault, shift_window_is_reportable,
         solve_generalized_eigen,
         solve_mechanism_modal_trampoline,
-        solve_modal_analysis_trampoline, solve_modal_core, solve_transient_response_trampoline,
+        solve_modal_analysis_trampoline, solve_transient_response_trampoline,
         support_targets,
     };
     use crate::{CancellationHandle, ComputeOutcome};
@@ -4398,7 +4369,7 @@ mod tests {
     ///
     /// The face is identified by node coordinate (`x ≈ 0`) read from the shared
     /// [`build_beam_mesh`] mesh, so the test stays robust to the internal node
-    /// numbering of `solve_modal_core` (which meshes via the same helper).
+    /// numbering of the solve (its callers pass the same [`build_beam_mesh`] mesh).
     fn clamp_x_min_face(nodes: &[[f64; 3]]) -> (Vec<DirichletBc>, Vec<usize>) {
         let mut bcs = Vec::new();
         let mut dofs = Vec::new();
@@ -4414,6 +4385,21 @@ mod tests {
             }
         }
         (bcs, dofs)
+    }
+
+    /// Composes [`assemble_modal_km`] and [`eigensolve_modal`] over one prebuilt
+    /// mesh — the uncached path [`run_modal_analysis`] takes on a cache miss — so
+    /// a fixture can drive the whole modal solve in one call.
+    fn solve_modal_core(
+        mesh: ModalMesh<'_>,
+        density: f64,
+        material: &IsotropicElastic,
+        reference_direction: [f64; 3],
+        bcs: &[DirichletBc],
+        eigen_opts: &EigenSolverOptions,
+    ) -> ModalCoreResult {
+        let assembly = assemble_modal_km(mesh, density, material);
+        eigensolve_modal(&assembly, reference_direction, bcs, eigen_opts)
     }
 
     /// step-3 (RED → GREEN in step-4): shape + sanity pin for `solve_modal_core`.
@@ -4512,14 +4498,15 @@ mod tests {
     /// `eigensolve_modal` split that lets the warm-state cache hold the
     /// BC-/n_modes-independent assembled `(K, M)`.
     ///
-    /// `solve_modal_core` is split into a `assemble_modal_km` (the expensive
-    /// per-element K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and
-    /// n_modes-independent) and a cheap `eigensolve_modal` (free-DOF projection +
-    /// eigensolve). This pins both halves on the coarse cantilever fixture:
+    /// The solve is split into `assemble_modal_km` (the expensive per-element
+    /// K/M assembly + the `‖K‖_F`/`‖M‖_F` norms — BC- and n_modes-independent)
+    /// and a cheap `eigensolve_modal` (free-DOF projection + eigensolve). This
+    /// pins both halves on the coarse cantilever fixture:
     ///
-    /// (a) the `ModalAssembly`'s `n_nodes` and norms BIT-equal what a full
-    ///     `solve_modal_core` reports for the same inputs — equal by construction
-    ///     because step-4 MOVES the assembly + Frobenius-norm code unchanged.
+    /// (a) `eigensolve_modal` passes the assembly's `n_nodes` and norms through
+    ///     bit-unchanged: the test-local `solve_modal_core` composition
+    ///     (`assemble_modal_km` → `eigensolve_modal`) reports the same values
+    ///     as the `ModalAssembly` it assembled.
     /// (b) ONE assembled `ModalAssembly` is reusable across requests that differ
     ///     only in `n_modes`: `eigensolve_modal` run with n_modes = 2 then 4 on
     ///     the SAME assembly returns 2 and 4 modes, and the fundamental is
@@ -4540,7 +4527,7 @@ mod tests {
         let (bcs, _) = clamp_x_min_face(&mesh.nodes);
         let reference_direction = [0.0, 0.0, 1.0];
 
-        // ── (a) assembly n_nodes / norms equal a full solve_modal_core's ──────
+        // ── (a) eigensolve_modal passes the assembly's n_nodes / norms through ─
         let assembly: ModalAssembly =
             assemble_modal_km(ModalMesh::P1(&mesh), STEEL_DENSITY, &steel());
         let opts2 = EigenSolverOptions {
@@ -4564,12 +4551,12 @@ mod tests {
         assert_eq!(
             assembly.mass_matrix_norm.to_bits(),
             core.mass_matrix_norm.to_bits(),
-            "assembly ‖M‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖M‖_F must bit-equal core's",
         );
         assert_eq!(
             assembly.stiffness_matrix_norm.to_bits(),
             core.stiffness_matrix_norm.to_bits(),
-            "assembly ‖K‖_F must bit-equal core's (code moved unchanged)",
+            "assembly ‖K‖_F must bit-equal core's",
         );
 
         // ── (b) one assembly, two eigensolves differing only in n_modes ───────
@@ -8432,7 +8419,7 @@ mod tests {
     ///
     /// A corner node shared by two named faces is visited once per face, so the
     /// un-deduped union emits several `DirichletBc`s for the same `dof`. That is
-    /// harmless for the modal solve (`solve_modal_core`'s `is_constrained` map is
+    /// harmless for the modal solve (`eigensolve_modal`'s `is_constrained` map is
     /// idempotent) but the same shape debug-PANICS in
     /// `reify-solver-elastic/src/boundary/dirichlet.rs:175-188`
     /// ("duplicate DirichletBc dof"), so the emitted vector must be unique.
@@ -9945,9 +9932,9 @@ mod tests {
     /// `ModalOptions.element_order` end-to-end.
     ///
     /// `solve_modal_analysis_trampoline` must read the `element_order` enum field
-    /// and dispatch `solve_modal_core` at that order. An `ElementOrder.P2` option
-    /// promotes the beam mesh (inserting edge-midpoint nodes) BEFORE assembling
-    /// K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
+    /// and assemble K/M (`assemble_modal_km` over the order's `ModalMesh`) at that
+    /// order. An `ElementOrder.P2` option promotes the beam mesh (inserting
+    /// edge-midpoint nodes) BEFORE assembling K/M, so the serialized `Mode.shape` carries one per-node `Vector3` for every
     /// PROMOTED node — strictly more than the P1 node count. A missing
     /// `element_order` field must keep the P1 path (back-compat), so its shape
     /// length equals the P1 mesh node count.
