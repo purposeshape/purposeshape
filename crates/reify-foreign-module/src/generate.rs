@@ -62,7 +62,7 @@ impl Emitted<'_> {
 }
 
 pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError> {
-    if !emit::is_literal_safe(input.source) {
+    if reify_ir::first_unrepresentable_char(input.source).is_some() {
         return Err(GenerateError::UnrepresentablePath {
             path: input.source.to_string(),
         });

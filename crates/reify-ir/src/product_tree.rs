@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
 
+use crate::ri_literal::string_literal_carries;
+
 /// Name + 1-based dedupe index: the stable address of one product.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProductRef {
@@ -30,14 +32,19 @@ impl fmt::Display for ProductRef {
 }
 
 impl ProductRef {
-    /// The name with every byte a raw Reify string literal cannot carry, plus
-    /// `#` and `%`, written `%XX` (uppercase hex), then `#<dedupe>`:
-    /// `CornerCasting#1`, `Bolt %22M8%22#1`. Non-ASCII is kept verbatim.
+    /// The name with every character a plain Reify string literal cannot
+    /// carry ([`crate::string_literal_carries`]), plus `#` and `%`, written as
+    /// its UTF-8 bytes `%XX` (uppercase hex), then `#<dedupe>`:
+    /// `CornerCasting#1`, `Bolt %22M8%22#1`, and the C1 control U+0096 as
+    /// `Bracket%C2%96A#1`. Every other character, non-ASCII included, is
+    /// kept verbatim: `Gehäuse#1`.
     pub fn address(&self) -> String {
         let mut address = String::with_capacity(self.name.len() + 4);
         for character in self.name.chars() {
             if is_address_escaped(character) {
-                address.push_str(&format!("%{:02X}", u32::from(character)));
+                for byte in character.encode_utf8(&mut [0; 4]).bytes() {
+                    address.push_str(&format!("%{byte:02X}"));
+                }
             } else {
                 address.push(character);
             }
@@ -70,7 +77,7 @@ impl ProductRef {
 }
 
 fn is_address_escaped(character: char) -> bool {
-    matches!(character, '"' | '\\' | '{' | '}' | '#' | '%') || character.is_ascii_control()
+    matches!(character, '#' | '%') || !string_literal_carries(character)
 }
 
 fn parse_decimal(text: &str) -> Option<u32> {

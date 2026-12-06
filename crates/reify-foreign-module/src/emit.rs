@@ -51,17 +51,9 @@ pub(crate) struct MemberPlan {
     pub pose: RigidPose,
 }
 
-/// True when `text` can sit inside a plain Reify string literal unchanged:
-/// literals are not unescaped, and `{` starts an interpolation.
-pub(crate) fn is_literal_safe(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| matches!(c, '"' | '\\' | '{' | '}') || c.is_control())
-}
-
 fn literal(text: &str) -> String {
     assert!(
-        is_literal_safe(text),
+        reify_ir::first_unrepresentable_char(text).is_none(),
         "{text:?} cannot be written as a Reify string literal"
     );
     format!("\"{text}\"")
