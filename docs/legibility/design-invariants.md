@@ -75,7 +75,7 @@ requires a census row in the same change.**
 | producer-orphan symbols | P1 | shipped |
 | doc-chunk ↔ registry truth | PDOCCOVER | shipped |
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
-| layer-rule imports | PLAYER | shipped |
+| layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
 | intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1; reify-compiler excluded until S7 κ) | shipped |
 | code-less `Diagnostic::error`/`warning` sites | PDIAG | shipped |
 | PRD terminal-status markers | PPRDSTATUS (#6346) | chartered |
@@ -453,7 +453,7 @@ status:
 | geometry `curvature` query | return type (dθ/ds primitive) | angle-dimension-completion leaf α | shipped (α, #6179) |
 | `ElasticResult.rotation` = curl/2 | named channel | #6164 | shipped |
 | `ElasticResult.shear_angles` | named channel | angle-dimension-completion leaf σ | shipped (σ, #6183) |
-| MOI kernel seam (∫ρr²dV → rotational inertia) | deliberate rad⁻² tag at `dispatch_inertia_tensor` | #5825 ruling, #5844 implementation | ruled, pending |
+| MOI kernel seam (∫ρr²dV → rotational inertia) | deliberate rad⁻² tag at `dispatch_inertia_tensor`; also `body_mass_props` (`eval_body_mass_props_core` → `MassProperties::to_value`), whose bare-Real kernel cells take the same tag | #5825 ruling, #5844 implementation | shipped (#5844) |
 | joint-DOF unwrap; unit literals (`45deg`, `1rad`) | literal/decode sites | unit-literal lowering + joint-DOF decode sites | shipped |
 | hand-rolled `.ri` crossings | `expr * 1rad` (and `expr / 1rad` to leave) | unit arithmetic (probed) | shipped, undocumented (corpus example → leaf γ) |
 | frequency ↔ angular frequency | 2π rad/cycle — a distinct constant, not η (see below) | FREQUENCY ≠ ANGULAR_VELOCITY forces it in `.ri`; Rust marshalling boundaries stay f64 with declared comments | shipped (typed layer), declaration chartered as leaf ι |

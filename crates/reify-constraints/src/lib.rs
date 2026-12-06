@@ -57,7 +57,7 @@ pub use solver::DimensionalSolver;
 // γ cost_robustness_tradeoff (task #4791): re-exported so integration tests can
 // compute the λ=0 Chebyshev-centre reference independently of the tradeoff blend
 // dispatch under test (see `cost_robustness_tradeoff_blend.rs`).
-pub use solver::build_centrality_objective;
+pub use solver::cost::build_centrality_objective;
 pub use solvespace::{SolveSpaceSolver, solve_sketch};
 pub use trial::TrialModel;
 

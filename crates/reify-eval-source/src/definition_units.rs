@@ -1,12 +1,14 @@
 //! The second pass of the lowering. Once every definition's table of the
 //! program exists, each definition's compiled units are finished into its
 //! units of source: their references typed against the tables, and their
-//! content computed; and what it uses is recorded.
+//! content computed; and what it uses is recorded. Then what each table's
+//! constraints can read is recorded ([`can_read`]).
 
 use std::collections::HashMap;
 
 use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 
+use crate::can_read;
 use crate::definition_list::{Definition, LoweredDefinition};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
@@ -66,7 +68,7 @@ pub(crate) fn finish<'p, 'm>(
             )
         })
         .collect();
-    tables
+    let mut definitions: Vec<Definition> = tables
         .into_iter()
         .zip(units)
         .zip(used)
@@ -77,7 +79,9 @@ pub(crate) fn finish<'p, 'm>(
             uses,
             marks,
         })
-        .collect()
+        .collect();
+    can_read::record(&mut definitions, stdlib);
+    definitions
 }
 
 fn finished<'m>(
@@ -98,6 +102,7 @@ fn finished<'m>(
         writer: frame.writer.as_ref(),
         text: frame.text.as_ref(),
         braces_lets: &frame.braces_lets,
+        element: frame.element.as_ref(),
     };
     let mut reports = ForbiddenReads {
         reader: reader.words(&frame.instance),

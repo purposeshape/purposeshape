@@ -7,9 +7,11 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Kind, Step};
-use reify_eval_source::{DefinitionList, Member, Unit, compile_entry};
+use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
+use crate::written_arguments::WrittenArguments;
+use crate::written_braces::WrittenBraces;
 
 /// The definition list of `source`, compiled as an entry file.
 pub(crate) fn compiled(source: &str) -> DefinitionList {
@@ -43,6 +45,45 @@ pub(crate) fn member_of<'d>(
         .unwrap_or_else(|| panic!("{definition} declares {member}"))
 }
 
+/// What the sub `sub` of the entry definition `definition` writes for its
+/// instance, as the instance is given it: its arguments, and its braces
+/// where it is written with them.
+pub(crate) fn written_by(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+) -> (WrittenArguments, Option<WrittenBraces>) {
+    let member = member_of(definitions, definition, sub);
+    let writer = in_entry(definition);
+    let braces = member.braces.clone().map(|table| WrittenBraces {
+        writer: writer.clone(),
+        table,
+    });
+    (
+        WrittenArguments::new(writer, member.arguments.clone()),
+        braces,
+    )
+}
+
+/// The arguments the sub `sub` of the entry definition `definition` writes,
+/// with `change` applied to the one for `parameter`: a field no source
+/// writes, since a test cannot build a `UnitId`.
+pub(crate) fn arguments_changed(
+    definitions: &DefinitionList,
+    definition: &str,
+    sub: &str,
+    parameter: &str,
+    change: impl FnOnce(&mut Argument),
+) -> WrittenArguments {
+    let mut arguments = member_of(definitions, definition, sub).arguments.clone();
+    let argument = arguments
+        .iter_mut()
+        .find(|argument| argument.parameter.as_str() == parameter)
+        .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
+    change(argument);
+    WrittenArguments::new(in_entry(definition), arguments)
+}
+
 /// The unit of the member `member` of the entry definition `definition`.
 pub(crate) fn member_unit<'d>(
     definitions: &'d DefinitionList,
@@ -69,6 +110,19 @@ pub(crate) fn argument_unit<'d>(
         .find(|argument| argument.parameter.as_str() == parameter)
         .and_then(|argument| argument.unit)
         .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter} with a unit"));
+    unit_of(definitions, definition, unit)
+}
+
+/// The unit of the first forall block of the entry definition `definition`.
+pub(crate) fn forall_unit<'d>(definitions: &'d DefinitionList, definition: &str) -> &'d Unit {
+    let unit = definitions
+        .get(&in_entry(definition))
+        .unwrap_or_else(|| panic!("the source defines {definition}"))
+        .members
+        .iter()
+        .find(|member| member.kind == MemberKind::ForallConstraint)
+        .and_then(|block| block.unit)
+        .unwrap_or_else(|| panic!("{definition} writes a forall block with a unit"));
     unit_of(definitions, definition, unit)
 }
 

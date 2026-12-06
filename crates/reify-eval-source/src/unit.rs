@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use reify_ast::{Expr, MemberDecl, SubDecl};
+use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
@@ -14,11 +14,14 @@ use reify_ir::CompiledExpr;
 
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
+use crate::instance_making;
 use crate::local_scope::LocalScope;
 use crate::module_context::identifier;
-use crate::reference_table::ReferenceTable;
+use crate::reference_table::{ElementOf, ReferenceTable};
+use crate::table_collections::element_written;
 use crate::unit_content::UnitContent;
 use crate::unit_id::UnitId;
+use crate::written_auto::is_auto;
 
 /// One unit of source: its compiled tree, what the tree reads, and what it
 /// means. Two units are equal when they mean the same.
@@ -36,6 +39,14 @@ impl PartialEq for Unit {
 }
 
 impl Eq for Unit {}
+
+impl Unit {
+    /// Whether evaluating this unit may make an instance, by rule B's test
+    /// (design 15.1).
+    pub fn may_make_instances(&self) -> bool {
+        instance_making::may_make_instances(&self.tree)
+    }
+}
 
 /// A definition's units, in id order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -85,9 +96,12 @@ pub struct Argument {
     pub written: ArgumentScope,
     /// The guard it is written with, numbered among its braces' guards.
     pub guard: Option<Guard>,
-    /// The argument's expression; `None` where this output builds no unit
-    /// for it.
+    /// The argument's expression; `None` where it is written `auto`, or
+    /// where this output builds no unit for it.
     pub unit: Option<UnitId>,
+    /// Whether the argument is written `auto`: an unknown of the instance
+    /// whose text wrote it.
+    pub unknown: bool,
 }
 
 /// Which scope an argument's names resolve in.
@@ -123,6 +137,12 @@ pub(crate) enum Reader {
     Argument { parameter: String, of: String },
     /// A constraint's verdict, which names nothing.
     Constraint,
+    /// An objective's expression, which names nothing.
+    Objective,
+    /// The count a count constraint gives the list collection of this name.
+    Count(String),
+    /// What a forall block ranges over, a range or a list of values.
+    ForallRange,
     /// The condition of a guard: of the member or argument this reader names,
     /// or of a form that names nothing, a `where` block say, when `None`.
     Guard(Option<Box<Reader>>),
@@ -137,10 +157,17 @@ impl Reader {
             Reader::Member(name) => format!("`{name}`"),
             Reader::Argument { parameter, of } => format!("the argument `{parameter}` of `{of}`"),
             Reader::Constraint => format!("a constraint of `{}`", instance.name().as_str()),
+            Reader::Objective => format!("an objective of `{}`", instance.name().as_str()),
+            Reader::Count(collection) => format!("the count of `{collection}`"),
+            Reader::ForallRange => format!(
+                "what a forall block of `{}` ranges over",
+                instance.name().as_str()
+            ),
             Reader::Guard(Some(guarded)) => format!("the guard of {}", guarded.words(instance)),
             Reader::Guard(None) => format!("a guard of `{}`", instance.name().as_str()),
             Reader::InBraces { sub, reader } => match &**reader {
                 Reader::Constraint => format!("the constraint in the braces of `{sub}`"),
+                Reader::Objective => format!("the objective in the braces of `{sub}`"),
                 Reader::Guard(None) => format!("a guard in the braces of `{sub}`"),
                 reader => format!("{} in the braces of `{sub}`", reader.words(instance)),
             },
@@ -174,6 +201,9 @@ pub(crate) struct UnitFrame {
     /// The type of each `let` of the braces the unit is written in; empty
     /// for a unit written outside braces.
     pub(crate) braces_lets: BTreeMap<String, Type>,
+    /// What a forall block's variable names, when the unit is the block's
+    /// constraint.
+    pub(crate) element: Option<ElementOf>,
 }
 
 /// The units one definition's table lowering compiles, each given the id of
@@ -193,6 +223,12 @@ impl UnitSink {
     /// The compile of the unit `id`, which this sink minted.
     pub(crate) fn compiled(&self, id: UnitId) -> &CompiledSourceUnit {
         &self.pending[id.index()].compiled
+    }
+
+    /// Where the expression of the unit `id`, which this sink minted, is
+    /// written.
+    pub(crate) fn span(&self, id: UnitId) -> SourceSpan {
+        self.pending[id.index()].span
     }
 
     pub(crate) fn into_pending(self) -> Vec<PendingUnit> {
@@ -223,7 +259,9 @@ impl UnitScope<'_, '_> {
         self.push(compiled, reader, expr.span, sink)
     }
 
-    fn push(
+    /// The unit of `compiled`, the expression at `span` already compiled in
+    /// this scope, which is not compiled again.
+    pub(crate) fn push(
         &self,
         compiled: CompiledSourceUnit,
         reader: Reader,
@@ -265,10 +303,12 @@ impl UnitScope<'_, '_> {
 /// The unit of the member `decl`'s own expression, compiled in `scope`: a
 /// param's default, expected to be of the param's `declared_type`; a let's
 /// value, expected to be of its type when one is written; a constraint's
-/// verdict, which has a unit only when it is a `Bool`. `compiled` is a let's
-/// value already compiled for its type, which is not compiled again. A member
-/// written in the braces of the sub `braces_of` is read as one. `None` for a
-/// form with no expression of its own, and for a constraint of another type.
+/// verdict, which has a unit only when it is a `Bool`; an objective's
+/// expression, of any type. `compiled` is a let's value already compiled for
+/// its type, which is not compiled again. A member written in the braces of
+/// the sub `braces_of` is read as one. `None` for a form with no expression
+/// of its own, for a default or value written `auto`, which is no
+/// expression, and for a constraint of another type.
 pub(crate) fn own_unit(
     decl: &MemberDecl,
     declared_type: Option<&Type>,
@@ -280,12 +320,12 @@ pub(crate) fn own_unit(
 ) -> Option<UnitId> {
     let (expr, expected_type, reader, type_problem) = match decl {
         MemberDecl::Param(param) => (
-            param.default.as_ref()?,
+            param.default.as_ref().filter(|default| !is_auto(default))?,
             declared_type,
             Reader::Member(param.name.clone()),
             None,
         ),
-        MemberDecl::Let(binding) => (
+        MemberDecl::Let(binding) if !is_auto(&binding.value) => (
             &binding.value,
             declared_type,
             Reader::Member(binding.name.clone()),
@@ -297,6 +337,8 @@ pub(crate) fn own_unit(
             Reader::Constraint,
             Some(constraint_type_problem),
         ),
+        MemberDecl::Minimize(objective) => (&objective.expr, None, Reader::Objective, None),
+        MemberDecl::Maximize(objective) => (&objective.expr, None, Reader::Objective, None),
         _ => return None,
     };
     let reader = reader.written_in(braces_of);
@@ -328,14 +370,65 @@ fn constraint_type_problem(ty: &Type, span: SourceSpan) -> Result<(), Option<Dia
     }
 }
 
-/// The arguments of the single sub `sub`: its call-form arguments, whose
-/// units compile in `call`, then its braces assignments, whose units compile
-/// in `braces`, each expected to be of the type `parameter_type` gives its
-/// parameter. An assignment's guard is numbered among the braces' guards, and
-/// its condition, a `Bool`, compiles in `braces` too. With no scope, the
+/// What a single sub, or one entry of a keyed sub, writes for the instance
+/// it declares.
+pub(crate) struct WrittenInstance<'d> {
+    /// The sub, or the collection the entry is of, as a message names what
+    /// is written.
+    pub(crate) of: &'d str,
+    /// The name the instance's definition is written with.
+    pub(crate) definition: &'d str,
+    /// The arguments written in the call's parentheses, each
+    /// `(parameter, value)`; a keyed entry writes none.
+    pub(crate) call: &'d [(String, Expr)],
+    /// The braces' assignments, each `(parameter, value, guard)` in source
+    /// order.
+    pub(crate) assignments: Vec<(&'d str, &'d Expr, Option<&'d WhereClause>)>,
+    /// The members the braces hold besides their assignments; `None` for a
+    /// sub written with no braces. A keyed entry always writes braces.
+    pub(crate) members: Option<&'d [MemberDecl]>,
+}
+
+impl<'d> WrittenInstance<'d> {
+    pub(crate) fn of_sub(sub: &'d SubDecl) -> Self {
+        Self {
+            of: &sub.name,
+            definition: &sub.structure_name,
+            call: &sub.args,
+            assignments: sub.guarded_spec_param_overrides().collect(),
+            members: sub.body.as_deref(),
+        }
+    }
+
+    /// The entry `entry` of the keyed sub `collection`.
+    pub(crate) fn of_entry(collection: &'d SubDecl, entry: &'d KeyedSubMemberEntry) -> Self {
+        Self {
+            of: &collection.name,
+            definition: element_written(collection),
+            call: &[],
+            assignments: entry.guarded_param_overrides().collect(),
+            members: Some(&entry.overrides),
+        }
+    }
+
+    /// The `k` of each guard the braces write.
+    pub(crate) fn braces_guards(&self) -> BracesGuards {
+        BracesGuards::of(
+            self.assignments.iter().filter_map(|(_, _, guard)| *guard),
+            self.members.unwrap_or_default(),
+        )
+    }
+}
+
+/// The arguments `written` writes: its call-form arguments, whose units
+/// compile in `call`, then its braces assignments, whose units compile in
+/// `braces`, each expected to be of the type `parameter_type` gives its
+/// parameter. An argument written `auto` is marked an unknown and has no
+/// unit. An assignment's guard is numbered among the braces' guards, and its
+/// condition, a `Bool`, compiles in `braces` too. With no scope, the
 /// arguments and guards are listed with no unit.
-pub(crate) fn sub_arguments<'t>(
-    sub: &SubDecl,
+pub(crate) fn instance_arguments<'t>(
+    written: &WrittenInstance<'_>,
     call: Option<&UnitScope<'_, '_>>,
     braces: Option<&UnitScope<'_, '_>>,
     parameter_type: impl Fn(&str) -> Option<&'t Type>,
@@ -343,17 +436,18 @@ pub(crate) fn sub_arguments<'t>(
     sink: &mut UnitSink,
 ) -> Vec<Argument> {
     let mut arguments = call_arguments(
-        &sub.args,
-        &sub.name,
+        written.call,
+        written.of,
         call,
         &parameter_type,
         diagnostics,
         sink,
     );
-    let braces_guards = BracesGuards::of(sub);
-    for (parameter, value, guard) in sub.guarded_spec_param_overrides() {
-        let reader = argument_reader(parameter, &sub.name);
-        let unit = braces.map(|scope| {
+    let braces_guards = written.braces_guards();
+    for &(parameter, value, guard) in &written.assignments {
+        let reader = argument_reader(parameter, written.of);
+        let unknown = is_auto(value);
+        let unit = braces.filter(|_| !unknown).map(|scope| {
             scope.unit(
                 value,
                 parameter_type(parameter),
@@ -379,14 +473,15 @@ pub(crate) fn sub_arguments<'t>(
             written: ArgumentScope::Braces,
             guard,
             unit,
+            unknown,
         });
     }
     arguments
 }
 
 /// The arguments written in the parentheses of a call `of` writes, each
-/// `(parameter, value)`, with units compiled in `scope` as [`sub_arguments`]
-/// does.
+/// `(parameter, value)`, with units compiled in `scope` as
+/// [`instance_arguments`] does.
 pub(crate) fn call_arguments<'t>(
     written: &[(String, Expr)],
     of: &str,
@@ -397,7 +492,8 @@ pub(crate) fn call_arguments<'t>(
 ) -> Vec<Argument> {
     let mut arguments = Vec::with_capacity(written.len());
     for (parameter, value) in written {
-        let unit = scope.map(|scope| {
+        let unknown = is_auto(value);
+        let unit = scope.filter(|_| !unknown).map(|scope| {
             scope.unit(
                 value,
                 parameter_type(parameter),
@@ -411,6 +507,7 @@ pub(crate) fn call_arguments<'t>(
             written: ArgumentScope::Call,
             guard: None,
             unit,
+            unknown,
         });
     }
     arguments

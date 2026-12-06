@@ -56,7 +56,7 @@
 //! into `reify-audit`. See design §12 (minimal deps).
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -75,7 +75,7 @@ use reify_audit::{
     jcodemunch_seam::{Seam, SeamUnavailable},
     kind::{Kind, Pattern},
     p1_producer_orphan, p2_consumer_stub, p5_phantom_done, pattern_flag, pcite, pdcheck,
-    pdead_dead_code, pdiag, pdoccover, pdssentinel, player, plinecite, poldcore, pprdstatus, ptodo,
+    pdead_dead_code, pdiag, pdoccover, pdssentinel, plinecite, poldcore, pprdstatus, ptodo,
     puntested,
 };
 
@@ -273,11 +273,9 @@ fn high_severity_exit_code(findings: &[Finding]) -> u8 {
 struct Args {
     task_id: Option<String>,
     pre_done: bool,
-    /// Validated comma-separated detector token list (e.g. `"P1,P2,P5"`).
-    /// Each token is a member of [`pattern_flag::TOKENS`].
-    /// `None` means no restriction — all default-sweep detectors run.
-    /// Use `pattern_selects(val, token)` to test membership.
-    pattern: Option<String>,
+    /// The detectors this run dispatches: `--pattern`, resolved once in
+    /// [`parse_args`], or the default sweep when it is absent.
+    run_set: RunSet,
     /// `Some(path)` → load TaskMetadata from a JSON fixture (test path).
     /// `None` → load live from fused-memory MCP at `fused_memory_url`.
     /// Default is `None` (live loader); `--tasks-file` opts into the
@@ -346,7 +344,7 @@ struct Args {
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut task_id = None;
     let mut pre_done = false;
-    let mut pattern = None;
+    let mut run_set = RunSet::DefaultSweep;
     let mut tasks_file: Option<String> = None;
     // Default uses `/mcp` (no trailing slash) — `/mcp/` triggers a 307
     // redirect that drops the `mcp-session-id` header and breaks the
@@ -415,25 +413,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--pattern" => {
                 i += 1;
-                let p = argv.get(i).ok_or("--pattern requires a value")?.as_str();
-                // Validate each comma-separated token individually.
-                for tok in p.split(',') {
-                    let tok = tok.trim();
-                    if tok.is_empty() {
-                        return Err(
-                            "empty --pattern token; remove the stray comma \
-                             (e.g. use 'P1,P2' not 'P1,P2,')"
-                                .to_string(),
-                        );
-                    }
-                    if !pattern_flag::TOKENS.contains(&tok) {
-                        return Err(format!(
-                            "unknown --pattern value '{tok}'; expected one of: {}",
-                            pattern_flag::TOKENS.join(", ")
-                        ));
-                    }
-                }
-                pattern = Some(p.to_string());
+                run_set = RunSet::from_pattern(argv.get(i).ok_or("--pattern requires a value")?)?;
             }
             "--tasks-file" => {
                 i += 1;
@@ -505,7 +485,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(Args {
         task_id,
         pre_done,
-        pattern,
+        run_set,
         tasks_file,
         fused_memory_url,
         runs_db,
@@ -610,21 +590,17 @@ fn load_tasks_from_fused_memory(
 // Dispatch helpers
 // -----------------------------------------------------------------------
 
-/// Return true when the validated comma-separated `pattern` value selects `token`.
-///
-/// `pattern` is the raw stored value (e.g. `"P1,P2,P5"`); callers pass
-/// `args.pattern.as_deref()` and handle `None` (no restriction) themselves.
-fn pattern_selects(pattern: &str, token: &str) -> bool {
-    pattern.split(',').map(str::trim).any(|t| t == token)
-}
-
 /// Return true when at least one selected detector queries jcodemunch, so the
 /// run needs a live client. `--pre-done` never connects: it runs inside
 /// fused-memory's write lock under a hard timeout, and at hook time H2 has no
 /// persisted provenance to query anyway.
 fn needs_jcodemunch(args: &Args) -> bool {
     !args.pre_done
-        && selected_detectors(args.pattern.as_deref()).any(|detector| detector.jcodemunch.queries())
+        && args
+            .run_set
+            .detectors()
+            .into_iter()
+            .any(|detector| detector.jcodemunch.queries())
 }
 
 /// The branch whose history [`RealGitOps`] snapshots for this run, or `None`
@@ -663,9 +639,12 @@ fn history_snapshot_branch(args: &Args) -> Option<&'static str> {
 ///
 /// `false` for a pattern-less run: the default sweep is mixed by definition.
 fn jcodemunch_only_run_set(args: &Args) -> bool {
-    args.pattern.is_some()
-        && selected_detectors(args.pattern.as_deref())
-            .all(|detector| matches!(detector.jcodemunch, JcodemunchUse::Required { .. }))
+    match &args.run_set {
+        RunSet::DefaultSweep => false,
+        RunSet::Named(rows) => rows
+            .iter()
+            .all(|detector| matches!(detector.jcodemunch, JcodemunchUse::Required { .. })),
+    }
 }
 
 /// Return true when EVERY detector selected by `--pattern` refuses an empty
@@ -675,15 +654,23 @@ fn jcodemunch_only_run_set(args: &Args) -> bool {
 ///
 /// `false` for a pattern-less run: the default sweep is mixed by definition.
 fn task_corpus_only_run_set(args: &Args) -> bool {
-    args.pattern.is_some()
-        && selected_detectors(args.pattern.as_deref())
-            .all(|detector| detector.refuses_empty_task_corpus)
+    match &args.run_set {
+        RunSet::DefaultSweep => false,
+        RunSet::Named(rows) => rows
+            .iter()
+            .all(|detector| detector.refuses_empty_task_corpus),
+    }
 }
 
 /// Return true when the run set includes a detector that reads the task DB,
 /// so `--require-tasks-db` has a lane to guard. `--pre-done` runs P5 alone.
 fn run_set_reads_tasks_db(args: &Args) -> bool {
-    !args.pre_done && selected_detectors(args.pattern.as_deref()).any(Detector::reads_tasks_db)
+    !args.pre_done
+        && args
+            .run_set
+            .detectors()
+            .into_iter()
+            .any(Detector::reads_tasks_db)
 }
 
 /// One detector a sweep can dispatch. Every fact the binary knows about a
@@ -759,11 +746,6 @@ impl JcodemunchUse {
 }
 
 impl Detector {
-    /// `None` is the pattern-less default sweep.
-    fn selected_by(&self, pattern: Option<&str>) -> bool {
-        pattern.map_or(self.in_default_sweep, |p| pattern_selects(p, self.token))
-    }
-
     /// The run-level finding that records this detector as unexamined in a
     /// run whose jcodemunch seam was unavailable for `reason`, if it records
     /// one.
@@ -792,7 +774,6 @@ const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::P5,          in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Corpus(|ctx| p5_phantom_done::check(ctx).into()),                            jcodemunch: JcodemunchUse::InSomePasses { unexamined: p5_phantom_done::live_path_run_unexamined } },
     Detector { token: pattern_flag::PDEAD,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Corpus(|ctx| pdead_dead_code::check(ctx).into()),                            jcodemunch: JcodemunchUse::Required { unexamined: None } },
     Detector { token: pattern_flag::PUNTESTED,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Corpus(|ctx| puntested::check(ctx).into()),                                  jcodemunch: JcodemunchUse::Required { unexamined: None } },
-    Detector { token: pattern_flag::PLAYER,      in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Corpus(|ctx| player::check(ctx).into()),                                     jcodemunch: JcodemunchUse::Required { unexamined: None } },
     Detector { token: pattern_flag::PTODO,       in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: true,  check: Check::Tree(Pattern::PTodo, |ctx, tracked| ptodo::check_with_stats(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDSSENTINEL, in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDsSentinel, |ctx, tracked| pdssentinel::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDIAG,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PDiag, |ctx, tracked| pdiag::check(ctx, tracked).into()),           jcodemunch: JcodemunchUse::Never },
@@ -803,6 +784,56 @@ const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::POLDCORE,    in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, check: Check::Corpus(|ctx| poldcore::check(ctx).into()),                                   jcodemunch: JcodemunchUse::Never },
 ];
+
+/// The [`DETECTORS`] rows a run dispatches, resolved from `--pattern` once, in
+/// [`parse_args`].
+enum RunSet {
+    /// No `--pattern`: the rows with [`Detector::in_default_sweep`].
+    DefaultSweep,
+    /// The rows `--pattern` named, in [`DETECTORS`] order, each once. Never
+    /// empty.
+    Named(Vec<&'static Detector>),
+}
+
+impl RunSet {
+    /// Resolve a `--pattern` value: comma-separated [`pattern_flag::TOKENS`]
+    /// members, each trimmed. `Err` is the message `parse_args` reports.
+    fn from_pattern(value: &str) -> Result<RunSet, String> {
+        let mut row_indices = BTreeSet::new();
+        for tok in value.split(',') {
+            let tok = tok.trim();
+            if tok.is_empty() {
+                return Err("empty --pattern token; remove the stray comma \
+                            (e.g. use 'P1,P2' not 'P1,P2,')"
+                    .to_string());
+            }
+            let Some(row_index) = DETECTORS.iter().position(|row| row.token == tok) else {
+                return Err(format!(
+                    "unknown --pattern value '{tok}'; expected one of: {}",
+                    pattern_flag::TOKENS.join(", ")
+                ));
+            };
+            row_indices.insert(row_index);
+        }
+        let rows: Vec<&'static Detector> = row_indices.into_iter().map(|i| &DETECTORS[i]).collect();
+        debug_assert!(
+            !rows.is_empty(),
+            "--pattern {value:?} resolved to no rows; an empty RunSet::Named dispatches nothing"
+        );
+        Ok(RunSet::Named(rows))
+    }
+
+    /// The rows this run dispatches, in [`DETECTORS`] order.
+    fn detectors(&self) -> Vec<&'static Detector> {
+        match self {
+            RunSet::DefaultSweep => DETECTORS
+                .iter()
+                .filter(|detector| detector.in_default_sweep)
+                .collect(),
+            RunSet::Named(rows) => rows.clone(),
+        }
+    }
+}
 
 /// What one detector run produced.
 struct DetectorOutput {
@@ -909,14 +940,6 @@ fn tree_unexamined(token: &str, pattern: Pattern, cause: &EnumerationError) -> F
     )
 }
 
-/// The [`DETECTORS`] rows a run with this `--pattern` value dispatches, in
-/// row order.
-fn selected_detectors(pattern: Option<&str>) -> impl Iterator<Item = &'static Detector> {
-    DETECTORS
-        .iter()
-        .filter(move |detector| detector.selected_by(pattern))
-}
-
 /// The jcodemunch repo identity this invocation acts on: `--jcodemunch-repo`
 /// when given, otherwise derived from `--project-root` per §4.2. One function,
 /// so the identity `--print-repo-id` PRINTS and the identity the gate
@@ -970,8 +993,10 @@ fn bind_jcodemunch(args: &Args, git: &RealGitOps, repo_id: &str) -> Result<Seam,
 
 /// The one stderr line for a run whose seam is unavailable: why, which of the
 /// selected detectors ran without jcodemunch, and the remedy for that cause.
-fn seam_unavailable_breadcrumb(reason: &SeamUnavailable, pattern: Option<&str>) -> String {
-    let degraded: Vec<&str> = selected_detectors(pattern)
+fn seam_unavailable_breadcrumb(reason: &SeamUnavailable, run_set: &RunSet) -> String {
+    let degraded: Vec<&str> = run_set
+        .detectors()
+        .into_iter()
         .filter(|detector| detector.jcodemunch.queries())
         .map(|detector| detector.token)
         .collect();
@@ -1036,7 +1061,7 @@ fn main() -> ExitCode {
         return ExitCode::from(ERROR_EXIT);
     }
     // --pre-done cannot be combined with --pattern.
-    if args.pre_done && args.pattern.is_some() {
+    if args.pre_done && matches!(args.run_set, RunSet::Named(_)) {
         eprintln!("reify-audit: error: --pre-done cannot be combined with --pattern");
         return ExitCode::from(ERROR_EXIT);
     }
@@ -1122,10 +1147,7 @@ fn main() -> ExitCode {
         }
     };
     if let Some(reason) = seam.unavailable() {
-        eprintln!(
-            "{}",
-            seam_unavailable_breadcrumb(reason, args.pattern.as_deref())
-        );
+        eprintln!("{}", seam_unavailable_breadcrumb(reason, &args.run_set));
     }
 
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &conn, &git, seam.ops())
@@ -1144,7 +1166,7 @@ fn main() -> ExitCode {
         // Spot-check or sweep: every detector this run selects. A refusal
         // returns before any findings array is serialized, like the fast path.
         match dispatch(
-            selected_detectors(args.pattern.as_deref()),
+            args.run_set.detectors(),
             &ctx,
             args.require_tasks_db,
             seam.unavailable(),
@@ -1237,7 +1259,7 @@ mod tests {
         let args = parse_args(&[]).unwrap_or_else(|e| panic!("empty argv must parse: {e}"));
         assert!(args.task_id.is_none());
         assert!(!args.pre_done);
-        assert!(args.pattern.is_none());
+        assert!(matches!(args.run_set, RunSet::DefaultSweep));
         assert!(args.tasks_file.is_none());
         assert_eq!(args.runs_db, "data/orchestrator/runs.db");
         assert_eq!(args.project_root, ".");
@@ -1331,9 +1353,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDEAD".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDEAD must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDEAD"),
-            "parsed pattern must be Some(\"PDEAD\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDEAD],
+            "parsed run set must be exactly PDEAD"
         );
     }
 
@@ -1342,9 +1364,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PUNTESTED".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PUNTESTED must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PUNTESTED"),
-            "parsed pattern must be Some(\"PUNTESTED\")"
+            tokens(&args.run_set),
+            [pattern_flag::PUNTESTED],
+            "parsed run set must be exactly PUNTESTED"
         );
     }
 
@@ -1374,7 +1396,7 @@ mod tests {
         let args = parse_args(&argv).unwrap_or_else(|e| panic!("happy-path argv must parse: {e}"));
         assert_eq!(args.task_id.as_deref(), Some("3242"));
         assert!(args.pre_done);
-        assert_eq!(args.pattern.as_deref(), Some("P5"));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::P5]);
         assert_eq!(args.tasks_file.as_deref(), Some("/tmp/tasks.json"));
         assert_eq!(args.runs_db, "/tmp/runs.db");
         assert_eq!(args.project_root, "/tmp/repo");
@@ -1446,12 +1468,31 @@ mod tests {
     // needs_jcodemunch
     // -------------------------------------------------------------------
 
+    /// The run set a `--pattern` value resolves to; `None` is the pattern-less
+    /// default sweep.
+    fn run_set(pattern: Option<&str>) -> RunSet {
+        match pattern {
+            None => RunSet::DefaultSweep,
+            Some(p) => RunSet::from_pattern(p)
+                .unwrap_or_else(|e| panic!("--pattern {p:?} must resolve: {e}")),
+        }
+    }
+
+    /// The token of each detector a run set dispatches, in dispatch order.
+    fn tokens(run_set: &RunSet) -> Vec<&'static str> {
+        run_set
+            .detectors()
+            .into_iter()
+            .map(|detector| detector.token)
+            .collect()
+    }
+
     /// Build a minimal `Args` for needs_jcodemunch tests.
     fn make_args(pre_done: bool, pattern: Option<&str>) -> Args {
         Args {
             task_id: None,
             pre_done,
-            pattern: pattern.map(|s| s.to_string()),
+            run_set: run_set(pattern),
             tasks_file: None,
             fused_memory_url: String::new(),
             runs_db: String::new(),
@@ -1467,7 +1508,7 @@ mod tests {
 
     /// Whether a run with this `--pattern` value dispatches `token`'s detector.
     fn selects(token: &str, pattern: Option<&str>) -> bool {
-        selected_detectors(pattern).any(|detector| detector.token == token)
+        tokens(&run_set(pattern)).contains(&token)
     }
 
     /// The history snapshot is bound for sweeps only: a `--task` spot-check
@@ -1554,85 +1595,62 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // PLAYER CLI-wiring tests (step-3 RED / step-4 GREEN)
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn parse_args_accepts_player_pattern() {
-        let args = parse_args(&["--pattern".to_string(), "PLAYER".to_string()])
-            .unwrap_or_else(|e| panic!("--pattern PLAYER must parse successfully; got: {e}"));
-        assert_eq!(
-            args.pattern.as_deref(),
-            Some("PLAYER"),
-            "parsed pattern must be Some(\"PLAYER\")"
-        );
-    }
-
-    #[test]
-    fn needs_jcodemunch_player_routes_true() {
-        // PLAYER explicitly → true (needs live jcodemunch server)
-        assert!(
-            needs_jcodemunch(&make_args(false, Some("PLAYER"))),
-            "PLAYER must require jcodemunch (needs live server)"
-        );
-    }
-
-    /// Guard: PLAYER is opt-in only — must not run in the default (no --pattern)
-    /// all-detector sweep.
-    #[test]
-    fn player_not_in_default_sweep() {
-        assert!(
-            !selects(pattern_flag::PLAYER, None),
-            "PLAYER must be opt-in only (not part of the default sweep)"
-        );
-        assert!(
-            selects(pattern_flag::PLAYER, Some("PLAYER")),
-            "PLAYER must activate when --pattern PLAYER is given"
-        );
-    }
-
-    // -------------------------------------------------------------------
     // comma-separated --pattern tests (step-1 RED, step-2 GREEN)
     // -------------------------------------------------------------------
 
-    /// `--pattern P1,P2,P5` must be accepted; the stored value must contain
-    /// all three tokens when split on ','.
+    /// `--pattern P1,P2,P5` must be accepted and select all three detectors.
     #[test]
     fn parse_args_pattern_accepts_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,P2,P5".to_string()])
             .expect("--pattern P1,P2,P5 must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"P1"), "tokens must contain P1; got: {tokens:?}");
-        assert!(tokens.contains(&"P2"), "tokens must contain P2; got: {tokens:?}");
-        assert!(tokens.contains(&"P5"), "tokens must contain P5; got: {tokens:?}");
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P2, pattern_flag::P5]
+        );
     }
 
     /// `--pattern P1, P2 , P5` (with spaces around commas) must be accepted —
-    /// per-token whitespace trimming during validation must not reject valid tokens.
+    /// per-token whitespace trimming during validation must not reject valid
+    /// tokens. The real reason trimming matters: the whitespace-padded tokens
+    /// must still select their detectors. Without trimming, " P2 " would not
+    /// name P2 and the detector would silently not run.
     #[test]
     fn parse_args_pattern_trims_whitespace_around_tokens() {
         let args = parse_args(&["--pattern".to_string(), "P1, P2 , P5".to_string()])
             .expect("--pattern with spaces around commas must parse successfully");
-        let pattern = args
-            .pattern
-            .as_deref()
-            .expect("pattern must be Some; whitespace-padded comma list must be accepted");
-        // The real reason trimming matters: the whitespace-padded tokens must be
-        // selectable at the dispatch layer. Without trimming, " P2 " would not
-        // match "P2" and the detector would silently not run.
-        assert!(
-            pattern_selects(pattern, "P1"),
-            "padded token P1 must be selectable; got stored pattern {pattern:?}"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P2, pattern_flag::P5],
+            "padded tokens must trim and select P1, P2 and P5"
         );
-        assert!(
-            pattern_selects(pattern, "P2"),
-            "padded token ' P2 ' must trim and be selectable as P2; got stored pattern {pattern:?}"
+    }
+
+    /// A `--pattern` value resolves once, in `parse_args`, to the detector rows
+    /// it names: trimmed, each once, in row order rather than the order the
+    /// operator typed them.
+    #[test]
+    fn a_pattern_resolves_once_to_its_rows_in_detector_order() {
+        let args = parse_args(&["--pattern".to_string(), " P5 ,P1,P5".to_string()])
+            .expect("padded, duplicated, unordered tokens must parse");
+        assert!(matches!(args.run_set, RunSet::Named(_)));
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::P5],
+            "rows must be trimmed, de-duplicated and in DETECTORS order"
         );
-        assert!(
-            pattern_selects(pattern, "P5"),
-            "padded token P5 must be selectable; got stored pattern {pattern:?}"
-        );
+    }
+
+    /// A repeated `--pattern` flag is last-wins, like every other flag.
+    #[test]
+    fn the_last_pattern_flag_wins() {
+        let args = parse_args(&[
+            "--pattern".to_string(),
+            "P1".to_string(),
+            "--pattern".to_string(),
+            "P2".to_string(),
+        ])
+        .expect("a repeated --pattern must parse");
+        assert_eq!(tokens(&args.run_set), [pattern_flag::P2]);
     }
 
     /// `--pattern P1,BOGUS` must fail with an error that names `BOGUS` (the
@@ -1664,29 +1682,29 @@ mod tests {
     /// nothing outside it.
     #[test]
     fn parse_args_accepts_exactly_the_pattern_flag_vocabulary() {
-        let tokens = pattern_flag::TOKENS;
+        let vocabulary = pattern_flag::TOKENS;
         assert!(
-            !tokens.is_empty(),
+            !vocabulary.is_empty(),
             "the --pattern vocabulary must not be empty"
         );
-        let distinct: std::collections::HashSet<&str> = tokens.iter().copied().collect();
+        let distinct: std::collections::HashSet<&str> = vocabulary.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            tokens.len(),
-            "the --pattern vocabulary must not repeat a token; got {tokens:?}"
+            vocabulary.len(),
+            "the --pattern vocabulary must not repeat a token; got {vocabulary:?}"
         );
 
-        for &tok in tokens {
+        for &tok in vocabulary {
             let args = parse_args(&["--pattern".to_string(), tok.to_string()])
                 .unwrap_or_else(|e| panic!("--pattern {tok} must parse; got: {e}"));
             assert_eq!(
-                args.pattern.as_deref(),
-                Some(tok),
-                "--pattern {tok} must be stored as given"
+                tokens(&args.run_set),
+                [tok],
+                "--pattern {tok} must resolve to its own row"
             );
         }
 
-        let union = tokens.join(",");
+        let union = vocabulary.join(",");
         if let Err(e) = parse_args(&["--pattern".to_string(), union.clone()]) {
             panic!("the full union --pattern {union} must parse; got: {e}");
         }
@@ -1710,11 +1728,8 @@ mod tests {
             "DETECTORS must hold one row per --pattern token, in --help order"
         );
         for &token in pattern_flag::TOKENS {
-            let selected: Vec<&str> = selected_detectors(Some(token))
-                .map(|detector| detector.token)
-                .collect();
             assert_eq!(
-                selected,
+                tokens(&run_set(Some(token))),
                 [token],
                 "--pattern {token} must select exactly its own row"
             );
@@ -1725,11 +1740,8 @@ mod tests {
     /// the /audit skill, runs. The skill documents exactly these five.
     #[test]
     fn default_sweep_is_exactly_p1_p2_p5_ptodo_pdssentinel() {
-        let swept: Vec<&str> = selected_detectors(None)
-            .map(|detector| detector.token)
-            .collect();
         assert_eq!(
-            swept,
+            tokens(&RunSet::DefaultSweep),
             [
                 pattern_flag::P1,
                 pattern_flag::P2,
@@ -1756,6 +1768,19 @@ mod tests {
             err2.contains("empty --pattern token"),
             "leading comma must produce empty-token diagnostic; got: {err2}"
         );
+    }
+
+    /// A `--pattern` that names nothing is rejected, never resolved to an
+    /// empty `RunSet::Named` (which would dispatch no detector and exit 0).
+    #[test]
+    fn parse_args_pattern_naming_no_token_is_rejected() {
+        for blank in ["", " ", ",", " , "] {
+            let err = unwrap_err(parse_args(&["--pattern".to_string(), blank.to_string()]));
+            assert!(
+                err.contains("empty --pattern token"),
+                "--pattern {blank:?} must be rejected as an empty token; got: {err}"
+            );
+        }
     }
 
     /// needs_jcodemunch must route comma-separated patterns correctly:
@@ -1809,9 +1834,8 @@ mod tests {
     /// The opt-in detectors PDEAD/PUNTESTED must be enabled when their token
     /// appears anywhere in a comma-separated `--pattern`, and stay off when
     /// absent or when no `--pattern` is given (they are not part of the default
-    /// sweep). This directly exercises the `is_some_and(pattern_selects(..))`
-    /// routing that replaced the old `== Some("PDEAD")` exact-equality, which a
-    /// whole-string comparison would have broken for any multi-token list.
+    /// sweep). Selection is by named row, not by comparing the whole value to
+    /// one token, which would break for any multi-token list.
     #[test]
     fn opt_in_detectors_selected_via_comma_list() {
         // PDEAD reached as a non-leading token in a comma list.
@@ -1850,7 +1874,7 @@ mod tests {
     // PTODO CLI-wiring tests (step-13 RED / step-14 GREEN)
     //
     // PTODO is the structural TODO-tracking lane (PRD task α). Unlike
-    // PDEAD/PUNTESTED/PLAYER it is *structural* — it reads the working tree
+    // PDEAD/PUNTESTED it is *structural* — it reads the working tree
     // via ls_files + fs and never contacts jcodemunch — so needs_jcodemunch
     // must stay false for it. Like the other non-default detectors it is
     // opt-in only (excluded from the default all-detector sweep; ε owns
@@ -1862,9 +1886,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PTODO".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PTODO must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PTODO"),
-            "parsed pattern must be Some(\"PTODO\")"
+            tokens(&args.run_set),
+            [pattern_flag::PTODO],
+            "parsed run set must be exactly PTODO"
         );
     }
 
@@ -1912,7 +1936,7 @@ mod tests {
     //
     // PDSSENTINEL is the ds-sentinel reintroduction guard (task #4650).
     // Like PTODO it is *structural* — reads the working tree via ls_files + fs,
-    // never contacts jcodemunch. Unlike opt-in PDEAD/PUNTESTED/PLAYER, it
+    // never contacts jcodemunch. Unlike opt-in PDEAD/PUNTESTED, it
     // is part of the default all-detector sweep, like PTODO.
     // -------------------------------------------------------------------
 
@@ -1922,9 +1946,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDSSENTINEL".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDSSENTINEL must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDSSENTINEL"),
-            "parsed pattern must be Some(\"PDSSENTINEL\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDSSENTINEL],
+            "parsed run set must be exactly PDSSENTINEL"
         );
     }
 
@@ -1994,9 +2018,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDOCCOVER".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDOCCOVER must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDOCCOVER"),
-            "parsed pattern must be Some(\"PDOCCOVER\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDOCCOVER],
+            "parsed run set must be exactly PDOCCOVER"
         );
     }
 
@@ -2072,7 +2096,7 @@ mod tests {
     //
     // PDIAG is the INV-SF-6 codes-mandatory ratchet. Like PTODO/PDSSENTINEL/
     // PDOCCOVER it is *structural* — `ls_files` enumeration plus working-tree
-    // reads, no jcodemunch and no task DB. Like PDEAD/PUNTESTED/PLAYER/
+    // reads, no jcodemunch and no task DB. Like PDEAD/PUNTESTED/
     // PDOCCOVER it is opt-in (its verdicts are High and feed the exit code);
     // that half is covered end-to-end by `tests/cli.rs::
     // pdiag_does_not_join_the_default_all_detector_sweep`. What is pinned HERE
@@ -2080,23 +2104,23 @@ mod tests {
     // the arg token, and the offline posture.
     // -------------------------------------------------------------------
 
-    /// `--pattern PDIAG` must be accepted and stored — including as a
-    /// NON-LEADING comma token, which is the shape `pattern_selects` exists to
-    /// handle and the one a naive `starts_with` would get wrong.
+    /// `--pattern PDIAG` must be accepted and resolved — including as a
+    /// NON-LEADING comma token, the shape a naive `starts_with` would get
+    /// wrong.
     #[test]
     fn parse_args_accepts_pdiag_pattern() {
         let args = parse_args(&["--pattern".to_string(), "PDIAG".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDIAG must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDIAG"),
-            "parsed pattern must be Some(\"PDIAG\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDIAG],
+            "parsed run set must be exactly PDIAG"
         );
 
         let unioned = parse_args(&["--pattern".to_string(), "P1,PDIAG".to_string()])
             .unwrap_or_else(|e| panic!("--pattern P1,PDIAG must parse successfully; got: {e}"));
         assert!(
-            selects(pattern_flag::PDIAG, unioned.pattern.as_deref()),
+            tokens(&unioned.run_set).contains(&pattern_flag::PDIAG),
             "PDIAG must activate as a trailing comma token in a union pattern"
         );
         assert!(
@@ -2137,9 +2161,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PDCHECK".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PDCHECK must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PDCHECK"),
-            "parsed pattern must be Some(\"PDCHECK\")"
+            tokens(&args.run_set),
+            [pattern_flag::PDCHECK],
+            "parsed run set must be exactly PDCHECK"
         );
     }
 
@@ -2149,12 +2173,9 @@ mod tests {
     fn parse_args_accepts_pdcheck_in_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,PDCHECK".to_string()])
             .expect("--pattern P1,PDCHECK must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"PDCHECK"), "tokens must contain PDCHECK; got: {tokens:?}");
-        assert!(
-            selects(pattern_flag::PDCHECK, Some("P1,PDCHECK")),
-            "P1,PDCHECK must enable PDCHECK"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PDCHECK]
         );
     }
 
@@ -2230,9 +2251,9 @@ mod tests {
         let args = parse_args(&["--pattern".to_string(), "PCITE".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PCITE must parse successfully; got: {e}"));
         assert_eq!(
-            args.pattern.as_deref(),
-            Some("PCITE"),
-            "parsed pattern must be Some(\"PCITE\")"
+            tokens(&args.run_set),
+            [pattern_flag::PCITE],
+            "parsed run set must be exactly PCITE"
         );
     }
 
@@ -2240,12 +2261,9 @@ mod tests {
     fn parse_args_accepts_pcite_in_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,PCITE".to_string()])
             .expect("--pattern P1,PCITE must parse successfully");
-        let val = args.pattern.as_deref().expect("pattern must be Some");
-        let tokens: Vec<&str> = val.split(',').map(str::trim).collect();
-        assert!(tokens.contains(&"PCITE"), "tokens must contain PCITE; got: {tokens:?}");
-        assert!(
-            selects(pattern_flag::PCITE, Some("P1,PCITE")),
-            "P1,PCITE must enable PCITE"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PCITE]
         );
     }
 
@@ -2312,14 +2330,13 @@ mod tests {
     fn parse_args_accepts_pprdstatus_pattern() {
         let args = parse_args(&["--pattern".to_string(), "PPRDSTATUS".to_string()])
             .unwrap_or_else(|e| panic!("--pattern PPRDSTATUS must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some(pattern_flag::PPRDSTATUS));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::PPRDSTATUS]);
 
         let args = parse_args(&["--pattern".to_string(), "P1,PPRDSTATUS".to_string()])
             .unwrap_or_else(|e| panic!("--pattern P1,PPRDSTATUS must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some("P1,PPRDSTATUS"));
-        assert!(
-            selects(pattern_flag::PPRDSTATUS, Some("P1,PPRDSTATUS")),
-            "P1,PPRDSTATUS must enable PPRDSTATUS"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::PPRDSTATUS]
         );
     }
 
@@ -2419,14 +2436,13 @@ mod tests {
     fn parse_args_accepts_poldcore_pattern() {
         let args = parse_args(&["--pattern".to_string(), "POLDCORE".to_string()])
             .unwrap_or_else(|e| panic!("--pattern POLDCORE must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some(pattern_flag::POLDCORE));
+        assert_eq!(tokens(&args.run_set), [pattern_flag::POLDCORE]);
 
         let args = parse_args(&["--pattern".to_string(), "P1,POLDCORE".to_string()])
             .unwrap_or_else(|e| panic!("--pattern P1,POLDCORE must parse successfully; got: {e}"));
-        assert_eq!(args.pattern.as_deref(), Some("P1,POLDCORE"));
-        assert!(
-            selects(pattern_flag::POLDCORE, Some("P1,POLDCORE")),
-            "P1,POLDCORE must enable POLDCORE"
+        assert_eq!(
+            tokens(&args.run_set),
+            [pattern_flag::P1, pattern_flag::POLDCORE]
         );
     }
 
@@ -2568,7 +2584,7 @@ mod tests {
         }
 
         fn run(pattern: &str, ctx: &AuditContext<'_>) -> Vec<Finding> {
-            dispatch(selected_detectors(Some(pattern)), ctx, false, None)
+            dispatch(run_set(Some(pattern)).detectors(), ctx, false, None)
                 .expect("no --require-tasks-db refusal")
         }
 

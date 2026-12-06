@@ -65,9 +65,9 @@ fixture is Rust-coupled, so it is registered in `scripts/verify.sh`'s
             "expected": {
                 "observation": "present" | "absent",
                 "match": {                       // only the keys the kind reads
-                    "exit_code": <int>,          // check only
-                    "stderr_contains": "<str>",  // check, ir
-                    "stdout_contains": "<str>",  // check only
+                    "exit_code": <int>,          // check only; an int, not a bool
+                    "stderr_contains": "<str>",  // check, ir; a non-empty string
+                    "stdout_contains": "<str>",  // check only; a non-empty string
 
                     // value kind ONLY — required there, rejected elsewhere
                     "stdout_value": {
@@ -102,12 +102,19 @@ those rules; the code's docstrings point here, and its per-kind key table is
    Without a signature, exit 0 reads ABSENT and any error INDETERMINATE, so the
    probe can never pass. An `ir` probe expecting `absent` needs none: a clean
    exit is its claim.
+5. **Every `match` key present has the type its observation compares:**
+   `exit_code` an integer (not a bool, a string or a float), `stderr_contains` /
+   `stdout_contains` a non-empty string. A list is not a signature, so name the
+   single most specific substring (e.g. the error code). A string `exit_code`
+   never equals the exit status, a bool passes for 0 or 1, a non-string
+   signature crashes the run, and an empty one is in every output.
 
 A `grammar` probe's `match` is `{}`: its observation is determined by exit code
 alone. A `value` probe has a mandatory predicate — see
 [`match` predicate semantics](#match-predicate-semantics). Rules 1–3 are PRD
 `docs/prds/v0_6/prd-probe-gate-typed-outcomes.md` §5.3; rule 4 is the `ir`
-counterpart of rule 3.
+counterpart of rule 3; rule 5 is the same PRD's D4 / §7 type rules (R14 M8,
+task #9376).
 
 ## Probe kinds
 

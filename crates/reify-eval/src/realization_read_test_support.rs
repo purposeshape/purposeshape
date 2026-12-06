@@ -1,8 +1,7 @@
-//! Shared test fixtures for realization-read γ tests.
-//!
-//! Three helpers that were verbatim-duplicated in `realization_read_gamma` and
-//! `realization_content::tests` live here so a future `RealizationNodeData`-
-//! field or kernel-injection-seam change updates exactly one place.
+//! Test fixtures for the γ projection's unit tests in
+//! `realization_content::tests`: a single-kernel engine, the canonical
+//! tet/hex/wedge volume meshes, and a seeder that plants a kernel-backed
+//! realization directly in the engine's private state.
 //!
 //! This module is declared `#[cfg(test)]` in `lib.rs`; all items are
 //! `pub(crate)` so sibling test modules can import them.

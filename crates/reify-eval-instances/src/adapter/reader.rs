@@ -17,7 +17,7 @@ use reify_expr::{CellRead, PendingReader};
 use reify_ir::Value;
 
 use super::state_tests::DeterminedReads;
-use crate::declarations::{INSTANCE, WRITER};
+use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
 use crate::step_map;
 
@@ -89,23 +89,26 @@ impl PendingReader for Reader<'_> {
     }
 }
 
-/// The core ref `reference` reads: its root's binding, then one member step
+/// The core ref `reference` reads: its root's binding, then one core step
 /// per path step, a `let` written in a sub's braces being `/braces` and
 /// its name; or the part of it no kind builds yet. A `present` read reads
-/// the same ref as a value read of its path.
+/// the same ref as a value read of its path; a structural query reads the
+/// list it names below that ref.
 ///
-/// A unit's reference holds only member, element, open and braces steps
-/// (reify-eval-source's reference walk), and a braces step only before a
-/// member's; any other step is a broken table.
+/// A unit's reference holds only member, element, count, open and braces
+/// steps (reify-eval-source's reference walk), and a braces step only
+/// before a member's, and may end in `/as-value`, a value read of an
+/// instance or a collection; any other step is a broken table.
 fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
-    match &reference.read {
-        ReferenceRead::Value | ReferenceRead::Presence => {}
-        ReferenceRead::Query(_) => return Err(Unbuilt::StructuralQuery),
-        ReferenceRead::ArgumentUnknown { .. } => return Err(Unbuilt::ArgumentUnknown),
-    }
+    let query = match &reference.read {
+        ReferenceRead::Value | ReferenceRead::Presence => None,
+        ReferenceRead::Query(query) => Some(*query),
+        ReferenceRead::ArgumentUnknown { .. } => return Err(Unbuilt::Unknown),
+    };
     let binding = match reference.root {
         ReferenceRoot::Instance => INSTANCE,
         ReferenceRoot::Writer => WRITER,
+        ReferenceRoot::Element => ELEMENT,
         ReferenceRoot::Binder(_) => return Err(Unbuilt::ReadThroughBinder),
     };
     let mut at = Ref::binding(binding);
@@ -114,6 +117,8 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
         rest = after;
         at = at.step(match step {
             PathStep::Member(name) => step_map::member(name),
+            PathStep::Element(element) => step_map::element(element),
+            PathStep::Count(collection) => step_map::count(collection),
             PathStep::Braces => {
                 let Some((PathStep::Member(name), after)) = rest.split_first() else {
                     panic!(
@@ -125,26 +130,27 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
                 rest = after;
                 step_map::braces_member(name)
             }
-            PathStep::Element(_) => return Err(Unbuilt::ElementStep),
             PathStep::Open(_) => return Err(Unbuilt::OpeningAValue),
+            PathStep::AsValue => step_map::as_value(),
             PathStep::Summary
-            | PathStep::AsValue
             | PathStep::Defs(_)
             | PathStep::Constraint(_)
             | PathStep::Purpose(_)
             | PathStep::Arguments
             | PathStep::Guard(_)
-            | PathStep::Count(_)
             | PathStep::At(_)
             | PathStep::Auto(_)
             | PathStep::MadeList
             | PathStep::Made(_)
             | PathStep::Problem
             | PathStep::Solves => panic!(
-                "a unit's reference holds only member, element, open and braces steps, \
-                 not {step:?}"
+                "a unit's reference holds only member, element, count, open, braces and \
+                 as-value steps, not {step:?}"
             ),
         });
     }
-    Ok(at)
+    Ok(match query {
+        Some(query) => at.step(step_map::structural_query(query)),
+        None => at,
+    })
 }

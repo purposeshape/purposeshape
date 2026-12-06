@@ -105,7 +105,9 @@ pub use prelude_context::PreludeContext;
 #[doc(hidden)]
 pub use scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope, SubClusterEntry};
 #[doc(hidden)]
-pub use source_unit::{SourceUnitNames, SourceUnitSpec, compile_source_unit};
+pub use source_unit::{
+    ElementBinder, ElementStanding, SourceUnitNames, SourceUnitSpec, compile_source_unit,
+};
 #[doc(hidden)]
 pub use source_unit_tables::{
     CompiledSourceUnit, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, MissingMember,
@@ -124,6 +126,7 @@ pub(crate) use annotations::*;
 pub(crate) use arg_check::*;
 pub(crate) use conformance::*;
 pub(crate) use connect::*;
+#[allow(unused_imports)]
 pub(crate) use entity::*;
 pub(crate) use expr::*;
 pub(crate) use flexure_signatures::*;
@@ -132,10 +135,14 @@ pub(crate) use forall_elaborate::*;
 #[allow(unused_imports)]
 pub(crate) use functions::*;
 pub(crate) use geometry::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_boolean::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_curve::*;
 pub(crate) use geometry_list::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_modify::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_transform::*;
 pub(crate) use guards::*;
 pub(crate) use ice::*;
@@ -145,6 +152,7 @@ pub(crate) use math_signatures::*;
 pub(crate) use orientation_signatures::*;
 #[allow(unused_imports)]
 pub(crate) use termination::*;
+#[allow(unused_imports)]
 pub(crate) use trait_requirements::*;
 #[allow(unused_imports)]
 pub(crate) use traits::*;

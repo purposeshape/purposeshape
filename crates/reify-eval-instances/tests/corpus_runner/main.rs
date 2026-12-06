@@ -5,6 +5,7 @@
 
 mod answer_check;
 mod bookkeeping;
+mod children_limit;
 mod compile_step;
 mod corpus_tree;
 mod declared_roots;
@@ -19,6 +20,7 @@ mod member_table_coverage;
 mod needs;
 mod parse_check;
 mod path_text;
+mod problem_scenarios;
 mod ready;
 mod seeded;
 mod two_places;

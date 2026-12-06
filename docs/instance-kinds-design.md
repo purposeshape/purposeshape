@@ -198,7 +198,7 @@ Leo ruled, of a sub and a value: "let and sub should behave the same way (in how
 - `param t : Length = auto` written in `Plate` belongs to each `Plate` instance.
 - `sub a : Beam { len = auto }` written in `Asm` belongs to the `Asm` instance. `Beam`'s own constraints on `len` are inside that `Asm` instance, so they bear on it.
 
-**"Bears on" follows every chain of reads.** A constraint inside the owner bears on the unknown if its verdict depends on the unknown's value through any chain: through a cell, through an argument into a child, through a child's own solve. It makes no difference how the instance holding the constraint came to exist: a sub, a level of a recursion, a collection element, a constructor call written inline, or one reached through a function.
+**"Bears on" follows every chain of reads.** A constraint inside the owner bears on the unknown if its verdict depends on the unknown's value through any chain: through a cell, through an argument into a child, through a child's own solve. It makes no difference how the instance holding the constraint came to exist: a sub, a level of a recursion, a collection element, a constructor call written inline, or one reached through a function. One exception: an instance that an argument's expression makes is not inside the instance that receives the argument. An argument is its writer's, so what its expression makes belongs to the instance whose definition's text contains it, wherever its path lies, and its constraints bear on that instance's unknowns, never on the receiver's. Leo ruled so on 2026-12-01 (question Q-I3; contract section 8 and Part C).
 
 **The meaning, as far as constraints go.** Each instance chooses its own unknowns from the constraints inside it, given its arguments. Its parent sees only the result, as a function of what the parent passes in. How the solve design computes that is its choice: an inner solve under each outer trial, or one solve that keeps the two sets of constraints apart. The answers must be the same.
 
@@ -239,7 +239,15 @@ Of 209 uses of `auto` in the tracked `.ri` files, none is in a constructor argum
 
 ### 6.4 What this design gives the solve design, and what it asks of it
 
-**What is available without evaluating anything.** **Amended 2026-11-26:** this list was written before the ruling on a sub's braces; the PRD's section 5.6, item 5, restates it.
+**What is available without evaluating anything.** **Amended 2026-11-26:** this list was written before the ruling on a sub's braces; the PRD's section 5.6, item 5, restates it, and the list below is that restatement. Each instance's fixed child `problem` returns it for that instance (built by #10654):
+
+- its unknowns, each with the guards it is present under;
+- which of its `auto` parameters the use gives, and under which guards;
+- its constraints, those written in its braces included;
+- its objectives;
+- what its constraints can read from outside, through any chain of its own cells: which of its arguments, and which names of the scope that wrote its braces.
+
+Beside it:
 
 - Every definition's member table. The unknowns a definition declares are in it, with their guards.
 - Which members are applied purposes. Their constraints are checked and are never part of a solve's problem (Part 10).

@@ -11,7 +11,11 @@ use reify_core::{DefinitionName, InstancePath};
 use reify_eval_core::Snapshot;
 use reify_eval_source::DefinitionList;
 
-pub use answer::{AnswerFailure, GroupCounts, HostAnswer, SummaryAnswer, Totals, VerdictAnswer};
+pub use answer::{
+    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, GroupCounts, HostAnswer,
+    KeyedChildAnswer, ObjectiveAnswer, OutsideReadsAnswer, ProblemAnswer, SummaryAnswer, Totals,
+    UnknownAnswer, VerdictAnswer,
+};
 pub use body_runs::BodyRuns;
 pub use demand::DemandError;
 
@@ -37,6 +41,9 @@ pub struct Settings {
     /// How many steps below its root a path may reach; a deeper one fails
     /// `limit`.
     pub path_depth: Option<u32>,
+    /// How many children a node's value may declare; a node whose value
+    /// declares more fails `limit`, and so does every path below it.
+    pub children_per_node: Option<u32>,
 }
 
 impl Host {

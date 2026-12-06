@@ -33,16 +33,19 @@ pub struct AppState {
     pub initial_file: Mutex<Option<std::path::PathBuf>>,
     /// In-flight FEA solve cancellation handle.
     ///
-    /// Published by the engine-side dispatch wiring (follow-on task) when a
-    /// `solve_elastic_static` dispatch starts; cleared on completion.  The
-    /// `cancel_solve` Tauri command reads this slot, calls `.cancel()` if
+    /// Written by [`PendingSolveCancelSink`], which the GUI's Tauri setup hook
+    /// installs on the engine session: `EngineSession::with_solve_slot`
+    /// publishes a fresh handle before every engine check it wraps (every
+    /// mutating entry point) and clears the slot when that check finishes.
+    /// The `cancel_solve` Tauri command reads this slot, calls `.cancel()` if
     /// present, and clears the slot.  A `None` value means no solve is
     /// currently running.
     ///
     /// Design: the engine mutex is held for the duration of a solve, so we
     /// cannot reach the `CancellationHandle` through `AppState::engine` without
-    /// deadlocking.  Publishing a clone here (the same pattern used by
-    /// `cancellation_compute_dispatch.rs:124-127`) sidesteps the lock order
+    /// deadlocking.  Publishing a clone here (which is what
+    /// `EngineSession::with_solve_slot` does through
+    /// `PendingSolveCancelSink::solve_started`) sidesteps the lock order
     /// issue.  PRD §11 Q2 / compute-node-contract §2 SLA.
     ///
     /// # Stale-handle invariant
@@ -51,7 +54,9 @@ pub struct AppState {
     /// handle.  If the producer fails to clear the slot on solve completion
     /// (early-return, panic, or oversight), a stale handle lingers: the next
     /// `cancel_solve` call will fire `.cancel()` on a completed run (no
-    /// effect), and the following solve will inherit the stale cancelled flag.
+    /// effect).  The next solve is unaffected: `with_solve_slot` mints a fresh
+    /// handle for every check, and `PendingSolveCancelSink::solve_started`
+    /// overwrites a stale entry (logging a warning).
     ///
     /// The engine-side publisher **must** `debug_assert!(slot.lock().unwrap().is_none())`
     /// before inserting a new handle.  `cancel_solve_impl` always clears the
@@ -363,8 +368,8 @@ fn refuse_unless_entry_file(engine: &Mutex<EngineSession>, path: &str) -> Result
 /// a second acquisition, after `with_engine_lock` has converted the panic to `Err`.
 ///
 /// Every GUI writer is serialized by the `EvalQueue`'s single drainer; the
-/// REIFY_DEBUG debug server is still a concurrent writer
-/// (tkt_0RV0J0HK8TK4WRS6YJVYEFP93C), which the in-lock recording covers too.
+/// REIFY_DEBUG debug server is still a concurrent writer, which the in-lock
+/// recording covers too; routing it through the `EvalQueue` is owned by #8954.
 fn reload_recording_failure(
     engine: &Mutex<EngineSession>,
     path: &str,
@@ -1092,10 +1097,7 @@ pub fn open_file_evaluation(
 /// resolve where the frontend reads it — at `build_gui_state`, against the session's
 /// canonical `file_path` — which changes `files[].path` for every `get_initial_state`
 /// consumer (including the live-edit `file_key` join in `build_files_with_live_edit`)
-/// and is therefore out of scope here. Filed as a follow-up under ticket
-/// `tkt_0RSMMJKNAYC6YCYNNNA86P9AYQ`, not as a tracked-pattern comment, since the
-/// curator assigns the task id asynchronously and a cite must resolve to a live task
-/// to be valid.
+/// and is therefore out of scope here; owned by #6257.
 ///
 /// `path` MUST already be canonical — [`resolve_initial_file_path`] is the argv
 /// string → canonical `PathBuf` step and stays the caller's responsibility, and

@@ -17,7 +17,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reference_table::{
-    InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
+    ElementOf, InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
 };
 
 /// The version of the built-in code a unit's operators and built-in
@@ -276,9 +276,10 @@ struct Conformer<'m> {
 }
 
 impl<'m> InstanceReads<'m> {
-    /// The reads of a unit whose roots are `roots`: each reference with no steps
-    /// that reads the value of the instance the unit is about, or in a sub's
-    /// braces of the writer. Their ids are local to the unit already.
+    /// The reads of a unit whose roots are `roots`: each reference that reads
+    /// the value of the instance the unit is about, or in a sub's braces of
+    /// the writer, its one step `/as-value`. Their ids are local to the unit
+    /// already.
     fn of_unit(
         references: &ReferenceTable,
         roots: &Roots<'_>,
@@ -287,12 +288,17 @@ impl<'m> InstanceReads<'m> {
         let reads = references
             .iter()
             .filter(|reference| {
-                reference.steps.is_empty() && matches!(reference.read, ReferenceRead::Value)
+                reference.steps == [PathStep::AsValue]
+                    && matches!(reference.read, ReferenceRead::Value)
             })
             .filter_map(|reference| {
                 let definition = match &reference.root {
                     ReferenceRoot::Instance => roots.instance,
                     ReferenceRoot::Writer => roots.writer?,
+                    ReferenceRoot::Element => match roots.element? {
+                        ElementOf::Instance(definition) => definition,
+                        ElementOf::Value(_) => return None,
+                    },
                     ReferenceRoot::Binder(_) => return None,
                 };
                 Some((reference.id.clone(), template_of(definition, modules)))
@@ -445,6 +451,7 @@ fn root_content(root: &ReferenceRoot) -> ContentHash {
         ReferenceRoot::Instance => ContentHash::of_u64(0),
         ReferenceRoot::Writer => ContentHash::of_u64(1),
         ReferenceRoot::Binder(id) => ContentHash::of_u64(2).combine(id_content(id)),
+        ReferenceRoot::Element => ContentHash::of_u64(3),
     }
 }
 

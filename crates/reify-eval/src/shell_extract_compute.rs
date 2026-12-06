@@ -711,17 +711,10 @@ pub fn shell_extract_compute_fn(
 
 /// Register the `"shell-extract::extract"` trampoline with `engine`.
 ///
-/// Called by binary entry points (CLI, GUI, test harnesses) that wish to
-/// enable the shell-extract pipeline. Panics if `"shell-extract::extract"` is
-/// already registered (PRD §4 hard-error contract, propagated from
-/// `Engine::register_compute_fn`).
-///
-/// # Design note
-///
-/// This is a stand-alone `pub fn` rather than a generic aggregator because no
-/// workspace-wide `register_compute_fns` function exists today (PRD §4 and
-/// γ design decision). Future task ι (end-to-end smoke binary) is the natural
-/// point to introduce an aggregator if needed.
+/// Production engines get it through [`Engine::register_production_compute_fns`],
+/// the canonical registration bundler. Tests that need only this target call it
+/// directly. Panics if `"shell-extract::extract"` is already registered (PRD §4
+/// hard-error contract, propagated from `Engine::register_compute_fn`).
 pub fn register_shell_extract_compute_fns(engine: &mut Engine) {
     engine.register_compute_fn(
         "shell-extract::extract",

@@ -224,9 +224,21 @@ fn point_quantity_slot_rejects_dimensionless_arg() {
 }
 
 #[test]
-fn point_accepts_numeric_placeholder() {
-    Probe::new("point_int", "Point3<Length>", "5").assert_verdict(SILENT);
-    Probe::new("point_scalar", "Point3<Length>", "5kg").assert_verdict(SILENT);
+fn point_rejects_scalar_args() {
+    Probe::new("point_int", "Point3<Length>", "5").assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Int' but param 'm' requires type 'Point3<Scalar[m]>'",
+    )]);
+    Probe::new("point_scalar", "Point3<Length>", "5kg").assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Scalar[kg]' but param 'm' requires type 'Point3<Scalar[m]>'",
+    )]);
+    Probe::new("point_scalar_call", "Point3<Length>", "abs(-5kg)").assert_verdict_at_every_site(&[
+        (
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has type 'Scalar[kg]' but param 'm' requires type 'Point3<Scalar[m]>'",
+        ),
+    ]);
 }
 
 #[test]
@@ -239,8 +251,8 @@ fn matrix_quantity_slot_rejects_other_dimension() {
     .assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has quantity 'Scalar[m]' but param 'm' requires quantity \
-         'Scalar[m^2·kg]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise accepted \
-         at 'Matrix3x3<Scalar[m^2·kg]>'; only the quantity slot disagrees)",
+         'Scalar[m^2·kg·rad^-2]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise \
+         accepted at 'Matrix3x3<Scalar[m^2·kg·rad^-2]>'; only the quantity slot disagrees)",
     )]);
 }
 

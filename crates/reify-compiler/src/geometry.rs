@@ -26,7 +26,27 @@
 //! `every_geometry_slot_types_its_operand` for the behavioural tests that pin
 //! this policy.
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticLabel, Type};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, Value};
+
+use crate::arg_check::{
+    check_arg_count_at_least, check_arg_count_exact, check_arg_count_exact_form,
+    push_labeled_arg_count_error,
+};
+use crate::expr::compile_expr;
+use crate::geometry_boolean::compile_boolean_op;
+use crate::geometry_curve::compile_curve_op;
+use crate::geometry_modify::compile_modify_op;
+use crate::geometry_operand;
+use crate::geometry_transform::compile_transform_op;
+use crate::scope::CompilationScope;
+use crate::types::{
+    BooleanOp, CompiledConstraint, CompiledGeometryOp, GeomRef, ModifyKind, PatternKind,
+    PrimitiveKind, ProfileKind, SurfaceKind, SweepKind, TransformKind,
+};
+use crate::units::is_geometry_function;
 
 /// Returns `true` iff `expr` should be lowered as a geometry realization (a
 /// `GeomRef` or equivalent solid-geometry node) rather than as a plain value
@@ -182,6 +202,9 @@ pub(crate) fn is_selector_expr(
                 | "edges_by_curve_kind"
                 | "extremal_by_bbox"
                 | "extremal_by_centroid" => true,
+                // ── Edge-class sugar (task 5202) ────────────────────────────────────
+                "top_edges" | "bottom_edges" | "vertical_edges" | "concave_edges"
+                | "convex_edges" => true,
                 // ── Selector composition (recursive) ────────────────────────────────
                 // "union" and "difference" are also CSG names, so we recurse to check
                 // that at least one operand is itself a selector expr before committing.
@@ -2944,6 +2967,9 @@ pub(crate) fn unsupported_geometry_fn_message(name: &str) -> String {
 mod tests {
     use super::*;
 
+    use reify_core::{ContentHash, DiagnosticCode};
+    use reify_ir::CompiledFnBody;
+
     /// Test-only shim preserving [`compile_geometry_call`]'s pre-constraint-sink
     /// 8-argument signature: allocates a throwaway constraint sink and discards
     /// whatever the lowering synthesizes into it.
@@ -4889,6 +4915,12 @@ mod tests {
             ("edges_by_curve_kind", 2),
             ("extremal_by_bbox", 4),
             ("extremal_by_centroid", 4),
+            // Task 5202 edge-class sugar.
+            ("top_edges", 1),
+            ("bottom_edges", 1),
+            ("vertical_edges", 2),
+            ("concave_edges", 1),
+            ("convex_edges", 2),
         ] {
             let call = make_call_with_arity(name, arity);
             assert!(

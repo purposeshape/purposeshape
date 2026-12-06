@@ -34,7 +34,7 @@ fn scalar_ty(dim: DimensionVector) -> Type {
 }
 
 fn auto(name: &str, dim: DimensionVector) -> AutoParam {
-    AutoParam { id: cell(name), param_type: scalar_ty(dim), bounds: None, free: false }
+    AutoParam { id: cell(name), param_type: scalar_ty(dim), free: false }
 }
 
 fn aref(name: &str, dim: DimensionVector) -> CompiledExpr {
@@ -1057,9 +1057,10 @@ fn no_dependent_cells_leaves_the_records_exactly_as_the_non_clustered_path_produ
 //
 // Every test above passes `functions: &[]` and `dispatch: None`, so the
 // header's central reuse argument — that routing through
-// `crate::solver::ctx_with`, "the single place a `reify_expr::EvalContext` is
-// constructed in the solver", is what makes user functions and `@optimized`
-// compute dispatch work at the AD seam — was asserted nowhere.  An adapter
+// `crate::trial::ctx_with`, "the single place a `reify_expr::EvalContext` is
+// constructed for the solver layers and the `JacobianModel` seam", is what makes
+// user functions and `@optimized` compute dispatch work at the AD seam — was
+// asserted nowhere.  An adapter
 // wiring regression would have been caught one layer below the seam, in
 // reify-expr, or not at all.
 
