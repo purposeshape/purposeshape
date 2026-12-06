@@ -252,10 +252,11 @@ structure def LengthArguments {
 }
 ```
 
-**The dimensionless column is an authoring rule you uphold, not one the compiler enforces.** The
-gate runs in one direction only: a bare number in a length slot is rejected, but a unit in a
-dimensionless slot generally is not. Measured 2026-08-30: `scale(g, 2mm)` is accepted. Write a
-dimensionless argument bare because it is what you mean — nothing will tell you otherwise.
+**A `scale` factor and a pattern count are checked in both directions.** A unit on one (on each
+component of a per-axis `vec3` too) is rejected at eval as `DimensionedArgRejected`, so
+`scale(g, 2mm)` is an error rather than a scale by 0.002, and a count is a plain number. `nurbs`'
+degree, `n_points`, weights and knots are not checked yet (#9256): write them bare because that is
+what you mean.
 A `Direction`-typed argument is the exception: the four directional selectors, `angle`'s operands,
 `rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s normal,
 `offset_curve`'s and `linear_pattern`'s direction, `linear_pattern_2d`'s two directions and the

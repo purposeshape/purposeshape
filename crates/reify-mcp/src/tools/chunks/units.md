@@ -313,9 +313,11 @@ of `docs/prds/v0_6/check-diagnostic-truthfulness.md`.
   `reify check` EXITS 1 after its verdict line on a bare argument to the eval-checked
     constructors above, and 0 on its migration — PINNED at the CLI seam by
     crates/reify-cli/tests/harness_cli_check/cli_check_bare_length_exit.rs::check_exits_1_after_its_verdict_on_a_bare_eval_checked_length
-  a unit in a DIMENSIONLESS slot is not reported — UNPINNED, prose only. Measured 2026-08-30:
-    scale(g, 2mm) accepted.
-    Re-verify before relying on it.
+  a unit on a scale factor or a pattern count is rejected at eval — PINNED by
+    crates/reify-eval/tests/harness_geometry/dimensionless_positions_units_e2e.rs::dimensioned_scale_factor_drops_the_op_with_a_coded_error
+    crates/reify-eval/tests/harness_geometry/dimensionless_positions_units_e2e.rs::dimensioned_pattern_counts_drop_the_op_with_a_coded_error
+    crates/reify-cli/tests/harness_cli/cli_eval_dimensionless_positions.rs::eval_dimensioned_scale_factor_exits_1_naming_scale
+  a unit in a NURBS degree, point count, weight or knot is not reported (#9256) — UNPINNED, prose only.
   a vec3(..) in a DIRECTION-typed slot IS reported, dimensioned or not (direction-typing θ-b) —
     at check for the four directional selectors and arity-2 angle, PINNED by
     crates/reify-compiler/tests/harness_type_checking/selector_angle_direction_slot_tests.rs;
@@ -335,12 +337,12 @@ of `docs/prds/v0_6/check-diagnostic-truthfulness.md`.
 weights, knot values, polynomial degrees, `scale` factors and indices are dimensionless by
 construction, and putting a unit on one of them says something the author does not mean.
 
-That half is an **authoring rule you uphold, not one the compiler enforces** — the gate runs in one
-direction only. Measured 2026-08-30: `scale(g, 2mm)` is accepted. So a unit in a dimensionless
-slot will not be reported; write these bare because it is what you mean, not because you will be
-told.
+Counts and `scale` factors are **checked in both directions**: a unit on one is rejected at eval,
+`DimensionedArgRejected`, so `scale(g, 2mm)` is an error rather than a scale by 0.002. NURBS
+weights, knots, degrees and point counts are not checked yet (#9256); write them bare because it
+is what you mean.
 
-A direction is not in that half. It is a typed `Direction`, written `dir(x, y, z)` with bare
+A direction is not one of these slots. It is a typed `Direction`, written `dir(x, y, z)` with bare
 components, and both directions of the rule are enforced for it. The four directional selectors,
 `angle`'s operands, `rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s
 normal, `offset_curve`'s and `linear_pattern`'s direction, `linear_pattern_2d`'s two directions and

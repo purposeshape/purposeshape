@@ -106,8 +106,9 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
   separate class (2π rad/cycle; no `cycle` unit). → `angle_crossings.ri`
 - **Why a part came out 1000x too big — what units geometry arguments take**: every
   length-semantic argument carries one (`box(20mm, 20mm, 10mm)`, never `box(20, 20, 10)`;
-  bare `0` is not exempt), while `scale` factors and counts stay bare. A direction is a
-  `dir(x, y, z)`: its components are bare, and a dimensioned one is rejected.
+  bare `0` is not exempt), while `scale` factors and counts stay bare (a unit on one is
+  rejected too, so the units gate runs both ways). A direction is a `dir(x, y, z)`: its
+  components are bare, and a dimensioned one is rejected.
   → `dimensioned_arguments.ri`
 - **Give a material its stiffness or density, set a speed or acceleration limit, write a
   `param` default — and why a plain number is not accepted there**: the slot takes a unit of
