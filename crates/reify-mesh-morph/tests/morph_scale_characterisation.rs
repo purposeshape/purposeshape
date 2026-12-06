@@ -211,7 +211,7 @@ fn bracket_fixture_reaches_the_10k_and_100k_tet_calibration_scales() {
 /// merely at the cheap one.
 ///
 /// The primary assertion target is `Mesh::validate` (in
-/// `crates/reify-ir/src/geometry.rs`; cited by symbol rather than by line,
+/// `crates/reify-ir/src/geometry/mesh.rs`; cited by symbol rather than by line,
 /// which goes stale silently in a 4000-line file): it is
 /// precisely the producer-obligation set gmsh's preflight demands — finite,
 /// index-valid, non-degenerate, closed, and consistently wound on the

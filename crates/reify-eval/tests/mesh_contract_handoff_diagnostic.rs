@@ -111,7 +111,7 @@ impl reify_ir::GeometryKernel for CorruptTessellateKernel {
 /// occt-like tessellate kernel whose `tessellate` always returns a valid,
 /// closed, consistently outward-wound unit tetrahedron: V0=(0,0,0),
 /// V1=(1,0,0), V2=(0,1,0), V3=(0,0,1), faces (0,2,1),(0,1,3),(0,3,2),(1,2,3)
-/// — the same fixture as `reify_ir::geometry::tests::welded_tetra_mesh`,
+/// — the same fixture as `reify_ir::geometry::mesh::tests::welded_tetra_mesh`,
 /// satisfying every `Mesh::validate` obligation.
 ///
 /// Sourced from the shared [`reify_test_support::mocks::minimal_valid_mesh`]

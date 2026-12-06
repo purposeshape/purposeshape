@@ -366,7 +366,9 @@ fn manifold_from_reify_mesh_with_mode(
         match mode {
             // Fail closed (the default): front-run from_mesh_f64's generic
             // NotManifold with the structured contract diagnostic.
-            MeshContractMode::Enforce => return Err(violation.into_geometry_error("manifold")),
+            MeshContractMode::Enforce => {
+                return Err(GeometryError::from_mesh_violation("manifold", violation));
+            }
             // Break-glass (`REIFY_MESH_CONTRACT=warn`): the gate is bypassed
             // and the mesh falls through to from_mesh_f64 below, whose own
             // defensive rejection still applies — warn forfeits the structured
@@ -1877,7 +1879,7 @@ mod tests {
     /// a `Mesh::check_mesh_contract_welded`-wiring regression. Isolating the
     /// `MANIFOLD_INGEST_TOL` boundary claim from that upstream dependency
     /// would need a direct `Mesh::check_mesh_contract_welded(0.0, ..)` unit
-    /// assertion in `reify-ir` (`crates/reify-ir/src/geometry.rs`) — outside
+    /// assertion in `reify-ir` (`crates/reify-ir/src/geometry/mesh.rs`) — outside
     /// this task's locked scope (`kernel.rs` only), so noted here rather than
     /// added blind.
     #[test]

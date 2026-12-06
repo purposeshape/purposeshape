@@ -4,7 +4,7 @@
 /// Parses the exported triangle count directly from a binary STL byte
 /// buffer's fixed-width header field: 80-byte header + `u32` triangle count
 /// (bytes 80..84, little-endian) + 50 bytes/triangle. `write_stl_binary`
-/// (reify-ir/src/geometry.rs) is the sole `Stl` writer in every kernel
+/// (reify-ir/src/geometry/export.rs) is the sole `Stl` writer in every kernel
 /// (occt/manifold) — including multi-body compound exports — so this header
 /// field is authoritative for any bytes produced by
 /// `engine.build(_, ExportFormat::Stl)`. Returns `0` if `data` is shorter
@@ -22,7 +22,7 @@ pub(crate) fn stl_triangle_count(data: &[u8]) -> usize {
 
 /// Parses the exported triangle count directly from `ThreeMF` bytes by
 /// counting `<triangle ` element occurrences in the raw archive. `write_3mf`
-/// (reify-ir/src/geometry.rs) pins every ZIP part to
+/// (reify-ir/src/geometry/export.rs) pins every ZIP part to
 /// `CompressionMethod::Stored`, specifically so the `3D/3dmodel.model` XML
 /// appears literally in `data` — its doc comment sanctions substring-counting
 /// `<triangle ` on raw bytes "without a zip reader", and

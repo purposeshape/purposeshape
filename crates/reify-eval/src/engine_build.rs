@@ -8644,9 +8644,11 @@ impl Engine {
                                             && let Err(violation) =
                                                 mesh.validate(per_stage_tol)
                                         {
-                                            let message = violation
-                                                .into_geometry_error(source_name)
-                                                .to_string();
+                                            let message = GeometryError::from_mesh_violation(
+                                                source_name,
+                                                violation,
+                                            )
+                                            .to_string();
                                             match mesh_contract_mode {
                                                 reify_ir::geometry::MeshContractMode::Enforce => {
                                                     conversion_error = Some(message);
