@@ -151,6 +151,40 @@ mod tests {
         }
     }
 
+    /// The complement of a leaf, read over the leaf's own operands, holds at
+    /// exactly the values where the leaf fails: below, at and above the bound.
+    #[test]
+    fn the_negated_leaf_holds_exactly_where_the_leaf_fails() {
+        let empty = reify_ir::ValueMap::new();
+        let ctx = crate::trial::ctx_with(&empty, &[], None);
+        let value_of = |expr: &CompiledExpr| reify_expr::eval_expr(expr, &ctx);
+        for op in [BinOp::Ge, BinOp::Gt, BinOp::Le, BinOp::Lt] {
+            for a in [1.0, 2.0, 3.0] {
+                let expr = cmp(op, real_lit(a), real_lit(2.0));
+                let (left, right) = operands(&expr);
+                let leaf = InequalityLeaf::of(&expr).expect("an order comparison is a leaf");
+                let (neg_op, neg_left, neg_right) = leaf.negated();
+                assert!(std::ptr::eq(neg_left, leaf.lesser), "{op:?}: lesser first");
+                assert!(std::ptr::eq(neg_right, leaf.greater), "{op:?}: greater second");
+
+                let holds = reify_expr::eval_comparison(op, &value_of(left), &value_of(right));
+                let negated = reify_expr::eval_comparison(
+                    neg_op,
+                    &value_of(neg_left),
+                    &value_of(neg_right),
+                );
+                let Some(Value::Bool(holds)) = holds else {
+                    panic!("{op:?} at a = {a}: a numeric comparison decides, got {holds:?}");
+                };
+                assert_eq!(
+                    negated,
+                    Some(Value::Bool(!holds)),
+                    "{op:?} at a = {a}: `{neg_op:?}` is its complement"
+                );
+            }
+        }
+    }
+
     #[test]
     fn non_order_expressions_are_not_inequality_leaves() {
         let a = || real_ref("a");
