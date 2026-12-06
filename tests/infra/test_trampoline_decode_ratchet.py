@@ -177,11 +177,14 @@ def decoded_param_row_id(structure_slug, param):
     return f"decoded-param-read-{structure_slug}-{param.replace('_', '-')}"
 
 
-# The rows a measured residual holds above 0: row id -> (baseline, lowered_by).
-# modal_ops.rs spells `damping` and `boundary_conditions` 2 times each as
-# ModalResult keys it writes. The row counts them rather than exempting the
-# file, so a ModalOptions read added there still reds it.
-MODAL_RESULT_KEY_WRITES = (2, "ζ #8693: the ModalResult builder takes modal_ops.rs's key writes")
+# The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
+# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` once
+# each, as the ModalResult keys build_modal_result writes: a permanent label, since
+# a builder names the declared field it writes, so the row holds at it. The row
+# counts the file rather than exempting it, so a ModalOptions read added there
+# still reds it.
+MODAL_RESULT_KEY_WRITES = (1, 1, "hold: build_modal_result's ModalResult key write; "
+                                 "ζ #8693 moved modal_ops.rs's two into it")
 DECODED_PARAM_RESIDUALS = {
     decoded_param_row_id("modal-options", "damping"): MODAL_RESULT_KEY_WRITES,
     decoded_param_row_id("modal-options", "boundary_conditions"): MODAL_RESULT_KEY_WRITES,
@@ -198,13 +201,13 @@ def decoded_param_read_row(production, row_id, param, lowered_by):
     """C1 inv 1: a declared param is read only by its decoder, in stdlib_inputs or,
     for Tensegrity, reify-stdlib's tensegrity_topology. `production` is
     reify-eval's production files outside stdlib_inputs."""
-    baseline, lowered_by = DECODED_PARAM_RESIDUALS.get(row_id, (0, lowered_by))
+    baseline, target, lowered_by = DECODED_PARAM_RESIDUALS.get(row_id, (0, 0, lowered_by))
     return rcr.Row(row_id=row_id,
                    construct=param_literal(param),
                    view=rcr.View.STARTS_IN_CODE,
                    paths=tuple(path for path in production
                                if not _is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()), ())),
-                   baseline=baseline, target=0, lowered_by=lowered_by)
+                   baseline=baseline, target=target, lowered_by=lowered_by)
 
 
 def decoded_param_rows(root):
@@ -240,8 +243,8 @@ def rows(root):
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
-                baseline=16, target=0,
-                lowered_by="ε #8690, ζ₀ #9287, ζ #8693, τ #9291 (R5 M5)"),
+                baseline=11, target=0,
+                lowered_by="ε #8690, τ #9291 (R5 M5); ζ₀ #9287 and ζ #8693 lowered it"),
         rcr.Row(row_id="registry-free-placeholder",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,

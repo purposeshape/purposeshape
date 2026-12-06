@@ -93,10 +93,16 @@ fn build_modal_result_writes_every_field() {
     let result = build_modal_result(parts);
     let fields = fields_of(&result, "ModalResult");
     assert_eq!(fields.get("modes"), Some(&Value::List(expected_modes)));
-    assert_eq!(fields.get("boundary_conditions"), Some(&boundary_conditions));
+    assert_eq!(
+        fields.get("boundary_conditions"),
+        Some(&boundary_conditions)
+    );
     assert_eq!(fields.get("damping"), Some(&damping));
     assert_eq!(fields.get("mass_matrix_norm"), Some(&Value::Real(1.5)));
-    assert_eq!(fields.get("stiffness_matrix_norm"), Some(&Value::Real(2.5e9)));
+    assert_eq!(
+        fields.get("stiffness_matrix_norm"),
+        Some(&Value::Real(2.5e9))
+    );
     assert_eq!(fields.get("topology"), Some(&Value::Undef));
 }
 
@@ -124,7 +130,11 @@ fn built_modal_results_write_exactly_the_declared_fields() {
         ("mechanism-shaped", mechanism_result_parts()),
     ] {
         let result = build_modal_result(parts);
-        assert_eq!(key_set_parity(registry, &result), Ok(()), "{shape} ModalResult");
+        assert_eq!(
+            key_set_parity(registry, &result),
+            Ok(()),
+            "{shape} ModalResult"
+        );
         let Some(Value::List(modes)) = fields_of(&result, "ModalResult").get("modes") else {
             panic!("{shape} ModalResult.modes must be a List");
         };
