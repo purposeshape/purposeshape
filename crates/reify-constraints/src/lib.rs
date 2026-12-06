@@ -30,7 +30,7 @@ pub mod trust_region;
 
 pub use classifier::ConstraintClassifier;
 pub use cpsat::{CpSatSolver, SolveAllResult};
-pub use decompose::{SubProblem, decompose_into_components};
+pub use decompose::SubProblem;
 pub use predicates::{
     centrality_gate, has_inequality_slack, objective_is_money, robustness_floor_applies,
     signed_term_contribution,

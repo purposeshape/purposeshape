@@ -193,10 +193,9 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     // LAYER 2 (task #5467 / PRD2 α): the CONSTRAINT side follows
     // `dependent_cells` too, so `constraint s == 10.0` over `let s = a + b`
     // couples `a` and `b` into one component instead of referencing no auto at
-    // all and being skipped. `_with_reads` is called directly with the map built
-    // once above — the 4-arg `decompose_into_components` wrapper would rebuild
-    // it, a second transitive walk on the solve hot path.
-    let components = crate::decompose::decompose_into_components_with_reads(
+    // all and being skipped. The map built once above is passed in, not
+    // rebuilt.
+    let components = crate::decompose::decompose_into_components(
         problem.into(),
         objective.as_ref(),
         &dependent_auto_reads,
@@ -261,7 +260,7 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
 /// practice: without it a `minimize` over a derived cell was reported dropped
 /// while the solver was consuming it (task #5417 step-18).
 ///
-/// Cost is one `decompose_into_components_with_reads` pass plus the transitive
+/// Cost is one `decompose_into_components` pass plus the transitive
 /// dependent-cell walk it needs — cheap relative to the solve it accompanies,
 /// and skipped entirely when the problem has no auto params.
 pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumption {
