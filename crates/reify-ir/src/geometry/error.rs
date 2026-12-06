@@ -84,6 +84,24 @@ impl fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
+impl GeometryError {
+    /// Attach the producing kernel's name to a kernel-agnostic
+    /// [`MeshContractViolation`], for the kernel-aware wiring sites (e.g. the
+    /// OCCT/Manifold ingest paths) that know which kernel produced the
+    /// offending mesh.
+    pub fn from_mesh_violation(
+        kernel: &'static str,
+        violation: MeshContractViolation,
+    ) -> GeometryError {
+        GeometryError::MeshContractViolation {
+            kernel,
+            invariant: violation.invariant,
+            counts: violation.counts,
+            witness: violation.witness,
+        }
+    }
+}
+
 /// Errors from export operations.
 #[derive(Debug, Clone)]
 pub enum ExportError {
@@ -163,22 +181,6 @@ impl GeometryError {
         match self {
             GeometryError::OperationFailed(msg) => msg,
             other => other.to_string(),
-        }
-    }
-
-    /// Attach the producing kernel's name to a kernel-agnostic
-    /// [`MeshContractViolation`], for the kernel-aware wiring sites (e.g. the
-    /// OCCT/Manifold ingest paths) that know which kernel produced the
-    /// offending mesh.
-    pub fn from_mesh_violation(
-        kernel: &'static str,
-        violation: MeshContractViolation,
-    ) -> GeometryError {
-        GeometryError::MeshContractViolation {
-            kernel,
-            invariant: violation.invariant,
-            counts: violation.counts,
-            witness: violation.witness,
         }
     }
 }
