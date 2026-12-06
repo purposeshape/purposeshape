@@ -764,6 +764,55 @@ mod tests {
     }
 
     #[test]
+    fn structured_detail_rejects_an_element_id_beyond_u32() {
+        use reify_compute_contract::{ElementId, FeaDetail};
+
+        // Hand-encoded block: an empty diagnostics list, then one
+        // Fea(ProblemElements) overlay carrying a single element id.
+        let entry_with_element_id = |id: u64| -> Vec<u8> {
+            let mut block: Vec<u8> = Vec::new();
+            block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
+            block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
+            block.extend_from_slice(&0u32.to_le_bytes()); // Fea
+            block.extend_from_slice(&1u32.to_le_bytes()); // ProblemElements
+            block.extend_from_slice(&1u64.to_le_bytes()); // one id
+            block.extend_from_slice(&id.to_le_bytes());
+            let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
+            bytes.extend_from_slice(&block);
+            make_sample_result()
+                .serialize_to_writer(&mut bytes)
+                .expect("serialize_to_writer into a Vec must not fail");
+            bytes
+        };
+
+        // Non-vacuity: the largest id that fits u32 decodes cleanly.
+        let valid = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_element_id(u64::from(u32::MAX)).as_slice(),
+        )
+        .expect("a well-formed block must decode");
+        assert_eq!(
+            valid.structured_detail,
+            vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(u32::MAX)],
+            })]
+        );
+
+        let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_element_id(u64::from(u32::MAX) + 1).as_slice(),
+        )
+        .expect_err("an element id beyond u32 must not decode");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidData,
+            "expected InvalidData (never a truncated element id), got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("4294967296"),
+            "the rejection must name the offending id, got: {err}"
+        );
+    }
+
+    #[test]
     fn with_diagnostics_round_trips_value_and_diagnostics() {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = tmp.path();
