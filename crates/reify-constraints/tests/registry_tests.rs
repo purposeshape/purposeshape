@@ -1231,12 +1231,7 @@ fn assert_balanced(ups: [bool; 6]) {
 /// The domain of the problem's single component — the non-vacuity check that
 /// a test really exercises the registry slot it names.
 fn sole_component_domain(problem: &ResolutionProblem) -> reify_ir::ConstraintDomain {
-    let components = reify_constraints::decompose_into_components(
-        &problem.auto_params,
-        &problem.constraints,
-        None,
-        &problem.dependent_cells,
-    );
+    let components = reify_constraints::decompose_problem(problem);
     assert_eq!(components.len(), 1, "expected exactly one component");
     components[0].domain
 }
@@ -1457,12 +1452,7 @@ fn registry_mixed_dimensional_and_geometric() {
     let x_id = vcid("M", "x");
     let y_id = vcid("M", "y");
 
-    let components = reify_constraints::decompose_into_components(
-        &problem.auto_params,
-        &problem.constraints,
-        None,
-        &problem.dependent_cells,
-    );
+    let components = reify_constraints::decompose_problem(&problem);
     let domains: std::collections::HashSet<reify_ir::ConstraintDomain> =
         components.iter().map(|c| c.domain).collect();
     assert_eq!(
