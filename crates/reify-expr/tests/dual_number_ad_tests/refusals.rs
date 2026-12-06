@@ -12,7 +12,7 @@
 //! construct responsible, which η turns into a tier-2 refusal instead of
 //! stalling on a gradient it has no reason to trust.
 
-use reify_core::DimensionVector;
+use reify_core::{DimensionVector, ValueCellId};
 use reify_expr::{EvalContext, NonDifferentiable, eval_expr};
 use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
 use reify_test_support::builders::expr::{binop, conditional_expr, literal};
@@ -437,17 +437,7 @@ fn a_conditional_on_an_undef_comparison_refuses_rather_than_returning_a_row() {
     // conditional descends a branch and hands η a FINITE gradient row for a
     // residual whose actual cost is `Undef` — a step along a direction the
     // value path cannot even evaluate.
-    let mut values = ValueMap::new();
-    values.insert(cell("x"), Value::Real(2.0));
-    values.insert(cell("w"), mm(5.0));
-    values.insert(cell("u"), Value::Undef);
-    let seed_cells = vec![cell("x")];
-
-    let expr = conditional_expr(
-        binop(BinOp::Eq, pref("w"), pref("u")),
-        binop(BinOp::Mul, pref("x"), pref("x")),
-        binop(BinOp::Mul, literal(Value::Real(3.0)), pref("x")),
-    );
+    let (expr, values, seed_cells) = a_conditional_on_an_undef_comparison();
 
     let ctx = EvalContext::simple(&values);
     assert_eq!(eval_expr(&expr, &ctx), Value::Undef, "precondition: the residual has no value");
@@ -457,4 +447,38 @@ fn a_conditional_on_an_undef_comparison_refuses_rather_than_returning_a_row() {
             "expected a refusal for a residual whose cost is Undef, got primal {primal:?} row {row:?}"
         ),
     }
+}
+
+#[test]
+fn an_undef_comparison_refusal_names_the_comparison_not_the_root() {
+    // `eval_dual_comparison`'s own `Undef` precheck is the only thing that
+    // records this refusal: `crate::eval_comparison` already answers `Undef`
+    // and the generic arm notes the same `Unresolved` kink, and the
+    // conditional above records no refusal for an `Undef` condition.  Without
+    // the precheck `jacobian_row` falls back to an `UndefPrimal` at the ROOT,
+    // so η would be told the conditional is to blame rather than the
+    // comparison inside it (child 0).
+    use reify_expr::KinkSite;
+
+    let (expr, values, seed_cells) = a_conditional_on_an_undef_comparison();
+    assert_eq!(
+        jrow(&expr, &values, &seed_cells),
+        Err(NonDifferentiable::UndefPrimal {
+            site: KinkSite::new(vec![0])
+        }),
+    );
+}
+
+/// `if w == u then x*x else 3*x` with `u` undetermined and `x` seeded.
+fn a_conditional_on_an_undef_comparison() -> (CompiledExpr, ValueMap, Vec<ValueCellId>) {
+    let mut values = ValueMap::new();
+    values.insert(cell("x"), Value::Real(2.0));
+    values.insert(cell("w"), mm(5.0));
+    values.insert(cell("u"), Value::Undef);
+    let expr = conditional_expr(
+        binop(BinOp::Eq, pref("w"), pref("u")),
+        binop(BinOp::Mul, pref("x"), pref("x")),
+        binop(BinOp::Mul, literal(Value::Real(3.0)), pref("x")),
+    );
+    (expr, values, vec![cell("x")])
 }

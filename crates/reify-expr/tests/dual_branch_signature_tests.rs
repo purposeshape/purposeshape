@@ -1275,7 +1275,7 @@ fn a_kink_builtin_with_an_undef_operand_refuses_before_kink_dispatch_and_records
 //
 // `eval_binop` evaluates both operands and then, FIRST, short-circuits:
 //
-//     if lv.is_undef() || rv.is_undef() { return Value::Undef }   // lib.rs:3852
+//     if lv.is_undef() || rv.is_undef() { return Value::Undef }
 //
 // `eval_dual_binop` calls the arithmetic helpers DIRECTLY, so it never
 // reaches that precheck; the omission is benign only by accident of the
@@ -1313,9 +1313,10 @@ fn a_dimensioned_scalar_compared_to_undef_is_undef_on_both_paths() {
 
 #[test]
 fn an_enum_compared_to_undef_is_undef_on_both_paths() {
-    // The sibling `Enum` arm (lib.rs:5007).  Asserted separately because the
-    // two arms are INDEPENDENT short-circuits: one test cannot discriminate
-    // both, and a fix that reached only one would leave the other live.
+    // The sibling arm, `eval_eq`'s Enum-vs-non-Enum arm.  Asserted separately
+    // because the two arms are INDEPENDENT short-circuits: one test cannot
+    // discriminate both, and a fix that reached only one would leave the
+    // other live.
     let expr = binop(BinOp::Eq, vref("e"), vref("u"));
     let (value, _t, _rec) = run(
         &expr,

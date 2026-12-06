@@ -543,8 +543,8 @@ fn eval_dual_binop(
         note(record, path, KinkKind::Mod, mod_quotient_choice(&ld.value, &rd.value));
     }
 
-    // `eval_binop`'s strict-`Undef` precheck (lib.rs:3852-3855), which the dual
-    // path would otherwise skip by calling the helpers directly.  On this arm
+    // `eval_binop`'s strict-`Undef` precheck, which the dual path would
+    // otherwise skip by calling the helpers directly.  On this arm
     // the helpers happen to fall through to `Undef` anyway — but only by
     // accident of their `_ =>` arms, so stating the rule here makes the
     // arithmetic path's correctness explicit instead of contingent on every
@@ -641,10 +641,11 @@ fn eval_dual_comparison(
     let ld = descend(left, 0, ctx, seeds, env, record, path);
     let rd = descend(right, 1, ctx, seeds, env, record, path);
 
-    // `eval_binop`'s strict-`Undef` precheck.  `crate::eval_comparison`
-    // would answer `Undef` here too, so the precheck is not what keeps the
-    // VALUE honest; it is load-bearing for the kink note and the
-    // `UndefPrimal` refusal below, which the comparison table cannot record.
+    // `eval_binop`'s strict-`Undef` precheck.  Without it the comparison
+    // table would still answer `Undef` and the arm below would note the same
+    // `Unresolved` kink, so the precheck is load-bearing only for the
+    // `UndefPrimal` refusal, which names THIS comparison's site; without it
+    // `jacobian_row` would blame the root.
     //
     // The kink is NOTED: one was genuinely traversed, and `Unresolved`
     // is the honest choice because the evaluator resolved nothing.  Recording
