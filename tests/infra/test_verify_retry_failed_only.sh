@@ -59,6 +59,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_in_plan (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -117,19 +119,12 @@ RAMEMBER2="test_verify_retry_subset.sh"
 # (the rationale is recorded on nextest_available_in_plan itself). Reading the
 # captured plan is what is free.
 #
-# The `|| true` on the capture still guards a RED-phase empty plan under
-# pipefail, and _nextest_absent_header_of is itself `|| true`-guarded, so an
-# empty plan reports unavailable rather than aborting. Note what that converts
-# rather than removes: an unavailable answer SKIPS the nextest arm instead of
-# failing it, so the guard moves the failure toward vacuous green. And the
-# byte-identical-default assert below does NOT catch that — it is an ABSENCE
-# check (`! grep -qF "$MARKER"`), which an empty PLAN_DEFAULT satisfies
-# vacuously. What still fails loudly is this suite's unconditional POSITIVE
-# asserts, which make their own verify.sh captures: "count (b) ... ⇒ marker
-# carries run_all=2" and "B2 tree-drift: STDERR carries the loud 'retry
-# refused: tree drift' line". A verify.sh broken enough to empty PLAN_DEFAULT
-# cannot leave this suite green through those.
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+# PLAN_DEFAULT is certified complete before it is read, so an empty or
+# truncated plan fails that assert instead of reading as nextest-unavailable.
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 NEXTEST_AVAILABLE=0
 if nextest_available_in_plan "$PLAN_DEFAULT"; then
     NEXTEST_AVAILABLE=1
@@ -154,11 +149,14 @@ MARKER="@@REIFY_RETRY_SCOPE=failed_only@@"
 echo ""
 echo "--- B6: a narrowed nextest failed_only retry emits the honest marker on STDOUT ---"
 
-PLAN_MARK="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_MARK=""
+capture_print_plan PLAN_MARK "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_MARK: plan capture is complete" plan_capture_complete "$PLAN_MARK"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "narrowed nextest retry: STDOUT carries the $MARKER honest marker" \
@@ -187,20 +185,26 @@ echo "--- B6 counts: marker carries per-suite applied subset sizes (nextest / ru
 PLAN_CA="$PLAN_MARK"   # identical config to the B6-presence capture above
 
 # (b) + a 2-member run_all subset.
-PLAN_CB="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_CB=""
+capture_print_plan PLAN_CB "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_RUN_ALL_MEMBER_SUBSET="$RAMEMBER1 $RAMEMBER2" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_CB: plan capture is complete" plan_capture_complete "$PLAN_CB"
 
 # (c) + a 2-spec gui subset.
-PLAN_CC="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_CC=""
+capture_print_plan PLAN_CC "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_GUI_RETRY_SPECS="$GSPEC1 $GSPEC2" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_CC: plan capture is complete" plan_capture_complete "$PLAN_CC"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "count (a): marker carries nextest_debug=2 (the applied 2-id subset)" \
@@ -250,18 +254,17 @@ echo ""
 echo "--- B2/B3: marker SUPPRESSED on every full-fallback / refusal path (INV-6) ---"
 
 # (a) B2 tree-drift: mismatched sidecar tree_oid, no run_all/gui subset.
-DRIFT_OUT="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
+DRIFT_ERR_FILE="$_TMP/drift-err.txt"
+DRIFT_OUT=""
+capture_print_plan DRIFT_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
     REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
-DRIFT_ERR="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
-    REIFY_VERIFY_RETRY_SCOPE=failed_only \
-    REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
-    REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-    REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$DRIFT_ERR_FILE" || true
+assert "DRIFT_OUT: plan capture is complete" plan_capture_complete "$DRIFT_OUT"
+DRIFT_ERR="$(cat "$DRIFT_ERR_FILE")"
 
 assert "B2 tree-drift: STDOUT carries NO $MARKER marker (full fallback, INV-6)" \
     bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
@@ -273,14 +276,18 @@ assert "B2 tree-drift: STDERR carries the loud 'retry refused: tree drift' line 
 # (b) B3 no-subset: matching sidecar (eligible) but an absent filter file, no
 # run_all/gui subset. The per-profile filter vars are cleared too so the base
 # path fully resolves to the nonexistent file.
-NOSUB_OUT="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
+NOSUB_ERR_FILE="$_TMP/nosub-err.txt"
+NOSUB_OUT=""
+capture_print_plan NOSUB_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
     REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$_TMP/nonexistent-filter.txt" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$NOSUB_ERR_FILE" || true
+assert "NOSUB_OUT: plan capture is complete" plan_capture_complete "$NOSUB_OUT"
 assert "B3 no-subset: STDOUT carries NO $MARKER marker (eligible but nothing narrowed, INV-6)" \
     bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
     _ "$NOSUB_OUT" "$MARKER"
@@ -288,19 +295,12 @@ assert "B3 no-subset: STDOUT carries NO $MARKER marker (eligible but nothing nar
 # eligible-but-no-subset path emits 'retry refused: no subset' (verify.sh's
 # NEXTEST=1 block, verify.sh:1411); on a host WITHOUT cargo-nextest the same
 # eligible path instead emits 'retry refused: no nextest' (verify.sh:1486), so
-# this exact-line assertion — and its NOSUB_ERR capture — is NEXTEST-guarded to
+# this exact-line assertion is NEXTEST-guarded to
 # keep the pool suite host-independent (matches the B6/count/B1 guarding). The
 # STDOUT marker-suppression assertion above stays UNGUARDED: the marker is
 # correctly absent on BOTH host states.
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    NOSUB_ERR="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
-        -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
-        -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
-        REIFY_VERIFY_RETRY_SCOPE=failed_only \
-        REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
-        REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-        REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$_TMP/nonexistent-filter.txt" \
-        bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
+    NOSUB_ERR="$(cat "$NOSUB_ERR_FILE")"
     assert "B3 no-subset: STDERR carries the loud 'retry refused: no subset' line (α)" \
         bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: no subset"' \
         _ "$NOSUB_ERR"
@@ -368,12 +368,15 @@ assert "B4: marker run_all=$_B4_N equals the REIFY_RUN_ALL_MEMBER_SUBSET member 
 echo ""
 echo "--- B4-honesty: one present + one absent run_all member ⇒ marker carries run_all=1 (not word-count 2) ---"
 
-PLAN_HONEST="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_HONEST=""
+capture_print_plan PLAN_HONEST "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_RUN_ALL_MEMBER_SUBSET="$SELF_BASENAME test_bogus_nonexistent_zzz.sh" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_HONEST: plan capture is complete" plan_capture_complete "$PLAN_HONEST"
 
 assert "B4-honesty: one present + one absent run_all member ⇒ marker carries run_all=1 (post-validation count)" \
     bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "run_all=1"' \
