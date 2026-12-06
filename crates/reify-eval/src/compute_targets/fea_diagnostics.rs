@@ -75,10 +75,11 @@ pub fn fea_structured_detail(failure: &FeaFailure) -> Option<FeaDiagnosticDetail
 
 #[cfg(test)]
 mod tests {
+    use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
     use reify_core::{DiagnosticCode, Severity, SourceSpan};
     use reify_solver_elastic::{DegenerateTet, FeaFailure};
 
-    use super::fea_diagnostic_to_core;
+    use super::{fea_diagnostic_to_core, fea_structured_detail};
 
     // ── DiagnosticCode mapping ─────────────────────────────────────────────
 
@@ -257,37 +258,89 @@ mod tests {
         );
     }
 
-    // ── fea_structured_detail eval-layer mapping ──────────────────────────
-    //
-    // `fea_structured_detail` is a one-line delegation to `failure.structured_detail()`;
-    // exhaustive per-variant coverage lives in the kernel test module (diagnostics.rs).
-    // This single smoke test confirms (a) delegation works end-to-end and (b) the
-    // re-exported types (`DofDirection`, `ElementId`, `FeaDiagnosticDetail`) are
-    // accessible via this module's `pub use`.
+    // ── fea_structured_detail: solver failure → contract payload ──────────
+
+    fn singular_stiffness_at(element_id: usize) -> FeaFailure {
+        FeaFailure::SingularStiffness(DegenerateTet {
+            element_id,
+            quality: 0.0,
+        })
+    }
 
     #[test]
-    fn fea_structured_detail_delegates_to_kernel_and_reexports_compile() {
-        // Verify the re-exported types are accessible from this module.
-        use super::{DofDirection, ElementId, FeaDiagnosticDetail};
-
-        // Geometric variant: delegation produces the same result as the kernel.
-        let f = FeaFailure::UnderConstrained { support_count: 0 };
+    fn fea_structured_detail_maps_under_constrained_to_all_six_rigid_body_modes() {
+        let expected_modes = vec![
+            RigidBodyMode::TranslationX,
+            RigidBodyMode::TranslationY,
+            RigidBodyMode::TranslationZ,
+            RigidBodyMode::RotationX,
+            RigidBodyMode::RotationY,
+            RigidBodyMode::RotationZ,
+        ];
         assert_eq!(
-            super::fea_structured_detail(&f),
-            Some(FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+            fea_structured_detail(&FeaFailure::UnderConstrained { support_count: 0 }),
+            Some(FeaDetail::Unconstrained {
+                rigid_body_modes: expected_modes.clone(),
             }),
-            "fea_structured_detail must delegate to failure.structured_detail()"
         );
+        assert_eq!(expected_modes, RigidBodyMode::ALL.to_vec());
+    }
 
-        // None variant: delegation also works for non-geometric failures.
+    #[test]
+    fn fea_structured_detail_maps_singular_stiffness_to_its_problem_element() {
         assert_eq!(
-            super::fea_structured_detail(&FeaFailure::NoLoads),
-            None,
-            "fea_structured_detail(NoLoads) must delegate to None"
+            fea_structured_detail(&singular_stiffness_at(5)),
+            Some(FeaDetail::ProblemElements {
+                ids: vec![ElementId(5)],
+            }),
         );
+    }
 
-        // Confirm ElementId re-export compiles (type-check smoke).
-        let _: ElementId = ElementId(0);
+    #[test]
+    fn fea_structured_detail_maps_selector_no_match_to_its_selector_path() {
+        let failure = FeaFailure::SelectorNoMatch {
+            selector: "oops".to_string(),
+            nearest: Some("top".to_string()),
+        };
+        assert_eq!(
+            fea_structured_detail(&failure),
+            Some(FeaDetail::UnresolvedSelector {
+                selector_path: "oops".to_string(),
+            }),
+        );
+    }
+
+    #[test]
+    fn fea_structured_detail_is_none_for_non_geometric_failures() {
+        let non_geometric = [
+            FeaFailure::NoLoads,
+            FeaFailure::NonConvergence {
+                iterations: 2000,
+                max_iter: 2000,
+                final_residual: Some(1e-3),
+            },
+            FeaFailure::ThinBody {
+                aspect_ratio: 100.0,
+            },
+            FeaFailure::LoadOnInterior {
+                selector: "mid".to_string(),
+            },
+        ];
+        for failure in &non_geometric {
+            assert_eq!(fea_structured_detail(failure), None, "for {failure:?}");
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn fea_structured_detail_drops_an_element_id_beyond_u32() {
+        let largest = u32::MAX as usize;
+        assert_eq!(
+            fea_structured_detail(&singular_stiffness_at(largest)),
+            Some(FeaDetail::ProblemElements {
+                ids: vec![ElementId(u32::MAX)],
+            }),
+        );
+        assert_eq!(fea_structured_detail(&singular_stiffness_at(largest + 1)), None);
     }
 }
