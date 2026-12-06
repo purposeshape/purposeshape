@@ -7,11 +7,17 @@
 //! - [`RoundReader`], the new engine's reader for one round of
 //!   `crate::eval_expr_or_pending`: it asks a [`PendingReader`], and a cell
 //!   that is not here yet reads `Undef` as the walk's stand-in and is counted.
+//!   It also holds what making an instance needs (`crate::making`): the chain
+//!   of call sites the walk is in, and the read log behind each argument's
+//!   origin (`crate::argument_origin`).
 
 use std::cell::Cell;
 
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
+
+use crate::argument_origin::Origins;
+use crate::making::{Chain, MakeRequest};
 
 /// What the new engine's store answers when asked for one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +38,10 @@ pub enum CellRead {
 pub trait PendingReader {
     /// The answer for the cell `id`.
     fn read(&self, id: &ValueCellId) -> CellRead;
+
+    /// The answer for the instance `request` asks to make: the made
+    /// instance's value, or not here yet while it has none.
+    fn make(&self, request: &MakeRequest) -> CellRead;
 }
 
 /// A source of store cell values.
@@ -49,6 +59,10 @@ pub(crate) trait CellReader {
 
     /// How many reads so far were answered "not here yet".
     fn not_here_yet_count(&self) -> usize;
+
+    /// The new engine's round reader, which makes instances; `None` for the
+    /// old engine's, under which every making call-out is skipped.
+    fn round(&self) -> Option<&RoundReader<'_>>;
 }
 
 impl CellReader for ValueMap {
@@ -67,6 +81,10 @@ impl CellReader for ValueMap {
     fn not_here_yet_count(&self) -> usize {
         0
     }
+
+    fn round(&self) -> Option<&RoundReader<'_>> {
+        None
+    }
 }
 
 /// One round's reader over a [`PendingReader`]: a cell that is not here yet
@@ -76,6 +94,10 @@ pub(crate) struct RoundReader<'r> {
     not_here_yet: Cell<usize>,
     /// The new engine's store is not a map: a hook that takes one sees no cell.
     no_map: ValueMap,
+    /// The chain of call sites the walk is in.
+    pub(crate) chain: Chain,
+    /// The read log and the parameters' origins.
+    pub(crate) origins: Origins,
 }
 
 impl<'r> RoundReader<'r> {
@@ -84,19 +106,32 @@ impl<'r> RoundReader<'r> {
             store,
             not_here_yet: Cell::new(0),
             no_map: ValueMap::new(),
+            chain: Chain::new(),
+            origins: Origins::new(),
         }
     }
-}
 
-impl CellReader for RoundReader<'_> {
-    fn read(&self, id: &ValueCellId) -> Value {
-        match self.store.read(id) {
+    /// The made value for `request`'s instance. One not here yet reads
+    /// `Value::Undef` and is counted, as a read is.
+    pub(crate) fn make(&self, request: &MakeRequest) -> Value {
+        self.answer(self.store.make(request))
+    }
+
+    fn answer(&self, read: CellRead) -> Value {
+        match read {
             CellRead::Here(value) => value,
             CellRead::NotHereYet => {
                 self.not_here_yet.set(self.not_here_yet.get() + 1);
                 Value::Undef
             }
         }
+    }
+}
+
+impl CellReader for RoundReader<'_> {
+    fn read(&self, id: &ValueCellId) -> Value {
+        self.origins.store_read(id);
+        self.answer(self.store.read(id))
     }
 
     fn as_value_map(&self) -> &ValueMap {
@@ -109,6 +144,10 @@ impl CellReader for RoundReader<'_> {
 
     fn not_here_yet_count(&self) -> usize {
         self.not_here_yet.get()
+    }
+
+    fn round(&self) -> Option<&RoundReader<'_>> {
+        Some(self)
     }
 }
 

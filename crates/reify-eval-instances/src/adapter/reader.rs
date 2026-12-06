@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, PendingReader};
+use reify_expr::{CellRead, MakeRequest, PendingReader};
 use reify_ir::Value;
 
 use super::state_tests::DeterminedReads;
@@ -86,6 +86,16 @@ impl PendingReader for Reader<'_> {
         } else {
             CellRead::Here(Value::Bool(!value.is_undef()))
         }
+    }
+
+    /// No kind makes an instance yet: a make asked (by a lambda body the
+    /// census of the unit's own tree cannot see) is a read no kind builds.
+    fn make(&self, _request: &MakeRequest) -> CellRead {
+        self.asked
+            .borrow_mut()
+            .unbuilt
+            .get_or_insert(Unbuilt::MakingAnInstance);
+        CellRead::NotHereYet
     }
 }
 

@@ -3,11 +3,11 @@
 //! and what the old engine's reader does with the same sources.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
 use std::collections::BTreeSet as Set;
+use std::collections::{BTreeSet, HashMap};
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledFunction, UndefCause, Value, ValueMap};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
 
 use super::{ArgumentOrigin, ChainOrder, MadeArgument, MakeRequest, iteration_order};
 use crate::{CellRead, EvalContext, Evaluated, PendingReader, eval_expr, eval_expr_or_pending};
@@ -31,7 +31,6 @@ structure def Probe {
     let as_index = Plate(t: ts[i])
     let in_some = Holder(ts: [], o: some(p))
     let wrapped = mk(x)
-    let wrapped_literal = mk(undef)
     let wrapped_failed = mk(10mm / z)
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
@@ -49,7 +48,11 @@ struct Compiled {
 
 fn compiled() -> Compiled {
     let parsed = reify_syntax::parse(SOURCE, reify_core::ModulePath::single("making"));
-    assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
     let module = reify_compiler::compile(&parsed);
     let errors: Vec<_> = module
         .diagnostics
@@ -78,6 +81,18 @@ impl Compiled {
         self.cells
             .get(member)
             .unwrap_or_else(|| panic!("Probe has no let `{member}`"))
+    }
+
+    /// `mk(undef)`: the compiler refuses the literal `undef` as a function's
+    /// argument (no overload matches its error type), so the call is `mk(x)`
+    /// with its argument replaced by the literal, typed as the parameter.
+    fn mk_of_undef(&self) -> CompiledExpr {
+        let mut call = self.cell("wrapped").clone();
+        let CompiledExprKind::UserFunctionCall { args, .. } = &mut call.kind else {
+            panic!("`wrapped` is a call of `mk`");
+        };
+        args[0] = CompiledExpr::literal(Value::Undef, args[0].result_type.clone());
+        call
     }
 }
 
@@ -169,10 +184,14 @@ impl PendingReader for StubReader {
 /// `member`'s expression under the new entry, with `SOURCE`'s functions and
 /// an undef-cause sink attached, as the instances adapter attaches one.
 fn pending_eval(compiled: &Compiled, member: &str, reader: &StubReader) -> Evaluated {
+    pending_eval_of(compiled, compiled.cell(member), reader)
+}
+
+fn pending_eval_of(compiled: &Compiled, expr: &CompiledExpr, reader: &StubReader) -> Evaluated {
     let empty = ValueMap::new();
     let sink: RefCell<Vec<UndefCause>> = RefCell::new(Vec::new());
     let ctx = EvalContext::new(&empty, &compiled.functions).with_undef_cause_sink(&sink);
-    eval_expr_or_pending(compiled.cell(member), &ctx, reader)
+    eval_expr_or_pending(expr, &ctx, reader)
 }
 
 fn computed(reads: &[&str], operation_failed: bool) -> ArgumentOrigin {
@@ -206,7 +225,10 @@ fn a_constructor_asks_one_make_with_its_chain_definition_and_arguments() {
             arguments: vec![argument("t", mm(1.0), computed(&[], false))],
         }]
     );
-    assert_eq!(evaluated, Evaluated::Value(Value::String("made".to_string())));
+    assert_eq!(
+        evaluated,
+        Evaluated::Value(Value::String("made".to_string()))
+    );
 }
 
 #[test]
@@ -226,7 +248,10 @@ fn two_constructors_in_a_list_ask_chains_zero_and_one_in_one_round() {
     let evaluated = pending_eval(&compiled, "two", &reader);
     assert_eq!(reader.chains(), vec![vec![0], vec![1]]);
     let made = Value::String("made".to_string());
-    assert_eq!(evaluated, Evaluated::Value(Value::List(vec![made.clone(), made])));
+    assert_eq!(
+        evaluated,
+        Evaluated::Value(Value::List(vec![made.clone(), made]))
+    );
 }
 
 // ── (3) a pending argument makes nothing ────────────────────────────────────
@@ -270,7 +295,7 @@ fn a_function_entered_with_an_undefined_argument_makes_with_the_arguments_reads(
 fn a_function_given_the_literal_undef_makes_with_a_literal_argument() {
     let compiled = compiled();
     let reader = StubReader::new();
-    pending_eval(&compiled, "wrapped_literal", &reader);
+    pending_eval_of(&compiled, &compiled.mk_of_undef(), &reader);
     let asked = reader.asked();
     assert_eq!(asked.len(), 1);
     assert_eq!(
@@ -318,7 +343,12 @@ fn a_quantifier_over_a_list_asks_one_chain_per_element_differing_in_the_index() 
     // The quantifier is site 0 of the tree and the constructor in its body
     // site 1.
     assert_eq!(reader.chains(), vec![vec![0, 0, 1], vec![0, 1, 1]]);
-    assert!(reader.asked().iter().all(|a| a.order == ChainOrder::Ordered));
+    assert!(
+        reader
+            .asked()
+            .iter()
+            .all(|a| a.order == ChainOrder::Ordered)
+    );
     let ts: Vec<Value> = reader
         .asked()
         .into_iter()
@@ -335,7 +365,12 @@ fn a_built_in_applying_a_lambda_asks_one_chain_per_application() {
     // `generate` is site 0; each application's index follows it, then the
     // constructor, site 0 of the lambda body's own tree.
     assert_eq!(reader.chains(), vec![vec![0, 0, 0], vec![0, 1, 0]]);
-    assert!(reader.asked().iter().all(|a| a.order == ChainOrder::Ordered));
+    assert!(
+        reader
+            .asked()
+            .iter()
+            .all(|a| a.order == ChainOrder::Ordered)
+    );
 }
 
 // ── (7) Q-I11: no index into a set ──────────────────────────────────────────
@@ -372,7 +407,12 @@ fn constructors_in_a_set_literal_are_numbered_in_source_order_and_not_flagged() 
     let reader = StubReader::new();
     pending_eval(&compiled, "set_literal", &reader);
     assert_eq!(reader.chains(), vec![vec![0], vec![1]]);
-    assert!(reader.asked().iter().all(|a| a.order == ChainOrder::Ordered));
+    assert!(
+        reader
+            .asked()
+            .iter()
+            .all(|a| a.order == ChainOrder::Ordered)
+    );
 }
 
 // ── (8) the old engine's reader makes nothing new ───────────────────────────

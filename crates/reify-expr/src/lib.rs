@@ -5,8 +5,10 @@
 #![allow(clippy::mutable_key_type)]
 
 mod analysis;
+mod argument_origin;
 mod branch_signature;
 mod calculus;
+mod call_sites;
 mod complex;
 mod ctor_member_order;
 mod datum_projection;
@@ -45,6 +47,9 @@ pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
+pub use argument_origin::ArgumentOrigin;
+pub use call_sites::{Site, sites};
+pub use making::{ChainOrder, MadeArgument, MakeRequest};
 pub use reader::{CellRead, PendingReader};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
@@ -717,7 +722,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // `eval_flat_map_dispatch` (`#[inline(never)]`) so its loop
                 // locals stay off this recursive frame.
                 "flat_map" if evaluated_args.len() == 2 => {
-                    eval_flat_map_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_flat_map_dispatch)
                 }
                 // worst_case(mcr, lambda): dispatched here (not in
                 // `reify_stdlib::eval_builtin` → `eval_fea`) because applying
@@ -745,7 +750,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // `eval_worst_case_dispatch` for the full dispatch contract
                 // and silent-Undef discipline.
                 "worst_case" if evaluated_args.len() == 2 => {
-                    eval_worst_case_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_worst_case_dispatch)
                 }
                 // generate(n, |i| expr): free-function list combinator (task 3994,
                 // structural-query ζ). Dispatched here — not in
@@ -754,7 +759,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // above. Body extracted into `eval_generate_dispatch`
                 // (`#[inline(never)]`) to keep this recursive frame small.
                 "generate" if evaluated_args.len() == 2 => {
-                    eval_generate_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_generate_dispatch)
                 }
                 _ => {
                     // Composed-field call dispatch: a name in a composed lambda
@@ -991,7 +996,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             if function_name == "map_err" && args.len() == 2 {
                 return eval_map_err(args, ctx);
             }
-            eval_user_function_call(function_name, args, ctx)
+            eval_user_function_call(expr, function_name, args, ctx)
         }
 
         CompiledExprKind::Lambda {
@@ -1204,7 +1209,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             collection,
             predicate,
             ..
-        } => eval_quantifier(*kind, variable_id, collection, predicate, ctx),
+        } => eval_quantifier(expr, *kind, variable_id, collection, predicate, ctx),
 
         // Ad-hoc selector evaluation: @point(x,y,z) is handled here in the
         // pure-expression evaluator (no kernel required). @face("name") and
@@ -1243,6 +1248,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
         // identity is (name, version) per esc-3540-177 RULING 2+3).
         // Ordered args first, then the uncovered defaults, the geometry lets
         // and the lets in dependency order; see `eval_structure_instance_ctor`.
+        // Under the new engine's reader the call asks its store to make the
+        // instance instead (`making`).
+        CompiledExprKind::StructureInstanceCtor { .. } if ctx.reads_every_operand() => {
+            making::make_instance(expr, ctx)
+        }
         CompiledExprKind::StructureInstanceCtor {
             type_id,
             type_name,
@@ -1313,6 +1323,7 @@ pub fn eval_expr_or_pending(
     reader: &dyn PendingReader,
 ) -> Evaluated {
     let round = RoundReader::new(reader);
+    round.chain.enter_tree(expr);
     let value = eval_expr(expr, &ctx.reading_from(&round));
     if round.not_here_yet_count() == 0 {
         Evaluated::Value(value)
@@ -1955,11 +1966,22 @@ fn eval_compiled_function_with_values(
 /// A function is not entered with a pending argument. Under the old engine's
 /// reader it is not entered with an undefined one either; under a reader that
 /// may answer "not here yet" it is (decision D10(d)), though an `@optimized`
-/// function is dispatched only when every argument is defined.
-fn eval_user_function_call(function_name: &str, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+/// function is dispatched only when every argument is defined. There the
+/// body is evaluated inside the call's site, each parameter keeping its
+/// argument's origin (`making::in_function_body`).
+fn eval_user_function_call(
+    call: &CompiledExpr,
+    function_name: &str,
+    args: &[CompiledExpr],
+    ctx: &EvalContext,
+) -> Value {
     // Evaluate arguments
     let mark = ctx.pending_mark();
-    let evaluated_args: Vec<Value> = args.iter().map(|a| eval_expr(a, ctx)).collect();
+    let evaluated_args: Vec<Value> = if ctx.reads_every_operand() {
+        making::evaluate_arguments(args, ctx)
+    } else {
+        args.iter().map(|a| eval_expr(a, ctx)).collect()
+    };
     if ctx.pending_since(mark) {
         return Value::Undef;
     }
@@ -1996,6 +2018,9 @@ fn eval_user_function_call(function_name: &str, args: &[CompiledExpr], ctx: &Eva
     }
 
     // Delegate scope-building and body evaluation to the shared helper.
+    if ctx.reads_every_operand() {
+        return making::in_function_body(call, func, &evaluated_args, ctx);
+    }
     eval_compiled_function_with_values(func, &evaluated_args, ctx)
 }
 
@@ -2155,6 +2180,7 @@ fn eval_variant_bind_arm(
 /// for every element, so one round asks for every cell, and the outcome is
 /// the same.
 fn eval_quantifier(
+    quantifier: &CompiledExpr,
     kind: QuantifierKind,
     variable_id: &ValueCellId,
     collection: &CompiledExpr,
@@ -2219,13 +2245,19 @@ fn eval_quantifier(
         _ => return Value::Undef, // not a collection
     };
 
+    // A make in the predicate is named by the quantifier's site and the
+    // element's index (`making`).
+    making::enter_iteration(quantifier, std::slice::from_ref(&coll_val), ctx);
     let mut fold = QuantifierFold::new(kind);
-    for elem in &elements {
+    for (index, elem) in elements.iter().enumerate() {
+        making::enter_element(index, ctx);
         let pred_val = eval_pred_for_value_elem(elem, variable_id, predicate, ctx);
+        making::leave(ctx);
         if fold.take(pred_val) && !ctx.reads_every_operand() {
             break;
         }
     }
+    making::leave(ctx);
     fold.outcome()
 }
 
@@ -3695,6 +3727,9 @@ pub fn apply_lambda(lambda: &Value, args: &[Value], ctx: &EvalContext) -> Value 
             }
 
             let frame = ctx.scope.sealed_frame(&eval_map);
+            if ctx.reads_every_operand() {
+                return making::in_lambda_body(body, &ctx.with_frame(&frame));
+            }
             eval_expr(body, &ctx.with_frame(&frame))
         }
         _ => Value::Undef,
@@ -7673,15 +7708,18 @@ mod tests {
         //   * after  task #10641: overflows at 2048 KiB, passes at 2304 KiB (in 64 KiB
         //     steps: overflows at 2176 KiB, passes at 2240 KiB; the tree before it,
         //     on the same toolchain, overflows at 2240 KiB and passes at 2304 KiB)
+        //   * task #10651, on its base and after it alike: overflows at 2368 KiB,
+        //     passes at 2432 KiB (64 KiB steps); the tasks between #10641 and it
+        //     had moved the requirement, and #10651's making call-outs keep it
         // i.e. adding `EvalContext::compute_dispatch` cost ~256 KiB across the chain
         // (< 1 KiB per level) and pushed the requirement just past the 2 MiB that Rust's
         // test harness gives a SPAWNED test thread — which is why this wrapper exists at
         // all, and why the figure quoted in those doc comments is now 3 MiB rather than
         // the platform default it used to name.
         //
-        // 3 MiB = ~33% over the measured 2.25 MiB requirement: enough that ordinary
-        // codegen drift does not redden the gate, tight enough that a further ~750 KiB
-        // (~3 KiB/level) regression does. If a toolchain bump reddens this, RE-MEASURE by
+        // 3 MiB = ~26% over the measured 2.375 MiB requirement: enough that ordinary
+        // codegen drift does not redden the gate, tight enough that a further ~640 KiB
+        // (~2.5 KiB/level) regression does. If a toolchain bump reddens this, RE-MEASURE by
         // bisecting the constant and move the figure here and in those comments
         // deliberately — do not just raise it.
         let handle = std::thread::Builder::new()
