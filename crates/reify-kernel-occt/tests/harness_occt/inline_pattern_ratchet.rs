@@ -8,8 +8,10 @@
 //! (γ2, ε, θ, δ) add rows here; ι's rows (viii)–(x) home each lib.rs
 //! partition's OCCT calls in history.rs, query.rs and execute.rs, θ's row
 //! (xi) homes every channel send in handle.rs's `call` / `call_async` / `job`
-//! transport, and δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
-//! declarations at one records accessor and one take fn per history type. Equal
+//! transport, δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
+//! declarations at one records accessor and one take fn per history type, and
+//! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
+//! `chan_died`, which reads the recorded actor state. Equal
 //! validation messages across entry points are a behavioural property, guarded
 //! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
 //! identifiers used only inside their home fns, every home seen using one.
@@ -951,12 +953,21 @@ fn row_ii_handle_as_f64_within_baseline() {
 struct HomedRow {
     id: &'static str,
     idents: &'static [&'static str],
-    /// When set, only a use immediately preceded by one of these texts counts.
-    receivers: Option<&'static [&'static str]>,
+    form: UseForm,
     /// `(file basename, fn)` pairs where a use is at home.
     homes: &'static [(&'static str, &'static str)],
     baseline: usize,
     remedy: &'static str,
+}
+
+/// Which whole-token occurrences of a row's identifiers count as uses.
+enum UseForm {
+    Any,
+    /// Only a use immediately preceded by one of these texts.
+    After(&'static [&'static str]),
+    /// Only a struct expression or pattern: the token is followed by `{` and
+    /// is not the type named by a declaration, an impl header or a return type.
+    StructExpr,
 }
 
 #[derive(Debug, Default)]
@@ -979,17 +990,29 @@ fn has_receiver(text: &str, at: usize, receiver: &str) -> bool {
         .is_some_and(|rest| starts_token(text.as_bytes(), rest.len()))
 }
 
+fn is_struct_expr(text: &str, at: usize, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let braced = bytes.get(skip_ws(bytes, at + ident.len())) == Some(&b'{');
+    let before = text[..at].trim_end();
+    let names_a_type = ["struct", "enum", "union", "impl", "for", "->"]
+        .iter()
+        .any(|kw| has_receiver(before, before.len(), kw));
+    braced && !names_a_type
+}
+
 /// Byte offsets of every use of the row's identifiers in `text`, in order.
 fn use_offsets(row: &HomedRow, text: &str) -> Vec<usize> {
     let mut offsets: Vec<usize> = row
         .idents
         .iter()
-        .flat_map(|ident| ident_offsets(text, ident))
-        .filter(|&at| !is_declared_name(text, at))
-        .filter(|&at| {
-            row.receivers
-                .is_none_or(|rs| rs.iter().any(|r| has_receiver(text, at, r)))
+        .flat_map(|&ident| ident_offsets(text, ident).map(move |at| (ident, at)))
+        .filter(|&(_, at)| !is_declared_name(text, at))
+        .filter(|&(ident, at)| match row.form {
+            UseForm::Any => true,
+            UseForm::After(rs) => rs.iter().any(|r| has_receiver(text, at, r)),
+            UseForm::StructExpr => is_struct_expr(text, at, ident),
         })
+        .map(|(_, at)| at)
         .collect();
     offsets.sort_unstable();
     offsets
@@ -1078,7 +1101,7 @@ const ROW_IV_BOOLEAN: HomedRow = HomedRow {
         "boolean_op_history_records",
         "boolean_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_boolean_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_boolean_history",
@@ -1090,7 +1113,7 @@ const ROW_IV_LOCAL_FEATURE: HomedRow = HomedRow {
         "local_feature_op_history_records",
         "local_feature_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_local_feature_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_local_feature_history",
@@ -1102,7 +1125,7 @@ const ROW_IV_SWEEP: HomedRow = HomedRow {
         "sweep_op_history_records",
         "sweep_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_sweep_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_sweep_history",
@@ -1114,7 +1137,7 @@ const ROW_IV_LOFT: HomedRow = HomedRow {
         "loft_op_history_records",
         "loft_op_history_take_result_shape",
     ],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("history_decode.rs", "decode_loft_history")],
     baseline: 0,
     remedy: "decode through history_decode::decode_loft_history",
@@ -1152,7 +1175,7 @@ const ROW_V: HomedRow = HomedRow {
         "extract_vertices",
         "sub_shapes",
     ],
-    receivers: Some(&["self.", "Self::", "OcctKernel::", "store."]),
+    form: UseForm::After(&["self.", "Self::", "OcctKernel::", "store."]),
     homes: &[
         ("lib.rs", "extract_edges"),
         ("lib.rs", "extract_faces"),
@@ -1173,7 +1196,7 @@ fn row_v_selection_membership_mapping_within_baseline() {
 const ROW_VI: HomedRow = HomedRow {
     id: "vi",
     idents: &["get_edges", "get_faces", "get_vertices"],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[("shape_store.rs", "sub_shapes")],
     baseline: 0,
     remedy: "enumerate sub-shapes through ShapeStore::sub_shapes",
@@ -1343,7 +1366,7 @@ const ROW_VIII: HomedRow = HomedRow {
         "make_pipe_with_history",
         "make_loft_with_history",
     ],
-    receivers: Some(&["ffi::"]),
+    form: UseForm::After(&["ffi::"]),
     homes: &[
         ("history.rs", "boolean_fuse_with_history"),
         ("history.rs", "boolean_cut_with_history"),
@@ -1384,7 +1407,7 @@ const ROW_IX: HomedRow = HomedRow {
         "query_edge_tangent",
         "query_volume_measurement",
     ],
-    receivers: Some(&["ffi::"]),
+    form: UseForm::After(&["ffi::"]),
     homes: &[
         ("query.rs", "query"),
         ("query.rs", "volume_measurement"),
@@ -1412,7 +1435,7 @@ const ROW_X: HomedRow = HomedRow {
         "make_torus",
         "make_half_space",
     ],
-    receivers: Some(&["ffi::"]),
+    form: UseForm::After(&["ffi::"]),
     homes: &[("execute.rs", "execute")],
     baseline: 0,
     remedy: "build through an execute::execute arm",
@@ -1432,7 +1455,7 @@ fn row_x_solid_primitive_builders_only_in_execute() {
 const ROW_XI: HomedRow = HomedRow {
     id: "xi",
     idents: &["send", "blocking_send", "try_send"],
-    receivers: None,
+    form: UseForm::Any,
     homes: &[
         ("handle.rs", "call"),
         ("handle.rs", "call_async"),
@@ -1510,6 +1533,28 @@ fn row_xii_op_history_ffi_declarations_within_baseline() {
         live.len(),
         render(&live)
     );
+}
+
+// ── row (xiii): channel death built only in chan_died ───────────────────────
+
+// A struct expression or pattern of `ChannelDied` counts; its declaration, impl
+// headers and return types do not. Blind spot: a hand-written conversion such
+// as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))` names
+// no `ChannelDied` token, so the per-family panic tests in
+// harness_occt_kernel/handle.rs hold the `?` conversion instead.
+const ROW_XIII: HomedRow = HomedRow {
+    id: "xiii",
+    idents: &["ChannelDied"],
+    form: UseForm::StructExpr,
+    homes: &[("handle.rs", "chan_died")],
+    baseline: 0,
+    remedy: "build it only through OcctKernelHandle::chan_died(op), which reads the actor-state \
+             cell, and convert it with `?` through the error type's From<ChannelDied>",
+};
+
+#[test]
+fn row_xiii_channel_died_built_only_in_chan_died() {
+    assert_homed_row(&ROW_XIII);
 }
 
 // ── self-tests: scanner ─────────────────────────────────────────────────────
@@ -2760,4 +2805,60 @@ mod tests {
         .collect();
     assert_eq!(lines, vec![2, 4]);
     assert!(row_xii_scan("src/history_decode.rs", src).is_empty());
+}
+
+// ── self-tests: row (xiii) ──────────────────────────────────────────────────
+
+#[test]
+fn row_xiii_flags_builds_and_patterns_outside_chan_died_and_clears_at_home() {
+    let src = snippet(
+        r#"
+fn call(&self) -> Result<R, ChannelDied> {
+    answer.blocking_recv().map_err(|_| ChannelDied { op: "query", state: ActorState::Shutdown })
+}
+fn describe(died: ChannelDied) -> &'static str {
+    let ChannelDied { op, .. } = died;
+}
+fn chan_died(&self, op: &'static str) -> ChannelDied { ChannelDied { op, state: self.state.read() } }
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![2, 5]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_xiii_ignores_declarations_impl_headers_return_types_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+pub struct ChannelDied {
+    op: &'static str,
+}
+impl std::fmt::Display for ChannelDied {
+    fn fmt(&self) {}
+}
+impl ChannelDied {
+    fn chan_died(&self) -> ChannelDied {
+        self.died.clone()
+    }
+}
+fn call(&self) -> Result<R, ChannelDied> {
+    // ChannelDied { op: "call" }
+    let label = "ChannelDied { op }";
+}
+#[cfg(test)]
+mod tests {
+    fn probe() {
+        let died = ChannelDied { op: "probe", state: ActorState::Running };
+    }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert!(scan.homes_seen.is_empty(), "{scan:?}");
 }

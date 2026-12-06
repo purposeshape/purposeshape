@@ -1,11 +1,15 @@
 //! `OcctKernelHandle` through its request channel: sync and async execute,
 //! query, export and tessellate, drop and shutdown, the warm-start trait
-//! no-op, and topology extraction.
+//! no-op, topology extraction, and actor death: a panicking request and the
+//! refusals that follow it.
 
 #![cfg(has_occt)]
 
-use reify_ir::{BRepKind, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::OcctKernelHandle;
+use reify_ir::{
+    BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryOp,
+    GeometryQuery, QueryError, TessError, Value,
+};
+use reify_kernel_occt::{ActorState, OcctKernelHandle};
 
 /// Compile-time assertion: OcctKernelHandle must be Send + Sync.
 const _: fn() = || {
@@ -1069,26 +1073,98 @@ async fn extract_vertices_async_through_handle_channel_returns_eight_handles() {
 
 // --- channel death ---
 
-#[test]
-fn channel_died_converts_to_each_handle_error_types_channel_death_variant() {
-    use reify_ir::{ExportError, GeometryError, QueryError, TessError};
-    use reify_kernel_occt::ChannelDied;
+fn unit_box() -> GeometryOp {
+    GeometryOp::Box {
+        size_x: Value::Real(1.0),
+        size_y: Value::Real(1.0),
+        size_z: Value::Real(1.0),
+    }
+}
 
-    let died = ChannelDied.to_string();
+/// `message` names both the panic payload and the refused op.
+fn assert_names(message: &str, payload: &str, op: &str) {
     assert!(
-        matches!(GeometryError::from(ChannelDied), GeometryError::OperationFailed(m) if m == died),
-        "GeometryError::from(ChannelDied) must be OperationFailed carrying ChannelDied's text"
+        message.contains(payload) && message.contains(op),
+        "expected a refusal naming payload {payload:?} and op {op:?}, got {message:?}"
     );
-    assert!(
-        matches!(QueryError::from(ChannelDied), QueryError::QueryFailed(m) if m == died),
-        "QueryError::from(ChannelDied) must be QueryFailed carrying ChannelDied's text"
+}
+
+#[test]
+fn a_fresh_handle_is_running() {
+    assert_eq!(OcctKernelHandle::spawn().actor_state(), ActorState::Running);
+}
+
+#[test]
+fn a_panicking_request_names_its_payload_and_op_and_records_panicked() {
+    let handle = OcctKernelHandle::spawn();
+    match handle.panic_on_kernel_thread_for_test(Box::new("boom-9305")) {
+        Err(GeometryError::OperationFailed(m)) => {
+            assert_names(&m, "boom-9305", "panic_on_kernel_thread_for_test")
+        }
+        other => panic!("expected OperationFailed, got {other:?}"),
+    }
+    assert_eq!(
+        handle.actor_state(),
+        ActorState::Panicked {
+            payload: "boom-9305".into()
+        }
     );
-    assert!(
-        matches!(ExportError::from(ChannelDied), ExportError::IoError(m) if m == died),
-        "ExportError::from(ChannelDied) must be IoError carrying ChannelDied's text"
+
+    let handle = OcctKernelHandle::spawn();
+    let _ = handle.panic_on_kernel_thread_for_test(Box::new(String::from("boom-string-9305")));
+    assert_eq!(
+        handle.actor_state(),
+        ActorState::Panicked {
+            payload: "boom-string-9305".into()
+        }
     );
-    assert!(
-        matches!(TessError::from(ChannelDied), TessError::TessellationFailed(m) if m == died),
-        "TessError::from(ChannelDied) must be TessellationFailed carrying ChannelDied's text"
+}
+
+#[test]
+fn after_a_panic_every_error_family_refuses_with_the_recorded_payload_and_its_own_op() {
+    let handle = OcctKernelHandle::spawn();
+    let box_op = unit_box();
+    let id = handle.execute(&box_op).unwrap().id;
+    let _ = handle.panic_on_kernel_thread_for_test(Box::new("boom-9305"));
+
+    match handle.execute(&box_op) {
+        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute"),
+        other => panic!("execute: expected OperationFailed, got {other:?}"),
+    }
+    match handle.release(id) {
+        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "release"),
+        other => panic!("release: expected OperationFailed, got {other:?}"),
+    }
+    match handle.query(&GeometryQuery::Volume(id)) {
+        Err(QueryError::QueryFailed(m)) => assert_names(&m, "boom-9305", "query"),
+        other => panic!("query: expected QueryFailed, got {other:?}"),
+    }
+    let mut buf = Vec::new();
+    match handle.export(id, ExportFormat::Step, &mut buf) {
+        Err(ExportError::IoError(m)) => assert_names(&m, "boom-9305", "export"),
+        other => panic!("export: expected IoError, got {other:?}"),
+    }
+    match handle.tessellate(id, 0.1) {
+        Err(TessError::TessellationFailed(m)) => assert_names(&m, "boom-9305", "tessellate"),
+        other => panic!("tessellate: expected TessellationFailed, got {other:?}"),
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    match runtime.block_on(handle.execute_async(&box_op)) {
+        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute_async"),
+        other => panic!("execute_async: expected OperationFailed, got {other:?}"),
+    }
+    drop(runtime);
+    handle.reset();
+}
+
+#[test]
+fn a_non_string_panic_payload_records_the_fixed_placeholder() {
+    let handle = OcctKernelHandle::spawn();
+    let _ = handle.panic_on_kernel_thread_for_test(Box::new(7_u32));
+    assert_eq!(
+        handle.actor_state(),
+        ActorState::Panicked {
+            payload: reify_core::panic_payload_to_string(&7_u32)
+        }
     );
 }
