@@ -11,8 +11,8 @@ mod auto_placement;
 mod braces;
 mod braces_let_types;
 mod can_read;
-mod constructor_sites;
 mod collection_counts;
+mod constructor_sites;
 mod count_constraint;
 mod default_roots;
 mod definition_list;
@@ -30,6 +30,7 @@ mod member_table;
 mod module_context;
 mod objective;
 mod program_modules;
+mod reached_functions;
 mod recursion;
 mod reference_table;
 mod refusal;
@@ -47,6 +48,7 @@ use std::path::Path;
 
 use reify_core::Diagnostic;
 
+pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};

@@ -16,6 +16,7 @@ use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCe
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::reached_functions::Reached;
 use crate::reference_table::{
     ElementOf, InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
 };
@@ -41,7 +42,8 @@ impl UnitContent {
 /// function that does, is folded in once, in the order a depth-first walk in
 /// tree order first calls it; a call with no body here, a built-in's, is the
 /// built-in code's version. A function's content is taken from `functions`,
-/// computed there the first time any unit reaches it.
+/// computed there the first time any unit reaches it. Beside the content,
+/// the functions folded, each with its declaring module, in that order.
 pub(crate) fn content<'p, 'm>(
     tree: &CompiledExpr,
     references: &ReferenceTable,
@@ -49,7 +51,7 @@ pub(crate) fn content<'p, 'm>(
     text: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     functions: &mut FunctionContents<'m>,
-) -> UnitContent {
+) -> (UnitContent, Vec<Reached<'p, 'm>>) {
     let own = InstanceReads::of_unit(references, roots, modules);
     let mut callees = Callees {
         modules,
@@ -57,6 +59,7 @@ pub(crate) fn content<'p, 'm>(
         functions,
         folded: HashSet::new(),
         contents: Vec::new(),
+        reached: Vec::new(),
     };
     callees.visit(tree, text);
     let parts = [
@@ -66,7 +69,10 @@ pub(crate) fn content<'p, 'm>(
     .into_iter()
     .chain(references.iter().map(reference_content))
     .chain(callees.contents);
-    UnitContent(ContentHash::combine_all(parts))
+    (
+        UnitContent(ContentHash::combine_all(parts)),
+        callees.reached,
+    )
 }
 
 /// The content of each function the units of one lowering reach, with its
@@ -149,6 +155,7 @@ struct Callees<'s, 'p, 'm> {
     functions: &'s mut FunctionContents<'m>,
     folded: HashSet<ByAddress<'m, CompiledFunction>>,
     contents: Vec<ContentHash>,
+    reached: Vec<Reached<'p, 'm>>,
 }
 
 impl<'p, 'm> Callees<'_, 'p, 'm> {
@@ -160,6 +167,7 @@ impl<'p, 'm> Callees<'_, 'p, 'm> {
                 if !self.folded.insert(ByAddress(function)) {
                     continue;
                 }
+                self.reached.push((function, declaring));
                 let body = self.functions.body(function);
                 self.contents
                     .push(self.functions.content(function, &body, self.own));

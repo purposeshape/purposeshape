@@ -33,7 +33,10 @@ fn accepted(path: &Path, source: &str) -> SourceOutput {
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
-    assert!(errors.is_empty(), "the source has errors: {errors:#?}\n{source}");
+    assert!(
+        errors.is_empty(),
+        "the source has errors: {errors:#?}\n{source}"
+    );
     output
 }
 
@@ -51,7 +54,9 @@ fn unit_of<'d>(definition: &'d Definition, member: &str) -> &'d Unit {
         .iter()
         .find(|m| m.name.as_ref().is_some_and(|n| n.as_str() == member))
         .unwrap_or_else(|| panic!("{member} is a member"));
-    definition.units.get(member.unit.expect("the member has a unit"))
+    definition
+        .units
+        .get(member.unit.expect("the member has a unit"))
 }
 
 /// The type name of every constructor node of `tree`, lambda bodies
@@ -94,7 +99,10 @@ fn a_constructor_is_one_site_naming_its_definition_by_path_text() {
         .map(|argument| argument.parameter.as_str())
         .collect();
     assert_eq!(parameters, vec!["t"]);
-    assert_eq!(constructed_names(&unit.tree), vec![text_of(&entry("Plate"))]);
+    assert_eq!(
+        constructed_names(&unit.tree),
+        vec![text_of(&entry("Plate"))]
+    );
 }
 
 #[test]
@@ -131,7 +139,11 @@ fn a_reached_function_names_its_definitions_as_its_own_module_binds_them() {
     .expect("lib.ri written");
     let output = accepted(&dir.path().join("main.ri"), main_source);
     let unit = unit_of(definition(&output, &entry("Top")), "d");
-    assert_eq!(unit.sites.iter().count(), 0, "`mk(u)` constructs nothing itself");
+    assert_eq!(
+        unit.sites.iter().count(),
+        0,
+        "`mk(u)` constructs nothing itself"
+    );
     let names: Vec<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, vec!["mk"]);
     let mk = &unit.functions[0];
