@@ -109,11 +109,14 @@ fn limit(limit: Limit, bound: u64) -> Varied {
     }
 }
 
-/// A solve over a call and its child one scope down, the call declaring
-/// five children: a depth setting of 2 makes each child too deep, and a
-/// children setting of 4 gives the call too many, so each changes what
-/// the trials read of a node that depended (contract 6, 7.6). The two
-/// settings and the unrelated input vary.
+/// A solve over a call and its child one scope down, in the scope
+/// root/inner of five members, the call declaring five children. A depth
+/// setting of 2 makes each child too deep, which changes what the trials
+/// read of a node that depended (contract 6, 7.6). A children setting of 4
+/// gives the scope itself too many, so the solve answers `TooManyChildren`
+/// before any trial runs; `a_call_with_too_many_children_under_a_trial`
+/// has a children setting that a trial meets. The two settings and the
+/// unrelated input vary.
 pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
     let inner = |name: &str| toy::below("root", &["inner", name]);
     Family {
@@ -135,6 +138,35 @@ pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
         ],
         asked: vec![inner("solve")],
         never_asked: vec![inner("k"), inner("call"), inner("call").child(child_at(1))],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve over a call and its child in root, whose five members are
+/// those of the limits family's scope, the call declaring six children: a
+/// children setting of 5, which root's members meet, gives the call too
+/// many under each trial, so that no candidate holds, where with it unset
+/// the solve answers 3. A record of the solve filed with the setting unset
+/// applies only with it unset (contract 6, "What else the step holds").
+/// The children setting and the unrelated input vary.
+pub fn a_call_with_too_many_children_under_a_trial() -> Family {
+    let [members, root] = toy::root_scope("root", members_over_a_call_s_child(true));
+    Family {
+        name: "a call with too many children under a trial",
+        fixed: vec![
+            members,
+            root,
+            (InputKey::named("problem"), ints(1..=4, 2)),
+            (InputKey::named("calls"), calls(6, 0).expect("a value")),
+        ],
+        varied: vec![limit(Limit::ChildrenPerNode, 5), unrelated()],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![
+            toy::member("k"),
+            toy::member("call"),
+            toy::member("call").child(child_at(1)),
+        ],
         places: Vec::new(),
         holds: Holds::ASolve,
     }

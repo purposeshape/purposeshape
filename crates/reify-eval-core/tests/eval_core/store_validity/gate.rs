@@ -9,7 +9,7 @@
 use reify_eval_core::{Core, Store};
 
 use super::families::{
-    a_call_declaring_its_child_only_when_on,
+    a_call_declaring_its_child_only_when_on, a_call_with_too_many_children_under_a_trial,
     a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared,
     a_constraint_over_a_call_s_child, a_constraint_over_a_child_an_independent_call_declared,
     a_grandchild_under_a_call_declaring_its_child_only_when_on,
@@ -142,6 +142,14 @@ fn a_solve_stored_over_plain_cells_is_found_only_where_a_fresh_run_gives_it() {
 fn a_solve_stored_under_limit_settings_is_found_only_where_a_fresh_run_gives_it() {
     walked(
         &limits_on_a_call_and_its_child_under_a_trial(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
+fn a_solve_stored_under_one_children_setting_is_found_only_where_a_fresh_run_gives_it() {
+    walked(
+        &a_call_with_too_many_children_under_a_trial(),
         &Extent::GATE,
     );
 }
