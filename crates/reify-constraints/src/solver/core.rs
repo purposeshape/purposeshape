@@ -311,7 +311,7 @@ fn constraints_witness(
 /// `Solved`/not-`Solved` bit and re-solves once more via `solve_with_meta` to
 /// build the message it actually returns.  Making the construction lazy for that
 /// loop is a signature/ownership call on `solve_core`, deferred rather than
-/// bolted on as a sixth flag through `solve_core`.
+/// bolted on as a sixth parameter.
 fn floor_infeasible_diagnostic(
     problem: &ResolutionProblem,
     table: &DomainTable,

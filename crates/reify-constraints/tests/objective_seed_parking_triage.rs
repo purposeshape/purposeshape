@@ -54,7 +54,7 @@
 //! or `NoProgress`. The `unique: false` is **expected and not a divergence**: the
 //! `unique: true` constructed by the `initially_feasible` drift fallback in
 //! `solve_core` (`solver/core.rs`) is documented as a *placeholder* by
-//! that function's own doc comment (`:1691-1693`), and `finalise_uniqueness`
+//! that function's own doc comment, and `finalise_uniqueness`
 //! (`:2694-2730`) overwrites it — its all-`free` arm skips the uniqueness re-solve
 //! entirely and reports `unique: false` (`:2723-2728`).
 //!
@@ -79,11 +79,10 @@
 //!    `:239`, `SEED_NUDGE_ABS = 1e-6` at `:244`). Arm 1 takes `current_values` when
 //!    present — which is what P4 varies.
 //! 2. **NO CLAMP WALL.** The clamp box handed to the optimiser is gated on
-//!    `floor_applied` — the `let bounds = if floor_applied` gate in
-//!    `solve_core` (`:1809-1825`): the constraint-derived clamp box is
-//!    used ONLY when the Money robustness floor fired. A `Length` objective is not Money
-//!    (`objective_is_money` `:820`, its gate in `solve_core`
-//!    `:1755-1760`), so the else-branch takes `effective_bounds` =
+//!    `floor_applied` — the `let bounds = if floor_applied` gate in `solve_core`: the
+//!    constraint-derived clamp box is used ONLY when the Money robustness floor fired. A
+//!    `Length` objective is not Money (`objective_is_money` `:820`, its gate in
+//!    `solve_core`), so the else-branch takes `effective_bounds` =
 //!    `default_bounds_for(Length)` = `(1e-6, 10.0)` (`:1585-1594`). With
 //!    `AutoParam.bounds` always `None` in production — the "Constraint-derived parameter
 //!    bounds (task #5618)" header comment above `default_bounds_for` (`:993-997`) names
@@ -93,18 +92,17 @@
 //!    with `PENALTY_WEIGHT = 1e6` (`:25`). Minimising `x + 1e6·(b − x)²` is stationary at
 //!    `b − 1/(2 × PENALTY_WEIGHT)` = `b − 5e-7`, i.e. 5e-7 OUTSIDE the active bound. The
 //!    `#5618` header comment above `default_bounds_for` (`:1017-1021`) and
-//!    `solve_core`'s own penalty-undershoot note (`:1776-1781`) state
-//!    this verbatim, and the latter already names the symptom: "a
-//!    feasible-but-badly-suboptimal answer (the seed, returned via the drift fallback)".
+//!    `solve_core`'s own penalty-undershoot note state this verbatim, and the latter
+//!    already names the symptom: "a feasible-but-badly-suboptimal answer (the seed,
+//!    returned via the drift fallback)".
 //! 4. **FEASIBILITY REJECT.** The final check measures the LINEAR residual against
 //!    `FEASIBILITY_THRESHOLD` = 1e-12 (the const at `:20`; the
-//!    `final_max_residual > FEASIBILITY_THRESHOLD` check in
-//!    `solve_core` at `:1997`). `5e-7 >> 1e-12`, so the converged
-//!    optimum is rejected.
+//!    `final_max_residual > FEASIBILITY_THRESHOLD` check in `solve_core`).
+//!    `5e-7 >> 1e-12`, so the converged optimum is rejected.
 //! 5. **SILENT SEED-FALLBACK.** Because the seed *is* feasible, the `initially_feasible`
-//!    drift fallback in `solve_core` (`:1997-2031`) replaces the
-//!    rejected optimum with the untouched initial point and returns it as `Solved`. The
-//!    objective is ignored, and the only trace is a `tracing::debug!` — no diagnostic.
+//!    drift fallback in `solve_core` replaces the rejected optimum with the untouched
+//!    initial point and returns it as `Solved`. The objective is ignored, and the only
+//!    trace is a `tracing::debug!` — no diagnostic.
 //!
 //! What each probe rules out:
 //!
@@ -133,7 +131,7 @@
 //!   §10 **item 3**, owned by `#6655`/`#6692`, not item 4.
 //! * Candidate (c), the Money robustness floor / centrality blend, needs no probe:
 //!   the floor is Money-gated (`objective_is_money` `:820`, its gate in
-//!   `solve_core` `:1755-1760`) and
+//!   `solve_core`) and
 //!   `tests/robustness_floor.rs:397` (`non_money_objective_unchanged`) already pins
 //!   that a non-Money objective is untouched, while `build_centrality_objective` is
 //!   synthesised only when `problem.objective.is_none()` (`:1847`) and so cannot fire
@@ -504,7 +502,7 @@ fn p5_optimality_status_is_not_iteration_limited() {
 /// — "1 micron to 10 meters". This is what `effective_bounds` degrades to in production,
 /// because `AutoParam.bounds` is always `None` (the `#5618` header comment above
 /// `default_bounds_for`, `:993-997`) and the constraint-derived clamp box is gated on
-/// `floor_applied` in `solve_core` (`:1809-1825`).
+/// `floor_applied` in `solve_core`.
 const DEFAULT_LENGTH_BOUNDS_M: (f64, f64) = (1e-6, 10.0);
 
 /// **P8 — on a two-sided problem, the objective's SENSE has no effect on the answer.**
@@ -551,10 +549,11 @@ const DEFAULT_LENGTH_BOUNDS_M: (f64, f64) = (1e-6, 10.0);
 /// returned exactly when the objective points **toward** a derived bound — that is when
 /// the penalty term is active, so the optimum lands 5e-7 outside the bound
 /// (`PENALTY_WEIGHT` `:25`, `ConstraintCostFunction::cost` `:1539-1548`), is rejected
-/// against `FEASIBILITY_THRESHOLD` (`:20`, checked in `solve_core` at
-/// `:1997`), and the `initially_feasible` drift fallback fires (`:1997-2031`). When the objective points **away**, the optimum is
-/// feasible, nothing is rejected, no fallback fires, and the optimiser simply runs to the
-/// default-box corner. Both reported numbers (8.8mm, 24mm) are the points-toward case.
+/// against `FEASIBILITY_THRESHOLD` (`:20`, checked in `solve_core`), and the
+/// `initially_feasible` drift fallback fires. When the objective points **away**, the
+/// optimum is feasible, nothing is rejected, no fallback fires, and the optimiser simply
+/// runs to the default-box corner. Both reported numbers (8.8mm, 24mm) are the
+/// points-toward case.
 ///
 /// The 10 m corner independently reproduces
 /// `docs/prds/v0_6/solution-set-completeness.md` §10 **item 3** (owned by `#6655` /

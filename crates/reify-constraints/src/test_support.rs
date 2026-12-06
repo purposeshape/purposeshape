@@ -109,7 +109,7 @@ pub(crate) fn weighted_set(
 #[cfg(test)]
 pub(crate) fn domain_table_of(problem: &ResolutionProblem) -> crate::domain::DomainTable {
     crate::solver::derive_domains(problem, None)
-        .expect("fixture integrity: a multistart fixture is not refuted")
+        .expect("fixture integrity: the fixture problem is not refuted by derive_domains")
 }
 
 /// The minimal whole-model joint-drive shape, hand-built.
