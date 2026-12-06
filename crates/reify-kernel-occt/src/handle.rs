@@ -9,6 +9,11 @@
 //! `call` (sync) or `call_async`; those two and the `job` builder they share
 //! are the only places a channel send happens.
 //!
+//! Actor death is modelled: the handle and its kernel thread share one
+//! [`ActorState`], and a request the thread did not answer fails with the
+//! [`ChannelDied`] that `chan_died` builds from that state, naming the op and
+//! the recorded cause.
+//!
 //! The kernel thread is a plain `std::thread` (not a tokio task) because OCCT
 //! operations are blocking CPU-bound FFI calls that would starve the async
 //! runtime.
@@ -21,16 +26,76 @@ use crate::{
     BooleanOpHistoryRecords, LocalFeatureOpHistoryRecords, LoftOpHistoryRecords, OcctKernel,
     SweepOpHistoryRecords,
 };
+use reify_core::panic_payload_to_string;
 use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
-/// The kernel thread is gone: its request channel closed or the reply was dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChannelDied;
+/// The lifecycle of an [`OcctKernelHandle`]'s kernel thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ActorState {
+    /// The kernel thread serves requests.
+    #[default]
+    Running,
+    /// A request panicked. The kernel thread refuses every later request and
+    /// exits, because its `OcctKernel` may be half-updated; a fresh handle is
+    /// the recovery.
+    Panicked { payload: String },
+    /// The handle closed the request channel.
+    Shutdown,
+}
+
+/// The [`ActorState`] shared by a handle and its kernel thread.
+#[derive(Debug, Default)]
+struct ActorCell(Mutex<ActorState>);
+
+impl ActorCell {
+    fn lock(&self) -> MutexGuard<'_, ActorState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read(&self) -> ActorState {
+        self.lock().clone()
+    }
+
+    fn is_running(&self) -> bool {
+        *self.lock() == ActorState::Running
+    }
+
+    /// Leave `Running` for `next`. A state already left keeps its first cause.
+    fn stop(&self, next: ActorState) {
+        let mut state = self.lock();
+        if *state == ActorState::Running {
+            *state = next;
+        }
+    }
+}
+
+/// A request the kernel thread did not answer, naming the op and the actor
+/// state recorded for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelDied {
+    op: &'static str,
+    state: ActorState,
+}
 
 impl std::fmt::Display for ChannelDied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("kernel thread died")
+        let op = self.op;
+        match &self.state {
+            ActorState::Panicked { payload } => write!(
+                f,
+                "{op}: refused, the OCCT kernel thread panicked: {payload}"
+            ),
+            ActorState::Shutdown => {
+                write!(f, "{op}: refused, the OCCT kernel thread was shut down")
+            }
+            ActorState::Running => write!(
+                f,
+                "{op}: unanswered, the OCCT kernel thread stopped without recording a cause"
+            ),
+        }
     }
 }
 
@@ -63,14 +128,26 @@ impl From<ChannelDied> for TessError {
 /// One request to the kernel thread: a closure it runs against its `OcctKernel`.
 type Job = Box<dyn FnOnce(&mut OcctKernel) + Send>;
 
-/// Box `f` as a [`Job`] that sends `f`'s result back on a fresh oneshot, and
-/// return the job with the receiving end of that oneshot.
+/// Box `f` as a [`Job`] that replies exactly once on a fresh oneshot, and
+/// return the job with the receiving end of that oneshot. The reply is `f`'s
+/// result, or `None` when `f` panicked, after `cell` has recorded the panic.
 fn job<R: Send + 'static>(
+    cell: &Arc<ActorCell>,
     f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
-) -> (Job, oneshot::Receiver<R>) {
+) -> (Job, oneshot::Receiver<Option<R>>) {
     let (reply, answer) = oneshot::channel();
+    let cell = Arc::clone(cell);
     let request: Job = Box::new(move |kernel| {
-        let _ = reply.send(f(kernel));
+        // Sound: after a panic the kernel is never served again, only dropped.
+        let result = match catch_unwind(AssertUnwindSafe(|| f(kernel))) {
+            Ok(result) => Some(result),
+            Err(payload) => {
+                let payload = panic_payload_to_string(&*payload);
+                cell.stop(ActorState::Panicked { payload });
+                None
+            }
+        };
+        let _ = reply.send(result);
     });
     (request, answer)
 }
@@ -101,17 +178,24 @@ fn job<R: Send + 'static>(
 pub struct OcctKernelHandle {
     tx: mpsc::Sender<Job>,
     thread: Option<std::thread::JoinHandle<()>>,
+    state: Arc<ActorCell>,
 }
 
 impl OcctKernelHandle {
     /// Spawn a new OCCT kernel on a dedicated OS thread and return a handle.
     pub fn spawn() -> Self {
         let (tx, mut rx) = mpsc::channel::<Job>(32);
+        let state = Arc::<ActorCell>::default();
+        let cell = Arc::clone(&state);
 
         let thread = std::thread::spawn(move || {
             let mut kernel = OcctKernel::new();
             while let Some(request) = rx.blocking_recv() {
                 request(&mut kernel);
+                if !cell.is_running() {
+                    // A request panicked: dropping rx refuses every later one.
+                    break;
+                }
             }
             // Channel closed (sender dropped) → exit cleanly.
         });
@@ -119,6 +203,20 @@ impl OcctKernelHandle {
         Self {
             tx,
             thread: Some(thread),
+            state,
+        }
+    }
+
+    /// The kernel thread's recorded state: why a refused request was refused.
+    pub fn actor_state(&self) -> ActorState {
+        self.state.read()
+    }
+
+    /// The refusal of `op`, carrying the recorded actor state.
+    fn chan_died(&self, op: &'static str) -> ChannelDied {
+        ChannelDied {
+            op,
+            state: self.state.read(),
         }
     }
 
@@ -130,11 +228,18 @@ impl OcctKernelHandle {
     /// [`call_async`](Self::call_async) there.
     pub(crate) fn call<R: Send + 'static>(
         &self,
+        op: &'static str,
         f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
     ) -> Result<R, ChannelDied> {
-        let (request, answer) = job(f);
-        self.tx.blocking_send(request).map_err(|_| ChannelDied)?;
-        answer.blocking_recv().map_err(|_| ChannelDied)
+        let (request, answer) = job(&self.state, f);
+        self.tx
+            .blocking_send(request)
+            .map_err(|_| self.chan_died(op))?;
+        answer
+            .blocking_recv()
+            .ok()
+            .flatten()
+            .ok_or_else(|| self.chan_died(op))
     }
 
     /// Run `f` against the kernel on its thread and await its result.
@@ -142,11 +247,19 @@ impl OcctKernelHandle {
     /// Safe to call from within a tokio async execution context.
     pub(crate) async fn call_async<R: Send + 'static>(
         &self,
+        op: &'static str,
         f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
     ) -> Result<R, ChannelDied> {
-        let (request, answer) = job(f);
-        self.tx.send(request).await.map_err(|_| ChannelDied)?;
-        answer.await.map_err(|_| ChannelDied)
+        let (request, answer) = job(&self.state, f);
+        self.tx
+            .send(request)
+            .await
+            .map_err(|_| self.chan_died(op))?;
+        answer
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| self.chan_died(op))
     }
 
     /// Explicitly shut down the kernel thread from an async context.
@@ -168,6 +281,21 @@ impl OcctKernelHandle {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
         // self.thread is now None, so Drop will be a no-op.
+    }
+}
+
+/// Test fixtures over the actor's own lifecycle, compiled only with the
+/// `test-fixtures` cargo feature.
+#[cfg(feature = "test-fixtures")]
+impl OcctKernelHandle {
+    /// Panic on the kernel thread with `payload`, inside a request. The
+    /// payload is resumed, not raised, so no panic hook prints a banner.
+    pub fn panic_on_kernel_thread_for_test(
+        &self,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> Result<(), GeometryError> {
+        let op = "panic_on_kernel_thread_for_test";
+        Ok(self.call::<()>(op, move |_| std::panic::resume_unwind(payload))?)
     }
 }
 
@@ -240,7 +368,7 @@ impl OcctKernelHandle {
     /// [`execute_async`](Self::execute_async) instead.
     pub fn execute(&self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         let op = op.clone();
-        self.call(move |kernel| kernel.execute(&op))?
+        self.call("execute", move |kernel| kernel.execute(&op))?
     }
 
     /// Export a geometry handle to the given format, writing bytes to `writer`.
@@ -259,7 +387,7 @@ impl OcctKernelHandle {
         format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        let bytes = self.call(move |kernel| export_bytes(kernel, handle, format))??;
+        let bytes = self.call("export", move |kernel| export_bytes(kernel, handle, format))??;
         writer
             .write_all(&bytes)
             .map_err(|e| ExportError::IoError(e.to_string()))
@@ -284,7 +412,7 @@ impl OcctKernelHandle {
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
         let options = *options;
-        let (bytes, warnings) = self.call(move |kernel| {
+        let (bytes, warnings) = self.call("export_with_options", move |kernel| {
             let mut buf = Vec::new();
             kernel
                 .export_with_options(handle, format, &options, &mut buf)
@@ -304,7 +432,7 @@ impl OcctKernelHandle {
     /// [`query_async`](Self::query_async) instead.
     pub fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         let query = query.clone();
-        self.call(move |kernel| kernel.query(&query))?
+        self.call("query", move |kernel| kernel.query(&query))?
     }
 
     /// Task 4744 (mesh-morph β): project `(px, py, pz)` onto the closest location
@@ -320,7 +448,9 @@ impl OcctKernelHandle {
         py: f64,
         pz: f64,
     ) -> Result<[f64; 3], QueryError> {
-        self.call(move |kernel| kernel.closest_point_on_shape(handle, px, py, pz))?
+        self.call("closest_point_on_shape", move |kernel| {
+            kernel.closest_point_on_shape(handle, px, py, pz)
+        })?
     }
 
     /// Task 4744 (mesh-morph β): read the exact position of the B-rep vertex
@@ -328,7 +458,7 @@ impl OcctKernelHandle {
     /// `OcctKernel::vertex_point` (`BRep_Tool::Pnt` direct). The `vertex_position`
     /// projector capability surfaced through `&dyn GeometryKernel`.
     pub fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
-        self.call(move |kernel| kernel.vertex_point(handle))?
+        self.call("vertex_point", move |kernel| kernel.vertex_point(handle))?
     }
 
     /// Run a batch of queries in a single channel round-trip and return
@@ -361,7 +491,7 @@ impl OcctKernelHandle {
         let batch = queries.to_vec();
         // Fail-fast collect: Result<Vec<_>, _>'s FromIterator short-circuits
         // on the first Err, so no FFI call is issued after a query fails.
-        let values: Vec<Value> = self.call(move |kernel| {
+        let values: Vec<Value> = self.call("query_many", move |kernel| {
             batch
                 .iter()
                 .map(|q| kernel.query(q))
@@ -378,7 +508,9 @@ impl OcctKernelHandle {
     /// Panics if called from within a tokio async execution context. Use
     /// [`tessellate_async`](Self::tessellate_async) instead.
     pub fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
-        self.call(move |kernel| kernel.tessellate(handle, tolerance))?
+        self.call("tessellate", move |kernel| {
+            kernel.tessellate(handle, tolerance)
+        })?
     }
 
     /// Tessellate a geometry handle with its topology side channel on the
@@ -392,7 +524,9 @@ impl OcctKernelHandle {
         handle: GeometryHandleId,
         tolerance: f64,
     ) -> Result<TessellatedBody, GeometryError> {
-        self.call(move |kernel| kernel.tessellate_with_topology(handle, tolerance))?
+        self.call("tessellate_with_topology", move |kernel| {
+            kernel.tessellate_with_topology(handle, tolerance)
+        })?
     }
 
     /// Compute the sampled max facet-chord deviation of `mesh` from the exact
@@ -416,9 +550,11 @@ impl OcctKernelHandle {
             indices: mesh.indices.clone(),
             normals: None,
         };
-        self.call(move |kernel| kernel.measure_mesh_deviation(handle, &mesh))
-            .ok()? // channel failure → None
-            .ok() // kernel error (InvalidHandle, FFI error) → None
+        self.call("measure_mesh_deviation", move |kernel| {
+            kernel.measure_mesh_deviation(handle, &mesh)
+        })
+        .ok()? // channel failure → None
+        .ok() // kernel error (InvalidHandle, FFI error) → None
     }
 
     /// Assemble N placed product solids into a single `TopoDS_Compound` handle
@@ -435,7 +571,9 @@ impl OcctKernelHandle {
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
         let handles = handles.to_vec();
-        self.call(move |kernel| kernel.make_compound(&handles))?
+        self.call("make_compound", move |kernel| {
+            kernel.make_compound(&handles)
+        })?
     }
 
     /// Split `op.target` with a cutting plane via `BRepAlgoAPI_Splitter`,
@@ -450,7 +588,7 @@ impl OcctKernelHandle {
         op: &GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
         let op = op.clone();
-        self.call(move |kernel| kernel.execute_split(&op))?
+        self.call("execute_split", move |kernel| kernel.execute_split(&op))?
     }
 
     /// Extract the unique edges of a shape, storing each as a new handle on
@@ -464,7 +602,7 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call(move |kernel| kernel.extract_edges(handle))?
+        self.call("extract_edges", move |kernel| kernel.extract_edges(handle))?
     }
 
     /// Extract the unique faces of a shape, storing each as a new handle on
@@ -478,7 +616,7 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call(move |kernel| kernel.extract_faces(handle))?
+        self.call("extract_faces", move |kernel| kernel.extract_faces(handle))?
     }
 
     /// Extract the unique vertices of a shape, storing each as a new handle on
@@ -492,7 +630,9 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call(move |kernel| kernel.extract_vertices(handle))?
+        self.call("extract_vertices", move |kernel| {
+            kernel.extract_vertices(handle)
+        })?
     }
 
     /// Execute `op` on the kernel thread, returning the result handle and
@@ -514,7 +654,9 @@ impl OcctKernelHandle {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         let op = op.clone();
-        self.call(move |kernel| kernel.execute_with_history(&op))?
+        self.call("execute_with_history", move |kernel| {
+            kernel.execute_with_history(&op)
+        })?
     }
 
     /// Reset the kernel thread's `OcctKernel`: evict every resident native
@@ -530,7 +672,7 @@ impl OcctKernelHandle {
     /// `GeometryKernel::reset` override takes `&mut self` and delegates here.
     pub fn reset(&self) {
         off_async_worker(|| {
-            let _ = self.call(|kernel| kernel.reset());
+            let _ = self.call("reset", |kernel| kernel.reset());
         });
     }
 
@@ -541,7 +683,7 @@ impl OcctKernelHandle {
     /// contexts (via `off_async_worker`). Unlike [`Self::reset`], a dead kernel
     /// thread is an error: the caller must learn the shape was not released.
     pub fn release(&self, handle: GeometryHandleId) -> Result<(), GeometryError> {
-        off_async_worker(|| self.call(move |kernel| kernel.release(handle)))?
+        off_async_worker(|| self.call("release", move |kernel| kernel.release(handle)))?
     }
 
     // --- Async companion methods ---
@@ -554,7 +696,8 @@ impl OcctKernelHandle {
     /// Safe to call from within a tokio async execution context.
     pub async fn execute_async(&self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         let op = op.clone();
-        self.call_async(move |kernel| kernel.execute(&op)).await?
+        self.call_async("execute_async", move |kernel| kernel.execute(&op))
+            .await?
     }
 
     /// Run a query against a geometry handle on the kernel thread (async version).
@@ -562,7 +705,8 @@ impl OcctKernelHandle {
     /// Safe to call from within a tokio async execution context.
     pub async fn query_async(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         let query = query.clone();
-        self.call_async(move |kernel| kernel.query(&query)).await?
+        self.call_async("query_async", move |kernel| kernel.query(&query))
+            .await?
     }
 
     /// Export a geometry handle to the given format (async version).
@@ -577,8 +721,10 @@ impl OcctKernelHandle {
         handle: GeometryHandleId,
         format: ExportFormat,
     ) -> Result<Vec<u8>, ExportError> {
-        self.call_async(move |kernel| export_bytes(kernel, handle, format))
-            .await?
+        self.call_async("export_async", move |kernel| {
+            export_bytes(kernel, handle, format)
+        })
+        .await?
     }
 
     /// Tessellate a geometry handle into a mesh (async version).
@@ -589,8 +735,10 @@ impl OcctKernelHandle {
         handle: GeometryHandleId,
         tolerance: f64,
     ) -> Result<Mesh, TessError> {
-        self.call_async(move |kernel| kernel.tessellate(handle, tolerance))
-            .await?
+        self.call_async("tessellate_async", move |kernel| {
+            kernel.tessellate(handle, tolerance)
+        })
+        .await?
     }
 
     /// Extract the unique edges of a shape (async version).
@@ -600,8 +748,10 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call_async(move |kernel| kernel.extract_edges(handle))
-            .await?
+        self.call_async("extract_edges_async", move |kernel| {
+            kernel.extract_edges(handle)
+        })
+        .await?
     }
 
     /// Extract the unique faces of a shape (async version).
@@ -611,8 +761,10 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call_async(move |kernel| kernel.extract_faces(handle))
-            .await?
+        self.call_async("extract_faces_async", move |kernel| {
+            kernel.extract_faces(handle)
+        })
+        .await?
     }
 
     /// Extract the unique vertices of a shape (async version).
@@ -622,8 +774,10 @@ impl OcctKernelHandle {
         &self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.call_async(move |kernel| kernel.extract_vertices(handle))
-            .await?
+        self.call_async("extract_vertices_async", move |kernel| {
+            kernel.extract_vertices(handle)
+        })
+        .await?
     }
 }
 
@@ -647,8 +801,9 @@ impl OcctKernelHandle {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandleId, BooleanOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.boolean_fuse_with_history(left, right))??;
+        let (handle, records) = self.call("boolean_fuse_with_history", move |kernel| {
+            kernel.boolean_fuse_with_history(left, right)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -671,8 +826,9 @@ impl OcctKernelHandle {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandleId, BooleanOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.boolean_cut_with_history(left, right))??;
+        let (handle, records) = self.call("boolean_cut_with_history", move |kernel| {
+            kernel.boolean_cut_with_history(left, right)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -695,8 +851,9 @@ impl OcctKernelHandle {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandleId, BooleanOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.boolean_common_with_history(left, right))??;
+        let (handle, records) = self.call("boolean_common_with_history", move |kernel| {
+            kernel.boolean_common_with_history(left, right)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -718,8 +875,9 @@ impl OcctKernelHandle {
         shape: GeometryHandleId,
         radius: f64,
     ) -> Result<(GeometryHandleId, LocalFeatureOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.fillet_with_history(shape, radius))??;
+        let (handle, records) = self.call("fillet_with_history", move |kernel| {
+            kernel.fillet_with_history(shape, radius)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -744,8 +902,9 @@ impl OcctKernelHandle {
         edges: &[GeometryHandleId],
     ) -> Result<(GeometryHandleId, LocalFeatureOpHistoryRecords), GeometryError> {
         let edges = edges.to_vec();
-        let (handle, records) =
-            self.call(move |kernel| kernel.fillet_edges_with_history(shape, radius, &edges))??;
+        let (handle, records) = self.call("fillet_edges_with_history", move |kernel| {
+            kernel.fillet_edges_with_history(shape, radius, &edges)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -767,8 +926,9 @@ impl OcctKernelHandle {
         shape: GeometryHandleId,
         distance: f64,
     ) -> Result<(GeometryHandleId, LocalFeatureOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.chamfer_with_history(shape, distance))??;
+        let (handle, records) = self.call("chamfer_with_history", move |kernel| {
+            kernel.chamfer_with_history(shape, distance)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -793,8 +953,9 @@ impl OcctKernelHandle {
         edges: &[GeometryHandleId],
     ) -> Result<(GeometryHandleId, LocalFeatureOpHistoryRecords), GeometryError> {
         let edges = edges.to_vec();
-        let (handle, records) =
-            self.call(move |kernel| kernel.chamfer_edges_with_history(shape, distance, &edges))??;
+        let (handle, records) = self.call("chamfer_edges_with_history", move |kernel| {
+            kernel.chamfer_edges_with_history(shape, distance, &edges)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -821,9 +982,10 @@ impl OcctKernelHandle {
         edges: &[GeometryHandleId],
     ) -> Result<(GeometryHandleId, LocalFeatureOpHistoryRecords), GeometryError> {
         let edges = edges.to_vec();
-        let (handle, records) = self.call(move |kernel| {
-            kernel.chamfer_asymmetric_edges_with_history(shape, d1, d2, &edges)
-        })??;
+        let (handle, records) = self
+            .call("chamfer_asymmetric_edges_with_history", move |kernel| {
+                kernel.chamfer_asymmetric_edges_with_history(shape, d1, d2, &edges)
+            })??;
         Ok((handle.id, records))
     }
 
@@ -842,8 +1004,9 @@ impl OcctKernelHandle {
         profile: GeometryHandleId,
         distance: f64,
     ) -> Result<(GeometryHandleId, SweepOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.extrude_with_history(profile, distance))??;
+        let (handle, records) = self.call("extrude_with_history", move |kernel| {
+            kernel.extrude_with_history(profile, distance)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -869,7 +1032,7 @@ impl OcctKernelHandle {
         axis_dir: [f64; 3],
         angle_rad: f64,
     ) -> Result<(GeometryHandleId, SweepOpHistoryRecords), GeometryError> {
-        let (handle, records) = self.call(move |kernel| {
+        let (handle, records) = self.call("revolve_with_history", move |kernel| {
             kernel.revolve_with_history(profile, axis_origin, axis_dir, angle_rad)
         })??;
         Ok((handle.id, records))
@@ -895,8 +1058,9 @@ impl OcctKernelHandle {
         profile: GeometryHandleId,
         path: GeometryHandleId,
     ) -> Result<(GeometryHandleId, SweepOpHistoryRecords), GeometryError> {
-        let (handle, records) =
-            self.call(move |kernel| kernel.sweep_with_history(profile, path))??;
+        let (handle, records) = self.call("sweep_with_history", move |kernel| {
+            kernel.sweep_with_history(profile, path)
+        })??;
         Ok((handle.id, records))
     }
 
@@ -928,7 +1092,9 @@ impl OcctKernelHandle {
         profiles: &[GeometryHandleId],
     ) -> Result<(GeometryHandleId, LoftOpHistoryRecords), GeometryError> {
         let profiles = profiles.to_vec();
-        let (handle, records) = self.call(move |kernel| kernel.loft_with_history(&profiles))??;
+        let (handle, records) = self.call("loft_with_history", move |kernel| {
+            kernel.loft_with_history(&profiles)
+        })??;
         Ok((handle.id, records))
     }
 }
@@ -956,7 +1122,9 @@ impl OcctKernelHandle {
         width: f64,
         height: f64,
     ) -> Result<GeometryHandleId, GeometryError> {
-        Ok(self.call(move |kernel| kernel.store_rect_face_for_test(width, height))?)
+        Ok(self.call("make_rect_profile_for_test", move |kernel| {
+            kernel.store_rect_face_for_test(width, height)
+        })?)
     }
 
     /// Test-fixture: build a `width × height` rect_face profile in the
@@ -982,7 +1150,9 @@ impl OcctKernelHandle {
         cy: f64,
         cz: f64,
     ) -> Result<GeometryHandleId, GeometryError> {
-        Ok(self.call(move |kernel| kernel.store_rect_face_at_for_test(width, height, cx, cy, cz))?)
+        Ok(self.call("make_rect_profile_at_for_test", move |kernel| {
+            kernel.store_rect_face_at_for_test(width, height, cx, cy, cz)
+        })?)
     }
 
     /// Test-fixture: build a triangular face profile in the plane Y=cy
@@ -1005,9 +1175,11 @@ impl OcctKernelHandle {
         z3: f64,
         cy: f64,
     ) -> Result<GeometryHandleId, GeometryError> {
-        Ok(self.call(move |kernel| {
-            kernel.store_triangle_face_at_for_test(x1, z1, x2, z2, x3, z3, cy)
-        })?)
+        Ok(
+            self.call("make_triangle_profile_at_for_test", move |kernel| {
+                kernel.store_triangle_face_at_for_test(x1, z1, x2, z2, x3, z3, cy)
+            })?,
+        )
     }
 
     /// Test-fixture: return the outward unit normal `[nx, ny, nz]` for the
@@ -1033,7 +1205,9 @@ impl OcctKernelHandle {
         &self,
         face: GeometryHandleId,
     ) -> Result<[f64; 3], QueryError> {
-        self.call(move |kernel| kernel.face_outward_unit_normal_for_test(face))?
+        self.call("face_outward_unit_normal_for_test", move |kernel| {
+            kernel.face_outward_unit_normal_for_test(face)
+        })?
     }
 }
 

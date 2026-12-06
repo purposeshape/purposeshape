@@ -199,7 +199,7 @@ mod fixtures;
 #[cfg(has_occt)]
 mod handle;
 #[cfg(has_occt)]
-pub use handle::{ChannelDied, OcctKernelHandle};
+pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 #[cfg(has_occt)]
 mod shape_store;
 #[cfg(has_occt)]
