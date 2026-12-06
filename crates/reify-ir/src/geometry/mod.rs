@@ -4797,8 +4797,10 @@ pub trait GeometryKernel: Send + Sync {
     /// The trait remains object-safe — `Self` appears only in the `&mut self`
     /// receiver.  The `type_name::<Self>()` call lives in the method *body*;
     /// object safety is determined by the *signature* alone, so
-    /// `Box<dyn GeometryKernel>` upcasts (e.g. `register.rs:58`,
-    /// `kernel.rs:353`) keep compiling.  When invoked through a trait object,
+    /// `Box<dyn GeometryKernel>` upcasts (e.g. reify-kernel-manifold's
+    /// `manifold_factory` and its
+    /// `manifold_kernel_implements_geometry_kernel_trait` test) keep
+    /// compiling.  When invoked through a trait object,
     /// `Self = dyn GeometryKernel` and `type_name` yields `"dyn GeometryKernel"`
     /// (acceptable for the not-supported path); when called on a concrete kernel
     /// directly, `type_name` yields the concrete kernel's fully-qualified name.
@@ -10840,7 +10842,7 @@ mod tests {
             1.0, 1.0, 1.0, // v6
             0.0, 1.0, 1.0, // v7
         ];
-        let indices: Vec<u32> = include!("box_triangle_indices.rs").to_vec();
+        let indices: Vec<u32> = include!("../box_triangle_indices.rs").to_vec();
         Mesh { vertices, indices, normals: None }
     }
 
