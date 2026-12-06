@@ -1834,8 +1834,9 @@ run_harness_layout_scan "$_s4b_baseline" 20000 "synthcrate:$_s4b_dir" \
 # Fully `^...$`-anchored: WARN must carry the SAME five breakdown fields, in the
 # same order, as `reason=exceeds-cap`, so rule (c)'s three-remedy reading
 # (module_lines dominates -> split; root_lines -> trim; external_lines ->
-# re-home the includer) applies to a WARN identically.
-_s4b_warn_count="$(grep -cE '^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_warn\.rs reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0$' "$_s4b_out" || true)"
+# re-home the includer) applies to a WARN identically. Case (g) reuses it.
+_s4b_warn_re='^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_warn\.rs reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0$'
+_s4b_warn_count="$(grep -cE "$_s4b_warn_re" "$_s4b_out" || true)"
 assert "4b: exactly one fully-anchored WARN line with the same breakdown fields as exceeds-cap" \
     test "$_s4b_warn_count" -eq 1
 
@@ -1902,6 +1903,40 @@ assert "4b: at cap=10000 the 9500-line unit WARNs with warn_at=9000 (threshold d
     grep -Eq '^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_small\.rs reason=approaching-cap lines=9500 cap=10000 warn_at=9000 pct=95 ' "$_s4b_cap10_out"
 assert "4b: at cap=10000 the 19000-line unit emits no WARN line" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP WARN .*harness_warn\.rs" "$1"' _ "$_s4b_cap10_out"
+
+# --- (g): the advisory printer surfaces WARN lines and only WARN lines ---
+# harness_advisory_warn_lines is what Section 5 prints the live WARN tier with
+# on every run. It is driven over the transcripts cases (a), (c) and (d)
+# already captured, and matched with case (a)'s own anchored regex, so the
+# printer's pin cannot drift from the emitter's grammar. Every call captures
+# its status with `|| rc=$?`: the printer must return 0 even when the
+# transcript holds no WARN line, and `set -e` must not hide a non-zero one.
+_s4b_g_rc=0
+_s4b_g_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_out")")" || _s4b_g_rc=$?
+_s4b_g_total="$(printf '%s' "$_s4b_g_warns" | grep -c '' || true)"
+_s4b_g_match="$(printf '%s' "$_s4b_g_warns" | grep -cE "$_s4b_warn_re" || true)"
+assert "4b: the advisory printer prints exactly one line for the WARNing transcript" \
+    test "$_s4b_g_total" -eq 1
+assert "4b: the advisory printer's one line is case (a)'s fully-anchored WARN line, verbatim" \
+    test "$_s4b_g_match" -eq 1
+assert "4b: the advisory printer passes no PASS, SUMMARY or FAIL line through" \
+    bash -c '! printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP (PASS|SUMMARY|FAIL) "' _ "$_s4b_g_warns"
+assert "4b: the advisory printer returns 0 on the WARNing transcript" \
+    test "$_s4b_g_rc" -eq 0
+
+_s4b_g_at_rc=0
+_s4b_g_at_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_at_out")")" || _s4b_g_at_rc=$?
+assert "4b: the advisory printer prints nothing for the at-boundary (no-WARN) transcript" \
+    test -z "$_s4b_g_at_warns"
+assert "4b: the advisory printer returns 0 on a transcript with no WARN line (never a gate)" \
+    test "$_s4b_g_at_rc" -eq 0
+
+_s4b_g_fail_rc=0
+_s4b_g_fail_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_fail_out")")" || _s4b_g_fail_rc=$?
+assert "4b: the advisory printer prints nothing for a FAIL-only transcript" \
+    test -z "$_s4b_g_fail_warns"
+assert "4b: the advisory printer returns 0 on a FAIL-only transcript" \
+    test "$_s4b_g_fail_rc" -eq 0
 
 # ===========================================================================
 # Section 4c: the WARN-set shrinking RATCHET, hermetically.
