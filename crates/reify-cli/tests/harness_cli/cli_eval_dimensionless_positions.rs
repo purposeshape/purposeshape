@@ -1,6 +1,6 @@
 //! Dimensionless positions at the CLI: PRD
 //! `docs/prds/v0_6/kernel-interface-typed-seam.md` leaf θ₅. A unit on a `scale`
-//! factor or a pattern count makes `reify eval` exit nonzero with an `error:`
+//! factor or a pattern count makes `reify eval` exit 1 with an `error:`
 //! line naming the builtin and the argument, over the committed prd-gate
 //! fixtures. The best-practices exemplar, which writes both bare, stays green.
 
@@ -34,9 +34,10 @@ fn error_lines(stderr: &str) -> Vec<&str> {
 #[test]
 fn eval_dimensioned_scale_factor_exits_1_naming_scale() {
     let (status, stdout, stderr) = run("eval", SCALE_FACTOR);
-    assert!(
-        !status.success(),
-        "a dimensioned scale factor must fail eval; stdout:\n{stdout}\nstderr:\n{stderr}"
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a dimensioned scale factor must fail eval with exit 1; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let errors = error_lines(&stderr);
     assert!(
@@ -65,9 +66,10 @@ fn eval_dimensioned_arguments_exemplar_stays_green() {
 #[test]
 fn eval_dimensioned_pattern_count_exits_1_naming_linear_pattern() {
     let (status, stdout, stderr) = run("eval", PATTERN_COUNT);
-    assert!(
-        !status.success(),
-        "a dimensioned pattern count must fail eval; stdout:\n{stdout}\nstderr:\n{stderr}"
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a dimensioned pattern count must fail eval with exit 1; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let errors = error_lines(&stderr);
     assert!(
