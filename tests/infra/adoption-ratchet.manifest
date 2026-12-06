@@ -94,10 +94,15 @@ shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/ge
 # raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
 # capture_print_plan and certified by plan_capture_complete; a piped
 # '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
-# The ERE counts only a capture piped to grep on the same line. An unpiped
-# "$(... --print-plan ...)" capture lacks the oracle too and this row cannot
-# see it, so a 0 here does not mean that no raw capture is left.
+# The ERE counts only a capture piped to grep on the same line;
+# unpiped-print-plan-capture counts the unpiped form.
 raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
+# unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
+# raw capture -- a line whose "$(" opener shares the line with --print-plan, or
+# whose `bash ... --print-plan` line also carries the closing )". A capture
+# through a helper function, or one whose opener and closer sit on lines
+# without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 107 | #11047
 # kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
 # by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
 # module_pragmas.rs quotes no kernel registry name outside a // comment.
