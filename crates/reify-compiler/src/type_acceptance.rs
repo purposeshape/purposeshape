@@ -775,29 +775,109 @@ mod tests {
     }
 
     #[test]
-    fn field_does_not_judge_field_shaped_args_and_rejects_others() {
+    fn field_judges_domain_and_codomain_except_where_erased() {
         let f = || field(Type::point3(length()), real());
+        let lambda = |params: Vec<Type>| Type::Function {
+            params,
+            return_type: Box::new(real()),
+        };
+        let reject = ArgVerdict::Reject(ParamFamily::Field);
         assert_rows(&[
+            ("same field", f(), f(), ArgVerdict::Accept),
             (
-                "field arg",
+                "one-param lambda",
+                f(),
+                lambda(vec![Type::point3(length())]),
+                ArgVerdict::Accept,
+            ),
+            (
+                "Int codomain at a Real slot",
+                f(),
+                field(Type::point3(length()), Type::Int),
+                ArgVerdict::Accept,
+            ),
+            ("wrong domain", f(), field(length(), real()), reject),
+            (
+                "lambda with a wrong domain",
+                f(),
+                lambda(vec![length()]),
+                reject,
+            ),
+            (
+                "wrong codomain",
+                field(Type::point3(length()), Type::vec3(length())),
+                f(),
+                reject,
+            ),
+            (
+                "codomain quantity conflict",
+                field(Type::point3(length()), length()),
+                field(Type::point3(length()), mass()),
+                reject,
+            ),
+            (
+                "wrong domain arity",
+                f(),
+                field(Type::point2(length()), real()),
+                reject,
+            ),
+            (
+                "bare Point3 domain",
+                f(),
+                field(Type::StructureRef("Point3".to_string()), real()),
+                reject,
+            ),
+            ("string arg", f(), Type::String, reject),
+            (
+                "Real-domain field",
                 f(),
                 field(real(), real()),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "lambda arg",
+                "untyped lambda",
                 f(),
-                Type::Function {
-                    params: vec![real()],
-                    return_type: Box::new(real()),
-                },
+                lambda(vec![real()]),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "string arg",
+                "point-unpacking lambda",
                 f(),
-                Type::String,
-                ArgVerdict::Reject(ParamFamily::Field),
+                lambda(vec![real(), real(), real()]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "zero-param lambda",
+                f(),
+                lambda(vec![]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "error domain",
+                f(),
+                field(Type::Error, real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "generic domain",
+                f(),
+                field(Type::TypeParam("T".to_string()), real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "trait-object codomain slot",
+                field(
+                    Type::point3(length()),
+                    Type::TraitObject("Marker".to_string()),
+                ),
+                field(Type::point3(length()), Type::StructureRef("A".to_string())),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "wrapper codomain slots",
+                field(Type::point3(length()), list(length())),
+                field(Type::point3(length()), list(length())),
+                ArgVerdict::Unverifiable,
             ),
         ]);
     }

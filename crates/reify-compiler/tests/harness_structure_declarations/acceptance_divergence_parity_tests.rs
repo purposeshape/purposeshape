@@ -332,24 +332,52 @@ fn rank0_tensor_quantity_conflict_carries_the_scalar_slot_literal_hint() {
 }
 
 #[test]
-fn field_does_not_judge_lambda_or_field_def_and_rejects_string() {
+fn field_judges_typed_args_and_skips_real_domain() {
     const FIELD: &str = "Field<Point3<Length>, Real>";
-    Probe {
+    const POINT_FIELD_DEF: &str =
+        "field def pf : Point3<Length> -> Real { source = analytical { |p| 1.0 } }";
+    let field_probe = |name, param, decls, arg| Probe {
         fn_slot: FnSlot::Value,
-        ..Probe::new("field_lambda", FIELD, "|p| 1.0")
-    }
+        decls,
+        ..Probe::new(name, param, arg)
+    };
+    field_probe("field_lambda", FIELD, "", "|p| 1.0").assert_verdict(SILENT);
+    field_probe(
+        "field_def",
+        FIELD,
+        "field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }",
+        "scalar_field",
+    )
     .assert_verdict(SILENT);
-    Probe {
-        fn_slot: FnSlot::Value,
-        decls: "field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }",
-        ..Probe::new("field_def", FIELD, "scalar_field")
-    }
-    .assert_verdict(SILENT);
-    Probe {
-        fn_slot: FnSlot::Value,
-        ..Probe::new("field_string", FIELD, "\"nope\"")
-    }
+    field_probe("field_point_def", FIELD, POINT_FIELD_DEF, "pf").assert_verdict(SILENT);
+    field_probe("field_typed_lambda", FIELD, "", "|p: Length| 1.0").assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Function(Scalar[m]) -> Real' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Real>'",
+    )]);
+    field_probe(
+        "field_length_def",
+        FIELD,
+        "field def lf : Length -> Real { source = analytical { |x| 1.0 } }",
+        "lf",
+    )
     .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Field<Scalar[m], Real>' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Real>'",
+    )]);
+    field_probe(
+        "field_codomain",
+        "Field<Point3<Length>, Vector3<Length>>",
+        POINT_FIELD_DEF,
+        "pf",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Field<Point3<Scalar[m]>, Real>' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Vector3<Scalar[m]>>'",
+    )]);
+    field_probe("field_string", FIELD, "", "\"nope\"").assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has type 'String' but param 'm' requires type \
          'Field<Point3<Scalar[m]>, Real>'",
