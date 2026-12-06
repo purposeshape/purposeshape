@@ -1,11 +1,14 @@
 //! The module-text writer: renders a fully resolved plan (identifiers chosen,
-//! poses validated) as Reify source. It makes no decisions of its own.
+//! poses validated) as Reify source. It makes no decisions of its own; a
+//! string it cannot write as a plain literal is reported as
+//! [`GenerateError::UnrepresentableLiteral`], never written.
 //!
 //! Members carry no `pub` (members are public by default, and `pub sub` does
 //! not parse); every pose has the one `RigidPose::to_reify` shape.
 
 use reify_core::ModulePath;
 
+use crate::diagnostics::GenerateError;
 use crate::names::{
     ASSEMBLY_STRUCTURE, FLAT_STRUCTURE, PROVENANCE, SOLID, SOURCE_MEMBER, STEP_INPUT,
 };
@@ -51,18 +54,20 @@ pub(crate) struct MemberPlan {
     pub pose: RigidPose,
 }
 
-fn literal(text: &str) -> String {
-    assert!(
-        reify_ir::first_unrepresentable_char(text).is_none(),
-        "{text:?} cannot be written as a Reify string literal"
-    );
-    format!("\"{text}\"")
+fn literal(text: &str) -> Result<String, GenerateError> {
+    match reify_ir::first_unrepresentable_char(text) {
+        Some(character) => Err(GenerateError::UnrepresentableLiteral {
+            text: text.to_string(),
+            character,
+        }),
+        None => Ok(format!("\"{text}\"")),
+    }
 }
 
-pub(crate) fn module_body(plan: &ModulePlan<'_>) -> String {
-    let mut blocks = vec![assembly_block(plan), flat_block(plan)];
+pub(crate) fn module_body(plan: &ModulePlan<'_>) -> Result<String, GenerateError> {
+    let mut blocks = vec![assembly_block(plan)?, flat_block(plan)];
     for structure in &plan.structures {
-        blocks.extend(structure_blocks(plan, structure));
+        blocks.extend(structure_blocks(plan, structure)?);
     }
     let mut body = format!(
         "module {}\n\nimport std.io.{{{STEP_INPUT}, {PROVENANCE}}}\n",
@@ -72,7 +77,7 @@ pub(crate) fn module_body(plan: &ModulePlan<'_>) -> String {
         body.push('\n');
         body.push_str(&block);
     }
-    body
+    Ok(body)
 }
 
 fn block(name: &str, lines: &[String]) -> String {
@@ -100,19 +105,19 @@ fn member_lines(plan: &ModulePlan<'_>, members: &[MemberPlan]) -> Vec<String> {
         .collect()
 }
 
-fn assembly_block(plan: &ModulePlan<'_>) -> String {
+fn assembly_block(plan: &ModulePlan<'_>) -> Result<String, GenerateError> {
     let mut lines = member_lines(plan, &plan.assembly);
     lines.push(format!(
         "sub {SOURCE_MEMBER} = {STEP_INPUT}(source: {}, provenance: {PROVENANCE}(\
          source_tool: {}, source_version: {}, source_hash: {}, timestamp: {}, \
          tolerance_guarantee: {TOLERANCE_GUARANTEE}))",
-        literal(plan.source),
-        literal(SOURCE_TOOL),
-        literal(plan.occt_soname),
-        literal(&plan.source_hash),
-        literal(plan.regenerated_at),
+        literal(plan.source)?,
+        literal(SOURCE_TOOL)?,
+        literal(plan.occt_soname)?,
+        literal(&plan.source_hash)?,
+        literal(plan.regenerated_at)?,
     ));
-    block(ASSEMBLY_STRUCTURE, &lines)
+    Ok(block(ASSEMBLY_STRUCTURE, &lines))
 }
 
 fn flat_block(plan: &ModulePlan<'_>) -> String {
@@ -150,18 +155,21 @@ fn flatten(
 
 /// A product's structure, followed by its per-solid body structures when it
 /// is a part with more than one solid.
-fn structure_blocks(plan: &ModulePlan<'_>, structure: &StructurePlan) -> Vec<String> {
+fn structure_blocks(
+    plan: &ModulePlan<'_>,
+    structure: &StructurePlan,
+) -> Result<Vec<String>, GenerateError> {
     let name = &structure.identifier;
     match &structure.body {
-        StructureBody::Assembly { members } => vec![block(name, &member_lines(plan, members))],
+        StructureBody::Assembly { members } => Ok(vec![block(name, &member_lines(plan, members))]),
         StructureBody::Part { solid_count: 1 } => {
             let call = format!(
                 "step_solid({}, {}, {})",
-                literal(plan.source),
-                literal(&structure.address),
-                literal(&plan.source_hash)
+                literal(plan.source)?,
+                literal(&structure.address)?,
+                literal(&plan.source_hash)?
             );
-            vec![block(name, &[geometry_param(&call)])]
+            Ok(vec![block(name, &[geometry_param(&call)])])
         }
         StructureBody::Part { solid_count } => {
             let bodies = 1..=*solid_count;
@@ -170,17 +178,17 @@ fn structure_blocks(plan: &ModulePlan<'_>, structure: &StructurePlan) -> Vec<Str
                 .map(|k| format!("sub body_{k} = {name}__Body{k}()"))
                 .collect();
             let mut blocks = vec![block(name, &subs)];
-            blocks.extend(bodies.map(|k| {
+            for k in bodies {
                 let call = format!(
                     "step_body({}, {}, {}, {})",
-                    literal(plan.source),
-                    literal(&structure.address),
-                    literal(&plan.source_hash),
+                    literal(plan.source)?,
+                    literal(&structure.address)?,
+                    literal(&plan.source_hash)?,
                     k - 1
                 );
-                block(&format!("{name}__Body{k}"), &[geometry_param(&call)])
-            }));
-            blocks
+                blocks.push(block(&format!("{name}__Body{k}"), &[geometry_param(&call)]));
+            }
+            Ok(blocks)
         }
     }
 }

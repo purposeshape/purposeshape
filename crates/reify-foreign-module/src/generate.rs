@@ -194,7 +194,7 @@ pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError
         regenerated_at: input.regenerated_at.to_string(),
     };
     Ok(Generation {
-        text: render_module(&header, &identity, &emit::module_body(&plan)),
+        text: render_module(&header, &identity, &emit::module_body(&plan)?),
         delta,
     })
 }

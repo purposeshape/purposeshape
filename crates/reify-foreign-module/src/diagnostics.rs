@@ -19,6 +19,9 @@ pub enum GenerateError {
     /// The source path holds a character a plain Reify string literal cannot
     /// carry: `"`, `\`, `{`, `}` or a control character.
     UnrepresentablePath { path: String },
+    /// A string bound for the module text holds `character`, which a plain
+    /// Reify string literal cannot carry ([`reify_ir::string_literal_carries`]).
+    UnrepresentableLiteral { text: String, character: char },
 }
 
 impl GenerateError {
@@ -26,6 +29,7 @@ impl GenerateError {
         match self {
             GenerateError::ImproperPlacement { .. } => "E_STEP_IMPROPER_PLACEMENT",
             GenerateError::UnrepresentablePath { .. } => "E_STEP_UNREPRESENTABLE_PATH",
+            GenerateError::UnrepresentableLiteral { .. } => "E_STEP_UNREPRESENTABLE_LITERAL",
         }
     }
 }
@@ -48,6 +52,11 @@ impl fmt::Display for GenerateError {
                 f,
                 "{code}: source path {path:?} cannot be written as a Reify string literal \
                  (it holds a double quote, backslash, brace or control character)"
+            ),
+            GenerateError::UnrepresentableLiteral { text, character } => write!(
+                f,
+                "{code}: {text:?} holds {character:?}, which a plain Reify string literal \
+                 cannot carry"
             ),
         }
     }
