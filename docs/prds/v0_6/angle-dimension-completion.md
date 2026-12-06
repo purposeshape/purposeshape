@@ -54,7 +54,7 @@ enter reify carries a *declared* convention instead of an accidental one.
 | Mechanism | Consumer | Surface |
 |---|---|---|
 | CURVATURE = rad·m⁻¹ | registry τ8 (#6010) curvature-query rows (edge wired at decompose); `.ri` authors comparing curvature against `deg/mm` quantities; the doctrine doc | `reify check`/`eval` typing + display `rad·m^-1` |
-| ANGULAR_ACCELERATION named dimension | names τ/I in eval output; the closure exemplar; future typed q̈ (`Rate<AngularVelocity>` already composes the vector — this adds the *name*) | `reify eval` prints `AngularAcceleration`; `param a : AngularAcceleration` resolves |
+| ANGULAR_ACCELERATION named dimension | names τ/I in eval output; the closure exemplar; future typed q̈ (`Rate<AngularVelocity>` already composes the vector — this adds the *name*) | `reify eval` prints `AngularAcceleration`; `param a : AngularAcceleration` resolves — **[corrected at δ]** see §6 |
 | Rotational-closure exemplar | `.ri` dynamics/flexure authors (the k·θ / τ=Iα / E=½Iω² family); the ω-vs-f 2π teaching | CI-compiled example; deg-literal comparison |
 | `ElasticResult.shear_angles` channel | FEA authors checking shear-strain limits (worked example ships as the consumer, same-diff); mirrors #6164's `.rotation` | `sample(result.shear_angles)` → `fn f(v: Vector3<Angle>)` vs deg literals in CI |
 | Crossing doctrine (invariants row + design-invariant family) | `/prd` G7 walks and `/review` phase 2 (auto-read `docs/legibility/design-invariants.md`); registry row `basis` cites (I-REG-7); τ1 (#6003)'s ratified `x/1rad` diagnostic hints; task #5825's arc-length carve-out ("`arc = r·θ` … needs its own task" — the teaching half lands here) | committed doctrine files; G7-walkable questions |
@@ -266,6 +266,15 @@ E = ½Iω² → J · τ = Iα → N·m/rad · L = Iω → J·s/rad · dL/dt → 
   initializer declared `: Torque` exits 1 (non-vacuity control, probed 2026-08-10); the α
   probe harness's `ir` kind cannot evaluate stdout, so stdout-vector identities stay prose
   evidence only.
+  **Resolved at δ (#6182):** the pins landed as `examples/dynamics/rotational_closure.ri`
+  plus its twin `rotational_closure_mistakes.ri`, gated by
+  `crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs`: each
+  exemplar pin's declared cell type and inferred initializer type, and the twin's exact set of
+  four `ParamDefaultTypeMismatch` errors. Display correction to §1: `reify eval` renders a
+  value's UNIT label (τ/I prints `rad·s^-2`), never a dimension name. The name
+  `AngularAcceleration` surfaces where `canonical_name()` is read: `param a :
+  AngularAcceleration` resolution, the dimension-mismatch diagnostic's secondary label, the
+  ctor-conformance migration hint, and the GUI value inspector.
 - **σ signals.** Field-population: the channel is a wrap-time linear projection of
   `fea.nodal_gradient` (stored at `elastic_static.rs:282`, projected at `:1127-1179`) — the
   same production path as curl; no `Undef` sentinel involved. Declared-codomain wrap
@@ -394,6 +403,9 @@ registration tasks needed. δ/γ examples ride existing corpus smoke gates.
 
 1. **δ's example home**: `examples/dynamics/` vs `best_practices/` (INDEX contention with γ
    is file-lock-serialized either way). Decide at δ.
+   **Resolved at δ (#6182):** `examples/dynamics/rotational_closure.ri` (+ the twin
+   `rotational_closure_mistakes.ri`) — the directory dynamics authors already read, with no
+   `best_practices/INDEX.md` contention.
 2. **σ's triple order/name**: Voigt (γ_yz, γ_zx, γ_xy) vs (γ_xy, γ_yz, γ_zx); channel name
    `shear_angles` vs `shear`. Default: Voigt + `shear_angles` (says what it carries). Decide
    at σ against #6164's landed naming.
