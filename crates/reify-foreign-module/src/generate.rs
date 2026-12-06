@@ -20,7 +20,7 @@ use crate::matching::{
     Candidate, ScopeIdentity, scope_identity, structure_identifiers, vanished_scope_retirements,
 };
 use crate::names::{IdentifierAllocator, ROOT_MEMBER_RESERVED, occurrence_base, positional_base};
-use crate::pose::{RigidPose, round_mm};
+use crate::pose::{RigidPose, UnposablePlacement, round_mm};
 
 pub struct GenerationInput<'a> {
     pub tree: &'a ProductTree,
@@ -62,9 +62,10 @@ impl Emitted<'_> {
 }
 
 pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError> {
-    if reify_ir::first_unrepresentable_char(input.source).is_some() {
+    if let Some(character) = reify_ir::first_unrepresentable_char(input.source) {
         return Err(GenerateError::UnrepresentablePath {
             path: input.source.to_string(),
+            character,
         });
     }
     let omitted: Vec<&ProductRef> = input
@@ -200,7 +201,7 @@ pub fn generate(input: &GenerationInput<'_>) -> Result<Generation, GenerateError
 }
 
 /// Every non-omitted product in tree order with its non-omitted components
-/// posed; the first improper placement is an error. Components of omitted
+/// posed; the first unposable placement is an error. Components of omitted
 /// products are never posed.
 fn pose_emitted<'t>(
     tree: &'t ProductTree,
@@ -219,11 +220,26 @@ fn pose_emitted<'t>(
                 .map(|(index, component)| {
                     RigidPose::from_placement(&component.location)
                         .map(|pose| Posed { component, pose })
-                        .map_err(|improper| GenerateError::ImproperPlacement {
-                            parent: node.product.clone(),
-                            component_index: index,
-                            instance: component.instance_name.clone(),
-                            determinant: improper.determinant,
+                        .map_err(|unposable| {
+                            let parent = node.product.clone();
+                            let instance = component.instance_name.clone();
+                            match unposable {
+                                UnposablePlacement::NonFinite => {
+                                    GenerateError::NonFinitePlacement {
+                                        parent,
+                                        component_index: index,
+                                        instance,
+                                    }
+                                }
+                                UnposablePlacement::Improper { determinant } => {
+                                    GenerateError::ImproperPlacement {
+                                        parent,
+                                        component_index: index,
+                                        instance,
+                                        determinant,
+                                    }
+                                }
+                            }
                         })
                 })
                 .collect::<Result<Vec<_>, _>>()?;

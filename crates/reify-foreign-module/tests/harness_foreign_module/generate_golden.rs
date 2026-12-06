@@ -371,6 +371,40 @@ fn a_reflected_placement_is_an_improper_placement_error() {
 }
 
 #[test]
+fn a_non_finite_placement_is_a_typed_error_naming_the_occurrence() {
+    for poison in [f64::NAN, f64::INFINITY] {
+        let mut translated = small();
+        translated.components_mut("Container")[1]
+            .location
+            .translation[0] = poison;
+        let mut rotated = small();
+        rotated.components_mut("Container")[1].location.rotation[2][1] = poison;
+        for fixture in [translated, rotated] {
+            let error = fixture
+                .generate(None, REGENERATED_AT)
+                .expect_err("a non-finite placement cannot be posed");
+            assert_eq!(
+                error,
+                GenerateError::NonFinitePlacement {
+                    parent: pref("Container", 1),
+                    component_index: 1,
+                    instance: "CornerCasting-2".to_string(),
+                }
+            );
+            assert_eq!(error.code(), "E_STEP_NON_FINITE_PLACEMENT");
+            let message = error.to_string();
+            assert!(
+                message.starts_with("E_STEP_NON_FINITE_PLACEMENT"),
+                "{message}"
+            );
+            for needle in ["CornerCasting-2", "Container#1"] {
+                assert!(message.contains(needle), "{needle} in {message}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_omitted_products_placement_is_not_posed() {
     let mut fixture = rotated();
     fixture.components_mut("Frame")[3].location.rotation = REFLECTION;
@@ -475,15 +509,30 @@ fn a_string_no_literal_can_carry_is_a_typed_error_not_a_panic() {
 
 #[test]
 fn a_source_path_a_string_literal_cannot_carry_is_rejected() {
-    for source in ["../vendor/{container}.step", "../vendor/\"container\".step"] {
+    for (source, offending) in [
+        ("../vendor/{container}.step", '{'),
+        ("../vendor/\"container\".step", '"'),
+    ] {
         let error = small()
             .generate_from(source, None, REGENERATED_AT)
             .expect_err(&format!("{source:?} must be rejected"));
         assert!(
-            matches!(&error, GenerateError::UnrepresentablePath { path } if path == source),
+            matches!(
+                &error,
+                GenerateError::UnrepresentablePath { path, character }
+                    if path == source && *character == offending
+            ),
             "{error:?}"
         );
         assert_eq!(error.code(), "E_STEP_UNREPRESENTABLE_PATH");
-        assert!(error.to_string().starts_with("E_STEP_UNREPRESENTABLE_PATH"));
+        let message = error.to_string();
+        assert!(
+            message.starts_with("E_STEP_UNREPRESENTABLE_PATH"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("{offending:?}")),
+            "{offending:?} in {message}"
+        );
     }
 }

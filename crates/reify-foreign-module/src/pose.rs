@@ -2,8 +2,9 @@
 //! module text and its header share.
 //!
 //! A vendor [`Placement`] is carried exactly as read: possibly skewed, possibly
-//! improper. [`RigidPose::from_placement`] is where it is validated and made
-//! orthonormal, so every pose the emitter prints is a proper rigid motion.
+//! improper, possibly holding NaN or infinity. [`RigidPose::from_placement`]
+//! is where it is validated and made orthonormal, so every pose the emitter
+//! prints is a proper rigid motion with finite entries.
 
 use reify_ir::Placement;
 
@@ -18,11 +19,14 @@ pub struct RigidPose {
     pub translation_m: Vec3,
 }
 
-/// A placement whose rotation has a determinant that is not positive: a
-/// reflection or a degenerate matrix, which no rigid pose can represent.
+/// Why a placement has no rigid pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ImproperPlacement {
-    pub determinant: f64,
+pub enum UnposablePlacement {
+    /// A rotation or translation entry is NaN or infinite.
+    NonFinite,
+    /// The rotation's determinant is not positive: a reflection or a
+    /// degenerate matrix.
+    Improper { determinant: f64 },
 }
 
 impl RigidPose {
@@ -31,14 +35,19 @@ impl RigidPose {
         translation_m: [0.0; 3],
     };
 
-    /// Rejects `det <= 0`, then orthonormalises the rotation's columns by
-    /// Gram–Schmidt: x keeps the first column's direction, z = x × y.
-    pub fn from_placement(placement: &Placement) -> Result<RigidPose, ImproperPlacement> {
+    /// Rejects a non-finite entry, then `det <= 0`, then orthonormalises the
+    /// rotation's columns by Gram–Schmidt: x keeps the first column's
+    /// direction, z = x × y.
+    pub fn from_placement(placement: &Placement) -> Result<RigidPose, UnposablePlacement> {
         let rows = placement.rotation;
+        let mut entries = rows.iter().flatten().chain(&placement.translation);
+        if !entries.all(|entry| entry.is_finite()) {
+            return Err(UnposablePlacement::NonFinite);
+        }
         let columns = [0, 1, 2].map(|column| rows.map(|row| row[column]));
         let determinant = dot(columns[0], cross(columns[1], columns[2]));
         if determinant.is_nan() || determinant <= 0.0 {
-            return Err(ImproperPlacement { determinant });
+            return Err(UnposablePlacement::Improper { determinant });
         }
         let x = normalise(columns[0]);
         let y = normalise(sub(columns[1], scale(x, dot(columns[1], x))));
@@ -99,7 +108,7 @@ pub fn format_unit(component: f64) -> String {
 /// Rounds to `digits` significant digits and prints a plain decimal: no
 /// exponent, at least one fractional digit, no trailing zeros beyond it.
 /// Magnitudes below `zero_below`, and -0, print as `0.0`. `value` must be
-/// finite.
+/// finite, which [`RigidPose::from_placement`] guarantees for every placement.
 fn format_significant(value: f64, digits: usize, zero_below: f64) -> String {
     debug_assert!(value.is_finite(), "cannot format {value} as a decimal");
     if value.abs() < zero_below {
@@ -235,7 +244,7 @@ mod tests {
         let reflection = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
         assert_eq!(
             RigidPose::from_placement(&placement(reflection, [0.0; 3])),
-            Err(ImproperPlacement { determinant: -1.0 })
+            Err(UnposablePlacement::Improper { determinant: -1.0 })
         );
     }
 
@@ -244,8 +253,26 @@ mod tests {
         let singular = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
         assert_eq!(
             RigidPose::from_placement(&placement(singular, [0.0; 3])),
-            Err(ImproperPlacement { determinant: 0.0 })
+            Err(UnposablePlacement::Improper { determinant: 0.0 })
         );
+    }
+
+    #[test]
+    fn a_non_finite_entry_is_rejected_before_anything_is_computed_from_it() {
+        let identity = Placement::IDENTITY.rotation;
+        let mut infinite_rotation = identity;
+        infinite_rotation[0][0] = f64::INFINITY;
+        for (rotation, translation) in [
+            (identity, [f64::NAN, 0.0, 0.0]),
+            (identity, [0.0, 0.0, f64::NEG_INFINITY]),
+            (infinite_rotation, [0.0; 3]),
+        ] {
+            assert_eq!(
+                RigidPose::from_placement(&placement(rotation, translation)),
+                Err(UnposablePlacement::NonFinite),
+                "{rotation:?} {translation:?}"
+            );
+        }
     }
 
     #[test]
