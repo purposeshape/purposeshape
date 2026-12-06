@@ -388,6 +388,11 @@ fn assert_gauge_invariant_geometry(
     rel_bound: f64,
     label: &str,
 ) {
+    assert_eq!(
+        base.len(),
+        other.len(),
+        "{label} nodes: same length at both gauges"
+    );
     let mut max_dx = 0.0_f64;
     let mut max_x = 0.0_f64;
     for (a, b) in base.iter().zip(other.iter()) {
