@@ -1555,17 +1555,23 @@ mod tests {
     }
 
     #[test]
-    fn require_tasks_db_needs_ptodo_in_the_run_set() {
-        for pattern in [None, Some("PTODO"), Some("P1,PTODO")] {
+    fn require_tasks_db_needs_a_status_reader_in_the_run_set() {
+        for pattern in [
+            None,
+            Some("PTODO"),
+            Some("P1,PTODO"),
+            Some("PDCHECK"),
+            Some("P2,PDCHECK"),
+        ] {
             assert!(
                 run_set_reads_tasks_db(&make_args(false, pattern)),
-                "{pattern:?} selects PTODO, the task-DB reader"
+                "{pattern:?} selects a task-status reader (PTODO or PDCHECK)"
             );
         }
         for pattern in [Some("P1"), Some("P2,P5,PDSSENTINEL")] {
             assert!(
                 !run_set_reads_tasks_db(&make_args(false, pattern)),
-                "{pattern:?} selects no task-DB reader"
+                "{pattern:?} selects no task-status reader"
             );
         }
         assert!(
@@ -2309,6 +2315,23 @@ mod tests {
         assert!(
             usage.contains("PDCHECK"),
             "--help must list PDCHECK on the --pattern line; got:\n{usage}"
+        );
+    }
+
+    /// PDCHECK reads task statuses (PRD B8), so `--require-tasks-db` has a
+    /// lane to guard in a PDCHECK-only run and is not an argument conflict.
+    #[test]
+    fn require_tasks_db_with_pattern_pdcheck_is_not_an_arg_conflict() {
+        let args = parse_args(&[
+            "--pattern".to_string(),
+            "PDCHECK".to_string(),
+            "--require-tasks-db".to_string(),
+        ])
+        .expect("--pattern PDCHECK --require-tasks-db must parse");
+        assert!(args.require_tasks_db);
+        assert!(
+            run_set_reads_tasks_db(&args),
+            "a PDCHECK-only run set reads task statuses, so the flag guards it"
         );
     }
 

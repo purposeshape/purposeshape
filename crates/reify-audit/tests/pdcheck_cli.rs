@@ -8,16 +8,21 @@
 //! dispatch arm that makes the detector reachable from a command line. Swap
 //! that arm's body for another lane's, or delete it, and both suites stay
 //! green. This binary closes that gap the way `tests/cli.rs` does it for
-//! PTODO: a real git repo, a real on-disk `tasks.db`, the real binary, and
-//! assertions on the process exit code plus the emitted findings JSON.
+//! PTODO: a real git repo, the task facts a fixture run reads (a
+//! `--tasks-file` corpus carrying the `delivered_checks` rows and a
+//! `--statuses-file` census), the real binary, and assertions on the process
+//! exit code plus the emitted findings JSON.
 //!
-//! The two file-fixture helpers below are deliberate local copies of
-//! `tests/cli.rs`'s: they are three lines each, and sharing them would mean
-//! editing that binary's helper block, which is not this change's to touch.
+//! `write_empty_runs_db` and `findings_from_stderr` below are deliberate local
+//! copies of `tests/cli.rs`'s: they are a few lines each, and sharing them
+//! would mean editing that binary's helper block, which is not this change's
+//! to touch.
 
 mod common;
 
-use std::path::Path;
+use common::task_store::{task_with_checks, write_statuses_file, write_tasks_file};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The live #5778 shape: #5791 relocated this file out of `reify-eval`,
@@ -58,13 +63,7 @@ fn repo_with_relocated_file(dir: &Path) {
     run(&["commit", "-m", "relocate arg_acceptance to reify-ir"]);
 }
 
-fn write_empty_tasks_json(dir: &Path) -> std::path::PathBuf {
-    let path = dir.join("tasks.json");
-    std::fs::write(&path, "[]").expect("write tasks.json");
-    path
-}
-
-fn write_empty_runs_db(dir: &Path) -> std::path::PathBuf {
+fn write_empty_runs_db(dir: &Path) -> PathBuf {
     let path = dir.join("runs.db");
     let conn = rusqlite::Connection::open(&path).expect("open runs.db");
     conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
@@ -83,10 +82,36 @@ fn findings_from_stderr(stderr: &str) -> Vec<serde_json::Value> {
         .unwrap_or_else(|e| panic!("stderr findings array does not parse: {e}\n{stderr}"))
 }
 
-/// Build the invocation, with every substrate the binary needs pinned at a
-/// tempdir so no ambient file or env var can decide the outcome.
-fn pdcheck_command(repo: &Path, aux: &Path) -> Command {
-    let tasks_file = write_empty_tasks_json(aux);
+/// The fixture files a run reads its task facts from.
+struct TaskFacts {
+    tasks_file: PathBuf,
+    statuses_file: PathBuf,
+}
+
+/// Task #5778, `deferred`, carrying one `expect: present` grep row named
+/// `name` over `path`, written under `dir`.
+fn task_5778_checking(dir: &Path, name: &str, path: &str) -> TaskFacts {
+    let row: Value = json!({
+        "name": name,
+        "kind": "grep",
+        "expect": "present",
+        "pattern": "pub fn angle_spec",
+        "paths": [path],
+    });
+    TaskFacts {
+        tasks_file: write_tasks_file(dir, &[task_with_checks("5778", "deferred", vec![row])]),
+        statuses_file: write_statuses_file(dir, &[("5778", "deferred")]),
+    }
+}
+
+/// Build the invocation over `facts`, with every other substrate the binary
+/// needs pinned at a tempdir so no ambient file or env var can decide the
+/// outcome.
+fn pdcheck_command(repo: &Path, aux: &Path, facts: TaskFacts) -> Command {
+    let TaskFacts {
+        tasks_file,
+        statuses_file,
+    } = facts;
     let runs_db = write_empty_runs_db(aux);
     let mut cmd = Command::new(reify_test_support::test_package::bin_exe("reify-audit"));
     cmd.args([
@@ -97,37 +122,25 @@ fn pdcheck_command(repo: &Path, aux: &Path) -> Command {
         repo.to_str().expect("utf-8 repo path"),
         "--tasks-file",
         tasks_file.to_str().expect("utf-8 tasks.json path"),
+        "--statuses-file",
+        statuses_file.to_str().expect("utf-8 statuses.json path"),
         "--runs-db",
         runs_db.to_str().expect("utf-8 runs.db path"),
     ]);
-    // The DB location must come from --project-root, not from whatever the
-    // ambient shell exported (see `ptodo::tasks_db_path`).
-    cmd.env_remove("REIFY_PTODO_TASKS_DB");
     cmd
 }
 
-/// The whole wiring, end to end: a seeded unsatisfiable row reaches stderr as
-/// one High `PDeliveredCheckPath` finding and sets the process exit code,
-/// which is the High-severity count.
+/// The whole wiring, end to end: an unsatisfiable row in the corpus reaches
+/// stderr as one High `PDeliveredCheckPath` finding and sets the process exit
+/// code, which is the High-severity count.
 #[test]
 fn pattern_pdcheck_reports_a_seeded_unsatisfiable_row_and_exits_one() {
     let repo = tempfile::tempdir().expect("create repo tempdir");
     let aux = tempfile::tempdir().expect("create aux tempdir");
     repo_with_relocated_file(repo.path());
 
-    common::schema::seed_tasks_db_at_with_metadata(
-        &repo.path().join(".taskmaster/tasks/tasks.db"),
-        &[(
-            "master",
-            5778,
-            "deferred",
-            &format!(
-                r#"{{"delivered_checks":[{{"name":"angle-spec-absent-today","kind":"grep","expect":"present","pattern":"pub fn angle_spec","paths":["{DEAD}"]}}]}}"#
-            ),
-        )],
-    );
-
-    let out = pdcheck_command(repo.path(), aux.path())
+    let facts = task_5778_checking(aux.path(), "angle-spec-absent-today", DEAD);
+    let out = pdcheck_command(repo.path(), aux.path(), facts)
         .output()
         .expect("invoke reify-audit --pattern PDCHECK");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -175,19 +188,8 @@ fn pattern_pdcheck_on_a_healthy_backlog_exits_zero() {
     let aux = tempfile::tempdir().expect("create aux tempdir");
     repo_with_relocated_file(repo.path());
 
-    common::schema::seed_tasks_db_at_with_metadata(
-        &repo.path().join(".taskmaster/tasks/tasks.db"),
-        &[(
-            "master",
-            5778,
-            "deferred",
-            &format!(
-                r#"{{"delivered_checks":[{{"name":"angle-spec-present-today","kind":"grep","expect":"present","pattern":"pub fn angle_spec","paths":["{LIVE}"]}}]}}"#
-            ),
-        )],
-    );
-
-    let out = pdcheck_command(repo.path(), aux.path())
+    let facts = task_5778_checking(aux.path(), "angle-spec-present-today", LIVE);
+    let out = pdcheck_command(repo.path(), aux.path(), facts)
         .output()
         .expect("invoke reify-audit --pattern PDCHECK");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -196,5 +198,10 @@ fn pattern_pdcheck_on_a_healthy_backlog_exits_zero() {
         out.status.code(),
         Some(0),
         "a row whose path still resolves is not a finding; stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("lanes degraded"),
+        "the statuses file was read, so the clean run is a fact, not a degradation; \
+         stderr:\n{stderr}"
     );
 }

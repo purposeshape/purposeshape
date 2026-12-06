@@ -3,15 +3,16 @@
 //! User-observable signal:
 //!   `cargo test -p reify-audit --test require_tasks_db_cli`
 //!
-//! PTODO's status lanes read the run's task statuses: from `--statuses-file`
-//! beside `--tasks-file`, or from fused-memory's `get_statuses` in a live run.
-//! Without the flag, statuses the run cannot have degrade those lanes
-//! fail-soft (PRD §6.7): one breadcrumb on stderr, and a run that can look
-//! clean. With it, the same condition is a refusal — exit 255, naming the
-//! cause, before the task load and with no findings array (PRD §6.7
-//! amendment, ruling §19(b)). The consumer is dark-factory 5796's cadenced
-//! sweep, which must tell "the statuses said nothing is orphaned" from
-//! "nothing was checked".
+//! The status-reading detectors — PTODO's status lanes and PDCHECK — read the
+//! run's task statuses: from `--statuses-file` beside `--tasks-file`, or from
+//! fused-memory's `get_statuses` in a live run. Without the flag, statuses the
+//! run cannot have degrade those lanes fail-soft (PRD §6.7): one breadcrumb on
+//! stderr per degraded detector, and a run that can look clean. With it, the
+//! same condition is a refusal — exit 255, naming the cause, before the task
+//! load and with no findings array (PRD §6.7 amendment, ruling §19(b); PRD B8
+//! for PDCHECK). The consumer is dark-factory 5796's cadenced sweep, which
+//! must tell "the statuses said nothing is orphaned" from "nothing was
+//! checked".
 
 mod common;
 
@@ -64,29 +65,38 @@ fn untracked_marker() -> (&'static str, String) {
     (UNTRACKED_FILE, "// TODO: wire this\n".to_string())
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let status = common::git_env::git_cmd(dir)
+        .args(args)
+        .status()
+        .expect("git command failed to spawn");
+    assert!(
+        status.success(),
+        "git {:?} exited {:?}",
+        args,
+        status.code()
+    );
+}
+
+/// Write `content` at `dir/path`, creating its directories.
+fn write_file(dir: &Path, path: &str, content: &str) {
+    let full = dir.join(path);
+    std::fs::create_dir_all(full.parent().expect("a file path has a parent"))
+        .expect("create fixture dirs");
+    std::fs::write(full, content).expect("write a fixture file");
+}
+
 /// A one-commit repo whose files are `markers`, each a `(path, line)`.
 fn repo_with(dir: &Path, markers: &[(&str, String)]) {
-    let run = |args: &[&str]| {
-        let status = common::git_env::git_cmd(dir)
-            .args(args)
-            .status()
-            .expect("git command failed to spawn");
-        assert!(
-            status.success(),
-            "git {:?} exited {:?}",
-            args,
-            status.code()
-        );
-    };
-    run(&["init", "--initial-branch=main"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "commit.gpgsign", "false"]);
+    git(dir, &["init", "--initial-branch=main"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
     for (path, line) in markers {
-        std::fs::write(dir.join(path), line).expect("write a marker file");
+        write_file(dir, path, line);
     }
-    run(&["add", "."]);
-    run(&["commit", "-m", "seed the markers"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-m", "seed the markers"]);
 }
 
 /// `--pattern <pattern>` over `repo` with `--runs-db` pinned under `aux`,
@@ -122,10 +132,9 @@ fn fixture_command(
     cmd
 }
 
-/// [`audit_command`] for PTODO reading task facts live from the fused-memory
-/// at `url`.
-fn live_command(repo: &Path, aux: &Path, url: &str, require: bool) -> Command {
-    let mut cmd = audit_command("PTODO", repo, aux, require);
+/// [`audit_command`] reading task facts live from the fused-memory at `url`.
+fn live_command(pattern: &str, repo: &Path, aux: &Path, url: &str, require: bool) -> Command {
+    let mut cmd = audit_command(pattern, repo, aux, require);
     cmd.args(["--fused-memory-url", url]);
     cmd
 }
@@ -179,11 +188,11 @@ fn has_untracked(findings: &[Value]) -> bool {
     })
 }
 
-/// The stderr lines of the dispatcher's fail-soft breadcrumb for PTODO.
-fn ptodo_degrade_lines(stderr: &str) -> Vec<&str> {
+/// The stderr lines of the dispatcher's fail-soft breadcrumb for `token`.
+fn degrade_lines<'s>(stderr: &'s str, token: &str) -> Vec<&'s str> {
     stderr
         .lines()
-        .filter(|line| line.contains("PTODO") && line.contains(DEGRADE_MARK))
+        .filter(|line| line.contains(token) && line.contains(DEGRADE_MARK))
         .collect()
 }
 
@@ -272,7 +281,7 @@ fn a_missing_statuses_file_fails_loud_where_the_flagless_run_fails_soft() {
          alone; stderr:\n{stderr}"
     );
     assert_eq!(
-        ptodo_degrade_lines(&stderr).len(),
+        degrade_lines(&stderr, "PTODO").len(),
         1,
         "the flagless run must leave one §6.7 breadcrumb naming PTODO; stderr:\n{stderr}"
     );
@@ -319,7 +328,7 @@ fn a_malformed_statuses_file_is_refused() {
              run; body {body:?}, stderr:\n{stderr}"
         );
         assert_eq!(
-            ptodo_degrade_lines(&stderr).len(),
+            degrade_lines(&stderr, "PTODO").len(),
             1,
             "the precondition: the lanes degrade on this file; body {body:?}, \
              stderr:\n{stderr}"
@@ -377,7 +386,7 @@ fn an_unreachable_fused_memory_is_refused_before_the_task_load() {
     repo_with(repo.path(), &[cited_marker()]);
     let url = common::net::unreachable_mcp_url();
 
-    let (code, stderr) = run(live_command(repo.path(), aux.path(), &url, false));
+    let (code, stderr) = run(live_command("PTODO", repo.path(), aux.path(), &url, false));
     assert_eq!(
         code,
         Some(ERROR_EXIT),
@@ -385,7 +394,7 @@ fn an_unreachable_fused_memory_is_refused_before_the_task_load() {
          stderr:\n{stderr}"
     );
 
-    let (code, stderr) = run(live_command(repo.path(), aux.path(), &url, true));
+    let (code, stderr) = run(live_command("PTODO", repo.path(), aux.path(), &url, true));
     assert_refused_naming(code, &stderr, &url);
 }
 
@@ -398,7 +407,13 @@ fn a_live_reply_that_is_not_a_statuses_map_is_refused() {
     repo_with(repo.path(), &[cited_marker()]);
     let mock = spawn_task_store_mock(json!({"tasks": []}), json!([]));
 
-    let (code, stderr) = run(live_command(repo.path(), aux.path(), mock.url(), true));
+    let (code, stderr) = run(live_command(
+        "PTODO",
+        repo.path(),
+        aux.path(),
+        mock.url(),
+        true,
+    ));
     assert_refused_naming(code, &stderr, mock.url());
 
     let tool_calls = mock
@@ -424,7 +439,13 @@ fn live_statuses_run_the_status_lanes() {
         json!([{"id": CITED_ID, "status": "done", "metadata": {}}]),
     );
 
-    let (code, stderr) = run(live_command(repo.path(), aux.path(), mock.url(), true));
+    let (code, stderr) = run(live_command(
+        "PTODO",
+        repo.path(),
+        aux.path(),
+        mock.url(),
+        true,
+    ));
     assert_eq!(
         code,
         Some(1),
@@ -440,9 +461,9 @@ fn live_statuses_run_the_status_lanes() {
     );
 }
 
-/// Only PTODO reads task statuses. A run set without it has no lane to guard,
-/// so the flag is an argument conflict (125), not a refusal (255) and not a
-/// silent no-op that reads as "the status requirement held".
+/// Only PTODO and PDCHECK read task statuses. A run set with neither has no
+/// lane to guard, so the flag is an argument conflict (125), not a refusal
+/// (255) and not a silent no-op that reads as "the status requirement held".
 #[test]
 fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
     let repo = tempfile::tempdir().expect("create repo tempdir");
@@ -463,8 +484,10 @@ fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
         "--pattern P2 selects no status reader; stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("--require-tasks-db") && stderr.contains("PTODO"),
-        "the conflict must name the flag and the detector it guards; stderr:\n{stderr}"
+        stderr.contains("--require-tasks-db")
+            && stderr.contains("PTODO")
+            && stderr.contains("PDCHECK"),
+        "the conflict must name the flag and every detector it guards; stderr:\n{stderr}"
     );
     assert!(
         !has_findings_array(&stderr),
@@ -486,5 +509,184 @@ fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
     assert!(
         has_cited_orphan(&findings(&stderr)),
         "the status lanes must have run; stderr:\n{stderr}"
+    );
+}
+
+// -------------------------------------------------------------------------
+// PDCHECK (PRD B8): a status-reading detector under the same requirement
+// -------------------------------------------------------------------------
+
+/// The task whose `delivered_checks` row PDCHECK judges.
+const CHECKED_ID: &str = "5778";
+
+/// The live #5778 shape: a file git once tracked at [`DEAD_PATH`] and now
+/// tracks at [`LIVE_PATH`].
+const DEAD_PATH: &str = "crates/reify-eval/src/arg_acceptance.rs";
+const LIVE_PATH: &str = "crates/reify-ir/src/arg_acceptance.rs";
+
+/// A repo that committed [`DEAD_PATH`] and then moved it to [`LIVE_PATH`]:
+/// git tracks only the live path and still knows the dead one's history, so
+/// a row naming only the dead path is unsatisfiable.
+fn repo_with_relocated_file(dir: &Path) {
+    repo_with(dir, &[(DEAD_PATH, "pub fn angle_spec() {}\n".to_string())]);
+    std::fs::create_dir_all(
+        dir.join(LIVE_PATH)
+            .parent()
+            .expect("a file path has a parent"),
+    )
+    .expect("create the destination dir");
+    git(dir, &["mv", DEAD_PATH, LIVE_PATH]);
+    git(dir, &["commit", "-m", "relocate arg_acceptance"]);
+}
+
+/// The fused-memory wire corpus: [`CHECKED_ID`], pending, carrying one
+/// `expect: present` grep row over `path`.
+fn wire_task_checking(path: &str) -> Value {
+    json!([{
+        "id": CHECKED_ID,
+        "status": "pending",
+        "metadata": {"delivered_checks": [{
+            "name": "angle-spec-present",
+            "kind": "grep",
+            "expect": "present",
+            "pattern": "pub fn angle_spec",
+            "paths": [path],
+        }]},
+    }])
+}
+
+/// A mock fused-memory holding [`CHECKED_ID`] pending, with its row over
+/// `path`.
+fn task_store_checking(path: &str) -> common::mcp_mock::MockServer {
+    spawn_task_store_mock(
+        statuses_reply(&[(CHECKED_ID, "pending")]),
+        wire_task_checking(path),
+    )
+}
+
+/// Every way the run can lack statuses refuses a PDCHECK run under the flag,
+/// before any lane: a closed port, an endpoint that answers `get_statuses`
+/// with something other than a statuses map, and a fixture run with no
+/// `--statuses-file`.
+#[test]
+fn pdcheck_under_the_flag_refuses_every_unavailable_status_source() {
+    let repo = tempfile::tempdir().expect("create repo tempdir");
+    let aux = tempfile::tempdir().expect("create aux tempdir");
+    repo_with_relocated_file(repo.path());
+
+    let url = common::net::unreachable_mcp_url();
+    let (code, stderr) = run(live_command("PDCHECK", repo.path(), aux.path(), &url, true));
+    assert_refused_naming(code, &stderr, &url);
+
+    let not_statuses = spawn_task_store_mock(json!({"tasks": []}), wire_task_checking(DEAD_PATH));
+    let (code, stderr) = run(live_command(
+        "PDCHECK",
+        repo.path(),
+        aux.path(),
+        not_statuses.url(),
+        true,
+    ));
+    assert_refused_naming(code, &stderr, not_statuses.url());
+
+    let (code, stderr) = run(fixture_command(
+        "PDCHECK",
+        repo.path(),
+        aux.path(),
+        None,
+        true,
+    ));
+    assert_refused_naming(code, &stderr, "--statuses-file");
+}
+
+/// Live statuses run the lane over the live corpus's rows: a row whose path
+/// git still tracks is clean (exit 0), and the positive control, the same
+/// task with its row over the dead path, is the High finding (exit 1).
+#[test]
+fn pdcheck_under_the_flag_reads_live_statuses_and_the_corpus_rows() {
+    let repo = tempfile::tempdir().expect("create repo tempdir");
+    let aux = tempfile::tempdir().expect("create aux tempdir");
+    repo_with_relocated_file(repo.path());
+
+    let healthy = task_store_checking(LIVE_PATH);
+    let (code, stderr) = run(live_command(
+        "PDCHECK",
+        repo.path(),
+        aux.path(),
+        healthy.url(),
+        true,
+    ));
+    assert_eq!(
+        code,
+        Some(0),
+        "a row over a tracked path is not a finding; stderr:\n{stderr}"
+    );
+    assert!(
+        findings(&stderr).is_empty(),
+        "the clean run reports nothing; stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(DEGRADE_MARK),
+        "available statuses must not degrade; stderr:\n{stderr}"
+    );
+
+    let dead = task_store_checking(DEAD_PATH);
+    let (code, stderr) = run(live_command(
+        "PDCHECK",
+        repo.path(),
+        aux.path(),
+        dead.url(),
+        true,
+    ));
+    assert_eq!(
+        code,
+        Some(1),
+        "the positive control: a row over only the dead path is one High \
+         finding; stderr:\n{stderr}"
+    );
+    let found = findings(&stderr);
+    assert!(
+        found.iter().any(|f| {
+            f["pattern"].as_str() == Some("PDeliveredCheckPath")
+                && f["subject_key"].as_str() == Some(CHECKED_ID)
+                && f["severity"].as_str() == Some("High")
+        }),
+        "the dead row must surface as PDCHECK's High finding; stderr:\n{stderr}"
+    );
+}
+
+/// Without the flag, PDCHECK on unavailable statuses degrades like PTODO:
+/// the dispatcher's one uniform breadcrumb names it, and the lane prints no
+/// private breadcrumb of its own.
+#[test]
+fn pdcheck_without_the_flag_degrades_with_the_uniform_breadcrumb() {
+    let repo = tempfile::tempdir().expect("create repo tempdir");
+    let aux = tempfile::tempdir().expect("create aux tempdir");
+    repo_with_relocated_file(repo.path());
+
+    let (code, stderr) = run(fixture_command(
+        "PDCHECK",
+        repo.path(),
+        aux.path(),
+        None,
+        false,
+    ));
+    assert_eq!(
+        code,
+        Some(0),
+        "a degraded PDCHECK run has no finding to count; stderr:\n{stderr}"
+    );
+    assert_eq!(
+        degrade_lines(&stderr, "PDCHECK").len(),
+        1,
+        "the run must leave one uniform breadcrumb naming PDCHECK; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("NOT a clean bill of health"),
+        "the breadcrumb must say the run is not clean; stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("delivered_checks dead-path lane skipped"),
+        "the lane's private breadcrumb is gone; the dispatcher owns the line; \
+         stderr:\n{stderr}"
     );
 }

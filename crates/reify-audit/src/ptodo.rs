@@ -236,12 +236,13 @@ const PRD_RELATIVE_MAX_ID: u32 = 99;
 ///   including the 99/100 boundary itself.
 /// - **The bound DOES overlap the real id space; that loss is accepted, and the
 ///   premise making it acceptable is CHECKED rather than dated.** Every
-///   master-tag id inside the bound is terminal, and the range is CLOSED (ids
-///   are allocated monotonically upward and the head is far past the bound), so
-///   a covered `task #42` cite could only ever have been an `orphaned` finding.
-///   That first half is a claim about DB STATE, not about this code, so
-///   `prd_relative_bound_covers_only_terminal_task_ids` re-establishes it
-///   against the real DB instead of trusting a dated comment.
+///   task id inside the bound is terminal, and the range is CLOSED (ids are
+///   allocated monotonically upward and the head is far past the bound), so a
+///   covered `task #42` cite could only ever have been an `orphaned` finding.
+///   That first half is a claim about TASK-STORE STATE, not about this code, so
+///   the on-demand `prd_relative_bound_covers_only_terminal_task_ids`
+///   re-establishes it against the live task statuses instead of trusting a
+///   dated comment.
 /// - **An UNBOUNDED family is fail-DANGEROUS in the one direction §6.6's
 ///   ratchet cannot see.** A real task id in family-2 register
 ///   (`invariant #5238`, `done`) is either DOWNGRADED to the Medium advisory
@@ -3667,84 +3668,74 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    /// §8.2 PREMISE CHECK for [`PRD_RELATIVE_MAX_ID`] — runs wherever the real
-    /// task DB is reachable, graceful-skips where it is not.
+    /// §8.2 PREMISE CHECK for [`PRD_RELATIVE_MAX_ID`], on demand: it reads
+    /// the live task statuses through the task API.
     ///
     /// The bound suppresses EVERY `#N` with `N <= PRD_RELATIVE_MAX_ID` in a
     /// PRD-relative register, without demanding a `PRD` token or any other
     /// document context. Its safety is therefore not a property of the grammar:
-    /// it rests on a claim about DB state — every master-tag id inside the bound
-    /// is terminal, so nothing live can be lost — plus the closure argument that
-    /// ids are allocated monotonically upward and the head is far past the
-    /// bound. The grammar tests pin the 99/100 STEP; only this test re-
-    /// establishes the premise that makes the step's cost acceptable.
+    /// it rests on a claim about task-store state — every task id inside the
+    /// bound is terminal, so nothing live can be lost — plus the closure
+    /// argument that ids are allocated monotonically upward and the head is far
+    /// past the bound. The grammar tests pin the 99/100 STEP; only this test
+    /// re-establishes the premise that makes the step's cost acceptable.
     ///
     /// It matters because the failure is SILENT and in the direction §6.6
-    /// cannot see. Reopen (or newly allocate under some tag) an id inside the
-    /// bound, and a genuine `task #42` cite stops anchoring: on a marker line it
-    /// is DEMOTED to the Medium advisory, and on a δ-B line — which is cite-
-    /// ANCHORED — the candidate is ERASED outright. The `live ⊆ baseline`
-    /// ratchet catches a GAINED finding and never a LOST one, so no other check
-    /// in this crate would report it.
+    /// cannot see. Reopen (or newly allocate) an id inside the bound, and a
+    /// genuine `task #42` cite stops anchoring: on a marker line it is DEMOTED
+    /// to the Medium advisory, and on a δ-B line — which is cite-ANCHORED — the
+    /// candidate is ERASED outright. The `live ⊆ baseline` ratchet catches a
+    /// GAINED finding and never a LOST one, so no other check in this crate
+    /// would report it.
     ///
-    /// Mirrors the β liveness lane's own query exactly (`tag = 'master'`, and
-    /// [`is_terminal_status`] rather than a re-spelled `{done, cancelled}`), so
-    /// "terminal" here cannot drift from what the lane means by it. An id that
-    /// exists ONLY under a non-master tag is invisible to the lane too (it
-    /// resolves to `unknown-id`, Medium), so it is deliberately out of scope.
+    /// "Terminal" is the census's own [`TaskStatuses::is_non_terminal`], the
+    /// rule the status lanes apply, so it cannot drift from what they mean by
+    /// it.
     ///
-    /// NOT `#[ignore]`d: the skip is already handled by the body, which returns
-    /// early when the DB is absent or unopenable and fails loudly on a vacuous
-    /// (empty-result) one. `#[ignore]` on top of that would only mean the check
-    /// runs when someone remembers to type `--ignored` — so it runs for free in
-    /// a checkout carrying `.taskmaster/` (where the β liveness lane reads the
-    /// same DB) and is a no-op in a task worktree, where `.taskmaster/` is
-    /// untracked. Point it elsewhere with `REIFY_PTODO_TASKS_DB`.
+    /// `#[ignore]`d because it reads live task-store state, which never decides
+    /// a commit gate (PRD §19(c)) — the same on-demand pattern as the two
+    /// `*_live` G-allow checks. Run it with `--ignored` where fused-memory
+    /// serves this project. It fails loudly when the statuses are unavailable
+    /// and when the census covers no id inside the bound, since either would
+    /// leave the premise unverified behind a green result.
     ///
     /// On failure the fix is NOT to widen this test: either re-terminate the id,
     /// or narrow [`PRD_RELATIVE_MAX_ID`] / make the register demand a `PRD`
     /// token, and re-measure per PRD §16 Row 2.
     #[test]
+    #[ignore = "on-demand: reads live task statuses through the task API"]
     fn prd_relative_bound_covers_only_terminal_task_ids() {
-        // `CARGO_MANIFEST_DIR` is <repo>/crates/reify-audit; the DB path itself
-        // honours REIFY_PTODO_TASKS_DB via the production resolver.
+        // `CARGO_MANIFEST_DIR` is <repo>/crates/reify-audit.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let db = tasks_db_path(&root);
-        if !db.exists() {
-            eprintln!("ptodo: skipping §8.2 premise check — no task DB at {db:?}");
-            return;
-        }
-        let conn = match open_tasks_db(&db) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("ptodo: skipping §8.2 premise check — cannot open {db:?}: {e}");
-                return;
-            }
-        };
-        let mut stmt = conn
-            .prepare("SELECT id, status FROM tasks WHERE tag = 'master' AND id <= ?1")
-            .expect("prepare premise query");
-        let rows: Vec<(i64, String)> = stmt
-            .query_map([i64::from(PRD_RELATIVE_MAX_ID)], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            .expect("run premise query")
-            .collect::<rusqlite::Result<_>>()
-            .expect("read premise rows");
+        let url = crate::fused_memory_client::default_url();
+        let source = crate::fused_memory_client::open_status_source(&url, &root);
+        let statuses = source.statuses().unwrap_or_else(|| {
+            panic!(
+                "§8.2 premise check needs the live task statuses, and fused-memory at \
+                 '{url}' served none: {}",
+                source.unavailable_cause().unwrap_or_default()
+            )
+        });
 
-        // A DB that answers but carries no covered id would make this test
+        let covered: Vec<String> = (1..=PRD_RELATIVE_MAX_ID)
+            .map(|id| id.to_string())
+            .filter(|id| statuses.status(id).is_some())
+            .collect();
+        // A census that answers but carries no covered id would make this test
         // vacuously green and the premise unverified — fail instead of passing.
         assert!(
-            !rows.is_empty(),
-            "§8.2 premise check is vacuous: no master-tag task id <= {PRD_RELATIVE_MAX_ID} \
-             in {db:?}. Either the DB is not the real one, or the id space no longer \
-             looks like the one the bound was derived from — re-measure before trusting it."
+            !covered.is_empty(),
+            "§8.2 premise check is vacuous: no task id <= {PRD_RELATIVE_MAX_ID} in the \
+             {} statuses fused-memory at '{url}' served. Either it is not the real task \
+             store, or the id space no longer looks like the one the bound was derived \
+             from — re-measure before trusting it.",
+            statuses.len()
         );
 
-        let live: Vec<String> = rows
+        let live: Vec<String> = covered
             .iter()
-            .filter(|(_, status)| !is_terminal_status(status))
-            .map(|(id, status)| format!("#{id} status={status}"))
+            .filter(|id| statuses.is_non_terminal(id))
+            .map(|id| format!("#{id} status={}", statuses.status(id).unwrap_or_default()))
             .collect();
         assert!(
             live.is_empty(),
