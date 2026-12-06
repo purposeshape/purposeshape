@@ -2,7 +2,7 @@
 //!
 //! Tests for compiling `field def` declarations into CompiledField entries.
 
-use reify_core::{DiagnosticCode, FIELD_ENTITY_PREFIX, ValueCellId};
+use reify_core::{DiagnosticCode, FIELD_ENTITY_PREFIX, Type, ValueCellId};
 use reify_test_support::{compile_source, compile_source_with_stdlib, errors_only};
 
 // ── Step 13: compile analytical field ──────────────────────────────────
@@ -40,6 +40,35 @@ fn compile_field_analytical() {
         }
         other => panic!("expected Analytical source, got: {:?}", other),
     }
+}
+
+// ── Task 9569: an applied field type keeps its type args ────────────────
+
+#[test]
+fn compile_field_resolves_parameterised_domain_and_codomain() {
+    let scalar_codomain =
+        compile_source("field def pf : Point3<Length> -> Real { source = analytical { |p| 1.0 } }");
+    let field = &scalar_codomain.fields[0];
+    assert_eq!(field.domain_type, Type::point3(Type::length()));
+    assert_eq!(field.codomain_type, Type::dimensionless_scalar());
+    let unresolved: Vec<_> = scalar_codomain
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("unresolved field type"))
+        .collect();
+    assert!(unresolved.is_empty(), "diagnostics: {unresolved:?}");
+
+    let vector_codomain = compile_source(
+        "field def pv : Point3<Length> -> Vector3<Length> { source = analytical { |p| vec3(1m, 2m, 3m) } }",
+    );
+    let field = &vector_codomain.fields[0];
+    assert_eq!(field.domain_type, Type::point3(Type::length()));
+    assert_eq!(field.codomain_type, Type::vec3(Type::length()));
+    assert!(
+        errors_only(&vector_codomain).is_empty(),
+        "errors: {:?}",
+        errors_only(&vector_codomain)
+    );
 }
 
 // ── Task 2341 step-5/8b: well-formed sampled field config compiles clean ────
