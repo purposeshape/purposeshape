@@ -1863,10 +1863,10 @@ pub enum DiagnosticCode {
     /// (variant payload-field type resolution failure arm, gated on
     /// `!type_param_names.is_empty()`).
     ///
-    /// Only emitted when the enclosing enum IS generic (`<T, …>`). Non-generic
-    /// enums with an unknown payload field type name continue to resolve
-    /// silently to `Type::Error` with no diagnostic (pre-existing behavior,
-    /// unchanged — see `enum_unknown_type_param_tests.rs` regression pins).
+    /// Only emitted when the enclosing enum IS generic (`<T, …>`). A
+    /// non-generic enum's unknown payload field type draws `UnresolvedType`
+    /// (`"unresolved type: <T>"`) from the same arm instead, pinned by
+    /// `enum_unknown_type_param_tests.rs` (B).
     ///
     /// Canonical message form:
     /// `"type '<expr>' in variant '<variant>' of generic enum '<enum>' is not a declared type parameter or a known type"`
