@@ -224,6 +224,17 @@ const SKIP_SET: &[(&str, SkipKind, &str)] = &[
          crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs. \
          Mirrored from examples_smoke.rs::SKIP_SET (task δ #5020).",
     ),
+    (
+        "dynamics/rotational_closure_mistakes.ri",
+        SkipKind::CompileError,
+        "angle-dimension-completion δ (#6182) non-vacuity twin of \
+         dynamics/rotational_closure.ri: every typed pin in it is a deliberate \
+         ParamDefaultTypeMismatch Error — check_source_with_stdlib panics on compile \
+         errors. Its exact rejection set is gated by \
+         crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs. \
+         The clean sibling rotational_closure.ri is NOT skipped. \
+         Mirrored from examples_smoke.rs::SKIP_SET (task #6182 δ).",
+    ),
 ];
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
