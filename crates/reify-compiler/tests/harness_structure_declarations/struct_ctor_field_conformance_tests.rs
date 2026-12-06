@@ -2006,12 +2006,9 @@ structure def Root {
 /// displacement / stress / frame).
 #[test]
 fn field_param_given_real_domain_field_def_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_FIELD);
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a Field<Point3<Length>, Vector3<Length>> param given a Real -> Real field def \
-         must emit ZERO ctor-conformance diagnostics. Got: {diags:#?}"
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_FAMILY_FIELD,
+        "a Field<Point3<Length>, Vector3<Length>> param given a Real -> Real field def",
     );
 }
 
