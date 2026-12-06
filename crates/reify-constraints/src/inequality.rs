@@ -32,6 +32,13 @@ impl<'a> InequalityLeaf<'a> {
         })
     }
 
+    /// The order comparison that holds exactly where this leaf fails:
+    /// `lesser ≥ greater` for a strict leaf, `lesser > greater` otherwise.
+    pub(crate) fn negated(&self) -> (BinOp, &'a CompiledExpr, &'a CompiledExpr) {
+        let op = if self.strict { BinOp::Ge } else { BinOp::Gt };
+        (op, self.lesser, self.greater)
+    }
+
     /// `greater − lesser`: positive when the leaf holds with margin.
     pub(crate) fn slack(&self) -> CompiledExpr {
         CompiledExpr::binop(
@@ -165,14 +172,14 @@ mod tests {
                 let leaf = InequalityLeaf::of(&expr).expect("an order comparison is a leaf");
                 let (neg_op, neg_left, neg_right) = leaf.negated();
                 assert!(std::ptr::eq(neg_left, leaf.lesser), "{op:?}: lesser first");
-                assert!(std::ptr::eq(neg_right, leaf.greater), "{op:?}: greater second");
+                assert!(
+                    std::ptr::eq(neg_right, leaf.greater),
+                    "{op:?}: greater second"
+                );
 
                 let holds = reify_expr::eval_comparison(op, &value_of(left), &value_of(right));
-                let negated = reify_expr::eval_comparison(
-                    neg_op,
-                    &value_of(neg_left),
-                    &value_of(neg_right),
-                );
+                let negated =
+                    reify_expr::eval_comparison(neg_op, &value_of(neg_left), &value_of(neg_right));
                 let Some(Value::Bool(holds)) = holds else {
                     panic!("{op:?} at a = {a}: a numeric comparison decides, got {holds:?}");
                 };
