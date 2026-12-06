@@ -294,7 +294,7 @@ mod tests {
     use std::collections::HashSet;
 
     use reify_ast::ParsedModule;
-    use reify_core::{DiagnosticCode, ModulePath, Severity};
+    use reify_core::{DiagnosticCode, ModulePath, Severity, SourceSpan};
 
     use super::{check_module_path_decl, collect_decl_refs};
     use crate::compile_builder::ctx::CompilationCtx;
@@ -406,5 +406,28 @@ structure def Taken { param b : Real = 2.0 }
             "the public check names the file location as the expected path's source, got: {}",
             diag.message
         );
+    }
+
+    #[test]
+    fn mismatched_decl_labels_the_module_declaration() {
+        let src = format!("// leading comment\nmodule a.b.c\n{BODY}");
+        let parsed = parse_ok(&src, ModulePath::from_dotted("sub.dep").unwrap());
+        let diag = check_module_path_decl(&parsed).expect("should return Some(diag) for mismatch");
+        assert_eq!(diag.labels.len(), 1, "one label, got: {:?}", diag.labels);
+        let span = diag.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            "module a.b.c",
+            "the label marks the `module` declaration, not the top of the file"
+        );
+    }
+
+    #[test]
+    fn absent_decl_labels_the_top_of_the_file() {
+        let parsed = parse_ok(BODY, ModulePath::single("foo"));
+        let diag = check_module_path_decl(&parsed)
+            .expect("should return Some(diag) for absent declaration");
+        assert_eq!(diag.labels.len(), 1, "one label, got: {:?}", diag.labels);
+        assert_eq!(diag.labels[0].span, SourceSpan::empty(0));
     }
 }
