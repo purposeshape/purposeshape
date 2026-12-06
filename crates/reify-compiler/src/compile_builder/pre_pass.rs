@@ -108,28 +108,23 @@ impl ExpectedPathOrigin {
     }
 }
 
-/// Check the top-of-file `module` declaration against the resolver-derived path.
+/// Check `parsed`'s top-of-file `module` declaration against its resolver-derived
+/// `parsed.path`.
 ///
 /// Returns `None` if the declared path matches the expected path (spec §7.1: correct).
-/// Returns a Warning coded [`DiagnosticCode::ModuleDeclMissing`] if `declared` is `None`.
-/// Returns an Error coded [`DiagnosticCode::ModulePathMismatch`] if `declared` is `Some`
-/// but doesn't match; the error names the declaration that fixes it.
+/// Returns a Warning coded [`DiagnosticCode::ModuleDeclMissing`] if the file declares none.
+/// Returns an Error coded [`DiagnosticCode::ModulePathMismatch`] if the declared path
+/// doesn't match; the error names the declaration that fixes it.
 ///
-/// This is a pure helper so it can be unit-tested without a full compilation context.
-/// Re-exported from the crate root so `reify-cli` can call it via `reify_compiler::check_module_path_decl`.
-pub fn check_module_path_decl(
-    declared: Option<&ModulePath>,
-    expected: &ModulePath,
-) -> Option<Diagnostic> {
-    module_path_decl_diag(declared, expected, ExpectedPathOrigin::FileLocation)
+/// It builds the same diagnostic the compile attaches to a file-located module, without
+/// a compilation context. Its callers are the GUI's New… template check and tests.
+pub fn check_module_path_decl(parsed: &ParsedModule) -> Option<Diagnostic> {
+    module_path_decl_diag(parsed, ExpectedPathOrigin::FileLocation)
 }
 
-fn module_path_decl_diag(
-    declared: Option<&ModulePath>,
-    expected: &ModulePath,
-    origin: ExpectedPathOrigin,
-) -> Option<Diagnostic> {
-    match declared {
+fn module_path_decl_diag(parsed: &ParsedModule, origin: ExpectedPathOrigin) -> Option<Diagnostic> {
+    let expected = &parsed.path;
+    match parsed.declared_module_path.as_ref() {
         None => Some(
             Diagnostic::warning(format!(
                 "W_MODULE_DECL_MISSING: file has no top-of-file `module` declaration; \
@@ -160,9 +155,7 @@ pub(crate) fn attach_module_path_diag(
     parsed: &ParsedModule,
     origin: ExpectedPathOrigin,
 ) {
-    if let Some(diag) =
-        module_path_decl_diag(parsed.declared_module_path.as_ref(), &parsed.path, origin)
-    {
+    if let Some(diag) = module_path_decl_diag(parsed, origin) {
         compiled.diagnostics.push(diag);
     }
 }
@@ -300,6 +293,7 @@ pub(crate) fn collect_decl_refs<'a>(
 mod tests {
     use std::collections::HashSet;
 
+    use reify_ast::ParsedModule;
     use reify_core::{DiagnosticCode, ModulePath, Severity};
 
     use super::{check_module_path_decl, collect_decl_refs};
@@ -340,10 +334,22 @@ structure def Taken { param b : Real = 2.0 }
         );
     }
 
+    const BODY: &str = "structure def S { param a : Real = 1.0 }\n";
+
+    fn parse_ok(src: &str, path: ModulePath) -> ParsedModule {
+        let parsed = reify_syntax::parse(src, path);
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse: {:?}",
+            parsed.errors
+        );
+        parsed
+    }
+
     #[test]
     fn absent_decl_returns_warning_with_expected_path() {
-        let expected = ModulePath::single("foo");
-        let diag = check_module_path_decl(None, &expected)
+        let parsed = parse_ok(BODY, ModulePath::single("foo"));
+        let diag = check_module_path_decl(&parsed)
             .expect("should return Some(diag) for absent declaration");
         assert_eq!(diag.severity, Severity::Warning);
         assert_eq!(diag.code, Some(DiagnosticCode::ModuleDeclMissing));
@@ -361,17 +367,18 @@ structure def Taken { param b : Real = 2.0 }
 
     #[test]
     fn matching_decl_returns_none() {
-        let path = ModulePath::single("foo");
-        let result = check_module_path_decl(Some(&path), &path);
+        let parsed = parse_ok(&format!("module foo\n{BODY}"), ModulePath::single("foo"));
+        let result = check_module_path_decl(&parsed);
         assert!(result.is_none(), "should return None when paths match");
     }
 
     #[test]
     fn mismatched_decl_returns_error_with_both_paths() {
-        let declared = ModulePath::from_dotted("a.b.c").unwrap();
-        let expected = ModulePath::from_dotted("sub.dep").unwrap();
-        let diag = check_module_path_decl(Some(&declared), &expected)
-            .expect("should return Some(diag) for mismatch");
+        let parsed = parse_ok(
+            &format!("module a.b.c\n{BODY}"),
+            ModulePath::from_dotted("sub.dep").unwrap(),
+        );
+        let diag = check_module_path_decl(&parsed).expect("should return Some(diag) for mismatch");
         assert_eq!(diag.severity, Severity::Error);
         assert_eq!(diag.code, Some(DiagnosticCode::ModulePathMismatch));
         assert!(
