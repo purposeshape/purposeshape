@@ -231,6 +231,7 @@ impl OcctKernelHandle {
     }
 
     /// The kernel thread's recorded state: why a refused request was refused.
+    // G-allow: the recorded actor-death cause; first production reader is the kernel thread's crash reporting (#7385), tests read it until then
     pub fn actor_state(&self) -> ActorState {
         self.state.read()
     }
