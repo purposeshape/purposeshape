@@ -1,0 +1,14 @@
+// CLI test fixture for INV-SF-2: one @test structure whose only constraint is
+// Satisfied but whose body raises an Error-severity diagnostic (an eval-phase
+// circular let-binding, dimensionless for the reason cyclic_let_scalar.ri
+// gives). The Error must fail the test, not read as PASS.
+// Used by test_command_exits_failure_on_an_error_beside_satisfied_constraints.
+
+module test_error_beside_satisfied
+
+@test structure TestErrorBesideSatisfied {
+    param x : Real = 1
+    let a = b + 1
+    let b = a + 1
+    constraint x > 0
+}
