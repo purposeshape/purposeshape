@@ -41,6 +41,8 @@ pub mod fea_diagnostics;
 pub mod form_find;
 /// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
 mod load_cases;
+/// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
+pub(crate) mod modal_result;
 pub mod multi_case;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
@@ -657,8 +659,8 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // The mechanism-modal trampoline (κ-modal-bridge, task #4271) lives in
     // `crate::modal_ops` alongside the free-vibration and transient trampolines:
     // it reuses `solve_eigen_dense` + `eigenvalue_to_frequency_hz` (the same
-    // generalized-eigensolve primitives) and the `placeholder_part` helper
-    // co-located there.
+    // generalized-eigensolve primitives), and builds its result through the
+    // `modal_result` builder the free-vibration trampoline shares.
     engine.register_compute_fn(
         "modal::mechanism_modal",
         crate::modal_ops::solve_mechanism_modal_trampoline as crate::ComputeFn,

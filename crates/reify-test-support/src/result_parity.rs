@@ -10,29 +10,68 @@ use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry,
 /// never declared by its structure.
 const OVERLAY_KEYS: [&str; 2] = [SOURCE_SPAN_KEY, MATERIALIZED_ANNOTATIONS_KEY];
 
+/// A field a builder writes although its structure does not declare it, admitted
+/// by [`key_set_parity`] until the task `owner` resolves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndeclaredWrite {
+    pub structure: &'static str,
+    pub field: &'static str,
+    pub owner: u32,
+}
+
+/// The interim undeclared-write list of PRD §4 C3 inv 3, which PVAC #7100's
+/// registry replaces; the one home, so no caller passes its own list.
+pub const UNDECLARED_WRITES: &[UndeclaredWrite] = &[UndeclaredWrite {
+    structure: "ModalResult",
+    field: "topology",
+    owner: 7097,
+}];
+
+impl fmt::Display for UndeclaredWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (#{})", self.field, self.owner)
+    }
+}
+
 /// How the fields a minted instance writes differ from the fields its structure
-/// declares; both lists sorted.
+/// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
+/// longer admit anything (their field is now declared, or the value does not
+/// write it); all lists sorted, the entries by field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySetMismatch {
     pub structure: String,
     pub undeclared_written: Vec<String>,
     pub declared_unwritten: Vec<String>,
+    pub stale_undeclared_writes: Vec<UndeclaredWrite>,
 }
 
 impl fmt::Display for KeySetMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let stale: Vec<String> = self
+            .stale_undeclared_writes
+            .iter()
+            .map(UndeclaredWrite::to_string)
+            .collect();
         write!(
             f,
-            "{}: written but undeclared {:?}, declared but unwritten {:?}",
-            self.structure, self.undeclared_written, self.declared_unwritten
+            "{}: written but undeclared {:?}, declared but unwritten {:?}, \
+             stale undeclared-write entries [{}]",
+            self.structure,
+            self.undeclared_written,
+            self.declared_unwritten,
+            stale.join(", ")
         )
     }
 }
 
 /// `Ok` when `value` writes exactly the fields its structure declares in
-/// `registry`, resolved by `type_name`. The engine's overlay keys
-/// (`@@source_span`, `@@materialized_annotations`) are not written fields, so an
-/// engine-evaluated instance compares like the builder output it came from.
+/// `registry`, resolved by `type_name`, plus the fields [`UNDECLARED_WRITES`]
+/// admits for that structure, each of which it must write. The engine's overlay
+/// keys (`@@source_span`, `@@materialized_annotations`) are not written fields,
+/// so an engine-evaluated instance compares like the builder output it came from.
+/// The stale-by-absence arm assumes builder output: an instance minted by the
+/// `.ri` constructor writes no undeclared field, so it reports every entry for
+/// its structure stale.
 ///
 /// # Panics
 ///
@@ -56,21 +95,37 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .map(String::as_str)
         .filter(|name| !OVERLAY_KEYS.contains(name))
         .collect();
+    let entries: Vec<&UndeclaredWrite> = UNDECLARED_WRITES
+        .iter()
+        .filter(|entry| entry.structure == data.type_name)
+        .collect();
+    let admitted: BTreeSet<&str> = entries.iter().map(|entry| entry.field).collect();
     let undeclared_written: Vec<String> = written
         .difference(&declared)
+        .filter(|name| !admitted.contains(*name))
         .map(|name| name.to_string())
         .collect();
     let declared_unwritten: Vec<String> = declared
         .difference(&written)
         .map(|name| name.to_string())
         .collect();
-    if undeclared_written.is_empty() && declared_unwritten.is_empty() {
+    let mut stale_undeclared_writes: Vec<UndeclaredWrite> = entries
+        .into_iter()
+        .filter(|entry| declared.contains(entry.field) || !written.contains(entry.field))
+        .copied()
+        .collect();
+    stale_undeclared_writes.sort_unstable_by_key(|entry| entry.field);
+    if undeclared_written.is_empty()
+        && declared_unwritten.is_empty()
+        && stale_undeclared_writes.is_empty()
+    {
         Ok(())
     } else {
         Err(KeySetMismatch {
             structure: data.type_name.clone(),
             undeclared_written,
             declared_unwritten,
+            stale_undeclared_writes,
         })
     }
 }
@@ -81,18 +136,18 @@ mod tests {
     use reify_core::{SourceSpan, Type};
     use reify_ir::{StructureInstanceData, StructureMeta, StructureRegistry, Value};
 
-    /// A registry declaring one structure, `Pair { a, b }`.
-    fn pair_registry() -> StructureRegistry {
+    /// A registry declaring one structure, `structure { declared.. }`.
+    fn registry_declaring(structure: &str, declared: &[&str]) -> StructureRegistry {
         let mut registry = StructureRegistry::new();
         registry.intern(
-            "Pair",
+            structure,
             StructureMeta {
-                name: "Pair".to_string(),
+                name: structure.to_string(),
                 version: 1,
                 declared_trait_bounds: Vec::new(),
                 source: None,
-                field_layout: ["a", "b"]
-                    .into_iter()
+                field_layout: declared
+                    .iter()
                     .map(|name| (name.to_string(), Type::dimensionless_scalar()))
                     .collect(),
             },
@@ -100,15 +155,31 @@ mod tests {
         registry
     }
 
-    /// A registry-free `Pair` instance writing exactly `fields`.
-    fn pair_writing(fields: &[&str]) -> Value {
+    /// A registry-free `structure` instance writing exactly `fields`.
+    fn instance_writing(structure: &str, fields: &[&str]) -> Value {
         Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
-            "Pair",
+            structure,
             fields
                 .iter()
                 .map(|name| (name.to_string(), Value::Real(0.0)))
                 .collect(),
         )))
+    }
+
+    /// A registry declaring one structure, `Pair { a, b }`.
+    fn pair_registry() -> StructureRegistry {
+        registry_declaring("Pair", &["a", "b"])
+    }
+
+    /// A registry-free `Pair` instance writing exactly `fields`.
+    fn pair_writing(fields: &[&str]) -> Value {
+        instance_writing("Pair", fields)
+    }
+
+    /// A registry declaring `ModalResult { modes }`: the shape the interim
+    /// undeclared-write entry `(ModalResult, topology, #7097)` applies to.
+    fn modal_result_registry() -> StructureRegistry {
+        registry_declaring("ModalResult", &["modes"])
     }
 
     #[test]
@@ -151,5 +222,66 @@ mod tests {
         assert_eq!(mismatch.structure, "Pair");
         assert_eq!(mismatch.declared_unwritten, ["b"]);
         assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn an_interim_undeclared_write_is_admitted() {
+        assert_eq!(
+            key_set_parity(
+                &modal_result_registry(),
+                &instance_writing("ModalResult", &["modes", "topology"])
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_interim_entry_whose_field_is_now_declared_is_stale() {
+        let mismatch = key_set_parity(
+            &registry_declaring("ModalResult", &["modes", "topology"]),
+            &instance_writing("ModalResult", &["modes", "topology"]),
+        )
+        .expect_err("an entry for a declared field must be reported stale");
+        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn an_interim_entry_the_value_does_not_write_is_stale() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes"]),
+        )
+        .expect_err("an entry admitting nothing must be reported stale");
+        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn a_stale_entry_renders_its_field_and_owner() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes"]),
+        )
+        .expect_err("an entry admitting nothing must be reported stale");
+        assert_eq!(
+            mismatch.to_string(),
+            "ModalResult: written but undeclared [], declared but unwritten [], \
+             stale undeclared-write entries [topology (#7097)]"
+        );
+    }
+
+    #[test]
+    fn the_interim_list_admits_only_its_own_entries() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes", "topology", "warm_started"]),
+        )
+        .expect_err("a write the list does not name must break parity");
+        assert_eq!(mismatch.structure, "ModalResult");
+        assert_eq!(mismatch.undeclared_written, ["warm_started"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
     }
 }

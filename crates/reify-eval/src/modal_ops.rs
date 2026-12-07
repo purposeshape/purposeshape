@@ -54,12 +54,14 @@ use crate::arg_acceptance::{
     angle_spec, dimensionless_spec, force_spec, frequency_spec, impulse_spec, length_spec,
     time_spec,
 };
+use crate::compute_targets::modal_result::{
+    ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
+};
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, InputDecodeError, MechanismModalOptions,
     ModalOptions, SupportSpec, Target, positional, read_direction, read_list, read_positional,
-    read_vec3, required_direction, required_field, required_value, structure_fields,
-    support_structure_name,
+    required_direction, required_field, required_value, structure_fields, support_structure_name,
 };
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -1272,34 +1274,6 @@ fn material_not_damped_outcome(material_type_name: &str) -> ComputeOutcome {
     modal_failure(vec![diagnostic])
 }
 
-/// Returns the topology `Value` to embed in a ModalResult.
-///
-/// Today the modal solver synthesizes a beam mesh with no B-rep attribution,
-/// so this always returns `Value::Undef` — the honest signal for R3b that no
-/// attributed topology is available. When an attributed realized `VolumeMesh`
-/// with per-face normals is threaded through the modal path (R3b/follow-up),
-/// this becomes `CarriedTopology::from_realized_mesh(...).to_value()`.
-fn build_modal_topology_value() -> Value {
-    // R3a scope boundary: no attributed mesh on the synthetic-beam path.
-    // Real population deferred to R3b follow-up per task 4654 design decision.
-    Value::Undef
-}
-
-/// Opaque `Part` placeholder — a zero-field `StructureInstance` whose
-/// `type_name` is `"Part"`.  Every production producer of a modal `.part`
-/// field emits this value until `.part` converges on the analysed body's
-/// `GeometryHandleRef` join key; that convergence is owned by #7097.
-/// `StructureTypeId(u32::MAX)` is the registry-free sentinel, mirroring the
-/// result builders in this file.
-fn placeholder_part() -> Value {
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "Part".to_string(),
-        version: 1,
-        fields: PersistentMap::default(),
-    }))
-}
-
 // ---------------------------------------------------------------------------
 // Trampoline (modal::free_vibration)
 // ---------------------------------------------------------------------------
@@ -1395,9 +1369,8 @@ impl ModalTrampolineRun {
 /// geometry channel — the same deviation `solve_buckling` documents,
 /// design_decision #1), realizes the Dirichlet BCs from the `boundary_conditions`
 /// faces, assembles K/M with [`assemble_modal_km`] (or reuses the cached
-/// assembly), solves with [`eigensolve_modal`], and shapes a `ModalResult`
-/// `Value::StructureInstance` (6 fields, α struct-def; `StructureTypeId(u32::MAX)`
-/// sentinel). Each mode is a `Mode` StructureInstance `{ frequency: Scalar<Frequency>(Hz),
+/// assembly), solves with [`eigensolve_modal`], and builds the `ModalResult`
+/// with [`build_modal_result`]. Each mode is a `Mode` `{ frequency: Scalar<Frequency>(Hz),
 /// shape: List<Vector3<Dimensionless>>, participation_mass: Real, damping_ratio: Real }`,
 /// where `damping_ratio` is the COMPOSED ratio
 /// `ζ_i = ζ_material + (α + β·ω_i²)/(2·ω_i)` (task #6878) — summed, and floored
@@ -1636,7 +1609,7 @@ pub(crate) fn run_modal_analysis(
         core.phi_full.len(),
         core.frequencies.len()
     );
-    let modes_list: Vec<Value> = core
+    let modes: Vec<ModeParts> = core
         .frequencies
         .iter()
         .enumerate()
@@ -1661,75 +1634,23 @@ pub(crate) fn run_modal_analysis(
             // modal integrator AND into its cache key.
             let damping_ratio =
                 total_damping_ratio(plan.zeta_material, plan.alpha, plan.beta, omega);
-            let participation_mass = core.participation_mass.get(i).copied().unwrap_or(0.0);
-            let fields: PersistentMap<String, Value> = [
-                // `Mode.frequency : Frequency` (modal_analysis.ri, task 4548) —
-                // emit a dimensioned Scalar, not a bare Real placeholder.
-                (
-                    "frequency".to_string(),
-                    Value::Scalar {
-                        si_value: f,
-                        dimension: DimensionVector::FREQUENCY,
-                    },
-                ),
-                (
-                    "shape".to_string(),
-                    core.phi_full
-                        .get(i)
-                        .map(|p| mode_shape_value(p))
-                        .unwrap_or(Value::Undef),
-                ),
-                (
-                    "participation_mass".to_string(),
-                    Value::Real(participation_mass),
-                ),
-                ("damping_ratio".to_string(), Value::Real(damping_ratio)),
-            ]
-            .into_iter()
-            .collect();
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "Mode".to_string(),
-                version: 1,
-                fields,
-            }))
+            ModeParts {
+                frequency_hz: f,
+                shape: core.phi_full.get(i).map(|p| nodal_shape(p)),
+                participation_mass: core.participation_mass.get(i).copied(),
+                damping_ratio,
+            }
         })
         .collect();
 
     // ── (7) ModalResult: echo the input BCs + damping, report matrix norms ───
-    // topology: Value::Undef on the synthetic-beam path (no B-rep attributed
-    // mesh available); always present as a stable field contract for R3b.
-    // When an attributed realized VolumeMesh with per-face normals is
-    // available, build_modal_topology_value returns a populated CarriedTopology
-    // encoding; today the modal path never reaches that branch (task 4654 R3a
-    // scope boundary — real wiring deferred to R3b/follow-up).
-    let topology_val = build_modal_topology_value();
-    let result_fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modes".to_string(), Value::List(modes_list)),
-        (
-            "boundary_conditions".to_string(),
-            options.boundary_conditions_echo,
-        ),
-        ("damping".to_string(), options.damping_echo),
-        (
-            "mass_matrix_norm".to_string(),
-            Value::Real(core.mass_matrix_norm),
-        ),
-        (
-            "stiffness_matrix_norm".to_string(),
-            Value::Real(core.stiffness_matrix_norm),
-        ),
-        ("topology".to_string(), topology_val),
-    ]
-    .into_iter()
-    .collect();
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ModalResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }));
+    let result = build_modal_result(ModalResultParts {
+        modes,
+        boundary_conditions: options.boundary_conditions_echo,
+        damping: options.damping_echo,
+        mass_matrix_norm: core.mass_matrix_norm,
+        stiffness_matrix_norm: core.stiffness_matrix_norm,
+    });
 
     // ── (8) donate the assembled (K, M) as warm state (task κ) ───────────────
     // `run_compute_dispatch` donates the warm state to the Compute node on a
@@ -2018,83 +1939,6 @@ fn get_sparse_diag(mat: &SparseRowMat<usize, f64>, i: usize) -> f64 {
     0.0
 }
 
-/// Build one lumped-model `Mode`. Field dispositions (INV-PD-2):
-///
-/// - `frequency`, `damping_ratio`: populated from the solve.
-/// - `shape`: degraded to `Undef`. The lumped eigenvector is one scalar
-///   generalized coordinate per spanning-tree body, so there is no per-node
-///   `Vector3` displacement field to report.
-/// - `participation_mass`: degraded to `Undef`. It is a projection onto
-///   `ModalOptions.reference_direction`, but the lumped DOFs carry no spatial
-///   direction that the solve uses.
-fn mechanism_mode_value(frequency_hz: f64, damping_ratio: f64) -> Value {
-    let fields: PersistentMap<String, Value> = [
-        (
-            "frequency".to_string(),
-            Value::Scalar {
-                si_value: frequency_hz,
-                dimension: DimensionVector::FREQUENCY,
-            },
-        ),
-        ("shape".to_string(), Value::Undef),
-        ("participation_mass".to_string(), Value::Undef),
-        ("damping_ratio".to_string(), Value::Real(damping_ratio)),
-    ]
-    .into_iter()
-    .collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "Mode".to_string(),
-        version: 1,
-        fields,
-    }))
-}
-
-/// Build the lumped-model `ModalResult`. Field dispositions (INV-PD-2):
-///
-/// - `part`: allowlisted to #7097, which owns replacing [`placeholder_part`].
-/// - `modes`: populated, one [`mechanism_mode_value`] per physical mode.
-/// - `boundary_conditions`: degraded to `Undef`. The joint tree, not a
-///   `Support`, constrains the lumped solve, so `[]` or an echo of the
-///   caller's list would misreport it.
-/// - `damping`: populated input-conditionally, as the echo of the caller's
-///   `ModalOptions.damping` descriptor (task #6875); `Undef` when the caller
-///   supplied none.
-/// - `mass_matrix_norm` / `stiffness_matrix_norm`: populated with the
-///   Frobenius norms of the physical lumped M and K, excluding the anchor DOF.
-/// - `topology`: an undeclared write owned by #7097; always `Undef` here
-///   ([`build_modal_topology_value`]).
-fn mechanism_modal_result_value(
-    modes: Vec<Value>,
-    damping: Value,
-    mass_matrix_norm: f64,
-    stiffness_matrix_norm: f64,
-) -> Value {
-    let fields: PersistentMap<String, Value> = [
-        ("part".to_string(), placeholder_part()),
-        ("modes".to_string(), Value::List(modes)),
-        ("boundary_conditions".to_string(), Value::Undef),
-        ("damping".to_string(), damping),
-        (
-            "mass_matrix_norm".to_string(),
-            Value::Real(mass_matrix_norm),
-        ),
-        (
-            "stiffness_matrix_norm".to_string(),
-            Value::Real(stiffness_matrix_norm),
-        ),
-        ("topology".to_string(), build_modal_topology_value()),
-    ]
-    .into_iter()
-    .collect();
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ModalResult".to_string(),
-        version: 1,
-        fields,
-    }))
-}
-
 /// The lumped path's `W_ModalOptionUnsupported` Warning for a non-zero
 /// `ModalOptions.shift_frequency` (Hz) — `None` at the `0Hz` default. The
 /// lumped model always returns its lowest modes, so a requested shift would
@@ -2133,10 +1977,30 @@ const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
 /// `NoDamping`, an absent `damping` field, and a rigid-joint ω = 0 mode all
 /// give ζ_i = 0.
 ///
-/// **Field dispositions (INV-PD-2)**, with their reasons, are recorded at
-/// [`mechanism_mode_value`] and [`mechanism_modal_result_value`]: `Mode.shape`
-/// and `Mode.participation_mass` are `Undef`, and the matrix norms are those
-/// of the physical lumped M and K.
+/// **Field dispositions (INV-PD-2)** of the `Mode`s and the `ModalResult` it
+/// builds:
+///
+/// - `Mode.frequency`, `Mode.damping_ratio`: populated from the solve.
+/// - `Mode.shape`: degraded to `Undef`. The lumped eigenvector is one scalar
+///   generalized coordinate per spanning-tree body, so there is no per-node
+///   `Vector3` displacement field to report.
+/// - `Mode.participation_mass`: degraded to `Undef`. It is a projection onto
+///   `ModalOptions.reference_direction`, but the lumped DOFs carry no spatial
+///   direction that the solve uses.
+/// - `ModalResult.part`: allowlisted to #7097, which owns replacing
+///   [`placeholder_part`].
+/// - `ModalResult.modes`: populated, one `Mode` per physical mode.
+/// - `ModalResult.boundary_conditions`: degraded to `Undef`. The joint tree, not
+///   a `Support`, constrains the lumped solve, so `[]` or an echo of the
+///   caller's list would misreport it.
+/// - `ModalResult.damping`: populated input-conditionally, as the echo of the
+///   caller's `ModalOptions.damping` descriptor (task #6875); `Undef` when the
+///   caller supplied none.
+/// - `ModalResult.mass_matrix_norm` / `stiffness_matrix_norm`: populated with
+///   the Frobenius norms of the physical lumped M and K, excluding the anchor
+///   DOF.
+/// - `ModalResult.topology`: an undeclared write owned by #7097; always `Undef`
+///   ([`build_modal_result`]).
 ///
 /// DOF model: one generalized DOF per spanning-tree body.  Diagonal M[i,i] =
 /// body scalar mass; diagonal K[i,i] = body inbound joint spring_rate (0 for
@@ -2415,9 +2279,14 @@ fn run_mechanism_modal(
     // MIN_OMEGA_FOR_DAMPING = 1e-9 and returns 0.0, so a rigid-joint body
     // (K[i,i] = 0 ⇒ f = 0 Hz, the W_MechanismModalRigidBodyMode case above)
     // yields ζ = 0 rather than a 1/ω blow-up.
-    let mut modes_list: Vec<Value> = frequencies
+    let mut modes: Vec<ModeParts> = frequencies
         .iter()
-        .map(|&f| mechanism_mode_value(f, rayleigh_damping_ratio(alpha, beta, 2.0 * PI * f)))
+        .map(|&f| ModeParts {
+            frequency_hz: f,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: rayleigh_damping_ratio(alpha, beta, 2.0 * PI * f),
+        })
         .collect();
 
     // ── (5b) honour ModalOptions.n_modes — truncate if caller requests fewer ──
@@ -2427,23 +2296,24 @@ fn run_mechanism_modal(
     diagnostics.extend(mechanism_shift_unsupported_diagnostic(
         options.shift_frequency_hz,
     ));
-    if requested_n_modes < modes_list.len() {
+    if requested_n_modes < modes.len() {
         diagnostics.push(Diagnostic::warning(format!(
             "I_MechanismModalNModesTruncated: ModalOptions.n_modes={requested_n_modes} \
              requested; returning {requested_n_modes} of {n_physical} physical mode(s). \
              Note: the lumped generalized-coordinate model always computes all n_dof \
              physical modes first and then truncates to n_modes.",
         )));
-        modes_list.truncate(requested_n_modes);
+        modes.truncate(requested_n_modes);
     }
 
     // ── (6) shape ModalResult ────────────────────────────────────────────────
-    let result = mechanism_modal_result_value(
-        modes_list,
-        options.damping_echo,
+    let result = build_modal_result(ModalResultParts {
+        modes,
+        boundary_conditions: Value::Undef,
+        damping: options.damping_echo,
         mass_matrix_norm,
         stiffness_matrix_norm,
-    );
+    });
     ComputeOutcome::completed(result, diagnostics)
 }
 
@@ -2504,92 +2374,15 @@ fn modal_result_missing_outcome() -> ComputeOutcome {
     modal_failure(vec![diagnostic])
 }
 
-/// The stdlib structure [`decode_modal_result_modes`] decodes, named in its
-/// decode diagnostics.
-const MODAL_RESULT: &str = "ModalResult";
-
-/// The modes a transient superposes over: `ModalResult.modes`, a non-empty
-/// list. A non-structure, an absent `modes`, or a `modes` that is not a
-/// non-empty list is malformed input; an Undef `modes` is unresolved.
-fn decode_modal_result_modes(modal_result: &Value) -> Result<&[Value], InputDecodeError> {
-    const MODES: &str = "modes";
-    let data = structure_fields(modal_result, MODAL_RESULT)?;
-    match required_value(data, MODAL_RESULT, MODES)? {
-        Value::List(modes) if !modes.is_empty() => Ok(modes),
-        Value::Undef => Err(InputDecodeError::new(
-            MODAL_RESULT,
-            Some(MODES),
-            DecodeFailure::Unresolved,
-        )),
-        Value::List(_) => Err(InputDecodeError::wrong_shape(
-            MODAL_RESULT,
-            Some(MODES),
-            "at least one Mode",
-            "an empty list".to_string(),
-        )),
-        other => Err(InputDecodeError::wrong_shape(
-            MODAL_RESULT,
-            Some(MODES),
-            "a list of Mode",
-            format!("{other:?}"),
-        )),
-    }
-}
-
 /// Fetch field `name` from a StructureInstance `val` by reference (no clone);
 /// `None` if `val` is not a StructureInstance or lacks the field. Used by the
-/// transient trampolines to read forcing / mode sub-values without cloning the
-/// whole field map.
+/// transient trampolines to read forcing / history sub-values without cloning
+/// the whole field map.
 fn field_ref<'a>(val: &'a Value, name: &str) -> Option<&'a Value> {
     if let Value::StructureInstance(data) = val {
         return data.fields.get(name);
     }
     None
-}
-
-/// The `modes` list of a `ModalResult` StructureInstance, by reference; an empty
-/// slice if absent / mis-shaped.
-fn modal_result_modes(modal_result: &Value) -> &[Value] {
-    if let Value::StructureInstance(data) = modal_result
-        && let Some(Value::List(modes)) = data.fields.get("modes")
-    {
-        return modes;
-    }
-    &[]
-}
-
-/// The input name a `Mode`'s decode diagnostics start with.
-const MODE: &str = "Mode";
-
-/// Read one `Mode`'s `shape` field (a `List<Vector3<Real>>`) into per-node
-/// `[f64; 3]` displacements, each component dimensionless. A shape that is not
-/// a list reads as empty: the mechanism solve degrades `shape` to `Undef`.
-fn read_mode_shape(mode: &Value) -> Result<Vec<[f64; 3]>, InputDecodeError> {
-    match field_ref(mode, "shape") {
-        Some(Value::List(nodes)) => nodes
-            .iter()
-            .map(|node| read_vec3(node, MODE, Some("shape"), &dimensionless_spec()))
-            .collect(),
-        _ => Ok(Vec::new()),
-    }
-}
-
-/// Per-mode node shapes Φᵢ of a `ModalResult`'s `modes` (one `Vec<[f64; 3]>`
-/// per mode).
-/// Shared by [`solve_transient_response_trampoline`] (forcing projection) and
-/// [`displacement_at_trampoline`] (reconstruction) — both form Φᵢ[node]·dir.
-fn extract_mode_shapes(modes: &[Value]) -> Result<Vec<Vec<[f64; 3]>>, InputDecodeError> {
-    modes.iter().map(read_mode_shape).collect()
-}
-
-/// One `Mode`'s `(frequency_hz, damping_ratio)`: `frequency : Frequency` and
-/// `damping_ratio : Real`, both required.
-fn read_mode_params(mode: &Value) -> Result<(f64, f64), InputDecodeError> {
-    let data = structure_fields(mode, MODE)?;
-    Ok((
-        required_field(data, MODE, "frequency", &frequency_spec())?,
-        required_field(data, MODE, "damping_ratio", &dimensionless_spec())?,
-    ))
 }
 
 /// The forcing sources of a `ForcingTimeHistory` StructureInstance, cloned; empty
@@ -2942,7 +2735,9 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// `reify-stdlib` dependency-free).
 ///
 /// CONVENTION (post-32218afeb6): all field reads use borrowed `&str` literal
-/// keys (e.g. `field_ref(mode, "frequency")`), NOT `.get(&"x".to_string())`.
+/// keys (e.g. `field_ref(src, "at")`), NOT `.get(&"x".to_string())`. The modes
+/// are not read field by field: they decode through
+/// [`decode_modal_result_modes`].
 pub(crate) fn run_transient_response(
     value_inputs: &[Value],
     prior_warm_state: Option<&OpaqueState>,
@@ -2984,7 +2779,7 @@ pub(crate) fn run_transient_response(
     // ── (1b) the modes to superpose: a non-empty list, else malformed ────────
     // A defined ModalResult with no modes would otherwise sum over zero modes
     // into a silent all-zero history.
-    let modes = match decode_modal_result_modes(&modal_result) {
+    let modes: Vec<ModeParts> = match decode_modal_result_modes(&modal_result) {
         Ok(modes) => modes,
         Err(err) => return TransientTrampolineRun::decode_failed(err),
     };
@@ -3003,17 +2798,19 @@ pub(crate) fn run_transient_response(
     // forcing projection, not the cached coefficients; the echoed modal_result
     // supplies them, so a key match over (freq, zeta, dt, t_range) fully certifies
     // the cached payload — mode shapes are explicitly excluded from the key).
-    let shapes = match extract_mode_shapes(modes) {
-        Ok(shapes) => shapes,
-        Err(err) => return TransientTrampolineRun::decode_failed(err),
-    };
+    // A mode without a per-node shape (the lumped mechanism solve) projects no
+    // forcing.
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
 
     // Collect (frequency_hz, damping_ratio) pairs for the cache key; also used
     // to compute omega below.
-    let mode_params: Vec<(f64, f64)> = match modes.iter().map(read_mode_params).collect() {
-        Ok(params) => params,
-        Err(err) => return TransientTrampolineRun::decode_failed(err),
-    };
+    let mode_params: Vec<(f64, f64)> = modes
+        .iter()
+        .map(|mode| (mode.frequency_hz, mode.damping_ratio))
+        .collect();
 
     // ── (4) cache lookup: try to reuse the grid + prepared integrators ────────
     // Key excludes `forcing` (cheap-varying) and mode shapes (not needed by
@@ -3054,7 +2851,7 @@ pub(crate) fn run_transient_response(
 
     // ── (5) forcing projection (always, even on a cache HIT) ─────────────────
     // Per source: resolve node, direction, sample p_src(tⱼ) over the grid.
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     struct SourceProjection {
         node: usize,
         dir: [f64; 3],
@@ -3097,7 +2894,7 @@ pub(crate) fn run_transient_response(
             };
         }
 
-        let shape_i: &[[f64; 3]] = shapes.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        let shape_i: &[[f64; 3]] = shapes.get(i).copied().unwrap_or(&[]);
         let omega = 2.0 * PI * mode_params[i].0;
         let _ = (zeta, omega); // used via prepared[i] below
 
@@ -3247,13 +3044,19 @@ fn reconstruct_displacement_at(
 
     // The echoed ModalResult carries both the per-mode node shapes Φᵢ (Φᵢ[node]
     // supplies each projection coefficient) and — task 4122 R3b — the `topology`
-    // field a `Selector` location resolves against. Borrowed off the history.
+    // field a `Selector` location resolves against. Borrowed off the history. A
+    // present one decodes as transient_response's input does; an absent one
+    // reads as no modes (the DisplacementTimeHistory has no decode of its own).
     let modal_result = field_ref(history, "modal_result");
-    let shapes = match modal_result {
-        Some(mr) => extract_mode_shapes(modal_result_modes(mr))?,
+    let modes = match modal_result {
+        Some(mr) => decode_modal_result_modes(mr)?,
         None => Vec::new(),
     };
-    let mode0_shape: &[[f64; 3]] = shapes.first().map(Vec::as_slice).unwrap_or(&[]);
+    let shapes: Vec<&[[f64; 3]]> = modes
+        .iter()
+        .map(|mode| mode.shape.as_deref().unwrap_or(&[]))
+        .collect();
+    let mode0_shape: &[[f64; 3]] = shapes.first().copied().unwrap_or(&[]);
     // Dispatch on the location Value: String → 3823 resolver; Selector → carried-
     // topology resolution → representative node; absent → permissive antinode.
     let node = match location {
@@ -4259,28 +4062,19 @@ fn support_targets(
 }
 
 /// Reshape a full-DOF mode shape `phi_full` (length `3·n_nodes`, `0.0` at
-/// constrained DOFs) into the `List<Vector3<Dimensionless>>` representation
-/// declared on `Mode.shape`: one per-node displacement `Vector([Real;3])` per
-/// mesh node, collected into a `List`.
-fn mode_shape_value(phi_full: &[f64]) -> Value {
+/// constrained DOFs) into one per-node displacement per mesh node, in node
+/// order: the `ModeParts.shape` that `build_mode` writes as `Mode.shape`.
+fn nodal_shape(phi_full: &[f64]) -> Vec<[f64; 3]> {
     debug_assert_eq!(
         phi_full.len() % 3,
         0,
         "phi_full must have exactly 3 DOFs per node (got len={})",
         phi_full.len()
     );
-    Value::List(
-        phi_full
-            .chunks_exact(3)
-            .map(|c| {
-                Value::Vector(vec![
-                    Value::Real(c[0]),
-                    Value::Real(c[1]),
-                    Value::Real(c[2]),
-                ])
-            })
-            .collect(),
-    )
+    phi_full
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect()
 }
 
 #[cfg(test)]
@@ -4312,9 +4106,9 @@ mod tests {
         extract_loss_factor, face_company, face_realization,
         frobenius_norm,
         modal_convergence_warning,
-        mode_shape_value,
         nearest_node,
-        placeholder_part, plan_modal_damping,
+        nodal_shape,
+        plan_modal_damping,
         resolve_location_node, rigid_body_mode_diagnostic, run_modal_analysis,
         run_transient_response,
         ModalSolveFault, shift_window_is_reportable,
@@ -4322,6 +4116,10 @@ mod tests {
         solve_mechanism_modal_trampoline,
         solve_modal_analysis_trampoline, solve_transient_response_trampoline,
         support_targets,
+    };
+    use crate::compute_targets::modal_result::test_support::assert_modal_result_parity;
+    use crate::compute_targets::modal_result::{
+        ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
     use crate::{CancellationHandle, ComputeOutcome};
     /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
@@ -9594,16 +9392,10 @@ mod tests {
         }
     }
 
-    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
-    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
-    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
-    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
-    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
-    /// (steps 15/17) cover only release-gated and end-to-end.
-    #[test]
-    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
-        let (alpha, beta) = (0.5_f64, 1e-6_f64);
-        let value_inputs = vec![
+    /// The free-vibration trampoline's happy-path inputs: a 20 × 50 × 100 mm
+    /// steel beam clamped at `x_min`, three modes, `RayleighDamping(alpha, beta)`.
+    fn rayleigh_clamped_beam_inputs(alpha: f64, beta: f64) -> Vec<Value> {
+        vec![
             material_with_density(Some(STEEL_DENSITY)),
             length_scalar(0.02), // length
             length_scalar(0.05), // width
@@ -9620,7 +9412,36 @@ mod tests {
                     reify_test_support::values::direction_val(0.0, 0.0, 1.0),
                 ),
             ]),
-        ];
+        ]
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the free-vibration producer writes exactly
+    /// the fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn free_vibration_modal_result_writes_exactly_the_declared_fields() {
+        let outcome = solve_modal_analysis_trampoline(
+            &rayleigh_clamped_beam_inputs(0.5, 1e-6),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        assert_modal_result_parity(&result);
+    }
+
+    /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
+    /// clamped steel beam with a `RayleighDamping` option yields a well-shaped
+    /// `ModalResult` (non-empty modes, positive matrix norms, ascending finite
+    /// frequencies) whose per-mode `damping_ratio` matches the Rayleigh formula
+    /// ζ = (α + β·ω²)/(2ω) — exercising the trampoline shaping the e2e tests
+    /// (steps 15/17) cover only release-gated and end-to-end.
+    #[test]
+    fn trampoline_shapes_modal_result_with_rayleigh_damping() {
+        let (alpha, beta) = (0.5_f64, 1e-6_f64);
+        let value_inputs = rayleigh_clamped_beam_inputs(alpha, beta);
 
         let outcome = solve_modal_analysis_trampoline(
             &value_inputs,
@@ -10070,7 +9891,7 @@ mod tests {
     // -- task ι: transient_response / displacement_at trampoline fixtures ------
 
     /// A `Vector3<Dimensionless>` runtime value — the per-node `Value::Vector(
-    /// [Real;3])` encoding `mode_shape_value` and `read_vec3` traffic in.
+    /// [Real;3])` encoding `build_mode` and `read_vec3` traffic in.
     fn vec3_value(v: [f64; 3]) -> Value {
         Value::Vector(vec![
             Value::Real(v[0]),
@@ -10106,28 +9927,18 @@ mod tests {
         }
     }
 
-    /// Build a synthetic `Mode` StructureInstance with a known frequency (Hz),
-    /// damping ratio, and full-DOF mode shape `phi_full` (length 3·n_nodes,
-    /// serialized via the production `mode_shape_value`). `participation_mass` is
-    /// a placeholder — the transient trampolines never read it.
+    /// Build a `Mode` with a known frequency (Hz), damping ratio, and full-DOF
+    /// mode shape `phi_full` (length 3·n_nodes), through the production
+    /// [`build_mode`] and [`nodal_shape`]. `participation_mass` may be any
+    /// well-formed Real: the transient readers decode it but do not use its
+    /// value.
     fn mode_struct(frequency_hz: f64, damping_ratio: f64, phi_full: &[f64]) -> Value {
-        struct_instance(
-            "Mode",
-            vec![
-                // Faithful to the producer: `Mode.frequency : Frequency`
-                // emits a dimensioned Scalar (task 4548), not a bare Real.
-                (
-                    "frequency".to_string(),
-                    Value::Scalar {
-                        si_value: frequency_hz,
-                        dimension: DimensionVector::FREQUENCY,
-                    },
-                ),
-                ("shape".to_string(), mode_shape_value(phi_full)),
-                ("participation_mass".to_string(), Value::Real(0.0)),
-                ("damping_ratio".to_string(), Value::Real(damping_ratio)),
-            ],
-        )
+        build_mode(ModeParts {
+            frequency_hz,
+            shape: Some(nodal_shape(phi_full)),
+            participation_mass: Some(0.0),
+            damping_ratio,
+        })
     }
 
     /// Build a synthetic `ModalResult` carrying the given `modes` — the only field
@@ -10537,6 +10348,127 @@ mod tests {
             }
             other => panic!("an Undef ModalResult.modes must fail quietly, got {other:?}"),
         }
+    }
+
+    /// `displacement_at` over `history` at the fundamental antinode along ẑ.
+    fn displacement_at_tip(history: Value) -> ComputeOutcome {
+        displacement_at_trampoline(
+            &[history, Value::String("tip".to_string()), tip_direction()],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// ζ #8693: `displacement_at` refuses a present but malformed `ModalResult`
+    /// through the decode `transient_response` uses, instead of reading it as
+    /// zero modes into an all-zero series.
+    #[test]
+    fn displacement_at_refuses_a_modal_result_without_modes_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let history = displacement_history(modal_result_with_modes(vec![]), &[0.0], &[]);
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "ModalResult.modes",
+        );
+    }
+
+    /// ζ #8693: a `Mode.shape` that is defined but not a list is malformed, not
+    /// read as an empty shape.
+    #[test]
+    fn displacement_at_refuses_a_non_list_mode_shape_as_malformed() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let Value::StructureInstance(mut mode) = mode_struct(10.0, 0.01, &[0.0, 0.0, 1.0]) else {
+            unreachable!("mode_struct builds a Mode instance")
+        };
+        mode.fields.insert("shape".to_string(), Value::Real(1.0));
+        let history = displacement_history(
+            modal_result_with_modes(vec![Value::StructureInstance(mode)]),
+            &[0.0, 0.1],
+            &[vec![1.0, 2.0]],
+        );
+        assert_one_coded_error(
+            &displacement_at_tip(history),
+            reify_core::DiagnosticCode::ComputeInputMalformed,
+            "Mode.shape",
+        );
+    }
+
+    /// ζ #8693: a history whose `modal_result` is present but `Undef` (an
+    /// upstream modal solve that failed) is unresolved, so `displacement_at`
+    /// fails quietly, with no diagnostic of its own, instead of completing as
+    /// an all-zero series.
+    #[test]
+    fn displacement_at_over_an_undef_modal_result_fails_quietly() {
+        let history = displacement_history(Value::Undef, &[0.0, 0.1], &[vec![1.0, 2.0]]);
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("expected a Failed outcome, got {outcome:?}");
+        };
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    /// A mechanism-shaped `ModalResult`: two lumped modes with no per-node
+    /// shape and no participation mass, as `run_mechanism_modal` builds it.
+    fn mechanism_shaped_modal_result() -> Value {
+        let lumped = |frequency_hz| ModeParts {
+            frequency_hz,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: 0.0,
+        };
+        build_modal_result(ModalResultParts {
+            modes: vec![lumped(5.0), lumped(40.0)],
+            boundary_conditions: Value::Undef,
+            damping: Value::Undef,
+            mass_matrix_norm: 2.1,
+            stiffness_matrix_norm: 5.1e4,
+        })
+    }
+
+    /// Characterization (ζ #8693, "transient_response results unchanged"): a
+    /// mechanism-shaped `ModalResult` has no shapes to project the forcing onto,
+    /// so the transient completes with every modal coordinate zero. That silent
+    /// zero is a known gap: #11357 owns refusing it or warning on it.
+    #[test]
+    fn transient_response_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let outcome = run_transient_with_valid_forcing_and_grid(mechanism_shaped_modal_result());
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let Some(Value::List(mode_coords)) = super::field_ref(&result, "mode_coords") else {
+            panic!("DisplacementTimeHistory.mode_coords must be a List; got {result:?}");
+        };
+        assert_eq!(mode_coords.len(), 2, "one series per lumped mode");
+        for (i, series) in mode_coords.iter().enumerate() {
+            let coords = si_list(series);
+            assert!(!coords.is_empty(), "mode {i}: an empty series is vacuous");
+            assert!(
+                coords.iter().all(|&c| c == 0.0),
+                "mode {i}: no shape means no forcing projection; got {coords:?}"
+            );
+        }
+    }
+
+    /// Characterization (ζ #8693): `displacement_at` over a history echoing a
+    /// mechanism-shaped `ModalResult` completes with an all-zero series. That
+    /// silent zero is a known gap: #11357 owns refusing it or warning on it.
+    #[test]
+    fn displacement_at_over_a_mechanism_shaped_modal_result_is_all_zero() {
+        let history = displacement_history(
+            mechanism_shaped_modal_result(),
+            &[0.0, 0.1, 0.2],
+            &[vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
+        );
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let series = si_list(&result);
+        assert_eq!(series.len(), 3, "one entry per timestep");
+        assert!(series.iter().all(|&u| u == 0.0), "{series:?}");
     }
 
     /// The 2-mode, 3-node `displacement_at` reconstruction fixture, shared by
@@ -11758,31 +11690,6 @@ mod tests {
         );
     }
 
-    // ── Part-field echo migration (step-5 RED / step-6 GREEN) ────────────────
-
-    #[test]
-    fn echo_part_field_is_part_instance() {
-        // placeholder_part() must return a zero-field opaque Part StructureInstance.
-        // The runtime result builders (run_modal_analysis, run_transient_response)
-        // call placeholder_part() directly, so a regression there would also break
-        // this assertion via the shared helper — no separate integration test needed.
-        let part_val = placeholder_part();
-        match &part_val {
-            Value::StructureInstance(si) => {
-                assert_eq!(
-                    si.type_name, "Part",
-                    "placeholder_part type_name must be Part"
-                );
-                assert!(
-                    si.fields.is_empty(),
-                    "placeholder_part must be zero-field; got {:?}",
-                    si.fields
-                );
-            }
-            other => panic!("placeholder_part() must be StructureInstance; got {other:?}"),
-        }
-    }
-
     // ── Mechanism-modal M/K assembly tests (task 4271 steps 3–4) ────────────
 
     /// Read entry `(r, c)` from a `SparseRowMat`; returns `0.0` if absent.
@@ -12708,6 +12615,20 @@ mod tests {
             Value::StructureInstance(d) if d.type_name == "ModalResult" => d,
             other => panic!("expected a ModalResult StructureInstance, got {other:?}"),
         }
+    }
+
+    /// PRD §4 C4 / §5 T9 (ζ #8693): the mechanism producer writes exactly the
+    /// fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
+    #[test]
+    fn mechanism_modal_result_writes_exactly_the_declared_fields() {
+        let mech = two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        );
+        let data = solved_mechanism_modal_result(mech, modal_options(vec![]));
+        assert_modal_result_parity(&Value::StructureInstance(data));
     }
 
     /// Task #7012: the fields the lumped generalized-coordinate model cannot

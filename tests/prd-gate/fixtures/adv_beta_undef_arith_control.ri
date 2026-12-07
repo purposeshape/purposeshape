@@ -6,7 +6,7 @@ import std.modal.analysis
 // CONTROL fixture (β ADVERSARY): does `reify eval` raise on arithmetic over a
 // genuinely-Undef ModalResult field?  `ModalResult.topology` is
 // unconditionally `Value::Undef` on the mechanism-modal path
-// (build_modal_topology_value, crates/reify-eval/src/modal_ops.rs).  If this
+// (build_modal_result, crates/reify-eval/src/compute_targets/modal_result.rs).  If this
 // eval exits 0, then "exit 0" does NOT discriminate Undef from Real(0.0), and
 // any `ir`-kind probe for V7 is vacuous by construction.
 structure def AdvBetaUndefArithControl {
