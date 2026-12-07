@@ -434,6 +434,29 @@ mod tests {
         );
     }
 
+    /// A constructor reached through an evaluation no call site numbers (a
+    /// field's lambda, applied by `sample`) would make an instance with no
+    /// name (contract 7.1), so the rounds end unsupplied naming it, before
+    /// anything is made.
+    #[test]
+    fn a_make_through_an_unnumbered_application_ends_the_rounds_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def A { let s = \
+             sample(fn_field(|p : Real| Plate(t: p * 1mm) == Plate(t: 2mm)), 2.0) }\n",
+        );
+        let (end, needs) = driven(member_unit(&definitions, "A", "s"), |_| Answered::Absent);
+        let made = step_map::made(&[]).space();
+        assert!(
+            needs
+                .iter()
+                .flatten()
+                .all(|at| at.steps().iter().all(|step| step.space() != made)),
+            "no make is asked of the core: {needs:?}"
+        );
+        assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
+    }
+
     #[test]
     fn both_operands_of_or_are_needed_in_one_batch() {
         let definitions = compiled(P);
