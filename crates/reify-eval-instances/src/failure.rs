@@ -122,6 +122,6 @@ pub enum Unbuilt {
     UnnumberedMake,
     /// A call of a function written in source that the unit's function
     /// table does not hold: the body of a lambda another cell made calls a
-    /// function only that cell's unit reaches.
+    /// function only that cell's unit reaches (#11399).
     UnreachedFunction,
 }
