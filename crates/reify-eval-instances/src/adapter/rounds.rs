@@ -250,7 +250,7 @@ mod tests {
     use super::{Next, Rounds};
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, WRITER};
-    use crate::failure::Unbuilt;
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::step_map;
     use crate::test_support::{argument_unit, compiled, forall_unit, member_step, member_unit};
 
@@ -304,6 +304,25 @@ mod tests {
 
     const P: &str = "structure def P { param use : Bool = true  param other : Bool = false  \
                      pub let v = use or other }\n";
+
+    /// Q-I11 (esc-11203-2): no walk path exposes an index into a set, so an
+    /// instance made in an iteration over a set is refused, before anything
+    /// is made or declared.
+    #[test]
+    fn a_make_in_an_iteration_over_a_set_ends_the_rounds_refused() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm }\n",
+        );
+        let (end, needs) = driven(member_unit(&definitions, "S", "m"), |at| {
+            panic!("nothing is asked of the core, not {at:?}")
+        });
+        assert!(needs.is_empty(), "no make is answered: {needs:?}");
+        assert!(
+            matches!(end, Next::Failed(InstanceFailure::MadeInSetIteration)),
+            "the rounds end made-in-set-iteration, not {end:?}"
+        );
+    }
 
     #[test]
     fn both_operands_of_or_are_needed_in_one_batch() {

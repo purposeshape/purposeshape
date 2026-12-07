@@ -988,6 +988,43 @@ fn scenario_h4() {
         [failed(AnswerFailure::PresenceUndetermined(Class::Partial))],
         "a member whose guard is a root's parameter with no value"
     );
+
+    // The first again through a made instance (κ₂, #10651): `u` is a root's
+    // parameter with no value, made into `Plate`'s `t` inline (`c`) and
+    // through a function (`d`, D10(d): the parameter keeps its argument's
+    // class); `mk()` binds `t` to the literal `undef` (`e`), which the
+    // verdict on arguments does not count, as `Plate(t: undef)` is not. The
+    // compiler refuses `mk(undef)` (no overload takes the literal's error
+    // type), so the literal comes in as the parameter's default.
+    let through_made_instance = answers(
+        "structure def Plate { param t : Length  constraint t >= 3mm }
+         fn mk(t : Length = undef) -> Plate { Plate(t: t) }
+         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)           let e = mk() }
+",
+        "Top",
+        &MemberKinds::built(),
+        &[
+            "Top.c/made[0]/constraint[0]",
+            "Top.c/made[0]/arguments",
+            "Top.d/made[0,0]/constraint[0]",
+            "Top.d/made[0,0]/arguments",
+            "Top.e/made[0,0]/arguments",
+            "Top.e/made[0,0]/constraint[0]",
+        ],
+    );
+    assert_eq!(
+        through_made_instance,
+        [
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            HostAnswer::Verdict(VerdictAnswer::Satisfied),
+            undetermined(Class::Partial),
+        ],
+        "a root's parameter with no value, made into an instance's argument inline or \
+         through a function; and the literal `undef` through a function"
+    );
 }
 
 /// Reproduces defect `explore:20261201T132751:1`: a definition declared twice
