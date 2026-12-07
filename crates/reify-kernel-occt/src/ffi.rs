@@ -210,6 +210,8 @@ pub mod ffi {
         Internal,
         /// A non-`std::exception` throw (`throw 42`) inside `wrap_occt_call`.
         Unknown,
+        /// A `ContractViolation` inside a `wrap_occt_call` nested in another.
+        Nested,
         /// A `std::runtime_error` thrown OUTSIDE any `wrap_occt_call`.
         Unenveloped,
     }

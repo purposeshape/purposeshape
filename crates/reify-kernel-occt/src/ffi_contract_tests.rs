@@ -74,6 +74,26 @@ fn wrap_occt_call_envelope_decodes_each_fault_kind() {
     }
 }
 
+/// A fault raised inside a `wrap_occt_call` nested in another crosses with the
+/// innermost op's envelope: the enclosing wrap rethrows it unchanged, so it is
+/// neither re-classified nor rendered with a second tag byte inside its text.
+#[test]
+fn nested_wrap_occt_call_fault_keeps_the_innermost_envelope() {
+    let fault = fault_of(ffi::ffi::raise_fault_for_test(
+        ffi::ffi::FfiFaultInjection::Nested,
+    ));
+    let expected = FfiFault {
+        kind: FfiFaultKind::Contract,
+        op: Some("inner_op".to_owned()),
+        detail: "injected nested contract violation".to_owned(),
+    };
+    assert_eq!(fault, expected);
+    assert_eq!(
+        fault.to_string(),
+        "inner_op: injected nested contract violation"
+    );
+}
+
 /// The throws that once escaped `wrap_occt_call` (three hand-rolled catch
 /// sites and three tolerance prechecks) cross as Contract faults naming their
 /// op, rendered exactly as their raw text read.

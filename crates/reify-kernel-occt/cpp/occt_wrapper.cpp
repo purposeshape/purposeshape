@@ -6379,6 +6379,11 @@ void raise_fault_for_test(FfiFaultInjection injection) {
                 throw std::runtime_error("injected internal failure");
             case FfiFaultInjection::Unknown:
                 throw 42;
+            case FfiFaultInjection::Nested:
+                wrap_occt_call("inner_op", []() {
+                    throw ContractViolation("injected nested contract violation");
+                });
+                break;
             case FfiFaultInjection::Unenveloped:
                 break;  // thrown above, outside the wrap
         }
