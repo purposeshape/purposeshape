@@ -21,8 +21,23 @@ use reify_ir::{
 /// (reading trial `t` from `args[0]`), counting how many times it was asked to
 /// resolve that target. Every other target is `Unregistered`.
 pub struct CountingDispatch {
-    pub calls: AtomicUsize,
-    pub k: f64,
+    calls: AtomicUsize,
+    k: f64,
+}
+
+impl CountingDispatch {
+    /// A dispatch resolving `test::stress` to `k / t`, not yet asked anything.
+    pub fn new(k: f64) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            k,
+        }
+    }
+
+    /// How many times it has been asked to resolve `test::stress`.
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
 }
 
 impl ComputeDispatch for CountingDispatch {

@@ -9,7 +9,6 @@ use crate::fea_binding::{CountingDispatch, fea_binding_problem};
 fn dispatch_hook_steers_convergence_to_fea_binding_point() {
     use reify_constraints::DimensionalSolver;
     use reify_ir::RankedSolveResult;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (t_id, problem) = fea_binding_problem();
     let (lo, hi) = (0.001, 1.0);
@@ -18,10 +17,7 @@ fn dispatch_hook_steers_convergence_to_fea_binding_point() {
     // (a) WITH the dispatch hook: stress(t) resolves to a real, thickness-varying
     // value inside the cost loop, so `stress(t) < LIMIT` is a real constraint that
     // binds at the interior optimum t* = K / LIMIT.
-    let mock = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock = CountingDispatch::new(1.0);
     match solver.solve_with_dispatch(&problem, Some(&mock)) {
         SolveResult::Solved { values, .. } => {
             let t = values
@@ -40,14 +36,11 @@ fn dispatch_hook_steers_convergence_to_fea_binding_point() {
         ),
     }
     assert!(
-        mock.calls.load(Ordering::SeqCst) > 0,
+        mock.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the cost loop"
     );
 
-    let mock_ranked = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock_ranked = CountingDispatch::new(1.0);
     match solver.solve_ranked_with_dispatch(&problem, Some(&mock_ranked)) {
         RankedSolveResult::Ranked { candidates, .. } => {
             let t = candidates
@@ -69,7 +62,7 @@ fn dispatch_hook_steers_convergence_to_fea_binding_point() {
         ),
     }
     assert!(
-        mock_ranked.calls.load(Ordering::SeqCst) > 0,
+        mock_ranked.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the cost loop \
          (ranked path)"
     );

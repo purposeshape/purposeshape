@@ -35,7 +35,6 @@ mod solves;
 mod uniqueness_verdicts;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fea_binding::CountingDispatch;
 use reify_compiler::auto_type_param::{
@@ -2098,16 +2097,13 @@ fn interval_refutation_runs_before_any_solver_evaluation() {
         ],
     );
     problem.functions = vec![stress_function()].into();
-    let dispatch = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let dispatch = CountingDispatch::new(1.0);
     match DimensionalSolver.solve_with_dispatch(&problem, Some(&dispatch)) {
         SolveResult::Infeasible { diagnostics } => assert_refuted(&diagnostics, cnid("Rod", 2)),
         other => panic!("the contradictory pair is refutable; got {other:?}"),
     }
     assert_eq!(
-        dispatch.calls.load(Ordering::SeqCst),
+        dispatch.calls(),
         0,
         "refuted before the solver evaluated anything"
     );
@@ -2135,21 +2131,14 @@ fn interval_refutation_covers_the_ranked_multistart_path() {
         ObjectiveSense::Minimize,
         binop(BinOp::Add, value_ref("Frame", "a"), value_ref("Frame", "b")),
     ));
-    let dispatch = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let dispatch = CountingDispatch::new(1.0);
     match DimensionalSolver.solve_ranked_with_dispatch(&problem, Some(&dispatch)) {
         reify_ir::RankedSolveResult::Infeasible { diagnostics } => {
             assert_refuted(&diagnostics, cnid("Frame", 3))
         }
         other => panic!("the contradictory pair on `b` is refutable; got {other:?}"),
     }
-    assert_eq!(
-        dispatch.calls.load(Ordering::SeqCst),
-        0,
-        "refuted before any multistart solve"
-    );
+    assert_eq!(dispatch.calls(), 0, "refuted before any multistart solve");
 }
 
 #[test]

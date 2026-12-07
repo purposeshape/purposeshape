@@ -2157,8 +2157,6 @@ use fea_binding::{CountingDispatch, fea_binding_problem};
 /// hook to its inner solver rather than swallowing it in the trait default.
 #[test]
 fn registry_forwards_compute_dispatch_to_inner_solver() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (t_id, problem) = fea_binding_problem();
     let (lo, hi) = (0.001, 1.0);
     let registry = SolverRegistry::new(Box::new(DimensionalSolver));
@@ -2166,10 +2164,7 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
     // (a) WITH the hook, routed through the registry: `stress(t)` resolves to a real,
     // t-varying value inside the inner solver's cost loop, so the constraint binds at
     // the interior optimum t* = K / LIMIT.
-    let mock = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock = CountingDispatch::new(1.0);
     match registry.solve_with_dispatch(&problem, Some(&mock)) {
         SolveResult::Solved { values, .. } => {
             let t = values
@@ -2189,15 +2184,12 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
         ),
     }
     assert!(
-        mock.calls.load(Ordering::SeqCst) > 0,
+        mock.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the inner solver's \
          cost loop (registry path)"
     );
 
-    let mock_ranked = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock_ranked = CountingDispatch::new(1.0);
     match registry.solve_ranked_with_dispatch(&problem, Some(&mock_ranked)) {
         RankedSolveResult::Ranked { candidates, .. } => {
             let t = candidates
@@ -2220,7 +2212,7 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
         ),
     }
     assert!(
-        mock_ranked.calls.load(Ordering::SeqCst) > 0,
+        mock_ranked.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the inner solver's \
          cost loop (registry ranked path)"
     );
@@ -2286,8 +2278,6 @@ fn registry_ranked_reports_not_attempted() {
 /// cannot descend.
 #[test]
 fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallback() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (t_id, mut problem) = fea_binding_problem();
     let (id, stress_below_limit) = problem.constraints.pop().expect("one constraint");
     problem
@@ -2307,10 +2297,7 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         );
     };
 
-    let mock = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock = CountingDispatch::new(1.0);
     match registry.solve_with_dispatch(&problem, Some(&mock)) {
         SolveResult::Solved { values, .. } => assert_interior(
             values.get(&t_id).and_then(Value::as_f64),
@@ -2318,15 +2305,9 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         ),
         other => panic!("expected Solved with the dispatch hook forwarded; got {other:?}"),
     }
-    assert!(
-        mock.calls.load(Ordering::SeqCst) > 0,
-        "the hook must be reached"
-    );
+    assert!(mock.calls() > 0, "the hook must be reached");
 
-    let mock_ranked = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock_ranked = CountingDispatch::new(1.0);
     match registry.solve_ranked_with_dispatch(&problem, Some(&mock_ranked)) {
         RankedSolveResult::Ranked { candidates, .. } => assert_interior(
             candidates[0].values.get(&t_id).and_then(Value::as_f64),
@@ -2335,7 +2316,7 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         other => panic!("expected Ranked with the dispatch hook forwarded; got {other:?}"),
     }
     assert!(
-        mock_ranked.calls.load(Ordering::SeqCst) > 0,
+        mock_ranked.calls() > 0,
         "the hook must be reached on the ranked path"
     );
 }
