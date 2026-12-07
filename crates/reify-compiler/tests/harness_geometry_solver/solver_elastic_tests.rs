@@ -1284,10 +1284,10 @@ fn elastic_result_struct_has_correct_param_shape() {
 
     assert_eq!(
         params.len(),
-        15,
-        "ElasticResult should have exactly 15 param cells \
+        16,
+        "ElasticResult should have exactly 16 param cells \
          (displacement, stress, divergence, gradient, curl, rotation, shear_angles, frame, shell_channels, max_von_mises, converged, iterations, \
-         error_indicator, global_relative_energy_error, convergence_status), \
+         warm_started, error_indicator, global_relative_energy_error, convergence_status), \
          got: {:?}",
         names
     );
@@ -1412,6 +1412,8 @@ fn elastic_result_struct_has_correct_param_shape() {
         ),
         ("converged", Type::Bool),
         ("iterations", Type::Int),
+        // task #8690 (S15 ε): solve telemetry, declared so a design can read it.
+        ("warm_started", Type::Bool),
         // step-10 (a-posteriori): the 3 new error-estimation result fields.
         //   error_indicator              : Option<Field<Point3<Length>, Pressure>>
         //       PRD's Field<Element, ScalarPressure> -> Field<Point3<Length>, Pressure>
@@ -1518,6 +1520,51 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
         Type::Enum("ConvergenceStatus".to_string()),
         "convergence_status default's result_type should be Enum(ConvergenceStatus), got: {:?}",
         convergence_status_default.result_type
+    );
+}
+
+/// `warm_started` defaults to the literal `false`: every producer but the tet
+/// arm's warm-accepted CG solve reports a cold start (task #8690).
+#[test]
+fn elastic_result_warm_started_defaults_to_false() {
+    let template = find_structure("ElasticResult");
+    match &require_default(template, "warm_started").kind {
+        CompiledExprKind::Literal(Value::Bool(v)) => {
+            assert!(!*v, "warm_started default should be false, got: {v}")
+        }
+        other => {
+            panic!("warm_started default should be Literal(Value::Bool(false)), got: {other:?}")
+        }
+    }
+}
+
+/// A `.ri` reading `result.warm_started` from an `ElasticResult` type-checks
+/// under the strict compile `reify check` runs (task #8690, PRD §4 D3).
+#[test]
+fn a_ri_reading_result_warm_started_type_checks() {
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("examples/fea_cantilever_smoke.ri");
+    let original =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let close = original
+        .rfind('}')
+        .unwrap_or_else(|| panic!("{} has no closing brace", path.display()));
+    let source = format!(
+        "{}    let warm_started_probe : Bool = result.warm_started\n{}",
+        &original[..close],
+        &original[close..]
+    );
+    let compiled = reify_test_support::strict_compile::compile_entry_source(&path, &source)
+        .unwrap_or_else(|errors| panic!("the probed source must parse: {errors:?}"));
+    let errors: Vec<_> = compiled
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "reading result.warm_started must type-check: {errors:#?}"
     );
 }
 

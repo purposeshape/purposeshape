@@ -46,6 +46,8 @@ mod as_printed_trampoline;
 // (task #6630; pinned by tests/infra/test_heavy_filter_atoms.sh Assertion G).
 #[path = "harness_fea_solver_e2e/edit_path_optimized_dispatch.rs"]
 mod edit_path_optimized_dispatch;
+#[path = "harness_fea_solver_e2e/elastic_result_parity.rs"]
+mod elastic_result_parity;
 #[path = "harness_fea_solver_e2e/fdm_bracket_e2e.rs"]
 mod fdm_bracket_e2e;
 #[path = "harness_fea_solver_e2e/fdm_progressive_refinement_e2e.rs"]

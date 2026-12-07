@@ -42,15 +42,27 @@ fn solve(material: Value, prior: Option<OpaqueState>) -> (Value, OpaqueState) {
     }
 }
 
+/// `result`'s `key` field, which `std.solver.elastic`'s `ElasticResult` must
+/// declare: a field the builder writes but the `.ri` does not declare is not
+/// readable from a design, so it is no evidence for these tests.
 fn get_field(result: &Value, key: &str) -> Value {
-    match result {
-        Value::StructureInstance(d) => d
-            .fields
-            .get(key)
-            .unwrap_or_else(|| panic!("ElasticResult missing field '{key}'"))
-            .clone(),
-        other => panic!("expected ElasticResult StructureInstance, got {other:?}"),
-    }
+    let Value::StructureInstance(d) = result else {
+        panic!("expected ElasticResult StructureInstance, got {result:?}");
+    };
+    let engine = reify_test_support::make_engine();
+    let meta = engine
+        .structure_registry()
+        .meta_for(d)
+        .unwrap_or_else(|| panic!("structure {:?} is not registered", d.type_name));
+    assert!(
+        meta.field_layout.iter().any(|(name, _)| name == key),
+        "{} does not declare field '{key}'",
+        d.type_name
+    );
+    d.fields
+        .get(key)
+        .unwrap_or_else(|| panic!("ElasticResult missing field '{key}'"))
+        .clone()
 }
 
 fn warm_started(result: &Value) -> bool {
@@ -73,9 +85,6 @@ fn iters(result: &Value) -> i64 {
         other => panic!("iterations expected Int, got {other:?}"),
     }
 }
-
-// step-3 RED: ElasticResult Value has no `warm_started` field yet →
-// `fields.get("warm_started")` returns None → `get_field` panics.
 
 /// Smoke-test that `warm_started` field is present and correctly reflects the
 /// cold/warm distinction:
