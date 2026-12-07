@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::references::derived_fixture::parse_derived_fixture;
 use crate::test_fixtures::{find_sub, occurrences, span_of};
 use reify_core::ModulePath;
 
@@ -11,8 +12,8 @@ fn within(span: SourceSpan, lo: usize, hi: usize) -> bool {
 /// Assert that `collect_references` rooted at the declaration token
 /// `[decl_off, decl_off + name.len())` reaches exactly one use, at
 /// `[use_off, use_off + name.len())`, resolving as `kind` — the shared
-/// positive-reachability tail every `sub_direct_exprs`/keyed-entry
-/// chain-link test in this file's task #5579 suite pins.
+/// positive-reachability tail every sub-expression reachability test in this
+/// file pins.
 ///
 /// Positions are caller-supplied byte offsets rather than derived here via
 /// `occurrences(source, name)`, so a fixture whose identifier is a
@@ -178,19 +179,18 @@ structure S {
 }
 
 // --- task #5579 (amendment): index_binder shadow — pin the deliberate
-// current behavior (reviewer-surfaced gap: neither `sub_direct_exprs` nor
-// its consumers' doc comments previously had a test observing the
-// consequence of NOT registering `index_binder` as a binding site) ---
+// current behavior of NOT registering `index_binder` as a binding site ---
 
 #[test]
 fn collect_references_from_outer_param_reaches_shadowed_index_binder_use() {
     // `i` is declared twice here: once as an outer `param i`, and again as
-    // the indexed-sub's own `index_binder` (`sub xs[i in 0..4] = …`). Per
-    // the deliberate choice documented on `sub_direct_exprs` (mirroring
-    // the "Known limitation" on `collect_idents_in_expr`: binder-
-    // introducing expressions are not modeled as their own scope),
-    // `index_binder` is NOT registered as a local binding, so
-    // `Hole(bore: i)` — logically a use of the BINDER's `i` under
+    // the indexed-sub's own `index_binder` (`sub xs[i in 0..4] = …`).
+    // `MemberDecl::for_each_direct_expr` yields the index domain but not the
+    // binder, which is a binding site rather than a use, and
+    // `collect_bindings_in_scope` does not register the binder either
+    // (mirroring the "Known limitation" on `collect_idents_in_expr`:
+    // binder-introducing expressions are not modeled as their own scope).
+    // So `Hole(bore: i)` — logically a use of the BINDER's `i` under
     // indexed-sub semantics — resolves TODAY as a use of the unrelated
     // OUTER `param i` instead.
     //
@@ -245,9 +245,9 @@ fn collect_references_reaches_inline_relate_block_use() {
     // `index_domain` — this is the positive reachability counterpart to
     // `member_access_field_segment_refuses_in_inline_relate_block`, which
     // only exercises the separate `cursor_on_member_segment` refusal
-    // guard and would stay green even if the
-    // `for rel in &s.relate_relations` walk in the sub use-walk
-    // (now folded into `sub_direct_exprs`) were deleted.
+    // guard and would stay green even if the sub's direct expressions, as
+    // `MemberDecl::for_each_direct_expr` yields them, dropped
+    // `relate_relations`.
     let source = "\
 structure S {
     param gap: Length = 1mm
@@ -273,13 +273,14 @@ structure S {
     assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Param, gap[0], gap[1]);
 }
 
-// --- task #5579 (amendment): mutation-coverage gap closure for the three
-// `sub_direct_exprs` chain links no test previously exercised — deleting
-// `.chain(pose_expr.iter())`, `.chain(where_clause.iter().map(|w|
-// &w.condition))`, or `.chain(spec_param_overrides.iter().map(|(_, e)|
-// e))` each independently left the whole reify-lsp suite green. These
-// three tests mirror `collect_references_reaches_indexed_sub_domain_use`
-// / `_inline_relate_block_use` above, one per previously-uncovered link. ---
+// --- task #5579 (amendment): mutation-coverage gap closure for three of a
+// sub's direct expressions, as `MemberDecl::for_each_direct_expr` yields
+// them, that no test previously exercised — dropping the pose, the `where`
+// guard, or the specialization param overrides each independently left the
+// whole reify-lsp suite green. These three tests mirror
+// `collect_references_reaches_indexed_sub_domain_use` /
+// `_inline_relate_block_use` above, one per previously-uncovered
+// expression. ---
 
 #[test]
 fn collect_references_reaches_sub_pose_expr_use() {
@@ -977,7 +978,7 @@ structure S {
 fn collect_references_reach_into_a_sketch_body_which_owns_its_scope() {
     // A `sketch { … }` body is a nested member-list scope
     // (constrained-2d-sketch α, task 5506), reached by both `collect_uses`
-    // and `collect_bindings_in_scope` only through `for_each_child_scope`.
+    // and `collect_bindings_in_scope` only through `MemberDecl::child_scopes`.
     // (a) an outer param used inside the body is a reference of that param;
     // (b) a sketch-local `let` owns the uses inside the block and the outer
     // same-named `let` owns the uses outside it.
@@ -1230,5 +1231,198 @@ structure S {
     assert!(
         compute_references(source, &parsed, &uri, eq_pos, true).is_none(),
         "a cursor off any identifier must return None"
+    );
+}
+
+// --- task #9324 step-4: a derived sub's expressions are uses, and its body is
+// a child scope ---
+
+#[test]
+fn collect_references_reaches_derived_override_value_and_guard() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    param z0: Length = 1mm
+    param hinged: Bool = true
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        z = z0 where hinged
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert!(
+        derivation.param_overrides[0].guard.is_some(),
+        "fixture must lower the override's `where` guard"
+    );
+
+    let z0 = occurrences(source, "z0");
+    assert_eq!(z0.len(), 2, "param decl + the override value");
+    assert_sole_use_reachable(source, &parsed, "z0", RefSymbolKind::Param, z0[0], z0[1]);
+
+    let hinged = occurrences(source, "hinged");
+    assert_eq!(hinged.len(), 2, "param decl + the override guard");
+    assert_sole_use_reachable(
+        source,
+        &parsed,
+        "hinged",
+        RefSymbolKind::Param,
+        hinged[0],
+        hinged[1],
+    );
+}
+
+#[test]
+fn collect_references_reaches_derived_disposition_using_plane() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let fold_plane = plane_yz
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across fold_plane {
+        keep hub using fold_plane
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert!(
+        derivation.dispositions[0].using_plane.is_some(),
+        "fixture must lower the disposition's `using` plane"
+    );
+
+    // fp[0] = `let fold_plane` decl, fp[1] = the mirror operand,
+    // fp[2] = the `using` tail.
+    let fp = occurrences(source, "fold_plane");
+    assert_eq!(fp.len(), 3, "let decl + operand + using tail");
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, fp[0] as u32),
+        false,
+    )
+    .expect("fold_plane declaration resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Let);
+    assert_eq!(
+        refset.references,
+        vec![span_of(fp[1], "fold_plane"), span_of(fp[2], "fold_plane")],
+        "the mirror operand and the `using` tail are both uses of `let fold_plane`"
+    );
+}
+
+#[test]
+fn collect_references_reach_into_a_derived_body_which_owns_its_scope() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let gap = 2mm
+    constraint gap > 0mm
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        let gap = 3mm
+        constraint gap > 1mm
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    assert_eq!(
+        find_sub(&parsed, "unit_b")
+            .derivation
+            .as_ref()
+            .unwrap()
+            .members
+            .len(),
+        2,
+        "fixture must lower the derived body's let and constraint"
+    );
+
+    // g[0] = outer decl, g[1] = outer use, g[2] = derived-body decl,
+    // g[3] = derived-body use.
+    let g = occurrences(source, "gap");
+    assert_eq!(g.len(), 4, "outer decl + use, derived-body decl + use");
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[2], g[3]);
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[0], g[1]);
+}
+
+#[test]
+fn derived_override_between_body_members_reads_the_derived_body_let() {
+    // A specialization brace sees its own members first, then the parent
+    // scope (spec §8.7), and a derived body's overrides accept what a
+    // specialization body's do. So `z = gap`, written between the derived
+    // body's `let gap` and its constraint, reads the derived-body `let gap`
+    // and is no use of the outer one.
+    let source = "\
+structure Bracket { param z: Length = 1mm }
+structure S {
+    let gap = 2mm
+    constraint gap > 0mm
+    sub unit_a = Bracket(z: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        let gap = 3mm
+        z = gap
+        constraint gap > 1mm
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert_eq!(
+        (derivation.param_overrides.len(), derivation.members.len()),
+        (1, 2),
+        "fixture must lower one override between the body's let and constraint"
+    );
+
+    // g[0] = outer decl, g[1] = outer use, g[2] = derived-body decl,
+    // g[3] = the override value, g[4] = derived-body constraint use.
+    let g = occurrences(source, "gap");
+    assert_eq!(
+        g.len(),
+        5,
+        "outer decl + use, body decl, override, body use"
+    );
+    let inner = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, g[2] as u32),
+        false,
+    )
+    .expect("the derived-body `let gap` resolves");
+    assert_eq!(
+        inner.references,
+        vec![span_of(g[3], "gap"), span_of(g[4], "gap")],
+        "the override value and the body constraint both read the derived-body `let gap`"
+    );
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[0], g[1]);
+}
+
+#[test]
+fn find_references_reaches_a_port_guard() {
+    let source = "trait T {}
+structure S {
+    param armed : Bool = true
+    port a : in T where armed
+    port b : T { direction = out } where armed
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("port_guard"));
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let armed = occurrences(source, "armed");
+    assert_eq!(armed.len(), 3, "the param and the two port guards");
+
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, armed[0] as u32),
+        true,
+    )
+    .expect("the `armed` declaration resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Param);
+    assert_eq!(
+        refset.references,
+        armed
+            .iter()
+            .map(|&at| span_of(at, "armed"))
+            .collect::<Vec<_>>(),
+        "the guard of each port form is a use of `armed`"
     );
 }
