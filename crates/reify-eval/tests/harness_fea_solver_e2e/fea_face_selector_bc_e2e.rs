@@ -295,7 +295,7 @@ fn non_boundary_demanded_realization_yields_no_boundary() {
 
 /// `cfg(has_gmsh)`: characterizes the REAL OCCT tessellation of the #4876
 /// fixture (`fea_bc_box.ri`, a 1 m box) against the α `MeshContract`
-/// validator (`Mesh::validate`, INV-GEO-1) and the `weldedness()` axis,
+/// validator (`Mesh::check_mesh_contract`, INV-GEO-1) and the `weldedness()` axis,
 /// pinning the concrete raw-surface witness the pre-#5116 gmsh attributed
 /// producer's SIGSEGV (#4876) tripped on.
 ///
@@ -324,7 +324,7 @@ fn non_boundary_demanded_realization_yields_no_boundary() {
 /// are not subdivided); a future OCCT/tessellation-tolerance change that
 /// emits a shared face-perimeter vertex with even a 1-ULP difference
 /// between its two incident faces would surface here first, as a spurious
-/// `validate(0.0)` failure unrelated to the α contract this test pins.
+/// `check_mesh_contract(0.0)` failure unrelated to the α contract this test pins.
 ///
 /// RED before the next step: `real_occt_box_surface` does not yet exist →
 /// the gmsh test binary fails to compile.
@@ -357,18 +357,18 @@ fn characterizes_4876_occt_tessellation_unwelded_witness() {
          faces and edge vertices across 2 faces, so position-welding must \
          collapse duplicates: {w:?}"
     );
-    let validated = mesh.validate(0.0);
+    let contract = mesh.check_mesh_contract(0.0);
     assert!(
-        validated.is_ok(),
+        contract.is_ok(),
         "real OCCT box tessellation must satisfy every producer obligation \
          on the welded quotient (unwelded is a capability, not a \
          violation): {:?}",
-        validated.err()
+        contract.err()
     );
 
     // Witness 3: the RAW (pre-weld) open-edge count — the "open/
     // non-watertight edges" witness that only exists on the raw topology.
-    // α's `validate` welds internally, so its `open_edges` count is on the
+    // α's `check_mesh_contract` welds internally, so its `open_edges` count is on the
     // welded quotient, which is 0 for a box; this is a deliberately
     // distinct, unwelded directed-edge tally recording exactly what the
     // gmsh attributed producer receives as input BEFORE its ξ (#5116) weld

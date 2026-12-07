@@ -15,13 +15,13 @@ pub enum GeometryError {
     OperationFailed(String),
     /// Kernel initialization error.
     InitFailed(String),
-    /// A kernel-emitted [`Mesh`] failed [`Mesh::validate`]'s producer
+    /// A kernel-emitted [`Mesh`] failed [`Mesh::check_mesh_contract`]'s producer
     /// obligations (INV-GEO-1). Kernel-aware wiring sites obtain this from
     /// the kernel-agnostic [`MeshContractViolation`] via
     /// [`GeometryError::from_mesh_violation`].
     ///
     /// [`Mesh`]: crate::geometry::Mesh
-    /// [`Mesh::validate`]: crate::geometry::Mesh::validate
+    /// [`Mesh::check_mesh_contract`]: crate::geometry::Mesh::check_mesh_contract
     MeshContractViolation {
         /// Name of the kernel that produced the offending mesh (e.g.
         /// `"occt"`, `"manifold"`).

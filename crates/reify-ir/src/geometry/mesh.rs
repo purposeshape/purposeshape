@@ -37,10 +37,11 @@ pub struct Mesh {
 //
 // See `docs/prds/kernel-seam-contracts.md` §2/§3 for the full contract. This
 // is the seam between `reify-ir` (kernel-agnostic) and the kernel crates:
-// `Mesh::validate` checks the producer obligations every kernel emitting a
+// `Mesh::into_validated` (the mint) and `Mesh::check_mesh_contract` (the
+// borrowing check) check the producer obligations every kernel emitting a
 // `Mesh` must satisfy; `Mesh::weldedness` reports the orthogonal
-// consumer-capability axis (raw index welding), which is NOT gated by
-// `validate` — OCCT's per-face-block tessellation output
+// consumer-capability axis (raw index welding), which is NOT gated by the
+// contract — OCCT's per-face-block tessellation output
 // (`occt_wrapper.cpp:5847`) is unwelded by design and still fully valid.
 
 /// A [`Mesh`] admitted through the mesh contract, carrying what its mint
@@ -131,8 +132,9 @@ impl WeldRemap {
 /// already references each distinct vertex position exactly once, as opposed
 /// to per-face vertex blocks (each corner duplicated per incident face).
 ///
-/// Orthogonal to [`Mesh::validate`]'s producer obligations — an unwelded mesh
-/// can still be a fully valid mesh; this is reported, not gated.
+/// Orthogonal to [`Mesh::check_mesh_contract`]'s producer obligations — an
+/// unwelded mesh can still be a fully valid mesh; this is reported, not
+/// gated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeldednessReport {
     /// `true` if the raw vertex buffer contained no duplicate positions
@@ -155,8 +157,9 @@ impl WeldednessReport {
     }
 }
 
-/// A single producer obligation checked by [`Mesh::validate`]. See
-/// `docs/prds/kernel-seam-contracts.md` §2 for the full obligation ladder.
+/// A single producer obligation checked by [`Mesh::check_mesh_contract`] and
+/// [`Mesh::into_validated`]. See `docs/prds/kernel-seam-contracts.md` §2 for
+/// the full obligation ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshInvariant {
     /// Every vertex coordinate and (if present) normal component is finite
@@ -192,7 +195,7 @@ impl MeshInvariant {
     }
 }
 
-/// Per-category offender counts populated by [`Mesh::validate`]. Only the
+/// Per-category offender counts of a [`MeshContractViolation`]. Only the
 /// categories belonging to the obligation that actually failed are nonzero
 /// — except [`MeshInvariant::ConsistentWinding`] and [`MeshInvariant::Closed`]
 /// which share one directed-edge pass and so populate both
@@ -238,7 +241,8 @@ pub enum MeshWitness {
     Edge { u: u32, v: u32 },
 }
 
-/// Kernel-agnostic mesh-contract violation returned by [`Mesh::validate`].
+/// Kernel-agnostic mesh-contract violation reported by
+/// [`Mesh::check_mesh_contract`] and [`Mesh::into_validated`].
 ///
 /// Deliberately has no `kernel` field: `reify-ir` has no kernel dependencies
 /// and cannot know which kernel produced the mesh. The kernel-aware wiring
@@ -343,7 +347,8 @@ impl Mesh {
     /// `-0.0` to `+0.0` so origin-plane corners weld — pinned to Manifold's
     /// `from_mesh_f64` default weld for cross-consumer consistency
     /// (`docs/prds/kernel-seam-contracts.md` §13 Q2). This is the canonical
-    /// implementation shared by [`Mesh::validate`] and [`Mesh::weldedness`];
+    /// implementation shared by the mesh-contract checks and
+    /// [`Mesh::weldedness`];
     /// distance-tolerant welding is deferred (no current consumer needs it).
     ///
     /// Returns `(canonical_vertices, old_to_canonical)` where
@@ -393,11 +398,11 @@ impl Mesh {
     /// Report the CONSUMER-CAPABILITY axis: does the raw index buffer
     /// already reference each distinct vertex position exactly once?
     ///
-    /// Orthogonal to [`Mesh::validate`]'s obligations — OCCT's per-face-block
+    /// Orthogonal to [`Mesh::check_mesh_contract`]'s obligations — OCCT's per-face-block
     /// tessellation output (`occt_wrapper.cpp:5847`) is unwelded by design
     /// and still a fully valid mesh.
     ///
-    /// `tol` is accepted for forward API symmetry with [`Mesh::validate`] but
+    /// `tol` is accepted for forward API symmetry with [`Mesh::check_mesh_contract`] but
     /// currently unused: welding is bit-exact (§13 Q2); distance-tolerant
     /// welding is deferred.
     pub fn weldedness(&self, _tol: f64) -> WeldednessReport {
@@ -418,14 +423,6 @@ impl Mesh {
         check_index_bounds(self)?;
         check_non_degenerate(self, tol)?;
         check_closed_and_consistently_wound(self, welded)
-    }
-
-    /// Cloning, posture-free sibling of [`Self::into_validated`]: mints a
-    /// witness of a clone of `self` under [`MeshContractMode::Enforce`].
-    pub fn validate(&self, tol: f64) -> Result<ValidatedMesh, MeshContractViolation> {
-        self.clone()
-            .into_validated(tol, MeshContractMode::Enforce)
-            .map_err(|refused| refused.1)
     }
 
     /// The mesh contract's only mint: check every producer obligation and
@@ -468,13 +465,12 @@ impl Mesh {
         })
     }
 
-    /// Non-cloning by-reference sibling of [`Self::validate`]: runs the
-    /// identical producer-obligation checks (see that method's docs for the
-    /// full mesh contract) but returns `Result<(), MeshContractViolation>`
-    /// without minting — and therefore without cloning `self` into — a
-    /// [`ValidatedMesh`] witness. Prefer this over `validate` on hot paths
-    /// (e.g. kernel ingest paths) that only need the `Err` side and don't
-    /// need the witness back.
+    /// The borrowing entry point: runs the producer-obligation checks of
+    /// [`Self::into_validated`] under [`MeshContractMode::Enforce`] (see
+    /// that method's docs for the full mesh contract) and returns only the
+    /// verdict, so `self` is neither moved nor cloned into a
+    /// [`ValidatedMesh`]. Use it for assertions and preflight checks that
+    /// need no witness.
     ///
     /// This is the precondition-free general entry point: unlike
     /// [`Self::check_mesh_contract_welded`], it always (re)computes its own
@@ -484,7 +480,7 @@ impl Mesh {
     /// computed a bit-exact position weld of this exact mesh.
     ///
     /// `tol` has the same [`MeshInvariant::NonDegenerate`] semantics as
-    /// `validate`'s `tol`.
+    /// [`Self::into_validated`]'s `tol`.
     pub fn check_mesh_contract(&self, tol: f64) -> Result<(), MeshContractViolation> {
         self.check_contract(tol, &self.weld_positions().1)
     }

@@ -210,7 +210,7 @@ pub struct BoundaryAttributedReport {
 /// function's `# Stage order`). So in practice this now fails closed in two
 /// distinct scenarios rather than one:
 ///
-/// - The [`Mesh::validate`] check below still catches a GENUINE hole (e.g. a
+/// - The [`Mesh::check_mesh_contract`] check below still catches a GENUINE hole (e.g. a
 ///   face missing from the B-rep) that welding cannot fix — welding only
 ///   merges near-coincident vertex positions, it cannot fabricate a missing
 ///   triangle.
@@ -235,17 +235,17 @@ pub struct BoundaryAttributedReport {
 /// whenever the probe fails, so avoiding it would add API surface (plumbing
 /// the raw census through to the weld call site) for no measurable benefit.
 ///
-/// # Why weldedness, not just `validate`
+/// # Why weldedness, not just `check_mesh_contract`
 ///
 /// OCCT emits per-face vertex blocks (unwelded by design,
 /// `occt_wrapper.cpp:5847`): every corner shared by several faces is
 /// duplicated once per incident face. Such a surface is a fully valid,
 /// closed, consistently-wound 2-manifold on its POSITION-WELDED QUOTIENT
-/// topology, so [`Mesh::validate`] alone happily returns `Ok` on the RAW,
+/// topology, so [`Mesh::check_mesh_contract`] alone happily returns `Ok` on the RAW,
 /// unwelded index buffer — which is genuinely non-watertight (an open edge
 /// at every shared face-perimeter edge) and SIGSEGVs inside gmsh's FFI if
 /// handed in directly, a failure mode the caller's `Result`-based
-/// honest-degradation fallback cannot catch. `validate` alone cannot tell a
+/// honest-degradation fallback cannot catch. `check_mesh_contract` alone cannot tell a
 /// truly closed surface apart from one that is only closed on its welded
 /// quotient, which is exactly why this preflight adds the weldedness check.
 ///
@@ -256,7 +256,7 @@ pub struct BoundaryAttributedReport {
 ///
 /// # Checks (in order)
 ///
-/// 1. [`Mesh::validate`] — the producer obligations (finite coordinates,
+/// 1. [`Mesh::check_mesh_contract`] — the producer obligations (finite coordinates,
 ///    in-bounds indices, non-degenerate triangles, closed + consistently
 ///    wound on the welded quotient), bridged to a
 ///    [`GeometryError::MeshContractViolation`] naming kernel `"gmsh"` via
@@ -269,10 +269,10 @@ pub struct BoundaryAttributedReport {
 ///    dedicated "unwelded" variant; the raw surface genuinely has open
 ///    boundary edges, so `Closed` is the honest obligation to report.
 ///
-/// `tol` is forwarded to both `validate` and `weldedness` unchanged.
+/// `tol` is forwarded to both `check_mesh_contract` and `weldedness` unchanged.
 pub fn preflight_watertight_surface(surface: &Mesh, tol: f64) -> Result<(), GeometryError> {
     surface
-        .validate(tol)
+        .check_mesh_contract(tol)
         .map_err(|violation| GeometryError::from_mesh_violation("gmsh", violation))?;
 
     if !surface.weldedness(tol).raw_welded {
@@ -1100,7 +1100,7 @@ mod tests {
     /// corner duplicated per incident face), mirroring OCCT's per-face
     /// tessellation output (occt_wrapper.cpp:5847), which is unwelded by
     /// design. Closed + consistently wound on the position-welded quotient
-    /// (`Mesh::validate` accepts it) while `weldedness().raw_welded` is
+    /// (`Mesh::check_mesh_contract` accepts it) while `weldedness().raw_welded` is
     /// `false` on the raw index buffer the gmsh attributed producer
     /// actually consumes.
     fn per_face_block_tetra_mesh() -> Mesh {
@@ -1120,7 +1120,7 @@ mod tests {
     }
 
     /// An unwelded-but-quotient-closed surface must be rejected: the raw
-    /// per-face-block tetra passes `Mesh::validate` (closed on the welded
+    /// per-face-block tetra passes `Mesh::check_mesh_contract` (closed on the welded
     /// quotient) but fails `weldedness().raw_welded`, so the preflight must
     /// report a `Closed` violation with a truthful nonzero open-edge count
     /// — the raw watertightness signal the gmsh SIGSEGV actually trips on.
@@ -1164,7 +1164,7 @@ mod tests {
         );
     }
 
-    /// The `Mesh::validate` bridge must run BEFORE the weldedness gate: a
+    /// The `Mesh::check_mesh_contract` bridge must run BEFORE the weldedness gate: a
     /// raw-welded mesh (which the weldedness check alone would accept)
     /// carrying a non-finite vertex coordinate must still be rejected, and
     /// with the `Finite` invariant the weldedness gate itself can never
@@ -1184,7 +1184,7 @@ mod tests {
                 assert_eq!(
                     invariant,
                     MeshInvariant::Finite,
-                    "validate() must be checked first, ahead of weldedness"
+                    "check_mesh_contract() must be checked first, ahead of weldedness"
                 );
             }
             other => panic!("expected GeometryError::MeshContractViolation, got {other:?}"),

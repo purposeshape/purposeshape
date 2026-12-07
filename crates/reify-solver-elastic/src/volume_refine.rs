@@ -1118,7 +1118,7 @@ mod tests {
             Some(1.0),
             "the cube fan's free faces must enclose the unit cube wound outward: \
              +1.0 is outward, -1.0 is globally inverted (invisible to \
-             `Mesh::validate`, which checks orientability only), and any other \
+             `Mesh::check_mesh_contract`, which checks orientability only), and any other \
              magnitude means a dropped face or a same-winding duplicate",
         );
     }
