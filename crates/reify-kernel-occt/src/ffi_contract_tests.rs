@@ -7,8 +7,8 @@ use crate::ffi_fault::{FfiFault, FfiFaultKind};
 // --- FFI fault envelope ---
 
 /// The decoded fault of a bridge call that must fail.
-fn fault_of<T: std::fmt::Debug>(r: Result<T, cxx::Exception>) -> FfiFault {
-    FfiFault::from(r.expect_err("bridge call must fail"))
+fn fault_of<T>(r: Result<T, cxx::Exception>) -> FfiFault {
+    r.err().map(FfiFault::from).expect("bridge call must fail")
 }
 
 /// A throw that bypasses `wrap_occt_call` carries no envelope: it decodes as an
@@ -124,70 +124,56 @@ fn faults_outside_wrap_occt_call_are_enveloped() {
 
 // --- Query FFI null-topology guards ---
 
-/// Defense-in-depth: each OCCT geometry-query FFI entry point must reject a
-/// null-topology shape with a catchable `Err` — never a hardware SIGSEGV —
-/// even when called DIRECTLY, bypassing the `get_shape` boundary guard.
-/// This pins the C++ IsNull guards independently of the Rust chokepoint, so
-/// any future or direct-FFI path that skips `get_shape` still fails safely.
-/// Covers the mass-property queries (volume/volume_measurement/centroid/
-/// bbox/inertia) plus the surface/linear-property queries
-/// (face_centroid/area/edge_length);
-/// `query_face_centroid` is the one reached from the production `Centroid`
-/// dispatch for Face-repr handles, so its direct-FFI guard closes the last
-/// gap the get_shape chokepoint already covers.
+/// Each OCCT geometry-query FFI entry point rejects a null-topology shape with
+/// a Contract fault raised by `live_topology` (cpp/occt_wrapper.cpp) — never a
+/// hardware SIGSEGV — even when called DIRECTLY, bypassing the `get_shape`
+/// boundary guard. This pins the C++ precondition independently of the Rust
+/// chokepoint, so any future or direct-FFI path that skips `get_shape` still
+/// fails safely.
 ///
-/// Without its guard, `query_volume` dereferences `ShapeType()` on null
+/// Without the precondition, `query_volume` dereferences `ShapeType()` on null
 /// topology → SIGSEGV, while `query_centroid`, `query_face_centroid`,
-/// `query_area` and `query_edge_length` return `Ok` (origin / mass 0.0).
-/// With the guards, each throws `std::runtime_error`, which cxx maps to a
-/// catchable `Err`.
+/// `query_area` and `query_edge_length` return `Ok` (origin / mass 0.0), so a
+/// missing guard there is silent. `query_face_centroid` is the one reached
+/// from the production `Centroid` dispatch for Face-repr handles.
 ///
 /// MUST run under `cargo nextest run` (process-per-test isolation) so a
 /// missing guard's crash is contained as one failing test, not a suite abort.
 #[test]
 fn occt_query_ffi_rejects_null_topology_shape() {
     let null_shape = ffi::ffi::make_null_shape_for_test();
-
-    // query_volume is the crash vector an unguarded path hits (ShapeType()
-    // fallback over null topology).
-    assert!(
-        ffi::ffi::query_volume(&null_shape).is_err(),
-        "query_volume on null-topology shape must return Err, not crash"
-    );
-    // Same crash vector, second entry point: both delegate to
-    // compute_volume_arm, which is where the IsNull guard lives.
-    assert!(
-        ffi::ffi::query_volume_measurement(&null_shape).is_err(),
-        "query_volume_measurement on null-topology shape must return Err, not crash"
-    );
-    assert!(
-        ffi::ffi::query_centroid(&null_shape).is_err(),
-        "query_centroid on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_bbox(&null_shape).is_err(),
-        "query_bbox on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_inertia_tensor(&null_shape, 1000.0).is_err(),
-        "query_inertia_tensor on null-topology shape must return Err"
-    );
-    // Surface/linear-property queries: unguarded, these return Ok (origin /
-    // mass 0.0) on null topology rather than crashing, so a missing guard
-    // here is silent. query_face_centroid is reached from the production Centroid
-    // dispatch for Face-repr handles (see GeometryQuery::Centroid dispatch).
-    assert!(
-        ffi::ffi::query_face_centroid(&null_shape).is_err(),
-        "query_face_centroid on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_area(&null_shape).is_err(),
-        "query_area on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_edge_length(&null_shape).is_err(),
-        "query_edge_length on null-topology shape must return Err"
-    );
+    let s = &null_shape;
+    let cases = [
+        ("query_volume", fault_of(ffi::ffi::query_volume(s))),
+        (
+            "query_volume_measurement",
+            fault_of(ffi::ffi::query_volume_measurement(s)),
+        ),
+        ("query_area", fault_of(ffi::ffi::query_area(s))),
+        (
+            "query_edge_length",
+            fault_of(ffi::ffi::query_edge_length(s)),
+        ),
+        ("query_centroid", fault_of(ffi::ffi::query_centroid(s))),
+        (
+            "query_face_centroid",
+            fault_of(ffi::ffi::query_face_centroid(s)),
+        ),
+        ("query_bbox", fault_of(ffi::ffi::query_bbox(s))),
+        (
+            "query_inertia_tensor",
+            fault_of(ffi::ffi::query_inertia_tensor(s, 1000.0)),
+        ),
+        ("body_shape_kind", fault_of(ffi::ffi::body_shape_kind(s))),
+    ];
+    for (op, fault) in cases {
+        assert!(
+            matches!(fault.kind, FfiFaultKind::Contract),
+            "{op}: {fault:?}"
+        );
+        assert_eq!(fault.op.as_deref(), Some(op), "{fault:?}");
+        assert_eq!(fault.detail, "shape has null/empty topology", "{op}");
+    }
 }
 
 // --- Offset solid / offset surface tests ---
