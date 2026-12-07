@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -55,6 +56,9 @@ NO_PROBE_SLEEP = {"REIFY_NEXTEST_PROBE_RETRY_SLEEP": "0"}
 SELECTING_ARTIFACTS = ("scripts/gui-vitest-run.sh", ".cargo/run-with-occt.sh")
 AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
 STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "CARGO_INCREMENTAL", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
+JOBSERVER_VAR = "CARGO_MAKEFLAGS"
 _STUB_ENV_LINE = re.compile(r"(\S+) ([A-Za-z_][A-Za-z0-9_]*)(?:=(.*)| unset)")
 SLOT_HELD = re.compile(
     r"lib_test_semaphore\.sh: acquired test slot \(slot [0-9]+/[0-9]+\) after <secs>s "
@@ -184,6 +188,64 @@ class TestStepKindDecidesTheScrub(unittest.TestCase):
         self.assertEqual({step["kind"] for _, step in self.steps}, set(STEP_KINDS))
 
 
+class TestPlanEnvironmentRecord(unittest.TestCase):
+    """What the plan's environment section advertises, for every role (PRD D9)."""
+
+    def test_every_role_plans_incremental_compilation_off(self):
+        corpus = wide_plan_corpus()
+        roles = verify_roles()
+        self.assertTrue(roles, "non-vacuity: verify.py --print-role-policy reports roles")
+        self.assertEqual({role for role, _ in corpus}, set(roles))
+        for (role, action), records in corpus.items():
+            with self.subTest(role=role, action=" ".join(action)):
+                named = [r for r in env_records(records) if r["name"] == "CARGO_INCREMENTAL"]
+                self.assertEqual([(r["kind"], r["value"]) for r in named], [("export", "0")])
+
+
+class JobserverPlan:
+    """A task-role `test --scope all` plan whose jobserver FIFO's owner stamp names `boot`."""
+
+    def __init__(self, scratch: Path, boot: str):
+        self.fifo = scratch / f"jobserver-{boot}"
+        os.mkfifo(self.fifo)
+        (scratch / f"jobserver-{boot}.owner").write_text(f"{os.getpid()} {boot}\n", encoding="utf-8")
+        env = base_env(REIFY_JOBSERVER_TASK_FIFO=str(self.fifo), **NO_PROBE_SLEEP)
+        self.outcome = the_clone().py(["test", "--scope", "all", PRINT_JSON], env)
+        (self.record,) = [r for r in env_records(plan_records(self.outcome)) if r["name"] == JOBSERVER_VAR]
+
+
+class TestJobserverOwnerProbe(unittest.TestCase):
+    """verify adopts the jobserver FIFO unless its owner stamp is provably stale.
+
+    The balancer writes `<pid> <boot_id>` to `<fifo>.owner`, reading the boot id from
+    /proc/sys/kernel/random/boot_id (jobserver-balancer.py's BOOT_ID_PROC_PATH, pinned in
+    tests/infra/test_setup_dev_jobserver_units.sh Block 23); verify compares the same file."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            host_boot = BOOT_ID.read_text(encoding="utf-8").rstrip("\n")
+        except OSError as error:
+            raise unittest.SkipTest(f"the host boot id is unreadable: {error}")
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-jobserver-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.live = JobserverPlan(Path(scratch.name), host_boot)
+        cls.stale = JobserverPlan(Path(scratch.name), OTHER_BOOT)
+
+    def test_a_stamp_from_this_boot_is_live(self):
+        record = self.live.record
+        self.assertEqual((record["kind"], record["value"]), ("export", f"--jobserver-auth=fifo:{self.live.fifo}"))
+
+    def test_a_stamp_from_another_boot_is_stale(self):
+        record = self.stale.record
+        self.assertEqual((record["kind"], record["cause"]), ("unset", "stale"))
+        warnings = [
+            line for line in self.stale.outcome.stderr.splitlines()
+            if line.startswith("verify.sh: WARNING") and str(self.stale.fifo) in line
+        ]
+        self.assertEqual(len(warnings), 1, self.stale.outcome.stderr)
+
+
 class TestSelectiveInfraSteps(unittest.TestCase):
     """Each selected infra leaf runs as its own scrubbed TOOL step.
 
@@ -311,6 +373,11 @@ class TestStepEnvironment(unittest.TestCase):
         seen = self.values("LD_LIBRARY_PATH", programs)
         self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
         self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
+
+    def test_steps_run_with_incremental_compilation_off(self):
+        seen = self.values("CARGO_INCREMENTAL", {"cargo"})
+        self.assertTrue(seen, "non-vacuity: a cargo step ran")
+        self.assertEqual(set(seen), {"0"}, "the ambient CARGO_INCREMENTAL=1 does not reach a cargo step")
 
     def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
         held = [line for line in self.side.outcome.stderr.splitlines() if SLOT_HELD.fullmatch(line)]
