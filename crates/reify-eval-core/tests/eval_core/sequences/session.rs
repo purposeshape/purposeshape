@@ -248,6 +248,8 @@ struct Session {
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
+    /// The last host event at which the core took a turn.
+    turned_at: Option<usize>,
     reach: Reach,
 }
 
@@ -270,6 +272,7 @@ impl Session {
             first: Vec::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
+            turned_at: None,
             reach: Reach::default(),
         }
     }
@@ -298,6 +301,7 @@ impl Session {
             } => {
                 let request = self.open(at, *on, paths, false, *budget);
                 self.core.run();
+                self.turned_at = Some(at);
                 self.close(request, *then);
                 self.take_events(at)?;
                 self.complete(at, Some(request))?;
@@ -316,6 +320,7 @@ impl Session {
                 let request = self.open(at, *on, paths, *then == Then::Leave, None);
                 for _ in 0..*turns {
                     self.core.turn();
+                    self.turned_at = Some(at);
                 }
                 if *turns == 0 && *then == Then::End {
                     self.reach.reached(Shape::DriveZeroEnded);
@@ -519,6 +524,7 @@ impl Session {
             demanded: &opened.demanded,
             told: &opened.told,
             inherited: opened.inheriting.is_some(),
+            turned_since_opened: self.turned_at >= Some(opened.event),
         });
         inherits.then(|| Inheriting {
             from,

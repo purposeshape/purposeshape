@@ -167,10 +167,11 @@ shapes! {
     /// snapshot.
     InheritedWhileUnansweredOffLatest,
     /// The first request on a snapshot edited from one whose own first
-    /// request inherited and had not been answered in full when the new
-    /// request was made. The source's confirmation may be outstanding, and
-    /// the new snapshot starts from the inputs still outstanding as well as
-    /// its own (contract 4.4, third bullet).
+    /// request inherited and, when the new request was made, had not been
+    /// answered in full, with no turn of the core since it was opened. The
+    /// source's confirmation was then outstanding, a walk going on only in
+    /// a turn, and the new snapshot starts from what it still had to check
+    /// as well as its own edit (contract 4.4, third bullet).
     InheritedFromUnfinishedInheritance,
     /// After an `Inherited` request is answered in full, a node read by an
     /// answer demanded in both snapshots, which reads a changed input
