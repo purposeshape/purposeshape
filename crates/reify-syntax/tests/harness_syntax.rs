@@ -16,8 +16,8 @@
 //! `docs/contributor/harness-layout-contract.md` with `module_lines` dominating the
 //! breakdown, which §7 of the PRD resolves by SPLIT rather than by raising the cap.
 //! `harness_syntax_lowering.rs` carries the full rationale and the one copy of the measured
-//! before/after for both units; the guard re-derives the live numbers on demand, so they are
-//! deliberately not restated here.
+//! before/after for both units; rule (a)'s measure re-derives the live numbers on demand, so
+//! they are deliberately not restated here.
 //!
 //! `common` (the shared test helpers under `tests/common/`) is declared
 //! exactly once here, at the crate root, rather than once per dependent submodule. Ten of
