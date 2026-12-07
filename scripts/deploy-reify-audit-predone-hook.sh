@@ -65,20 +65,22 @@
 #
 # ORDER OF OPERATIONS (each step aborts non-zero on any problem)
 # --------------------------------------------------------------
-#   1. Precondition: verify #6345's fix is actually present in the working tree
-#      (the vacuous `done_provenance.as_ref()?` bail is GONE from
-#      crates/reify-audit/src/p5_phantom_done.rs).  Deploying before that lands
-#      would refresh the binary to still-vacuous P5 logic and burn the action.
-#      The dependency gate is not trusted — it is verified.
+#   1. Preconditions, checked before anything is installed or written:
+#      a. #6345's fix is actually present in the working tree (the vacuous
+#         `done_provenance.as_ref()?` bail is GONE from
+#         crates/reify-audit/src/p5_phantom_done.rs).  Deploying before that
+#         lands would refresh the binary to still-vacuous P5 logic and burn the
+#         action.  The dependency gate is not trusted — it is verified.
+#      b. The unit itself no longer assigns the variable (dark_factory task
+#         13022 moves that line into the drop-in).  Step 4 never writes the
+#         drop-in beside it: two copies would hide which one is live.
 #   2. Install: scripts/reify-audit-reinstall.sh --no-escalate (the installer
 #      hooks/reference-transaction also launches on every main landing; this
 #      attended run reports its own failure, so it files no escalation).
 #   3. Verify the install took: reify_audit_is_stale, the predicate the
 #      wrapper's guard applies (the build record the installer writes).
 #   4. Write the predone-hook-reify.conf drop-in, idempotently, after backing
-#      up a differing one to a timestamped copy.  Refuses, before writing
-#      anything, while the unit itself still assigns the variable (dark_factory
-#      task 13022 moves that line into the drop-in).
+#      up a differing one to a timestamped copy.
 #   5. daemon-reload + restart, then wait for `is-active` and confirm the unit's
 #      effective Environment now names the wrapper.
 #   6. Sanity-check the guard is live end-to-end by invoking the wrapper for a
@@ -102,8 +104,8 @@
 #               nothing: no install, no drop-in write, no daemon-reload, no
 #               restart.  Steps whose meaning depends on a mutation having
 #               happened (3, and 5's freshness verify) degrade to
-#               informational.  Step 1 and the step-4 unmigrated-unit refusal
-#               stay FATAL — they are exactly the checks worth rehearsing.
+#               informational.  Step 1's preconditions stay FATAL — they are
+#               exactly the checks worth rehearsing.
 #
 # EXIT CODES
 # ----------
@@ -246,7 +248,7 @@ note "wrapper:   $WRAPPER"
 # detector exists to catch.  The whole statement is matched: a bare
 # `done_provenance.as_ref()?` also matches later, legitimate Option chains
 # (h2_range's), which made this step refuse every tree.
-step "Step 1: precondition — #6345's P5 vacuity fix is present"
+step "Step 1: preconditions — #6345's P5 vacuity fix is present; the unit is migrated"
 P5_SRC="$REPO_ROOT/crates/reify-audit/src/p5_phantom_done.rs"
 P5_VACUOUS_BAIL='let prov = meta.done_provenance.as_ref()?;'
 [ -f "$P5_SRC" ] || die "expected source file missing: $P5_SRC
@@ -261,6 +263,19 @@ $(grep -nF "$P5_VACUOUS_BAIL" "$P5_SRC" | sed 's/^/       /')
      the action. Aborting — re-run this deploy once #6345 is genuinely on main."
 fi
 note "vacuous bail absent — #6345's fix is in the tree"
+
+[ -f "$UNIT_FILE" ] || die "systemd unit file not found: $UNIT_FILE"
+# Match ONLY assignment lines, never the surrounding prose comments.
+HOOK_LINE_RE="^Environment=.*${ENV_VAR}"
+if grep -q -- "$HOOK_LINE_RE" "$UNIT_FILE"; then
+    die "the unit itself still assigns $ENV_VAR; run dark_factory task 13022 first:
+$(grep -nH -- "$HOOK_LINE_RE" "$UNIT_FILE" | sed 's/^/       /')
+     That migration moves the line out of the unit into $DROPIN.
+     This script will not also write the drop-in: systemd applies drop-ins after
+     the unit and the last assignment wins, so two copies would hide which one
+     is live.  Nothing was installed or written."
+fi
+note "$UNIT_FILE assigns no $ENV_VAR — the drop-in is its only home"
 
 if [ -e "$AUDIT_BIN" ]; then
     _before_mtime="$(portable_mtime "$AUDIT_BIN" 2>/dev/null || echo '?')"
@@ -310,18 +325,6 @@ fi
 
 # ── Step 4: write the drop-in, idempotently ──────────────────────────────────
 step "Step 4: write $ENV_VAR into $DROPIN"
-[ -f "$UNIT_FILE" ] || die "systemd unit file not found: $UNIT_FILE"
-
-# Match ONLY assignment lines, never the surrounding prose comments.
-HOOK_LINE_RE="^Environment=.*${ENV_VAR}"
-if grep -q -- "$HOOK_LINE_RE" "$UNIT_FILE"; then
-    die "the unit itself still assigns $ENV_VAR; run dark_factory task 13022 first:
-$(grep -nH -- "$HOOK_LINE_RE" "$UNIT_FILE" | sed 's/^/       /')
-     That migration moves the line out of the unit into $DROPIN.
-     This script will not also write the drop-in: systemd applies drop-ins after
-     the unit and the last assignment wins, so two copies would hide which one
-     is live.  Nothing was written."
-fi
 
 # The value contains spaces, so the whole assignment is quoted.  The drop-in
 # holds this [Service] section and nothing else (the contract named in RELATED).

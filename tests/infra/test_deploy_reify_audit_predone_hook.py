@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
 test_deploy_reify_audit_predone_hook.py — stdlib unittest for
-scripts/deploy-reify-audit-predone-hook.sh: it delegates its install to
-scripts/reify-audit-reinstall.sh --no-escalate, a failed install stops the
-deploy before it touches the drop-in or the service, step 4 writes the
-predone-hook-reify.conf drop-in (backing up a differing one, leaving an
-identical one alone) and refuses while the unit itself still carries the hook
-line, and its step-6 end-to-end probe of the wrapper fails the deploy when the
-binary the wrapper judges after the restart is missing or stale.
+scripts/deploy-reify-audit-predone-hook.sh: it refuses before installing or
+writing anything while the unit itself still carries the hook line, it
+delegates its install to scripts/reify-audit-reinstall.sh --no-escalate, a
+failed install stops the deploy before it touches the drop-in or the service,
+step 4 writes the predone-hook-reify.conf drop-in (backing up a differing one,
+leaving an identical one alone; --dry-run prints that content and writes
+nothing), and its step-6 end-to-end probe of the wrapper fails the deploy when
+the binary the wrapper judges after the restart is missing or stale.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_deploy_reify_audit_predone_hook.sh.
@@ -20,8 +21,9 @@ copy in that workspace then runs as a subprocess, so its REPO_ROOT, the
 expected main checkout (REIFY_DEPLOY_MAIN_CHECKOUT) and the installer's main
 checkout (REIFY_MAIN_CHECKOUT) are all the workspace, against
   - a temp unit file with no hook line (a migrated unit; the refusal tests
-    rewrite it to carry the raw-binary hook line) and, beside it, the unit's
-    `.d` drop-in dir where step 4 writes predone-hook-reify.conf;
+    rewrite it to carry the hook line, naming the raw binary or the wrapper)
+    and, beside it, the unit's `.d` drop-in dir where step 4 writes
+    predone-hook-reify.conf;
   - HOME in the temp dir, so the binary and the installer's cache land there;
   - an untracked .mcp.json naming a StubEscalationServer;
   - a PATH of /usr/bin:/bin behind a stub dir holding that module's StubCargo,
@@ -35,6 +37,7 @@ scripts/ copies never reach its build. No real build, journal write, unit
 or drop-in edit, reload, restart or escalation can happen.
 """
 
+import itertools
 import json
 import os
 import shlex
@@ -136,8 +139,8 @@ class DeployTest(unittest.TestCase):
         self.unit_file.write_text(MIGRATED_UNIT)
         self.dropin_dir = self.tmp / f"{SERVICE}.d"
         self.dropin = self.dropin_dir / DROPIN_NAME
-        self.raw_binary_line = f'Environment="{ENV_VAR}={self.audit_bin} --task {{id}} --pre-done"\n'
-        self.desired_dropin = f'[Service]\nEnvironment="{ENV_VAR}={self.wrapper} --task {{id}} --pre-done"\n'
+        self.raw_binary_line = self.hook_line(self.audit_bin)
+        self.desired_dropin = "[Service]\n" + self.hook_line(self.wrapper)
         self.cargo = StubCargo(self.tmp / "stub-bin", allowed_root=self.tmp)
         write_executable(self.cargo.bin_dir / "systemctl", STUB_SYSTEMCTL)
         write_executable(self.cargo.bin_dir / "logger", STUB_LOGGER)
@@ -157,6 +160,10 @@ class DeployTest(unittest.TestCase):
             REIFY_AUDIT_ADVISORY_SENTINEL=str(self.advisory_sentinel),
             REIFY_DEPLOY_PROBE_RETRIES="2",
         )
+
+    @staticmethod
+    def hook_line(target):
+        return f'Environment="{ENV_VAR}={target} --task {{id}} --pre-done"\n'
 
     def run_deploy(self, *args):
         return subprocess.run(
@@ -185,29 +192,68 @@ class DeployTest(unittest.TestCase):
     def assert_no_dropin(self):
         self.assertFalse(self.dropin_dir.exists(), sorted(map(str, self.dropin_dir.glob("*"))))
 
-    def write_unmigrated_unit(self):
-        self.unit_file.write_text("[Service]\n" + self.raw_binary_line)
-
     def dropin_backups(self):
         return sorted(self.dropin_dir.glob(f"{DROPIN_NAME}.bak.*"))
 
-    def assert_refused_for_the_unmigrated_unit(self, result):
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertTrue(any("13022" in line for line in self.fatal_lines(result)), result.stderr)
-        self.assertIn("dark_factory", result.stderr)
+    def planned_lines(self, result):
+        return [line for line in result.stdout.splitlines() if "[dry-run] would run:" in line]
+
+    def assert_prints_the_desired_dropin(self, result):
+        printed = "\n".join(line.strip() for line in result.stdout.splitlines())
+        self.assertIn(self.desired_dropin.rstrip("\n"), printed, result.stdout)
+
+    def assert_every_unmigrated_unit_refuses(self, *args):
+        """Unit naming the raw binary or the wrapper, crossed with no drop-in or the desired one."""
+        for hook_target, dropin_text in itertools.product((self.audit_bin, self.wrapper), (None, self.desired_dropin)):
+            with self.subTest(unit_names=hook_target.name, dropin_present=dropin_text is not None):
+                self.unit_file.write_text("[Service]\n" + self.hook_line(hook_target))
+                shutil.rmtree(self.dropin_dir, ignore_errors=True)
+                if dropin_text is not None:
+                    self.dropin_dir.mkdir()
+                    self.dropin.write_text(dropin_text)
+                self.systemctl_log.unlink(missing_ok=True)
+                unit_before = self.unit_file.read_bytes()
+
+                result = self.run_deploy(*args)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertTrue(any("13022" in line for line in self.fatal_lines(result)), result.stderr)
+                self.assertIn("dark_factory", result.stderr)
+                self.assertEqual(self.cargo.builds(), [])
+                self.assertFalse(self.audit_bin.exists())
+                if dropin_text is None:
+                    self.assert_no_dropin()
+                else:
+                    self.assertEqual(self.dropin.read_text(), dropin_text)
+                    self.assertEqual(sorted(self.dropin_dir.iterdir()), [self.dropin])
+                self.assert_service_untouched(unit_before)
 
     def test_dry_run_plans_the_installer_and_runs_nothing(self):
         unit_before = self.unit_file.read_bytes()
         result = self.run_deploy("--dry-run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        planned = [line for line in result.stdout.splitlines() if "[dry-run] would run:" in line]
+        planned = self.planned_lines(result)
         self.assertTrue(any("scripts/reify-audit-reinstall.sh" in line for line in planned), result.stdout)
         self.assertFalse(any("cargo install" in line for line in result.stdout.splitlines()), result.stdout)
         self.assertEqual(self.cargo.builds(), [])
         self.assertFalse(self.cache.exists())
         self.assertFalse(self.audit_bin.exists())
-        self.assertIn(str(self.dropin), result.stdout)
+        self.assert_prints_the_desired_dropin(result)
         self.assert_no_dropin()
+        self.assert_service_untouched(unit_before)
+
+    def test_dry_run_over_a_differing_dropin_plans_the_backup_and_writes_nothing(self):
+        old_dropin = "[Service]\n" + self.raw_binary_line
+        self.dropin_dir.mkdir()
+        self.dropin.write_text(old_dropin)
+        unit_before = self.unit_file.read_bytes()
+        result = self.run_deploy("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(any(f"{self.dropin}.bak." in line for line in self.planned_lines(result)), result.stdout)
+        self.assert_prints_the_desired_dropin(result)
+        self.assertEqual(self.dropin.read_text(), old_dropin)
+        self.assertEqual(self.dropin_backups(), [])
+        self.assertEqual(sorted(self.dropin_dir.iterdir()), [self.dropin])
         self.assert_service_untouched(unit_before)
 
     def test_a_failed_install_stops_the_deploy_before_the_unit_and_files_nothing(self):
@@ -257,21 +303,11 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.dropin.read_text(), self.desired_dropin)
         self.assertEqual(self.dropin_backups(), [])
 
-    def test_an_unmigrated_unit_refuses_naming_dark_factory_task_13022(self):
-        self.write_unmigrated_unit()
-        unit_before = self.unit_file.read_bytes()
-        result = self.run_deploy(PROBE_TASK_ID)
-        self.assert_refused_for_the_unmigrated_unit(result)
-        self.assert_no_dropin()
-        self.assert_service_untouched(unit_before)
+    def test_an_unmigrated_unit_refuses_before_the_install_naming_dark_factory_task_13022(self):
+        self.assert_every_unmigrated_unit_refuses(PROBE_TASK_ID)
 
     def test_dry_run_on_an_unmigrated_unit_refuses_too(self):
-        self.write_unmigrated_unit()
-        unit_before = self.unit_file.read_bytes()
-        result = self.run_deploy("--dry-run")
-        self.assert_refused_for_the_unmigrated_unit(result)
-        self.assert_no_dropin()
-        self.assert_service_untouched(unit_before)
+        self.assert_every_unmigrated_unit_refuses("--dry-run")
 
     def test_a_binary_removed_after_the_restart_fails_the_deploy_on_the_first_probe(self):
         self.set_on_restart('rm -f "$REIFY_AUDIT_BIN"')
