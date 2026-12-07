@@ -32,7 +32,7 @@ use std::collections::HashMap;
 
 use manifold3d::Manifold;
 use reify_ir::geometry::MeshContractMode;
-use reify_ir::{ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, KernelAttributeOutcome, KernelHandle, KernelId, Mesh, QueryError, TessError, ThreeMfOptions, ThreeMfWarning, TopologyAttributeTable, Value, write_3mf, write_stl_binary};
+use reify_ir::{ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, KernelAttributeOutcome, KernelHandle, KernelId, Mesh, QueryError, TessError, ThreeMfOptions, ThreeMfWarning, TopologyAttributeTable, Value, unsupported_export_format, unsupported_op, unsupported_query, write_3mf, write_stl_binary};
 
 /// [`MeshInvariant::NonDegenerate`](reify_ir::geometry::MeshInvariant::NonDegenerate)
 /// twice-area epsilon used by the pre-ingest [`Mesh::check_mesh_contract_welded`]
@@ -414,10 +414,7 @@ impl GeometryKernel for ManifoldKernel {
             }
             // Only booleans execute natively; primitives arrive via ingest_mesh,
             // and every other op is rejected.
-            other => Err(GeometryError::OperationFailed(format!(
-                "unsupported op {} on manifold kernel",
-                other.kind_name()
-            ))),
+            other => Err(unsupported_op(other, KernelId::Manifold)),
         }
     }
 
@@ -672,10 +669,7 @@ impl GeometryKernel for ManifoldKernel {
                     )),
                 }
             }
-            other => Err(QueryError::QueryFailed(format!(
-                "unsupported query {} on manifold kernel",
-                other.kind_name()
-            ))),
+            other => Err(unsupported_query(other, KernelId::Manifold)),
         }
     }
 
@@ -707,9 +701,7 @@ impl GeometryKernel for ManifoldKernel {
                     .map(|_warnings| ())
                     .map_err(|e| ExportError::IoError(e.to_string()))
             }
-            other => Err(ExportError::FormatError(format!(
-                "unsupported export format {other:?} on manifold kernel"
-            ))),
+            other => Err(unsupported_export_format(other, KernelId::Manifold)),
         }
     }
 

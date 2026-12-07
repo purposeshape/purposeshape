@@ -50,6 +50,7 @@ pub mod structure_type_id;
 #[cfg(test)]
 mod test_rng;
 pub mod traits;
+pub mod unsupported_variant;
 pub mod value;
 mod value_deep;
 pub mod warm;
@@ -136,6 +137,7 @@ pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolve
 pub use structure_registry::{StructureMeta, StructureRegistry};
 pub use structure_type_id::StructureTypeId;
 pub use traits::{EnumDef, EnumVariantDef, VariantPayload, TraitBound, TraitDef, TraitMember, TraitRef, TypeParam};
+pub use unsupported_variant::{unsupported_export_format, unsupported_op, unsupported_query};
 pub use ri_literal::{
     RiLiteralError, first_unrepresentable_char, string_literal_carries, value_to_ri_literal,
     value_to_ri_literal_with_unit,
