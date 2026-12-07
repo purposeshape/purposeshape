@@ -41,6 +41,8 @@ pub mod fea_diagnostics;
 pub mod form_find;
 /// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
 mod load_cases;
+/// Task 8690 (S15 ε): the one `ElasticResult` builder and its strict inverse.
+pub(crate) mod elastic_result;
 /// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
 pub(crate) mod modal_result;
 pub mod multi_case;
