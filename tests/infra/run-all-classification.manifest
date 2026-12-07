@@ -341,6 +341,7 @@ test_verify_plan_parity_region.sh pool
 test_verify_plan_parity_retry.sh pool
 test_verify_plan_parity_test.sh pool
 test_verify_plan_parity_typecheck.sh pool
+test_verify_plan_structure.sh pool
 test_verify_policy.sh pool
 test_verify_print_gates.sh pool
 test_verify_release_delta_skip.sh pool

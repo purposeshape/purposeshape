@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+test_verify_plan_structure.py — the structural claims about verify's plan and
+its execution that infra suites used to read out of scripts/verify.sh's source
+text, asked of the plan verify prints and of the runs it makes instead (S18 η2,
+task 9104; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md §3 item 4,
+D14).
+
+Every query runs `python3 -I -B scripts/verify.py` as a subprocess in
+scope_record_harness's shared clone of the tree under test, and a case that
+executes a plan runs it on executor_harness's stub farm. This module never
+imports reify_verify. run_all.sh discovers `test_*.sh` only; the gate runs this
+file through its thin wrapper tests/infra/test_verify_plan_structure.sh.
+"""
+
+import functools
+import json
+import os
+import re
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+INFRA_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(INFRA_DIR))
+from executor_harness import (  # noqa: E402
+    Side,
+    apply_overlay,
+    discard_farm,
+    executed_steps,
+    json_plan,
+    plan_steps,
+    run_py,
+    stubbed,
+)
+from scope_record_harness import (  # noqa: E402
+    CONCURRENT_READS,
+    Outcome,
+    base_env,
+    discard_clone,
+    the_clone,
+)
+from verify_package_query import query_env, role_policy_records  # noqa: E402
+
+LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
+STEP_KINDS = ("cargo", "tool", "builtin", "main_shell", "sentinel")
+UNSCRUBBED_KINDS = ("cargo", "builtin", "sentinel")
+CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "CargoTestRun"})
+PRINT_JSON = "--print-plan=json"
+WIDE = ("--scope", "all", "--profile", "both")
+CORPUS_ACTIONS = (("all", "--include-infra"), ("test",), ("lint",), ("typecheck",))
+NO_PROBE_SLEEP = {"REIFY_NEXTEST_PROBE_RETRY_SLEEP": "0"}
+SELECTING_ARTIFACTS = ("scripts/gui-vitest-run.sh", ".cargo/run-with-occt.sh")
+AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
+STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "CARGO_INCREMENTAL", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS")
+_STUB_ENV_LINE = re.compile(r"(\S+) ([A-Za-z_][A-Za-z0-9_]*)(?:=(.*)| unset)")
+
+
+def tearDownModule():
+    discard_clone()
+    discard_farm()
+
+
+def plan_records(outcome: Outcome) -> list[dict]:
+    """The JSON records a successful --print-plan=json printed."""
+    if outcome.returncode != 0:
+        raise AssertionError(f"premise: verify.py plans (exit {outcome.returncode})\n{outcome.stderr}")
+    return [json.loads(line) for line in outcome.stdout.splitlines()]
+
+
+def env_records(records: list[dict]) -> list[dict]:
+    return [record for record in records if record["record"] == "env"]
+
+
+def advertised(records: list[dict], name: str) -> str:
+    """The value the plan's one export record of `name` advertises."""
+    (value,) = [r["value"] for r in env_records(records) if r["kind"] == "export" and r["name"] == name]
+    return value
+
+
+def command_nodes(command):
+    """Every typed record in a step's command tree, the command itself first."""
+    match command:
+        case dict():
+            if "type" in command:
+                yield command
+            for value in command.values():
+                yield from command_nodes(value)
+        case list():
+            for item in command:
+                yield from command_nodes(item)
+
+
+def programs_run(command) -> set[str]:
+    """The stub label of each program a command runs by name: every Script's repo path, and
+    each node project command's program (a repo path when it names a script, else its name)."""
+    programs = set()
+    for node in command_nodes(command):
+        if node["type"] == "Script":
+            programs.add(node["path"])
+        elif node["type"] == "NodeProject":
+            for text in node["commands"]:
+                word = text.split()[0]
+                programs.add(os.path.normpath(os.path.join(node["dir"], word)) if "/" in word else word)
+    return programs
+
+
+@functools.cache
+def verify_roles() -> tuple[str, ...]:
+    """Every role `verify.py --print-role-policy` reports, so a new role cannot escape a corpus."""
+    return tuple(r["role"] for r in role_policy_records(query_env()) if r["kind"] == "role")
+
+
+@functools.cache
+def wide_plan_corpus() -> dict[tuple[str, tuple[str, ...]], list[dict]]:
+    """{(role, action argv): JSON plan} of every role x CORPUS_ACTIONS at --scope all --profile
+    both, under an ambient CARGO_INCREMENTAL=1; read concurrently in the shared clone."""
+    clone = the_clone()
+    cases = [(role, action) for role in verify_roles() for action in CORPUS_ACTIONS]
+
+    def plan(case):
+        role, action = case
+        env = base_env(DF_VERIFY_ROLE=role, CARGO_INCREMENTAL="1", **NO_PROBE_SLEEP)
+        return case, plan_records(clone.py([*action, *WIDE, PRINT_JSON], env))
+
+    with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
+        return dict(pool.map(plan, cases))
+
+
+def corpus_steps():
+    """(label, step) for every step of the wide plan corpus."""
+    for (role, action), records in wide_plan_corpus().items():
+        for step in plan_steps(records):
+            yield f"role={role} {' '.join(action)} step {step['index']} ({step['phase']})", step
+
+
+class TestStepKindDecidesTheScrub(unittest.TestCase):
+    """A TOOL step runs on the ambient loader path, every other step on the plan's (PRD D9).
+
+    Replaces test_verify_ld_library_path_scope.sh's census of verify.sh's plain-add() and
+    PLAN+= sites: the kind is a field of every step, so the whole plan is enumerable."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.steps = list(corpus_steps())
+
+    def test_every_tool_step_renders_behind_the_scrub(self):
+        offenders = [
+            label for label, step in self.steps
+            if step["kind"] == "tool" and not (step["scrub"] and step["render"].startswith(LD_SCRUB))
+        ]
+        self.assertEqual(offenders, [], "TOOL steps whose render does not start with the loader-path scrub")
+
+    def test_no_cargo_builtin_or_sentinel_step_carries_the_scrub(self):
+        offenders = [
+            label for label, step in self.steps
+            if step["kind"] in UNSCRUBBED_KINDS and (step["scrub"] or LD_SCRUB in step["render"])
+        ]
+        self.assertEqual(offenders, [], "steps that must keep the plan loader path but carry the scrub")
+
+    def test_the_node_lane_carries_the_scrub_inside_its_braces(self):
+        lanes = [(label, step) for label, step in self.steps if step["command"]["type"] == "NodeLaneStart"]
+        self.assertTrue(lanes, "non-vacuity: the corpus starts a node lane")
+        offenders = [label for label, step in lanes if not step["render"].startswith("{ " + LD_SCRUB)]
+        self.assertEqual(offenders, [], "node lanes whose background braces do not open with the scrub")
+
+    def test_a_steps_kind_matches_whether_its_command_reaches_cargo(self):
+        offenders = [
+            label for label, step in self.steps
+            if (step["kind"] == "cargo")
+            != bool(CARGO_COMMANDS & {node["type"] for node in command_nodes(step["command"])})
+        ]
+        self.assertEqual(offenders, [], "steps whose kind disagrees with whether their command runs cargo")
+
+    def test_the_corpus_reaches_every_step_kind(self):
+        self.assertEqual({step["kind"] for _, step in self.steps}, set(STEP_KINDS))
+
+
+class TestSelectiveInfraSteps(unittest.TestCase):
+    """Each selected infra leaf runs as its own scrubbed TOOL step.
+
+    Replaces test_verify_ld_library_path_scope.sh's source count of verify.sh's
+    `for _vt in` emission site, which no --scope all plan reached."""
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        cls.leaves = clone.branch_leaves(SELECTING_ARTIFACTS)
+        records = plan_records(clone.py(["test", "--scope", "branch", PRINT_JSON], base_env(**NO_PROBE_SLEEP)))
+        cls.selective = [step for step in plan_steps(records) if step["phase"] == "infra_selective"]
+
+    def test_one_selective_infra_step_per_selected_glob(self):
+        self.assertGreaterEqual(len(self.leaves), 2, f"non-vacuity: two leaves are selected ({self.leaves})")
+        self.assertEqual(
+            [(step["command"]["type"], step["command"]["glob"]) for step in self.selective],
+            [("InfraLeafLoop", glob) for glob in self.leaves],
+        )
+        for step in self.selective:
+            with self.subTest(glob=step["command"]["glob"]):
+                self.assertEqual((step["kind"], step["scrub"]), ("tool", True))
+                self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
+
+
+@dataclass(frozen=True)
+class StubEnvRecord:
+    """One STUB_ENV_FILE line: the stub's label, a variable's name and its value (None: unset)."""
+
+    label: str
+    name: str
+    value: str | None
+
+
+@dataclass(frozen=True)
+class StepRun:
+    """What one stub-farm run left on disk, read before its scratch dir is deleted."""
+
+    root: Path
+    stub_env: tuple[StubEnvRecord, ...]
+    stub_log: tuple[str, ...]
+
+
+def _stub_env_record(line: str) -> StubEnvRecord:
+    match = _STUB_ENV_LINE.fullmatch(line)
+    if match is None:
+        raise AssertionError(f"not a stub env record: {line!r}")
+    return StubEnvRecord(*match.groups())
+
+
+def _read_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def step_run(side: Side) -> StepRun:
+    return StepRun(
+        root=side.root,
+        stub_env=tuple(map(_stub_env_record, _read_lines(side.stub_env))),
+        stub_log=tuple(_read_lines(side.root / "stub.log")),
+    )
+
+
+class TestStepEnvironment(unittest.TestCase):
+    """The environment each executed step sees, from one stub-farm run of a full test plan (PRD D9, D10).
+
+    The run's ambient carries a sentinel loader path and CARGO_INCREMENTAL=1, and no
+    DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it saw them."""
+
+    SCENARIO = stubbed(
+        "the step environment", "test", *WIDE, "--test-threads=4",
+        LD_LIBRARY_PATH=AMBIENT_LOADER_PATH,
+        CARGO_INCREMENTAL="1",
+        REIFY_OCCT_NPROC="8",
+        REIFY_NEXTEST_TEST_THREADS_HARD_CAP="8",
+        STUB_ENV_NAMES=" ".join(STUB_ENV_NAMES),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([cls.SCENARIO])
+        cls.plan = json_plan(cls.SCENARIO)
+        seen = []
+        cls.side = run_py(cls.SCENARIO, keep=lambda side: seen.append(step_run(side)))
+        (cls.seen,) = seen
+
+    def values(self, name: str, labels) -> list[str | None]:
+        return [r.value for r in self.seen.stub_env if r.name == name and r.label in labels]
+
+    def tool_step_programs(self) -> set[str]:
+        """The stub labels of the programs the plan's TOOL steps run."""
+        return {
+            program
+            for step in executed_steps(self.plan) if step["kind"] == "tool"
+            for program in programs_run(step["command"])
+        }
+
+    def test_the_run_passes(self):
+        self.assertEqual(self.side.outcome.returncode, 0, self.side.outcome.stderr)
+
+    def test_cargo_steps_run_on_the_advertised_plan_loader_path(self):
+        plan_path = advertised(self.plan, "LD_LIBRARY_PATH")
+        self.assertNotEqual(
+            plan_path, AMBIENT_LOADER_PATH,
+            "premise: the plan loader path differs from the ambient one (lib_native_ld_path.sh's "
+            "cargo-target class finds a loader dir on this host)",
+        )
+        seen = self.values("LD_LIBRARY_PATH", {"cargo"})
+        self.assertTrue(seen, "non-vacuity: a cargo step ran")
+        self.assertEqual(set(seen), {plan_path})
+
+    def test_tool_steps_run_on_the_ambient_loader_path(self):
+        programs = self.tool_step_programs()
+        seen = self.values("LD_LIBRARY_PATH", programs)
+        self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
+        self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
+
+
+if __name__ == "__main__":
+    unittest.main()
