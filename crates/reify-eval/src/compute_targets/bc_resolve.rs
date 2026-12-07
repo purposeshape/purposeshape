@@ -146,11 +146,16 @@ mod tests {
     /// Minimal in-test `GeometryKernel`: `extract_faces` returns a fixed list,
     /// `query` replies from a staged `(id → Value)` map (for `FaceNormal` /
     /// `Centroid`), and an id absent from the map yields `InvalidHandle` so a
-    /// per-face Centroid failure is exercisable. All other trait methods that
+    /// per-face Centroid failure is exercisable. A staged `extract_faces_fault`
+    /// or per-id `query_faults` entry is returned instead, so a typed kernel
+    /// error can be driven through each site. All other trait methods that
     /// have no default body are stubbed.
+    #[derive(Default)]
     struct FakeKernel {
         faces: Vec<GeometryHandleId>,
         responses: HashMap<GeometryHandleId, Value>,
+        extract_faces_fault: Option<QueryError>,
+        query_faults: HashMap<GeometryHandleId, QueryError>,
     }
 
     impl FakeKernel {
@@ -169,6 +174,9 @@ mod tests {
         fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
             let id = Self::id_of(query)
                 .ok_or_else(|| QueryError::QueryFailed("FakeKernel: unsupported query".into()))?;
+            if let Some(fault) = self.query_faults.get(&id) {
+                return Err(fault.clone());
+            }
             self.responses.get(&id).cloned().ok_or(QueryError::InvalidHandle(id))
         }
         fn export(
@@ -186,7 +194,10 @@ mod tests {
             &mut self,
             _handle: GeometryHandleId,
         ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            Ok(self.faces.clone())
+            match &self.extract_faces_fault {
+                Some(fault) => Err(fault.clone()),
+                None => Ok(self.faces.clone()),
+            }
         }
     }
 
@@ -236,7 +247,11 @@ mod tests {
         // Both faces normal ≈ +Z → both within tol of dir [0,0,1].
         responses.insert(h(1), xyz(0.0, 0.0, 1.0));
         responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2)], responses };
+        let mut kernel = FakeKernel {
+            faces: vec![h(1), h(2)],
+            responses,
+            ..Default::default()
+        };
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
@@ -253,7 +268,11 @@ mod tests {
         let mut responses = HashMap::new();
         responses.insert(h(1), xyz(0.0, 0.0, 1.0));
         responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2)], responses };
+        let mut kernel = FakeKernel {
+            faces: vec![h(1), h(2)],
+            responses,
+            ..Default::default()
+        };
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
@@ -279,7 +298,11 @@ mod tests {
         responses.insert(h(2), xyz(-4.0, 5.0, -6.0));
         // h(3) has NO staged Centroid reply → its query errors (InvalidHandle)
         // and the face must be skipped with a diagnostic (never a panic).
-        let mut kernel = FakeKernel { faces: vec![h(1), h(2), h(3)], responses };
+        let mut kernel = FakeKernel {
+            faces: vec![h(1), h(2), h(3)],
+            responses,
+            ..Default::default()
+        };
 
         let mut diags: Vec<Diagnostic> = Vec::new();
         let anchors = super::build_face_anchors(&mut kernel, body, &mut diags);
@@ -296,5 +319,69 @@ mod tests {
             1,
             "the per-face Centroid failure must emit exactly one diagnostic, got {diags:?}"
         );
+    }
+
+    const FFI_OP: &str = "make_pipe_with_history";
+    const KERNEL_DETAIL: &str = "face has no valid surface";
+
+    fn kernel_failure() -> QueryError {
+        QueryError::KernelFailure {
+            op: FFI_OP.into(),
+            detail: KERNEL_DETAIL.into(),
+        }
+    }
+
+    fn assert_one_warning_with_detail_not_op(diags: &[Diagnostic]) {
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected exactly one diagnostic, got {diags:?}"
+        );
+        let message = &diags[0].message;
+        assert!(
+            message.contains(KERNEL_DETAIL),
+            "the warning must carry the detail: {message}"
+        );
+        assert!(
+            !message.contains(FFI_OP),
+            "the warning must not show the kernel op: {message}"
+        );
+    }
+
+    #[test]
+    fn build_face_anchors_extract_faces_kernel_failure_warns_with_detail_not_op() {
+        let mut kernel = FakeKernel {
+            extract_faces_fault: Some(kernel_failure()),
+            ..Default::default()
+        };
+
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);
+
+        assert!(
+            anchors.is_empty(),
+            "a failed extract_faces yields no anchors, got {anchors:?}"
+        );
+        assert_one_warning_with_detail_not_op(&diags);
+    }
+
+    #[test]
+    fn build_face_anchors_centroid_kernel_failure_warns_with_detail_not_op() {
+        let mut kernel = FakeKernel {
+            faces: vec![h(1), h(2)],
+            responses: HashMap::from([(h(1), xyz(1.0, 2.0, 3.0))]),
+            query_faults: HashMap::from([(h(2), kernel_failure())]),
+            ..Default::default()
+        };
+
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let anchors = super::build_face_anchors(&mut kernel, h(100), &mut diags);
+
+        assert_eq!(
+            anchors,
+            vec![(h(1), [1.0, 2.0, 3.0])],
+            "the good face's anchor is kept"
+        );
+        assert_one_warning_with_detail_not_op(&diags);
     }
 }
