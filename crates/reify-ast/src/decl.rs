@@ -1230,6 +1230,9 @@ impl MemberDecl {
     /// derived body; a port's or a sketch's body; a guarded group's `where`
     /// branch, then its `else` branch; each match arm's member as a one-member
     /// list, in arm order. A member that opens no scope yields nothing.
+    ///
+    /// The member's own expressions are the complement:
+    /// [`MemberDecl::for_each_direct_expr`].
     pub fn child_scopes(&self) -> impl Iterator<Item = &[MemberDecl]> {
         self.child_scopes_in(MemberRecursionSet::EVERY_CHILD_SCOPE)
     }

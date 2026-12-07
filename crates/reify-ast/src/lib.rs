@@ -24,6 +24,7 @@
 pub mod ast;
 pub mod decl;
 pub mod import_kind;
+mod member_exprs;
 pub mod parse_error;
 pub mod type_param_syntax;
 
