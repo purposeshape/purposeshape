@@ -8090,10 +8090,13 @@ public:
 /// every negative test into a vacuous pass.
 void apply_step_guard_fault(const Handle(Interface_InterfaceModel)& model,
                             StepGuardFault fault) {
-    if (fault == StepGuardFault::None || fault == StepGuardFault::AngleModeDeg) {
+    if (fault == StepGuardFault::None || fault == StepGuardFault::AngleModeDeg ||
+        fault == StepGuardFault::TransferNullShape) {
         // AngleModeDeg is not a model mutation and is applied EARLIER, before
         // Transfer, by an `InterfaceStaticOverride` — the static is consumed during
         // Transfer, so injecting it here would be too late to change anything.
+        // TransferNullShape is not a model mutation either: it replaces
+        // Transfer's INPUT, in `export_step_locked`.
         return;
     }
     if (model.IsNull()) {
@@ -8436,6 +8439,7 @@ void apply_step_guard_fault(const Handle(Interface_InterfaceModel)& model,
             case StepGuardFault::TwoPartContext:
             case StepGuardFault::UnrecognisedContext:
             case StepGuardFault::AngleModeDeg:
+            case StepGuardFault::TransferNullShape:
                 // Handled above or earlier; unreachable here.
                 break;
         }
@@ -8739,7 +8743,9 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
             "vacuously");
     }
 
-    writer.Transfer(shape.shape, STEPControl_AsIs);
+    const TopoDS_Shape transfer_input =
+        (fault == StepGuardFault::TransferNullShape) ? TopoDS_Shape() : shape.shape;
+    writer.Transfer(transfer_input, STEPControl_AsIs);
 
     // INV-AD-4 RUNTIME REFUSAL GUARD (#6344). Placed AFTER Transfer —
     // which is what populates the model's unit contexts, so there is

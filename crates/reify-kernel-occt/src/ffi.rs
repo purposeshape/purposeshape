@@ -182,6 +182,13 @@ pub mod ffi {
         /// (which is what consumes it) and caught by the SEPARATE mode arm —
         /// the declaration walk provably cannot see it.
         AngleModeDeg,
+        /// Hand `STEPControl_Writer::Transfer` a NULL shape in place of the
+        /// caller's, so OCCT's own Transfer returns `IFSelect_RetVoid` and
+        /// leaves the model empty. The only way to reach the Transfer-status
+        /// refusal: under `STEPControl_AsIs` every non-null input transfers
+        /// `IFSelect_RetDone` (measured on system OCCT 7.8), and a null input
+        /// is refused earlier by `reject_empty_input_shape`.
+        TransferNullShape,
     }
 
     /// The first byte of a fault `wrap_occt_call` envelopes: which class it
