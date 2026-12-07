@@ -4406,10 +4406,10 @@ mod tests {
         );
     }
 
-    // FENCE (c) — the `Type::Field` HOLD — is pinned by
-    // `field_param_given_erased_analytical_field_stays_clean`
-    // (`struct_ctor_field_conformance_tests.rs`) and ruled in
-    // `crates/reify-core/src/ty.rs`; not re-fixtured here.
+    // FENCE (c) — the `Type::Field` arm's domain/codomain verdicts — is pinned by
+    // the relation's `field_judges_domain_and_codomain_except_where_erased`
+    // (`type_acceptance.rs`) and by `field_judges_typed_args_and_skips_real_domain`
+    // (`acceptance_divergence_parity_tests.rs`); not re-fixtured here.
 
     /// FENCE (d), task 5766: the `Vector` arm's rank-1 `Type::Tensor` arg leg
     /// REJECTS a conflicting dimension.
@@ -4684,14 +4684,10 @@ mod tests {
 
     /// Lambda leg of the `Type::Field` arm (task 5465, family 3): a
     /// `Type::Function` arg is a legitimate spelling of a field-shaped arg at a
-    /// `Field` slot.
-    ///
-    /// That accept is an explicit, deliberate branch in the arm and had zero
-    /// coverage — nothing would have noticed it being dropped, or the arm being
-    /// rewritten to reject lambdas. The integration probes for this family cover
-    /// only the erased-`field def` accept and the `String` value floor.
+    /// `Field` slot, and one whose param is Real is not judged, because an
+    /// unannotated lambda param is typed Real whatever slot it targets.
     #[test]
-    fn field_param_accepts_function_arg() {
+    fn field_param_does_not_judge_real_domain_function_arg() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
         let trait_registry: HashMap<String, &CompiledTrait> = HashMap::new();
         let compiled_arg = CompiledExpr::value_ref(
@@ -4725,7 +4721,7 @@ mod tests {
         assert_eq!(
             diagnostics.len(),
             0,
-            "a lambda (Type::Function) arg must be accepted at a Field param, got {}: {:?}",
+            "a Real-param lambda arg must not be judged at a Field param, got {}: {:?}",
             diagnostics.len(),
             diagnostics,
         );

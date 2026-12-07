@@ -158,15 +158,15 @@
 //! it.
 //!
 //! The `Real` quantity slots on `stdlib/solver_elastic.ri`'s `ElasticResult`
-//! `gradient` / `frame` params are out of the measurement's reach for a
-//! different and durable reason: they sit inside `Field<…>`, and the `Field`
-//! arm below does not recurse into its `domain` / `codomain`.
+//! `gradient` / `frame` params sit inside `Field<…>`, so this rule reaches them
+//! only through the `Field` arm, and only for an arg whose domain is not `Real`
+//! (see the `Type::Field` provenance below).
 //!
 //! **Provenance: the arg side was TOLERANT from task 5766 until task 9568.**  A
 //! dimensionless `Scalar` or `Int` arg slot named nothing, on the premise that
 //! arg slots are systematically erased.  The erasure routes cited for that never
 //! reach this rule: a nested `List<List<Real>>` matrix arg is Unverifiable at
-//! its own arm (#9570), `Field` never compares quantities (#9569), and task 5344
+//! its own arm (#9570), `Field` then compared no slot at all, and task 5344
 //! gave `point3(…)` a real quantity slot.  The remaining beneficiary was the
 //! unit-less direction idiom, `vec3(0, 1, 0)` at a `Vector3<Length>` axis, which
 //! direction typing (`docs/prds/v0_6/direction-typing.md`) retires in favour of a
@@ -196,19 +196,20 @@
 //! quantity slots — so these four arms are reached from a real call only via a
 //! param that also carries a trait object (e.g. `Map<Vector3<Length>, SomeTrait>`).
 //!
-//! **`Type::Field` is HELD LOOSE BY DECISION, on a different axis.**  `Field` has
-//! no quantity slot at all: it carries `domain` / `codomain` `Type` slots, and
-//! BOTH erase to `Real` at every call site (`examples/fea_shell_channels.ri`
-//! supplies `Real -> Real` analytical field defs to `stdlib/solver_elastic.ri`'s
-//! `Field<Point3<Length>, Tensor<2,3,Pressure>>` slots).  There is nothing for a
-//! quantity rule to compare, so a `Field` tightening would be zero-signal and
-//! non-zero-risk.  This is a ruling, not an oversight — do not "fix" the asymmetry
-//! with the other four arms by symmetry.  Pinned by
-//! `field_param_given_erased_analytical_field_stays_clean`
-//! (`crates/reify-compiler/tests/harness_structure_declarations/struct_ctor_field_conformance_tests.rs`).
-//! What motivated the shape-only arm: before it existed,
-//! `examples/fea_shell_channels.ri` alone produced six such false warnings (top /
-//! mid / bottom / displacement / stress / frame).
+//! **Provenance: `Type::Field` was SHAPE-ONLY from task 5465 until task 9569.**
+//! `Field` has no quantity slot: it carries `domain` / `codomain` `Type` slots,
+//! and the shape-only arm rested on both erasing to `Real` at every call site.
+//! That held for two routes only: `compile_field` dropped an applied field-def
+//! type's args (`Point3<Length>` became `StructureRef("Point3")`), and an
+//! unannotated lambda param is typed `Real`.  Task 9569 resolved the first, and
+//! the `Field` arm (`type_acceptance.rs`) now judges each domain / codomain slot
+//! pair through the same relation, quantity rules included, except for an arg
+//! whose domain is `Real`, which may be the second route's default (spec §4.9,
+//! Field row and its Known limitation).  That exception keeps
+//! `examples/fea_shell_channels.ri`, whose `Real -> Real` analytical field defs
+//! fill `stdlib/solver_elastic.ri`'s `Field<Point3<Length>, Tensor<2,3,Pressure>>`
+//! slots, free of the six diagnostics (top / mid / bottom / displacement /
+//! stress / frame) it produced before the shape-only arm existed.
 //!
 //! **What the arg side infers from a literal (task 5889, CLOSED).**  All three
 //! routes from `.ri` source into a quantity slot — `list_shape` (`vec` /
