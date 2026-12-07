@@ -98,6 +98,11 @@ if ! command -v pkg-config &>/dev/null; then
     APT_PACKAGES+=(pkg-config)
 fi
 
+# jq (the infra suite and its MCP helper scripts read JSON with it)
+if ! command -v jq &>/dev/null; then
+    APT_PACKAGES+=(jq)
+fi
+
 # clang (needed by bindgen for tree-sitter-cli build)
 if ! command -v clang &>/dev/null; then
     APT_PACKAGES+=(clang)
