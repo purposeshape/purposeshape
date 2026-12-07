@@ -1,7 +1,9 @@
-//! The adoption-ratchet engine: each row counts the inline copies of a primitive
-//! that a later leaf extracts, in a crate's `src/` and `tests/`, and the count
-//! must equal the row's committed baseline. Above it is a re-added copy; below it
-//! means the migrating leaf has to lower the baseline in the same diff.
+//! The adoption-ratchet engine: each row counts, in a crate's `src/` and
+//! `tests/`, either the inline copies of a primitive that a later leaf extracts
+//! or the edges among a module's layered child files that point up their order,
+//! and the count must equal the row's committed baseline. Above it is a re-added
+//! copy or edge; below it means the migrating leaf has to lower the baseline in
+//! the same diff.
 //!
 //! These rows are not `tests/infra/adoption-ratchet.manifest` rows: that engine
 //! reds only above a ceiling, so a migrated copy would go unrecorded, and it
@@ -25,10 +27,12 @@ use std::path::Path;
 
 use census::duplicate_top_level_fns;
 use items::skipped_lines;
+use layers::upward_edges;
 use lexer::{Line, is_ident_char};
 use source::{Hit, SourceFile, hit_lines, read_crate_tree, source_file};
 
 pub use items::TEST_ITEMS;
+pub use layers::Layers;
 
 /// The text of a line that a pattern reads.
 #[derive(Clone, Copy)]
@@ -98,6 +102,10 @@ pub enum Measure {
         root: &'static str,
         shared_dir: &'static str,
     },
+    /// Each edge out of a child file of the layers that their order does not
+    /// allow: an import of a higher layer or of the parent, a child file the
+    /// order does not list, and a module nested in a layer.
+    UpwardEdges(Layers),
 }
 
 /// One row: a measure held at a committed baseline.
@@ -231,6 +239,7 @@ fn measure(how: &Measure, files: &[SourceFile]) -> Vec<Hit> {
         Measure::DuplicateTopLevelFns { root, shared_dir } => {
             duplicate_top_level_fns(root, shared_dir, files)
         }
+        Measure::UpwardEdges(layers) => upward_edges(layers, files),
     }
 }
 
@@ -260,17 +269,22 @@ fn check(ratchet: &Ratchet, files: &[SourceFile], host_file: &str) -> Result<(),
     }
 }
 
-/// The include / exclude entries (or census root and shared dir) of `row` that
-/// prefix no file in `tree`.
-fn dangling_scope_entries(row: &Ratchet, tree: &[SourceFile]) -> Vec<&'static str> {
-    let entries: Vec<&'static str> = match &row.measure {
+/// The include / exclude entries (census root and shared dir; layer dir and
+/// layer files) of `row` that prefix no file in `tree`.
+fn dangling_scope_entries(row: &Ratchet, tree: &[SourceFile]) -> Vec<String> {
+    let entries: Vec<String> = match &row.measure {
         Measure::Occurrences(pattern) => pattern
             .include
             .iter()
             .chain(pattern.exclude)
-            .copied()
+            .map(|entry| entry.to_string())
             .collect(),
-        Measure::DuplicateTopLevelFns { root, shared_dir } => vec![*root, *shared_dir],
+        Measure::DuplicateTopLevelFns { root, shared_dir } => {
+            vec![root.to_string(), shared_dir.to_string()]
+        }
+        Measure::UpwardEdges(layers) => std::iter::once(layers.dir.to_string())
+            .chain(layers.order.iter().map(|layer| layer_file(layers, layer)))
+            .collect(),
     };
     entries
         .into_iter()
@@ -404,7 +418,7 @@ const MIGRATION_PROPERTY: &str = "migrating_one_copy_without_lowering_the_baseli
 fn pattern_of(row: &Ratchet) -> Option<&Pattern> {
     match &row.measure {
         Measure::Occurrences(pattern) => Some(pattern),
-        Measure::DuplicateTopLevelFns { .. } => None,
+        Measure::DuplicateTopLevelFns { .. } | Measure::UpwardEdges(_) => None,
     }
 }
 
@@ -415,15 +429,20 @@ fn unexercised_properties(rows: &[Ratchet]) -> impl Iterator<Item = &'static Pat
 }
 
 /// Every seeded self-test of `row` by property: the pattern properties that
-/// test a pattern row, and for every row, that a re-added or migrated copy is red.
+/// test a pattern row, the layer properties of a layer row, and for every row,
+/// that a re-added or migrated copy is red.
 fn seeded_verdicts(row: &Ratchet, host_file: &str) -> Vec<(&'static str, Result<(), String>)> {
-    let mut verdicts: Vec<_> = match pattern_of(row) {
-        Some(pattern) => PATTERN_PROPERTIES
+    let mut verdicts: Vec<_> = match &row.measure {
+        Measure::Occurrences(pattern) => PATTERN_PROPERTIES
             .iter()
             .filter(|property| (property.tests)(pattern))
             .map(|property| (property.name, (property.verdict)(row, pattern)))
             .collect(),
-        None => Vec::new(),
+        Measure::UpwardEdges(layers) => LAYER_PROPERTIES
+            .iter()
+            .map(|property| (property.name, (property.verdict)(row, layers)))
+            .collect(),
+        Measure::DuplicateTopLevelFns { .. } => Vec::new(),
     };
     verdicts.push((
         MIGRATION_PROPERTY,
@@ -600,7 +619,109 @@ fn seeded_tree(row: &Ratchet, copies: usize) -> Vec<SourceFile> {
         Measure::DuplicateTopLevelFns { root, .. } => (0..=copies)
             .map(|index| source_file(&format!("{root}seeded_{index}.rs"), "fn seeded_helper() {}"))
             .collect(),
+        Measure::UpwardEdges(layers) => {
+            let (lowest, highest) = (layers.order[0], layers.order[layers.order.len() - 1]);
+            let import = format!("use super::{highest}::seeded;");
+            let text = vec![import.as_str(); copies].join("\n");
+            vec![source_file(&layer_file(layers, lowest), &text)]
+        }
     }
+}
+
+// ── seeded self-tests of a layer row ─────────────────────────────────────────
+
+/// A seeded self-test over one layer row.
+struct LayerProperty {
+    name: &'static str,
+    verdict: fn(&Ratchet, &Layers) -> Result<(), String>,
+}
+
+const LAYER_PROPERTIES: &[LayerProperty] = &[
+    LayerProperty {
+        name: "flags_every_upward_layer_pair_in_both_spellings",
+        verdict: flags_every_upward_layer_pair_in_both_spellings,
+    },
+    LayerProperty {
+        name: "clears_every_downward_layer_import",
+        verdict: clears_every_downward_layer_import,
+    },
+    LayerProperty {
+        name: "ignores_upward_imports_in_test_items_comments_and_strings",
+        verdict: ignores_upward_imports_in_test_items_comments_and_strings,
+    },
+];
+
+fn layer_file(layers: &Layers, layer: &str) -> String {
+    format!("{}{layer}.rs", layers.dir)
+}
+
+/// Every ordered `(lower, higher)` pair of `layers`.
+fn layer_pairs(layers: &Layers) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let order = layers.order;
+    (0..order.len()).flat_map(move |i| (i + 1..order.len()).map(move |j| (order[i], order[j])))
+}
+
+/// `use super::<to>::seeded;` and `use <parent_path>::<to>::seeded;`.
+fn layer_imports(layers: &Layers, to: &str) -> [String; 2] {
+    [
+        format!("use super::{to}::seeded;"),
+        format!("use {}::{to}::seeded;", layers.parent_path),
+    ]
+}
+
+/// Each import of `to` from `from`'s file, against the hit count `expected`.
+fn expect_imports(
+    row: &Ratchet,
+    layers: &Layers,
+    from: &str,
+    to: &str,
+    expected: usize,
+) -> Result<(), String> {
+    let path = layer_file(layers, from);
+    for import in layer_imports(layers, to) {
+        expect_hit_count(&hits_in(row, &path, &import), expected)
+            .map_err(|problem| format!("{import:?} in {path}: {problem}"))?;
+    }
+    Ok(())
+}
+
+fn flags_every_upward_layer_pair_in_both_spellings(
+    row: &Ratchet,
+    layers: &Layers,
+) -> Result<(), String> {
+    if layers.order.len() < 2 {
+        return Err("a layer order needs two layers to hold an upward edge".to_string());
+    }
+    layer_pairs(layers)
+        .try_for_each(|(lower, higher)| expect_imports(row, layers, lower, higher, 1))
+}
+
+fn clears_every_downward_layer_import(row: &Ratchet, layers: &Layers) -> Result<(), String> {
+    layer_pairs(layers)
+        .try_for_each(|(lower, higher)| expect_imports(row, layers, higher, lower, 0))
+}
+
+fn ignores_upward_imports_in_test_items_comments_and_strings(
+    row: &Ratchet,
+    layers: &Layers,
+) -> Result<(), String> {
+    let (lowest, highest) = (layers.order[0], layers.order[layers.order.len() - 1]);
+    let path = layer_file(layers, lowest);
+    let [relative, absolute] = layer_imports(layers, highest);
+    let decoys = [
+        format!("#[cfg(test)]\nmod tests {{\n{absolute}\n}}"),
+        format!("#[cfg(test)]\n{relative}"),
+        format!("// {relative}"),
+        format!("/* {absolute} */"),
+        format!("/// {relative}\nfn documented() {{}}"),
+        format!("const _S: &str = \"{absolute}\";"),
+    ];
+    for decoy in &decoys {
+        let text = format!("{relative}\n{decoy}");
+        expect_hit_count(&hits_in(row, &path, &text), 1)
+            .map_err(|problem| format!("decoy {decoy:?}: {problem}"))?;
+    }
+    Ok(())
 }
 
 fn expect_red_containing(verdict: Result<(), String>, fragments: &[&str]) -> Result<(), String> {
@@ -1048,11 +1169,8 @@ mod tests {
         for (name, verdict) in verdicts {
             assert_eq!(verdict, Ok(()), "{name}");
         }
-        let with_pattern_rows: Vec<Ratchet> = PROBE_ROWS
-            .iter()
-            .copied()
-            .chain([layer_row(0)])
-            .collect();
+        let with_pattern_rows: Vec<Ratchet> =
+            PROBE_ROWS.iter().copied().chain([layer_row(0)]).collect();
         let failures = seeded_self_test_failures(&with_pattern_rows, PROBE_HOST_FILE);
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
