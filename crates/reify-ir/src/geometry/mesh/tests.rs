@@ -794,45 +794,20 @@ fn mesh_contract_mode_default_is_enforce() {
 }
 
 #[test]
-fn into_validated_moves_mesh_without_cloning_on_success() {
-    let mesh = welded_tetra_mesh();
-    let expected_vertices = mesh.vertices.clone();
-    let expected_indices = mesh.indices.clone();
-    let validated = mesh
+fn into_validated_witness_holds_the_input_mesh() {
+    let validated = welded_tetra_mesh()
         .into_validated(0.0, MeshContractMode::Enforce)
         .expect("closed outward-wound welded tetra must satisfy the mesh contract");
-    assert_eq!(validated.mesh().vertices, expected_vertices);
-    assert_eq!(validated.mesh().indices, expected_indices);
+    assert_mesh_bits_eq(validated.mesh(), &welded_tetra_mesh(), "welded tetra");
 }
 
 #[test]
 fn into_validated_returns_mesh_back_on_failure() {
-    let mut mesh = welded_tetra_mesh();
-    mesh.vertices[3] = f32::NAN;
-    let expected_vertices = mesh.vertices.clone();
-    let expected_indices = mesh.indices.clone();
-    let (returned_mesh, err) = *mesh
+    let (returned, err) = *nan_vertex_mesh()
         .into_validated(0.0, MeshContractMode::Enforce)
         .expect_err("a mesh with a NaN vertex coordinate must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::Finite);
-    // Bit-pattern comparison, not `assert_eq!` on the `Vec<f32>` directly:
-    // `expected_vertices` carries the injected NaN (cloned from `mesh`
-    // after poisoning it above), and IEEE-754 NaN != NaN under `==`, so a
-    // plain float comparison would fail here even when the mesh really
-    // is byte-for-byte unchanged.
-    assert_eq!(
-        returned_mesh
-            .vertices
-            .iter()
-            .map(|f| f.to_bits())
-            .collect::<Vec<_>>(),
-        expected_vertices
-            .iter()
-            .map(|f| f.to_bits())
-            .collect::<Vec<_>>(),
-        "the mesh must be handed back unchanged on failure"
-    );
-    assert_eq!(returned_mesh.indices, expected_indices);
+    assert_mesh_bits_eq(&returned, &nan_vertex_mesh(), "NaN vertex handed back");
 }
 
 /// BT-ζ1 (PRD `kernel-interface-typed-seam.md` §5 C3, ruling R3): the
