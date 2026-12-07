@@ -46,6 +46,8 @@ pub use register::OCCT_KERNEL_VERSION;
 mod ffi;
 #[cfg(all(test, has_occt))]
 mod ffi_contract_tests;
+#[cfg(all(test, has_occt))]
+mod step_transfer_status_ffi_tests;
 #[cfg(has_occt)]
 mod ffi_fault;
 #[cfg(has_occt)]
