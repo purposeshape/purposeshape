@@ -831,7 +831,7 @@ pub(crate) fn value_from_buckling_result(
         stress_field,
         cache.ps_max_von_mises,
         cache.ps_converged,
-        i64::from(cache.ps_iterations),
+        cache.ps_iterations,
     ));
 
     // Rebuild modes list. Stride = base_node_positions.len() = 3·n_active_nodes.
@@ -897,10 +897,10 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::{
         InterpolationKind, PersistentMap, SampledField, SampledGridKind, StructureInstanceData,
-        StructureTypeId, Value,
+        Value,
     };
-    use reify_test_support::result_parity::key_set_parity;
 
+    use crate::compute_targets::elastic_result::test_support::assert_elastic_result_parity;
     use crate::compute_targets::elastic_result::{ElasticResultParts, build_elastic_result};
 
     // ── step-3 RED (task #3459): value-bridge hash-identity ──────────────────
@@ -979,12 +979,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode0 = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields0,
-        }));
+        let mode0 = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields0,
+        )));
 
         // Mode 1: eigenvalue 3.0.
         let displaced1: Vec<Value> = [0.6_f64, 0.7, 0.8, 1.6, 0.9, 1.0]
@@ -1003,12 +1001,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode1 = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields1,
-        }));
+        let mode1 = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields1,
+        )));
 
         // base_node_positions: flat xyz for 2 nodes.
         let base_node_positions: Vec<Value> = [0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -1027,12 +1023,10 @@ mod tests {
         .into_iter()
         .collect();
 
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingResult".to_string(),
-            version: 1,
-            fields: result_fields,
-        }))
+        Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingResult",
+            result_fields,
+        )))
     }
 
     /// (step-3 RED / step-4 GREEN): value-bridge round-trip preserves content_hash.
@@ -1082,14 +1076,7 @@ mod tests {
             other => panic!("expected a BucklingResult StructureInstance, got {other:?}"),
         };
         let pre_stress = pre_stress_of(&rehydrated);
-        assert_eq!(
-            key_set_parity(
-                reify_test_support::make_engine().structure_registry(),
-                &pre_stress
-            ),
-            Ok(()),
-            "rehydrated pre_stress",
-        );
+        assert_elastic_result_parity(&pre_stress);
         assert_eq!(pre_stress, pre_stress_of(&original));
     }
 
@@ -1179,12 +1166,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields,
-        }));
+        let mode = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields,
+        )));
 
         let base_node_positions: Vec<Value> =
             (0..stride).map(|i| Value::Real(i as f64 * 0.05)).collect();
@@ -1201,12 +1186,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let original = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingResult".to_string(),
-            version: 1,
-            fields: result_fields,
-        }));
+        let original = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingResult",
+            result_fields,
+        )));
 
         let orig_hash = original.content_hash();
         let cache = super::buckling_result_from_value(&original).expect(

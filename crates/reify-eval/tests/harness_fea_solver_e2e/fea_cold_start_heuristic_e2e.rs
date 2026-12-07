@@ -7,6 +7,8 @@
 //! scaling fixtures guarantee unambiguous regimes without relying on the
 //! marginal real R-fast→R0 transition.
 
+use std::sync::OnceLock;
+
 use reify_eval::compute_targets::elastic_static::solve_elastic_static_trampoline;
 use reify_eval::{CancellationHandle, ComputeOutcome};
 use reify_ir::{OpaqueState, Value};
@@ -42,6 +44,26 @@ fn solve(material: Value, prior: Option<OpaqueState>) -> (Value, OpaqueState) {
     }
 }
 
+const ELASTIC_RESULT: &str = "ElasticResult";
+
+/// The fields `std.solver.elastic`'s `ElasticResult` declares, read once from
+/// the prelude's registry.
+fn declared_elastic_result_fields() -> &'static [String] {
+    static DECLARED: OnceLock<Vec<String>> = OnceLock::new();
+    DECLARED.get_or_init(|| {
+        let engine = reify_test_support::make_engine();
+        let registry = engine.structure_registry();
+        let meta = registry
+            .id_for(ELASTIC_RESULT)
+            .and_then(|id| registry.meta(id))
+            .unwrap_or_else(|| panic!("structure {ELASTIC_RESULT:?} is not registered"));
+        meta.field_layout
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    })
+}
+
 /// `result`'s `key` field, which `std.solver.elastic`'s `ElasticResult` must
 /// declare: a field the builder writes but the `.ri` does not declare is not
 /// readable from a design, so it is no evidence for these tests.
@@ -49,15 +71,12 @@ fn get_field(result: &Value, key: &str) -> Value {
     let Value::StructureInstance(d) = result else {
         panic!("expected ElasticResult StructureInstance, got {result:?}");
     };
-    let engine = reify_test_support::make_engine();
-    let meta = engine
-        .structure_registry()
-        .meta_for(d)
-        .unwrap_or_else(|| panic!("structure {:?} is not registered", d.type_name));
+    assert_eq!(d.type_name, ELASTIC_RESULT);
     assert!(
-        meta.field_layout.iter().any(|(name, _)| name == key),
-        "{} does not declare field '{key}'",
-        d.type_name
+        declared_elastic_result_fields()
+            .iter()
+            .any(|name| name == key),
+        "{ELASTIC_RESULT} does not declare field '{key}'"
     );
     d.fields
         .get(key)

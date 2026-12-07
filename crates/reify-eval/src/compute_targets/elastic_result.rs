@@ -49,7 +49,7 @@ pub(crate) struct ElasticResultParts {
     /// Pa.
     pub(crate) max_von_mises: f64,
     pub(crate) converged: bool,
-    pub(crate) iterations: i64,
+    pub(crate) iterations: u32,
     pub(crate) warm_started: bool,
     pub(crate) aposteriori: AposterioriParts,
 }
@@ -62,7 +62,7 @@ impl ElasticResultParts {
         stress: Value,
         max_von_mises: f64,
         converged: bool,
-        iterations: i64,
+        iterations: u32,
     ) -> Self {
         Self {
             displacement,
@@ -104,7 +104,7 @@ pub(crate) fn build_elastic_result(parts: &ElasticResultParts) -> Value {
             },
         ),
         ("converged", Value::Bool(parts.converged)),
-        ("iterations", Value::Int(parts.iterations)),
+        ("iterations", Value::Int(i64::from(parts.iterations))),
         ("warm_started", Value::Bool(parts.warm_started)),
         (
             "convergence_status",
@@ -157,6 +157,7 @@ pub(crate) fn elastic_result_from_value(value: &Value) -> Option<ElasticResultPa
     let Value::Int(iterations) = field("iterations")? else {
         return None;
     };
+    let iterations = u32::try_from(*iterations).ok()?;
     let Value::Bool(warm_started) = field("warm_started")? else {
         return None;
     };
@@ -183,7 +184,7 @@ pub(crate) fn elastic_result_from_value(value: &Value) -> Option<ElasticResultPa
         shell_channels: channel("shell_channels")?,
         max_von_mises,
         converged: *converged,
-        iterations: *iterations,
+        iterations,
         warm_started: *warm_started,
         aposteriori: AposterioriParts {
             convergence_status: value_to_convergence_status(field("convergence_status")?)?,
@@ -279,5 +280,7 @@ fn value_to_convergence_status(v: &Value) -> Option<ConvergenceStatus> {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

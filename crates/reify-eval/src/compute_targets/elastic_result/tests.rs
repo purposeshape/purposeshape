@@ -6,8 +6,8 @@ use reify_ir::{
     StructureTypeId, Value,
 };
 use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
-use reify_test_support::result_parity::key_set_parity;
 
+use super::test_support::assert_elastic_result_parity;
 use super::{
     AposterioriParts, ElasticResultParts, budget_reason_to_value, build_elastic_result,
     convergence_status_to_value, elastic_result_from_value, value_to_budget_reason,
@@ -77,8 +77,7 @@ fn build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fiel
     assert_eq!(data.type_name, "ElasticResult");
     assert_eq!(data.type_id, StructureTypeId::REGISTRY_FREE);
     assert_eq!(data.version, 1);
-    let engine = reify_test_support::make_engine();
-    assert_eq!(key_set_parity(engine.structure_registry(), &value), Ok(()));
+    assert_elastic_result_parity(&value);
 }
 
 #[test]
@@ -138,6 +137,82 @@ fn elastic_result_from_value_rejects_a_value_missing_a_declared_key() {
         six_keys,
     )));
     assert_eq!(elastic_result_from_value(&value), None);
+}
+
+/// `value`, a structure instance, with `field` set to `to`.
+fn with_field(value: Value, field: &str, to: Value) -> Value {
+    let Value::StructureInstance(mut data) = value else {
+        panic!("expected a structure instance, got {value:?}");
+    };
+    data.fields.insert(field.to_string(), to);
+    Value::StructureInstance(data)
+}
+
+fn bare_enum(type_name: &str, variant: &str, payload: Vec<(String, Value)>) -> Value {
+    Value::Enum {
+        type_name: type_name.to_string(),
+        variant: variant.to_string(),
+        payload,
+    }
+}
+
+/// Every declared key the builder writes in a fixed shape is decoded strictly:
+/// a value of another shape is no ElasticResult the builder wrote.
+#[test]
+fn elastic_result_from_value_rejects_a_declared_key_in_a_shape_the_builder_never_writes() {
+    let cases = [
+        (
+            "max_von_mises",
+            Value::Scalar {
+                si_value: 42.0,
+                dimension: DimensionVector::LENGTH,
+            },
+        ),
+        ("max_von_mises", Value::Real(42.0)),
+        ("converged", Value::Int(1)),
+        ("iterations", Value::Real(7.0)),
+        ("iterations", Value::Int(-1)),
+        ("iterations", Value::Int(i64::from(u32::MAX) + 1)),
+        ("warm_started", Value::Int(0)),
+        ("error_indicator", Value::Real(3.0e4)),
+        ("global_relative_energy_error", Value::Real(0.03)),
+        (
+            "global_relative_energy_error",
+            Value::Option(Some(Box::new(Value::Int(0)))),
+        ),
+        ("convergence_status", Value::Real(0.0)),
+        (
+            "convergence_status",
+            bare_enum("ConvergenceStatus", "Bogus", vec![]),
+        ),
+        (
+            "convergence_status",
+            bare_enum("ConvergenceStatus", "Converged", vec![]),
+        ),
+        (
+            "convergence_status",
+            bare_enum(
+                "ConvergenceStatus",
+                "NotConverged",
+                vec![(
+                    "reason".to_string(),
+                    bare_enum("BudgetReason", "Bogus", vec![]),
+                )],
+            ),
+        ),
+    ];
+    for (field, misshapen) in cases {
+        let value = with_field(
+            build_elastic_result(&adaptive_parts()),
+            field,
+            misshapen.clone(),
+        );
+        assert_eq!(
+            elastic_result_from_value(&value),
+            None,
+            "{field} = {misshapen:?}"
+        );
+    }
 }
 
 #[test]

@@ -919,7 +919,7 @@ pub fn solve_elastic_static_trampoline(
                 mid_field,
                 max_von_mises,
                 converged,
-                iterations as i64,
+                iterations,
             )
         });
 
@@ -1543,7 +1543,8 @@ pub fn solve_elastic_static_trampoline(
         shell_channels: Value::Undef,
         max_von_mises: reported.max_von_mises,
         converged: reported.converged,
-        iterations: reported.iterations as i64,
+        iterations: u32::try_from(reported.iterations)
+            .expect("solve_cantilever_fea caps CG at SOLVER_MAX_ITER iterations"),
         warm_started: reported.warm_started,
         // task 2998/4902: trivial non-adaptive defaults OR the real
         // adaptive-loop outcome, selected above.
@@ -2251,11 +2252,13 @@ fn build_channel_field(template: &Value, data: Vec<f64>, name: &str) -> Value {
 // with `build_elastic_result`.
 //
 // **Hash-identity contract**: for any `Value` `v` produced by
-// `solve_elastic_static_trampoline`, with `p = elastic_result_from_value(v)`,
+// `solve_elastic_static_trampoline` whose `warm_started` is false, with
+// `p = elastic_result_from_value(v)`,
 //   `build_elastic_result(&elastic_result_parts_from_persisted(&persisted_elastic_result(&p)))
 //    .content_hash() == v.content_hash()`
 // Pinned by the `elastic_result_value_bridge_{tet,shell,adaptive}_path_round_trips_hash_identically`
-// tests.
+// tests. A warm-started output replays with `warm_started` false (D3), so its
+// replay hashes differently: `elastic_result_parts_from_persisted_reports_a_cold_start`.
 
 /// The raw `f64` data of a Sampled `Value::Field`; empty for any other value.
 fn sampled_field_data(field: &Value) -> Vec<f64> {
@@ -2290,7 +2293,7 @@ fn sampled_field_of(field: &Value) -> Option<&SampledField> {
 /// | grid spec         | first 3D Sampled field's metadata              | zeros           |
 /// | max_von_mises     | `max_von_mises`                                | —               |
 /// | converged         | `converged`                                    | —               |
-/// | iterations        | `iterations` (as u32)                          | `0` if out of range |
+/// | iterations        | `iterations`                                   | —               |
 /// | shell_channels    | `shell_channels` ShellStress fields            | `None`          |
 /// | solve_time_ms     | (not in the parts)                             | `0`             |
 /// | aposteriori       | see below (task #4942)                         | `None`          |
@@ -2362,7 +2365,7 @@ pub(crate) fn persisted_elastic_result(parts: &ElasticResultParts) -> ElasticRes
         stress: sampled_field_data(&parts.stress),
         max_von_mises: parts.max_von_mises,
         converged: parts.converged,
-        iterations: u32::try_from(parts.iterations).unwrap_or(0),
+        iterations: parts.iterations,
         // solve_time_ms is not in the parts; compute_persist overwrites it from
         // the CacheEntryHeader at read time if needed.
         solve_time_ms: 0,
@@ -2379,7 +2382,9 @@ pub(crate) fn persisted_elastic_result(parts: &ElasticResultParts) -> ElasticRes
 
 /// The parts of the `ElasticResult` a persistent-cache record replays: the
 /// inverse of [`persisted_elastic_result`], so the rebuilt `Value` has the
-/// **same `content_hash()`** as the original trampoline output.
+/// **same `content_hash()`** as the original trampoline output when that output
+/// was a cold start. A warm-started output replays with `warm_started` false
+/// (D3, last rule below), so its replay hashes differently.
 ///
 /// # Reconstruction rules
 ///
@@ -2532,7 +2537,7 @@ pub(crate) fn elastic_result_parts_from_persisted(er: &ElasticResult) -> Elastic
         shell_channels: shell_channels_val,
         max_von_mises: er.max_von_mises,
         converged: er.converged,
-        iterations: i64::from(er.iterations),
+        iterations: er.iterations,
         warm_started: false,
         aposteriori,
     }
