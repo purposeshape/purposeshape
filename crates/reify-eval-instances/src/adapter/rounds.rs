@@ -308,12 +308,16 @@ mod tests {
     use reify_eval_source::{InstanceQuery, Unit};
     use reify_ir::Value;
 
-    use super::{Next, Rounds};
+    use super::{Next, Rounds, UnitEnd};
+    use crate::cause::Class;
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, WRITER};
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::step_map;
-    use crate::test_support::{argument_unit, compiled, forall_unit, member_step, member_unit};
+    use crate::structure_value::StructureValue;
+    use crate::test_support::{
+        argument_unit, compiled, forall_unit, in_entry, member_step, member_unit,
+    };
 
     /// The core ref of a read rooted at `binding`, through members `steps`.
     fn through(binding: &str, steps: &[&str]) -> Ref {
@@ -627,6 +631,42 @@ mod tests {
         let (end, needs) = driven(member_unit(&definitions, "A", "c"), |_| Answered::Absent);
         assert!(needs.is_empty(), "nothing is read: {needs:?}");
         assert_eq!(unsupplied(end), Unbuilt::StateTest);
+    }
+
+    /// D10(h) as ruled: an undefined parameter read back out of a value is
+    /// partial when the reading's cell made that value, and other when the
+    /// value flowed through another cell. A read of a cell carries, beside a
+    /// value the cell made, the class of the undefined parameters it was
+    /// made with. `d.t` itself is opening a value (#10652), so the field is
+    /// read here in a function the unit calls.
+    #[test]
+    fn a_value_read_beside_the_class_it_was_made_with_gives_that_class() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn thick(p : Plate) -> Length { p.t }\n\
+             structure def A { param d : Plate  let r = thick(d) <= 8mm }\n",
+        );
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, Value::Undef)
+            .into_value();
+        let class_of = |made_with: Option<Class>| {
+            let (end, needs) = driven(member_unit(&definitions, "A", "r"), |_| {
+                Answered::Value(plate.clone(), made_with)
+            });
+            assert_eq!(needs, [vec![own(&["d"])]]);
+            match end {
+                Next::Finished(UnitEnd {
+                    value: Value::Undef,
+                    undefined: Some(undefined),
+                    ..
+                }) => undefined.class(),
+                other => panic!("the unit finishes undefined, not {other:?}"),
+            }
+        };
+        assert_eq!(class_of(Some(Class::Partial)), Class::Partial);
+        assert_eq!(class_of(Some(Class::Other)), Class::Other);
+        assert_eq!(class_of(None), Class::Other);
     }
 
     #[test]
