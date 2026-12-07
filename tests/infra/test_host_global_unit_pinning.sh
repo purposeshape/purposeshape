@@ -687,6 +687,15 @@ _EXEC_SCCACHE="$(grep -E '^ExecStart=' "$GEN_UNITS/sccache.service" 2>/dev/null 
 assert "B4a: sccache.service ExecStart still resolves under \$HOME/.cargo/bin" \
     test "$_EXEC_SCCACHE" = "ExecStart=$GEN_HOME/.cargo/bin/sccache"
 
+# The unit's Environment= sets SCCACHE_START_SERVER/SCCACHE_NO_DAEMON for the
+# foreground server, and sccache rejects --stop-server while they are set; the
+# `-` prefix hides that, so a stray server would keep the port and crash-loop
+# the unit. The pre-step must therefore unset both before invoking sccache.
+_PRE_SCCACHE="$(grep -E '^ExecStartPre=' "$GEN_UNITS/sccache.service" 2>/dev/null | head -1 || true)"
+
+assert "B4b: sccache.service ExecStartPre stops a stray server with both foreground-server variables unset" \
+    test "$_PRE_SCCACHE" = "ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON $GEN_HOME/.cargo/bin/sccache --stop-server"
+
 echo ""
 echo "--- B5: static anti-over-fix pins on the real scripts/setup-dev.sh ---"
 
