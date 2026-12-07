@@ -9,14 +9,15 @@ use std::collections::{BTreeSet, HashMap};
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
 
-use crate::call_sites::iteration_order;
+use crate::call_sites::{Chain, iteration_order};
 use crate::{
-    ArgumentOrigin, CellRead, ChainOrder, EvalContext, Evaluated, MadeArgument, MakeRequest,
+    ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     PendingReader, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
-/// `let` of `Probe`.
+/// `let` of `Probe`. It is compiled with the stdlib, so that `map_or` and
+/// `map_err` are the calls of stdlib functions their intercepts evaluate.
 const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
@@ -41,6 +42,11 @@ structure def Probe {
     let applied = generate(2, |k| Plate(t: k * 1mm))
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
     let set_literal = set{Plate(t: 1mm), Plate(t: 2mm)}
+    let beside_map_or = [Plate(t: 1mm), map_or(some(2mm), Plate(t: 3mm), |v : Length| Plate(t: v))]
+    let two_map_ors = [map_or(some(1mm), Plate(t: 3mm), |v : Length| Plate(t: v)), map_or(some(2mm), Plate(t: 4mm), |v : Length| Plate(t: v))]
+    let mapped_err = map_err(Err { error: 2mm }, |e : Length| Plate(t: e))
+    let sampled = sample(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm), 2.0)
+    let sampled_gradient = sample(gradient(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm)), 2.0)
 }
 "#;
 
@@ -50,13 +56,13 @@ struct Compiled {
 }
 
 fn compiled() -> Compiled {
-    let parsed = reify_syntax::parse(SOURCE, reify_core::ModulePath::single("making"));
+    let parsed = reify_compiler::parse_with_stdlib(SOURCE, reify_core::ModulePath::single("making"));
     assert!(
         parsed.errors.is_empty(),
         "parse errors: {:?}",
         parsed.errors
     );
-    let module = reify_compiler::compile(&parsed);
+    let module = reify_compiler::compile_with_stdlib(&parsed);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -75,7 +81,7 @@ fn compiled() -> Compiled {
         .collect();
     Compiled {
         cells,
-        functions: module.functions.clone(),
+        functions: reify_test_support::prelude_backed_functions(&module),
     }
 }
 
@@ -111,8 +117,7 @@ fn mm(n: f64) -> Value {
 #[derive(Debug, Clone, PartialEq)]
 struct Asked {
     definition: String,
-    chain: Vec<u64>,
-    order: ChainOrder,
+    at: MadeAt,
     arguments: Vec<MadeArgument>,
 }
 
@@ -156,8 +161,19 @@ impl StubReader {
         self.asked.borrow().clone()
     }
 
+    /// The chains of the named makes, in the order asked.
     fn chains(&self) -> Vec<Vec<u64>> {
-        self.asked().into_iter().map(|a| a.chain).collect()
+        self.asked()
+            .into_iter()
+            .filter_map(|a| match a.at {
+                MadeAt::Chain(chain) => Some(chain),
+                MadeAt::InASetIteration | MadeAt::Unnumbered => None,
+            })
+            .collect()
+    }
+
+    fn places(&self) -> Vec<MadeAt> {
+        self.asked().into_iter().map(|a| a.at).collect()
     }
 }
 
@@ -172,8 +188,7 @@ impl PendingReader for StubReader {
     fn make(&self, request: &MakeRequest) -> CellRead {
         self.asked.borrow_mut().push(Asked {
             definition: request.definition.to_string(),
-            chain: request.chain.to_vec(),
-            order: request.order,
+            at: request.at.clone(),
             arguments: request.arguments.to_vec(),
         });
         if self.makes_not_here_yet {
@@ -223,8 +238,7 @@ fn a_constructor_asks_one_make_with_its_chain_definition_and_arguments() {
         reader.asked(),
         vec![Asked {
             definition: "Plate".to_string(),
-            chain: vec![0],
-            order: ChainOrder::Ordered,
+            at: MadeAt::Chain(vec![0]),
             arguments: vec![argument("t", mm(1.0), computed(&[], false))],
         }]
     );
@@ -287,8 +301,7 @@ fn a_function_entered_with_an_undefined_argument_makes_with_the_arguments_reads(
         reader.asked(),
         vec![Asked {
             definition: "Plate".to_string(),
-            chain: vec![0, 0],
-            order: ChainOrder::Ordered,
+            at: MadeAt::Chain(vec![0, 0]),
             arguments: vec![argument("t", Value::Undef, computed(&["x"], false))],
         }]
     );
@@ -345,12 +358,9 @@ fn a_quantifier_over_a_list_asks_one_chain_per_element_differing_in_the_index() 
     pending_eval(&compiled, "over_list", &reader);
     // The quantifier is site 0 of the tree and the constructor in its body
     // site 1.
-    assert_eq!(reader.chains(), vec![vec![0, 0, 1], vec![0, 1, 1]]);
-    assert!(
-        reader
-            .asked()
-            .iter()
-            .all(|a| a.order == ChainOrder::Ordered)
+    assert_eq!(
+        reader.places(),
+        vec![MadeAt::Chain(vec![0, 0, 1]), MadeAt::Chain(vec![0, 1, 1])]
     );
     let ts: Vec<Value> = reader
         .asked()
@@ -367,41 +377,61 @@ fn a_built_in_applying_a_lambda_asks_one_chain_per_application() {
     pending_eval(&compiled, "applied", &reader);
     // `generate` is site 0; each application's index follows it, then the
     // constructor, site 0 of the lambda body's own tree.
-    assert_eq!(reader.chains(), vec![vec![0, 0, 0], vec![0, 1, 0]]);
-    assert!(
-        reader
-            .asked()
-            .iter()
-            .all(|a| a.order == ChainOrder::Ordered)
+    assert_eq!(
+        reader.places(),
+        vec![MadeAt::Chain(vec![0, 0, 0]), MadeAt::Chain(vec![0, 1, 0])]
     );
 }
 
 // ── (7) Q-I11: no index into a set ──────────────────────────────────────────
 
 #[test]
-fn a_make_in_a_quantifier_over_a_set_is_flagged_through_a_set() {
+fn a_make_in_a_quantifier_over_a_set_is_asked_in_a_set_iteration() {
     let compiled = compiled();
     let reader = StubReader::new();
     pending_eval(&compiled, "over_set", &reader);
-    let asked = reader.asked();
-    assert_eq!(asked.len(), 2);
-    assert!(asked.iter().all(|a| a.order == ChainOrder::ThroughASet));
+    assert_eq!(
+        reader.places(),
+        vec![MadeAt::InASetIteration, MadeAt::InASetIteration]
+    );
+}
+
+/// A constructor in the lambda of `generate`, whose site iterates
+/// `iterated`, as the walk's chain places it.
+fn made_in_generate_over(compiled: &Compiled, iterated: Value) -> MadeAt {
+    let call = compiled.cell("applied");
+    let CompiledExprKind::FunctionCall { args, .. } = &call.kind else {
+        panic!("`applied` is a call of `generate`");
+    };
+    let CompiledExprKind::Lambda { body, .. } = &args[1].kind else {
+        panic!("`generate`'s second argument is a lambda");
+    };
+    let lambda = Value::Lambda {
+        params: vec![],
+        body: body.clone(),
+        captures: ValueMap::new(),
+    };
+    let chain = Chain::new();
+    chain.enter_tree(call);
+    chain.enter_site(call, Some(iteration_order(&[iterated, lambda])));
+    chain.enter_index(chain.next_application());
+    chain.enter_tree(body);
+    chain.of_call(body)
 }
 
 #[test]
-fn a_lambda_applying_built_in_given_a_set_iterates_through_a_set() {
-    let lambda = Value::Lambda {
-        params: vec![],
-        body: Box::new(CompiledExpr::literal(Value::Int(1), reify_core::Type::Int)),
-        captures: ValueMap::new(),
-    };
+fn a_lambda_applying_built_in_given_a_set_asks_in_a_set_iteration() {
+    let compiled = compiled();
     let set = Value::Set(Set::from([Value::Int(1), Value::Int(2)]));
     let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
     assert_eq!(
-        iteration_order(&[set, lambda.clone()]),
-        ChainOrder::ThroughASet
+        made_in_generate_over(&compiled, set),
+        MadeAt::InASetIteration
     );
-    assert_eq!(iteration_order(&[list, lambda]), ChainOrder::Ordered);
+    assert_eq!(
+        made_in_generate_over(&compiled, list),
+        MadeAt::Chain(vec![0, 0, 0])
+    );
 }
 
 #[test]
@@ -409,16 +439,73 @@ fn constructors_in_a_set_literal_are_numbered_in_source_order_and_not_flagged() 
     let compiled = compiled();
     let reader = StubReader::new();
     pending_eval(&compiled, "set_literal", &reader);
-    assert_eq!(reader.chains(), vec![vec![0], vec![1]]);
-    assert!(
-        reader
-            .asked()
-            .iter()
-            .all(|a| a.order == ChainOrder::Ordered)
+    assert_eq!(
+        reader.places(),
+        vec![MadeAt::Chain(vec![0]), MadeAt::Chain(vec![1])]
     );
 }
 
-// ── (8) the old engine's reader makes nothing new ───────────────────────────
+// ── (8) a lambda application gets a site and an index, or is unnumbered ────
+
+#[test]
+fn map_or_applies_its_lambda_at_index_zero_of_its_own_site() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "beside_map_or", &reader);
+    // The default is an argument, numbered in the cell's tree and evaluated
+    // outside `map_or`'s site; the lambda's constructor is site 0 of its own
+    // tree, at application 0 of `map_or`'s site 1.
+    assert_eq!(
+        reader.places(),
+        vec![
+            MadeAt::Chain(vec![0]),
+            MadeAt::Chain(vec![2]),
+            MadeAt::Chain(vec![1, 0, 0]),
+        ]
+    );
+}
+
+#[test]
+fn two_map_ors_make_at_their_own_sites_and_no_chain_repeats() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "two_map_ors", &reader);
+    let chains = reader.chains();
+    assert_eq!(
+        chains,
+        vec![vec![1], vec![0, 0, 0], vec![3], vec![2, 0, 0]]
+    );
+    assert_eq!(chains.iter().collect::<BTreeSet<_>>().len(), chains.len());
+}
+
+#[test]
+fn map_err_applies_its_lambda_at_index_zero_of_its_own_site() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "mapped_err", &reader);
+    // The subject `Err { error: 2mm }` is no site, so `map_err` is site 0.
+    assert_eq!(reader.places(), vec![MadeAt::Chain(vec![0, 0, 0])]);
+}
+
+#[test]
+fn a_field_lambda_applied_by_sample_makes_unnumbered() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "sampled", &reader);
+    assert_eq!(reader.places(), vec![MadeAt::Unnumbered]);
+}
+
+#[test]
+fn a_calculus_operator_applying_a_lambda_more_than_once_makes_unnumbered_each_time() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "sampled_gradient", &reader);
+    let places = reader.places();
+    assert!(places.len() > 1, "{places:?}");
+    assert!(places.iter().all(|at| *at == MadeAt::Unnumbered), "{places:?}");
+}
+
+// ── (9) the old engine's reader makes nothing new ───────────────────────────
 
 #[test]
 fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
@@ -426,15 +513,17 @@ fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
     let mut store = ValueMap::new();
     store.insert(probe("x"), mm(4.0));
     let ctx = EvalContext::new(&store, &compiled.functions);
-    for member in ["one", "wrapped", "two"] {
+    for member in ["one", "wrapped", "two", "beside_map_or"] {
         let value = eval_expr(compiled.cell(member), &ctx);
-        let first = match &value {
-            Value::List(items) => items[0].clone(),
-            other => other.clone(),
+        let built = match &value {
+            Value::List(items) => items.clone(),
+            other => vec![other.clone()],
         };
-        let Value::StructureInstance(instance) = &first else {
-            panic!("{member} gave {value:?}, not a structure value");
-        };
-        assert_eq!(instance.type_name, "Plate", "{member}");
+        for item in built {
+            let Value::StructureInstance(instance) = &item else {
+                panic!("{member} gave {value:?}, not structure values");
+            };
+            assert_eq!(instance.type_name, "Plate", "{member}");
+        }
     }
 }
