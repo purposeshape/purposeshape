@@ -99,6 +99,9 @@ enum class StepReadStatus : ::std::uint8_t;
 /// Returned by `body_shape_kind`; defined by the cxx bridge (ffi.rs).
 /// Declared opaquely for the same reason as `StepGuardFault`.
 enum class FfiShapeKind : ::std::uint8_t;
+/// Taken by `raise_fault_for_test`; defined by the cxx bridge (ffi.rs).
+/// Declared opaquely for the same reason as `StepGuardFault`.
+enum class FfiFaultInjection : ::std::uint8_t;
 /// Returned by `step_document_tree`; defined by the cxx bridge (ffi.rs).
 struct StepTreeRecords;
 /// Returned by the four `*_op_history_records` accessors; defined by the cxx bridge
@@ -1024,7 +1027,7 @@ double query_volume(const OcctShape& shape);
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
 /// to the same `compute_volume_arm` helper, so the returned `volume` is
 /// bit-identical to `query_volume(shape)` and the two can never disagree about
-/// which arm ran. Throws std::runtime_error on null/empty topology.
+/// which arm ran. Null/empty topology fails with a Contract fault.
 VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
@@ -1139,7 +1142,7 @@ Point3 vertex_point(const OcctShape& shape);
 /// queries (returns `true` only when `dist.Value()` is exactly 0).
 ///
 /// **Tolerance precondition:** `tolerance` must be a non-negative finite value.
-/// Negative or NaN values cause an immediate `std::runtime_error` rather than
+/// Negative or NaN values fail with a Contract fault rather than
 /// silently returning misleading results (negative → always `false` since
 /// `dist.Value() >= 0`; NaN → always `false` via IEEE 754).
 ///
@@ -1159,7 +1162,7 @@ bool point_on_shape(const OcctShape& shape, double px, double py, double pz, dou
 /// PRD §8.1 (KGQ-β).
 ///
 /// **Tolerance precondition:** `tolerance` must be a non-negative finite `double`.
-/// Negative or NaN values cause the implementation to throw `std::runtime_error`.
+/// Negative or NaN values fail with a Contract fault.
 bool contains_solid(const OcctShape& shape, double px, double py, double pz, double tolerance);
 
 /// Test whether two shapes are geometrically equivalent within `tolerance`
@@ -1177,8 +1180,8 @@ bool contains_solid(const OcctShape& shape, double px, double py, double pz, dou
 ///       require every `|p_a − p_b| < tolerance`.
 ///
 /// **Tolerance precondition:** `tolerance` must be a *strictly positive* finite
-/// `double`.  Zero, negative, or non-finite values cause the implementation to
-/// throw `std::runtime_error`.  (A zero tolerance makes `tol_sq = 0` so the
+/// `double`.  Zero, negative, or non-finite values fail with a Contract fault.
+/// (A zero tolerance makes `tol_sq = 0` so the
 /// `>= tol_sq` comparison is always true — even identical shapes return `false`.)
 ///
 /// Powers the v0.1 stdlib `geo_equiv(a, b, tol) -> Bool` (PRD §9 KGQ-δ).
@@ -1193,7 +1196,8 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 /// Off-diagonal pairs `(i,j)` and `(j,i)` are averaged so the returned
 /// tensor is bit-exactly symmetric (`I_ij == I_ji`).  A relative-tolerance
 /// check (1e-9 relative + 1e-12 absolute floor) guards against gross asymmetry
-/// from a future OCCT regression or a corrupted shape.
+/// from a future OCCT regression or a corrupted shape; a breach fails with a
+/// Contract fault.
 InertiaTensor3x3 query_inertia_tensor(const OcctShape& shape, double density);
 
 /// Return the number of times each topology-map cache slot has been built for
@@ -1207,7 +1211,7 @@ TopologyCacheBuildCounts topology_cache_build_counts(const OcctShape& shape);
 /// `TopExp::MapShapes(..., TopAbs_FACE, ...)` order — a 0-based view of the
 /// 1-based `TopTools_IndexedMapOfShape`, deduplicated by `TopoDS_Shape::IsSame`.
 /// Excludes the queried face itself; deduplicated; returned in ascending order.
-/// Throws std::runtime_error if `face_index` is out of range.
+/// Fails with a Contract fault if `face_index` is out of range.
 rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index);
 
 /// Return the 0-based global indices of edges shared between the faces at
@@ -1216,8 +1220,8 @@ rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index);
 /// `TopExp::MapShapes(..., TopAbs_EDGE, ...)` order — a 0-based view of the
 /// 1-based `TopTools_IndexedMapOfShape`, deduplicated by `TopoDS_Shape::IsSame`.
 /// Returns an empty vector if `face_a_index == face_b_index`. Deduplicated;
-/// returned in ascending order. Throws std::runtime_error if either index is
-/// out of range.
+/// returned in ascending order. Fails with a Contract fault if either index
+/// is out of range.
 rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, uint32_t face_b_index);
 
 /// Return the 0-based global indices of faces that own the edge at `edge_index`
@@ -1229,7 +1233,7 @@ rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, 
 /// edge has exactly two ancestor faces, but the kernel does not enforce this —
 /// a degenerate or seam edge may surface 1 (e.g. a closed cylinder seam) or
 /// > 2 (non-manifold).
-/// Throws std::runtime_error if `edge_index` is out of range.
+/// Fails with a Contract fault if `edge_index` is out of range.
 rust::Vec<uint32_t> ancestor_faces_of_edge(const OcctShape& shape, uint32_t edge_index);
 
 /// Return the unique edges of `shape` as an OcctShapeVec, in canonical
@@ -1575,6 +1579,10 @@ std::unique_ptr<OcctShape> make_compsolid_for_test();
 /// inertia_tensor); such a shape cannot be constructed from Rust because
 /// `OcctShape` is opaque. Default construction cannot throw.
 std::unique_ptr<OcctShape> make_null_shape_for_test();
+
+/// Always throws the fault `injection` names (documented on the enum in
+/// ffi.rs), to drive each arm of the fault envelope from a real C++ throw.
+void raise_fault_for_test(FfiFaultInjection injection);
 
 /// `body_shape_kind`'s TopAbs switch on a raw `TopAbs_ShapeEnum` ordinal, the
 /// only way to reach its `TopAbs_SHAPE` arm; throws on any non-TopAbs value.

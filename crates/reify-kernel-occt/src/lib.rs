@@ -47,6 +47,8 @@ mod ffi;
 #[cfg(all(test, has_occt))]
 mod ffi_contract_tests;
 #[cfg(has_occt)]
+mod ffi_fault;
+#[cfg(has_occt)]
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -202,6 +204,8 @@ mod handle;
 pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 #[cfg(has_occt)]
 mod shape_store;
+#[cfg(has_occt)]
+use ffi_fault::FfiFault;
 #[cfg(has_occt)]
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 #[cfg(has_occt)]
@@ -1317,6 +1321,7 @@ impl OcctKernel {
                 // process-global schema into this one. AP214 never falls back,
                 // so `ap242_fell_back` is unread here.
                 let result = ffi::ffi::export_step(shape, StepSchema::default().as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1366,6 +1371,7 @@ impl OcctKernel {
         match format {
             ExportFormat::Step => {
                 let result = ffi::ffi::export_step(shape, options.step_schema.as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1422,6 +1428,7 @@ impl OcctKernel {
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
         let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         topological_weld::tessellated_body(raw)
     }
