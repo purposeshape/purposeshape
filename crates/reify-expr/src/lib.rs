@@ -1950,11 +1950,9 @@ fn eval_compiled_function_with_values(
         scope.insert(ValueCellId::new(&func.name, param_name), arg_val.clone());
     }
     for (binding_name, binding_expr) in &func.body.let_bindings {
-        let val = {
-            let frame = ctx.scope.sealed_frame(&scope);
-            eval_expr(binding_expr, &ctx.with_frame(&frame))
-        };
-        scope.insert(ValueCellId::new(&func.name, binding_name), val);
+        let local = ValueCellId::new(&func.name, binding_name);
+        let val = making::function_local(&local, binding_expr, &scope, ctx);
+        scope.insert(local, val);
     }
     let frame = ctx.scope.sealed_frame(&scope);
     eval_expr(&func.body.result_expr, &ctx.with_frame(&frame))
@@ -2003,7 +2001,7 @@ fn eval_user_function_call(
     // these result_types selects the same overload the compiler chose.
     let func = match find_matching_compiled_function(ctx.functions, function_name, args) {
         Some(f) => f,
-        None => return Value::Undef, // no matching function
+        None => return making::function_not_reached(function_name, ctx),
     };
 
     // `@optimized` compute-dispatch hook (task #4880). See

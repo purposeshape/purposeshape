@@ -482,6 +482,10 @@ impl PendingReader for RoundStore {
     fn make(&self, request: &MakeRequest) -> CellRead {
         panic!("no expression of this file constructs an instance: {request:?}")
     }
+
+    fn function_not_reached(&self, function: &str) -> CellRead {
+        panic!("no expression of this file calls a function: {function}")
+    }
 }
 
 #[test]

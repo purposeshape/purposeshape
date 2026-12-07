@@ -40,6 +40,10 @@ impl PendingReader for StubStore {
             CellRead::Here(Value::Undef)
         }
     }
+
+    fn function_not_reached(&self, function: &str) -> CellRead {
+        panic!("this file calls reached functions only: {function}")
+    }
 }
 
 /// `x = 5` and `u = Undef` here, `p` not here yet.

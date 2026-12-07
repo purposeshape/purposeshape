@@ -22,6 +22,7 @@ const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
 fn mk(t : Length) -> Plate { Plate(t: t) }
+fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
 structure def Probe {
     param x : Length
     param p : Length
@@ -36,6 +37,7 @@ structure def Probe {
     let in_some = Holder(ts: [], o: some(p))
     let wrapped = mk(x)
     let wrapped_failed = mk(10mm / z)
+    let wrapped_through_let = mk_let(x)
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
     let over_list = exists e in [1, 2]: Plate(t: e * 1mm).t >= 0mm
@@ -198,6 +200,10 @@ impl PendingReader for StubReader {
             CellRead::Here(self.made.clone())
         }
     }
+
+    fn function_not_reached(&self, function: &str) -> CellRead {
+        panic!("every function this file calls is in its table: {function}")
+    }
 }
 
 /// `member`'s expression under the new entry, with `SOURCE`'s functions and
@@ -298,6 +304,21 @@ fn a_function_entered_with_an_undefined_argument_makes_with_the_arguments_reads(
     let compiled = compiled();
     let reader = StubReader::new().with("x", Value::Undef);
     pending_eval(&compiled, "wrapped", &reader);
+    assert_eq!(
+        reader.asked(),
+        vec![Asked {
+            definition: "Plate".to_string(),
+            at: MadeAt::Chain(vec![0, 0]),
+            arguments: vec![argument("t", Value::Undef, computed(&["x"], false))],
+        }]
+    );
+}
+
+#[test]
+fn a_function_passing_its_parameter_through_a_let_makes_with_the_arguments_reads() {
+    let compiled = compiled();
+    let reader = StubReader::new().with("x", Value::Undef);
+    pending_eval(&compiled, "wrapped_through_let", &reader);
     assert_eq!(
         reader.asked(),
         vec![Asked {

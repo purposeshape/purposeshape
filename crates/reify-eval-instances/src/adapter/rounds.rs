@@ -465,6 +465,25 @@ mod tests {
         assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
     }
 
+    /// A lambda made by one cell and applied by another calls a function
+    /// only the first cell's unit reaches: the rounds end unsupplied naming
+    /// it, not a defined list of undefined elements.
+    #[test]
+    fn a_lambda_calling_a_function_its_applying_unit_does_not_reach_ends_unsupplied() {
+        let definitions = compiled(
+            "fn helper(i : Int) -> Length { i * 1mm }\n\
+             structure def A { let f = |i : Int| helper(i)  let ps = generate(2, f) }\n",
+        );
+        let lambda = match Rounds::new(member_unit(&definitions, "A", "f")).next() {
+            Next::Finished(result) => result.value,
+            other => panic!("`f` has no reads and finishes at once, not {other:?}"),
+        };
+        let (end, _) = driven(member_unit(&definitions, "A", "ps"), |_| {
+            Answered::Value(lambda.clone(), None)
+        });
+        assert_eq!(unsupplied(end), Unbuilt::UnreachedFunction);
+    }
+
     #[test]
     fn both_operands_of_or_are_needed_in_one_batch() {
         let definitions = compiled(P);

@@ -5,8 +5,9 @@
 //! literal `undef`, and whether an operation failed on defined inputs, and
 //! the instances adapter reads a class from that.
 //!
-//! A function parameter keeps the origin of the argument it was bound to:
-//! the walk notes each read of a binder, and a parameter's read brings its
+//! A function parameter keeps the origin of the argument it was bound to,
+//! and a `let` local of a function body the origin of its binding: the walk
+//! notes each read of a binder, and a parameter's or local's read brings its
 //! origin along. A lambda's and a quantifier's binders carry none.
 
 use std::cell::RefCell;
@@ -89,6 +90,14 @@ impl Origins {
     pub(crate) fn binder_read(&self, id: &ValueCellId) {
         if let Some(origin) = self.parameter_origin(id) {
             self.log.borrow_mut().push(Logged::Parameter(origin));
+        }
+    }
+
+    /// Keep `origin` as that of the `let` local `id` of the innermost
+    /// function, which a read of it then brings along as a parameter's.
+    pub(crate) fn bind_local(&self, id: ValueCellId, origin: ArgumentOrigin) {
+        if let Some(innermost) = self.parameters.borrow_mut().last_mut() {
+            innermost.insert(id, origin);
         }
     }
 

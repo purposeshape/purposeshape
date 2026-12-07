@@ -42,6 +42,12 @@ pub trait PendingReader {
     /// The answer for the instance `request` asks to make: the made
     /// instance's value, or not here yet while it has none.
     fn make(&self, request: &MakeRequest) -> CellRead;
+
+    /// The answer for a call of the function written in source named
+    /// `function` that the unit's function table does not hold: a lambda
+    /// another cell made calls it. The walk cannot evaluate the call; a
+    /// store that answers not here yet refuses it.
+    fn function_not_reached(&self, function: &str) -> CellRead;
 }
 
 /// What the walk asks its store to make at one constructor call.
@@ -136,6 +142,11 @@ impl<'r> RoundReader<'r> {
     /// `Value::Undef` and is counted, as a read is.
     pub(crate) fn make(&self, request: &MakeRequest) -> Value {
         self.answer(self.store.make(request))
+    }
+
+    /// The value of a call of `function`, which the unit does not reach.
+    pub(crate) fn function_not_reached(&self, function: &str) -> Value {
+        self.answer(self.store.function_not_reached(function))
     }
 
     fn answer(&self, read: CellRead) -> Value {

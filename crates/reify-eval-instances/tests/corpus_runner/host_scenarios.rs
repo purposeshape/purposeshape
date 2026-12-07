@@ -1007,7 +1007,8 @@ fn scenario_h4() {
     // The first again through a made instance (κ₂, #10651): `u` is a root's
     // parameter with no value, made into `Plate`'s `t` inline (`c`) and
     // through a function (`d`, D10(d): the parameter keeps its argument's
-    // class); and `lit()` makes `Plate(t: undef)` in its body (`e`), whose
+    // class; `g`, through a function passing it through a `let`, whose local
+    // keeps its binding's origin); and `lit()` makes `Plate(t: undef)` in its body (`e`), whose
     // literal `undef` the verdict on arguments does not count, as inline.
     // A parameter bound to the literal is reify-expr's to pin (its making
     // tests, `mk(undef)` built by hand): the compile refuses `mk(undef)`,
@@ -1016,8 +1017,9 @@ fn scenario_h4() {
     let through_made_instance = answers(
         "structure def Plate { param t : Length  constraint t >= 3mm }
          fn mk(t : Length) -> Plate { Plate(t: t) }
+         fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
          fn lit() -> Plate { Plate(t: undef) }
-         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)  let e = lit() }
+         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)  let e = lit()  let g = mk_let(u) }
 ",
         "Top",
         &MemberKinds::built(),
@@ -1028,6 +1030,8 @@ fn scenario_h4() {
             "Top.d/made[0,0]/arguments",
             "Top.e/made[0,0]/arguments",
             "Top.e/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/arguments",
         ],
     );
     assert_eq!(
@@ -1038,6 +1042,8 @@ fn scenario_h4() {
             undetermined(Class::Partial),
             undetermined(Class::Partial),
             HostAnswer::Verdict(VerdictAnswer::Satisfied),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
             undetermined(Class::Partial),
         ],
         "a root's parameter with no value, made into an instance's argument inline or \

@@ -18,7 +18,7 @@
 //! builds its value as it always has.
 
 use reify_core::ValueCellId;
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap};
 
 use crate::argument_origin::ArgumentOrigin;
 use crate::call_sites::{ChainOrder, iteration_order};
@@ -49,12 +49,11 @@ pub(crate) fn make_instance(ctor: &CompiledExpr, ctx: &EvalContext) -> Value {
     let arguments: Vec<MadeArgument> = ordered_args
         .iter()
         .map(|(parameter, argument)| {
-            let mark = round.origins.mark(ctx.undef_causes);
-            let value = eval_expr(argument, ctx);
+            let (value, origin) = evaluated_with_origin(argument, round, ctx);
             MadeArgument {
                 parameter: parameter.clone(),
                 value,
-                origin: round.origins.since(mark, argument, ctx.undef_causes),
+                origin,
             }
         })
         .collect();
@@ -79,11 +78,7 @@ pub(crate) fn evaluate_arguments(args: &[CompiledExpr], ctx: &EvalContext) -> Ve
     let round = round(ctx).expect("origins are taken under the new engine's reader only");
     let (values, origins): (Vec<Value>, Vec<ArgumentOrigin>) = args
         .iter()
-        .map(|argument| {
-            let mark = round.origins.mark(ctx.undef_causes);
-            let value = eval_expr(argument, ctx);
-            (value, round.origins.since(mark, argument, ctx.undef_causes))
-        })
+        .map(|argument| evaluated_with_origin(argument, round, ctx))
         .unzip();
     round.origins.keep_call_arguments(origins);
     values
@@ -104,6 +99,13 @@ pub(crate) fn in_function_body(
     let round =
         round(ctx).expect("a function body is entered so under the new engine's reader only");
     let origins = round.origins.take_call_arguments();
+    assert_eq!(
+        origins.len(),
+        args.len(),
+        "the origins kept for a call of `{}` are not its arguments': nothing may be \
+         evaluated between `evaluate_arguments` and `in_function_body`",
+        function.name
+    );
     let parameters = function
         .params
         .iter()
@@ -118,6 +120,53 @@ pub(crate) fn in_function_body(
     round.chain.leave_tree();
     round.chain.leave_link();
     value
+}
+
+/// `expression`'s value and origin (`crate::argument_origin`).
+#[inline(never)]
+fn evaluated_with_origin(
+    expression: &CompiledExpr,
+    round: &RoundReader<'_>,
+    ctx: &EvalContext,
+) -> (Value, ArgumentOrigin) {
+    let mark = round.origins.mark(ctx.undef_causes);
+    let value = eval_expr(expression, ctx);
+    let origin = round.origins.since(mark, expression, ctx.undef_causes);
+    (value, origin)
+}
+
+/// The value of the `let` local `local` of a function body, `binding` read
+/// in the body's `scope` so far. Under the new engine's reader the local
+/// keeps its binding's origin, as a parameter keeps its argument's, so a
+/// call wrapped in a function whose body passes a parameter through a `let`
+/// answers as the call written inline (decision D10(d)).
+#[inline(never)]
+pub(crate) fn function_local(
+    local: &ValueCellId,
+    binding: &CompiledExpr,
+    scope: &ValueMap,
+    ctx: &EvalContext,
+) -> Value {
+    let frame = ctx.scope.sealed_frame(scope);
+    let ctx = &ctx.with_frame(&frame);
+    let Some(round) = round(ctx) else {
+        return eval_expr(binding, ctx);
+    };
+    let (value, origin) = evaluated_with_origin(binding, round, ctx);
+    round.origins.bind_local(local.clone(), origin);
+    value
+}
+
+/// A call of the function written in source `function` that the unit's
+/// function table does not hold. Under the old engine's reader it has no
+/// value; under the new engine's the store refuses it, since the walk
+/// cannot evaluate it.
+#[inline(never)]
+pub(crate) fn function_not_reached(function: &str, ctx: &EvalContext) -> Value {
+    match round(ctx) {
+        Some(round) => round.function_not_reached(function),
+        None => Value::Undef,
+    }
 }
 
 /// Enter the iterating site `site` over `iterated`: a quantifier over its

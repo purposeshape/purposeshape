@@ -120,4 +120,8 @@ pub enum Unbuilt {
     /// in a function body a built-in evaluates itself, as `solve_load_cases`
     /// does (#11382).
     UnnumberedMake,
+    /// A call of a function written in source that the unit's function
+    /// table does not hold: the body of a lambda another cell made calls a
+    /// function only that cell's unit reaches.
+    UnreachedFunction,
 }

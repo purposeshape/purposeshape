@@ -140,6 +140,14 @@ impl PendingReader for Reader<'_> {
         }
         CellRead::NotHereYet
     }
+
+    fn function_not_reached(&self, _function: &str) -> CellRead {
+        self.asked
+            .borrow_mut()
+            .unbuilt
+            .get_or_insert(Unbuilt::UnreachedFunction);
+        CellRead::NotHereYet
+    }
 }
 
 /// The core ref `reference` reads: its root's binding, then one core step
