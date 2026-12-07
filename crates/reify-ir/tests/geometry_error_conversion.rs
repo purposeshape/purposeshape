@@ -130,10 +130,24 @@ fn assert_kernel_failure_display_is_detail_not_op(rendered: String) {
     );
 }
 
-fn assert_corrupt_handle_display_names_the_handle(rendered: String) {
+fn assert_contract_violation_display_carries_detail(rendered: String) {
+    assert!(
+        rendered.contains(SWEEP_DETAIL),
+        "Display must carry the detail: {rendered}"
+    );
+}
+
+fn assert_corrupt_handle_display_names_the_handle_not_as_unknown(
+    rendered: String,
+    unknown_handle_rendered: String,
+) {
     assert!(
         rendered.contains(&format!("{:?}", GeometryHandleId(3))),
         "Display must name the handle: {rendered}"
+    );
+    assert_ne!(
+        rendered, unknown_handle_rendered,
+        "a corrupt handle must not read as an unknown one"
     );
 }
 
@@ -167,7 +181,21 @@ fn query_error_from_kernel_failure_keeps_op_and_detail() {
 #[test]
 fn query_error_kernel_failure_display_is_detail_not_op() {
     assert_kernel_failure_display_is_detail_not_op(QueryError::from(kernel_failure()).to_string());
-    assert_corrupt_handle_display_names_the_handle(QueryError::from(corrupt_handle()).to_string());
+}
+
+#[test]
+fn query_error_contract_violation_display_carries_detail() {
+    assert_contract_violation_display_carries_detail(
+        QueryError::from(contract_violation()).to_string(),
+    );
+}
+
+#[test]
+fn query_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
+    assert_corrupt_handle_display_names_the_handle_not_as_unknown(
+        QueryError::from(corrupt_handle()).to_string(),
+        QueryError::InvalidHandle(GeometryHandleId(3)).to_string(),
+    );
 }
 
 #[test]
@@ -200,7 +228,21 @@ fn export_error_from_kernel_failure_keeps_op_and_detail() {
 #[test]
 fn export_error_kernel_failure_display_is_detail_not_op() {
     assert_kernel_failure_display_is_detail_not_op(ExportError::from(kernel_failure()).to_string());
-    assert_corrupt_handle_display_names_the_handle(ExportError::from(corrupt_handle()).to_string());
+}
+
+#[test]
+fn export_error_contract_violation_display_carries_detail() {
+    assert_contract_violation_display_carries_detail(
+        ExportError::from(contract_violation()).to_string(),
+    );
+}
+
+#[test]
+fn export_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
+    assert_corrupt_handle_display_names_the_handle_not_as_unknown(
+        ExportError::from(corrupt_handle()).to_string(),
+        ExportError::InvalidHandle(GeometryHandleId(3)).to_string(),
+    );
 }
 
 #[test]
@@ -233,5 +275,19 @@ fn tess_error_from_kernel_failure_keeps_op_and_detail() {
 #[test]
 fn tess_error_kernel_failure_display_is_detail_not_op() {
     assert_kernel_failure_display_is_detail_not_op(TessError::from(kernel_failure()).to_string());
-    assert_corrupt_handle_display_names_the_handle(TessError::from(corrupt_handle()).to_string());
+}
+
+#[test]
+fn tess_error_contract_violation_display_carries_detail() {
+    assert_contract_violation_display_carries_detail(
+        TessError::from(contract_violation()).to_string(),
+    );
+}
+
+#[test]
+fn tess_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
+    assert_corrupt_handle_display_names_the_handle_not_as_unknown(
+        TessError::from(corrupt_handle()).to_string(),
+        TessError::InvalidHandle(GeometryHandleId(3)).to_string(),
+    );
 }
