@@ -43,25 +43,57 @@ pub struct Mesh {
 // `validate` — OCCT's per-face-block tessellation output
 // (`occt_wrapper.cpp:5847`) is unwelded by design and still fully valid.
 
-/// A [`Mesh`] that has passed [`Mesh::validate`] — a proof-carrying newtype
-/// witnessing that the wrapped mesh satisfies every producer obligation of
-/// the mesh contract (finite, index-valid, non-degenerate, closed, and
-/// consistently wound on its position-welded quotient topology).
+/// A [`Mesh`] admitted through the mesh contract, carrying what its mint
+/// computed: the [`MeshInvariant::NonDegenerate`] `tol` it was checked
+/// under, the position weld its Closed/ConsistentWinding obligations ran
+/// on, and the waiver, if any, its posture granted.
 ///
-/// Minted only by [`Mesh::validate`]; there is no public constructor, so
-/// holding a `ValidatedMesh` is itself evidence the checks ran and passed.
+/// Minted only by [`Mesh::into_validated`]; there is no public constructor,
+/// so holding a `ValidatedMesh` is itself evidence the checks ran. Every
+/// witness satisfies Finite and IndexValid. One minted under
+/// [`MeshContractMode::Enforce`] satisfies every obligation and has no
+/// [`Self::waiver`]; one minted under [`MeshContractMode::Warn`] may carry a
+/// waived NonDegenerate, Closed or ConsistentWinding violation.
 #[derive(Debug, Clone)]
-pub struct ValidatedMesh(Mesh);
+pub struct ValidatedMesh {
+    mesh: Mesh,
+    tol: f64,
+    weld: (Vec<[f32; 3]>, WeldRemap),
+    waiver: Option<MeshContractViolation>,
+}
 
 impl ValidatedMesh {
     /// Borrow the validated mesh.
     pub fn mesh(&self) -> &Mesh {
-        &self.0
+        &self.mesh
     }
 
     /// Consume the wrapper and recover the plain [`Mesh`].
     pub fn into_inner(self) -> Mesh {
-        self.0
+        self.mesh
+    }
+
+    /// The [`MeshInvariant::NonDegenerate`] twice-area epsilon the mesh was
+    /// checked under.
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    /// The mint's position weld, [`Mesh::weld_remap`] of this mesh: the
+    /// canonical positions and the raw-to-canonical remap.
+    pub fn welded(&self) -> (&[[f32; 3]], &WeldRemap) {
+        (&self.weld.0, &self.weld.1)
+    }
+
+    /// [`Mesh::weldedness`] of this mesh, read from the stored weld.
+    pub fn weldedness(&self) -> WeldednessReport {
+        WeldednessReport::from_counts(self.weld.1.as_slice().len(), self.weld.0.len())
+    }
+
+    /// The violation the minting posture waived, or `None` when the mesh
+    /// satisfied every obligation.
+    pub fn waiver(&self) -> Option<&MeshContractViolation> {
+        self.waiver.as_ref()
     }
 }
 
@@ -111,6 +143,18 @@ pub struct WeldednessReport {
     pub weld_merged_verts: usize,
 }
 
+impl WeldednessReport {
+    /// The report for a weld that collapsed `raw_vertex_count` raw
+    /// vertices to `canonical_vertex_count` canonical positions.
+    fn from_counts(raw_vertex_count: usize, canonical_vertex_count: usize) -> Self {
+        let weld_merged_verts = raw_vertex_count.saturating_sub(canonical_vertex_count);
+        WeldednessReport {
+            raw_welded: weld_merged_verts == 0,
+            weld_merged_verts,
+        }
+    }
+}
+
 /// A single producer obligation checked by [`Mesh::validate`]. See
 /// `docs/prds/kernel-seam-contracts.md` §2 for the full obligation ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +175,21 @@ pub enum MeshInvariant {
     /// On the position-welded quotient topology, no directed edge appears
     /// twice in the same direction (consistent, orientable winding).
     ConsistentWinding,
+}
+
+impl MeshInvariant {
+    /// Whether a [`MeshContractMode::Warn`] posture may waive a violation
+    /// of this obligation (ruling R3). Finite and IndexValid never are:
+    /// OpenVDB and gmsh read meshes in C++, so a non-finite coordinate or a
+    /// malformed buffer is unsafe whatever the posture.
+    fn is_waivable(self) -> bool {
+        match self {
+            MeshInvariant::Finite | MeshInvariant::IndexValid => false,
+            MeshInvariant::NonDegenerate
+            | MeshInvariant::Closed
+            | MeshInvariant::ConsistentWinding => true,
+        }
+    }
 }
 
 /// Per-category offender counts populated by [`Mesh::validate`]. Only the
@@ -197,14 +256,19 @@ pub struct MeshContractViolation {
     pub witness: MeshWitness,
 }
 
-/// Enforcement posture for the mesh contract (INV-GEO-1) at the kernel
-/// seam wiring sites (task #5105 δ).
+/// Enforcement posture for the mesh contract (INV-GEO-1): which violations
+/// [`Mesh::into_validated`] may waive, and how the kernel seam wiring sites
+/// (task #5105 δ) treat a violation.
 ///
-/// After the δ rollout flip, [`MeshContractMode::Enforce`] is the default:
-/// a mesh failing [`Mesh::validate`] aborts the operation with a structured
-/// `GeometryError::MeshContractViolation`. `REIFY_MESH_CONTRACT=warn` is the
-/// break-glass escape hatch that downgrades a violation to a diagnostic and
-/// lets the mesh through.
+/// [`MeshContractMode::Enforce`] is the default and waives nothing: a
+/// violating mesh is refused, and at a wiring site the operation aborts
+/// with a structured `GeometryError::MeshContractViolation`.
+/// `REIFY_MESH_CONTRACT=warn` selects [`MeshContractMode::Warn`], the
+/// break-glass escape hatch: a NonDegenerate, Closed or ConsistentWinding
+/// violation is downgraded to a diagnostic and the mesh goes through, the
+/// minted [`ValidatedMesh`] carrying the violation as its waiver. Finite
+/// and IndexValid are never waived (ruling R3 of
+/// `docs/prds/v0_6/kernel-interface-typed-seam.md`).
 ///
 /// Lives in `reify-ir` — the only crate both wiring sites can share (site 1
 /// is in `reify-eval`, site 2 in `reify-kernel-manifold`, whose dependency on
@@ -213,8 +277,8 @@ pub struct MeshContractViolation {
 /// stays clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshContractMode {
-    /// Break-glass: report a violation (diagnostic / log) but let the mesh
-    /// through (`REIFY_MESH_CONTRACT=warn`).
+    /// Break-glass: report a semantic violation (diagnostic / log) but let
+    /// the mesh through (`REIFY_MESH_CONTRACT=warn`).
     Warn,
     /// Fail closed: a violation aborts the operation with a structured
     /// `GeometryError::MeshContractViolation`. The default.
@@ -261,6 +325,13 @@ impl MeshContractMode {
     /// indirectly by the site-1/site-2 integration tests.
     pub fn from_env() -> Self {
         Self::from_env_value(std::env::var(Self::ENV_VAR).ok().as_deref())
+    }
+
+    /// Whether this posture lets [`Mesh::into_validated`] mint over a
+    /// violation of `invariant`: only [`MeshContractMode::Warn`] does, and
+    /// only for an obligation [`MeshInvariant::is_waivable`] admits.
+    fn waives(self, invariant: MeshInvariant) -> bool {
+        self == MeshContractMode::Warn && invariant.is_waivable()
     }
 }
 
@@ -331,17 +402,12 @@ impl Mesh {
     /// welding is deferred.
     pub fn weldedness(&self, _tol: f64) -> WeldednessReport {
         let (canon_verts, _) = self.weld_positions();
-        let raw_len = self.vertices.len() / 3;
-        let weld_merged_verts = raw_len.saturating_sub(canon_verts.len());
-        WeldednessReport {
-            raw_welded: weld_merged_verts == 0,
-            weld_merged_verts,
-        }
+        WeldednessReport::from_counts(self.vertices.len() / 3, canon_verts.len())
     }
 
     /// The obligation sequence behind every contract entry point, in
     /// priority order: each obligation may assume every one before it held.
-    /// See [`Self::validate`] for the full mesh contract.
+    /// See [`Self::into_validated`] for the full mesh contract.
     ///
     /// `welded` is this mesh's position-weld remap (the second element of
     /// [`Self::weld_positions`]); precondition:
@@ -354,47 +420,52 @@ impl Mesh {
         check_closed_and_consistently_wound(self, welded)
     }
 
-    /// Check every producer obligation of the mesh contract and, on success,
-    /// mint a [`ValidatedMesh`] witnessing it. See
-    /// `docs/prds/kernel-seam-contracts.md` §2/§3 for the full contract;
-    /// real rustdoc naming each obligation lives on
+    /// Cloning, posture-free sibling of [`Self::into_validated`]: mints a
+    /// witness of a clone of `self` under [`MeshContractMode::Enforce`].
+    pub fn validate(&self, tol: f64) -> Result<ValidatedMesh, MeshContractViolation> {
+        self.clone()
+            .into_validated(tol, MeshContractMode::Enforce)
+            .map_err(|refused| refused.1)
+    }
+
+    /// The mesh contract's only mint: check every producer obligation and
+    /// move `self` into a [`ValidatedMesh`] carrying `tol`, the weld and any
+    /// waiver. See `docs/prds/kernel-seam-contracts.md` §2/§3 for the full
+    /// contract; real rustdoc naming each obligation lives on
     /// [`GeometryKernel::tessellate`] and [`GeometryKernel::ingest_mesh`].
     ///
     /// `tol` is the [`MeshInvariant::NonDegenerate`] twice-area epsilon (a
     /// length-scale value; a triangle is degenerate when the magnitude of
     /// its `(b-a) × (c-a)` cross product is `<= tol * tol`). It does NOT
-    /// affect [`Mesh::weld_positions`], which is always bit-exact.
+    /// affect the weld, which is always bit-exact.
     ///
-    /// Clones `self` to mint the witness — this sits on the kernel
-    /// tessellation/ingest hot path, so if the caller doesn't need the
-    /// original `Mesh` back after a successful check, prefer
-    /// [`Self::into_validated`] to move it in instead and skip the clone.
+    /// The mesh is welded once, by [`Self::weld_remap`]; that weld feeds the
+    /// Closed/ConsistentWinding obligations and is stored in the witness. A
+    /// violation `posture` waives (see [`MeshContractMode`]) still mints,
+    /// with the violation as [`ValidatedMesh::waiver`]. Obligations run in
+    /// priority order, so a waived violation implies Finite and IndexValid
+    /// held. Any other violation hands `self` back alongside it, boxed per
+    /// `clippy::result_large_err`: the tuple carries a whole [`Mesh`].
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate
     /// [`GeometryKernel::ingest_mesh`]: crate::geometry::GeometryKernel::ingest_mesh
-    pub fn validate(&self, tol: f64) -> Result<ValidatedMesh, MeshContractViolation> {
-        self.check_contract(tol, &self.weld_positions().1)?;
-        Ok(ValidatedMesh(self.clone()))
-    }
-
-    /// By-value sibling of [`Self::validate`]: moves `self` into the minted
-    /// [`ValidatedMesh`] on success instead of cloning it, for callers
-    /// (e.g. kernel tessellation/ingest paths) that don't need to retain
-    /// the original `Mesh` once it's been validated.
-    ///
-    /// On failure, hands `self` back alongside the [`MeshContractViolation`]
-    /// so the mesh isn't lost; callers that must retain ownership on
-    /// failure too should use the borrowing [`Self::validate`] instead.
-    /// Boxed per `clippy::result_large_err` — the tuple carries a whole
-    /// [`Mesh`], so returning it unboxed would bloat every `Ok` path too.
     pub fn into_validated(
         self,
         tol: f64,
+        posture: MeshContractMode,
     ) -> Result<ValidatedMesh, Box<(Mesh, MeshContractViolation)>> {
-        match self.check_contract(tol, &self.weld_positions().1) {
-            Ok(()) => Ok(ValidatedMesh(self)),
-            Err(violation) => Err(Box::new((self, violation))),
-        }
+        let weld = self.weld_remap();
+        let waiver = match self.check_contract(tol, weld.1.as_slice()) {
+            Ok(()) => None,
+            Err(violation) if posture.waives(violation.invariant) => Some(violation),
+            Err(violation) => return Err(Box::new((self, violation))),
+        };
+        Ok(ValidatedMesh {
+            mesh: self,
+            tol,
+            weld,
+            waiver,
+        })
     }
 
     /// Non-cloning by-reference sibling of [`Self::validate`]: runs the
