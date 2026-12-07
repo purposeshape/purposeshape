@@ -94,11 +94,13 @@ fn nested_wrap_occt_call_fault_keeps_the_innermost_envelope() {
     );
 }
 
-/// The throws that once escaped `wrap_occt_call` (three hand-rolled catch
-/// sites and three tolerance prechecks) cross as Contract faults naming their
-/// op, rendered exactly as their raw text read.
+/// The index-range checks of `adjacent_faces`, `shared_edges` and
+/// `ancestor_faces_of_edge`, and the tolerance prechecks of `point_on_shape`,
+/// `contains_solid` and `geo_equiv_topo_sample`, cross as Contract faults
+/// naming their op, rendered exactly as their raw text read when these throws
+/// still escaped `wrap_occt_call`.
 #[test]
-fn faults_outside_wrap_occt_call_are_enveloped() {
+fn index_range_and_tolerance_prechecks_cross_as_contract_faults() {
     let b = ffi::ffi::make_box(10.0, 10.0, 10.0).expect("box");
     let cases = [
         (
