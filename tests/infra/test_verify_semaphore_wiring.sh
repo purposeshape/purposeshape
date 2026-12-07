@@ -11,6 +11,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # The nextest-absent simulation for (1q) below — task 5602 consolidated the
 # hand-rolled version that used to live there onto this shared lib.
@@ -31,16 +33,25 @@ echo "--- Section 1: semaphore plan-wiring (--print-plan oracle) ---"
 
 # Capture full plan outputs (including comment lines) and commands-only views.
 # DF_VERIFY_ROLE unset (defaults to task), single debug pass.
-TASK_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-TASK_CMDS="$(printf '%s\n' "$TASK_FULL" | grep -v '^#')"
+TASK_FULL=""
+capture_print_plan TASK_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "task plan: plan capture is complete" plan_capture_complete "$TASK_FULL"
+TASK_CMDS="$(plan_strip_comments "$TASK_FULL")"
 
 # --profile both: debug + release passes in a single plan.
-BOTH_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile both --print-plan)"
-BOTH_CMDS="$(printf '%s\n' "$BOTH_FULL" | grep -v '^#')"
+BOTH_FULL=""
+capture_print_plan BOTH_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile both --print-plan 2>/dev/null || true
+assert "both plan: plan capture is complete" plan_capture_complete "$BOTH_FULL"
+BOTH_CMDS="$(plan_strip_comments "$BOTH_FULL")"
 
 # all --scope all: must have clippy/check OUTSIDE the gated region.
-ALL_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan)"
-ALL_CMDS="$(printf '%s\n' "$ALL_FULL" | grep -v '^#')"
+ALL_FULL=""
+capture_print_plan ALL_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null || true
+assert "all plan: plan capture is complete" plan_capture_complete "$ALL_FULL"
+ALL_CMDS="$(plan_strip_comments "$ALL_FULL")"
 
 # (1a) acquire marker present in full output, and is a COMMENT line (starts with #).
 assert "task plan: acquire marker present as a comment line" \
@@ -187,7 +198,7 @@ assert "task plan: all test passes fall BETWEEN acquire and release markers" \
 # with only cargo-nextest hidden, so verify.sh:1412 takes the NEXTEST=0 branch
 # for exactly the intended reason.
 #
-# This file registers `trap cleanup EXIT` at line 24, BEFORE the init below —
+# This file registers `trap cleanup EXIT` near its top, BEFORE the init below —
 # which is the half of the lib's trap contract that composes: nextest_absent_init
 # stashes that handler and arms a dispatcher running its own teardown and then
 # this file's cleanup, on EXIT/INT/TERM/HUP. So Section 2/3's throwaway repos are
@@ -222,8 +233,11 @@ nextest_absent_init
 # So leaving this call unguarded is now load-bearing in a SECOND way: it is what
 # routes the harness's own precise diagnostic to the surface instead of swallowing
 # it into a downstream plan-shape mystery.
-NX0_FULL="$(nx_run bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-NX0_CMDS="$(printf '%s\n' "$NX0_FULL" | grep -v '^#')"
+NX0_FULL=""
+capture_print_plan NX0_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    nx_run bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "NEXTEST=0 fallback: plan capture is complete" plan_capture_complete "$NX0_FULL"
+NX0_CMDS="$(plan_strip_comments "$NX0_FULL")"
 
 assert "NEXTEST=0 fallback: execution line carries 'cargo test ... -- --test-threads=1' (no --no-run)" \
     bash -c '

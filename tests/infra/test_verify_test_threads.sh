@@ -37,6 +37,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_in_plan (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -84,8 +86,14 @@ assert "verify.sh test --print-plan --test-threads 4 (space form) exits 0" \
 echo ""
 echo "--- Test 2: --test-threads=N threads into the plan; default plan unchanged ---"
 
-PLAN_TT4="$(bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null)" || true
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+PLAN_TT4=""
+capture_print_plan PLAN_TT4 "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null || true
+assert "PLAN_TT4: plan capture is complete" plan_capture_complete "$PLAN_TT4"
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 
 # nextest availability probe — read back OUT of the PLAN_DEFAULT capture above
 # via the shared detector in tests/infra/nextest_absent_lib.sh (task 5644), not
@@ -146,7 +154,10 @@ echo ""
 echo "--- Test 3: E2E run-offline-deep.sh --test-threads=2 --print-plan (β3 repro) ---"
 
 E2E_RC=0
-PLAN_E2E="$(bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null)" || E2E_RC=$?
+PLAN_E2E=""
+capture_print_plan PLAN_E2E "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null || E2E_RC=$?
+assert "PLAN_E2E: plan capture is complete" plan_capture_complete "$PLAN_E2E"
 
 assert "run-offline-deep.sh --test-threads=2 --print-plan exits 0" \
     test "$E2E_RC" -eq 0

@@ -61,6 +61,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_ambient (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -242,7 +245,7 @@ _lacks() { case "$1" in *"$2"*) return 1 ;; *) return 0 ;; esac; }
 _gate_has() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _has "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -252,7 +255,7 @@ _gate_has() {
 _gate_lacks() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _lacks "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -268,11 +271,19 @@ _OFFLINE_PLAN_CACHE=""
 _OFFLINE_PLAN_CACHED=0
 offline_plan() {
     if [ "$_OFFLINE_PLAN_CACHED" -eq 0 ]; then
-        _OFFLINE_PLAN_CACHE="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
-            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)" || return 1
+        capture_print_plan _OFFLINE_PLAN_CACHE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+            env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
+            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || return 1
         _OFFLINE_PLAN_CACHED=1
     fi
     printf '%s' "$_OFFLINE_PLAN_CACHE"
+}
+
+# offline_plan_cmds — offline_plan's command lines; fails when offline_plan does.
+offline_plan_cmds() {
+    local raw
+    raw="$(offline_plan)" || return 1
+    plan_strip_comments "$raw"
 }
 
 # heavy_atoms — the 9 `package(X) & binary(Y)` atoms parsed directly out of
@@ -317,7 +328,7 @@ heavy_test_scope_clauses() {
 parse_atoms_from_plan() {
     local cmds
     if [ "$#" -eq 0 ]; then
-        cmds="$(offline_plan | grep -v '^#')" || return 1
+        cmds="$(offline_plan_cmds)" || return 1
     else
         cmds="$1"
     fi
@@ -414,7 +425,7 @@ _no_overlap_ok() {
 _no_orphan_ok() {
     local expr
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || return 1
+        expr="$(offline_plan_cmds)" || return 1
     else
         expr="$1"
     fi
@@ -456,7 +467,7 @@ _test_scope_clauses_survive_ok() {
     clauses="$(heavy_test_scope_clauses)" || return 1
     [ -n "$clauses" ] || return 1
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || rc=$?
+        expr="$(offline_plan_cmds)" || rc=$?
         if [ "$rc" -ne 0 ]; then
             _dump_plan_evidence "_test_scope_clauses_survive_ok (driver failed)" "$expr" "$rc"
             return 1
@@ -557,7 +568,7 @@ assert_guard_rejects() {
     # parser in this file, ACCEPT this same input unchanged -- the atoms still
     # count 9, still resolve to disk, still show no orphan and no overlap.
     local stripped_expr
-    stripped_expr="$(offline_plan | grep -v '^#' | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
+    stripped_expr="$(offline_plan_cmds | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
     [ -n "$stripped_expr" ] || return 1
     # Self-check the fixture itself: the strip must actually have removed
     # something, or (4) would prove nothing.
@@ -630,6 +641,9 @@ done
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Assertion (a): offline plan shape ---"
+
+# Run in this shell, so the certified capture also fills offline_plan's cache.
+assert "offline plan: plan capture is complete" offline_plan
 
 assert "offline plan: header shows role=offline" \
     _offline_header_has "role=offline"
