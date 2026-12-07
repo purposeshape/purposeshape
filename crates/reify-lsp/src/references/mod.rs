@@ -22,7 +22,8 @@
 //! navigation.
 //!
 //! Layers — every import points downward:
-//! - `walk` — the entity member body every reference walk starts from (leaf).
+//! - `walk` — the entity member body every single-entity (value-member)
+//!   reference walk starts from (leaf).
 //! - `local` — value-member reference resolution within one entity body; on `walk`.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
 //! - `decl_uses` — every use site of a declaration name in one document; on
