@@ -1024,9 +1024,13 @@ impl Executor {
 
     /// Takes the confirmation of `snapshot`'s inherited entries on as far
     /// as it goes now (`Confirming::walk_on`), each entry it was working on
-    /// that is no longer in progress being stalled; whether it moved. Once
-    /// it ends, the requests on the snapshot are served.
+    /// that is no longer in progress being stalled; whether it moved. A
+    /// paused walk does not move. Once it ends, the requests on the
+    /// snapshot are served.
     fn walk_on_snapshot(&mut self, snapshot: SnapshotId) -> bool {
+        if self.confirming.is_paused(snapshot, &self.requests) {
+            return false;
+        }
         let stalled: Vec<_> = self
             .confirming
             .working(snapshot)
@@ -1041,7 +1045,6 @@ impl Executor {
             &mut self.counters,
         );
         match walked {
-            WalkOn::Paused => false,
             WalkOn::Waiting { moved } => moved,
             WalkOn::Rechecking(key) => {
                 self.queue(key);

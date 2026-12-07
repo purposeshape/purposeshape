@@ -58,7 +58,8 @@ use crate::step::Step;
 
 /// The confirmation of one new snapshot's inherited entries.
 pub(crate) struct Walk {
-    /// The inputs the edit changed.
+    /// The inputs the edit changed, and those a source walk taken over was
+    /// still walking from.
     changed: Arc<BTreeSet<InputKey>>,
     /// The dirty inherited entries.
     dirty: BTreeSet<PathId>,
@@ -69,7 +70,9 @@ pub(crate) struct Walk {
     /// confirms or answers again.
     deferred: BTreeSet<PathId>,
     /// The nodes whose answer is not as it was inherited: answered with
-    /// another content or declaration, or left out.
+    /// another content or declaration, or left out; and those a source walk
+    /// taken over found so, which can only make the walk defer an entry it
+    /// would otherwise re-check for a reader.
     altered: BTreeSet<PathId>,
     /// The dirty entry being re-checked or answered again; the next is
     /// taken only once it counts as answered.
