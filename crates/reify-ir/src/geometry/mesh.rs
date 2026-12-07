@@ -93,6 +93,10 @@ impl ValidatedMesh {
 
     /// The violation the minting posture waived, or `None` when the mesh
     /// satisfied every obligation.
+    ///
+    /// A waiver is the FIRST waivable violation found; the obligations after
+    /// it were not evaluated, so `Some(NonDegenerate)` says nothing about
+    /// Closed or ConsistentWinding.
     pub fn waiver(&self) -> Option<&MeshContractViolation> {
         self.waiver.as_ref()
     }
@@ -268,11 +272,15 @@ pub struct MeshContractViolation {
 /// violating mesh is refused, and at a wiring site the operation aborts
 /// with a structured `GeometryError::MeshContractViolation`.
 /// `REIFY_MESH_CONTRACT=warn` selects [`MeshContractMode::Warn`], the
-/// break-glass escape hatch: a NonDegenerate, Closed or ConsistentWinding
-/// violation is downgraded to a diagnostic and the mesh goes through, the
-/// minted [`ValidatedMesh`] carrying the violation as its waiver. Finite
-/// and IndexValid are never waived (ruling R3 of
+/// break-glass escape hatch. Under Warn, [`Mesh::into_validated`] waives
+/// only a NonDegenerate, Closed or ConsistentWinding violation, minting a
+/// [`ValidatedMesh`] that carries it as its waiver; Finite and IndexValid
+/// are never waived (ruling R3 of
 /// `docs/prds/v0_6/kernel-interface-typed-seam.md`).
+///
+/// The two wiring sites do not mint yet: under Warn they downgrade EVERY
+/// violation, Finite and IndexValid included, to a diagnostic and let the
+/// mesh through, until #8971 routes them through [`Mesh::into_validated`].
 ///
 /// Lives in `reify-ir` — the only crate both wiring sites can share (site 1
 /// is in `reify-eval`, site 2 in `reify-kernel-manifold`, whose dependency on
@@ -281,8 +289,9 @@ pub struct MeshContractViolation {
 /// stays clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshContractMode {
-    /// Break-glass: report a semantic violation (diagnostic / log) but let
-    /// the mesh through (`REIFY_MESH_CONTRACT=warn`).
+    /// Break-glass: report a violation (diagnostic / log) but let the mesh
+    /// through (`REIFY_MESH_CONTRACT=warn`). [`Mesh::into_validated`] lets
+    /// only a semantic one through; see the enum docs.
     Warn,
     /// Fail closed: a violation aborts the operation with a structured
     /// `GeometryError::MeshContractViolation`. The default.
@@ -440,8 +449,9 @@ impl Mesh {
     /// Closed/ConsistentWinding obligations and is stored in the witness. A
     /// violation `posture` waives (see [`MeshContractMode`]) still mints,
     /// with the violation as [`ValidatedMesh::waiver`]. Obligations run in
-    /// priority order, so a waived violation implies Finite and IndexValid
-    /// held. Any other violation hands `self` back alongside it, boxed per
+    /// priority order and stop at the first violation, so a waived violation
+    /// implies Finite and IndexValid held, and the obligations after it went
+    /// unchecked. Any other violation hands `self` back alongside it, boxed per
     /// `clippy::result_large_err`: the tuple carries a whole [`Mesh`].
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate

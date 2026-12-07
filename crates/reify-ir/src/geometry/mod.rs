@@ -2821,8 +2821,10 @@ pub trait GeometryKernel: Send + Sync {
     /// `tessellate_shape`, `occt_wrapper.cpp:5847`) is legal: raw-index
     /// welledness is a [`Mesh::weldedness`] ([`WeldednessReport`]) CONSUMER
     /// CAPABILITY, reported but never gated — not one of the contract's
-    /// obligations. A [`ValidatedMesh`] is the proof-carrying witness that
-    /// these obligations held.
+    /// obligations. A [`ValidatedMesh`] minted under
+    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
+    /// obligations held; for one minted under Warn, see
+    /// [`ValidatedMesh::waiver`].
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError>;
 
     /// Tessellate a handle into a topologically welded mesh paired with the
@@ -3013,8 +3015,10 @@ pub trait GeometryKernel: Send + Sync {
     /// `Err(MeshContractViolation)` from `check_mesh_contract` into
     /// `Err(GeometryError::MeshContractViolation)` via
     /// [`GeometryError::from_mesh_violation`]) but must not reject
-    /// solely for being unwelded. A [`ValidatedMesh`] is the proof-carrying
-    /// witness that these obligations held.
+    /// solely for being unwelded. A [`ValidatedMesh`] minted under
+    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
+    /// obligations held; for one minted under Warn, see
+    /// [`ValidatedMesh::waiver`].
     ///
     /// # Object safety
     ///
