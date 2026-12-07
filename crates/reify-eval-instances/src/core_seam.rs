@@ -26,6 +26,9 @@
 //!   as a cell at its ref, in a second, so that read never rests on how the
 //!   core orders the items of one request; with no child to declare, the
 //!   one request;
+//! - `declare`: the body declares a child, and goes on whatever the child
+//!   answers (first used by κ₂, #10651, for a node's list of what it
+//!   made);
 //! - `read_each`: what each of a batch of refs gave, read as `T` in one
 //!   request: a value, absent, presence undetermined with its class, or
 //!   failed, a value of another type included;
@@ -137,6 +140,12 @@ pub(crate) async fn read_and_make(
     outcomes.truncate(reads.len());
     let read = outcomes.into_iter().map(answered).collect();
     (read, read_cells(cx, &values).await)
+}
+
+/// Declares the child at `step` as `declaration` says, a `T`; what it
+/// answers is not looked at.
+pub(crate) async fn declare<T: Value>(cx: &Cx, step: Step, declaration: Declaration) {
+    let _answered: Outcome<T> = cx.child(step, declaration).await;
 }
 
 /// What one read of a cell gave, by its outcome.

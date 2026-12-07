@@ -23,6 +23,7 @@ mod host;
 mod instance;
 mod kind_ids;
 mod made_arguments;
+mod made_list;
 mod member_kinds;
 mod member_lists;
 mod member_table;

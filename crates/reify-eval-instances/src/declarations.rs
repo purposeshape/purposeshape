@@ -50,10 +50,11 @@
 //! its table read through that definition table, holding its definition
 //! and the arguments it was made with as constants: no writer, no root
 //! marker, no guards ([`made_instance`]). A cell given a made argument
-//! holds it as a constant.
+//! holds it as a constant. The list of what a node's unit made holds the
+//! made instances' steps as a constant ([`made_list`]).
 
 use reify_core::{DefinitionName, PathKey, PathName};
-use reify_eval_core::{Binding, Declaration, Input, InputKey, KindId, Ref, Step};
+use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
 
 use crate::cell_result::CellResult;
 use crate::content::content_of;
@@ -131,6 +132,8 @@ pub(crate) const PLACE: &str = "place";
 pub(crate) const MADE_ARGUMENTS: &str = "made_arguments";
 /// The argument a cell of a made instance was made with.
 pub(crate) const MADE_ARGUMENT: &str = "made_argument";
+/// What a node's unit made, as a list of steps below the node.
+pub(crate) const MADE: &str = "made";
 
 pub(crate) fn member_kinds_key() -> InputKey {
     InputKey::named("instances.member-kinds")
@@ -254,6 +257,26 @@ pub(crate) fn made_instance(definition: &DefinitionName, arguments: &MadeArgumen
         )
 }
 
+/// The step of each instance a node's unit made, below that node, in the
+/// order made: what the node's list of what it made is handed, and what
+/// that list answers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MadeList(pub(crate) Vec<Step>);
+
+impl MadeList {
+    pub(crate) fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+/// The list of what its declarer's unit made, `made`.
+pub(crate) fn made_list(made: &MadeList) -> Declaration {
+    Declaration::new(kind_ids::MADE_LIST).bind(
+        MADE,
+        Binding::Constant(Input::of(made.clone(), made.content())),
+    )
+}
+
 /// A cell, declared at `place` by its instance, as `source` says.
 pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     let declaration = Declaration::new(kind_ids::CELL);
@@ -359,7 +382,8 @@ pub(crate) fn arguments_verdict(given: &[Given]) -> Declaration {
 /// is no member, a guard cell or a count cell, whose failure only it
 /// counts; and each forall block, whose summary it reads into its
 /// constraints. The verdict on arguments is a fixed child of every
-/// instance, which it reads untold.
+/// instance, which it reads untold, as it reads the list of what each
+/// constraint, forall block, other member and cell that is no member made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SummaryReads {
     pub(crate) constraints: Vec<Step>,

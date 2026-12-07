@@ -20,7 +20,7 @@ pub(crate) struct ConstraintKind;
 impl Kind for ConstraintKind {
     type Out = Verdict;
     const ID: KindId = kind_ids::CONSTRAINT;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<Verdict> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {

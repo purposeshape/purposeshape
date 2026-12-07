@@ -36,6 +36,7 @@ use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::instance::InstanceKind;
+use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
 use crate::member_values::MemberValuesKind;
 use crate::presence::PresenceUndetermined;
@@ -80,6 +81,7 @@ impl OnCore {
             .and_then(Registered::kind::<ForallBlockKind>)
             .and_then(Registered::kind::<ForallValuesKind>)
             .and_then(Registered::kind::<InstanceKind>)
+            .and_then(Registered::kind::<MadeListKind>)
             .and_then(Registered::kind::<MemberTableKind>)
             .and_then(Registered::kind::<MemberValuesKind>)
             .and_then(Registered::kind::<ProblemKind>)

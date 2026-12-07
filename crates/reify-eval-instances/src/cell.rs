@@ -46,7 +46,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {

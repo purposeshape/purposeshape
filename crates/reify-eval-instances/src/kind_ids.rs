@@ -18,3 +18,4 @@ pub(crate) const FORALL_BLOCK: KindId = KindId("instances.forall-block");
 pub(crate) const FORALL_VALUES: KindId = KindId("instances.forall-values");
 pub(crate) const MEMBER_VALUES: KindId = KindId("instances.member-values");
 pub(crate) const PROBLEM: KindId = KindId("instances.problem");
+pub(crate) const MADE_LIST: KindId = KindId("instances.made-list");
