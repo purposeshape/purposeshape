@@ -6,7 +6,7 @@ use reify_expr::EvalContext;
 use reify_expr::kleene::{KBool, KleeneOp, kleene_not};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, UnOp, Value, ValueMap};
 
-use crate::inequality::{for_each_inequality_leaf, for_each_leaf_conjunct};
+use crate::inequality::{InequalityLeaf, for_each_inequality_leaf, for_each_leaf_conjunct};
 use crate::trial::ctx_with;
 
 /// The convergence bound on SATISFIED residuals: the early exit treats a seed
@@ -262,54 +262,139 @@ fn comparison_violation(
     }
 }
 
-/// Compute the violation for a single constraint expression.
-///
-/// Tries to decompose comparison expressions for continuous violation.
-/// Falls back to binary penalty for non-decomposable expressions.
+/// Which way the penalty walk drives an expression: to hold, or to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    Hold,
+    Fail,
+}
+
+impl Aim {
+    fn flipped(self) -> Self {
+        match self {
+            Self::Hold => Self::Fail,
+            Self::Fail => Self::Hold,
+        }
+    }
+
+    fn is_met_by(self, truth: bool) -> bool {
+        truth == (self == Self::Hold)
+    }
+}
+
+/// The penalty one constraint expression adds to the Nelder-Mead cost: how
+/// far it is from holding, by [`violation`].
 fn constraint_violation(
     expr: &CompiledExpr,
     values: &ValueMap,
     functions: &[CompiledFunction],
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
 ) -> f64 {
-    // First try decomposing into a comparison
+    violation(expr, Aim::Hold, values, functions, dispatch)
+}
+
+/// How far `expr` is from meeting `aim`, 0 once it does: a polarity walk.
+/// `!` flips the aim, and the connectives follow De Morgan, so an implication
+/// costs what `!guard or body` costs, the smaller of the guard's release and
+/// the body's residual. A comparison is costed by [`comparison_violation`],
+/// under Fail as its complement. Anything else costs its evaluated truth.
+///
+/// At a guard's flip the release falls to the `(miss + 1e-12)²` floor every
+/// violated order leaf carries, and it is 0 on the false side: continuous up
+/// to the 1e-24 step that the floor leaves at the bound (as for every order
+/// leaf), and not differentiable (a one-sided quadratic, with a min kink
+/// where the two exits cost the same). A guard with no distance (`==`, a
+/// Bool cell) releases by a fixed 1.0. Nelder-Mead needs no derivatives and
+/// follows the slope to the nearer exit. As for any inequality, an objective
+/// pushing across the flip parks the penalty minimiser just past it, where
+/// acceptance rejects it (#6678's class). No trust-region path reads this
+/// cost: `trust_region::solve` serves relate rows only.
+fn violation(
+    expr: &CompiledExpr,
+    aim: Aim,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    if let Some((op, left, right)) = aimed_comparison(expr, aim) {
+        return comparison_violation(op, left, right, values, functions, dispatch);
+    }
     match &expr.kind {
-        CompiledExprKind::BinOp { op, left, right } => {
-            match op {
-                BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne => {
-                    comparison_violation(*op, left, right, values, functions, dispatch)
-                }
-                BinOp::And => {
-                    // AND: sum violations of both sides
-                    constraint_violation(left, values, functions, dispatch)
-                        + constraint_violation(right, values, functions, dispatch)
-                }
-                BinOp::Or => {
-                    // OR: minimum violation of both sides
-                    let lv = constraint_violation(left, values, functions, dispatch);
-                    let rv = constraint_violation(right, values, functions, dispatch);
-                    lv.min(rv)
-                }
-                _ => {
-                    // Not a logical/comparison op; evaluate as boolean
-                    match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
-                        Value::Bool(true) => 0.0,
-                        Value::Bool(false) => 1.0,
-                        Value::Undef => 10.0,
-                        _ => 1.0,
-                    }
-                }
+        CompiledExprKind::UnOp {
+            op: UnOp::Not,
+            operand,
+        } => violation(operand, aim.flipped(), values, functions, dispatch),
+        CompiledExprKind::BinOp { op, left, right } => match KleeneOp::try_from(*op) {
+            Ok(connective) => {
+                connective_violation(connective, aim, left, right, values, functions, dispatch)
             }
+            Err(_) => truth_violation(expr, aim, values, functions, dispatch),
+        },
+        _ => truth_violation(expr, aim, values, functions, dispatch),
+    }
+}
+
+/// `left op right` driven to `aim`, by De Morgan: to hold, a conjunction
+/// needs both sides (their sum) and a disjunction one (their min); to fail,
+/// the roles swap. `a implies b` is `!a or b`.
+fn connective_violation(
+    op: KleeneOp,
+    aim: Aim,
+    left: &CompiledExpr,
+    right: &CompiledExpr,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    let side = |expr: &CompiledExpr, aim| violation(expr, aim, values, functions, dispatch);
+    match (op, aim) {
+        (KleeneOp::And, Aim::Hold) | (KleeneOp::Or, Aim::Fail) => {
+            side(left, aim) + side(right, aim)
         }
-        _ => {
-            // Non-binop expression (e.g., literal bool, function call)
-            match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
-                Value::Bool(true) => 0.0,
-                Value::Bool(false) => 1.0,
-                Value::Undef => 10.0,
-                _ => 1.0,
-            }
+        (KleeneOp::Or, Aim::Hold) | (KleeneOp::And, Aim::Fail) => {
+            side(left, aim).min(side(right, aim))
         }
+        (KleeneOp::Implies, Aim::Hold) => side(left, Aim::Fail).min(side(right, Aim::Hold)),
+        (KleeneOp::Implies, Aim::Fail) => side(left, Aim::Hold) + side(right, Aim::Fail),
+    }
+}
+
+/// For `expr` one of the six comparisons, the comparison that meets `aim`
+/// exactly where `expr` does: itself under Hold; under Fail its complement,
+/// `==` and `!=` swapped, an order leaf's by [`InequalityLeaf::negated`].
+/// `None` for anything else.
+fn aimed_comparison(
+    expr: &CompiledExpr,
+    aim: Aim,
+) -> Option<(BinOp, &CompiledExpr, &CompiledExpr)> {
+    let CompiledExprKind::BinOp { op, left, right } = &expr.kind else {
+        return None;
+    };
+    let (left, right) = (&**left, &**right);
+    match (aim, op) {
+        (Aim::Hold, BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne) => {
+            Some((*op, left, right))
+        }
+        (Aim::Hold, _) => None,
+        (Aim::Fail, BinOp::Eq) => Some((BinOp::Ne, left, right)),
+        (Aim::Fail, BinOp::Ne) => Some((BinOp::Eq, left, right)),
+        (Aim::Fail, _) => InequalityLeaf::of(expr).map(|leaf| leaf.negated()),
+    }
+}
+
+/// An expression with no comparison or connective to measure, costed by its
+/// evaluated truth: 0 when it meets `aim`, 10.0 when Undef, 1.0 otherwise.
+fn truth_violation(
+    expr: &CompiledExpr,
+    aim: Aim,
+    values: &ValueMap,
+    functions: &[CompiledFunction],
+    dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+) -> f64 {
+    match reify_expr::eval_expr(expr, &ctx_with(values, functions, dispatch)) {
+        Value::Bool(truth) if aim.is_met_by(truth) => 0.0,
+        Value::Undef => 10.0,
+        _ => 1.0,
     }
 }
 
@@ -482,41 +567,275 @@ mod tests {
         );
     }
 
-    mod verdicts {
+    /// Expression and value builders shared by the verdict and the
+    /// implication tests: Length cells of the entity `P`, one row per expr.
+    mod build {
         use reify_core::{ConstraintNodeId, DimensionVector, Type, ValueCellId};
-        use reify_expr::kleene::{KleeneOp, kleene_not};
-        use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, UnOp, Value, ValueMap};
+        use reify_ir::{BinOp, CompiledExpr, UnOp, Value, ValueMap};
 
-        use super::super::{LeafVerdict, judge_constraints, leaf_verdicts};
-        use crate::trial::ctx_with;
-
-        const ONE_MM: f64 = 1e-3;
-
-        fn length(si_value: f64) -> Value {
+        pub(super) fn length(si_value: f64) -> Value {
             Value::Scalar {
                 si_value,
                 dimension: DimensionVector::LENGTH,
             }
         }
 
+        pub(super) fn lit(value: Value) -> CompiledExpr {
+            let ty = value.infer_type();
+            CompiledExpr::literal(value, ty)
+        }
+
+        pub(super) fn len_lit(si_value: f64) -> CompiledExpr {
+            lit(length(si_value))
+        }
+
+        pub(super) fn cell(member: &str) -> CompiledExpr {
+            CompiledExpr::value_ref(ValueCellId::new("P", member), Type::length())
+        }
+
+        pub(super) fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            CompiledExpr::binop(op, left, right, Type::Bool)
+        }
+
+        pub(super) fn or(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::Or, left, right)
+        }
+
+        pub(super) fn and(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::And, left, right)
+        }
+
+        pub(super) fn not(operand: CompiledExpr) -> CompiledExpr {
+            CompiledExpr::unop(UnOp::Not, operand, Type::Bool)
+        }
+
+        pub(super) fn rows(exprs: Vec<CompiledExpr>) -> Vec<(ConstraintNodeId, CompiledExpr)> {
+            exprs
+                .into_iter()
+                .zip(0..)
+                .map(|(expr, index)| (ConstraintNodeId::new("P", index), expr))
+                .collect()
+        }
+
+        pub(super) fn cells(entries: &[(&str, Value)]) -> ValueMap {
+            let mut values = ValueMap::new();
+            for (member, value) in entries {
+                values.insert(ValueCellId::new("P", *member), value.clone());
+            }
+            values
+        }
+    }
+
+    /// The penalty cost of an implication and of a negation, read through
+    /// `compute_total_violation`: `x > 1m` guards `y >= 8m`.
+    mod implication {
+        use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
+
+        use super::super::compute_total_violation;
+        use super::build::{and, cell, cells, cmp, len_lit, length, lit, not, or, rows};
+
+        fn implies(guard: CompiledExpr, body: CompiledExpr) -> CompiledExpr {
+            cmp(BinOp::Implies, guard, body)
+        }
+
+        fn x_above_1m() -> CompiledExpr {
+            cmp(BinOp::Gt, cell("x"), len_lit(1.0))
+        }
+
+        fn x_at_most_1m() -> CompiledExpr {
+            cmp(BinOp::Le, cell("x"), len_lit(1.0))
+        }
+
+        fn y_at_least_8m() -> CompiledExpr {
+            cmp(BinOp::Ge, cell("y"), len_lit(8.0))
+        }
+
+        fn at(x: f64, y: f64) -> ValueMap {
+            cells(&[("x", length(x)), ("y", length(y))])
+        }
+
+        fn cost(expr: CompiledExpr, values: &ValueMap) -> f64 {
+            compute_total_violation(&rows(vec![expr]), values, &[], None)
+        }
+
+        /// Guard false; guard true with the body met; guard true with the
+        /// release nearer; guard true with the body nearer; a NaN guard.
+        fn grid() -> Vec<(&'static str, ValueMap)> {
+            vec![
+                ("guard false", at(0.5, 5.0)),
+                ("body met", at(3.0, 9.0)),
+                ("release nearer", at(1.001, 5.0)),
+                ("body nearer", at(100.0, 7.9)),
+                ("NaN x", at(f64::NAN, 5.0)),
+            ]
+        }
+
+        /// Exact: the release of `x > 1m` is `1m >= x`, which misses by the
+        /// same `|l − r|` as `x <= 1m` and decides the same truth.
+        #[test]
+        fn an_implication_costs_what_its_disjunction_costs() {
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(implies(x_above_1m(), y_at_least_8m()), &values),
+                    cost(or(x_at_most_1m(), y_at_least_8m()), &values),
+                    "{label}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_guard_far_from_flipping_leaves_the_body_residual() {
+            let values = at(100.0, 5.0);
+            assert_eq!(
+                cost(implies(x_above_1m(), y_at_least_8m()), &values),
+                cost(y_at_least_8m(), &values)
+            );
+        }
+
+        #[test]
+        fn the_residual_falls_continuously_to_zero_as_the_guard_flips() {
+            let mut previous = f64::INFINITY;
+            for delta in [1e-1, 1e-4, 1e-8] {
+                let values = at(1.0 + delta, 5.0);
+                let residual = cost(implies(x_above_1m(), y_at_least_8m()), &values);
+                assert_eq!(
+                    residual,
+                    cost(x_at_most_1m(), &values),
+                    "δ = {delta:e}: the release is the nearer exit"
+                );
+                assert!(
+                    residual < previous,
+                    "δ = {delta:e}: {residual:e} must fall below {previous:e}"
+                );
+                previous = residual;
+            }
+            assert!(previous < 1e-15, "δ = 1e-8: {previous:e}");
+            assert_eq!(
+                cost(implies(x_above_1m(), y_at_least_8m()), &at(1.0, 5.0)),
+                0.0,
+                "at x = 1m the guard is false"
+            );
+        }
+
+        #[test]
+        fn a_negation_costs_what_its_complement_costs() {
+            let x_equals_1m = || cmp(BinOp::Eq, cell("x"), len_lit(1.0));
+            let x_unequal_1m = || cmp(BinOp::Ne, cell("x"), len_lit(1.0));
+            for x in [0.5, 1.0, 1.5] {
+                let values = at(x, 5.0);
+                assert_eq!(
+                    cost(not(x_above_1m()), &values),
+                    cost(x_at_most_1m(), &values),
+                    "!(x > 1m) at x = {x} m"
+                );
+                assert_eq!(
+                    cost(not(x_equals_1m()), &values),
+                    cost(x_unequal_1m(), &values),
+                    "!(x == 1m) at x = {x} m"
+                );
+                assert_eq!(
+                    cost(not(x_unequal_1m()), &values),
+                    cost(x_equals_1m(), &values),
+                    "!(x != 1m) at x = {x} m"
+                );
+            }
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(implies(not(x_above_1m()), y_at_least_8m()), &values),
+                    cost(or(x_above_1m(), y_at_least_8m()), &values),
+                    "the else-arm shape, {label}"
+                );
+            }
+        }
+
+        /// A negated connective costs what its De Morgan dual over the
+        /// sides' complements costs: `and` becomes `or`, `or` becomes `and`,
+        /// and `guard implies body` becomes `guard and !body`.
+        #[test]
+        fn a_negated_connective_costs_what_its_de_morgan_dual_costs() {
+            let y_below_8m = || cmp(BinOp::Lt, cell("y"), len_lit(8.0));
+            for (label, values) in grid() {
+                assert_eq!(
+                    cost(not(and(x_above_1m(), y_at_least_8m())), &values),
+                    cost(or(x_at_most_1m(), y_below_8m()), &values),
+                    "!(x > 1m and y >= 8m), {label}"
+                );
+                assert_eq!(
+                    cost(not(or(x_above_1m(), y_at_least_8m())), &values),
+                    cost(and(x_at_most_1m(), y_below_8m()), &values),
+                    "!(x > 1m or y >= 8m), {label}"
+                );
+                assert_eq!(
+                    cost(not(implies(x_above_1m(), y_at_least_8m())), &values),
+                    cost(and(x_above_1m(), y_below_8m()), &values),
+                    "!(x > 1m implies y >= 8m), {label}"
+                );
+            }
+        }
+
+        /// The shapes the cost handled before implications had a residual,
+        /// each at its closed form: a violated order leaf `(|l − r| + 1e-12)²`,
+        /// `==` `(l − r)²`, a violated `!=` 1.0, `and` the sum and `or` the
+        /// min of their sides, a false row 1.0, an Undef row 10.0, a NaN
+        /// comparison 1.0.
+        #[test]
+        fn unguarded_residuals_keep_their_closed_forms() {
+            let values = at(0.5, 5.0);
+            let x_short = ((0.5f64 - 1.0).abs() + 1e-12).powi(2);
+            let y_short = ((5.0f64 - 8.0).abs() + 1e-12).powi(2);
+            for (label, expr, values, expected) in [
+                ("x > 1m violated", x_above_1m(), values.clone(), x_short),
+                ("y >= 8m violated", y_at_least_8m(), values.clone(), y_short),
+                ("x <= 1m satisfied", x_at_most_1m(), values.clone(), 0.0),
+                (
+                    "x == 1m at 1.5 m",
+                    cmp(BinOp::Eq, cell("x"), len_lit(1.0)),
+                    at(1.5, 5.0),
+                    (1.5f64 - 1.0).powi(2),
+                ),
+                (
+                    "x != 1m at 1 m",
+                    cmp(BinOp::Ne, cell("x"), len_lit(1.0)),
+                    at(1.0, 5.0),
+                    1.0,
+                ),
+                (
+                    "x > 1m and y >= 8m",
+                    and(x_above_1m(), y_at_least_8m()),
+                    values.clone(),
+                    x_short + y_short,
+                ),
+                (
+                    "x > 1m or y >= 8m",
+                    or(x_above_1m(), y_at_least_8m()),
+                    values.clone(),
+                    x_short.min(y_short),
+                ),
+                ("a false row", lit(Value::Bool(false)), values.clone(), 1.0),
+                ("an Undef row", lit(Value::Undef), values.clone(), 10.0),
+                ("x > 1m at NaN", x_above_1m(), at(f64::NAN, 5.0), 1.0),
+            ] {
+                assert_eq!(cost(expr, &values), expected, "{label}");
+            }
+        }
+    }
+
+    mod verdicts {
+        use reify_core::{DimensionVector, Type, ValueCellId};
+        use reify_expr::kleene::{KleeneOp, kleene_not};
+        use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, Value, ValueMap};
+
+        use super::super::{LeafVerdict, judge_constraints, leaf_verdicts};
+        use super::build::{and, cell, cells, cmp, len_lit, length, lit, not, or, rows};
+        use crate::trial::ctx_with;
+
+        const ONE_MM: f64 = 1e-3;
+
         fn real(si_value: f64) -> Value {
             Value::Scalar {
                 si_value,
                 dimension: DimensionVector::DIMENSIONLESS,
             }
-        }
-
-        fn lit(value: Value) -> CompiledExpr {
-            let ty = value.infer_type();
-            CompiledExpr::literal(value, ty)
-        }
-
-        fn len_lit(si_value: f64) -> CompiledExpr {
-            lit(length(si_value))
-        }
-
-        fn cell(member: &str) -> CompiledExpr {
-            CompiledExpr::value_ref(ValueCellId::new("P", member), Type::length())
         }
 
         fn x() -> CompiledExpr {
@@ -529,38 +848,6 @@ mod tests {
 
         fn mode_lit(variant: &str) -> CompiledExpr {
             lit(Value::enum_unit("Mode", variant))
-        }
-
-        fn cmp(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            CompiledExpr::binop(op, left, right, Type::Bool)
-        }
-
-        fn or(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            cmp(BinOp::Or, left, right)
-        }
-
-        fn and(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
-            cmp(BinOp::And, left, right)
-        }
-
-        fn not(operand: CompiledExpr) -> CompiledExpr {
-            CompiledExpr::unop(UnOp::Not, operand, Type::Bool)
-        }
-
-        fn rows(exprs: Vec<CompiledExpr>) -> Vec<(ConstraintNodeId, CompiledExpr)> {
-            exprs
-                .into_iter()
-                .zip(0..)
-                .map(|(expr, index)| (ConstraintNodeId::new("P", index), expr))
-                .collect()
-        }
-
-        fn cells(entries: &[(&str, Value)]) -> ValueMap {
-            let mut values = ValueMap::new();
-            for (member, value) in entries {
-                values.insert(ValueCellId::new("P", *member), value.clone());
-            }
-            values
         }
 
         fn at_x(si_value: f64) -> ValueMap {
