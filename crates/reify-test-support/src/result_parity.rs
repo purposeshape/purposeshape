@@ -274,6 +274,36 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_lacking_a_written_field_names_it_undeclared() {
+        let seeded = registry_with_layout(&pair_registry(), "Pair", |layout| {
+            layout.retain(|(name, _)| name != "b")
+        });
+        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]))
+            .expect_err("a field the seeded layout drops must break parity");
+        assert_eq!(mismatch.undeclared_written, ["b"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+        assert!(mismatch.stale_undeclared_writes.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn a_layout_adding_a_field_names_it_unwritten() {
+        let seeded = registry_with_layout(&pair_registry(), "Pair", |layout| {
+            layout.push(("c".to_string(), Type::Bool))
+        });
+        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]))
+            .expect_err("a field the seeded layout adds must break parity");
+        assert_eq!(mismatch.declared_unwritten, ["c"]);
+        assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+        assert!(mismatch.stale_undeclared_writes.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "Missing")]
+    fn a_layout_for_an_unregistered_structure_panics_naming_it() {
+        registry_with_layout(&pair_registry(), "Missing", |_| {});
+    }
+
+    #[test]
     fn the_interim_list_admits_only_its_own_entries() {
         let mismatch = key_set_parity(
             &modal_result_registry(),
