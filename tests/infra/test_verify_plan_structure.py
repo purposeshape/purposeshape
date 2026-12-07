@@ -56,6 +56,12 @@ SELECTING_ARTIFACTS = ("scripts/gui-vitest-run.sh", ".cargo/run-with-occt.sh")
 AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
 STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "CARGO_INCREMENTAL", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS")
 _STUB_ENV_LINE = re.compile(r"(\S+) ([A-Za-z_][A-Za-z0-9_]*)(?:=(.*)| unset)")
+SLOT_HELD = re.compile(
+    r"lib_test_semaphore\.sh: acquired test slot \(slot [0-9]+/[0-9]+\) after <secs>s "
+    r"\(LOCK=<scratch>/test-semaphore\.lock\)"
+)
+NEXTEST_RUN = "cargo nextest run "
+CLI_TEST_THREADS = "--test-threads=4"
 
 
 def tearDownModule():
@@ -233,6 +239,15 @@ def _read_lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
+def nextest_runs(run: StepRun) -> list[list[str]]:
+    """The argv of every `cargo nextest run` the cargo stub received, as logged."""
+    return [line.split()[1:] for line in run.stub_log if line.startswith(NEXTEST_RUN)]
+
+
+def config_file(argv: list[str]) -> str:
+    return argv[argv.index("--config-file") + 1]
+
+
 def step_run(side: Side) -> StepRun:
     return StepRun(
         root=side.root,
@@ -296,6 +311,60 @@ class TestStepEnvironment(unittest.TestCase):
         seen = self.values("LD_LIBRARY_PATH", programs)
         self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
         self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
+
+    def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
+        held = [line for line in self.side.outcome.stderr.splitlines() if SLOT_HELD.fullmatch(line)]
+        self.assertEqual(len(held), 1, self.side.outcome.stderr)
+
+    def test_every_nextest_pass_names_one_generated_config(self):
+        runs = nextest_runs(self.seen)
+        self.assertGreaterEqual(len(runs), 2, f"non-vacuity: the debug, release and gui passes ran ({runs})")
+        configs = {config_file(argv) for argv in runs}
+        self.assertEqual(len(configs), 1, configs)
+        (config,) = configs
+        self.assertEqual(Path(config).parent, self.seen.root / "tmp", "generated under the run's TMPDIR")
+        self.assertNotIn("print-plan-placeholder", config)
+
+    def test_every_nextest_pass_carries_the_cli_test_threads(self):
+        runs = nextest_runs(self.seen)
+        self.assertTrue(runs, "non-vacuity: a nextest pass ran")
+        for argv in runs:
+            self.assertIn(CLI_TEST_THREADS, argv)
+
+    def test_no_step_inherits_the_cli_test_threads_knob(self):
+        self.assertTrue(self.values("REIFY_NEXTEST_CLI_TEST_THREADS", {"cargo"}), "non-vacuity: a cargo step ran")
+        inherited = [r for r in self.seen.stub_env if r.name == "REIFY_NEXTEST_CLI_TEST_THREADS" and r.value is not None]
+        self.assertEqual(inherited, [], "the CLI --test-threads reaches the config generator alone")
+
+
+class TestNextestConfigRefusal(unittest.TestCase):
+    """A --test-threads the generator refuses ends the run with the generator's status, before any pass."""
+
+    SCENARIO = stubbed(
+        "a refused nextest config", "test", "--scope", "all", "--test-threads=64",
+        REIFY_OCCT_NPROC="8",
+        REIFY_NEXTEST_TEST_THREADS_HARD_CAP="8",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([cls.SCENARIO])
+        seen = []
+        cls.side = run_py(cls.SCENARIO, keep=lambda side: seen.append(step_run(side)))
+        (cls.seen,) = seen
+
+    def test_a_refused_config_ends_the_run_with_the_generators_status(self):
+        outcome = self.side.outcome
+        self.assertEqual(outcome.returncode, 64, outcome.stderr)
+        lines = outcome.stderr.splitlines()
+        self.assertTrue(any(line.startswith("gen-nextest-config.sh: ERROR") for line in lines), outcome.stderr)
+        self.assertTrue(
+            any("refused to generate the nextest config (exit 64)" in line for line in lines), outcome.stderr
+        )
+        self.assertNotIn(NEXTEST_RUN, outcome.stderr)
+        self.assertEqual(nextest_runs(self.seen), [])
 
 
 if __name__ == "__main__":
