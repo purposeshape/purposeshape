@@ -9,8 +9,11 @@ use std::collections::{BTreeSet, HashMap};
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
 
-use super::{ArgumentOrigin, ChainOrder, MadeArgument, MakeRequest, iteration_order};
-use crate::{CellRead, EvalContext, Evaluated, PendingReader, eval_expr, eval_expr_or_pending};
+use crate::call_sites::iteration_order;
+use crate::{
+    ArgumentOrigin, CellRead, ChainOrder, EvalContext, Evaluated, MadeArgument, MakeRequest,
+    PendingReader, eval_expr, eval_expr_or_pending,
+};
 
 /// Every structure and function the cases below read; each case is one
 /// `let` of `Probe`.

@@ -38,19 +38,18 @@ mod upstream_values_hash;
 // #6675, μ #6680, λ #6679) cannot drift into using both for the same type.
 // Same reasoning, and the same shape, as `reify_constraints`' private
 // `dual_jacobian`.
+pub use argument_origin::ArgumentOrigin;
 pub use branch_signature::{
     BranchChoice, BranchEntry, BranchRecord, CALLEE_MARKER, DEPENDENT_MARKER,
     RESERVED_PATH_SEGMENTS, KinkKind, KinkSite, ReductionKind, first_divergence,
 };
+pub use call_sites::{ChainOrder, Site, sites};
 pub use dual::{DualValue, Tangent};
 pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
-pub use argument_origin::ArgumentOrigin;
-pub use call_sites::{Site, sites};
-pub use making::{ChainOrder, MadeArgument, MakeRequest};
-pub use reader::{CellRead, PendingReader};
+pub use reader::{CellRead, MadeArgument, MakeRequest, PendingReader};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 

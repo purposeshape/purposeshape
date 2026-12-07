@@ -16,8 +16,8 @@ use std::cell::Cell;
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 
-use crate::argument_origin::Origins;
-use crate::making::{Chain, MakeRequest};
+use crate::argument_origin::{ArgumentOrigin, Origins};
+use crate::call_sites::{Chain, ChainOrder};
 
 /// What the new engine's store answers when asked for one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +42,27 @@ pub trait PendingReader {
     /// The answer for the instance `request` asks to make: the made
     /// instance's value, or not here yet while it has none.
     fn make(&self, request: &MakeRequest) -> CellRead;
+}
+
+/// What the walk asks its store to make at one constructor call.
+#[derive(Debug)]
+pub struct MakeRequest<'r> {
+    /// The definition the call names, as the type name of its node.
+    pub definition: &'r str,
+    /// The sites and iteration indices from the unit's tree to the call.
+    pub chain: &'r [u64],
+    /// Whether an iterating site on the chain iterates a set.
+    pub order: ChainOrder,
+    /// The call's arguments, in the definition's parameter order.
+    pub arguments: &'r [MadeArgument],
+}
+
+/// One evaluated argument of a constructor call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeArgument {
+    pub parameter: String,
+    pub value: Value,
+    pub origin: ArgumentOrigin,
 }
 
 /// A source of store cell values.

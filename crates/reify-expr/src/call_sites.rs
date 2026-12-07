@@ -8,11 +8,18 @@
 //! part of the tree it is written in: it is its own tree, numbered when it
 //! is applied. A function body's trees are numbered as one: its `let`
 //! bindings in order, then its result.
+//!
+//! A [`Chain`] is where one round's walk is among those sites: the site of
+//! each call it is inside, in the numbering of the tree that site is in,
+//! and after an iterating site the index of its element or application. A
+//! constructor call's chain is that, then the call's own number.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 /// One site of a tree: its place, the child indices from the root in
 /// [`CompiledExpr::for_each_child`] order, and its number.
@@ -71,6 +78,148 @@ impl SiteNumbers {
     /// these trees.
     pub(crate) fn number(&self, node: &CompiledExpr) -> Option<u64> {
         self.0.get(&(node as *const CompiledExpr)).copied()
+    }
+}
+
+/// Whether a chain's iteration indices are positions in an order source can
+/// observe. A set has none (Q-I11, esc-11203-2): an index into one would be
+/// taken from the evaluator's storage order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainOrder {
+    /// Every iterating site on the chain iterates a list or a count.
+    Ordered,
+    /// Some iterating site on the chain iterates a set.
+    ThroughASet,
+}
+
+/// The order of an iteration over `iterated`, the evaluated collection of a
+/// quantifier or the evaluated arguments of a built-in that applies a lambda.
+pub(crate) fn iteration_order(iterated: &[Value]) -> ChainOrder {
+    if iterated.iter().any(|v| matches!(v, Value::Set(_))) {
+        ChainOrder::ThroughASet
+    } else {
+        ChainOrder::Ordered
+    }
+}
+
+/// One link of the walk's chain.
+enum Link {
+    /// A call site the walk is inside: its number in the tree it is in, or
+    /// `None` when that tree was not numbered, and, for an iterating site,
+    /// its iteration's order and the index of its next application.
+    Site {
+        number: Option<u64>,
+        iterating: Option<(ChainOrder, Cell<u64>)>,
+    },
+    /// The element or application of the iterating site before it.
+    Index(u64),
+}
+
+/// The chain of sites one round's walk is in, and the numbering of the tree
+/// whose sites it meets.
+pub(crate) struct Chain {
+    links: RefCell<Vec<Link>>,
+    trees: RefCell<Vec<Rc<SiteNumbers>>>,
+    functions: RefCell<HashMap<*const CompiledFunction, Rc<SiteNumbers>>>,
+    asked: RefCell<BTreeSet<Vec<u64>>>,
+}
+
+impl Chain {
+    pub(crate) fn new() -> Self {
+        Self {
+            links: RefCell::new(Vec::new()),
+            trees: RefCell::new(Vec::new()),
+            functions: RefCell::new(HashMap::new()),
+            asked: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// Meet the sites of `tree` until the matching [`Self::leave_tree`].
+    pub(crate) fn enter_tree(&self, tree: &CompiledExpr) {
+        self.trees
+            .borrow_mut()
+            .push(Rc::new(SiteNumbers::of_tree(tree)));
+    }
+
+    pub(crate) fn leave_tree(&self) {
+        self.trees.borrow_mut().pop();
+    }
+
+    pub(crate) fn enter_function(&self, function: &CompiledFunction) {
+        let numbers = Rc::clone(
+            self.functions
+                .borrow_mut()
+                .entry(function as *const CompiledFunction)
+                .or_insert_with(|| Rc::new(SiteNumbers::of_function(function))),
+        );
+        self.trees.borrow_mut().push(numbers);
+    }
+
+    fn number(&self, node: &CompiledExpr) -> Option<u64> {
+        self.trees.borrow().last()?.number(node)
+    }
+
+    pub(crate) fn enter_site(&self, site: &CompiledExpr, iterating: Option<ChainOrder>) {
+        let number = self.number(site);
+        self.links.borrow_mut().push(Link::Site {
+            number,
+            iterating: iterating.map(|order| (order, Cell::new(0))),
+        });
+    }
+
+    pub(crate) fn enter_index(&self, index: u64) {
+        self.links.borrow_mut().push(Link::Index(index));
+    }
+
+    pub(crate) fn leave_link(&self) {
+        self.links.borrow_mut().pop();
+    }
+
+    /// The index of the next application of the iterating site the walk is
+    /// directly inside, or `None` when it is directly inside no such site.
+    pub(crate) fn next_application(&self) -> Option<u64> {
+        match self.links.borrow().last()? {
+            Link::Site {
+                iterating: Some((_, next)),
+                ..
+            } => {
+                let index = next.get();
+                next.set(index + 1);
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
+    /// The chain and order of the constructor call `ctor`. A chain is asked
+    /// once a round: two calls at one chain would be two instances with one
+    /// name.
+    pub(crate) fn of_call(&self, ctor: &CompiledExpr) -> (Vec<u64>, ChainOrder) {
+        let unnumbered = || {
+            panic!(
+                "a constructor call below a site of a tree the walk did not number: an \
+                 evaluation path of reify-expr enters a tree without numbering it"
+            )
+        };
+        let mut chain = Vec::new();
+        let mut order = ChainOrder::Ordered;
+        for link in self.links.borrow().iter() {
+            match link {
+                Link::Site { number, iterating } => {
+                    chain.push(number.unwrap_or_else(unnumbered));
+                    if let Some((ChainOrder::ThroughASet, _)) = iterating {
+                        order = ChainOrder::ThroughASet;
+                    }
+                }
+                Link::Index(index) => chain.push(*index),
+            }
+        }
+        chain.push(self.number(ctor).unwrap_or_else(unnumbered));
+        assert!(
+            self.asked.borrow_mut().insert(chain.clone()),
+            "two constructor calls of one round at the chain {chain:?}"
+        );
+        (chain, order)
     }
 }
 
