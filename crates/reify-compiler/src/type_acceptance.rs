@@ -132,7 +132,11 @@ fn point_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
 fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     match (param, arg) {
         (_, Type::Matrix { .. } | Type::Tensor { .. } | Type::Vector { .. }) => {
-            quantity_verdict(param, arg)
+            if rank2_shapes_conflict(param, arg) {
+                ArgVerdict::Reject(ParamFamily::MatrixTensor)
+            } else {
+                quantity_verdict(param, arg)
+            }
         }
         // Spec §4.9 `Tensor<0, N, Q>` row: a rank-0 tensor is one scalar, so a scalar arg is
         // compared as its quantity slot (type_compat Rules 2a/2b).
@@ -144,6 +148,56 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
         ) if is_numeric_scalar_leaf(arg) => quantity_pair_verdict(quantity, arg),
         _ => ArgVerdict::Reject(ParamFamily::MatrixTensor),
     }
+}
+
+/// The rows and columns of a rank-2 shape; `None` where the type does not say.
+#[derive(Debug, Clone, Copy)]
+struct Rank2Shape {
+    rows: Option<usize>,
+    cols: Option<usize>,
+}
+
+/// A param's rank-2 shape: `Matrix<M, N>` is M×N and `Tensor<2, N>` is N×N.
+fn param_rank2_shape(param: &Type) -> Option<Rank2Shape> {
+    match *param {
+        Type::Matrix { m, n, .. } => Some(Rank2Shape {
+            rows: Some(m),
+            cols: Some(n),
+        }),
+        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape {
+            rows: Some(n),
+            cols: Some(n),
+        }),
+        _ => None,
+    }
+}
+
+/// An arg's rank-2 shape. A rank-2 `Tensor`'s `n` is its column count only, with the
+/// rows unknown, because `matrix(…)` projects an M×N literal to `n = N`
+/// (math_signatures.rs, the `"matrix"` arm's D5); `n == 0` is the unknown-shape degrade.
+fn arg_rank2_shape(arg: &Type) -> Option<Rank2Shape> {
+    match *arg {
+        Type::Matrix { m, n, .. } => Some(Rank2Shape {
+            rows: Some(m),
+            cols: Some(n),
+        }),
+        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape {
+            rows: None,
+            cols: (n != 0).then_some(n),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether a rank-2 param/arg pair differs in a row or column count both sides know.
+/// Any other pair (a vector, a rank-1 tensor) is not judged here.
+fn rank2_shapes_conflict(param: &Type, arg: &Type) -> bool {
+    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_shape(arg)) else {
+        return false;
+    };
+    let differs =
+        |p: Option<usize>, a: Option<usize>| matches!((p, a), (Some(p), Some(a)) if p != a);
+    differs(param.rows, arg.rows) || differs(param.cols, arg.cols)
 }
 
 /// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
