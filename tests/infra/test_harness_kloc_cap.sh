@@ -513,7 +513,8 @@ harness_undeclared_member_violations() {
 # selector in <scan_path>... that names one. Such a selector silently selects
 # NOTHING (`binary()`) or hard-errors with `no test target named <stem>`
 # (`--test`) — the exact staleness this task fixed by hand in the
-# auto-type-param PRD.
+# auto-type-param PRD. A `main.rs` is a unit's root, never a former standalone
+# id, so `main` is dropped from the stem set.
 #
 # DELIBERATE LIMIT (stated, not silently capped): the third breakage form — a
 # `test(=<bare_name>)` selector naming a pre-consolidation TEST name, which now
@@ -536,7 +537,7 @@ harness_stale_selector_violations() {
     for d in "$root_dir"/crates/*/tests/harness_*/; do
         [ -d "$d" ] || continue
         find "$d" -type f -name '*.rs' 2>/dev/null
-    done | sed 's|.*/||; s|\.rs$||' | sort -u > "$stems_file"
+    done | sed 's|.*/||; s|\.rs$||; /^main$/d' | sort -u > "$stems_file"
 
     # No consolidated stems yet (pre-W1 tree, or a fixture with none) => nothing
     # can be stale. Not a vacuous pass: the live tree has 300+ stems, and
@@ -1919,7 +1920,7 @@ assert "7: no live repo-resident selector names a pre-consolidation id (BT-2, rc
 _s7_live_stems=0
 for _d in "$REPO_ROOT"/crates/*/tests/harness_*/; do
     [ -d "$_d" ] || continue
-    _s7_live_stems=$((_s7_live_stems + $(find "$_d" -type f -name '*.rs' | wc -l)))
+    _s7_live_stems=$((_s7_live_stems + $(find "$_d" -type f -name '*.rs' ! -name main.rs | wc -l)))
 done
 assert "7: live consolidated-stem set is non-empty (>= 300 stems, non-vacuity)" \
     test "$_s7_live_stems" -ge 300
