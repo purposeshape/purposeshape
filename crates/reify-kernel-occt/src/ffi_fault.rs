@@ -90,3 +90,85 @@ impl fmt::Display for FfiFault {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `text` behind `tag`'s one wire byte, as `throw_fault` lays it out.
+    fn tagged(tag: FfiFaultTag, text: &str) -> String {
+        let mut what = String::from(char::from(tag.repr));
+        what.push_str(text);
+        what
+    }
+
+    /// The fallback: an op-less Internal fault carrying `what` verbatim.
+    fn unenveloped(what: &str) -> FfiFault {
+        FfiFault {
+            kind: FfiFaultKind::Internal,
+            op: None,
+            detail: what.to_owned(),
+        }
+    }
+
+    /// One well-formed envelope per kind decodes to its kind, op and detail —
+    /// the op ending at the FIRST `": "` — and renders as the text behind the
+    /// tag, independently of the C++ encoder.
+    #[test]
+    fn well_formed_envelope_decodes_each_kind_and_renders_the_text_behind_its_tag() {
+        let cases = [
+            (
+                FfiFaultTag::Contract,
+                "make_box: width must be positive",
+                FfiFaultKind::Contract,
+                "make_box",
+                "width must be positive",
+            ),
+            (
+                FfiFaultTag::Native,
+                "OCCT make_box: Standard_ConstructionError (no message)",
+                FfiFaultKind::Native,
+                "make_box",
+                "Standard_ConstructionError (no message)",
+            ),
+            (
+                FfiFaultTag::Internal,
+                "OCCT make_box: unexpected: a: b",
+                FfiFaultKind::Internal,
+                "make_box",
+                "unexpected: a: b",
+            ),
+        ];
+        for (tag, text, kind, op, detail) in cases {
+            let fault = decode(&tagged(tag, text));
+            let expected = FfiFault {
+                kind,
+                op: Some(op.to_owned()),
+                detail: detail.to_owned(),
+            };
+            assert_eq!(fault, expected, "{text:?}");
+            assert_eq!(fault.to_string(), text);
+        }
+    }
+
+    /// A `what()` that breaks any part of the grammar is un-enveloped, whatever
+    /// its first byte: an op-less Internal fault whose detail is the whole text.
+    #[test]
+    fn malformed_envelope_decodes_to_an_opless_internal_fault_with_the_raw_text() {
+        let cases = [
+            String::new(),
+            "make_box: no tag byte".to_owned(),
+            tagged(FfiFaultTag { repr: 4 }, "make_box: not a tag byte"),
+            tagged(FfiFaultTag::Contract, ""),
+            tagged(FfiFaultTag::Native, "make_box: no OCCT head"),
+            tagged(FfiFaultTag::Internal, "make_box: no OCCT head"),
+            tagged(FfiFaultTag::Contract, "make_box has no separator"),
+            tagged(FfiFaultTag::Native, "OCCT make_box has no separator"),
+            tagged(FfiFaultTag::Contract, ": empty op"),
+            tagged(FfiFaultTag::Internal, "OCCT : empty op"),
+        ];
+        for what in cases {
+            assert_eq!(decode(&what), unenveloped(&what), "{what:?}");
+        }
+    }
+}
