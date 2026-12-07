@@ -2,8 +2,9 @@
 //!
 //! A kernel resolves every operand through one `GeometryError`-returning
 //! lookup and propagates it with `?`. These conversions decide what the
-//! caller sees: an unknown handle (`InvalidReference`) is the only
-//! invalid-handle case, and every other `GeometryError` becomes the target's
+//! caller sees: an unknown handle (`InvalidReference`) becomes the target's
+//! `InvalidHandle`, `CorruptHandle` / `ContractViolation` / `KernelFailure`
+//! keep their class, and every other `GeometryError` becomes the target's
 //! failure variant carrying its cause.
 
 use reify_ir::{ExportError, GeometryError, GeometryHandleId, QueryError, TessError};
