@@ -4,28 +4,47 @@ This contract governs the top-level `tests/*.rs` integration tests of the 5 **co
 
 ## C1 — layout
 
-**NAMING.** A consolidated test-harness compile unit for subsystem `<subsystem>` in crate `<c>` lives at:
+**NAMING — the `main.rs` form.** A consolidated test-harness compile unit for topic `<topic>` in crate `<c>` is cargo's own directory target:
 
 ```text
-crates/<c>/tests/harness_<subsystem>.rs
+crates/<c>/tests/harness_<topic>[_<subtopic>]/main.rs
 ```
 
-and each former standalone integration binary `crates/<c>/tests/<file>.rs` is MOVED under that harness's module directory:
+and each member — a former standalone integration binary `crates/<c>/tests/<stem>.rs`, or a new test — lives beside it as `crates/<c>/tests/harness_<topic>/<stem>.rs`, declared from `main.rs` by a bare `mod <stem>;` (a nested `<stem>/…` file is declared by a `mod` in the member). `main.rs` resolves a bare `mod` against its own directory, so no `#[path]` is needed for a member. The only `#[path]` a `main.rs` root keeps is an include that escapes its directory, written relative to that directory:
 
-```text
-crates/<c>/tests/harness_<subsystem>/<file>.rs
+```rust
+#[path = "../common/mod.rs"]
+mod common;
 ```
 
-declared from the harness root with a MANDATORY `#[path]` attribute — the form is always:
+A bare `mod common;` in a `main.rs` root resolves to `harness_<topic>/common.rs` (or `harness_<topic>/common/mod.rs`), never to the retained `tests/common/mod.rs`. So `harness_path_attr_violations` flags a bare `mod <ident>;` in a `main.rs` root when `<ident>` names a retained `tests/` sibling (`tests/<ident>.rs` or `tests/<ident>/mod.rs`) and no in-dir `harness_<topic>/<ident>.rs` or `harness_<topic>/<ident>/mod.rs` exists; the remedy is the `#[path = "../<ident>…"]` form above. When an in-dir candidate does exist, rustc binds it, so the bare `mod` declares that member and is not flagged. A bare `mod` that resolves nowhere is left to rustc, which fails loudly. A `main.rs` root is the unit's root, never a member: the measure counts it in `root_lines` only, and rule (d) never reports it.
+
+**TRANSITION.** Both root shapes are accepted — the guard enumerates both through `harness_layout_roots` in `tests/infra/harness-layout-lib.sh` — until β₁–β₅ (#9397–#9401) move every unit to the `main.rs` form; δ (#9403) ends the old shape. Task texts written before this stream name `tests/harness_x.rs` for what is now `tests/harness_x/main.rs`.
+
+**THE OLD SHAPE (until δ).** An old-shape unit's root is `crates/<c>/tests/harness_<subsystem>.rs`, and each member under `crates/<c>/tests/harness_<subsystem>/<file>.rs` is declared from that root with a MANDATORY `#[path]` attribute:
 
 ```rust
 #[path = "harness_<subsystem>/<file>.rs"]
 mod <file>;
 ```
 
-**`#[path]` is the NORM here, not a fallback for awkward module idents.** `crates/<c>/tests/harness_<subsystem>.rs` IS an integration-test CRATE ROOT, and Rust resolves a bare `mod <file>;` in a crate root against the crate root's OWN directory — i.e. `tests/<file>.rs` or `tests/<file>/mod.rs`, never `tests/harness_<subsystem>/<file>.rs`. So without `#[path]` the declaration either fails to compile (no such file) or silently binds the WRONG file (a still-present top-level `tests/<file>.rs` mid-move). Because that second mode is SILENT, the rule is not left to prose: `harness_path_attr_violations` ENFORCES it over every `crates/*/tests/harness_<subsystem>.rs` root in the live tree, so the census is re-derived on every run rather than hand-counted and left to stale. (`scripts/check-harness-baseline-registration.sh` states the same rule.)
+**In the old shape `#[path]` is the NORM, not a fallback for awkward module idents.** `crates/<c>/tests/harness_<subsystem>.rs` IS an integration-test CRATE ROOT, and Rust resolves a bare `mod <file>;` in a crate root against the crate root's OWN directory — i.e. `tests/<file>.rs` or `tests/<file>/mod.rs`, never `tests/harness_<subsystem>/<file>.rs`. So without `#[path]` the declaration either fails to compile (no such file) or silently binds the WRONG file (a still-present top-level `tests/<file>.rs` mid-move). Because that second mode is SILENT, the rule is not left to prose: `harness_path_attr_violations` ENFORCES it over every old-shape root in the live tree, so the census is re-derived on every run rather than hand-counted and left to stale. (`scripts/check-harness-baseline-registration.sh` states the same rule.)
 
-**THE ONE PRINCIPLED EXCEPTION** is a module that genuinely still lives as a `tests/` SIBLING because it was deliberately NOT moved — the shared `common` helper at `crates/<c>/tests/common/mod.rs`. There a bare `mod common;` is correct precisely BECAUSE crate-root-relative resolution lands on it (harness_cli, harness_fea_solver_e2e, harness_occt_measurement do this — harness_occt itself dropped its bare `mod common;` in the #7466 split, which moved the include to the new sibling along with its consumers; harness_langcore and harness_patterns spell the equivalent `#[path = "common/mod.rs"]`, and harness_cache does the same for `common/differential.rs`). The rule is therefore scoped: `#[path]` is mandatory for every former-standalone file moved under the harness directory, not for a retained `tests/` sibling. `harness_path_attr_violations` encodes exactly this scoping — a bare `mod <ident>;` is a violation UNLESS crate-root-relative resolution actually lands on a retained sibling (`tests/<ident>.rs` or `tests/<ident>/mod.rs`), which is the same condition that decides whether the declaration compiles.
+**THE OLD SHAPE'S ONE PRINCIPLED EXCEPTION** is a module that genuinely still lives as a `tests/` SIBLING because it was deliberately NOT moved — the shared `common` helper at `crates/<c>/tests/common/mod.rs`. In an old-shape root a bare `mod common;` is correct precisely BECAUSE crate-root-relative resolution lands on it (harness_cli, harness_fea_solver_e2e, harness_occt_measurement do this — harness_occt itself dropped its bare `mod common;` in the #7466 split, which moved the include to the new sibling along with its consumers; harness_langcore and harness_patterns spell the equivalent `#[path = "common/mod.rs"]`, and harness_cache does the same for `common/differential.rs`). The rule is therefore scoped: `#[path]` is mandatory for every former-standalone file moved under the harness directory, not for a retained `tests/` sibling. `harness_path_attr_violations` encodes exactly this scoping — a bare `mod <ident>;` in an old-shape root is a violation UNLESS crate-root-relative resolution actually lands on a retained sibling, which is the same condition that decides whether the declaration compiles. It is the same sibling test the `main.rs` form uses, inverted.
+
+**`cfg` GATES GO INSIDE THE MEMBER.** Gate a member with an inner `#![cfg(…)]` as its first line, never with an outer `#[cfg(…)]` on its `mod` line. An outer cfg that is false on the gate host leaves the file unread by rustc, so it is absent from the unit's dep-info, and the dep-info undeclared-member check will red it once ε₁ (#9404) lands. Today's bash rule (d) does not evaluate cfg, so it does not catch this yet. The live roots' outer `#[cfg(unix)]` / `#[cfg(target_os = "linux")]` mod lines are true on every gate host, so they stay.
+
+**MEMBER ORDER.** Never reorder existing `mod` lines: a `#[macro_use]` member's `macro_rules!` are in textual scope only for the members declared after it, so a reorder can change what compiles. Put a new member's `mod` line next to its alphabetical neighbour, not at the tail, so concurrent additions spread across the list instead of colliding on its last line. No member `mod` line may carry `#[macro_use]` (none does today), so an insertion position never changes any member's macro scope.
+
+**SUBTOPIC SPLITS.** A unit nearing the cap is split by carving a coherent subtopic into its own `harness_<topic>_<subtopic>/main.rs` (precedent: `harness_syntax_lowering`), never by cutting a numbered shard. Each resulting unit's members share one theme, and the new target name is the selector. Leo's ruling (R3, 2026-10-19): "Now, in A0, but cluster by subtopic rather than simply sharding by number (`harness_<topic>_<subtopic>`) so that each file has a coherent theme".
+
+**WHICH HARNESS.** Choose a new member's unit by topic first. Then check headroom in the guard's own output: a unit listed in the advisory approaching-cap block that the live scan prints (Section 5) is near the cap, so split it by subtopic rather than add to it. The exact reading for one unit is the guard's measure:
+
+```text
+bash -c 'source tests/infra/harness-layout-lib.sh; harness_layout_unit_lines crates/<c>/tests/harness_<topic>/main.rs'
+```
+
+and, from ε₁ (#9404), `python3 scripts/harness_layout.py measure`.
 
 **TEST IDS CHANGE BY DESIGN (invariant I3).** Declaring the moved file under its ORIGINAL stem is what gives the merged test a stable, predictable module path GOING FORWARD (post-consolidation selectors are `<file>::<test_name>`) — it does NOT preserve the pre-consolidation id. The files being consolidated declare their `#[test]` fns at file top level with no enclosing `mod`, so before consolidation the nextest test name has NO module prefix and the binary id is `<crate>::<file>`; after, the binary id becomes `<crate>::harness_<subsystem>` and the test name gains the `<file>::` prefix. Both halves of the id change (measured, task #5283: `reify-compiler::trait_bounds_tests both_bound_check_paths_combined` -> `reify-compiler::harness_traits trait_bounds_tests::both_bound_check_paths_combined` — space-separated, the form `cargo nextest list` actually prints; `binary$test` appears nowhere in this repo). Consolidation IS layout-only in that no `#[test]` fn is added or removed (invariant I3) — it is NOT test-id-preserving. A hand-written `binary(…)`/`test(=…)` selector naming a former id must be updated in the same diff; nothing in-repo does today (no script/nextest-override/heavy-filter selects a consolidatable stem) — `harness_stale_selector_violations` ENFORCES that rather than asserting it in prose (PRD §6 BT-2), and verify.sh's failed-only retry is unaffected — it derives `test(=…)` at run time from its own attempt-0 and refuses on tree_oid drift (`scripts/verify.sh` `retry_failed_only`).
 
@@ -43,11 +62,11 @@ They are allow-listed by stem (`_HL_OVERRIDE_STEMS` in `tests/infra/harness-layo
 
 ## C2 — anti-re-accretion
 
-For each of the 5 consolidatable crates, the guard enumerates its top-level `tests/*.rs` and asserts:
+For each of the 5 consolidatable crates, the guard enumerates its harness roots in both shapes (`harness_layout_roots`) and its top-level `tests/*.rs`, and asserts:
 
 ### (a) kLOC CAP
 
-Every `harness_<subsystem>.rs` compile unit — the ROOT file PLUS its own `harness_<subsystem>/` module directory PLUS the files it includes from OUTSIDE that directory (NOT the root file alone) — is <= the cap (`CAP_LINES`, measured as RAW `wc -l` line count summed over the whole unit — simplest and conservative, PRD §11; ~20 kLOC is the upper end of the §7 10-20 kLOC band). A harness that grows past the cap must be SPLIT into a second `harness_<subsystem2>.rs`, never allowed to balloon unbounded — and never accommodated by raising the cap, which would loosen the C2 ratchet to fit its first offender and contradict the ratified §3 W1/§7 band. Parking the overflow in one of the 7 override binaries instead is likewise refused — see the clause beside `_HL_OVERRIDE_STEMS` in `tests/infra/harness-layout-lib.sh` (introduced by #6461).
+Every harness compile unit — the ROOT file (`harness_<topic>/main.rs`, or an old-shape `harness_<subsystem>.rs`) PLUS its module directory (`harness_<topic>/`) PLUS the files it includes from OUTSIDE that directory (NOT the root file alone) — is <= the cap (`CAP_LINES`, measured as RAW `wc -l` line count summed over the whole unit — simplest and conservative, PRD §11; ~20 kLOC is the upper end of the §7 10-20 kLOC band). A harness that grows past the cap must be SPLIT by subtopic (see SUBTOPIC SPLITS under C1), never allowed to balloon unbounded — and never accommodated by raising the cap, which would loosen the C2 ratchet to fit its first offender and contradict the ratified §3 W1/§7 band. Parking the overflow in one of the 7 override binaries instead is likewise refused — see the clause beside `_HL_OVERRIDE_STEMS` in `tests/infra/harness-layout-lib.sh` (introduced by #6461).
 
 **SUBJECT: harness compile units ONLY.** Every OTHER top-level `tests/*.rs` in these 5 crates — the 7 override binaries and the grandfathered baseline standalones — is UNCAPPED BY DESIGN, not by omission: the cap is a consolidation-SIZING parameter, and neither is a consolidation product. Rationale and measured headroom: the clause beside `_HL_OVERRIDE_STEMS` in `tests/infra/harness-layout-lib.sh` (introduced by #7004).
 
@@ -57,7 +76,7 @@ Every `harness_<subsystem>.rs` compile unit — the ROOT file PLUS its own `harn
 
 ### (b) NAMING / NO RE-ACCRETION
 
-Every top-level `tests/*.rs` is EITHER a sanctioned `harness_<subsystem>.rs`, OR one of the 7 override binaries, OR grandfathered in the baseline manifest (see [the ratchet below](#the-grandfather-baseline-ratchet)). Any OTHER standalone binary is a re-accretion violation, so "no new standalone binary silently re-accretes". A new test in one of these 5 crates is consolidated into a `harness_<subsystem>/` compile unit per C1; grandfathering a new baseline row for it is SUPERSEDED (esc-5056-11) and refused. The exact remediation wording is `_hint` in `scripts/check-harness-baseline-registration.sh`.
+Every top-level `tests/*.rs` is EITHER a sanctioned `harness_<subsystem>.rs`, OR one of the 7 override binaries, OR grandfathered in the baseline manifest (see [the ratchet below](#the-grandfather-baseline-ratchet)). Any OTHER standalone binary is a re-accretion violation, so "no new standalone binary silently re-accretes". A new test in one of these 5 crates is consolidated into a `harness_<subsystem>/` compile unit per C1; grandfathering a new baseline row for it is refused: "the grandfather baseline only shrinks; growing it is superseded" (Leo, 2026-07-22). The exact remediation wording is `_hint` in `scripts/check-harness-baseline-registration.sh`.
 
 ### (c) STRUCTURED VERDICT
 
@@ -85,7 +104,7 @@ lines = root_lines + module_lines + external_lines
 
 so an operator reading an ARCHIVED merge-verify log can tell the three remedies apart without re-deriving anything by hand:
 
-- `module_lines` dominates -> SPLIT the module dir into a second `harness_<subsystem2>.rs` (`module_files` says across how many files);
+- `module_lines` dominates -> SPLIT a subtopic out into its own unit (SUBTOPIC SPLITS under C1; `module_files` says across how many files);
 - `root_lines` dominates -> trim the root;
 - `external_lines` dominates -> the unit is over ONLY because of a shared out-of-module-dir include (a `tests/common/` helper), so move the including submodules — and the include with them — into their own harness.
 
@@ -95,15 +114,13 @@ The two external fields are APPENDED after `module_files=`, never inserted befor
 
 Rule (c)'s converse direction, not a fourth independent axis. A `.rs` file physically present under a harness root's own `crates/<c>/tests/harness_<subsystem>/` module directory, with no `mod` declaration reachable anywhere in the root's transitive mod-graph, is never compiled by rustc: its `#[test]` fns vanish silently — no compile error, no link error, no test-count signal — and the tree stays green with strictly LESS coverage than a reader of the source tree would assume. `harness_path_attr_violations` walks declaration -> file (does every bare `mod` resolve correctly); rule (d) walks the CONVERSE direction, file -> declaration (does every file under the module dir have a reachable declaration at all). Neither direction subsumes the other: the `#[path]` mandate's own principled exception — a bare `mod x;` that correctly resolves to a retained `tests/` sibling — is EXACTLY where a module-dir file of the same stem (`tests/harness_<subsystem>/x.rs`, left behind mid-move) goes silently dead, because rustc's crate-root-relative resolution binds the sibling and never looks at the module-dir file at all. This mechanizes a hazard already named in a commit message — 46a65f5181: "an unregistered file is never compiled, so its tests would be silently absent... a vacuous pass" — but never before enforced by a guard.
 
-**REMEDY** for a genuine FAIL here, so a developer who hits one is not left choosing between "delete the file" and reverse-engineering the parser: either (i) DELETE the orphaned file, if it should never have been compiled (a stale leftover from a move); or (ii) DECLARE it —
+**REMEDY** for a genuine FAIL here, so a developer who hits one is not left choosing between "delete the file" and reverse-engineering the parser: either (i) DELETE the orphaned file, if it should never have been compiled (a stale leftover from a move); or (ii) DECLARE it with a plain `mod <file>;` (old shape: `#[path = "harness_<subsystem>/<file>.rs"] mod <file>;`) and make the file's first line
 
 ```rust
-#[cfg(any())]
-#[path = "harness_<subsystem>/<file>.rs"]
-mod <file>;
+#![cfg(any())]
 ```
 
-— which this rule accepts as declared regardless of cfg state, since the shared parser (`_harness_layout_mod_decls`) does not evaluate `#[cfg(...)]` at all (the guard's must-not-fire fixture for a `#[cfg(target_os = "linux")]`-gated member pins exactly this). Use (ii) for a file that must stay in the module dir but is deliberately never compiled (e.g. a colocated fixture meant to be read via `include_str!`, not `mod`-ed in) — a permanently-false `cfg(any())` is deliberate over some other silent exclusion: it keeps the file's existence at least VISIBLE to a reader of the root, rather than structurally invisible to both this rule and rustc.
+— never `#[cfg(any())]` on the `mod` line, which leaves the file unread by rustc (see the `cfg` rule under C1). Under (ii) the file must still parse as Rust: rustc reads and parses a module file before it honours the file's inner `#![cfg]`, which is also why the file lands in dep-info. A fixture that is not valid Rust (a deliberately malformed source, say) cannot take (ii): move it out of the unit's directory, or delete it under (i). Use (ii) for a file that must stay in the module dir but is deliberately never compiled (e.g. a colocated fixture meant to be read via `include_str!`, not `mod`-ed in) — a permanently-false `cfg(any())` is deliberate over some other silent exclusion: it keeps the file's existence at least VISIBLE to a reader of the root, rather than structurally invisible to both this rule and rustc. (This rule itself accepts a `mod` line as declared whatever its cfg, since the shared parser `_harness_layout_mod_decls` does not evaluate `#[cfg(...)]`; the guard's must-not-fire fixture for a `#[cfg(target_os = "linux")]`-gated member pins that.)
 
 **LANDING PRECONDITION.** Like the `#[path]` mandate, the BT-2 selector check and the baseline orphan/shape checks, rule (d) is a WHOLE-TREE LIVE scan, not diff-scoped — unlike `scripts/check-harness-baseline-registration.sh`'s rule (b) analogue, which is diff-scoped precisely because a whole-tree live scan re-fires on every innocent downstream rebaser once such drift is on main (the 5260/5266/5288 thrash `scripts/verify.sh`'s own 5300-gate comment records). That tradeoff is only sound because the precondition was actually MEASURED, not assumed: on 4a9f2d6d4c the live tree held 31 harness roots and 585 module-dir member files across the 5 consolidatable crates, with 0 undeclared and every module dir flat (no nested subdirs). Re-measured on task #6121: 32 roots and 589 member files, still 0 undeclared and still flat. Both figures are historical anchors for the commit named beside them, not running totals — the roots figure grows as consolidation leaves land. Of that drift #6121 itself contributed exactly +1 root and +0 member files: splitting `stress_*` out of harness_fea_solver_e2e into harness_stress_scenarios MOVED seven files between two module dirs, adding and removing none, so the member count is invariant under a split. The +4 members came from other work landed since 4a9f2d6d4c. Should such drift ever land on main regardless, this whole-tree scan will re-fire on every innocent rebaser until it is fixed — the remedy there is to fix the drift, not to loosen this rule.
 
@@ -121,11 +138,13 @@ Every enforcer below lives in `tests/infra/test_harness_kloc_cap.sh` unless anot
 |---|---|---|
 | (a) kLOC cap, (b) no re-accretion, (c) structured verdict | `harness_layout_violations`, driven by `run_harness_layout_scan` | 1-5c |
 | (a) advisory WARN printing (never gating) | `harness_advisory_warn_lines` | 4b, 5 |
-| C1 `#[path]` mandate and its principled exception | `harness_path_attr_violations` | 6 |
+| C1 bare-`mod` resolution in both root shapes (old shape: the `#[path]` mandate and its principled exception; `main.rs`: no bare `mod` naming a retained `tests/` sibling) | `harness_path_attr_violations` | 6 |
 | I3 / PRD §6 BT-2: no stale selector names a former id | `harness_stale_selector_violations` | 7 |
 | Grandfather baseline: no orphan rows / well-formed rows | `harness_layout_orphan_rows` / `harness_layout_malformed_rows` | 8 / 9 |
 | (d) no undeclared member | `harness_undeclared_member_violations` | 10 |
 | The unit measure (re-measure a unit with this) | `harness_layout_unit_lines` in `tests/infra/harness-layout-lib.sh` | — |
+| Root-shape enumeration: every rule visits both `harness_*.rs` and `harness_*/main.rs` roots until δ (#9403) | `harness_layout_roots` / `_harness_layout_root_is_main` / `_harness_layout_root_moddir` in `tests/infra/harness-layout-lib.sh` | — |
+| BT2 dual-shape proof: one root of each shape measured and detected alike; every live non-vacuity floor (`FLOOR_*`) holds on a tree of `main.rs` roots only | `_s5bc_scan`, `_s6s10_scan`, `_s10_members_sum`, `_s7_stem_count` and the `FLOOR_*` constants, driven by Section 11 | 11 |
 | The consolidatable-crate set and the I1 override set | `harness_layout_consolidatable_crates` / `harness_layout_override_stems` (`_HL_CRATES` / `_HL_OVERRIDE_STEMS`) in `tests/infra/harness-layout-lib.sh` | — |
 
 The cargo-native harness-layout stream ([`docs/prds/v0_6/cargo-native-harness-layout.md`](../prds/v0_6/cargo-native-harness-layout.md)) retargets this table as it replaces these enforcers.

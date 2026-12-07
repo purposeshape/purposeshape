@@ -62,6 +62,13 @@
 #                                          disk. Only needed by a caller that
 #                                          REWRITES a baseline in place at a
 #                                          path it has already queried.
+#   harness_layout_roots <tests_dir>       print every harness root in
+#                                          <tests_dir>, one per line, in both
+#                                          shapes: `harness_*.rs`, then
+#                                          `harness_*/main.rs`. THE one root
+#                                          enumerator; `_harness_layout_root_is_main`
+#                                          and `_harness_layout_root_moddir` are
+#                                          the shape predicate and module dir.
 #   harness_layout_unit_lines <root-harness-rs>
 #                                          print "<total> <root_lines>
 #                                          <module_lines> <module_files>
@@ -71,8 +78,8 @@
 #                                          the root file's own `wc -l` (0 if
 #                                          absent); <module_lines>/<module_files>
 #                                          sum `wc -l`/count over the files in
-#                                          its own harness_<subsystem>/ module
-#                                          directory (0/0 if that dir does not
+#                                          its own module directory, a main.rs
+#                                          root excluded (0/0 if that dir does not
 #                                          exist — the single-file-harness
 #                                          case); <external_lines>/<external_files>
 #                                          sum `wc -l`/count over the files the
@@ -92,10 +99,10 @@
 #                                          runs, via the shared private
 #                                          `_harness_layout_walk_unit`) that
 #                                          lands under <root-harness-rs>'s own
-#                                          module dir (${root%.rs}). "member"
-#                                          means "a file under the root's own
-#                                          harness_<subsystem>/ module
-#                                          directory". Consumed by rule (d) in
+#                                          module dir (`_harness_layout_root_moddir`).
+#                                          "member" means "a file under the
+#                                          root's own module directory other
+#                                          than the root". Consumed by rule (d) in
 #                                          test_harness_kloc_cap.sh to detect a
 #                                          module-dir file with no reachable
 #                                          `mod` declaration.
@@ -143,18 +150,21 @@ declare -ga _HL_CRATES=(reify-cli reify-syntax reify-kernel-occt reify-eval reif
 #   ~10-20 kLOC); an override is never a merge product (I1) or destination
 #   (above), so it has no subject here — growth here raises only its own
 #   recompile, exactly as before the program.
-#   NOT OVERRIDE-SPECIFIC: rule (a) caps harness units only, so all 355
-#   non-harness top-level units are uncapped — these 7 stems AND the 348
-#   grandfathered baseline rows, 11 of which are LARGER than the largest
-#   override (struct_ctor_field_conformance_tests.rs, 4393 vs 2473 lines).
-#   Capping just the 7 would leave 11 bigger files untouched — a new
-#   asymmetry, not a fix — so #7004 rejected extending rule (a) here.
+#   NOT OVERRIDE-SPECIFIC: rule (a) caps harness units only, so every
+#   non-harness top-level unit is uncapped — these 7 stems AND every
+#   grandfathered baseline row (count them with `bash -c 'source
+#   tests/infra/harness-layout-lib.sh; harness_layout_baseline_rows | wc -l'`),
+#   some of which are LARGER than the largest override. Capping just the 7
+#   would leave bigger files untouched — a new asymmetry, not a fix — so
+#   #7004 rejected extending rule (a) here.
 #   MEASURED on 9bb655c043: largest override (analytical_validation) is
-#   2473 lines = 12.4% of CAP_LINES, none with mod/#[path] — vs. the
-#   harness side's live pressure (harness_fea_solver_e2e, 19429 lines).
+#   2473 lines = 12.4% of CAP_LINES, none with mod/#[path]; 11 grandfathered
+#   rows were larger, the largest struct_ctor_field_conformance_tests.rs at
+#   4393 — vs. the harness side's live pressure (harness_fea_solver_e2e,
+#   19429 lines).
 #   REVISIT TRIGGER: rests on the 7 staying small/single-focus — if one
-#   nears the cap, reopen the question HERE, treating the 348 grandfathered
-#   rows as part of the same question, never the 7 alone.
+#   nears the cap, reopen the question HERE, treating the grandfathered rows
+#   as part of the same question, never the 7 alone.
 #   Pinned non-vacuously: test_harness_kloc_cap.sh Section 3c.
 #
 # WHY:
@@ -484,6 +494,39 @@ _harness_layout_norm_path() {
     _HL_NORM_OUT="$leading$out"
 }
 
+# harness_layout_roots <tests_dir> — print every harness root in <tests_dir>,
+# one per line: each `harness_*.rs`, then each `harness_*/main.rs` (glob order
+# within a shape). Both shapes are accepted until β₁–β₅ (#9397–#9401) move
+# every unit to main.rs; δ (#9403) ends the old shape by deleting its glob here.
+# A no-match glob is dropped by `[ -f ]`, and the explicit `return 0` keeps a
+# `set -e` caller alive when the last candidate is such a non-match.
+harness_layout_roots() {
+    local tests_dir="$1" f
+    for f in "$tests_dir"/harness_*.rs "$tests_dir"/harness_*/main.rs; do
+        [ -f "$f" ] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+# _harness_layout_root_is_main <root> — exit 0 iff <root> is a
+# `harness_<x>/main.rs` root. THE one root-shape predicate.
+_harness_layout_root_is_main() {
+    [ "${1##*/}" = "main.rs" ]
+}
+
+# _harness_layout_root_moddir <root> — set the global `_HL_MODDIR_OUT` to the
+# module dir of <root>: a main.rs root's own directory, or the sibling
+# `${root%.rs}` directory of a `harness_<x>.rs` root. String operations only,
+# so `find "$_HL_MODDIR_OUT"` yields `$_HL_MODDIR_OUT/main.rs` byte-equal to the
+# root as passed; returns via a global for `_harness_layout_norm_path`'s reason.
+_harness_layout_root_moddir() {
+    if _harness_layout_root_is_main "$1"; then
+        _HL_MODDIR_OUT="${1%/*}"
+    else
+        _HL_MODDIR_OUT="${1%.rs}"
+    fi
+}
+
 # _harness_layout_row_crate <repo-rel-path> — set the global `_HL_ROW_CRATE` to
 # the `<c>` of a `crates/<c>/…`-rooted <repo-rel-path>, for the `crate=<c>`
 # field of a structured verdict line.
@@ -618,8 +661,10 @@ _harness_layout_mod_decls() {
 # (space-separated) for the compile unit rooted at <root-harness-rs>.
 #
 # <root_lines>  = `wc -l` of the root file itself (0 if the root is absent).
-# module dir    = ${root%.rs}, i.e. the harness_<subsystem>/ directory next
-#                 to the root.
+# module dir    = `_harness_layout_root_moddir`: the sibling harness_<x>/ of a
+#                 harness_<x>.rs root, or a harness_<x>/main.rs root's own
+#                 directory. A main.rs root is counted in <root_lines> only,
+#                 never as a module file.
 # <module_lines>/<module_files> = sum of `wc -l` / count over every *.rs
 #                 file at ANY DEPTH under the module dir (0/0 when the dir
 #                 does not exist — the single-file-harness case — or when it
@@ -693,7 +738,8 @@ harness_layout_unit_lines() {
     local root="$1"
     local root_lines=0 module_lines=0 module_files=0 n f
     local external_lines=0 external_files=0
-    local moddir="${root%.rs}"
+    _harness_layout_root_moddir "$root"
+    local moddir="$_HL_MODDIR_OUT"
 
     if [ -f "$root" ]; then
         root_lines="$(wc -l < "$root")"
@@ -706,6 +752,7 @@ harness_layout_unit_lines() {
     # `set -e`.
     if [ -d "$moddir" ]; then
         while IFS= read -r -d '' f; do
+            [ "$f" = "$root" ] && continue   # a main.rs root is the root, not a module file
             n="$(wc -l < "$f")"
             n="${n//[[:space:]]/}"   # portable: strip any wc padding
             module_lines=$((module_lines + n))
@@ -748,7 +795,8 @@ harness_layout_unit_lines() {
 #   _HL_WALK_EXT_FILES       that resolves OUTSIDE <root>'s own module dir
 #                            (the EXTERNAL ATTRIBUTION harness_layout_unit_lines'
 #                            header above documents).
-#   _HL_WALK_MODDIR_PREFIX   the normalized `${root%.rs}/` prefix, so a caller
+#   _HL_WALK_MODDIR_PREFIX   the normalized module-dir prefix
+#                            (`_harness_layout_root_moddir` + `/`), so a caller
 #                            can classify a visited path as in-module-dir vs
 #                            external without re-deriving it.
 #
@@ -782,7 +830,6 @@ harness_layout_unit_lines() {
 # shape.
 _harness_layout_walk_unit() {
     local root="$1"
-    local moddir="${root%.rs}"
     local n
     local -a _wave=() _next=()
     local _cur _dir _base _kind _ln _val _cand _target
@@ -790,7 +837,8 @@ _harness_layout_walk_unit() {
     declare -gA _HL_WALK_VISITED=()
     _HL_WALK_EXT_LINES=0
     _HL_WALK_EXT_FILES=0
-    _harness_layout_norm_path "$moddir"; _HL_WALK_MODDIR_PREFIX="$_HL_NORM_OUT/"
+    _harness_layout_root_moddir "$root"
+    _harness_layout_norm_path "$_HL_MODDIR_OUT"; _HL_WALK_MODDIR_PREFIX="$_HL_NORM_OUT/"
 
     if [ -f "$root" ]; then
         _harness_layout_norm_path "$root"
@@ -862,8 +910,9 @@ _harness_layout_walk_unit() {
 # harness_layout_declared_members <root-harness-rs> — print, one per line, the
 # `_harness_layout_norm_path`-normalized path of every file in the TRANSITIVE
 # `mod`-graph closure reachable from <root-harness-rs> that lands under its
-# own module dir (${root%.rs}). See the header block above for the full
-# contract.
+# own module dir (`_harness_layout_root_moddir`), the root itself excluded: a
+# main.rs root lies inside that dir but is the root, never a member. See the
+# header block above for the full contract.
 #
 # Driven by the shared _harness_layout_walk_unit BFS immediately above (task
 # #7042 step 4 hoisted it out of harness_layout_unit_lines, this function's
@@ -882,10 +931,12 @@ _harness_layout_walk_unit() {
 # function filters it out via `_HL_WALK_MODDIR_PREFIX`.
 harness_layout_declared_members() {
     local root="$1"
-    local _p
+    local _p _root_norm
 
+    _harness_layout_norm_path "$root"; _root_norm="$_HL_NORM_OUT"
     _harness_layout_walk_unit "$root"
     for _p in "${!_HL_WALK_VISITED[@]}"; do
+        [ "$_p" = "$_root_norm" ] && continue
         case "$_p" in
             "$_HL_WALK_MODDIR_PREFIX"*) printf '%s\n' "$_p" ;;
         esac
