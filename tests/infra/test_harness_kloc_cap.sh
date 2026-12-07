@@ -2619,4 +2619,73 @@ _s10_live_members="$(grep -E '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=u
 assert "10: live scan actually compared >= 300 module-dir member files across all crates (non-vacuity floor, 585 today)" \
     test "$_s10_live_members" -ge 300
 
+# ===========================================================================
+# Section 11: BT2 — both root shapes. Until β₁–β₅ (#9397–#9401) move every
+# unit to tests/harness_<x>/main.rs, the guard accepts the old
+# tests/harness_<x>.rs root and the new main.rs root side by side. Tree A
+# holds one of each; tree B (11c) holds only main.rs roots, the state after β₅.
+# ===========================================================================
+echo ""
+echo "--- Section 11a: BT2 tree A — the lib measures both root shapes ---"
+
+# _s11_lines <n> — print <n> filler lines (the awk idiom above, never `yes | head`).
+_s11_lines() {
+    awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) print "// x" }'
+}
+
+_s11a_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_dir")
+mkdir -p "$_s11a_dir/harness_a" "$_s11a_dir/harness_b/nested" "$_s11a_dir/common"
+printf '#[path = "harness_a/x.rs"]\nmod x;\n' > "$_s11a_dir/harness_a.rs"
+_s11_lines 5 > "$_s11a_dir/harness_a/x.rs"
+printf 'mod y;\nmod nested;\n#[path = "../common/mod.rs"]\nmod common;\n' > "$_s11a_dir/harness_b/main.rs"
+_s11_lines 7 > "$_s11a_dir/harness_b/y.rs"
+printf 'mod deep;\n' > "$_s11a_dir/harness_b/nested/mod.rs"
+_s11_lines 11 > "$_s11a_dir/harness_b/nested/deep.rs"
+_s11_lines 13 > "$_s11a_dir/common/mod.rs"
+
+_s11a_tuple_a="$(harness_layout_unit_lines "$_s11a_dir/harness_a.rs" || true)"
+_s11a_tuple_b="$(harness_layout_unit_lines "$_s11a_dir/harness_b/main.rs" || true)"
+assert "11a: an old-shape root measures root + module dir (total=7 root=2 module=5 files=1, no external)" \
+    test "$_s11a_tuple_a" = "7 2 5 1 0 0"
+assert "11a: a main.rs root measures its own dir as the module dir, main.rs as the root only, ../common as external (36 4 19 3 13 1)" \
+    test "$_s11a_tuple_b" = "36 4 19 3 13 1"
+
+_s11a_members="$(harness_layout_declared_members "$_s11a_dir/harness_b/main.rs" | sort || true)"
+_s11a_expected_members="$(
+    for _p in harness_b/y.rs harness_b/nested/mod.rs harness_b/nested/deep.rs; do
+        _harness_layout_norm_path "$_s11a_dir/$_p"
+        printf '%s\n' "$_HL_NORM_OUT"
+    done | sort
+)"
+assert "11a: a main.rs root declares exactly its three in-dir members (main.rs and ../common excluded)" \
+    test "$_s11a_members" = "$_s11a_expected_members"
+
+# MOVE INVARIANCE: the same unit in both shapes measures the same tuple, since
+# a one-line `#[path = "…"] mod p;` and a bare `mod p;` are both one root line.
+_s11a_old_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_old_dir")
+_s11a_new_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11a_new_dir")
+mkdir -p "$_s11a_old_dir/harness_m" "$_s11a_new_dir/harness_m"
+printf '#[path = "harness_m/p.rs"] mod p;\n' > "$_s11a_old_dir/harness_m.rs"
+_s11_lines 9 > "$_s11a_old_dir/harness_m/p.rs"
+printf 'mod p;\n' > "$_s11a_new_dir/harness_m/main.rs"
+_s11_lines 9 > "$_s11a_new_dir/harness_m/p.rs"
+
+_s11a_tuple_mold="$(harness_layout_unit_lines "$_s11a_old_dir/harness_m.rs" || true)"
+_s11a_tuple_mnew="$(harness_layout_unit_lines "$_s11a_new_dir/harness_m/main.rs" || true)"
+assert "11a: move invariance — the old-shape unit measures 10 1 9 1 0 0" \
+    test "$_s11a_tuple_mold" = "10 1 9 1 0 0"
+assert "11a: move invariance — the same unit moved to main.rs measures the identical tuple" \
+    test "$_s11a_tuple_mnew" = "10 1 9 1 0 0"
+
+_s11a_total_coherent() {
+    local tuple total root mod files ext extfiles
+    for tuple in "$_s11a_tuple_a" "$_s11a_tuple_b" "$_s11a_tuple_mold" "$_s11a_tuple_mnew"; do
+        read -r total root mod files ext extfiles <<<"$tuple"
+        [ "$total" -eq $((root + mod + ext)) ] || return 1
+    done
+    return 0
+}
+assert "11a: total == root_lines + module_lines + external_lines for every tree-A tuple" \
+    _s11a_total_coherent
+
 test_summary
