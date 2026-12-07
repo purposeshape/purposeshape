@@ -179,13 +179,16 @@ impl Task {
     /// children it declared; its answer depends from then on on each
     /// substitution any answer did. A read through a view it opened is replied to with what
     /// depended on that view's substitution, which its own answer does not
-    /// depend on: its run is in the state that opened the view. What such
-    /// a read rested on, `recorder::replied` notes in its recording before
-    /// the reply. `own` is the index of its own state.
+    /// depend on: its run is in the state that opened the view. Its chain
+    /// records that read with what it is told: each content and whether it
+    /// depended. What such a read rested on, `recorder::replied` notes in
+    /// its recording before the reply. `own` is the index of its own state.
     pub fn answer_read(&mut self, mut answers: Answers, own: &Index) {
         if let Some(substitution) = answers.through_view() {
+            let depended: Vec<_> = answers.depended().collect();
             let (wanted, contents) = (answers.wanted(), answers.contents());
-            self.chain.read_through_view(substitution, wanted, contents);
+            self.chain
+                .read_through_view(substitution, wanted, contents, &depended);
             self.mailbox.reply(Reply::Viewed(answers.into_viewed()));
             return;
         }

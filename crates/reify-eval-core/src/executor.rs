@@ -40,6 +40,7 @@ use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Produced;
 use crate::ready::ReadyQueue;
+use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
@@ -451,7 +452,8 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
-                    recorder::answered(key, &entry, &self.indexes, &self.paths, &mut self.tasks);
+                    let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
+                    recorder::answered(key, &entry, kinds, indexes, paths, &mut self.tasks);
                     let answer = Answer::Final(entry.outcome.clone());
                     self.counters.count_index_entry_touched();
                     let change = self.confirming.change(key, &entry, &self.indexes);
@@ -748,6 +750,18 @@ impl Executor {
         }
     }
 
+    /// The recipe of the kind of the lookup or body working out the node in
+    /// progress at `key`; a deferring node, or a path waiting on its
+    /// parent, has none.
+    fn recipe_so_far(&self, key: NodeKey) -> Option<Recipe> {
+        let declaration = match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.declaration(),
+            (None, Some(task)) => task.declaration(),
+            (None, None) => return None,
+        };
+        self.kinds.recipe_of(declaration)
+    }
+
     /// Re-checks the inherited entry at `key`, not yet confirmed, against
     /// the declaration its declarer at `declarer` has just filed, rather
     /// than looking it up afresh: a re-check of it that waits on the
@@ -872,8 +886,9 @@ impl Executor {
     /// (contract 6). Returns the body, for the caller to discard or
     /// abandon.
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
-        let dependence = self.dependence_so_far(key);
-        recorder::dropped(key, dependence, &self.indexes, &self.paths, &mut self.tasks);
+        let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
+        let (indexes, paths) = (&self.indexes, &self.paths);
+        recorder::dropped(key, dependence, recipe, indexes, paths, &mut self.tasks);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
@@ -1551,7 +1566,7 @@ impl Executor {
         let index = self.indexes.of(key.state);
         let declaration = lookup.declaration();
         let depth = self.paths.depth(key.path);
-        if !record.frames(declaration.content(), index.limits(), depth) {
+        if !record.frames(declaration.content(), index.limits(), depth, &self.kinds) {
             return false;
         }
         let opener = Opener {

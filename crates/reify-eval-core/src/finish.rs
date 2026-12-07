@@ -69,8 +69,8 @@ pub(crate) fn filed(
     if !opened_view {
         store.file(chain, result);
     } else if chain.has_read_through_view() {
-        let rested_on =
-            recording.finish(place.path, declaration.content(), place.limits, place.paths);
+        let declared = declaration.content();
+        let rested_on = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         if let Some(rested_on) = rested_on {
             store.file_rested_on(chain, rested_on, result, place.alternatives);
         }
