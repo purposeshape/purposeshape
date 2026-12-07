@@ -119,7 +119,7 @@ impl ExpectedPathOrigin {
 /// when it has none.
 ///
 /// It builds the same diagnostic the compile attaches to a file-located module, without
-/// a compilation context. Its callers are the GUI's New… template check and tests.
+/// a compilation context.
 pub fn check_module_path_decl(parsed: &ParsedModule) -> Option<Diagnostic> {
     module_path_decl_diag(parsed, ExpectedPathOrigin::FileLocation)
 }
@@ -449,10 +449,15 @@ structure def Taken { param b : Real = 2.0 }
 
     #[test]
     fn absent_decl_labels_the_top_of_the_file() {
-        let parsed = parse_ok(BODY, ModulePath::single("foo"));
+        let src = format!("// leading comment\n{BODY}");
+        let parsed = parse_ok(&src, ModulePath::single("foo"));
         let diag = check_module_path_decl(&parsed)
             .expect("should return Some(diag) for absent declaration");
         assert_eq!(diag.labels.len(), 1, "one label, got: {:?}", diag.labels);
-        assert_eq!(diag.labels[0].span, SourceSpan::empty(0));
+        assert_eq!(
+            diag.labels[0].span,
+            SourceSpan::empty(0),
+            "the label marks the top of the file, not the first declaration"
+        );
     }
 }

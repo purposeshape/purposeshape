@@ -148,7 +148,8 @@ fn an_imported_files_wrong_header_surfaces_on_the_entry_naming_its_file() {
 
 #[test]
 fn an_imported_files_missing_header_surfaces_on_the_entry_naming_its_file() {
-    let (program, parts_path) = compile_entry_importing_parts(ENTRY_IMPORTING_PARTS, PARTS_BODY);
+    let (program, parts_path) =
+        compile_entry_importing_parts(ENTRY_IMPORTING_PARTS, &format!("// parts\n{PARTS_BODY}"));
 
     let missing = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModuleDeclMissing);
     assert_eq!(missing.severity, Severity::Warning);
