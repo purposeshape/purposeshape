@@ -84,7 +84,8 @@ class GcWorktreeTargets(unittest.TestCase):
         flock_stub.chmod(0o755)
         self.calls_file = self.root / "calls.log"
         self.calls_file.touch()
-        self.worktrees = self.root / ".worktrees"
+        self.home = self.root / "home"
+        self.worktrees = self.home / "src" / "reify" / ".worktrees"
         self.merge_verify = self.make_target("_merge-verify", TWO_DAYS_AGO)
         self.idle = self.make_target("task-idle", TWO_DAYS_AGO)
         self.held = self.make_target("task-held", TWO_DAYS_AGO)
@@ -108,6 +109,7 @@ class GcWorktreeTargets(unittest.TestCase):
                    if not k.startswith("REIFY_") and k != "DRY_RUN"}
         run_env.update({
             "PATH": f"{self.stub_dir}{os.pathsep}{run_env.get('PATH', '')}",
+            "HOME": str(self.home),
             "REIFY_GC_WORKTREE_DIR": str(self.worktrees),
             "REIFY_TEST_CALLS_FILE": str(self.calls_file),
             "REIFY_TEST_FIXTURE_ROOT": str(self.root),
@@ -132,6 +134,21 @@ class GcWorktreeTargets(unittest.TestCase):
         self.assertFalse(self.idle.exists(), "the idle, unlocked target survived")
         self.assertTrue(self.held.is_dir(), "a target under a held lane lock was removed")
         self.assertTrue(self.fresh.is_dir(), "a recently built target was removed")
+
+    def test_reify_worktree_base_overrides_the_home_default(self):
+        elsewhere = self.root / "elsewhere" / ".worktrees"
+        elsewhere_idle = elsewhere / "task-other" / "target"
+        (elsewhere_idle / "debug").mkdir(parents=True)
+        (elsewhere_idle / "debug" / "artefact").write_text("built\n")
+        os.utime(elsewhere_idle, (TWO_DAYS_AGO, TWO_DAYS_AGO))
+
+        result, _ = self.run_gc(env={"REIFY_WORKTREE_BASE": str(elsewhere)})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(elsewhere_idle.exists(),
+                         "the idle target under REIFY_WORKTREE_BASE survived")
+        self.assertTrue(self.idle.is_dir(),
+                        "the sweep reached HOME's worktree base despite REIFY_WORKTREE_BASE")
 
     def test_dry_run_removes_nothing(self):
         result, _ = self.run_gc(env={"DRY_RUN": "1"})
