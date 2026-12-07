@@ -99,10 +99,10 @@ shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/ge
 raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
 # unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
 # raw capture -- a line whose "$(" opener shares the line with --print-plan, or
-# whose `bash ... --print-plan` line also carries the closing )". A capture
-# through a helper function, or one whose opener and closer sit on lines
-# without --print-plan, is invisible to both rows.
-unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 17 | #11047
+# whose `bash ... --print-plan` line also carries the closing )". Held at 0
+# since #11047. A capture through a helper function, or one whose opener and
+# closer sit on lines without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 0 | #11047
 # kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
 # by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
 # module_pragmas.rs quotes no kernel registry name outside a // comment.

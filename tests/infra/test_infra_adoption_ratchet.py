@@ -285,6 +285,9 @@ class RealManifest(TempRoot):
     def test_unpiped_capture_row_scans_every_infra_shell_member(self):
         self.assertEqual(self.unpiped_capture_row().path_glob, "tests/infra/test_*.sh")
 
+    def test_unpiped_capture_row_holds_infra_members_at_zero(self):
+        self.assertEqual(self.unpiped_capture_row().ceiling, 0)
+
     def test_unpiped_capture_row_matches_every_historical_unpiped_capture(self):
         pattern = self.unpiped_capture_row().pattern
         for shape in (
