@@ -311,7 +311,7 @@ fn crate_tree_failures(rows: &[Ratchet], tree: &[SourceFile], host_file: &str) -
         }
         for unresolved in &file.unresolved_modules {
             failures.push(format!(
-                "{}: the matcher cannot resolve this test module ({unresolved:?}), \
+                "{}: the matcher cannot resolve this test module ({unresolved}), \
                  so a row could read its body as production code",
                 file.path
             ));
@@ -1089,7 +1089,7 @@ mod tests {
             .iter()
             .find(|line| line.starts_with("src/a.rs"))
             .unwrap_or_else(|| panic!("no failure names src/a.rs:\n{}", failures.join("\n")));
-        for fragment in ["line: 3", "\"src/a/tests.rs\"", "\"src/a/tests/mod.rs\""] {
+        for fragment in ["line 3", "src/a/tests.rs", "src/a/tests/mod.rs"] {
             assert!(
                 missing.contains(fragment),
                 "{fragment:?} missing from {missing}"
@@ -1099,10 +1099,12 @@ mod tests {
             .iter()
             .find(|line| line.starts_with("src/b.rs"))
             .unwrap_or_else(|| panic!("no failure names src/b.rs:\n{}", failures.join("\n")));
-        assert!(
-            path_attribute.contains("PathAttribute { line: 3 }"),
-            "{path_attribute}"
-        );
+        for fragment in ["line 3", "#[path]"] {
+            assert!(
+                path_attribute.contains(fragment),
+                "{fragment:?} missing from {path_attribute}"
+            );
+        }
         assert_eq!(failures.len(), 2, "\n{}", failures.join("\n"));
     }
 

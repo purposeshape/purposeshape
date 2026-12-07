@@ -2,6 +2,7 @@
 //! them.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,37 @@ pub(super) enum UnresolvedModule {
     PathAttribute { line: usize },
     /// An enclosing inline `mod` joins the file's path; the resolver does not model it.
     InsideInlineModule { line: usize },
+}
+
+impl fmt::Display for UnresolvedModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const RULE: &str = "beside a crate root or a mod.rs, below the stem of any other file";
+        match self {
+            Self::NoCandidateFile {
+                line,
+                candidates: [file, mod_rs],
+            } => write!(
+                f,
+                "line {line}: neither {file} nor {mod_rs} ({RULE}) is in the crate tree"
+            ),
+            Self::BothCandidateFiles {
+                line,
+                candidates: [file, mod_rs],
+            } => write!(
+                f,
+                "line {line}: both {file} and {mod_rs} ({RULE}) are in the crate tree"
+            ),
+            Self::PathAttribute { line } => write!(
+                f,
+                "line {line}: a #[path] attribute names its file, and the resolver does not follow it"
+            ),
+            Self::InsideInlineModule { line } => write!(
+                f,
+                "line {line}: an enclosing inline `mod` joins its file's path, and the resolver \
+                 does not model that"
+            ),
+        }
+    }
 }
 
 /// A `mod name;` declaration in test code.
@@ -187,11 +219,24 @@ fn candidate_paths(declaring: &str, name: &str) -> [String; 2] {
 /// beside a crate root or a `mod.rs`, and below the stem of any other file.
 fn child_module_dir(path: &str) -> String {
     let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
-    let crate_root = matches!(path, "src/lib.rs" | "src/main.rs") || parent == "tests";
-    match crate_root || file_name == "mod.rs" {
+    match is_crate_root(path) || file_name == "mod.rs" {
         true => format!("{parent}/"),
         false => format!("{parent}/{}/", file_name.trim_end_matches(".rs")),
     }
+}
+
+/// Whether `path` is a crate root at one of Cargo's target-discovery places:
+/// the library, the main binary, a `src/bin/` binary, or an integration test.
+fn is_crate_root(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(
+        parts.as_slice(),
+        ["src", "lib.rs" | "main.rs"]
+            | ["src", "bin", _]
+            | ["src", "bin", _, "main.rs"]
+            | ["tests", _]
+            | ["tests", _, "main.rs"]
+    )
 }
 
 pub(super) struct Hit {
@@ -379,13 +424,18 @@ mod tests {
             ("src/lib.rs", "src/t.rs"),
             ("src/lib.rs", "src/t/mod.rs"),
             ("src/main.rs", "src/t.rs"),
+            ("src/bin/tool.rs", "src/bin/t.rs"),
+            ("src/bin/tool/main.rs", "src/bin/tool/t.rs"),
             ("src/x/mod.rs", "src/x/t.rs"),
             ("src/x/mod.rs", "src/x/t/mod.rs"),
             ("tests/host.rs", "tests/t.rs"),
+            ("tests/suite/main.rs", "tests/suite/t.rs"),
             ("tests/common/mod.rs", "tests/common/t.rs"),
             ("src/x.rs", "src/x/t.rs"),
             ("src/x.rs", "src/x/t/mod.rs"),
             ("src/x/y.rs", "src/x/y/t.rs"),
+            ("src/x/main.rs", "src/x/main/t.rs"),
+            ("src/bin/tool/helper.rs", "src/bin/tool/helper/t.rs"),
             ("tests/common/z.rs", "tests/common/z/t.rs"),
         ];
         for (parent, target) in resolutions {
@@ -420,6 +470,44 @@ mod tests {
                 candidates,
             }]
         );
+    }
+
+    #[test]
+    fn an_unresolved_module_displays_its_line_and_the_resolution_rule_that_failed() {
+        let candidates = ["src/a/t.rs", "src/a/t/mod.rs"].map(String::from);
+        let displayed = [
+            (
+                UnresolvedModule::NoCandidateFile {
+                    line: 3,
+                    candidates: candidates.clone(),
+                },
+                ["line 3", "src/a/t.rs", "src/a/t/mod.rs", "neither"],
+            ),
+            (
+                UnresolvedModule::BothCandidateFiles {
+                    line: 4,
+                    candidates,
+                },
+                ["line 4", "src/a/t.rs", "src/a/t/mod.rs", "both"],
+            ),
+            (
+                UnresolvedModule::PathAttribute { line: 5 },
+                ["line 5", "#[path]", "does not follow", "attribute"],
+            ),
+            (
+                UnresolvedModule::InsideInlineModule { line: 6 },
+                ["line 6", "inline `mod`", "does not model", "path"],
+            ),
+        ];
+        for (unresolved, fragments) in displayed {
+            let shown = unresolved.to_string();
+            for fragment in fragments {
+                assert!(
+                    shown.contains(fragment),
+                    "{fragment:?} missing from {shown:?}"
+                );
+            }
+        }
     }
 
     #[test]
