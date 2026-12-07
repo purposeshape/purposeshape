@@ -47,6 +47,25 @@ pub enum GeometryError {
         /// What failed, naming the offending ordinals.
         error: TopologyBuildError,
     },
+    /// A resident handle whose stored shape is null or wraps empty topology.
+    /// Unlike [`InvalidReference`](GeometryError::InvalidReference), the
+    /// handle is known. Produced by `ShapeStore::get` (S11 λ2 #9306).
+    CorruptHandle(GeometryHandleId),
+    /// The kernel rejected its input: a kernel-side contract was violated.
+    ContractViolation {
+        /// What was violated, as user text.
+        detail: String,
+    },
+    /// A kernel operation failed natively. Produced by the FFI fault decoder
+    /// and the kernel actor (S11 λ1 #9304, λ2 #9306).
+    KernelFailure {
+        /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
+        /// at runtime. Kept for debugging only: Display never shows it, and
+        /// DSL-op attribution is #5895's.
+        op: String,
+        /// What failed, as user text.
+        detail: String,
+    },
 }
 
 impl fmt::Display for GeometryError {
@@ -78,6 +97,18 @@ impl fmt::Display for GeometryError {
                 "kernel '{kernel}' could not build a tessellated body satisfying the \
                  topology side-channel contract: {error}"
             ),
+            GeometryError::CorruptHandle(id) => {
+                write!(
+                    f,
+                    "corrupt geometry handle: {id:?} (null or empty topology)"
+                )
+            }
+            GeometryError::ContractViolation { detail } => {
+                write!(f, "geometry kernel rejected its input: {detail}")
+            }
+            GeometryError::KernelFailure { op: _, detail } => {
+                write!(f, "geometry kernel operation failed: {detail}")
+            }
         }
     }
 }
