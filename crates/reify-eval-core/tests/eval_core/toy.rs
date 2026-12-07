@@ -502,6 +502,55 @@ pub fn scope(members: &str) -> Declaration {
     Declaration::new(Scope::ID).bind("members", input(members))
 }
 
+/// A scope whose run also declares a child (contract 7.1): it reads the
+/// i64 at "u" and, unless u is zero, declares the toy cell "c" over the
+/// constant twice u; then it answers the members it reads at binding
+/// "members", which its result declares as a scope's does. Its answer is
+/// the same whatever u is, while the children its run declared are not.
+/// Absent at "u" is its answer, and a failure there makes it blocked by
+/// the ref. It is in no list of toy kinds: a core that needs it registers
+/// it.
+pub struct ScopeDeclaringByRun;
+
+impl Kind for ScopeDeclaringByRun {
+    type Out = Members;
+    const ID: KindId = KindId("toy.scope_declaring_by_run");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        let u = match read_term(cx, &Ref::binding("u")).await {
+            Ok(Some(u)) => u,
+            Ok(None) => return Produced::Outcome(Outcome::Absent),
+            Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        if u != 0 {
+            let c = cell_over([constant(2 * u)]);
+            let _ = cx.child::<i64>(Step::named("c"), c).await;
+        }
+        Produced::Outcome(read_members(cx).await)
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+}
+
+/// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
+/// input `members`.
+pub fn scope_declaring_by_run(u: Binding, members: &str) -> Declaration {
+    Declaration::new(ScopeDeclaringByRun::ID)
+        .bind("u", u)
+        .bind("members", input(members))
+}
+
 /// Reads the bool at "condition" first: false makes it absent, true makes
 /// it declare as a scope does; any other outcome is its answer.
 pub struct Guard;
@@ -920,6 +969,63 @@ pub fn with_solve() -> Builder {
         .and_then(|builder| builder.kind::<Solved<i64>>())
         .and_then(|builder| builder.kind::<Solved<bool>>())
         .expect("toy kind ids are distinct")
+}
+
+/// What a kind's read of the i64 at `name` gives it: the value, or none
+/// where it reads absent; a failure makes it blocked by the ref.
+pub async fn read_int(cx: &Cx, name: &str) -> Result<Option<i64>, Failure> {
+    let r = Ref::binding(name);
+    match cx.read::<i64>(&r).await {
+        Outcome::Value(value) => Ok(Some(*value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(_) => Err(Failure::BlockedBy { at: r }),
+    }
+}
+
+/// An i64 answer as a kind gives it: none is absent.
+pub fn produced_int(read: Result<Option<i64>, Failure>) -> Produced<i64> {
+    Produced::Outcome(match read {
+        Ok(Some(value)) => Outcome::of(value),
+        Ok(None) => Outcome::Absent,
+        Err(failure) => Outcome::Failure(failure),
+    })
+}
+
+/// Reads the bool at "flag", then the i64 at "then" where it holds and at
+/// "else" where it does not, and answers what that read gave. Absent at
+/// "flag" is its answer, and a failed read makes it blocked by its ref.
+pub struct Choose;
+
+async fn chosen(cx: &Cx) -> Result<Option<i64>, Failure> {
+    let flag = Ref::binding("flag");
+    let holds = match cx.read::<bool>(&flag).await {
+        Outcome::Value(holds) => *holds,
+        Outcome::Absent => return Ok(None),
+        Outcome::Failure(_) => return Err(Failure::BlockedBy { at: flag }),
+    };
+    read_int(cx, if holds { "then" } else { "else" }).await
+}
+
+impl Kind for Choose {
+    type Out = i64;
+    const ID: KindId = KindId("toy.choose");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        produced_int(chosen(cx).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// `if flag then then_ else else_`.
+pub fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
+    Declaration::new(Choose::ID)
+        .bind("flag", flag)
+        .bind("then", then_)
+        .bind("else", else_)
 }
 
 /// A box the toy kernel made, by the number it handed out.
@@ -1394,6 +1500,41 @@ pub fn fresh_i64(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path
     told_i64(&events, &request, paths)
 }
 
+/// An answer of an i64 or a toy solution, rendered so that two cores'
+/// answers compare.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Got {
+    Int(i64),
+    Solved(Vec<Part>),
+    Absent,
+    Failed(Failure),
+    Pending(OutsideFailure),
+}
+
+impl Got {
+    /// A solution of one int, `value`.
+    pub fn solution(value: i64) -> Got {
+        Got::Solved(vec![Part::Int(value)])
+    }
+}
+
+/// `answer` rendered as a `Got`.
+pub fn got(answer: Answer<Erased>) -> Got {
+    let value = match answer {
+        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Final(Outcome::Absent) => return Got::Absent,
+        Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
+        Answer::Final(value) => value,
+    };
+    if let Outcome::Value(int) = value.clone().downcast::<i64>() {
+        return Got::Int(*int);
+    }
+    match value.downcast::<Solution>() {
+        Outcome::Value(solution) => Got::Solved(solution.0.clone()),
+        other => panic!("an int or a solution, not {other:?}"),
+    }
+}
+
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
 /// touched and paths resolved.
@@ -1445,6 +1586,24 @@ impl Work {
     pub fn runs(&self) -> u64 {
         self.runs.values().sum()
     }
+}
+
+/// The sizes of model G1 is asserted at.
+pub const SIZES: [usize; 3] = [100, 1000, 10_000];
+
+/// Each of `works`, one at each of `sizes`, but the first, compared with
+/// the first by `part`: the part must not grow with N.
+pub fn assert_same_at_every_size(
+    sizes: &[usize],
+    works: &[Work],
+    part: fn(&Work) -> u64,
+    what: &str,
+) {
+    let at_each: Vec<_> = works.iter().map(part).collect();
+    assert!(
+        at_each.iter().all(|at| *at == at_each[0]),
+        "{what} grows with N: {at_each:?} at N = {sizes:?}"
+    );
 }
 
 /// The work of the first request on S2 demanding `demand`, on a core

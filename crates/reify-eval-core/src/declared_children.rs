@@ -77,6 +77,13 @@ impl ChildDeclarations {
         self.0.get(step)
     }
 
+    /// Each child declared, with its declaration, in the order of steps.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Step, &Declaration)> {
+        self.0
+            .iter()
+            .map(|(step, declaration)| (step, &**declaration))
+    }
+
     /// The steps at which these and `other` differ: declared by one only,
     /// or declared otherwise.
     pub fn differing_steps(&self, other: &ChildDeclarations) -> Vec<Step> {

@@ -15,9 +15,10 @@ use super::families::{
     a_call_declaring_its_child_only_when_on, a_call_with_too_many_children_under_a_trial,
     a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared,
     a_constraint_over_a_call_s_child, a_constraint_over_a_child_an_independent_call_declared,
-    a_grandchild_under_a_call_declaring_its_child_only_when_on,
+    a_grandchild_under_a_call_declaring_its_child_only_when_on, a_member_over_a_cell_over_an_input,
     a_solve_over_a_call_s_child_at_two_depths, a_solve_over_a_call_s_grandchild_at_two_depths,
     a_solve_over_its_unknown_through_a_cell_or_directly, a_solve_over_plain_cells,
+    a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read,
     an_opaque_view_opener_telling_whether_its_read_depended, cells_behind_a_guard,
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
@@ -85,13 +86,14 @@ impl Compared {
     }
 }
 
-/// A core with the kinds `compared` names, and the probe and its log's
-/// reader, on `store`, keeping `alternatives` alternative records. It has
+/// A core with the kinds `compared` names, the probe and its log's
+/// reader, and the scope whose run declares a child, on `store`, keeping `alternatives` alternative records. It has
 /// no toy kernel: no family holds a shape.
 fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
         .kind::<Probe>()
         .and_then(|builder| builder.kind::<DependedReads>())
+        .and_then(|builder| builder.kind::<toy::ScopeDeclaringByRun>())
         .expect("kind ids are distinct")
         .on_store(store);
     match alternatives {
@@ -175,8 +177,31 @@ fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
     }
 }
 
+/// Whether `unreached`, the counts an inheriting walk left at zero, are
+/// those a walk of a family that `holds` must leave there. A view-opener
+/// whose trials were not recorded is left out of what a snapshot
+/// inherits, so only a family with a filed solve tells anything from an
+/// inherited solve; and with none filed, nothing told from what was
+/// inherited is claimed either, since every path of a family may then
+/// need a solve run. Sessions are made and answers compared in every walk.
+fn is_as_inheriting_expects(unreached: &[&str], holds: Holds) -> bool {
+    let from_a_solve = inheriting::FROM_AN_INHERITED_SOLVE;
+    let from_what = inheriting::FROM_WHAT_WAS_INHERITED;
+    match holds {
+        Holds::NoSolve => unreached == [from_a_solve],
+        Holds::ASolveNeverFiled => {
+            unreached.contains(&from_a_solve)
+                && unreached
+                    .iter()
+                    .all(|count| [from_a_solve, from_what].contains(count))
+        }
+        Holds::ASolve | Holds::ASolveAtEachOfTwoPlaces => unreached.is_empty(),
+    }
+}
+
 /// Walks `family` with each request left live until the next, every
-/// record kept, failing on a mismatch or on a count left at zero.
+/// record kept, failing on a mismatch or on a count the walk should have
+/// reached and did not.
 fn walked_inheriting(family: &Family, longest: u32) {
     let make_core = |store| toy_core(None, store);
     let setting = "each request left live until the next";
@@ -185,7 +210,7 @@ fn walked_inheriting(family: &Family, longest: u32) {
     println!("{}, {setting}: {reached}", family.name);
     let unreached = reached.unreached();
     assert!(
-        unreached.is_empty(),
+        is_as_inheriting_expects(&unreached, family.holds),
         "{}, {setting}: the walk left these counts at zero: {unreached:?}",
         family.name
     );
@@ -245,10 +270,24 @@ fn a_solve_over_a_child_an_independent_call_declared_is_never_found_in_the_store
 }
 
 #[test]
+fn a_solve_whose_member_reads_an_input_through_a_cell_is_found_only_where_a_fresh_run_gives_it() {
+    walked(&a_member_over_a_cell_over_an_input(), &Extent::GATE);
+}
+
+#[test]
 fn a_solve_over_a_binding_passed_through_a_child_an_independent_call_declared_is_never_found_in_the_store()
  {
     walked(
         &a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
+fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read_is_found_only_where_a_fresh_run_gives_it()
+ {
+    walked(
+        &a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read(),
         &Extent::GATE,
     );
 }

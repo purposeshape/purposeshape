@@ -5,6 +5,8 @@
 //! request still waiting waits on a ring; each ring is broken by the rule of
 //! `cycle` (contract 7.7), and the work goes on.
 
+mod openers;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -59,6 +61,7 @@ use crate::substitution::Substitution;
 use crate::task::Task;
 use crate::waits::Waits;
 use crate::wanted::Wanted;
+use openers::Openers;
 
 /// What is left after a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,7 +456,8 @@ impl Executor {
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
                     let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
-                    recorder::answered(key, &entry, kinds, indexes, paths, &mut self.tasks);
+                    let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+                    recorder::answered(key, &entry, kinds, indexes, paths, openers);
                     let answer = Answer::Final(entry.outcome.clone());
                     self.counters.count_index_entry_touched();
                     let change = self.confirming.change(key, &entry, &self.indexes);
@@ -513,8 +517,12 @@ impl Executor {
         queue.extend(answered.resolve.into_iter().map(Work::Resolve));
         for follower in answered.follow {
             let entry = self.indexes.of(key.state).entry(key.path);
-            let entry = entry.expect("an answer is filed before it is followed");
-            queue.push_back(Work::Answered(follower, entry.clone()));
+            let entry = entry
+                .expect("an answer is filed before it is followed")
+                .clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(follower, entry.content, &self.indexes, openers);
+            queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
             self.resume_reader(reader);
@@ -563,7 +571,8 @@ impl Executor {
                 }
             }
         };
-        recorder::resolved(key, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::resolved(key, &self.indexes, &self.paths, openers);
         self.work_out(key, declared)
     }
 
@@ -575,7 +584,8 @@ impl Executor {
             .dependence
             .is_own(self.indexes.of(key.state).level())
         {
-            recorder::declared_by_independent_run(key, &self.indexes, &mut self.tasks);
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::declared_by_independent_run(key, &self.indexes, openers);
         }
         self.work_out(key, declared.map_declaration(Outcome::Value))
     }
@@ -888,7 +898,8 @@ impl Executor {
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
         let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
         let (indexes, paths) = (&self.indexes, &self.paths);
-        recorder::dropped(key, dependence, recipe, indexes, paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::dropped(key, dependence, recipe, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
@@ -957,7 +968,7 @@ impl Executor {
             return;
         };
         match stepped {
-            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, entry)),
+            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, *entry)),
             Stepped::Differs => self.answer_again(key),
             Stepped::Declares(child) => {
                 let declared = self.redeclare(key, child);
@@ -1337,7 +1348,8 @@ impl Executor {
         task.recording().supposes(substitution);
         let index = self.indexes.of(key.state);
         recorder::walked(task.recording(), &opened.through, index);
-        recorder::opened_inside(key.state, &self.indexes, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::opened_inside(key.state, &self.indexes, openers);
         Some(view)
     }
 
@@ -1353,6 +1365,8 @@ impl Executor {
         task.discard();
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(key, entry.content, &self.indexes, openers);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {
@@ -1402,7 +1416,8 @@ impl Executor {
     /// record of the opener of its view, if any, then moves it past the
     /// request it read.
     fn advance_lookup(&mut self, key: NodeKey, answers: Answers) {
-        recorder::reads(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::reads(key, &answers, &self.indexes, &self.paths, openers);
         self.lookups
             .get_mut(&key)
             .expect("a lookup advanced is held")
@@ -1464,7 +1479,7 @@ impl Executor {
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(outcome, content);
+        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1667,7 +1682,8 @@ impl Executor {
     /// record of the opener of its view, if any, or in its own record where
     /// it read through a view it opened, and queues it.
     fn reply_to_body(&mut self, key: NodeKey, answers: Answers) {
-        recorder::replied(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::replied(key, &answers, &self.indexes, &self.paths, openers);
         let task = self.tasks.get_mut(&key).expect("a body replied to is held");
         task.answer_read(answers, self.indexes.of(key.state));
         self.queue(key);

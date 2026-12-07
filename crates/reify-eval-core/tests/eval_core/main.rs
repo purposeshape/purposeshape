@@ -20,6 +20,7 @@ mod growth;
 mod hash;
 mod inheritance;
 mod inherited_children;
+mod inherited_view_openers;
 mod last_waiter;
 mod limits;
 mod must_not_compile;

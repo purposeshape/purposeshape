@@ -543,6 +543,98 @@ pub fn a_solve_over_plain_cells() -> Family {
     }
 }
 
+/// A solve over t whose constraints are c0 = t - 2 and c1 = m, the cell m
+/// reading the input "k": c1 reads nothing that depends on t, so it is a
+/// member of what the trials rested on, and m and k lie in its cone and
+/// are not. Only m reads k. Where k is 1 or 5, t is 2; where k is -1, no
+/// candidate holds. k and the unrelated input vary, so that an edit to k,
+/// with each request left live, reaches a kept solve only through what
+/// its views read outside them (contract 4.4, 6).
+pub fn a_member_over_a_cell_over_an_input() -> Family {
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["t"], &[&["c0"], &["c1"]])),
+            ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c0",
+                toy::cell_over([toy::sibling(&["t"]), toy::constant(-2)]),
+            ),
+            ("c1", toy::cell_over([toy::sibling(&["m"])])),
+            ("m", toy::cell(&["k"])),
+        ]),
+    );
+    let k = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "a member over a cell over an input",
+        fixed: vec![members, root, (InputKey::named("problem"), ints(0..=4, 2))],
+        varied: vec![
+            varied("k", vec![("1", k(1)), ("5", k(5)), ("-1", k(-1))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve under root's member e, a scope whose run declares the cell
+/// c = 2u unless u is zero (`toy::ScopeDeclaringByRun`), and whose result
+/// declares the scope i, i's binding "c" naming e/c. i's members: a solve
+/// over x whose constraint is k = x + r - 4, and r, the cell over i's
+/// binding "c", which reads c as absent, so as 0, where e declares no c.
+/// r reads nothing of the trial, so what the trials rested on holds r's
+/// answer, and through it c's declaration, which e's run declared and e's
+/// answer, its members, does not hold. Where u is 0, 1 or 2, x is 4, 2 or
+/// 0. u and the unrelated input vary, so that an edit to u, with each
+/// request left live, declares otherwise, newly or no longer a child
+/// whose declarer above the kept solve answers alike (esc-10566-3,
+/// contract 4.4, 7.1).
+pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> Family {
+    let e = toy::scope_declaring_by_run(toy::input("u"), "e.members");
+    let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
+    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
+    let i_members = toy::members([
+        ("solve", toy::solve_over(&["x"], &[&["k"]])),
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
+        (
+            "k",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::sibling(&["r"]),
+                toy::constant(-4),
+            ]),
+        ),
+    ]);
+    let u = |value: i64| Some(toy::input_of(value));
+    let e_path = toy::member("e");
+    let i_path = e_path.child(Step::named("i"));
+    Family {
+        name: "a solve under a scope whose run declares the child its trials read",
+        fixed: vec![
+            members,
+            root,
+            toy::named("e.members", toy::members([("i", i)])),
+            toy::named("i.members", i_members),
+            (InputKey::named("problem"), ints(0..=5, 1)),
+        ],
+        varied: vec![
+            varied("u", vec![("0", u(0)), ("1", u(1)), ("2", u(2))]),
+            unrelated(),
+        ],
+        asked: vec![i_path.child(Step::named("solve")), e_path.clone()],
+        never_asked: vec![
+            i_path.child(Step::named("x")),
+            i_path.child(Step::named("r")),
+            e_path.child(Step::named("c")),
+        ],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
 /// Cells behind a guard: b = 1 + y, and a guard g on the input "on",
 /// given b, declares d = b + 1 and e = d. The term y, the guard's
 /// condition and the depth setting (at 1, d and e are too deep) vary.
