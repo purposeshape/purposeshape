@@ -98,6 +98,41 @@ _emit() {
 }
 
 # ---------------------------------------------------------------------------
+# _harness_cap_verdict <crate> <root> <cap_lines> — rule (a) for ONE root of
+# either shape: emit the exceeds-cap FAIL (and return 1), or the advisory
+# approaching-cap WARN, or nothing. `file=` is <root> as enumerated.
+# ---------------------------------------------------------------------------
+_harness_cap_verdict() {
+    local crate="$1" root="$2" cap_lines="$3"
+    local lines root_lines module_lines module_files external_lines external_files
+
+    IFS=' ' read -r lines root_lines module_lines module_files external_lines external_files \
+        <<<"$(harness_layout_unit_lines "$root")" || true
+    # The warn line is DERIVED from the cap passed in, never hardcoded, so the
+    # hermetic fixtures drive synthetic caps exactly as the live driver drives
+    # CAP_LINES — and a future CAP_LINES change cannot silently decouple the two.
+    local warn_lines=$(( cap_lines * WARN_PCT / 100 ))
+    if [ "$lines" -gt "$cap_lines" ]; then
+        _emit FAIL "crate=$crate" "file=$root" "reason=exceeds-cap" \
+            "lines=$lines" "cap=$cap_lines" \
+            "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
+            "external_lines=$external_lines" "external_files=$external_files"
+        return 1
+    elif [ "$lines" -gt "$warn_lines" ]; then
+        # elif, not a second if: FAIL wins outright, so an over-cap unit is
+        # never double-reported as both. Carries the SAME five breakdown
+        # fields in the SAME order as exceeds-cap, so rule (c)'s three-remedy
+        # reading applies identically — and it never counts as a violation.
+        _emit WARN "crate=$crate" "file=$root" "reason=approaching-cap" \
+            "lines=$lines" "cap=$cap_lines" "warn_at=$warn_lines" \
+            "pct=$(( lines * 100 / cap_lines ))" \
+            "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
+            "external_lines=$external_lines" "external_files=$external_files"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # harness_layout_violations <crate> <tests_dir> <baseline_file> <cap_lines>
 #
 # Enumerate the top-level *.rs compile units in <tests_dir>, classify each
@@ -108,11 +143,11 @@ _emit() {
 # seeded-fixture self-checks drive synthetic dirs/baselines/caps exactly as the
 # live driver drives the real crate tests dirs.
 #
-# rule (a) — kLOC cap: for each harness_<subsystem>.rs, take the raw `wc -l`
-# line count of the WHOLE compile unit (the root file, its own
-# harness_<subsystem>/ module directory, and the transitive closure of the
-# includes that escape that directory — via harness_layout_unit_lines) and
-# flag it if it exceeds <cap_lines>.
+# rule (a) — kLOC cap: for each root `harness_layout_roots` enumerates (both
+# shapes), take the raw `wc -l` line count of the WHOLE compile unit (the
+# root file, its module directory, and the transitive closure of the includes
+# that escape that directory — via harness_layout_unit_lines) and flag it if
+# it exceeds <cap_lines>.
 # ---------------------------------------------------------------------------
 harness_layout_violations() {
     local crate="$1"
@@ -121,7 +156,7 @@ harness_layout_violations() {
     local cap_lines="$4"
 
     local violations=0
-    local f base lines key root_lines module_lines module_files external_lines external_files
+    local f base key
 
     # Graceful degradation: a missing crate tests dir is an explicit FAIL, never
     # a silent pass — a non-existent dir would otherwise glob to zero files and
@@ -136,14 +171,21 @@ harness_layout_violations() {
     # diff-scoped gate; same comment/blank stripping), called per candidate
     # below.
 
+    # rule (a): the kLOC cap governs exactly the roots harness_layout_roots
+    # enumerates, in both shapes; nothing else is ever measured against
+    # cap_lines, however large. Process substitution draining to completion
+    # (the esc-5172-1 posture). Section 3c pins the complement non-vacuously:
+    # an over-cap OVERRIDE stem is never a root, so it contributes zero cap
+    # violations in the same scan where an over-cap harness fires.
+    while IFS= read -r f; do
+        _harness_cap_verdict "$crate" "$f" "$cap_lines" || violations=$((violations + 1))
+    done < <(harness_layout_roots "$tests_dir")
+
     # The 7 override binaries (I1) are allow-listed by file stem — never
-    # re-accretion violations. Reaching the `continue` below via this set
-    # also means rule (a)'s cap arm above was never reached for this file at
-    # all (its base didn't match `harness_*.rs)`) — so an override stem is
-    # never cap-checked, not merely found under threshold. That is a
-    # deliberate exemption (task #7004; rationale beside `_HL_OVERRIDE_STEMS`
-    # in harness-layout-lib.sh), pinned non-vacuously by Section 3c below.
-    # Build the lookup set once per call.
+    # re-accretion violations, and never cap-checked (above), not merely found
+    # under threshold. That is a deliberate exemption (task #7004; rationale
+    # beside `_HL_OVERRIDE_STEMS` in harness-layout-lib.sh), pinned
+    # non-vacuously by Section 3c below. Build the lookup set once per call.
     local -A _override_set=()
     local _ov
     for _ov in "${OVERRIDE_BINARIES[@]}"; do
@@ -155,45 +197,10 @@ harness_layout_violations() {
 
         base="$(basename "$f")"
 
-        # rule (a): kLOC cap governs the harness_<subsystem>.rs compile units.
-        # The `harness_*.rs)` pattern below is the cap's ONLY gate: a file
-        # whose base does not match it skips this arm entirely and is never
-        # measured against cap_lines, however large it is. The arm's own
-        # `continue` then confines rule (b) below to non-harness files — a
-        # harness root, once cap-checked here, is never also re-accretion-
-        # checked. Section 3c pins the arm's complement non-vacuously: an
-        # over-cap OVERRIDE stem, which never reaches this arm, contributes
-        # zero cap violations in the same scan where an over-cap harness
-        # fires.
+        # A harness_<x>.rs root was cap-checked by rule (a) above, and is
+        # never also re-accretion-checked.
         case "$base" in
-            harness_*.rs)
-                IFS=' ' read -r lines root_lines module_lines module_files external_lines external_files \
-                    <<<"$(harness_layout_unit_lines "$f")" || true
-                # The warn line is DERIVED from the cap passed in, never
-                # hardcoded, so the hermetic fixtures drive synthetic caps
-                # exactly as the live driver drives CAP_LINES — and a future
-                # CAP_LINES change cannot silently decouple the two.
-                local warn_lines=$(( cap_lines * WARN_PCT / 100 ))
-                if [ "$lines" -gt "$cap_lines" ]; then
-                    _emit FAIL "crate=$crate" "file=$f" "reason=exceeds-cap" \
-                        "lines=$lines" "cap=$cap_lines" \
-                        "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
-                        "external_lines=$external_lines" "external_files=$external_files"
-                    violations=$((violations + 1))
-                elif [ "$lines" -gt "$warn_lines" ]; then
-                    # elif, not a second if: FAIL wins outright, so an over-cap
-                    # unit is never double-reported as both. Carries the SAME
-                    # five breakdown fields in the SAME order as exceeds-cap,
-                    # so rule (c)'s three-remedy reading applies identically —
-                    # and deliberately does NOT touch `violations`.
-                    _emit WARN "crate=$crate" "file=$f" "reason=approaching-cap" \
-                        "lines=$lines" "cap=$cap_lines" "warn_at=$warn_lines" \
-                        "pct=$(( lines * 100 / cap_lines ))" \
-                        "root_lines=$root_lines" "module_lines=$module_lines" "module_files=$module_files" \
-                        "external_lines=$external_lines" "external_files=$external_files"
-                fi
-                continue
-                ;;
+            harness_*.rs) continue ;;
         esac
 
         # rule (b): re-accretion. A non-harness standalone is sanctioned iff it
@@ -303,22 +310,22 @@ _bare_mod_decls() {
 # ---------------------------------------------------------------------------
 # harness_path_attr_violations <crate> <tests_dir>
 #
-# C1 `#[path]`-MANDATE detector. For every `<tests_dir>/harness_<subsystem>.rs`
-# root, flag each bare `mod <ident>;` whose crate-root-relative resolution does
-# NOT land on a retained `tests/` sibling.
+# C1 bare-`mod` detector over every root `harness_layout_roots` enumerates. A
+# bare `mod <ident>;` in a crate root resolves against the root's OWN
+# directory, so ONE retained-sibling test (`tests/<ident>.rs` or
+# `tests/<ident>/mod.rs` exists) decides it, inverted by root shape:
+#   - harness_<x>.rs (root dir = tests/): a bare mod is correct only when it
+#     names a retained sibling (`common`); a moved member needs `#[path]`.
+#   - harness_<x>/main.rs (root dir = the unit dir): a bare mod is the norm,
+#     and is wrong only when it names a retained sibling, which it would not
+#     reach; the remedy is `#[path = "../<ident>…"]`.
+# A bare mod that resolves nowhere is left to rustc, which fails loudly.
 #
-# WHY THIS IS A GUARD AND NOT A COMMENT. A harness root is an integration-test
-# CRATE root, so Rust resolves a bare `mod <ident>;` against `tests/<ident>.rs`
-# or `tests/<ident>/mod.rs` — never `tests/harness_<subsystem>/<ident>.rs`. For
-# a file MOVED under the harness dir that is either a hard compile error or,
-# mid-move while a stale top-level `tests/<ident>.rs` still exists, a SILENT
-# bind to the wrong file. The silent mode is why prose alone is insufficient.
-#
-# The predicate is exactly the C1 scoping, not a blunt "always `#[path]`": a
-# bare `mod <ident>;` is CORRECT precisely when crate-root-relative resolution
-# lands on a real retained sibling (the shared `common` helper), which is the
-# same condition that decides whether the declaration compiles at all. So the
-# check has no allow-list to drift — it re-derives the exception from disk.
+# WHY THIS IS A GUARD AND NOT A COMMENT. In the old shape, a bare `mod` for a
+# file MOVED under the harness dir is either a hard compile error or, mid-move
+# while a stale top-level `tests/<ident>.rs` still exists, a SILENT bind to
+# the wrong file. The check has no allow-list to drift: it re-derives the
+# exception from disk.
 #
 # Prints one structured FAIL line per violation; returns 1 if <crate> has any.
 # Parameterized on <tests_dir> so hermetic fixtures drive it exactly as live.
@@ -339,28 +346,30 @@ harness_path_attr_violations() {
     local tests_dir="$2"
 
     local violations=0
-    local root ident lineno
+    local root ident lineno names_sibling
 
     if [ ! -d "$tests_dir" ]; then
         _emit FAIL "crate=$crate" "dir=$tests_dir" "reason=missing-tests-dir"
         return 1
     fi
 
-    for root in "$tests_dir"/harness_*.rs; do
-        [ -f "$root" ] || continue          # skip a literal no-match glob
+    while IFS= read -r root; do
         while IFS='|' read -r lineno ident; do
             [ -n "$ident" ] || continue
-            # The ONE principled exception: a module that genuinely still lives
-            # as a `tests/` sibling, i.e. crate-root-relative resolution really
-            # does find it (`common` today).
+            names_sibling=0
             if [ -f "$tests_dir/$ident.rs" ] || [ -f "$tests_dir/$ident/mod.rs" ]; then
-                continue
+                names_sibling=1
+            fi
+            if _harness_layout_root_is_main "$root"; then
+                [ "$names_sibling" -eq 1 ] || continue
+            else
+                [ "$names_sibling" -eq 0 ] || continue
             fi
             _emit FAIL "crate=$crate" "file=$root" "reason=missing-path-attr" \
                 "module=$ident" "line=$lineno"
             violations=$((violations + 1))
         done < <(_bare_mod_decls "$root")
-    done
+    done < <(harness_layout_roots "$tests_dir")
 
     if [ "$violations" -gt 0 ]; then
         return 1
@@ -393,10 +402,11 @@ harness_path_attr_violations() {
 # no compile error, no link error, no test-count signal, exactly the silent
 # mode that makes prose alone insufficient here too.
 #
-# For every <tests_dir>/harness_<subsystem>.rs root that has a module dir
-# (${root%.rs}; a single-file harness with no module dir has nothing to
-# scan), compares every *.rs file found under that module dir at any depth
-# against harness-layout-lib.sh's harness_layout_declared_members, and flags
+# For every root `harness_layout_roots` enumerates that has a module dir
+# (`_harness_layout_root_moddir`; a single-file harness with no module dir has
+# nothing to scan), compares every *.rs file found under that module dir at
+# any depth, a main.rs root itself excepted, against harness-layout-lib.sh's
+# harness_layout_declared_members, and flags
 # any file absent from that set. Both sides of the comparison are run through
 # `_harness_layout_norm_path` — the declared set already comes normalized
 # (harness_layout_declared_members' contract), and the `find` result and the
@@ -426,10 +436,11 @@ harness_path_attr_violations() {
 # silent-coverage-loss failure mode this whole rule exists to close, one
 # level up — so the count is emitted into the structured grammar (and hence
 # the archived merge-verify log) rather than left as an internal bash
-# variable a future reader would have to re-derive. `roots=` counts every
-# `harness_*.rs` glob match in <tests_dir> (including a single-file harness
-# with no module dir, which contributes 0 to `members=`); `members=` counts
-# every *.rs file compared under a module dir at any depth, declared or not.
+# variable a future reader would have to re-derive. `roots=` counts every root
+# of either shape in <tests_dir> (including a single-file harness with no
+# module dir, which contributes 0 to `members=`); `members=` counts every *.rs
+# file compared under a module dir at any depth, declared or not, never a
+# main.rs root.
 # Parameterized on <tests_dir> so hermetic fixtures drive it exactly as live.
 #
 # KNOWN LIMITATION (documented in harness-layout-lib.sh's
@@ -446,7 +457,7 @@ harness_undeclared_member_violations() {
     local tests_dir="$2"
 
     local violations=0 roots=0 members=0
-    local root moddir f member decl tests_dir_norm
+    local root root_norm moddir f member decl tests_dir_norm
 
     if [ ! -d "$tests_dir" ]; then
         _emit FAIL "crate=$crate" "dir=$tests_dir" "reason=missing-tests-dir"
@@ -455,11 +466,11 @@ harness_undeclared_member_violations() {
 
     _harness_layout_norm_path "$tests_dir"; tests_dir_norm="$_HL_NORM_OUT"
 
-    for root in "$tests_dir"/harness_*.rs; do
-        [ -f "$root" ] || continue          # skip a literal no-match glob
+    while IFS= read -r root; do
         roots=$((roots + 1))
-        moddir="${root%.rs}"
+        _harness_layout_root_moddir "$root"; moddir="$_HL_MODDIR_OUT"
         [ -d "$moddir" ] || continue        # single-file harness: nothing to scan
+        _harness_layout_norm_path "$root"; root_norm="$_HL_NORM_OUT"
 
         # Rebuilt fresh per root: membership is root-scoped, not crate-scoped.
         # Keys are already normalized (harness_layout_declared_members' own
@@ -475,13 +486,14 @@ harness_undeclared_member_violations() {
         while IFS= read -r -d '' f; do
             _harness_layout_norm_path "$f"
             f="$_HL_NORM_OUT"
+            [ "$f" = "$root_norm" ] && continue   # a main.rs root is not a member
             members=$((members + 1))
             [ -n "${_declared["$f"]:-}" ] && continue
             member="${f#"$tests_dir_norm"/}"
             _emit FAIL "crate=$crate" "file=$root" "reason=undeclared-member" "member=$member"
             violations=$((violations + 1))
         done < <(find "$moddir" -type f -name '*.rs' -print0)
-    done
+    done < <(harness_layout_roots "$tests_dir")
 
     if [ "$violations" -gt 0 ]; then
         return 1
@@ -886,18 +898,18 @@ assert "1c: clean scan emits a structured PASS line" \
 assert "1c: clean scan emits no FAIL line" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s1c_out"
 
-# Companion precision: an ORPHAN module dir (no sibling harness_orphan.rs
-# root) is not a compile unit and must be silently ignored — pins the
-# existing `for f in "$tests_dir"/*.rs` glob behavior against a future
-# rewrite that starts walking directories directly.
+# Companion precision: an ORPHAN module dir — one with neither a sibling
+# harness_orphan.rs nor its own main.rs — is not a compile unit and must be
+# silently ignored, pinned against a future rewrite that starts walking
+# directories directly.
 #
 # Rule (d) (Section 10 below) preserves this pin rather than conflicting
 # with it: both harness_layout_violations here and
-# harness_undeclared_member_violations loop `for root in
-# "$tests_dir"/harness_*.rs`, so an orphan dir has no root and is never
-# visited by EITHER rule — there is nothing for rule (d) to compare an
-# orphan dir's files against, and reporting them undeclared would just be
-# this same silent-ignore behavior restated as a false positive.
+# harness_undeclared_member_violations enumerate roots via
+# `harness_layout_roots`, so an orphan dir has no root and is never visited
+# by EITHER rule — there is nothing for rule (d) to compare an orphan dir's
+# files against, and reporting them undeclared would just be this same
+# silent-ignore behavior restated as a false positive.
 _s1c_orphan_dir="$(mktemp -d)"; _TMPDIRS+=("$_s1c_orphan_dir")
 mkdir -p "$_s1c_orphan_dir/harness_orphan"
 awk 'BEGIN { for (i = 0; i < 3; i++) print "// x" }' > "$_s1c_orphan_dir/harness_orphan/x.rs"
@@ -1318,7 +1330,7 @@ awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/harness_ov
 awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/analytical_validation.rs"
 # An over-cap GRANDFATHERED standalone (rule (b), not I1) — the other half of
 # rule (a)'s "uncapped by design" claim: a baseline row never reaches rule
-# (a)'s cap arm either, since that arm gates on `harness_*.rs)` alone.
+# (a)'s cap either, since only the roots harness_layout_roots enumerates do.
 awk 'BEGIN { for (i = 0; i < 21000; i++) print "// x" }' > "$_s3c_dir/grand.rs"
 
 _s3c_out="$(mktemp)"; _TMPDIRS+=("$_s3c_out")
