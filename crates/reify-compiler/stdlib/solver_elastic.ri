@@ -507,6 +507,11 @@ structure def ElasticOptions {
 //                     ("solver hit the cap" vs "solver converged in 12
 //                     iters") and for tightening / relaxing `cg_tolerance`
 //                     on subsequent runs.
+//   warm_started    — solve telemetry: true iff the CG solve started from
+//                     the donated prior warm state (the warm-start heuristic
+//                     accepted it). False for a cold solve, the shell route,
+//                     buckling's pre-stress solve and a result replayed from
+//                     the persistent cache, which does not store it.
 structure def ElasticResult {
     param displacement : Field<Point3<Length>, Vector3<Length>>
     param stress : Field<Point3<Length>, Tensor<2, 3, Pressure>>
@@ -606,6 +611,7 @@ structure def ElasticResult {
     param max_von_mises : Pressure
     param converged : Bool
     param iterations : Int
+    param warm_started : Bool = false
 
     // ── A-posteriori error-estimation outputs ───────────────────────────────
     // (PRD docs/prds/v0_4/a-posteriori-error-estimation.md §"Error norm" /
