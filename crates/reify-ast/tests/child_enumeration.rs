@@ -1,16 +1,22 @@
 //! Child enumeration over the parsed AST: `Expr::for_each_child` and its
-//! mutable mirror `Expr::for_each_child_mut`, and `MemberDecl::child_scopes`.
+//! mutable mirror `Expr::for_each_child_mut`, `MemberDecl::child_scopes`, and
+//! `MemberDecl::for_each_direct_expr`.
 //!
 //! Every exemplar's direct children are `Ident` leaves with distinct spans, and
 //! the expected span sequence is written by hand, so the accessors are pinned by
 //! something other than themselves. Child scopes are told apart by the names of
-//! the params inside them.
+//! the params inside them. An expression that must NOT be yielded starts at 90
+//! or above, so an exact span-list assertion also proves its absence.
 
 use reify_ast::{
-    ConstraintDecl, Expr, ExprKind, FnDef, GuardedGroupDecl, KeyedSubMemberEntry, LambdaParam,
-    LetDecl, MatchArm, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MemberDecl,
-    ParamDecl, PortDecl, QuantifierKind, RelateDecl, SketchDecl, StringPart, SubDecl,
-    SubDerivation, SubDerivationKind, TypeExpr, TypeExprKind, UnitExpr,
+    Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
+    ConstraintInstDecl, Expr, ExprKind, FnBody, FnDef, FnParam, ForallConnectBody,
+    ForallConnectDecl, ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl,
+    KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm, MatchArmDeclArmDecl,
+    MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl, MetaBlockDecl, MinimizeDecl,
+    ParamDecl, PortDecl, PortRef, PurposeApplicationDecl, QuantifierKind, RelateDecl, SketchDecl,
+    StringPart, SubDecl, SubDerivation, SubDerivationKind, SubDisposition, SubDispositionKind,
+    SubParamOverride, TypeExpr, TypeExprKind, UnitExpr, WhereClause,
 };
 use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
@@ -347,8 +353,9 @@ fn no_span() -> SourceSpan {
     SourceSpan::new(0, 1)
 }
 
-fn param(name: &str) -> MemberDecl {
-    MemberDecl::Param(ParamDecl {
+/// `param <name>` with no default, guard or annotation.
+fn param_decl(name: &str) -> ParamDecl {
+    ParamDecl {
         name: name.to_string(),
         doc: None,
         is_priv: false,
@@ -358,38 +365,53 @@ fn param(name: &str) -> MemberDecl {
         annotations: Vec::new(),
         span: no_span(),
         content_hash: ContentHash(0),
-    })
+    }
 }
 
-fn let_member(name: &str) -> MemberDecl {
-    MemberDecl::Let(LetDecl {
+fn param(name: &str) -> MemberDecl {
+    MemberDecl::Param(param_decl(name))
+}
+
+/// `let <name> = <value>` with no guard.
+fn let_decl(name: &str, value: Expr) -> LetDecl {
+    LetDecl {
         name: name.to_string(),
         doc: None,
         is_pub: false,
         is_priv: false,
         is_aux: false,
         type_expr: None,
-        value: leaf("v", 1),
+        value,
         where_clause: None,
         annotations: Vec::new(),
         span: no_span(),
         content_hash: ContentHash(0),
-    })
+    }
 }
 
-fn constraint() -> MemberDecl {
-    MemberDecl::Constraint(ConstraintDecl {
+fn let_member(name: &str) -> MemberDecl {
+    MemberDecl::Let(let_decl(name, leaf("v", 1)))
+}
+
+/// `constraint <expr>` with no guard.
+fn constraint_decl(expr: Expr) -> ConstraintDecl {
+    ConstraintDecl {
         is_priv: false,
         label: None,
-        expr: leaf("c", 1),
+        expr,
         where_clause: None,
         span: no_span(),
         content_hash: ContentHash(0),
-    })
+    }
 }
 
-fn fn_member() -> MemberDecl {
-    MemberDecl::Fn(FnDef {
+fn constraint() -> MemberDecl {
+    MemberDecl::Constraint(constraint_decl(leaf("c", 1)))
+}
+
+/// A bodyless `fn f()` with no params or annotations.
+fn fn_def() -> FnDef {
+    FnDef {
         name: "f".to_string(),
         doc: None,
         is_pub: false,
@@ -400,7 +422,11 @@ fn fn_member() -> MemberDecl {
         span: no_span(),
         content_hash: ContentHash(0),
         annotations: Vec::new(),
-    })
+    }
+}
+
+fn fn_member() -> MemberDecl {
+    MemberDecl::Fn(fn_def())
 }
 
 fn relate() -> MemberDecl {
@@ -615,4 +641,413 @@ fn child_scopes_borrows_the_members_own_lists() {
     assert_eq!(scopes.len(), 2);
     assert!(std::ptr::eq(scopes[0], group.members.as_slice()));
     assert!(std::ptr::eq(scopes[1], group.else_members.as_slice()));
+}
+
+// ── MemberDecl::for_each_direct_expr ────────────────────────────────────────
+
+fn direct_expr_spans(member: &MemberDecl) -> Vec<SourceSpan> {
+    let mut seen = Vec::new();
+    member.for_each_direct_expr(&mut |e| seen.push(e.span));
+    seen
+}
+
+fn where_at(start: u32) -> Option<WhereClause> {
+    Some(WhereClause {
+        condition: leaf("guard", start),
+        span: no_span(),
+    })
+}
+
+fn ident(name: &str) -> SpannedIdent {
+    SpannedIdent {
+        name: name.to_string(),
+        span: no_span(),
+    }
+}
+
+/// `param <name> = <default>`, whose default starts at `start`. Placed inside a
+/// child scope, it is an expression `for_each_direct_expr` must not yield.
+fn param_with_default(name: &str, start: u32) -> MemberDecl {
+    MemberDecl::Param(ParamDecl {
+        default: Some(leaf("default", start)),
+        ..param_decl(name)
+    })
+}
+
+fn named(values: &[(&str, u32)]) -> Vec<(String, Expr)> {
+    values
+        .iter()
+        .map(|&(name, start)| (name.to_string(), leaf(name, start)))
+        .collect()
+}
+
+fn real_type() -> TypeExpr {
+    TypeExpr {
+        kind: TypeExprKind::Named {
+            name: "Real".to_string(),
+            type_args: Vec::new(),
+        },
+        span: no_span(),
+    }
+}
+
+/// A derived sub carrying every expression-bearing derivation part: a `where`
+/// at 1, the operand at 2, a guarded override (value 3, guard 4), an unguarded
+/// override (value 5), a `keep … using` plane at 6 and an `exclude` with none.
+fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
+    let mut sub = derived_sub("b", vec![param_with_default("inner", 90)]);
+    sub.where_clause = where_at(1);
+    let derivation = sub.derivation.as_mut().expect("a derived sub");
+    derivation.kind = kind;
+    derivation.param_overrides = vec![
+        SubParamOverride {
+            name: ident("z"),
+            value: leaf("z_value", 3),
+            guard: where_at(4),
+        },
+        SubParamOverride {
+            name: ident("w"),
+            value: leaf("w_value", 5),
+            guard: None,
+        },
+    ];
+    derivation.param_resets = vec![ident("h")];
+    derivation.dispositions = vec![
+        SubDisposition {
+            kind: SubDispositionKind::Keep,
+            path: vec![ident("web"), ident("hub")],
+            using_plane: Some(leaf("using", 6)),
+            span: no_span(),
+        },
+        SubDisposition {
+            kind: SubDispositionKind::Exclude,
+            path: vec![ident("rib")],
+            using_plane: None,
+            span: no_span(),
+        },
+    ];
+    MemberDecl::Sub(sub)
+}
+
+#[test]
+fn derived_sub_yields_its_operand_override_values_and_guards_and_using_plane() {
+    let cases = [
+        (
+            "mirror",
+            SubDerivationKind::Mirror {
+                plane: leaf("plane", 2),
+            },
+        ),
+        (
+            "image",
+            SubDerivationKind::Image {
+                transform: leaf("transform", 2),
+            },
+        ),
+    ];
+    for (name, kind) in cases {
+        let member = derived_sub_with_every_part(kind);
+        assert_eq!(
+            direct_expr_spans(&member),
+            spans(&[1, 2, 3, 4, 5, 6]),
+            "{name}: the derived body's members (default at 90) are a child scope, not \
+             direct expressions"
+        );
+    }
+}
+
+#[test]
+fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
+    let specialization = MemberDecl::Sub(SubDecl {
+        args: named(&[("a", 1), ("b", 2)]),
+        spec_param_overrides: named(&[("t", 3)]),
+        spec_param_override_guards: vec![where_at(90)],
+        pose_expr: Some(leaf("pose", 4)),
+        index_binder: Some(ident("i")),
+        index_domain: Some(leaf("domain", 5)),
+        relate_relations: vec![leaf("relation", 6)],
+        where_clause: where_at(7),
+        body: Some(vec![param_with_default("inner", 91)]),
+        ..bare_sub("s")
+    });
+    assert_eq!(
+        direct_expr_spans(&specialization),
+        spans(&[1, 2, 3, 4, 5, 6, 7]),
+        "args, override values, pose, index domain, relations, then where; never the braces \
+         guard (90) or the body's members (91)"
+    );
+
+    let mut keyed = keyed_sub(
+        "k",
+        vec![
+            ("intake", vec![param_with_default("inner", 92)]),
+            ("exhaust", Vec::new()),
+        ],
+    );
+    keyed.where_clause = where_at(1);
+    keyed.keyed_members[0].param_overrides = named(&[("area", 2)]);
+    keyed.keyed_members[0].param_override_guards = vec![where_at(93)];
+    keyed.keyed_members[1].param_overrides = named(&[("area", 3), ("depth", 4)]);
+    keyed.keyed_members[1].param_override_guards = vec![None, where_at(94)];
+    assert_eq!(
+        direct_expr_spans(&MemberDecl::Sub(keyed)),
+        spans(&[1, 2, 3, 4]),
+        "the sub's where, then each entry's override values in entry order; never an entry's \
+         braces guards (93, 94) or its overrides' members (92)"
+    );
+}
+
+#[test]
+fn member_kinds_yield_their_direct_expressions() {
+    let connect = |start: u32| ConnectDecl {
+        left: PortRef {
+            expr: leaf("left", start),
+        },
+        operator: ConnectOp::Forward,
+        right: PortRef {
+            expr: leaf("right", start + 1),
+        },
+        connector_type: Some("BoltSet".to_string()),
+        params: named(&[("grade", start + 2), ("count", start + 3)]),
+        port_mappings: vec![("shaft".to_string(), "bore".to_string())],
+        span: no_span(),
+        content_hash: ContentHash(0),
+    };
+    let chain = |starts: &[u32]| ChainDecl {
+        elements: starts.iter().map(|&s| leaf("element", s)).collect(),
+        span: no_span(),
+        content_hash: ContentHash(0),
+    };
+    let constraint_inst = |starts: (u32, u32), guard: u32| ConstraintInstDecl {
+        name: "MinWall".to_string(),
+        args: named(&[("wall", starts.0), ("depth", starts.1)]),
+        where_clause: where_at(guard),
+        span: no_span(),
+        content_hash: ContentHash(0),
+    };
+
+    let cases: Vec<(&str, MemberDecl, Vec<u32>)> = vec![
+        (
+            "Param: default, where",
+            MemberDecl::Param(ParamDecl {
+                default: Some(leaf("default", 1)),
+                where_clause: where_at(2),
+                ..param_decl("p")
+            }),
+            vec![1, 2],
+        ),
+        (
+            "Let: value, where",
+            MemberDecl::Let(LetDecl {
+                where_clause: where_at(2),
+                ..let_decl("l", leaf("value", 1))
+            }),
+            vec![1, 2],
+        ),
+        (
+            "Constraint: expr, where",
+            MemberDecl::Constraint(ConstraintDecl {
+                where_clause: where_at(2),
+                ..constraint_decl(leaf("expr", 1))
+            }),
+            vec![1, 2],
+        ),
+        (
+            "ConstraintInst: args, where",
+            MemberDecl::ConstraintInst(constraint_inst((1, 2), 3)),
+            vec![1, 2, 3],
+        ),
+        (
+            "PurposeApplication: args, where",
+            MemberDecl::PurposeApplication(PurposeApplicationDecl {
+                name: "robust".to_string(),
+                args: vec![leaf("a", 1), leaf("b", 2)],
+                arg_names: vec![None, Some("b".to_string())],
+                where_clause: where_at(3),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2, 3],
+        ),
+        (
+            "Minimize: expr, where",
+            MemberDecl::Minimize(MinimizeDecl {
+                expr: leaf("volume", 1),
+                where_clause: where_at(2),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2],
+        ),
+        (
+            "Maximize: expr, where",
+            MemberDecl::Maximize(MaximizeDecl {
+                expr: leaf("thickness", 1),
+                where_clause: where_at(2),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2],
+        ),
+        (
+            "GuardedGroup: condition only, never a branch member's expressions",
+            guarded(
+                vec![param_with_default("a", 90)],
+                vec![param_with_default("b", 91)],
+            ),
+            vec![1],
+        ),
+        (
+            "Port: frame, where, never the body",
+            MemberDecl::Port(PortDecl {
+                name: "p".to_string(),
+                direction: Some(PortDirection::Out),
+                type_name: "MechanicalPort".to_string(),
+                is_priv: false,
+                members: vec![param_with_default("d", 90)],
+                frame_expr: Some(leaf("frame", 1)),
+                where_clause: where_at(2),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2],
+        ),
+        (
+            "Connect: left, right, param values",
+            MemberDecl::Connect(connect(1)),
+            vec![1, 2, 3, 4],
+        ),
+        (
+            "Chain: elements",
+            MemberDecl::Chain(chain(&[1, 2, 3])),
+            vec![1, 2, 3],
+        ),
+        (
+            "ForallConnect over a connect: collection, then the connect",
+            MemberDecl::ForallConnect(ForallConnectDecl {
+                variable: "v".to_string(),
+                collection: leaf("coll", 1),
+                body: ForallConnectBody::Connect(Box::new(connect(2))),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2, 3, 4, 5],
+        ),
+        (
+            "ForallConnect over a chain: collection, then the elements",
+            MemberDecl::ForallConnect(ForallConnectDecl {
+                variable: "v".to_string(),
+                collection: leaf("coll", 1),
+                body: ForallConnectBody::Chain(chain(&[2, 3])),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2, 3],
+        ),
+        (
+            "ForallConstraint over a constraint: collection, expr, where",
+            MemberDecl::ForallConstraint(ForallConstraintDecl {
+                variable: "v".to_string(),
+                collection: leaf("coll", 1),
+                body: ForallConstraintBody::Constraint(ConstraintDecl {
+                    where_clause: where_at(3),
+                    ..constraint_decl(leaf("expr", 2))
+                }),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2, 3],
+        ),
+        (
+            "ForallConstraint over an instantiation: collection, args, where",
+            MemberDecl::ForallConstraint(ForallConstraintDecl {
+                variable: "v".to_string(),
+                collection: leaf("coll", 1),
+                body: ForallConstraintBody::Instantiation(constraint_inst((2, 3), 4)),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2, 3, 4],
+        ),
+        (
+            "MatchArmDeclGroup: discriminant only, never an arm's member",
+            match_arm_group(vec![("A", param_with_default("a", 90))]),
+            vec![1],
+        ),
+        (
+            "Relate: relations",
+            MemberDecl::Relate(RelateDecl {
+                relations: vec![leaf("r1", 1), leaf("r2", 2)],
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+            vec![1, 2],
+        ),
+    ];
+    for (name, member, expected) in cases {
+        assert_eq!(direct_expr_spans(&member), spans(&expected), "{name}");
+    }
+}
+
+#[test]
+fn fn_sketch_and_expression_free_members_yield_nothing() {
+    let cases: Vec<(&str, MemberDecl)> = vec![
+        (
+            "Fn: its params and body open the fn's own scope",
+            MemberDecl::Fn(FnDef {
+                params: vec![FnParam {
+                    name: "x".to_string(),
+                    is_self: false,
+                    type_expr: real_type(),
+                    default: Some(leaf("x_default", 90)),
+                    span: no_span(),
+                }],
+                body: Some(FnBody {
+                    let_bindings: vec![let_decl("y", leaf("y_value", 91))],
+                    result_expr: leaf("result", 92),
+                }),
+                annotations: vec![Annotation {
+                    name: "doc".to_string(),
+                    args: vec![leaf("annotation_arg", 93)],
+                    span: no_span(),
+                }],
+                ..fn_def()
+            }),
+        ),
+        (
+            "Sketch: its body is a child scope",
+            sketch(vec![param_with_default("a", 90)]),
+        ),
+        (
+            "AssociatedType",
+            MemberDecl::AssociatedType(AssociatedTypeDecl {
+                name: "Material".to_string(),
+                default_type: Some(real_type()),
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+        ),
+        (
+            "MetaBlock",
+            MemberDecl::MetaBlock(MetaBlockDecl {
+                entries: vec![("description".to_string(), "A bracket".to_string())],
+                span: no_span(),
+                content_hash: ContentHash(0),
+            }),
+        ),
+        (
+            "Param whose only expression is an annotation arg",
+            MemberDecl::Param(ParamDecl {
+                annotations: vec![Annotation {
+                    name: "range".to_string(),
+                    args: vec![leaf("annotation_arg", 90)],
+                    span: no_span(),
+                }],
+                ..param_decl("p")
+            }),
+        ),
+    ];
+    for (name, member) in cases {
+        assert_eq!(direct_expr_spans(&member), Vec::new(), "{name}");
+    }
 }
