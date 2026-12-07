@@ -4,10 +4,10 @@
 //!
 //! Inputs are the committed fixture dir `tests/fixtures/multi_file_crossing/`:
 //! each `*_main.ri` imports one defining module. `fits.ri` and `shapes.ri`
-//! declare `pub` C-style, data-carrying and generic enums; `hidden.ri` keeps
-//! `enum Pick` non-pub behind a `pub structure def Picker` that uses it;
-//! `timeunits.ri`, `aliases.ri` and `seals.ri` declare a `pub` unit, alias and
-//! trait.
+//! declare `pub` C-style, data-carrying and generic enums; `hidden.ri` and
+//! `hidden_payload.ri` keep a C-style and a data-carrying enum non-pub behind a
+//! `pub structure def` that uses it; `timeunits.ri`, `aliases.ri` and
+//! `seals.ri` declare a `pub` unit, alias and trait.
 
 use crate::common;
 
@@ -21,7 +21,7 @@ struct Run {
 impl Run {
     fn new(command: &str, fixture: &str, expected_code: i32) -> Self {
         let path = common::fixture_path(&format!("multi_file_crossing/{fixture}"));
-        let (status, stdout, stderr) = common::run_with_args(&[command, &path]);
+        let (status, stdout, stderr) = common::run_subcommand(command, &path);
         let label = format!("{command} {fixture}");
         assert_eq!(
             status.code(),
@@ -103,6 +103,26 @@ fn a_non_pub_enum_does_not_type_the_importers_param() {
 fn an_imports_pub_structure_still_uses_its_own_non_pub_enum() {
     Run::new("check", "hidden_owner_main.ri", 0);
     Run::new("eval", "hidden_owner_main.ri", 0).stdout_has("Entry.c = 2");
+}
+
+#[test]
+fn a_non_pub_enum_variant_cannot_be_brace_constructed_at_the_importer() {
+    Run::new("check", "hidden_construct_main.ri", 1)
+        .stderr_has("unknown variant 'Round': no enum in scope declares it");
+}
+
+#[test]
+fn a_match_on_a_non_pub_enum_value_is_still_checked_for_exhaustiveness() {
+    for command in ["check", "eval"] {
+        Run::new(command, "hidden_match_main.ri", 1)
+            .stderr_has("non-exhaustive match on 'Pick': missing variant(s) Right");
+    }
+}
+
+#[test]
+fn a_non_pub_enum_binder_keeps_its_payload_type() {
+    Run::new("check", "hidden_binder_main.ri", 1)
+        .stderr_has("dimension mismatch in addition: Scalar[m] vs Real");
 }
 
 #[test]
