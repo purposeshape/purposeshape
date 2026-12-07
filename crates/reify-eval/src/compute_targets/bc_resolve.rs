@@ -103,7 +103,7 @@ pub fn build_face_anchors(
         Ok(faces) => faces,
         Err(e) => {
             diagnostics.push(Diagnostic::warning(format!(
-                "build_face_anchors: extract_faces failed for body {body_handle:?}: {e:?}; \
+                "build_face_anchors: extract_faces failed for body {body_handle:?}: {e}; \
                  no face anchors produced"
             )));
             return Vec::new();
@@ -119,7 +119,7 @@ pub fn build_face_anchors(
                 ))),
             },
             Err(e) => diagnostics.push(Diagnostic::warning(format!(
-                "build_face_anchors: Centroid query failed for face {id:?}: {e:?}; face skipped"
+                "build_face_anchors: Centroid query failed for face {id:?}: {e}; face skipped"
             ))),
         }
     }
