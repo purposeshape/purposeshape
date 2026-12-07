@@ -3,6 +3,7 @@
 
 use reify_ir::{ResolutionProblem, ValueMap};
 
+use crate::solver::derive::Determinedness;
 use crate::test_support::{domain_table_of, real_auto_param};
 
 // ---- shared solver test helpers ----
@@ -65,7 +66,7 @@ fn assert_verify_uniqueness_aggregated_warn(
     problem: &ResolutionProblem,
     solved_values: &std::collections::HashMap<reify_core::ValueCellId, reify_ir::Value>,
     expected_warn_substrings: &[&str],
-) -> super::Determinedness {
+) -> Determinedness {
     use reify_test_support::warn_capturing_subscriber;
 
     use super::verify_uniqueness;
@@ -151,7 +152,7 @@ fn verify_uniqueness_aggregates_warn_for_multiple_missing_params() {
         &["Part.x", "Part.y"],
     );
     assert!(
-        matches!(verdict, super::Determinedness::NotDetermined),
+        matches!(verdict, Determinedness::NotDetermined),
         "expected NotDetermined (the evidence-free verdict) when both params are \
          missing; got {verdict:?}"
     );
@@ -213,7 +214,7 @@ fn verify_uniqueness_skips_solve_core_when_param_missing() {
     });
 
     assert!(
-        matches!(verdict, super::Determinedness::NotDetermined),
+        matches!(verdict, Determinedness::NotDetermined),
         "verify_uniqueness must return NotDetermined when param is missing from \
          solved_values; got {verdict:?}"
     );
@@ -290,7 +291,7 @@ fn verify_uniqueness_skips_solve_core_when_param_non_numeric() {
     });
 
     assert!(
-        matches!(verdict, super::Determinedness::NotDetermined),
+        matches!(verdict, Determinedness::NotDetermined),
         "verify_uniqueness must return NotDetermined when param value is \
          non-numeric; got {verdict:?}"
     );
@@ -1032,9 +1033,11 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
     use reify_test_support::{cnid, gt, literal, lt, mm, value_ref, vcid, warn_capturing_subscriber};
 
     use super::{
-        SolveRegime, UniquenessVerdict, build_perturbation_anchors, build_scoring_values,
-        classify_uniqueness, eval_objective_set, solve_core, verify_uniqueness,
+        UniquenessVerdict, build_perturbation_anchors, classify_uniqueness, verify_uniqueness,
     };
+    use crate::solver::core::{SolveRegime, solve_core};
+    use crate::solver::cost::eval_objective_set;
+    use crate::trial::build_scoring_values;
 
     let x_id = vcid("Part", "x");
     let x_ref = value_ref("Part", "x");
@@ -1084,7 +1087,7 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
         verify_uniqueness(&problem, &table, &solved, None)
     });
     assert!(
-        matches!(verdict, super::Determinedness::Determined),
+        matches!(verdict, Determinedness::Determined),
         "verify_uniqueness must report Determined for this incumbent both before and \
          after step-5 (the public verdict is unchanged — only the INTERNAL mechanism \
          differs); got {verdict:?}"
