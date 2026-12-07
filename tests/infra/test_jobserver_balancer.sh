@@ -115,6 +115,9 @@ read_held_back_file() {
 # ε for every daemon start_balancer launches; Blocks 11 and 16 settle against it.
 _JB_EPSILON=1
 
+# Read size in bytes of start_batch_consumer: the most tokens it takes.
+_JB_CONSUMER_BATCH=64
+
 # ──────────────────────────────────────────────────────────────────────────────
 # start_balancer <tokens> <poll_interval_seconds> [psi_fixture_path]
 #   Launch the balancer daemon in the background against mktemp FIFOs.
@@ -184,6 +187,37 @@ wait_for_seed() {
         fi
         sleep 0.05
     done
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# start_batch_consumer <fifo> <held_file> <wait_seconds>
+#   Launch a backgrounded consumer that takes tokens from <fifo> and keeps them
+#   (never writes back), simulating rustc holding jobserver tokens.  Reads up to
+#   _JB_CONSUMER_BATCH bytes at a time until a read hits EAGAIN with tokens in
+#   hand, or <wait_seconds> pass.  Writes the held byte count to <held_file>,
+#   then holds for 30 s.  The caller collects the pid with $! straight after.
+# ──────────────────────────────────────────────────────────────────────────────
+start_batch_consumer() {
+    python3 - "$1" "$2" "$3" "$_JB_CONSUMER_BATCH" <<'PY' &
+import os, time, sys
+path, count_file = sys.argv[1], sys.argv[2]
+wait_seconds, batch = float(sys.argv[3]), int(sys.argv[4])
+held = 0
+fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+deadline = time.monotonic() + wait_seconds
+while time.monotonic() < deadline:
+    try:
+        data = os.read(fd, batch)
+        held += len(data)
+    except BlockingIOError:
+        if held > 0:
+            break
+        time.sleep(0.01)
+os.close(fd)
+with open(count_file, 'w') as f:
+    f.write(str(held))
+time.sleep(30)
+PY
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -318,28 +352,7 @@ wait_for_seed 10 || true
 # loop, holding the tokens (never writing back) to simulate rustc holding tokens.
 # We use python3 with O_RDONLY|O_NONBLOCK so the read is non-blocking.
 _b4_consumer_held_file=$(mktemp)
-python3 - "$_TASK_FIFO" "$_b4_consumer_held_file" <<'PY' &
-import os, time, sys
-path  = sys.argv[1]
-count_file = sys.argv[2]
-held = 0
-# Try to drain the FIFO; keep reading until EAGAIN for up to 3 seconds
-fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-deadline = time.monotonic() + 3.0
-while time.monotonic() < deadline:
-    try:
-        data = os.read(fd, 64)
-        held += len(data)
-    except BlockingIOError:
-        if held > 0:
-            break
-        time.sleep(0.01)
-os.close(fd)
-with open(count_file, 'w') as f:
-    f.write(str(held))
-# Hold tokens indefinitely (never write back) to simulate a consumer
-time.sleep(30)
-PY
+start_batch_consumer "$_TASK_FIFO" "$_b4_consumer_held_file" 3.0
 _b4_consumer_pid=$!
 
 # Wait for the consumer to finish draining the task pool.
@@ -426,26 +439,7 @@ start_balancer 8 0.02
 wait_for_seed 10 || true
 
 _b4_consumer_held_file2=$(mktemp)
-python3 - "$_MERGE_FIFO" "$_b4_consumer_held_file2" <<'PY' &
-import os, time, sys
-path  = sys.argv[1]
-count_file = sys.argv[2]
-held = 0
-fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-deadline = time.monotonic() + 3.0
-while time.monotonic() < deadline:
-    try:
-        data = os.read(fd, 64)
-        held += len(data)
-    except BlockingIOError:
-        if held > 0:
-            break
-        time.sleep(0.01)
-os.close(fd)
-with open(count_file, 'w') as f:
-    f.write(str(held))
-time.sleep(30)
-PY
+start_batch_consumer "$_MERGE_FIFO" "$_b4_consumer_held_file2" 3.0
 _b4_consumer_pid2=$!
 
 # Wait for consumer to finish draining the merge pool — gate on the held-count
@@ -539,25 +533,7 @@ wait_for_seed 10 || true
 # Consumer drains+holds the task pool (simulates rustc holding all task tokens).
 # The consumer reads to EAGAIN, writes held count to a file, then sleeps 30s.
 _b11a_held_file=$(mktemp)
-python3 - "$_TASK_FIFO" "$_b11a_held_file" <<'PY' &
-import os, time, sys
-path, count_file = sys.argv[1], sys.argv[2]
-held = 0
-fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-deadline = time.monotonic() + 5.0
-while time.monotonic() < deadline:
-    try:
-        data = os.read(fd, 64)
-        held += len(data)
-    except BlockingIOError:
-        if held > 0:
-            break
-        time.sleep(0.01)
-os.close(fd)
-with open(count_file, 'w') as f:
-    f.write(str(held))
-time.sleep(30)  # hold tokens indefinitely
-PY
+start_batch_consumer "$_TASK_FIFO" "$_b11a_held_file" 5.0
 _b11a_consumer_pid=$!
 
 # Wait for consumer to establish demand (held > 0, task pool drained).
@@ -893,22 +869,7 @@ wait_for_seed 10 || true
 # Consumer drains+holds task pool.  Under HIGH pressure (GREEN), pressure stage
 # may grab task tokens first (consumer gets 0).  Either way free_task→0.
 _b16b_held_file=$(mktemp /tmp/test-b16b-held-XXXXXX)
-python3 - "$_TASK_FIFO" "$_b16b_held_file" <<'PY' &
-import os, time, sys
-path, count_file = sys.argv[1], sys.argv[2]
-held = 0
-fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-deadline = time.monotonic() + 1.5
-while time.monotonic() < deadline:
-    try:
-        data = os.read(fd, 64); held += len(data)
-    except BlockingIOError:
-        if held > 0: break
-        time.sleep(0.01)
-os.close(fd)
-with open(count_file, 'w') as f: f.write(str(held))
-time.sleep(30)
-PY
+start_batch_consumer "$_TASK_FIFO" "$_b16b_held_file" 1.5
 _b16b_consumer_pid=$!
 
 # (5) Wait for consumer drain attempt to finish (file written = drain done)
