@@ -1878,6 +1878,24 @@ assert "7: a selector naming a still-standalone override binary does NOT fire (r
 assert "7: clean selector scan emits a structured PASS line carrying the stem count" \
     grep -Eq '^HARNESS_KLOC_CAP PASS scan=selectors stems=1$' "$_s7_ok_out"
 
+# --- must-not-fire: a main.rs root is the unit's root, never a former
+#     standalone id, so `main` is not a stem and `--test main` is not stale. ---
+_s7_main_root="$(mktemp -d)"; _TMPDIRS+=("$_s7_main_root")
+mkdir -p "$_s7_main_root/crates/synthcrate/tests/harness_synth" "$_s7_main_root/cfg"
+printf 'mod synthstem;\n' > "$_s7_main_root/crates/synthcrate/tests/harness_synth/main.rs"
+printf '#[test]\nfn t() {}\n' > "$_s7_main_root/crates/synthcrate/tests/harness_synth/synthstem.rs"
+printf 'cargo test -p synthcrate --test main\n' > "$_s7_main_root/cfg/run.sh"
+
+_s7_main_out="$(mktemp)"; _TMPDIRS+=("$_s7_main_out")
+_s7_main_rc=0
+harness_stale_selector_violations "$_s7_main_root" "$_s7_main_root/cfg" \
+    > "$_s7_main_out" 2>/dev/null || _s7_main_rc=$?
+
+assert "7: a selector naming \`main\` does NOT fire on a main.rs root (returns 0)" \
+    test "$_s7_main_rc" -eq 0
+assert "7: a main.rs root contributes no stem (stems=1: synthstem only)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS scan=selectors stems=1$' "$_s7_main_out"
+
 # --- LIVE scan over the real selector surfaces. ---
 _s7_live_out="$(mktemp)"; _TMPDIRS+=("$_s7_live_out")
 _s7_live_rc=0
