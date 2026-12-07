@@ -662,7 +662,7 @@ fn check_mesh_contract_welded_accepts_correct_non_identity_remap() {
 ///
 /// `#[cfg(not(debug_assertions))]`: a same-length-but-wrong-content
 /// remap trips the matching-length arm's `debug_assert_eq!` (inside
-/// `check_contract`) against a freshly recomputed `weld_positions().1`
+/// `check_mesh_contract_welded`) against a freshly recomputed `weld_positions().1`
 /// — that assert exists precisely to catch this kind of bogus remap in
 /// debug/test builds, so this test observes the release-mode behavior
 /// where the assert is elided (per `check_mesh_contract_welded`'s
@@ -726,7 +726,7 @@ fn check_mesh_contract_welded_consumes_threaded_remap() {
 /// too-short and a too-long bogus remap.
 ///
 /// `#[cfg(not(debug_assertions))]`: in debug/test builds the length
-/// `debug_assert_eq!` inside `check_contract` fires first — loudly, as
+/// `debug_assert_eq!` inside `check_mesh_contract_welded` fires first — loudly, as
 /// intended, to catch this same caller bug during development — before
 /// the fallback branch's own logic ever runs, so the fallback path is
 /// only observable (and only needs to be exercised) in release builds.
