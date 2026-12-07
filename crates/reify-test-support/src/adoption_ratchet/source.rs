@@ -1,16 +1,26 @@
 //! Holds the lexed source files of a crate and the lines a measure counts in
 //! them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::health::{LexDefect, lex_defect};
-use super::lexer::{Line, lex};
+use super::items::{
+    TEST_ITEMS, leading_identifier, out_of_line_module_name, skipped_lines, split_attributes,
+};
+use super::lexer::{Line, lex, nesting_after};
 
 pub(super) struct SourceFile {
     pub(super) path: String,
     pub(super) lines: Vec<Line>,
     pub(super) defect: Option<LexDefect>,
+    /// Whether the whole file is test code: the body of a `#[cfg(test)]` module
+    /// declared out of line, or of a module declared in such a file.
+    pub(super) test_gated: bool,
+    /// The modules this file declares out of line in test code that resolve to
+    /// no one file of the tree.
+    pub(super) unresolved_modules: Vec<UnresolvedModule>,
 }
 
 pub(super) fn source_file(path: &str, text: &str) -> SourceFile {
@@ -20,6 +30,167 @@ pub(super) fn source_file(path: &str, text: &str) -> SourceFile {
         path: path.to_string(),
         lines: lexed.lines,
         defect,
+        test_gated: false,
+        unresolved_modules: Vec::new(),
+    }
+}
+
+/// Why a module declared out of line in test code, at 1-based `line`, resolves
+/// to no one file. A row could then read its body as production code.
+#[derive(Debug, PartialEq)]
+pub(super) enum UnresolvedModule {
+    NoCandidateFile {
+        line: usize,
+        candidates: [String; 2],
+    },
+    BothCandidateFiles {
+        line: usize,
+        candidates: [String; 2],
+    },
+    /// A `#[path = ..]` attribute names the file; the resolver does not follow it.
+    PathAttribute { line: usize },
+    /// An enclosing inline `mod` joins the file's path; the resolver does not model it.
+    InsideInlineModule { line: usize },
+}
+
+/// A `mod name;` declaration in test code.
+struct Declaration<'a> {
+    name: &'a str,
+    line: usize,
+    has_path_attribute: bool,
+    inside_inline_module: bool,
+}
+
+/// `files` with their out-of-line test code resolved: the file a `#[cfg(test)]
+/// mod name;` resolves to is `test_gated`, and so, to a fixpoint, is the file of
+/// every module declared in a gated file. A declaration in test code that
+/// resolves to no one file is recorded on the file declaring it.
+pub(super) fn resolve_test_modules(files: Vec<SourceFile>) -> Vec<SourceFile> {
+    let (gated, unresolved) = test_module_resolution(&files);
+    files
+        .into_iter()
+        .zip(gated)
+        .zip(unresolved)
+        .map(|((file, test_gated), unresolved_modules)| SourceFile {
+            test_gated,
+            unresolved_modules,
+            ..file
+        })
+        .collect()
+}
+
+/// Per file of `files`: whether it is test-gated, and its unresolved declarations.
+fn test_module_resolution(files: &[SourceFile]) -> (Vec<bool>, Vec<Vec<UnresolvedModule>>) {
+    let index: BTreeMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(at, file)| (file.path.as_str(), at))
+        .collect();
+    let mut gated = vec![false; files.len()];
+    let mut pending: Vec<usize> = (0..files.len()).collect();
+    while let Some(from) = pending.pop() {
+        for declaration in declarations_in_test_code(&files[from], gated[from]) {
+            if let Ok(target) = resolve(&files[from].path, &declaration, &index)
+                && !gated[target]
+            {
+                gated[target] = true;
+                pending.push(target);
+            }
+        }
+    }
+    let unresolved = files
+        .iter()
+        .zip(&gated)
+        .map(|(file, &test_gated)| {
+            declarations_in_test_code(file, test_gated)
+                .iter()
+                .filter_map(|declaration| resolve(&file.path, declaration, &index).err())
+                .collect()
+        })
+        .collect();
+    (gated, unresolved)
+}
+
+/// The `mod name;` declarations of `file` that are test code: those inside a
+/// `TEST_ITEMS` item, or every one when the whole file is test-gated.
+fn declarations_in_test_code(file: &SourceFile, test_gated: bool) -> Vec<Declaration<'_>> {
+    let in_test_item = skipped_lines(&file.lines, TEST_ITEMS);
+    let mut depth = 0;
+    let mut declarations = Vec::new();
+    for (index, line) in file.lines.iter().enumerate() {
+        let depth_at_start = depth;
+        depth = line.code.chars().fold(depth, nesting_after);
+        if !(test_gated || in_test_item[index]) {
+            continue;
+        }
+        if let Some(name) = out_of_line_module_name(&line.code) {
+            declarations.push(Declaration {
+                name,
+                line: index + 1,
+                has_path_attribute: has_path_attribute(&file.lines[..=index]),
+                inside_inline_module: depth_at_start > 0,
+            });
+        }
+    }
+    declarations
+}
+
+/// Whether a `#[path = ..]` attribute stands in front of the item on the last of
+/// `lines`: on that line, or on the attribute-only or comment-only lines above it.
+fn has_path_attribute(lines: &[Line]) -> bool {
+    let Some((item, above)) = lines.split_last() else {
+        return false;
+    };
+    let attribute_lines = above
+        .iter()
+        .rev()
+        .map(|line| line.code.as_str())
+        .take_while(|code| split_attributes(code).1.is_empty());
+    std::iter::once(item.code.as_str())
+        .chain(attribute_lines)
+        .flat_map(|code| split_attributes(code).0)
+        .any(|attribute| leading_identifier(attribute["#[".len()..].trim_start()) == "path")
+}
+
+/// The index in `index` of the one file `declaration` in `declaring` resolves to.
+fn resolve(
+    declaring: &str,
+    declaration: &Declaration,
+    index: &BTreeMap<&str, usize>,
+) -> Result<usize, UnresolvedModule> {
+    let line = declaration.line;
+    if declaration.has_path_attribute {
+        return Err(UnresolvedModule::PathAttribute { line });
+    }
+    if declaration.inside_inline_module {
+        return Err(UnresolvedModule::InsideInlineModule { line });
+    }
+    let candidates = candidate_paths(declaring, declaration.name);
+    let found: Vec<usize> = candidates
+        .iter()
+        .filter_map(|candidate| index.get(candidate.as_str()).copied())
+        .collect();
+    match found.as_slice() {
+        [target] => Ok(*target),
+        [] => Err(UnresolvedModule::NoCandidateFile { line, candidates }),
+        _ => Err(UnresolvedModule::BothCandidateFiles { line, candidates }),
+    }
+}
+
+/// The two files rustc may read the body of `mod name;` in `declaring` from.
+fn candidate_paths(declaring: &str, name: &str) -> [String; 2] {
+    let dir = child_module_dir(declaring);
+    [format!("{dir}{name}.rs"), format!("{dir}{name}/mod.rs")]
+}
+
+/// The directory, ending in `/`, holding the files of `path`'s child modules:
+/// beside a crate root or a `mod.rs`, and below the stem of any other file.
+fn child_module_dir(path: &str) -> String {
+    let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+    let crate_root = matches!(path, "src/lib.rs" | "src/main.rs") || parent == "tests";
+    match crate_root || file_name == "mod.rs" {
+        true => format!("{parent}/"),
+        false => format!("{parent}/{}/", file_name.trim_end_matches(".rs")),
     }
 }
 
@@ -52,9 +223,9 @@ fn collect_rs_files(dir: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// `src/` and `tests/` of the crate at `crate_root` except `leave_out`:
-/// crate-relative `/`-separated paths, sorted. A missing `src/` or `tests/`
-/// contributes no file; a file that cannot be read panics naming it, and so does
-/// a `leave_out` that names no file.
+/// crate-relative `/`-separated paths, sorted, with their out-of-line test code
+/// resolved. A missing `src/` or `tests/` contributes no file; a file that
+/// cannot be read panics naming it, and so does a `leave_out` that names no file.
 pub(super) fn read_crate_tree(crate_root: &Path, leave_out: &str) -> Vec<SourceFile> {
     let mut paths = Vec::new();
     for dir in ["src", "tests"].map(|dir| crate_root.join(dir)) {
@@ -79,14 +250,15 @@ pub(super) fn read_crate_tree(crate_root: &Path, leave_out: &str) -> Vec<SourceF
         crate_root.display()
     );
     files.sort();
-    files
+    let lexed = files
         .iter()
         .map(|(relative, path)| {
             let text = fs::read_to_string(path)
                 .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
             source_file(relative, &text)
         })
-        .collect()
+        .collect();
+    resolve_test_modules(lexed)
 }
 
 #[cfg(test)]
@@ -217,10 +389,7 @@ mod tests {
             ("tests/common/z.rs", "tests/common/z/t.rs"),
         ];
         for (parent, target) in resolutions {
-            let tree = tree_of(&[
-                (parent, "#[cfg(test)]\nmod t;"),
-                (target, "fn t() {}"),
-            ]);
+            let tree = tree_of(&[(parent, "#[cfg(test)]\nmod t;"), (target, "fn t() {}")]);
             assert_eq!(gated_paths(&tree), [target], "{parent} -> {target}");
             assert_all_resolved(&tree);
         }
@@ -295,7 +464,10 @@ mod tests {
         let path_attributes = [
             ("#[cfg(test)]\n#[path = \"other.rs\"]\nmod tests;", 4),
             ("#[cfg(test)] #[path = \"other.rs\"] mod tests;", 2),
-            ("#[path = \"other.rs\"]\n#[cfg(test)]\n/// documented\nmod tests;", 5),
+            (
+                "#[path = \"other.rs\"]\n#[cfg(test)]\n/// documented\nmod tests;",
+                5,
+            ),
         ];
         for (module, line) in path_attributes {
             let text = format!("fn before() {{}}\n{module}");

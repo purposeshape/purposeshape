@@ -1,21 +1,19 @@
 //! Reports the ways a lexed file falls outside what the lexer and the item
 //! tracker can follow.
 
-use super::items::{
-    TEST_ITEMS, after_item_keyword, leading_identifier, skipped_lines, split_attributes,
-};
+use super::items::TEST_ITEMS;
 use super::lexer::{Lexed, Line, bracket_step, is_ident_char, nesting_after};
 
 /// A way a file can be shown to be one the matcher cannot follow: compilable
-/// Rust ends outside every literal and comment with ()[]{} nested to zero, the
-/// item tracker models one test gate only, the bare `#[cfg(test)]`, and a test
-/// item's body is in the same file.
+/// Rust ends outside every literal and comment with ()[]{} nested to zero, and
+/// the item tracker models one test gate only, the bare `#[cfg(test)]`. A test
+/// module declared out of line is no defect of its declaring file: the crate
+/// tree resolves it to the file holding its body and reads that file as test code.
 #[derive(Debug, PartialEq)]
 pub(super) enum LexDefect {
     EndsInsideLiteralOrComment,
     UnbalancedBrackets,
     UnsupportedTestCfg { line: usize },
-    OutOfLineTestModule { line: usize },
 }
 
 pub(super) fn lex_defect(lexed: &Lexed) -> Option<LexDefect> {
@@ -33,31 +31,7 @@ pub(super) fn lex_defect(lexed: &Lexed) -> Option<LexDefect> {
     if depth != 0 {
         return Some(LexDefect::UnbalancedBrackets);
     }
-    unsupported_test_cfg_line(lines)
-        .map(|line| LexDefect::UnsupportedTestCfg { line })
-        .or_else(|| {
-            out_of_line_test_module_line(lines).map(|line| LexDefect::OutOfLineTestModule { line })
-        })
-}
-
-/// The 1-based line of the first `mod name;` inside a `TEST_ITEMS` item. Its body
-/// is another file, which every production row would read as production code.
-fn out_of_line_test_module_line(lines: &[Line]) -> Option<usize> {
-    let in_test_item = skipped_lines(lines, TEST_ITEMS);
-    lines
-        .iter()
-        .zip(in_test_item)
-        .position(|(line, inside)| inside && declares_out_of_line_module(&line.code))
-        .map(|index| index + 1)
-}
-
-/// Whether `code` declares a module without a body: `mod name;`.
-fn declares_out_of_line_module(code: &str) -> bool {
-    let (_, item) = split_attributes(code);
-    after_item_keyword(item, "mod").is_some_and(|after_keyword| {
-        let after_name = &after_keyword[leading_identifier(after_keyword).len()..];
-        after_name.trim_start().starts_with(';')
-    })
+    unsupported_test_cfg_line(lines).map(|line| LexDefect::UnsupportedTestCfg { line })
 }
 
 /// The 1-based line of the first `cfg(..)` attribute naming `test` that is not

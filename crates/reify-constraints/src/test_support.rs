@@ -1,9 +1,10 @@
 //! What reify-constraints' unit tests share across modules: value/expression
 //! builders, a TrialModel builder, and the FEA-binding dispatch fixture.
 //!
-//! Each item carries its own `#[cfg(test)]` instead of the `mod` declaration:
-//! the adoption-ratchet matcher (`reify_test_support::adoption_ratchet`) cannot
-//! follow a test-gated out-of-line module.
+//! Each item carries its own `#[cfg(test)]` instead of the `mod` declaration.
+//! Either form keeps the items out of production code and out of the adoption
+//! ratchets' production rows: `reify_test_support::adoption_ratchet` reads the
+//! file of a test-gated out-of-line module as test code.
 
 #[cfg(test)]
 use reify_ir::{ResolutionProblem, ValueMap};

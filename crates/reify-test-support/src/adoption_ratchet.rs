@@ -193,7 +193,12 @@ fn counted_occurrences(pattern: &Pattern, line: &Line) -> usize {
     in_code + in_docs
 }
 
+/// The hits of `pattern` in `file`. A test-gated file is test code throughout,
+/// so a pattern that skips test items finds nothing in it.
 fn hits_in_file(pattern: &Pattern, file: &SourceFile) -> Vec<Hit> {
+    if file.test_gated && skips_test_items(pattern) {
+        return Vec::new();
+    }
     let skipped = skipped_lines(&file.lines, pattern.skip_items);
     let mut hits = Vec::new();
     for (index, line) in file.lines.iter().enumerate() {
@@ -286,6 +291,13 @@ fn crate_tree_failures(rows: &[Ratchet], tree: &[SourceFile], host_file: &str) -
         if let Some(defect) = &file.defect {
             failures.push(format!(
                 "{}: the matcher cannot follow this file ({defect:?}), so a row could miscount it",
+                file.path
+            ));
+        }
+        for unresolved in &file.unresolved_modules {
+            failures.push(format!(
+                "{}: the matcher cannot resolve this test module ({unresolved:?}), \
+                 so a row could read its body as production code",
                 file.path
             ));
         }
@@ -956,7 +968,10 @@ mod tests {
             .find(|line| line.starts_with("src/a.rs"))
             .unwrap_or_else(|| panic!("no failure names src/a.rs:\n{}", failures.join("\n")));
         for fragment in ["line: 3", "\"src/a/tests.rs\"", "\"src/a/tests/mod.rs\""] {
-            assert!(missing.contains(fragment), "{fragment:?} missing from {missing}");
+            assert!(
+                missing.contains(fragment),
+                "{fragment:?} missing from {missing}"
+            );
         }
         let path_attribute = failures
             .iter()
