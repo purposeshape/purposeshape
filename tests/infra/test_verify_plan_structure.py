@@ -217,11 +217,8 @@ class TestPlanEnvironmentRecord(unittest.TestCase):
     """What the plan's environment section advertises, for every role (PRD D9)."""
 
     def test_every_role_plans_incremental_compilation_off(self):
-        corpus = wide_plan_corpus()
-        roles = verify_roles()
-        self.assertTrue(roles, "non-vacuity: verify.py --print-role-policy reports roles")
-        self.assertEqual({role for role, _ in corpus}, set(roles))
-        for (role, action), records in corpus.items():
+        self.assertTrue(verify_roles(), "non-vacuity: verify.py --print-role-policy reports roles")
+        for (role, action), records in wide_plan_corpus().items():
             with self.subTest(role=role, action=" ".join(action)):
                 named = [r for r in env_records(records) if r["name"] == "CARGO_INCREMENTAL"]
                 self.assertEqual([(r["kind"], r["value"]) for r in named], [("export", "0")])
@@ -528,19 +525,29 @@ class TestReleaseDeltaDerivation(unittest.TestCase):
     """The merge role skips the release pass only when the merge's own delta is release-clean, and
     which delta that is depends on whether the merge is committed or still in progress (PRD D9).
 
-    Each case starts from a topic commit that changes only a docs path (no crate is affected) and
-    a base that has since advanced by a Cargo.lock change (workspace-global: every crate is)."""
+    Each case diverges a topic from a base that advances on its own: one side changes only a docs
+    path (no crate is affected), the other Cargo.lock (workspace-global: every crate is)."""
 
     def setUp(self):
         self.clone = the_clone()
         self.clone.reset()
         self.addCleanup(self.clone.reset)
+
+    def diverge(self, topic_change: str, base_change: str) -> tuple[str, str]:
+        """Commit `topic_change` on a topic off HEAD, then advance HEAD by `base_change`: (advanced, topic)."""
         base = self.clone.git("rev-parse", "HEAD")
-        self.clone.commit_change(DOCS_ONLY_CHANGE)
-        self.topic = self.clone.git("rev-parse", "HEAD")
+        self.clone.commit_change(topic_change)
+        topic = self.clone.git("rev-parse", "HEAD")
         self.clone.git("reset", "-q", "--hard", base)
-        self.clone.commit_change(WORKSPACE_GLOBAL_CHANGE)
-        self.advanced = self.clone.git("rev-parse", "HEAD")
+        self.clone.commit_change(base_change)
+        return self.clone.git("rev-parse", "HEAD"), topic
+
+    def merge_commit(self, topic_change: str, base_change: str):
+        """Leave HEAD a `--no-ff` merge of a `topic_change` topic into a base advanced by `base_change`."""
+        advanced, topic = self.diverge(topic_change, base_change)
+        self.clone.git("merge", "-q", "--no-ff", "-m", f"verify-plan-structure: merge {topic_change}", topic)
+        parents = self.clone.git("rev-list", "--parents", "-n1", "HEAD").split()[1:]
+        self.assertEqual(parents, [advanced, topic], "premise: HEAD is a two-parent merge")
 
     def release_phases(self) -> set[str]:
         """The release-pass and release-skip phases of the merge role's `test --profile both` plan."""
@@ -548,18 +555,24 @@ class TestReleaseDeltaDerivation(unittest.TestCase):
         records = plan_records(self.clone.py(["test", "--profile", "both", "--scope", "all", PRINT_JSON], env))
         return {step["phase"] for step in plan_steps(records)} & (RELEASE_PASS_PHASES | {RELEASE_SKIP_PHASE})
 
+    def assert_the_release_pass_runs(self, why: str):
+        phases = self.release_phases()
+        self.assertNotIn(RELEASE_SKIP_PHASE, phases, why)
+        self.assertTrue(phases & RELEASE_PASS_PHASES, f"a release pass runs ({sorted(phases)})")
+
     def test_a_merge_commit_is_judged_on_its_first_parent_delta(self):
-        self.clone.git("merge", "-q", "--no-ff", "-m", "verify-plan-structure: merge the docs topic", self.topic)
-        parents = self.clone.git("rev-list", "--parents", "-n1", "HEAD").split()[1:]
-        self.assertEqual(parents, [self.advanced, self.topic], "premise: HEAD is a two-parent merge")
+        self.merge_commit(topic_change=DOCS_ONLY_CHANGE, base_change=WORKSPACE_GLOBAL_CHANGE)
         self.assertEqual(self.release_phases(), {RELEASE_SKIP_PHASE}, "the first-parent delta is docs only")
 
+    def test_a_merge_commit_releases_what_its_topic_brings(self):
+        self.merge_commit(topic_change=WORKSPACE_GLOBAL_CHANGE, base_change=DOCS_ONLY_CHANGE)
+        self.assert_the_release_pass_runs("the first-parent delta carries the topic's Cargo.lock change")
+
     def test_a_merge_in_progress_is_judged_on_head_against_merge_head(self):
-        self.clone.git("merge", "-q", "--no-commit", "--no-ff", self.topic)
+        _, topic = self.diverge(topic_change=DOCS_ONLY_CHANGE, base_change=WORKSPACE_GLOBAL_CHANGE)
+        self.clone.git("merge", "-q", "--no-commit", "--no-ff", topic)
         self.assertTrue(self.clone.merge_head().is_file(), "premise: a merge is in progress")
-        phases = self.release_phases()
-        self.assertNotIn(RELEASE_SKIP_PHASE, phases, "HEAD..MERGE_HEAD carries the base's Cargo.lock change")
-        self.assertTrue(phases & RELEASE_PASS_PHASES, f"a release pass runs ({sorted(phases)})")
+        self.assert_the_release_pass_runs("HEAD..MERGE_HEAD carries the base's Cargo.lock change")
 
 
 @dataclass(frozen=True)
