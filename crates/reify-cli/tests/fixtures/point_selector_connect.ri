@@ -1,0 +1,17 @@
+module point_selector_connect
+
+// An ad-hoc @point connect keeps its generated frame_align constraint: @point
+// is outside E_CONSTRAINT_INERT's proven class, so the frame alignment is
+// INDETERMINATE with the transient reason "operator undefined for these
+// operand kinds". The connect_compat constraint beside it is satisfied.
+
+trait T {
+    param d : Length
+}
+
+structure def PointSelectorRig {
+    let shape = cylinder(10mm, 20mm)
+    port a : out T { param d : Length = 5mm }
+    port b : in T { param d : Length = 5mm }
+    connect a @ point(0mm, 0mm, 20mm) -> b @ point(0mm, 0mm, 20mm)
+}

@@ -145,33 +145,128 @@ structure S {
     );
 }
 
-/// Compile a `connect a @ face("top") -> b @ face("bottom")` statement.
-/// After implementation:
-///   (a) The module should have ZERO Severity::Error diagnostics.
-///   (b) template.connections should contain exactly one entry.
-///   (c) That connection's `frame_constraint` field should be `Some(_)`.
-///   (d) The referenced frame_constraint id should exist in template.constraints.
-#[test]
-fn compile_connect_with_ad_hoc_ports_both_sides_creates_connection_and_frame_constraint() {
-    let source = r#"
-trait T { param d : Length }
-structure def S {
+/// Compile a structure with geometry, ports `a`/`b`, and the given `connect`.
+fn compile_connect(connect: &str) -> reify_compiler::CompiledModule {
+    let source = format!(
+        r#"
+trait T {{ param d : Length }}
+structure def S {{
     let shape = box(10mm, 10mm, 10mm)
-    port a : out T { param d : Length = 5mm }
-    port b : in T { param d : Length = 5mm }
-    connect a @ face("top") -> b @ face("bottom")
+    port a : out T {{ param d : Length = 5mm }}
+    port b : in T {{ param d : Length = 5mm }}
+    {connect}
+}}
+"#
+    );
+    compile_source(&source)
 }
-"#;
-    let module = compile_source(source);
-    let errors: Vec<_> = module
+
+fn error_diagnostics(module: &reify_compiler::CompiledModule) -> Vec<&Diagnostic> {
+    module
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
-        .collect();
+        .collect()
+}
+
+/// The module's only Error must be the coded inert-constraint refusal; it is
+/// returned so callers can check which selector operands it names.
+fn sole_constraint_inert_error(module: &reify_compiler::CompiledModule) -> &Diagnostic {
+    let errors = error_diagnostics(module);
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error (the inert-constraint refusal), got: {errors:?}"
+    );
+    let refusal = errors[0];
+    assert_eq!(
+        refusal.code,
+        Some(DiagnosticCode::ConstraintInert),
+        "{refusal:?}"
+    );
+    assert!(
+        refusal.message.contains("E_CONSTRAINT_INERT"),
+        "{refusal:?}"
+    );
+    assert!(refusal.message.contains("frame_align_a_b"), "{refusal:?}");
+    refusal
+}
+
+fn has_constraint_labelled(module: &reify_compiler::CompiledModule, label: &str) -> bool {
+    module.templates[0]
+        .constraints
+        .iter()
+        .any(|c| c.label.as_deref() == Some(label))
+}
+
+/// `connect a @ face("top") -> b @ face("bottom")` would generate a frame
+/// alignment that is undefined on every run, so the compiler refuses to
+/// generate it; the connection and its compatibility constraint remain.
+#[test]
+fn compile_connect_with_face_selectors_refuses_frame_alignment() {
+    let module = compile_connect(r#"connect a @ face("top") -> b @ face("bottom")"#);
+    let refusal = sole_constraint_inert_error(&module);
+    assert!(
+        refusal.message.contains(r#"a @ face("top")"#),
+        "{refusal:?}"
+    );
+    assert!(
+        refusal.message.contains(r#"b @ face("bottom")"#),
+        "{refusal:?}"
+    );
+
+    let template = &module.templates[0];
+    assert_eq!(
+        template.connections.len(),
+        1,
+        "expected exactly 1 connection"
+    );
+    assert!(
+        template.connections[0].frame_constraint.is_none(),
+        "the refused frame alignment must not be recorded on the connection"
+    );
+    assert!(has_constraint_labelled(&module, "connect_compat_a_b"));
+    assert!(!has_constraint_labelled(&module, "frame_align_a_b"));
+}
+
+#[test]
+fn compile_connect_with_edge_selectors_refuses_frame_alignment() {
+    let module = compile_connect(r#"connect a @ edge("e1") -> b @ edge("e2")"#);
+    let refusal = sole_constraint_inert_error(&module);
+    assert!(refusal.message.contains(r#"a @ edge("e1")"#), "{refusal:?}");
+    assert!(refusal.message.contains(r#"b @ edge("e2")"#), "{refusal:?}");
+    assert!(!has_constraint_labelled(&module, "frame_align_a_b"));
+}
+
+#[test]
+fn compile_connect_with_point_and_face_selectors_names_only_the_face() {
+    let module = compile_connect(r#"connect a @ point(0mm, 0mm, 0mm) -> b @ face("bottom")"#);
+    let refusal = sole_constraint_inert_error(&module);
+    assert!(
+        refusal.message.contains(r#"b @ face("bottom")"#),
+        "{refusal:?}"
+    );
+    assert!(!refusal.message.contains("@ point"), "{refusal:?}");
+    assert!(!has_constraint_labelled(&module, "frame_align_a_b"));
+}
+
+/// R2 (never-false-Inert): `@point` selectors are outside the proven inert
+/// class, so their frame alignment is still generated.
+#[test]
+fn compile_connect_with_point_selectors_still_generates_frame_alignment() {
+    let module = compile_connect("connect a @ point(0mm, 0mm, 20mm) -> b @ point(0mm, 0mm, 20mm)");
+    let errors = error_diagnostics(&module);
     assert!(
         errors.is_empty(),
-        "expected no error diagnostics for connect with ad-hoc ports, got: {:?}",
-        errors
+        "expected no error diagnostics for connect with @point selectors, got: {errors:?}"
+    );
+    assert!(
+        !module
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::ConstraintInert)),
+        "{:?}",
+        module.diagnostics
     );
     let template = &module.templates[0];
     assert_eq!(
@@ -179,17 +274,16 @@ structure def S {
         1,
         "expected exactly 1 connection"
     );
-    let conn = &template.connections[0];
-    assert!(
-        conn.frame_constraint.is_some(),
-        "expected frame_constraint to be Some(_) for ad-hoc port connect"
-    );
-    let frame_id = conn.frame_constraint.as_ref().unwrap();
-    assert!(
-        template.constraints.iter().any(|c| &c.id == frame_id),
-        "frame_constraint id {:?} should appear in template.constraints",
-        frame_id
-    );
+    let frame_id = template.connections[0]
+        .frame_constraint
+        .as_ref()
+        .expect("expected frame_constraint to be Some(_) for a @point connect");
+    let frame_constraint = template
+        .constraints
+        .iter()
+        .find(|c| &c.id == frame_id)
+        .expect("frame_constraint id should appear in template.constraints");
+    assert_eq!(frame_constraint.label.as_deref(), Some("frame_align_a_b"));
 }
 
 /// Compile a plain logical structure (no geometry let-binding) with @face on a

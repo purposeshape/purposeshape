@@ -480,13 +480,14 @@ fn check_strict_purpose_indeterminate_exits_failure() {
 // ── task 5418 DIC δ: the recorded indeterminate reason is rendered ────────────
 
 /// B9: the strict detail and the per-constraint line both name the reason the
-/// checker recorded for the inert connect — never the old guessed header.
+/// checker recorded for the @point connect's indeterminate frame alignment —
+/// never the old guessed header.
 #[test]
-fn check_strict_inert_connect_renders_the_recorded_reason() {
+fn check_strict_point_selector_connect_renders_the_recorded_reason() {
     let (status, stdout, stderr) = common::run_with_args(&[
         "check",
         "--strict",
-        &common::fixture_path("dic_inert_connect.ri"),
+        &common::fixture_path("point_selector_connect.ri"),
     ]);
 
     assert!(
@@ -512,11 +513,12 @@ fn check_strict_inert_connect_renders_the_recorded_reason() {
     );
 }
 
-/// R4: without `--strict` the inert connect keeps today's green exit and summary.
+/// R4: without `--strict` a transient-only indeterminate keeps today's green
+/// exit and summary.
 #[test]
-fn check_inert_connect_without_strict_is_unchanged() {
+fn check_point_selector_connect_without_strict_is_unchanged() {
     let (status, stdout, stderr) =
-        common::run_with_args(&["check", &common::fixture_path("dic_inert_connect.ri")]);
+        common::run_with_args(&["check", &common::fixture_path("point_selector_connect.ri")]);
 
     assert!(
         status.success(),
@@ -525,6 +527,37 @@ fn check_inert_connect_without_strict_is_unchanged() {
     assert!(
         stdout.contains("No constraints violated (1 indeterminate)."),
         "the legacy summary must be unchanged, got: {stdout}"
+    );
+}
+
+// ── task 5419 DIC ε: an inert @face connect is refused at compile time ────────
+
+/// B10: the @face connect's frame alignment is undefined on every run, so it
+/// is refused at compile time, naming both selector operands, and never
+/// reaches the checker.
+#[test]
+fn check_inert_connect_is_refused_at_compile_time() {
+    let (status, stdout, stderr) =
+        common::run_with_args(&["check", &common::fixture_path("dic_inert_connect.ri")]);
+
+    assert!(
+        !status.success(),
+        "reify check must fail on the refused frame alignment.\nstdout: {stdout}\nstderr: \
+         {stderr}"
+    );
+    for expected in [
+        "E_CONSTRAINT_INERT",
+        r#"a @ face("top")"#,
+        r#"b @ face("bottom")"#,
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "the refusal must name {expected}, got stderr: {stderr}"
+        );
+    }
+    assert!(
+        !stdout.contains("frame_align_a_b"),
+        "the refused frame alignment must never be checked, got stdout: {stdout}"
     );
 }
 

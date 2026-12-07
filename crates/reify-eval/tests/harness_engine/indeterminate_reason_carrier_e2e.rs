@@ -19,10 +19,16 @@ use reify_ir::{
 };
 use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
 
-/// The `reify check` fixture the CLI harness drives: an ad-hoc @-selector
-/// connect whose frame_align constraint is Indeterminate.
+/// The `reify check` fixture the CLI harness drives: an ad-hoc @face connect
+/// whose frame alignment is undefined on every run, so the compiler refuses
+/// to generate it.
 const DIC_INERT_CONNECT: &str =
     include_str!("../../../reify-cli/tests/fixtures/dic_inert_connect.ri");
+
+/// The `reify check` fixture the CLI harness drives: an ad-hoc @point connect
+/// whose generated frame_align constraint is Indeterminate.
+const POINT_SELECTOR_CONNECT: &str =
+    include_str!("../../../reify-cli/tests/fixtures/point_selector_connect.ri");
 
 /// The `reify check` fixture the CLI harness drives: the tolerance divides by
 /// a zero param and is Undef, so the constraint that reads it is Indeterminate
@@ -106,7 +112,16 @@ fn check_compiled(compiled: reify_compiler::CompiledModule) -> CheckResult {
         compile_errors.is_empty(),
         "fixture must be compile-clean; got {compile_errors:?}"
     );
-    Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None).check(&compiled)
+    kernel_less_check(&compiled)
+}
+
+fn kernel_less_check(compiled: &reify_compiler::CompiledModule) -> CheckResult {
+    Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        None,
+    )
+    .check(compiled)
 }
 
 fn display_name(entry: &ConstraintCheckEntry) -> String {
@@ -128,9 +143,44 @@ fn transient(reason: TransientReason) -> Option<IndeterminateReason> {
     Some(IndeterminateReason::Transient(reason))
 }
 
+/// The @face connect's frame alignment is refused at compile time and never
+/// reaches the checker; the connect's compatibility constraint still checks.
 #[test]
-fn inert_connect_records_the_operator_undefined_reason() {
-    let result = check_kernel_less(DIC_INERT_CONNECT);
+fn inert_connect_is_refused_and_connect_compat_still_checks() {
+    let compiled = compile_source_with_stdlib(DIC_INERT_CONNECT);
+    let compile_errors: Vec<&Diagnostic> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        !compile_errors.is_empty(),
+        "anti-vacuity: the inert frame alignment must be refused"
+    );
+    assert!(
+        compile_errors
+            .iter()
+            .all(|d| d.code == Some(DiagnosticCode::ConstraintInert)),
+        "the only compile errors must be the inert-constraint refusal; got {compile_errors:?}"
+    );
+
+    let result = kernel_less_check(&compiled);
+    let connect_compat = entry_named(&result, "connect_compat_a_b");
+    assert_eq!(connect_compat.satisfaction, Satisfaction::Satisfied);
+    assert_eq!(connect_compat.indeterminate_reason, None);
+    assert!(
+        !result
+            .constraint_results
+            .iter()
+            .any(|entry| display_name(entry) == "frame_align_a_b"),
+        "the refused frame alignment must not be checked; got {:?}",
+        result.constraint_results
+    );
+}
+
+#[test]
+fn point_selector_connect_records_the_operator_undefined_reason() {
+    let result = check_kernel_less(POINT_SELECTOR_CONNECT);
 
     let frame_align = entry_named(&result, "frame_align_a_b");
     assert_eq!(frame_align.satisfaction, Satisfaction::Indeterminate);
@@ -163,7 +213,7 @@ fn undef_input_records_the_undefined_input_cell() {
 /// constraint's reported name.
 #[test]
 fn indeterminate_diagnostic_renders_the_recorded_reason() {
-    for source in [DIC_INERT_CONNECT, BRACKET_INDETERMINATE] {
+    for source in [POINT_SELECTOR_CONNECT, BRACKET_INDETERMINATE] {
         let result = check_kernel_less(source);
         let indeterminate: Vec<&ConstraintCheckEntry> = result
             .constraint_results
@@ -197,7 +247,7 @@ fn indeterminate_diagnostic_renders_the_recorded_reason() {
 #[test]
 fn every_first_party_indeterminate_records_a_reason() {
     let results = [
-        ("dic_inert_connect", check_kernel_less(DIC_INERT_CONNECT)),
+        ("point_selector_connect", check_kernel_less(POINT_SELECTOR_CONNECT)),
         ("bracket_indeterminate", check_kernel_less(BRACKET_INDETERMINATE)),
         (
             "representation_within_unmeasured",
@@ -320,7 +370,7 @@ fn pure_refusals_are_recorded_and_reported_as_errors() {
 #[test]
 fn unproven_undefs_stay_tolerated() {
     for (source_name, source) in [
-        ("dic_inert_connect", DIC_INERT_CONNECT),
+        ("point_selector_connect", POINT_SELECTOR_CONNECT),
         ("volume_gated", VOLUME_GATED),
         ("inline_volume_query", INLINE_VOLUME_QUERY),
         ("inline_geometry_distance", INLINE_GEOMETRY_DISTANCE),
