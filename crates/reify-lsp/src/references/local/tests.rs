@@ -1343,6 +1343,56 @@ structure S {
 }
 
 #[test]
+fn derived_override_between_body_members_reads_the_derived_body_let() {
+    // A specialization brace sees its own members first, then the parent
+    // scope (spec §8.7), and a derived body's overrides accept what a
+    // specialization body's do. So `z = gap`, written between the derived
+    // body's `let gap` and its constraint, reads the derived-body `let gap`
+    // and is no use of the outer one.
+    let source = "\
+structure Bracket { param z: Length = 1mm }
+structure S {
+    let gap = 2mm
+    constraint gap > 0mm
+    sub unit_a = Bracket(z: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        let gap = 3mm
+        z = gap
+        constraint gap > 1mm
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert_eq!(
+        (derivation.param_overrides.len(), derivation.members.len()),
+        (1, 2),
+        "fixture must lower one override between the body's let and constraint"
+    );
+
+    // g[0] = outer decl, g[1] = outer use, g[2] = derived-body decl,
+    // g[3] = the override value, g[4] = derived-body constraint use.
+    let g = occurrences(source, "gap");
+    assert_eq!(
+        g.len(),
+        5,
+        "outer decl + use, body decl, override, body use"
+    );
+    let inner = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, g[2] as u32),
+        false,
+    )
+    .expect("the derived-body `let gap` resolves");
+    assert_eq!(
+        inner.references,
+        vec![span_of(g[3], "gap"), span_of(g[4], "gap")],
+        "the override value and the body constraint both read the derived-body `let gap`"
+    );
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[0], g[1]);
+}
+
+#[test]
 fn find_references_reaches_a_port_guard() {
     let source = "trait T {}
 structure S {
