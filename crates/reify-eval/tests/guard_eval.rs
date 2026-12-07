@@ -4386,7 +4386,9 @@ fn nested_else_constraint_inactive_when_outer_guard_false() {
             1,
             "exactly one guarded group carries the else constraint"
         );
-        let constraint_id = groups_with_else_constraint[0].else_constraints[0].id.clone();
+        let constraint_id = groups_with_else_constraint[0].else_constraints[0]
+            .id
+            .clone();
         solver_free_engine()
             .check(&module)
             .constraint_results

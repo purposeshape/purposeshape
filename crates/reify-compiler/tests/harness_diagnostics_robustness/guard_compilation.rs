@@ -5,7 +5,6 @@
 
 use reify_compiler::{CompiledGuardedGroup, GuardedGroupCell};
 use reify_core::*;
-use reify_ir::*;
 use reify_test_support::{
     assert_no_diagnostics, compile_first_template, try_get_value_cell_in_template,
 };
