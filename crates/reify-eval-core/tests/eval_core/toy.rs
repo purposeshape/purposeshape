@@ -502,6 +502,52 @@ pub fn scope(members: &str) -> Declaration {
     Declaration::new(Scope::ID).bind("members", input(members))
 }
 
+/// A scope whose run also declares a child (contract 7.1): it reads the
+/// i64 at "u" and declares the toy cell "c" over the constant twice u,
+/// then answers the members it reads at binding "members", which its
+/// result declares as a scope's does. Its answer is the same whatever u
+/// is, while the child its run declared is not. Absent at "u" is its
+/// answer, and a failure there makes it blocked by the ref. It is in no
+/// list of toy kinds: a core that needs it registers it.
+pub struct ScopeDeclaringByRun;
+
+impl Kind for ScopeDeclaringByRun {
+    type Out = Members;
+    const ID: KindId = KindId("toy.scope_declaring_by_run");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        let u = match read_term(cx, &Ref::binding("u")).await {
+            Ok(Some(u)) => u,
+            Ok(None) => return Produced::Outcome(Outcome::Absent),
+            Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        let c = cell_over([constant(2 * u)]);
+        let _ = cx.child::<i64>(Step::named("c"), c).await;
+        Produced::Outcome(read_members(cx).await)
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+}
+
+/// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
+/// input `members`.
+pub fn scope_declaring_by_run(u: Binding, members: &str) -> Declaration {
+    Declaration::new(ScopeDeclaringByRun::ID)
+        .bind("u", u)
+        .bind("members", input(members))
+}
+
 /// Reads the bool at "condition" first: false makes it absent, true makes
 /// it declare as a scope does; any other outcome is its answer.
 pub struct Guard;

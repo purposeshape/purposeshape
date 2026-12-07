@@ -109,6 +109,39 @@ fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
         .bind("else", else_)
 }
 
+/// Reads the i64 at "u", then its run declares the toy cell "c" over the
+/// constant twice u, and the toy scope "i" over the input "i.members",
+/// whose binding "c" names c. It answers zero whatever its children
+/// answer, so its answer stays the same while the children its run
+/// declared do not (contract 7.1). Absent at "u" is its answer, and a
+/// failed read makes it blocked by the ref.
+struct Declarer;
+
+async fn declaring(cx: &Cx) -> Result<Option<i64>, Failure> {
+    let Some(u) = read_int(cx, "u").await? else {
+        return Ok(None);
+    };
+    let c = toy::cell_over([toy::constant(2 * u)]);
+    let _ = cx.child::<i64>(Step::named("c"), c).await;
+    let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
+    let _ = cx.child::<Members>(Step::named("i"), i).await;
+    Ok(Some(0))
+}
+
+impl Kind for Declarer {
+    type Out = i64;
+    const ID: KindId = KindId("inherited_view_openers.declarer");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        produced(declaring(cx).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
 /// The names of the groups a planner plans.
 #[derive(Debug, Clone, PartialEq)]
 struct Groups(Vec<String>);
@@ -218,6 +251,8 @@ fn builder() -> Builder {
         .kind::<Formula>()
         .and_then(|builder| builder.kind::<Choose>())
         .and_then(|builder| builder.kind::<Planner>())
+        .and_then(|builder| builder.kind::<Declarer>())
+        .and_then(|builder| builder.kind::<toy::ScopeDeclaringByRun>())
         .expect("the kinds of this module have ids of their own")
 }
 
@@ -945,4 +980,149 @@ fn a_kept_solve_found_in_the_store_is_answered_again_where_what_its_trials_reste
     let inputs = comes_to_depend(true);
     let told = across_an_edit_from(from, builder, &inputs, &changed, &[&solve], S1::Live);
     assert_eq!(told, [solved(1)], "c now depends on n under each trial");
+}
+
+/// How the node e above the solve declares the scope i that holds it.
+#[derive(Debug, Clone, Copy)]
+enum IDeclared {
+    /// By its result: e is a `toy::ScopeDeclaringByRun`, whose members
+    /// are i, so no run declared the way down to the solve.
+    ByResult,
+    /// By its run, beside c: e is a `Declarer`.
+    ByRun,
+}
+
+/// Root's member e over the input "u", whose run declares the cell c = 2u,
+/// and which declares the scope i as `declared` says. i's members: a toy
+/// solve owning x, trying 0 to 10, solved in x, whose one constraint is
+/// k = x + r - 10; and r, the cell over i's binding "c", which names e/c.
+/// r reads nothing of the trial, so what the trials rested on holds r's
+/// answer, and through it c's declaration, which e's run declared and e's
+/// answer does not hold (the store-validity review's counter-case,
+/// esc-10566-3).
+fn under_a_run_declared_child(declared: IDeclared, u: i64) -> Vec<(InputKey, Input)> {
+    let e = match declared {
+        IDeclared::ByResult => toy::scope_declaring_by_run(toy::input("u"), "e.members"),
+        IDeclared::ByRun => Declaration::new(Declarer::ID).bind("u", toy::input("u")),
+    };
+    let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
+    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
+    let i_members = toy::members([
+        (
+            "solve",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["x"])],
+                [toy::sibling(&["k"])],
+            ),
+        ),
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
+        (
+            "k",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::sibling(&["r"]),
+                toy::constant(-10),
+            ]),
+        ),
+    ]);
+    vec![
+        members,
+        root,
+        toy::named("e.members", toy::members([("i", i)])),
+        toy::named("i.members", i_members),
+        toy::named("u", u),
+        toy::named("problem", ints(0..=10, 1)),
+    ]
+}
+
+/// What a request for `paths` on S2 is told, one per path in order, on a
+/// core built by `builder` on an empty store that answered root's member
+/// e alone on S1, the snapshot of `inputs`, and then `paths`, ending the
+/// first request once the second was at rest, as the store-validity
+/// inheriting walk's host does; S2 is S1 with `changed` set. So e's result
+/// is filed before the solve's trials look e up under their views. S2's
+/// answers are a fresh core's.
+fn after_e_alone(
+    inputs: &[(InputKey, Input)],
+    changed: &[(InputKey, Input)],
+    paths: &[&Path],
+) -> Vec<Got> {
+    let mut core = builder().build();
+    let first_snapshot = core.snapshot(inputs.iter().cloned());
+    let (e_alone, _) = toy::evaluate_to_idle(&mut core, &first_snapshot, &[&toy::member("e")]);
+    let (first, _) = toy::evaluate_to_idle(&mut core, &first_snapshot, paths);
+    core.end(e_alone);
+    let second_snapshot = toy::edited(&first_snapshot, changed.iter().cloned());
+    let (second, events) = toy::evaluate_to_idle(&mut core, &second_snapshot, paths);
+    let told: Vec<Got> = paths
+        .iter()
+        .map(|path| got(toy::answer_at(&events, &second, path)))
+        .collect();
+    core.end(second);
+    core.end(first);
+    let s2_inputs = toy::with_changed(inputs, changed);
+    assert_eq!(
+        told,
+        fresh(builder(), &s2_inputs, paths),
+        "e answered first"
+    );
+    told
+}
+
+/// Leo's ruling on esc-10566-3 (2026-12-06), its second correction: a
+/// kept solve under a node whose run declared a child its trials read is
+/// answered again once that run declares the child otherwise, although
+/// the node's answer stays the same. Raising u from 2 to 3 makes c, and
+/// so r, 6 in place of 4, and x the first value with x + r >= 10. With i
+/// declared by e's result or by its run; kept alone, or with e, which then
+/// comes across too; on an empty store, or on one holding S1's answers,
+/// where S1 finds e and the solve in the store and answers c only in the
+/// view the solve's record is checked in; and with e answered alone first,
+/// so that the solve's trials find e in the store under their views.
+/// Before the ruling's first correction, each case with i declared by e's
+/// result and S1's request live answered 6. With i declared by e's run,
+/// the review's own shape, every case answered as a fresh core does: what
+/// the views read outside them held the input u as well.
+#[test]
+fn a_kept_solve_is_answered_again_where_a_run_above_it_declares_a_child_its_trials_read_otherwise()
+{
+    let e = toy::member("e");
+    let solve = toy::below("root", &["e", "i", "solve"]);
+    let x = toy::below("root", &["e", "i", "x"]);
+    let solved_in_four = [solved(4), Got::Int(4)];
+    let cases = [
+        (
+            IDeclared::ByResult,
+            vec![&solve, &x],
+            solved_in_four.to_vec(),
+        ),
+        (IDeclared::ByRun, vec![&solve, &x], solved_in_four.to_vec()),
+        (
+            IDeclared::ByRun,
+            vec![&e, &solve, &x],
+            [Got::Int(0), solved(4), Got::Int(4)].to_vec(),
+        ),
+    ];
+    let changed = [toy::named("u", 3_i64)];
+    for (declared, paths, expected) in cases {
+        let inputs = under_a_run_declared_child(declared, 2);
+        assert_eq!(
+            fresh(builder(), &inputs, &[&solve]),
+            [solved(6)],
+            "{declared:?}: on S1 r is 4"
+        );
+        for stored in [Stored::Nothing, Stored::S1sAnswers] {
+            for s1 in [S1::Live, S1::Ended] {
+                let told = across_an_edit_from(stored, builder, &inputs, &changed, &paths, s1);
+                assert_eq!(
+                    told, expected,
+                    "{declared:?}, {stored:?}, {s1:?}, {paths:?}"
+                );
+            }
+        }
+        let told = after_e_alone(&inputs, &changed, &paths);
+        assert_eq!(told, expected, "{declared:?}, e answered first, {paths:?}");
+    }
 }

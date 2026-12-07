@@ -18,6 +18,7 @@ use super::families::{
     a_grandchild_under_a_call_declaring_its_child_only_when_on, a_member_over_a_cell_over_an_input,
     a_solve_over_a_call_s_child_at_two_depths, a_solve_over_a_call_s_grandchild_at_two_depths,
     a_solve_over_its_unknown_through_a_cell_or_directly, a_solve_over_plain_cells,
+    a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read,
     an_opaque_view_opener_telling_whether_its_read_depended, cells_behind_a_guard,
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
@@ -85,13 +86,14 @@ impl Compared {
     }
 }
 
-/// A core with the kinds `compared` names, and the probe and its log's
-/// reader, on `store`, keeping `alternatives` alternative records. It has
+/// A core with the kinds `compared` names, the probe and its log's
+/// reader, and the scope whose run declares a child, on `store`, keeping `alternatives` alternative records. It has
 /// no toy kernel: no family holds a shape.
 fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
         .kind::<Probe>()
         .and_then(|builder| builder.kind::<DependedReads>())
+        .and_then(|builder| builder.kind::<toy::ScopeDeclaringByRun>())
         .expect("kind ids are distinct")
         .on_store(store);
     match alternatives {
@@ -270,6 +272,15 @@ fn a_solve_over_a_binding_passed_through_a_child_an_independent_call_declared_is
  {
     walked(
         &a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared(),
+        &Extent::GATE,
+    );
+}
+
+#[test]
+fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read_is_found_only_where_a_fresh_run_gives_it()
+ {
+    walked(
+        &a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read(),
         &Extent::GATE,
     );
 }
