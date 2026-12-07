@@ -55,7 +55,7 @@ ROWS = (
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=14, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
+            baseline=9, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
 )
 
 FIXTURE_LINES = {
