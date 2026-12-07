@@ -6,10 +6,11 @@ the cron sweep that removes idle worktrees' cargo target/ dirs (task 9246).
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_gc_worktree_targets.sh.
 
-SAFETY: the script's default sweep root, /home/leo/src/reify/.worktrees, is the
+SAFETY: the script's default sweep root, $HOME/src/reify/.worktrees, is the
 LIVE task-worktree pool on the workstation. Two independent layers keep every
 run inside a fixture:
-  1. REIFY_GC_WORKTREE_DIR points the sweep at <fixture>/.worktrees;
+  1. HOME points at <fixture>/home, so the default sweep root is
+     <fixture>/home/src/reify/.worktrees;
   2. `rm` and `du` are PATH stubs that record their argv and REFUSE (exit 97,
      touching nothing) any operand whose realpath is outside the fixture root,
      else exec the real binary. Every test asserts no REFUSED line was recorded.
@@ -110,7 +111,6 @@ class GcWorktreeTargets(unittest.TestCase):
         run_env.update({
             "PATH": f"{self.stub_dir}{os.pathsep}{run_env.get('PATH', '')}",
             "HOME": str(self.home),
-            "REIFY_GC_WORKTREE_DIR": str(self.worktrees),
             "REIFY_TEST_CALLS_FILE": str(self.calls_file),
             "REIFY_TEST_FIXTURE_ROOT": str(self.root),
         })
