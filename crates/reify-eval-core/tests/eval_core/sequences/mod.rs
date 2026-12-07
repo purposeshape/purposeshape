@@ -31,3 +31,4 @@ mod session;
 mod shrink;
 mod solve_draws;
 mod trials_rested_on;
+mod unfinished_shapes;

@@ -389,7 +389,7 @@ pub(crate) struct Index {
     /// What a snapshot's live requests keep; nothing in a view's.
     kept: Kept,
     /// While a new snapshot's inherited entries are being confirmed
-    /// (contract 4.4), or after that was abandoned: the paths whose entries
+    /// (contract 4.4), its walk going on or paused: the paths whose entries
     /// count as answered, each confirmed, answered again or answered
     /// afresh. Until then a read of an inherited entry waits. None once
     /// every entry counts.
@@ -427,8 +427,8 @@ impl Index {
             .is_none_or(|settled| settled.contains(&path))
     }
 
-    /// Whether some of its entries are inherited and not yet confirmed, or
-    /// were when their confirmation was abandoned.
+    /// Whether some of its entries are inherited and not yet confirmed: its
+    /// snapshot's walk goes on or is paused.
     pub fn is_confirming(&self) -> bool {
         self.settled.is_some()
     }

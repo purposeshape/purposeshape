@@ -32,6 +32,7 @@ use super::seen::Seen;
 use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
 };
+use super::unfinished_shapes::{self, LiveThere};
 use crate::probe::{Log, Probe};
 use crate::toy;
 
@@ -200,7 +201,7 @@ struct Opened {
     /// Whether it was told the answer of a solve.
     told_solve: bool,
     /// What it inherited, as the first request on a snapshot edited from
-    /// one whose live requests were each answered in full.
+    /// one a live request was on.
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
     told: BTreeSet<Path>,
@@ -213,11 +214,13 @@ impl Opened {
 }
 
 /// What a request that inherited took over: the snapshot its own was
-/// edited from, and the paths the live requests there demanded.
+/// edited from, and the paths told to the live requests there by the time
+/// it was opened; and the shapes of unfinished work there it reached.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
     kept: Vec<ModelPath>,
+    unfinished: BTreeSet<Shape>,
 }
 
 /// A solve answer the session checked.
@@ -245,6 +248,8 @@ struct Session {
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
+    /// The last host event at which the core took a turn.
+    turned_at: Option<usize>,
     reach: Reach,
 }
 
@@ -267,6 +272,7 @@ impl Session {
             first: Vec::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
+            turned_at: None,
             reach: Reach::default(),
         }
     }
@@ -295,6 +301,7 @@ impl Session {
             } => {
                 let request = self.open(at, *on, paths, false, *budget);
                 self.core.run();
+                self.turned_at = Some(at);
                 self.close(request, *then);
                 self.take_events(at)?;
                 self.complete(at, Some(request))?;
@@ -313,6 +320,7 @@ impl Session {
                 let request = self.open(at, *on, paths, *then == Then::Leave, None);
                 for _ in 0..*turns {
                     self.core.turn();
+                    self.turned_at = Some(at);
                 }
                 if *turns == 0 && *then == Then::End {
                     self.reach.reached(Shape::DriveZeroEnded);
@@ -450,9 +458,14 @@ impl Session {
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());
         let solve_runs_at_first_open = *self.opened_on.entry(snapshot.id()).or_insert(solve_runs);
-        let inheriting = first_on_snapshot.then(|| self.inheriting(on)).flatten();
-        if inheriting.is_some() {
+        let inheriting = first_on_snapshot
+            .then(|| self.inheriting(on, paths))
+            .flatten();
+        if let Some(inheriting) = &inheriting {
             self.reach.reached(Shape::Inherited);
+            for shape in &inheriting.unfinished {
+                self.reach.reached(*shape);
+            }
         }
         let handle = self.core.evaluate(
             &snapshot,
@@ -478,26 +491,14 @@ impl Session {
         id
     }
 
-    /// What the first request on snapshot `on` inherits, read from the
-    /// session's own record: from the snapshot it was edited from, when a
-    /// live request is on that one, each live request there was answered
-    /// in full, and the two hold equal limit settings.
-    ///
-    /// The core has one more condition, which the record cannot see: the
-    /// source's own inherited entries must all be confirmed. A source
-    /// whose confirmation still runs, or was abandoned when its last live
-    /// request ended mid-way, gives nothing. Whether a confirmation ended
-    /// is not readable from what the requests were told: a request may be
-    /// unanswered because a fresh node is still being worked out, after
-    /// the confirmation ended. So this model can name an inheritance the
-    /// core did not make, and never misses one it made. That direction is
-    /// the one `within_budget` can stand. A missed inheritance would hold
-    /// a request that shared resolutions to a fresh evaluation's least,
-    /// and fail it. A wrongly named one only skips that check for the
-    /// request, and may count an inheritance shape the core did not
-    /// reach, and that only where the source itself inherited and its
-    /// confirmation did not end.
-    fn inheriting(&self, on: usize) -> Option<Inheriting> {
+    /// What the first request on snapshot `on`, demanding `paths`,
+    /// inherits, read from the session's own record: from the snapshot it
+    /// was edited from, when a live request is on that one, answered in
+    /// full or not, and the two hold equal limit settings. It takes over
+    /// the paths told by then to the live requests there: a demand not yet
+    /// answered keeps nothing. These are exactly the inheritances the core
+    /// makes, its source's own confirmation ended or not.
+    fn inheriting(&self, on: usize, paths: &[ModelPath]) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();
         let live: Vec<&Opened> = self
@@ -514,15 +515,21 @@ impl Session {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         };
-        let inherits = !live.is_empty()
-            && live.iter().all(|opened| opened.answered_in_full())
-            && limits(&self.models[from]) == limits(&self.models[on]);
-        let kept = live
-            .iter()
-            .flat_map(|opened| opened.demanded.values().cloned());
+        let inherits = !live.is_empty() && limits(&self.models[from]) == limits(&self.models[on]);
+        let kept = live.iter().flat_map(|opened| {
+            let told = opened.told.iter();
+            told.map(|path| opened.demanded[path].clone())
+        });
+        let there = live.iter().map(|opened| LiveThere {
+            demanded: &opened.demanded,
+            told: &opened.told,
+            inherited: opened.inheriting.is_some(),
+            turned_since_opened: self.turned_at >= Some(opened.event),
+        });
         inherits.then(|| Inheriting {
             from,
             kept: kept.collect(),
+            unfinished: unfinished_shapes::shapes(there, paths, from + 1 == on),
         })
     }
 

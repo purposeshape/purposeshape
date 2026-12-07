@@ -125,14 +125,6 @@ impl Requests {
         })
     }
 
-    /// Whether a live request on `snapshot` still wants a node: it has not
-    /// been answered in full.
-    pub fn unfinished_on(&self, snapshot: SnapshotId) -> bool {
-        self.wants
-            .iter()
-            .any(|(request, wanted)| !wanted.is_empty() && self.on[request] == snapshot)
-    }
-
     pub fn want(&mut self, request: RequestId, key: NodeKey) {
         if let Some(wanted) = self.wants.get_mut(&request) {
             wanted.insert(key);

@@ -151,11 +151,28 @@ shapes! {
     /// given an answer that is not a failure.
     InnerSolveDeferred,
     /// The first request on a snapshot edited from one that a live request
-    /// is on, where every live request there has been told an answer at
-    /// each path it demanded, and the two snapshots hold equal limit
-    /// settings: what the new snapshot inherits is taken then (contract
-    /// 4.4).
+    /// is on, answered in full or not, where the two snapshots hold equal
+    /// limit settings: what the new snapshot inherits is taken then
+    /// (contract 4.4).
     Inherited,
+    /// The first request on a snapshot edited from one a live request is
+    /// on, the two holding equal limit settings, demands a path that a
+    /// live request there demanded and had not been told when the new
+    /// request was made. What is inherited is taken then, and nothing
+    /// answered there afterwards is served in the new snapshot (contract
+    /// 4.4).
+    InheritedWhileUnanswered,
+    /// An `InheritedWhileUnanswered` request on a snapshot made by an edit
+    /// from one other than the latest: a preview branching from an earlier
+    /// snapshot.
+    InheritedWhileUnansweredOffLatest,
+    /// The first request on a snapshot edited from one whose own first
+    /// request inherited and, when the new request was made, had not been
+    /// answered in full, with no turn of the core since it was opened. The
+    /// source's confirmation was then outstanding, a walk going on only in
+    /// a turn, and the new snapshot starts from what it still had to check
+    /// as well as its own edit (contract 4.4, third bullet).
+    InheritedFromUnfinishedInheritance,
     /// After an `Inherited` request is answered in full, a node read by an
     /// answer demanded in both snapshots, which reads a changed input
     /// itself or through what it reads, answers the same in both: the
