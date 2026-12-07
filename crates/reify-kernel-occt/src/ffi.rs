@@ -100,9 +100,9 @@ pub mod ffi {
         ap242_fell_back: bool,
     }
 
-    /// Which single corruption the `*_for_test` STEP fixture hooks inject into
-    /// the transferred model before the INV-AD-4 plane-angle guard runs
-    /// (#6344).
+    /// Which single fault the `*_for_test` STEP fixture hooks inject: into the
+    /// transferred model before the INV-AD-4 plane-angle guard runs (#6344),
+    /// or at the Transfer step itself (#7378).
     ///
     /// WHY INJECTION EXISTS AT ALL — the canonical statement; everything else
     /// points here. `STEPConstruct_UnitContext::Init`, the sole builder of the

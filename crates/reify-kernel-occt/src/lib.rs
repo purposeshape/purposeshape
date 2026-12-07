@@ -1485,8 +1485,9 @@ impl WarmStartable for OcctKernel {
 impl OcctKernel {
     /// Run the FULL production STEP export — same mutex, same
     /// `wrap_occt_call("export_step")` label, same INV-AD-4 plane-angle
-    /// refusal guard — with exactly one fault injected into the transferred
-    /// STEP model, returning the guard's audit counts alongside the file text.
+    /// refusal guard — with exactly one fault injected at the Transfer step or
+    /// into the transferred STEP model, returning the guard's audit counts
+    /// alongside the file text.
     ///
     /// This is the ONLY way to reach the guard's failure arms; why no real
     /// input can, and what each fault corrupts, are both on
@@ -1496,10 +1497,10 @@ impl OcctKernel {
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
     /// - `ExportError::FormatError` — the guard REFUSED the export (the
-    ///   interesting case), or the fault could not be injected into this
-    ///   fixture. Both surface with the production `"export_step: "`
-    ///   attribution, so a test asserting refusal text is asserting exactly
-    ///   what a user would see.
+    ///   interesting case), Transfer did not return `IFSelect_RetDone`, or the
+    ///   fault could not be injected into this fixture. All surface with the
+    ///   production `"export_step: "` attribution, so a test asserting
+    ///   refusal text is asserting exactly what a user would see.
     #[doc(hidden)]
     pub fn export_step_with_injected_fault_for_test(
         &self,
@@ -1532,10 +1533,12 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — the fault could not be injected into
-    ///   this fixture. That is a fixture defect rather than a finding about
-    ///   the model, so it still surfaces as an error here: a fixture with
-    ///   nothing to corrupt must not read as a guard hit.
+    /// - `ExportError::FormatError` — Transfer did not return
+    ///   `IFSelect_RetDone` (the disposition governs only the INV-AD-4
+    ///   finding), or the fault could not be injected into this fixture. The
+    ///   latter is a fixture defect rather than a finding about the model, so
+    ///   it still surfaces as an error here: a fixture with nothing to
+    ///   corrupt must not read as a guard hit.
     #[doc(hidden)]
     pub fn step_guard_probe_for_test(
         &self,
