@@ -2826,4 +2826,105 @@ assert "11b: move invariance — Section 6 passes the old-shape harness_m (rc 0)
 assert "11b: move invariance — Section 6 passes the moved harness_m (rc 0)" \
     test "$_s11b_move_s6_new_rc" -eq 0
 
+echo ""
+echo "--- Section 11c: BT2 tree B — every live floor holds on a main.rs-only tree ---"
+
+# Tree B is the state after β₅: two synthetic crates, each with 7 main.rs
+# roots of 22 bare-mod members, plus a module witness (harness_a0's
+# 10001-line a0_big) and an external witness (harness_b0's ../common
+# include) — 14 roots, 309 members, 309 stems. It is proved by the SAME
+# floor constants and scan functions as the live tree.
+_s11c_root="$(mktemp -d)"; _TMPDIRS+=("$_s11c_root")
+for _tag in a b; do
+    for _i in 0 1 2 3 4 5 6; do
+        _s11c_unit="$_s11c_root/crates/syn_$_tag/tests/harness_$_tag$_i"
+        mkdir -p "$_s11c_unit"
+        : > "$_s11c_unit/main.rs"
+        for ((_m = 0; _m < 22; _m++)); do
+            printf -v _s11c_stem '%s%d_m%02d' "$_tag" "$_i" "$_m"
+            printf 'mod %s;\n' "$_s11c_stem" >> "$_s11c_unit/main.rs"
+            printf '#[test]\nfn t() {}\n' > "$_s11c_unit/$_s11c_stem.rs"
+        done
+    done
+done
+printf 'mod a0_big;\n' >> "$_s11c_root/crates/syn_a/tests/harness_a0/main.rs"
+_s11_lines 10001 > "$_s11c_root/crates/syn_a/tests/harness_a0/a0_big.rs"
+mkdir -p "$_s11c_root/crates/syn_b/tests/common"
+printf '#[path = "../common/mod.rs"]\nmod common;\n' >> "$_s11c_root/crates/syn_b/tests/harness_b0/main.rs"
+printf 'pub fn helper() {}\n' > "$_s11c_root/crates/syn_b/tests/common/mod.rs"
+mkdir -p "$_s11c_root/cfg"
+printf "filter = 'package(syn_a) & binary(harness_a0)'\n" > "$_s11c_root/cfg/nextest.toml"
+
+_s11c_old_shape="$(compgen -G "$_s11c_root/crates/*/tests/harness_*.rs" || true)"
+assert "11c: fixture self-check — tree B holds no old-shape harness_*.rs root" \
+    test -z "$_s11c_old_shape"
+
+# _s11c_in_tree_b <path> — exit 0 iff <path> is non-empty and lies in tree B,
+# so a witness found by scanning the live tree can never satisfy the assert.
+_s11c_in_tree_b() {
+    case "$1" in
+        "$_s11c_root"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# --- Section 5: rules (a)/(b) over tree B's two crates ---
+_s11c_baseline="$(mktemp)"; _TMPDIRS+=("$_s11c_baseline")
+: > "$_s11c_baseline"   # empty fixture baseline (nothing grandfathered)
+_s11c_scan_rc=0
+_s11c_scan_out="$(run_harness_layout_scan "$_s11c_baseline" "$CAP_LINES" \
+    "syn_a:$_s11c_root/crates/syn_a/tests" "syn_b:$_s11c_root/crates/syn_b/tests")" || _s11c_scan_rc=$?
+assert "11c: Section 5 scan of tree B is green (rc 0)" \
+    test "$_s11c_scan_rc" -eq 0
+assert "11c: Section 5 SUMMARY reads crates=2 violations=0" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=2 violations=0 warnings=[0-9]+$"' _ "$_s11c_scan_out"
+
+# --- Sections 5b/5c: both witnesses are found in tree B ---
+_S5BC_MODULE_WITNESS=""
+_S5BC_EXTERNAL_WITNESS=""
+_s5bc_scan "$_s11c_root" syn_a syn_b || true
+assert "11c: Section 5b's module witness is a tree-B unit (root small, unit over the threshold)" \
+    _s11c_in_tree_b "$_S5BC_MODULE_WITNESS"
+assert "11c: Section 5c's external witness is a tree-B unit (an out-of-dir include attributed)" \
+    _s11c_in_tree_b "$_S5BC_EXTERNAL_WITNESS"
+
+# --- Sections 6/10: the fused scan over tree B. Sentinels first, so a scan
+# that never set its results reads as a failure. ---
+_s11c_s6_out="$(mktemp)"; _TMPDIRS+=("$_s11c_s6_out")
+_s11c_s10_out="$(mktemp)"; _TMPDIRS+=("$_s11c_s10_out")
+_S6S10_ROOTS=-1; _S6S10_S6_RC=-1; _S6S10_S10_RC=-1
+_s6s10_scan "$_s11c_root" "$_s11c_s6_out" "$_s11c_s10_out" || true
+assert "11c: Section 6 passes tree B (rc 0)" \
+    test "$_S6S10_S6_RC" -eq 0
+assert "11c: Section 10 passes tree B (rc 0)" \
+    test "$_S6S10_S10_RC" -eq 0
+assert "11c: the fused scan visits at least FLOOR_ROOTS main.rs roots" \
+    test "$_S6S10_ROOTS" -ge "${FLOOR_ROOTS:-}"
+_s11c_members="$(_s10_members_sum "$_s11c_s10_out" 2>/dev/null || true)"
+assert "11c: Section 10 compares at least FLOOR_MEMBERS members" \
+    test "$_s11c_members" -ge "${FLOOR_MEMBERS:-}"
+
+# --- Section 7: the stem floor, and no stale selector (`binary(harness_a0)`
+# names a live unit, not a stem) ---
+_s11c_stems="$(_s7_stem_count "$_s11c_root" 2>/dev/null || true)"
+assert "11c: the stem count reaches FLOOR_STEMS" \
+    test "$_s11c_stems" -ge "${FLOOR_STEMS:-}"
+_s11c_s7_rc=0
+harness_stale_selector_violations "$_s11c_root" "$_s11c_root/cfg" > /dev/null 2>&1 || _s11c_s7_rc=$?
+assert "11c: a selector naming a main.rs unit is not stale (rc 0)" \
+    test "$_s11c_s7_rc" -eq 0
+
+# --- Mutation: a bare `mod common;` in one main.rs root reds Section 6 ---
+_s11c_mut_root="$(mktemp -d)"; _TMPDIRS+=("$_s11c_mut_root")
+cp -R "$_s11c_root/." "$_s11c_mut_root/"
+printf 'mod common;\n' >> "$_s11c_mut_root/crates/syn_b/tests/harness_b1/main.rs"
+_s11c_mut_s6_out="$(mktemp)"; _TMPDIRS+=("$_s11c_mut_s6_out")
+_s11c_mut_s10_out="$(mktemp)"; _TMPDIRS+=("$_s11c_mut_s10_out")
+_S6S10_ROOTS=-1; _S6S10_S6_RC=-1; _S6S10_S10_RC=-1
+_s6s10_scan "$_s11c_mut_root" "$_s11c_mut_s6_out" "$_s11c_mut_s10_out" || true
+assert "11c: a bare \`mod common;\` in a tree-B main.rs root reds the fused scan's Section 6 (rc 1)" \
+    test "$_S6S10_S6_RC" -eq 1
+assert "11c: the mutation is reported as missing-path-attr module=common on harness_b1/main.rs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=syn_b file=.*harness_b1/main\.rs reason=missing-path-attr module=common ' "$_s11c_mut_s6_out"
+
 test_summary
