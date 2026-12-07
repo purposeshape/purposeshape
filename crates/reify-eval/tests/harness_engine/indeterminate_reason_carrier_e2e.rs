@@ -25,10 +25,17 @@ use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
 const DIC_INERT_CONNECT: &str =
     include_str!("../../../reify-cli/tests/fixtures/dic_inert_connect.ri");
 
-/// The `reify check` fixture the CLI harness drives: an ad-hoc @point connect
-/// whose generated frame_align constraint is Indeterminate.
-const POINT_SELECTOR_CONNECT: &str =
-    include_str!("../../../reify-cli/tests/fixtures/point_selector_connect.ri");
+/// An ad-hoc @point connect: @point is outside the proven inert class, so the
+/// compiler still generates its frame alignment.
+const POINT_SELECTOR_CONNECT: &str = r#"
+trait T { param d : Length }
+structure def PointSelectorRig {
+    let shape = cylinder(10mm, 20mm)
+    port a : out T { param d : Length = 5mm }
+    port b : in T { param d : Length = 5mm }
+    connect a @ point(0mm, 0mm, 20mm) -> b @ point(0mm, 0mm, 20mm)
+}
+"#;
 
 /// A hand-written inline @face frame equality: it compiles clean, and no
 /// evaluation path resolves its selectors, so it is undefined on every run.
@@ -190,15 +197,20 @@ fn inert_connect_is_refused_and_connect_compat_still_checks() {
     );
 }
 
+/// R2 (never-false-Inert): the @point connect compiles clean, and whatever its
+/// frame alignment's check decides is never recorded as a Structural proof.
 #[test]
-fn point_selector_connect_records_the_operator_undefined_reason() {
+fn point_selector_connect_is_never_proven_inert() {
     let result = check_kernel_less(POINT_SELECTOR_CONNECT);
 
     let frame_align = entry_named(&result, "frame_align_a_b");
-    assert_eq!(frame_align.satisfaction, Satisfaction::Indeterminate);
-    assert_eq!(
-        frame_align.indeterminate_reason,
-        transient(TransientReason::OperatorUndefinedForKinds { kinds: vec![] })
+    assert!(
+        !matches!(
+            frame_align.indeterminate_reason,
+            Some(IndeterminateReason::Structural(_))
+        ),
+        "a @point frame alignment must not be proven inert; got {:?}",
+        frame_align.indeterminate_reason
     );
 
     let connect_compat = entry_named(&result, "connect_compat_a_b");
@@ -262,11 +274,7 @@ fn undef_input_records_the_undefined_input_cell() {
 /// constraint's reported name.
 #[test]
 fn indeterminate_diagnostic_renders_the_recorded_reason() {
-    for source in [
-        POINT_SELECTOR_CONNECT,
-        BRACKET_INDETERMINATE,
-        FACE_SELECTOR_EQUALITY,
-    ] {
+    for source in [BRACKET_INDETERMINATE, FACE_SELECTOR_EQUALITY] {
         let result = check_kernel_less(source);
         let indeterminate: Vec<&ConstraintCheckEntry> = result
             .constraint_results
@@ -300,7 +308,6 @@ fn indeterminate_diagnostic_renders_the_recorded_reason() {
 #[test]
 fn every_first_party_indeterminate_records_a_reason() {
     let results = [
-        ("point_selector_connect", check_kernel_less(POINT_SELECTOR_CONNECT)),
         (
             "face_selector_equality",
             check_kernel_less(FACE_SELECTOR_EQUALITY),
@@ -372,6 +379,49 @@ fn build_recheck_upgrade_clears_the_recorded_reason() {
         });
     assert_eq!(after.satisfaction, Satisfaction::Satisfied);
     assert_eq!(after.indeterminate_reason, None);
+}
+
+/// R2 on the build surface: the build's re-check, run once geometry has
+/// realized, resolves no inline @face operand either, so the Structural proof
+/// survives it. This reds when a build path learns to resolve inline selectors
+/// in a constraint, which is when `StructuralReason::prove` and the
+/// compile-time refusal it drives must be revisited.
+#[test]
+fn build_recheck_keeps_the_structural_reason() {
+    let mut engine = Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(MockGeometryKernel::new())),
+    );
+    engine.set_build_scheduler(BuildScheduler::UnifiedDag);
+    let built = engine.build(
+        &compile_source_with_stdlib(FACE_SELECTOR_EQUALITY),
+        ExportFormat::Step,
+    );
+
+    let shape = built.values.get(&ValueCellId::new("FaceEqRig", "shape"));
+    assert!(
+        matches!(shape, Some(Value::GeometryHandle { .. })),
+        "anti-vacuity: the build must realize the rig's geometry; got {shape:?}"
+    );
+
+    let name = "FaceEqRig#constraint[0]";
+    let entry = built
+        .constraint_results
+        .iter()
+        .find(|entry| display_name(entry) == name)
+        .unwrap_or_else(|| panic!("build lost {name}; got {:?}", built.constraint_results));
+    assert_eq!(entry.satisfaction, Satisfaction::Indeterminate);
+    assert!(
+        matches!(
+            entry.indeterminate_reason,
+            Some(IndeterminateReason::Structural(
+                StructuralReason::UnresolvableSelectors(_)
+            ))
+        ),
+        "expected the Structural reason to survive the build re-check; got {:?}",
+        entry.indeterminate_reason
+    );
 }
 
 /// A pure operation refusing defined plain-data operands fails on every run,
