@@ -724,16 +724,17 @@ pub struct SubDerivation {
     pub dispositions: Vec<SubDisposition>,
     /// `let` and `constraint` members declared inside the derived body.
     ///
-    /// NOT reached by [`walk_specialization_scope_members`], nor by any other
-    /// member walker in this module: all of them enter through `SubDecl::body`,
-    /// which the discriminator invariant keeps `None` on every derived sub. So
-    /// the specialization-scope check, the priv-redundant lint and the span
-    /// lookups all see a derived sub as having NO members, rather than failing
-    /// loudly. That is deliberate at A-alpha — a derived body is not a
-    /// specialization scope, and what its members scope to is a semantic
-    /// question A-beta (#6616) owns — but it means A-beta must WIRE the
-    /// traversal when derived subs start elaborating, not assume an existing
-    /// walker already covers them.
+    /// [`MemberDecl::child_scopes`] yields this list, as it yields every child
+    /// scope. But it is NOT reached by [`walk_specialization_scope_members`],
+    /// [`walk_all_member_bodies`] or the span lookups: the `derived_body` cell
+    /// of their recursion sets is off. So the specialization-scope check, the
+    /// priv-redundant lint, the deep-dot-chain lint and the span lookups all see
+    /// a derived sub as having NO members, rather than failing loudly. That is
+    /// deliberate at A-alpha — a derived body is not a specialization scope,
+    /// and what its members scope to is a semantic question A-beta (#6616) owns
+    /// — but it means A-beta must turn that cell on for the walkers that should
+    /// see derived bodies when derived subs start elaborating, not assume an
+    /// existing walker already covers them.
     pub members: Vec<MemberDecl>,
     pub span: SourceSpan,
 }
@@ -1033,17 +1034,17 @@ fn sub_override_bodies(sub: &SubDecl) -> impl Iterator<Item = &[MemberDecl]> {
 /// module, and of each caller's exit rule, is the table on
 /// `MemberRecursionSet` — this doc deliberately does not restate it, because a
 /// second copy is exactly the drift surface the consolidation removed. A newly
-/// added [`MemberDecl`] variant is now classified in ONE place,
-/// `walk_members`'s wildcard-free match, which fails to compile until that
-/// classification is made rather than silently defaulting to "never descended
-/// into".
+/// added [`MemberDecl`] variant is now classified in ONE place, the
+/// wildcard-free match behind [`MemberDecl::child_scopes`], which fails to
+/// compile until that classification is made rather than silently defaulting
+/// to "never descended into".
 ///
-/// **Derived subs are invisible to every one of those sets.** Each of them
-/// reaches a sub's members through `SubDecl.body`, and `body` is `None` on
-/// every derived sub (`sub b = mirror of a across P { … }`), so a derived
-/// body's `let` / `constraint` members are never visited. See
-/// [`SubDerivation::members`] for why that is deliberate at task #6615 and
-/// what task #6616 must do about it.
+/// **Derived subs are invisible to every walker set.** [`MemberDecl::child_scopes`]
+/// yields a derived sub's body (`sub b = mirror of a across P { … }`), but no
+/// walker's recursion set descends into it, so a derived body's `let` /
+/// `constraint` members are never visited here. See [`SubDerivation::members`]
+/// for why that is deliberate at task #6615 and what task #6616 must do about
+/// it.
 pub fn walk_specialization_scope_members<'a, F>(sub: &'a SubDecl, visitor: &mut F)
 where
     F: FnMut(&'a MemberDecl),
@@ -1084,29 +1085,58 @@ where
     });
 }
 
+/// The kind of child scope a member opens: the axis a [`MemberRecursionSet`]
+/// selects over. Which member opens which kinds is stated once, in
+/// [`MemberDecl::kinded_child_scopes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildScopeKind {
+    /// A sub's specialization overrides, in either shape
+    /// [`sub_override_bodies`] yields.
+    SubOverrides,
+    /// A derived sub's body, `SubDerivation::members`.
+    DerivedBody,
+    /// `PortDecl.members`.
+    PortBody,
+    /// `SketchDecl.members`.
+    SketchBody,
+    /// `GuardedGroupDecl.members` or `GuardedGroupDecl.else_members`.
+    GuardedBranch,
+    /// One `MatchArmDeclArmDecl.member`, as a one-member scope.
+    MatchArm,
+}
+
 /// Which optional bodies a member-recursion walk descends into.
 ///
 /// The single place the member-recursion set is declared as data, replacing
 /// the three independent hand-rolled recursion sets this module used to
 /// carry (one per walker). `GuardedGroupDecl.{members,else_members}` and
 /// `MatchArmDeclArmDecl.member` are recursed UNCONDITIONALLY by every caller
-/// today, so only the three cells that actually differ — a sub's specialization
-/// overrides (see [`sub_override_bodies`] for the two shapes they take),
-/// `PortDecl.members` and `SketchDecl.members` — are modeled as flags.
+/// today, so only the four cells that actually differ — a sub's specialization
+/// overrides (see [`sub_override_bodies`] for the two shapes they take), a
+/// derived sub's body, `PortDecl.members` and `SketchDecl.members` — are
+/// modeled as flags. [`MemberRecursionSet::descends_into`] maps each
+/// [`ChildScopeKind`] onto its cell.
 ///
 /// This table is the module's canonical anti-drift artifact: every
 /// member-recursion set in this module is one of the consts below, and
-/// [`walk_members`] is the single traversal every caller shares. The exit
+/// [`walk_members`] is the single traversal every walker shares. The exit
 /// rule is NOT a property of the set — it is the `ControlFlow` break type the
 /// caller's visitor chooses — but it is listed here so one table carries the
 /// whole picture.
 ///
-/// | const | used by | sub overrides (`body` or keyed) | `PortDecl.members` | sketch body | early exit |
-/// |---|---|---|---|---|---|
-/// | `SPECIALIZATION_SCOPE` | [`walk_specialization_scope_members`] | yes | no | no | no — `B = Infallible` pins it |
-/// | `NAMED_MEMBER_LOOKUP` | [`find_named_member_span_depth`] | no | yes | no | yes — first match wins |
-/// | `PARAM_DEFAULT_LOOKUP` | [`collect_param_default_candidates`] | no | no | no | yes — once ambiguous |
-/// | `ALL_MEMBER_BODIES` | [`walk_all_member_bodies`] | yes | yes | yes | no — `B = Infallible` pins it |
+/// | const | used by | sub overrides (`body` or keyed) | derived body | `PortDecl.members` | sketch body | early exit |
+/// |---|---|---|---|---|---|---|
+/// | `SPECIALIZATION_SCOPE` | [`walk_specialization_scope_members`] | yes | no | no | no | no — `B = Infallible` pins it |
+/// | `NAMED_MEMBER_LOOKUP` | [`find_named_member_span_depth`] | no | no | yes | no | yes — first match wins |
+/// | `PARAM_DEFAULT_LOOKUP` | [`collect_param_default_candidates`] | no | no | no | no | yes — once ambiguous |
+/// | `ALL_MEMBER_BODIES` | [`walk_all_member_bodies`] | yes | no | yes | yes | no — `B = Infallible` pins it |
+/// | `EVERY_CHILD_SCOPE` | [`MemberDecl::child_scopes`] | yes | yes | yes | yes | not a walk — the caller iterates |
+///
+/// The derived-body column is `no` for every walker: each of them used to reach
+/// a sub's members through `SubDecl.body`, which is `None` on a derived sub, so
+/// none of them has ever seen a derived body. Whether any should is task
+/// #6616's decision (see [`SubDerivation::members`]); it is one flipped cell
+/// here when it is made.
 ///
 /// The sketch-body column is `no` for every lookup/scope set because
 /// sketch-local names are invisible outside the block (PRD
@@ -1120,6 +1150,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemberRecursionSet {
     sub_overrides: bool,
+    derived_body: bool,
     port_body: bool,
     sketch_body: bool,
 }
@@ -1131,6 +1162,7 @@ impl MemberRecursionSet {
     /// scope (task 2369) and so is never descended into here.
     const SPECIALIZATION_SCOPE: Self = Self {
         sub_overrides: true,
+        derived_body: false,
         port_body: false,
         sketch_body: false,
     };
@@ -1140,6 +1172,7 @@ impl MemberRecursionSet {
     /// instance, not declarations of the entity being looked up in.
     const NAMED_MEMBER_LOOKUP: Self = Self {
         sub_overrides: false,
+        derived_body: false,
         port_body: true,
         sketch_body: false,
     };
@@ -1149,21 +1182,140 @@ impl MemberRecursionSet {
     /// editable top-level cells, so neither is descended into.
     const PARAM_DEFAULT_LOOKUP: Self = Self {
         sub_overrides: false,
+        derived_body: false,
         port_body: false,
         sketch_body: false,
     };
     /// Used by [`walk_all_member_bodies`], whose two consumers may each skip no
-    /// optional body at all: `priv_redundant_lint.rs`'s E_PRIV_REDUNDANT pass,
-    /// which asks "does any `let`/`constraint` anywhere under this declaration
-    /// carry `priv`?", and `dot_chain_lint.rs`'s deep-dot-chain lint, which must
-    /// reach every user expression (spec §5.7; task #7127). Every cell `true`:
-    /// the widest set in the table above. Narrowing it would silently cut both
-    /// passes' coverage.
+    /// optional body they have ever been handed: `priv_redundant_lint.rs`'s
+    /// E_PRIV_REDUNDANT pass, which asks "does any `let`/`constraint` anywhere
+    /// under this declaration carry `priv`?", and `dot_chain_lint.rs`'s
+    /// deep-dot-chain lint, which must reach every user expression (spec §5.7;
+    /// task #7127). The widest WALKER set in the table above: every cell `true`
+    /// except a derived sub's body, which no walker has ever reached and which
+    /// stays out until task #6616 decides whether these passes walk it.
+    /// Narrowing it would silently cut both passes' coverage.
     const ALL_MEMBER_BODIES: Self = Self {
         sub_overrides: true,
+        derived_body: false,
         port_body: true,
         sketch_body: true,
     };
+    /// Used by [`MemberDecl::child_scopes`]: every child scope a member opens,
+    /// derived bodies included. Every cell `true`.
+    const EVERY_CHILD_SCOPE: Self = Self {
+        sub_overrides: true,
+        derived_body: true,
+        port_body: true,
+        sketch_body: true,
+    };
+
+    /// Whether this set descends into a child scope of `kind`. Guarded branches
+    /// and match arms are siblings inside the enclosing scope, so every set
+    /// descends into them.
+    fn descends_into(self, kind: ChildScopeKind) -> bool {
+        match kind {
+            ChildScopeKind::SubOverrides => self.sub_overrides,
+            ChildScopeKind::DerivedBody => self.derived_body,
+            ChildScopeKind::PortBody => self.port_body,
+            ChildScopeKind::SketchBody => self.sketch_body,
+            ChildScopeKind::GuardedBranch | ChildScopeKind::MatchArm => true,
+        }
+    }
+}
+
+impl MemberDecl {
+    /// Every member list this member opens as a child scope, in source order:
+    /// a sub's specialization overrides (body, or each keyed entry) and its
+    /// derived body; a port's or a sketch's body; a guarded group's `where`
+    /// branch, then its `else` branch; each match arm's member as a one-member
+    /// list, in arm order. A member that opens no scope yields nothing.
+    pub fn child_scopes(&self) -> impl Iterator<Item = &[MemberDecl]> {
+        self.child_scopes_in(MemberRecursionSet::EVERY_CHILD_SCOPE)
+    }
+
+    /// The child scopes of the kinds `set` descends into.
+    fn child_scopes_in(&self, set: MemberRecursionSet) -> impl Iterator<Item = &[MemberDecl]> {
+        self.kinded_child_scopes()
+            .filter_map(move |(kind, scope)| set.descends_into(kind).then_some(scope))
+    }
+
+    /// The single classification of which child scopes each member variant
+    /// opens, tagged with their [`ChildScopeKind`]. Allocation-free, because
+    /// [`walk_members`] calls it on every member of every walk.
+    fn kinded_child_scopes(&self) -> impl Iterator<Item = (ChildScopeKind, &[MemberDecl])> {
+        type Slot<'a> = Option<(ChildScopeKind, &'a [MemberDecl])>;
+        let no_arms: &[MatchArmDeclArmDecl] = &[];
+        let (slots, sub, arms): ([Slot<'_>; 2], Option<&SubDecl>, &[MatchArmDeclArmDecl]) =
+            match self {
+                MemberDecl::Sub(s) => ([None, None], Some(s), no_arms),
+                MemberDecl::Port(p) => (
+                    [Some((ChildScopeKind::PortBody, p.members.as_slice())), None],
+                    None,
+                    no_arms,
+                ),
+                MemberDecl::Sketch(s) => (
+                    [
+                        Some((ChildScopeKind::SketchBody, s.members.as_slice())),
+                        None,
+                    ],
+                    None,
+                    no_arms,
+                ),
+                // Spec §8.7 + `reify_compiler::compile_builder::shadow_lint`'s
+                // module docs: `where { … } else { … }` members are siblings
+                // inside the enclosing scope.
+                MemberDecl::GuardedGroup(g) => (
+                    [
+                        Some((ChildScopeKind::GuardedBranch, g.members.as_slice())),
+                        Some((ChildScopeKind::GuardedBranch, g.else_members.as_slice())),
+                    ],
+                    None,
+                    no_arms,
+                ),
+                // Spec §6.4 (task 2372): match-arm decl clusters desugar each
+                // arm to a same-name guarded decl.
+                MemberDecl::MatchArmDeclGroup(g) => ([None, None], None, g.arms.as_slice()),
+                // LOAD-BEARING: no `_` wildcard here. `MemberDecl` is not
+                // `#[non_exhaustive]`, so listing every remaining variant
+                // explicitly means a newly added variant fails THIS match at
+                // compile time rather than silently defaulting to "opens no
+                // child scope" — the exact silent-omission failure mode this
+                // consolidation exists to prevent.
+                MemberDecl::Param(_)
+                | MemberDecl::Let(_)
+                | MemberDecl::Constraint(_)
+                | MemberDecl::ConstraintInst(_)
+                | MemberDecl::Minimize(_)
+                | MemberDecl::Maximize(_)
+                | MemberDecl::AssociatedType(_)
+                | MemberDecl::Fn(_)
+                | MemberDecl::Connect(_)
+                | MemberDecl::Chain(_)
+                | MemberDecl::MetaBlock(_)
+                | MemberDecl::ForallConnect(_)
+                | MemberDecl::ForallConstraint(_)
+                | MemberDecl::Relate(_)
+                | MemberDecl::PurposeApplication(_) => ([None, None], None, no_arms),
+            };
+        let sub_scopes = sub.into_iter().flat_map(|s| {
+            sub_override_bodies(s)
+                .map(|overrides| (ChildScopeKind::SubOverrides, overrides))
+                .chain(
+                    s.derivation
+                        .iter()
+                        .map(|d| (ChildScopeKind::DerivedBody, d.members.as_slice())),
+                )
+        });
+        let arm_scopes = arms
+            .iter()
+            .map(|arm| (ChildScopeKind::MatchArm, std::slice::from_ref(&*arm.member)));
+        slots
+            .into_iter()
+            .flatten()
+            .chain(sub_scopes)
+            .chain(arm_scopes)
+    }
 }
 
 /// The single member-recursion walker behind
@@ -1171,9 +1323,11 @@ impl MemberRecursionSet {
 /// `find_named_member_span_depth`, and `collect_param_default_candidates`.
 ///
 /// Visits every member of `members`, invoking `visitor` on each one
-/// (parent-before-children), and recurses according to `set` — see
-/// [`MemberRecursionSet`] for which optional bodies are conditional and which
-/// are unconditional. `visitor` returns [`ControlFlow`] so one walker can
+/// (parent-before-children), and recurses into the child scopes `set` selects
+/// — see [`MemberRecursionSet`] for which optional bodies are conditional and
+/// which are unconditional. Which scopes each member opens is classified once,
+/// in [`MemberDecl::kinded_child_scopes`]; this walker holds no per-variant
+/// knowledge of its own. `visitor` returns [`ControlFlow`] so one walker can
 /// serve both a visit-everything caller (`Continue(())` always, using an
 /// uninhabited `Infallible` break type to make "never exits early" a
 /// static property) and an early-exit caller (`Break` on a match); a `Break`
@@ -1194,69 +1348,10 @@ where
     }
     for member in members {
         visitor(member)?;
-        match member {
-            // Spec §8.7 nested-sub criterion: a nested SubDecl that carries
-            // specialization overrides opens its own specialization scope —
-            // descended into only when `set.sub_overrides`, over every override
-            // list `sub_override_bodies` yields. The `?` keeps a `Break`
-            // unwinding out of every list AND every nesting level.
-            MemberDecl::Sub(s) => {
-                if set.sub_overrides {
-                    for overrides in sub_override_bodies(s) {
-                        walk_members(overrides, set, depth + 1, visitor)?;
-                    }
-                }
-            }
-            // Port bodies — descended into only when `set.port_body`.
-            MemberDecl::Port(p) => {
-                if set.port_body {
-                    walk_members(&p.members, set, depth + 1, visitor)?;
-                }
-            }
-            // Sketch bodies — descended into only when `set.sketch_body`:
-            // sketch-local names are invisible to the lookup/scope sets (PRD
-            // §7 C1), while the all-bodies set exists to skip nothing.
-            MemberDecl::Sketch(s) => {
-                if set.sketch_body {
-                    walk_members(&s.members, set, depth + 1, visitor)?;
-                }
-            }
-            // Spec §8.7 + shadow_lint.rs:39-43: `where { … } else { … }`
-            // members are siblings inside the enclosing scope, recursed into
-            // UNCONDITIONALLY — every caller today agrees on this cell.
-            MemberDecl::GuardedGroup(g) => {
-                walk_members(&g.members, set, depth + 1, visitor)?;
-                walk_members(&g.else_members, set, depth + 1, visitor)?;
-            }
-            // Spec §6.4 (task 2372): match-arm decl clusters desugar each arm
-            // to a same-name guarded decl, recursed into UNCONDITIONALLY —
-            // every caller today agrees on this cell too.
-            MemberDecl::MatchArmDeclGroup(g) => {
-                for arm in &g.arms {
-                    walk_members(std::slice::from_ref(&*arm.member), set, depth + 1, visitor)?;
-                }
-            }
-            // LOAD-BEARING: no `_` wildcard here. `MemberDecl` is not
-            // `#[non_exhaustive]`, so listing every remaining variant
-            // explicitly means a newly added variant fails THIS match at
-            // compile time rather than silently defaulting to "never
-            // descended into" — the exact silent-omission failure mode this
-            // consolidation exists to prevent.
-            MemberDecl::Param(_)
-            | MemberDecl::Let(_)
-            | MemberDecl::Constraint(_)
-            | MemberDecl::ConstraintInst(_)
-            | MemberDecl::Minimize(_)
-            | MemberDecl::Maximize(_)
-            | MemberDecl::AssociatedType(_)
-            | MemberDecl::Fn(_)
-            | MemberDecl::Connect(_)
-            | MemberDecl::Chain(_)
-            | MemberDecl::MetaBlock(_)
-            | MemberDecl::ForallConnect(_)
-            | MemberDecl::ForallConstraint(_)
-            | MemberDecl::Relate(_)
-            | MemberDecl::PurposeApplication(_) => {}
+        // The `?` keeps a `Break` unwinding out of every scope AND every
+        // nesting level.
+        for scope in member.child_scopes_in(set) {
+            walk_members(scope, set, depth + 1, visitor)?;
         }
     }
     ControlFlow::Continue(())
@@ -2171,8 +2266,8 @@ mod has_test_annotation_tests {
 mod member_test_fixtures {
     use super::{
         Expr, GuardedGroupDecl, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
-        MatchArmDeclGroupDecl, MemberDecl, ParamDecl, PortDecl, SketchDecl, SubDecl,
-        SubDerivation, SubDerivationKind,
+        MatchArmDeclGroupDecl, MemberDecl, ParamDecl, PortDecl, SketchDecl, SubDecl, SubDerivation,
+        SubDerivationKind,
     };
     use crate::ast::ExprKind;
     use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
