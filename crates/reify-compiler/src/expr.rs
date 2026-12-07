@@ -3708,6 +3708,12 @@ fn compile_expr_guarded_with_expected_inner(
                         expr.span,
                         diagnostics,
                     );
+                    math_signatures::check_min_max_arg_types(
+                        name,
+                        &compiled_args,
+                        expr.span,
+                        diagnostics,
+                    );
                     direction_operators::check_math_direction_operands(
                         name,
                         &compiled_args,
