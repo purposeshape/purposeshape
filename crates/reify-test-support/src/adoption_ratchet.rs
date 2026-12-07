@@ -16,6 +16,7 @@
 mod census;
 mod health;
 mod items;
+mod layers;
 mod lexer;
 mod source;
 
@@ -1012,6 +1013,90 @@ mod tests {
             problems.contains("src/missing.rs is not a file"),
             "{problems}"
         );
+    }
+
+    const PROBE_LAYERS: Layers = Layers {
+        dir: "src/solver/",
+        parent_path: "crate::solver",
+        order: &[
+            "residual",
+            "derive",
+            "cost",
+            "floor",
+            "core",
+            "tradeoff",
+            "uniqueness",
+        ],
+    };
+
+    fn layer_row(baseline: usize) -> Ratchet {
+        Ratchet {
+            name: "probe-layer-order",
+            home: "the probe layer order (probe PRD D2, leaf beta)",
+            baseline,
+            measure: Measure::UpwardEdges(PROBE_LAYERS),
+        }
+    }
+
+    #[test]
+    fn a_layer_row_passes_every_layer_property_and_the_migration_property() {
+        let verdicts = seeded_verdicts(&layer_row(0), PROBE_HOST_FILE);
+        let names: Vec<&str> = verdicts.iter().map(|(name, _)| *name).collect();
+        let mut expected: Vec<&str> = LAYER_PROPERTIES.iter().map(|p| p.name).collect();
+        expected.push(MIGRATION_PROPERTY);
+        assert_eq!(names, expected);
+        for (name, verdict) in verdicts {
+            assert_eq!(verdict, Ok(()), "{name}");
+        }
+        let with_pattern_rows: Vec<Ratchet> = PROBE_ROWS
+            .iter()
+            .copied()
+            .chain([layer_row(0)])
+            .collect();
+        let failures = seeded_self_test_failures(&with_pattern_rows, PROBE_HOST_FILE);
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_layer_row_reports_its_dir_and_each_layer_file_that_matches_no_file_as_dangling() {
+        let two_layers = [
+            source_file("src/solver/residual.rs", ""),
+            source_file("src/solver/core.rs", ""),
+            source_file("src/lib.rs", ""),
+        ];
+        assert_eq!(
+            dangling_scope_entries(&layer_row(0), &two_layers),
+            [
+                "src/solver/derive.rs",
+                "src/solver/cost.rs",
+                "src/solver/floor.rs",
+                "src/solver/tradeoff.rs",
+                "src/solver/uniqueness.rs",
+            ]
+        );
+        let no_layer = [source_file("src/lib.rs", "")];
+        let dangling = dangling_scope_entries(&layer_row(0), &no_layer);
+        assert_eq!(dangling.len(), 1 + PROBE_LAYERS.order.len(), "{dangling:?}");
+        assert_eq!(dangling[0], "src/solver/");
+    }
+
+    #[test]
+    fn a_layer_row_at_baseline_zero_is_red_naming_the_upward_edge() {
+        let tree = [
+            source_file("src/solver/core.rs", "use super::floor::x;"),
+            source_file(
+                "src/solver/floor.rs",
+                "fn before() {}\nuse super::core::solve_core;",
+            ),
+        ];
+        let red = check(&layer_row(0), &tree, PROBE_HOST_FILE).unwrap_err();
+        for fragment in [
+            "probe-layer-order: 1 is above its baseline 0",
+            "src/solver/floor.rs:2: floor -> core",
+        ] {
+            assert!(red.contains(fragment), "{fragment:?} missing from:\n{red}");
+        }
+        assert_eq!(check(&layer_row(0), &tree[..1], PROBE_HOST_FILE), Ok(()));
     }
 
     fn leaked(text: String) -> &'static str {
