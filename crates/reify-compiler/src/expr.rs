@@ -67,6 +67,7 @@ use crate::overload_resolution::{
     resolve_function_overload, try_default_padding,
 };
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
@@ -1577,15 +1578,17 @@ pub(crate) fn compile_expr_guarded_with_expected(
 
 /// The enum `object` names when `object.member` is an enum access: the
 /// parser's own rule (an identifier naming a known enum, then `.V`), applied
-/// with the compile env's bound enum set. The parser knows only the enum names
-/// it was seeded with, so an imported enum's `E.V` arrives here as a member
-/// access (PRD resolution-unification D-9).
+/// with the compile env's [`nameable_enums`]. The parser knows only the enum
+/// names it was seeded with, so an imported enum's `E.V` arrives here as a
+/// member access (PRD resolution-unification D-9).
 fn enum_access_type_name<'e>(
     object: &'e reify_ast::Expr,
     enum_defs: &[reify_ir::EnumDef],
 ) -> Option<&'e str> {
     match &object.kind {
-        reify_ast::ExprKind::Ident(name) if enum_defs.iter().any(|e| e.name == *name) => Some(name),
+        reify_ast::ExprKind::Ident(name) if nameable_enums(enum_defs).any(|e| e.name == *name) => {
+            Some(name)
+        }
         _ => None,
     }
 }
@@ -1599,8 +1602,7 @@ fn compile_enum_access(
     enum_defs: &[reify_ir::EnumDef],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // Look up the enum type in the registry
-    if let Some(enum_def) = enum_defs.iter().find(|e| e.name == type_name) {
+    if let Some(enum_def) = nameable_enums(enum_defs).find(|e| e.name == type_name) {
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),

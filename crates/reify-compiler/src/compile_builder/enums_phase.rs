@@ -3,9 +3,11 @@
 //!
 //! Only module-local `enum_defs` enter the output `CompiledModule`;
 //! `resolution_enums` is the strictly larger set used for resolving enum
-//! references from inside the user's decls: [`name_env::bind_visible`]'s
-//! visible set (local enums, a direct import's `pub` enums, every std module's
-//! enums), one definition per name.
+//! references from inside the user's decls: every name bound by
+//! [`crate::name_env`] (NS-P1), local enums first, one definition per name.
+//! A name-directed lookup sees only the names [`name_env::bind_visible`] offers
+//! (local enums, a direct import's `pub` enums, every std module's enums); a
+//! type-directed one sees them all.
 
 use std::collections::HashSet;
 
@@ -18,7 +20,8 @@ use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    resolve_enum_type_with_args, resolve_type_expr_with_aliases, unresolved_alias_body_name,
+    HiddenEnumNameScope, resolve_enum_type_with_args, resolve_type_expr_with_aliases,
+    unresolved_alias_body_name,
 };
 
 /// Resolve each enum variant's named-field payload `TypeExpr`s into the IR's
@@ -52,7 +55,7 @@ use crate::type_resolution::{
 ///
 /// `prelude` is the effective prelude (empty under `#no_prelude`) so a payload
 /// field may reference a prelude enum, exactly as a `param` type can. The enums
-/// in scope are the same visible set `bind_resolution_enums` produces.
+/// in scope are the ones the module may name: [`name_env::bind_visible`]'s.
 pub(crate) fn resolve_enum_variant_payloads(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
@@ -285,15 +288,25 @@ pub(crate) fn bind_prelude_enum_defs(prelude: &[&CompiledModule]) -> Vec<EnumDef
         .collect()
 }
 
-/// Run phase-6: `ctx.resolution_enums` becomes [`name_env::bind_visible`]'s
-/// winners — module-local enums first, then a direct import's `pub` enums,
-/// then every std module's — so each `.find(|e| e.name == n)` consumer binds
-/// the visible winner.
+/// Run phase-6: `ctx.resolution_enums` becomes every enum name bound by
+/// [`crate::name_env`] — module-local enums first, then the prelude winners —
+/// so each type-directed `.find(|e| e.name == n)` consumer binds the NS-P1
+/// winner. The bound names [`name_env::bind_visible`] does not offer (a direct
+/// import's non-pub enums) are hidden from name-directed lookups for as long
+/// as `ctx` lives.
 pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
-    ctx.resolution_enums = name_env::bind_visible(&ctx.enum_defs, prelude)
+    let bound = name_env::bind(&ctx.enum_defs, prelude.iter().copied());
+    let visible = name_env::bind_visible(&ctx.enum_defs, prelude);
+    let hidden = bound
         .winners()
-        .cloned()
+        .filter(|e| visible.get(e.name.as_str()).is_none())
+        .map(|e| e.name.clone())
         .collect();
+    ctx.resolution_enums = bound.winners().cloned().collect();
+    // Uninstall a previous binding first: dropping it after the new install
+    // would restore its own predecessor over the new set.
+    drop(ctx.hidden_enum_scope.take());
+    ctx.hidden_enum_scope = Some(HiddenEnumNameScope::new(hidden));
 }
 
 /// Build the MODULE-LOCAL enum shadow set installed via

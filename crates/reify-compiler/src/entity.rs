@@ -1134,8 +1134,8 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the module's enums as the ambient fallback for type resolution of
-    // this structure's members (task 2998), so an enum may appear as an inner
+    // Install the enums the module may name as the ambient fallback for type
+    // resolution of this structure's members (task 2998), so an enum may appear as an inner
     // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
     // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the

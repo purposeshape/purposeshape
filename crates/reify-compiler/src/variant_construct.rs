@@ -41,7 +41,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, Value, VariantPayload};
 
 use crate::expr::make_poison_literal;
 use crate::type_compat::{enum_payload_compatible, type_compatible};
-use crate::type_resolution::substitute_type_params;
+use crate::type_resolution::{nameable_enums, substitute_type_params};
 use crate::type_unification::{type_mentions_conflicted_param, unify};
 
 /// Resolve, field-check, and build a brace-form variant construction
@@ -59,8 +59,9 @@ pub(crate) fn compile_variant_construct(
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
-    // Resolve the enum that declares a variant named `variant_name`.
-    let resolved = enum_defs.iter().find_map(|e| {
+    // Resolve the enum that declares a variant named `variant_name`; spelling a
+    // variant is spelling its enum, so only the module's nameable enums count.
+    let resolved = nameable_enums(enum_defs).find_map(|e| {
         e.variants
             .iter()
             .find(|v| v.name == variant_name)

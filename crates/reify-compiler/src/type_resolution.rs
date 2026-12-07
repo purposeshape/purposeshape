@@ -93,6 +93,14 @@ thread_local! {
     /// resolution rejected the mismatched pair — a warning-to-error regression on
     /// previously-valid modules (esc-5429-1).
     static RESOLUTION_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+
+    /// The enums the module being compiled knows the type of but may not
+    /// spell: a direct import's non-pub enums (resolution-unification D-5).
+    /// Name-directed lookups ([`nameable_enums`]) skip them; type-directed ones
+    /// (a `match` on a value of that type) still read the whole enum table.
+    /// Installed for one module's compile by [`HiddenEnumNameScope`], empty
+    /// everywhere else.
+    static HIDDEN_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 /// RAII guard that installs the given enums into [`RESOLUTION_ENUM_NAMES`]
@@ -106,9 +114,9 @@ pub(crate) struct EnumNameScope {
 }
 
 impl EnumNameScope {
+    /// Installs the [`nameable_enums`] of `enum_defs`.
     pub(crate) fn new(enum_defs: &[reify_ir::EnumDef]) -> Self {
-        let enums = enum_defs
-            .iter()
+        let enums = nameable_enums(enum_defs)
             .map(|e| (e.name.clone(), e.type_params.clone()))
             .collect();
         let prev = RESOLUTION_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), enums));
@@ -121,6 +129,36 @@ impl Drop for EnumNameScope {
         let prev = std::mem::take(&mut self.prev);
         RESOLUTION_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
     }
+}
+
+/// RAII guard that installs [`HIDDEN_ENUM_NAMES`] for its lifetime, restoring
+/// the prior set on drop.
+pub(crate) struct HiddenEnumNameScope {
+    prev: HashSet<String>,
+}
+
+impl HiddenEnumNameScope {
+    pub(crate) fn new(hidden: HashSet<String>) -> Self {
+        let prev = HIDDEN_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), hidden));
+        HiddenEnumNameScope { prev }
+    }
+}
+
+impl Drop for HiddenEnumNameScope {
+    fn drop(&mut self) {
+        let prev = std::mem::take(&mut self.prev);
+        HIDDEN_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
+    }
+}
+
+/// The enums of `enum_defs` the module may spell by name: every one but the
+/// [`HIDDEN_ENUM_NAMES`]. Every name-directed enum lookup goes through here.
+pub(crate) fn nameable_enums(
+    enum_defs: &[reify_ir::EnumDef],
+) -> impl Iterator<Item = &reify_ir::EnumDef> {
+    enum_defs
+        .iter()
+        .filter(|e| !HIDDEN_ENUM_NAMES.with(|s| s.borrow().contains(&e.name)))
 }
 
 /// The ambient enum named `name` (see [`RESOLUTION_ENUM_NAMES`]) resolved as an
@@ -1545,7 +1583,8 @@ pub(crate) fn resolve_qualified_assoc_type(
     ))
 }
 
-/// Resolve a simple name to a `Type::Enum` if it matches a declared enum; `None` otherwise.
+/// Resolve a simple name to a `Type::Enum` if it names one of the [`nameable_enums`];
+/// `None` otherwise.
 ///
 /// Does NOT perform builtin/alias/trait fallback — use `resolve_type_with_aliases` first
 /// and chain with `.or_else(|| resolve_enum_type(...))`.
@@ -1559,7 +1598,7 @@ pub(crate) fn resolve_qualified_assoc_type(
 /// directly — the same lookup but O(1) per call.  This helper remains the right choice
 /// at callsites that resolve a single name.
 pub(crate) fn resolve_enum_type(name: &str, enum_defs: &[reify_ir::EnumDef]) -> Option<Type> {
-    if enum_defs.iter().any(|e| e.name == name) {
+    if nameable_enums(enum_defs).any(|e| e.name == name) {
         Some(Type::Enum(name.to_string()))
     } else {
         None
@@ -1634,7 +1673,8 @@ fn fill_type_param_defaults(type_params: &[reify_ir::TypeParam]) -> Option<Vec<T
 /// Resolve an enum name with optional type arguments to a `Type`.
 ///
 /// Four cases:
-/// 1. `name` is not a known enum → `None` (caller falls through to other resolution).
+/// 1. `name` is not one of the [`nameable_enums`] → `None` (caller falls through to
+///    other resolution).
 /// 2. `type_args` is empty → `resolve_argless_enum_annotation` (plain enum
 ///    unchanged; generic: defaults fill or arity error).
 /// 3. Enum is GENERIC (non-empty `EnumDef.type_params`) AND `type_args` non-empty
@@ -1655,7 +1695,7 @@ pub(crate) fn resolve_enum_type_with_args(
     trait_names: &HashSet<String>,
     span: SourceSpan,
 ) -> Option<Type> {
-    let enum_def = enum_defs.iter().find(|e| e.name == name)?;
+    let enum_def = nameable_enums(enum_defs).find(|e| e.name == name)?;
     if type_args.is_empty() {
         return Some(resolve_argless_enum_annotation(
             name,
