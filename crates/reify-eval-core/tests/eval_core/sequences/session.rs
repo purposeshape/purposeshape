@@ -484,12 +484,8 @@ impl Session {
     /// live request is on that one, answered in full or not, and the two
     /// hold equal limit settings. It takes over the paths told by then to
     /// the live requests there: a demand not yet answered keeps nothing.
-    ///
-    /// The core still refuses a source whose own confirmation is
-    /// unfinished, which the record cannot see. So this model can name an
-    /// inheritance the core did not make, never one it missed: the
-    /// direction `within_budget` can stand, since a wrongly named one only
-    /// skips that check for the request.
+    /// These are exactly the inheritances the core makes, its source's
+    /// own confirmation ended or not.
     fn inheriting(&self, on: usize) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();

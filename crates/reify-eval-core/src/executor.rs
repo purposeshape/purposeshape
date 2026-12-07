@@ -329,8 +329,8 @@ impl Executor {
 
     /// Drops the index of each snapshot that is no longer live: the host
     /// holds it in no value and no live request is on it (contract 4.4).
-    /// A confirmation of such a snapshot's entries, abandoned, goes with
-    /// its index, so that it never outlives the index it confirms.
+    /// A confirmation of such a snapshot's entries, paused, goes with its
+    /// index, so that it never outlives the index it confirms.
     ///
     /// # Panics
     ///
@@ -1041,7 +1041,7 @@ impl Executor {
             &mut self.counters,
         );
         match walked {
-            WalkOn::Abandoned => false,
+            WalkOn::Paused => false,
             WalkOn::Waiting { moved } => moved,
             WalkOn::Rechecking(key) => {
                 self.queue(key);

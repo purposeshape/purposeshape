@@ -18,6 +18,17 @@
 //! re-checked are passed over, and every inherited entry never made dirty
 //! is confirmed with no work: nothing it read changed.
 //!
+//! A snapshot edited from one whose walk had not ended starts from what
+//! that walk still had to check as well as from its own edit (contract
+//! 4.4, third bullet): the entries it had dirty, deferred or being worked
+//! on are dirty again, and the inputs it was walking from and the nodes it
+//! found altered count as changed. That is the second bullet's rule per
+//! entry, "every input that has changed since the entry was last
+//! confirmed": an entry the source had not confirmed is reached from what
+//! the source's walk still had to check, not only from inputs, since the
+//! source may already have answered again, with a new content, a node it
+//! reads, whose re-check in the new snapshot then finds nothing changed.
+//!
 //! A back read (`index`), a child's own declaration taken from its
 //! declarer's record or a declaration read from an ancestor whose run
 //! declared the way down, links nothing, so the walk covers it: an answer
@@ -124,22 +135,37 @@ impl Walk {
     /// The walk over the index `index`, just inherited, from the sites
     /// `changed_sites`: the inputs in `changed_inputs`, which the edit
     /// changed, and the nodes, declarations and declared children of the
-    /// entries left out; each of `orphans` starts dirty.
+    /// entries left out; each of `orphans` starts dirty. Where the snapshot
+    /// it was inherited from was still being confirmed, `outstanding` is
+    /// that walk, and the new one takes over what it still had to check:
+    /// its changed inputs and altered nodes, and, dirty again, each entry
+    /// it had dirty, deferred or being worked on that `index` inherited.
     pub fn start(
         changed_inputs: Arc<BTreeSet<InputKey>>,
         changed_sites: &[Site],
         orphans: &BTreeSet<PathId>,
+        outstanding: Option<&Walk>,
         index: &Index,
     ) -> Self {
+        let (changed, altered) = match outstanding {
+            Some(source) => {
+                let inputs = source.changed.union(&changed_inputs).cloned();
+                (Arc::new(inputs.collect()), source.altered.clone())
+            }
+            None => (changed_inputs, BTreeSet::new()),
+        };
         let mut walk = Walk {
-            changed: changed_inputs,
+            changed,
             dirty: BTreeSet::new(),
             queue: BTreeSet::new(),
             deferred: BTreeSet::new(),
-            altered: BTreeSet::new(),
+            altered,
             current: None,
             working: BTreeSet::new(),
         };
+        for path in outstanding.into_iter().flat_map(Walk::behind) {
+            walk.dirty(path, index);
+        }
         for site in changed_sites {
             if let Site::Read(Read::Node(path)) = site {
                 walk.altered.insert(*path);
@@ -150,6 +176,13 @@ impl Walk {
             walk.dirty(*orphan, index);
         }
         walk
+    }
+
+    /// The entries it has still to bring up to date: those dirty, deferred
+    /// or being worked on.
+    fn behind(&self) -> impl Iterator<Item = PathId> + '_ {
+        let dirty = self.dirty.iter().chain(&self.deferred);
+        dirty.chain(&self.working).copied()
     }
 
     /// Makes the inherited entry at `path` dirty, if it is not confirmed

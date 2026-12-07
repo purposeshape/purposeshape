@@ -33,13 +33,13 @@ pub(crate) struct Source<'a> {
 
 /// Whether a new snapshot with the limit settings `limits` inherits from
 /// `source`: only from an index with a live request on it, answered in
-/// full or not, whose every entry counts as answered, and only across
+/// full or not and its own confirmation ended or not, and only across
 /// equal limit settings (otherwise leaf ξ₃ applies).
 pub(crate) fn inherits(source: &Source<'_>, limits: &Limits) -> bool {
     let Some(index) = source.index else {
         return false;
     };
-    source.live && !index.is_confirming() && same(index.limits(), limits)
+    source.live && same(index.limits(), limits)
 }
 
 fn same(one: &Limits, other: &Limits) -> bool {

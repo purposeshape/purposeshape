@@ -1,7 +1,9 @@
 //! The confirmations going on (contract 4.4): each new snapshot's walk over
 //! what it inherited, and the re-checks of inherited entries, for that walk
 //! or for a reader. A walk covers its snapshot's own state, never a view
-//! opened in it, and goes with that snapshot's index.
+//! opened in it. It pauses while no live request is on its snapshot, and
+//! leaves only at its end or with that snapshot's index: an index is
+//! confirming exactly while its snapshot has a walk.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use crate::snapshot::{Edited, SnapshotId};
 #[derive(Default)]
 pub(crate) struct Confirming {
     /// The confirmation of each new snapshot's inherited entries, while it
-    /// goes on.
+    /// goes on or is paused.
     walks: BTreeMap<SnapshotId, Walk>,
     /// The inherited entries being re-checked.
     confirmers: BTreeMap<NodeKey, Confirmer>,
@@ -41,9 +43,9 @@ pub(crate) enum Stepped {
 
 /// How far a walk went on.
 pub(crate) enum WalkOn {
-    /// No live request is on its snapshot: it is dropped, and the entries
-    /// it did not reach stay unconfirmed.
-    Abandoned,
+    /// No live request is on its snapshot: it stays as it is, to go on
+    /// once a request comes on its snapshot again.
+    Paused,
     /// It waits on an entry being worked on; whether it moved first.
     Waiting { moved: bool },
     /// It started re-checking the entry at this key, its current entry,
@@ -62,7 +64,14 @@ impl Confirming {
     /// snapshot `edited` names, the new snapshot's demand being kept: what
     /// the source's live requests kept is taken over, and the kept readers
     /// of each place that changed are dirty, and so is each entry whose
-    /// back-read node was not inherited with it.
+    /// back-read node was not inherited with it. Where the source's own
+    /// walk has not ended, the new walk takes over what it still had to
+    /// check (`Walk::start`).
+    ///
+    /// # Panics
+    ///
+    /// If the source's index is confirming and it has no walk, or the
+    /// other way round.
     pub fn start(
         &mut self,
         state: StateId,
@@ -72,6 +81,14 @@ impl Confirming {
         paths: &PathTable,
         counters: &mut Counters,
     ) {
+        let outstanding = self.walks.get(&edited.from);
+        let confirming = indexes.of(StateId::of(edited.from)).is_confirming();
+        assert_eq!(
+            confirming,
+            outstanding.is_some(),
+            "an index is confirming exactly while its snapshot has a walk: {:?}",
+            edited.from
+        );
         let source_demand = requests.demands_on(edited.from);
         let taken = kept::take_over(indexes, state, edited, source_demand, paths);
         counters.count_index_entries_touched(taken.removed);
@@ -79,13 +96,15 @@ impl Confirming {
             Arc::clone(&edited.changed),
             &taken.changed,
             &taken.orphans,
+            outstanding,
             indexes.of(state),
         );
         self.walks.insert(state.snapshot, walk);
     }
 
     /// Drops the walk of each snapshot in `dropped`, whose index was
-    /// dropped, so that no walk outlives the index it confirms.
+    /// dropped, so that no walk outlives the index it confirms: a paused
+    /// walk goes with its index.
     pub fn forget(&mut self, dropped: &BTreeSet<SnapshotId>) {
         self.walks.retain(|snapshot, _| !dropped.contains(snapshot));
     }
@@ -252,10 +271,10 @@ impl Confirming {
     /// deferring each it can until it starts a re-check, and ends once none
     /// is left and nothing is being worked on.
     /// Each entry in `stalled`, one it was working on that is no longer in
-    /// progress, its new answer not worked out, is deferred first. Once no
-    /// live request is on the snapshot it is abandoned instead, and the
-    /// entries it did not reach stay unconfirmed: any later answer at one
-    /// of them is the routine's.
+    /// progress, its new answer not worked out, is deferred first. While no
+    /// live request is on the snapshot it pauses instead, as it is: the
+    /// work it had going is dropped with that request, and comes back as
+    /// stalled when it goes on.
     pub fn walk_on(
         &mut self,
         snapshot: SnapshotId,
@@ -266,8 +285,7 @@ impl Confirming {
         counters: &mut Counters,
     ) -> WalkOn {
         if !requests.any_on(snapshot) {
-            self.walks.remove(&snapshot);
-            return WalkOn::Abandoned;
+            return WalkOn::Paused;
         }
         let state = StateId::of(snapshot);
         let mut moved = !stalled.is_empty();

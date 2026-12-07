@@ -492,51 +492,79 @@ fn an_answer_the_parent_s_walk_changed_reaches_its_unconfirmed_reader() {
     assert_eq!(told, fresh, "r in S2");
 }
 
-/// R's members: x, a cell over a; and z, a cell over c.
-fn two_cells() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("a", 1_i64), toy::named("c", 3_i64)];
+/// R's members: x, a cell over a; z, a cell over c; side_cell, a cell
+/// over side; and s, a shape of side side_cell.
+fn cells_and_a_shape() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("a", 1_i64),
+        toy::named("c", 3_i64),
+        toy::named("side", 1_i64),
+    ];
     inputs.extend(toy::root_scope(
         "R",
-        toy::members([("x", toy::cell(&["a"])), ("z", toy::cell(&["c"]))]),
+        toy::members([
+            ("x", toy::cell(&["a"])),
+            ("z", toy::cell(&["c"])),
+            ("side_cell", toy::cell(&["side"])),
+            ("s", shape_of("side_cell")),
+        ]),
     ));
     inputs
 }
 
-/// S1's walk starts at its first request, which ends before any turn: the
-/// walk, with no live request on S1, pauses with x still to check. A
-/// second request on S1 is made, and S2 = S1.edit(b := 3) is evaluated
-/// while it is live. S2 starts from what S1's paused walk still had to
-/// check: x is answered again, and the rest is confirmed. S1's second
-/// request is ended once S2's first is made, so that every path resolved
-/// after that is resolved for S2.
+/// S1 = S0.edit(a := 2, side := 2): after one turn its walk has answered
+/// x again and waits on s's held section. Its only request then ends, and
+/// the walk, with no live request on S1, pauses: what it had confirmed or
+/// answered again stays in S1's index, and what it had still to check
+/// leaves it with the demand that kept it (contract 4.4). A second request
+/// on S1 is made, and S2 = S1.edit(b := 3), its first request made while
+/// that one is live, inherits from S1: x is confirmed, not resolved again.
+/// S1's second request is ended once S2's first is made, so that every
+/// path resolved after that is resolved for S2.
 #[test]
 fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
-    let mut core = kinds().debug_mode().build();
+    let watch = toy::Watch::default();
+    let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
     let paths = [toy::below("R", &["x"]), toy::below("R", &["z"])];
-    let demanded: Vec<&Path> = paths.iter().collect();
-    let s0 = core.snapshot(two_cells());
-    let (on_s0, mut events) = toy::evaluate_to_idle(&mut core, &s0, &demanded);
-    let s1 = edited(&s0, [toy::named("a", 2_i64)]);
-    let first_on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
+    let with_s = [paths[0].clone(), paths[1].clone(), toy::below("R", &["s"])];
+    let s0 = core.snapshot(cells_and_a_shape());
+    let on_s0 = core.evaluate(&s0, toy::demand(&with_s), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+    let s1 = edited(&s0, [toy::named("a", 2_i64), toy::named("side", 2_i64)]);
+    let first_on_s1 = core.evaluate(&s1, toy::demand(&with_s), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "S1's walk waits on s"
+    );
+    keeper.entered();
     core.end(first_on_s1);
-    assert_eq!(core.turn(), Turn::Idle, "no request is on S1");
+    core.turn();
     let second_on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
 
     let before = core.counters().paths_resolved();
     let s2 = edited(&s1, [toy::named("b", 3_i64)]);
     let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
     core.end(second_on_s1);
-    assert_eq!(core.turn(), Turn::Idle);
+    drop(keeper);
+    core.run();
     let resolved = core.counters().paths_resolved() - before;
-    events.extend(core.take_events());
+    let events = core.take_events();
     let told = told_i64(&events, &on_s2, &paths);
     core.end(on_s0);
     core.end(on_s2);
+    core.drain();
 
     let disagreed = disagreements(&events);
     assert!(disagreed.is_empty(), "{disagreed:?}");
-    let changed = [toy::named("a", 2_i64), toy::named("b", 3_i64)];
-    let s2_inputs = with_changed(&two_cells(), &changed);
+    let changed = [
+        toy::named("a", 2_i64),
+        toy::named("side", 2_i64),
+        toy::named("b", 3_i64),
+    ];
+    let s2_inputs = with_changed(&cells_and_a_shape(), &changed);
     assert_eq!(told, [2, 3]);
     assert_eq!(told, fresh_i64(kinds(), s2_inputs.clone(), &paths));
     let fresh = toy::fresh_resolved(kinds(), s2_inputs, &paths);
@@ -578,8 +606,11 @@ fn parts_beside_a_shape(parts: usize) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// demanded throughout: S0 at rest, live; S1 = S0.edit(side := 2,
 /// a0 := 7), whose walk waits on s's held section after one turn; S2 =
 /// S1.edit(a1 := 9), evaluated while S1's request is live, which is then
-/// ended before the section is let through.
-fn work_over_an_unfinished_walk(parts: usize) -> Work {
+/// ended before the section is let through and S2 is run to rest. The
+/// work of S2's evaluate, and then that of the run: ending S1's request
+/// between the two lets go of what only it kept in S1's index, the
+/// host's cost of ending a request, which is not counted.
+fn work_over_an_unfinished_walk(parts: usize) -> [Work; 2] {
     let watch = toy::Watch::default();
     let (mut core, keeper) = toy::gated(kinds(), &watch);
     let (inputs, paths) = parts_beside_a_shape(parts);
@@ -601,10 +632,15 @@ fn work_over_an_unfinished_walk(parts: usize) -> Work {
     let before = Work::of(&core, &kinds);
     let s2 = edited(&s1, [toy::named("a1", 9_i64)]);
     let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
+    let evaluated = Work::of(&core, &kinds);
     core.end(on_s1);
+    let ended = Work::of(&core, &kinds);
     drop(keeper);
     core.run();
-    let work = Work::of(&core, &kinds).since(&before);
+    let work = [
+        evaluated.since(&before),
+        Work::of(&core, &kinds).since(&ended),
+    ];
     let told = toy::answers(&core.take_events(), on_s2.id());
     assert_eq!(
         told.len(),
@@ -622,11 +658,17 @@ fn work_over_an_unfinished_walk(parts: usize) -> Work {
 /// work that does not grow with N.
 #[test]
 fn an_edit_while_the_parent_s_confirmation_is_unfinished_costs_work_independent_of_n() {
-    let works: Vec<Work> = SIZES
+    let works: Vec<[Work; 2]> = SIZES
         .iter()
         .map(|parts| work_over_an_unfinished_walk(*parts))
         .collect();
-    assert_same_at_every_size(&SIZES, &works, Work::runs, "body runs");
-    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups");
-    assert_same_at_every_size(&SIZES, &works, |work| work.touched, "index entries touched");
+    for (at, window) in ["S2's evaluate", "the run"].into_iter().enumerate() {
+        let works: Vec<Work> = works.iter().map(|work| work[at].clone()).collect();
+        let what = |part: &str| format!("{part} in {window}");
+        assert_same_at_every_size(&SIZES, &works, Work::runs, &what("body runs"));
+        let lookups = |work: &Work| work.lookups;
+        assert_same_at_every_size(&SIZES, &works, lookups, &what("store lookups"));
+        let touched = |work: &Work| work.touched;
+        assert_same_at_every_size(&SIZES, &works, touched, &what("index entries touched"));
+    }
 }
