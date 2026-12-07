@@ -45,6 +45,12 @@
 //!
 //! - **`max_von_mises`** — `Value::Scalar{PRESSURE}` (element-max, unchanged by α).
 //!
+//! It is built by `compute_targets/elastic_result.rs`'s `build_elastic_result`
+//! from `ElasticResultParts::single_shot`, so it writes every declared
+//! `ElasticResult` field: the other channels are the honest `Value::Undef`,
+//! `warm_started` is false and the a-posteriori fields carry the non-adaptive
+//! defaults (task 8690).
+//!
 //! ## Grid-resolution rule
 //!
 //! Grid counts = solve-mesh element counts `(nx, ny, nz)` where `nx=ny=8` and
@@ -57,11 +63,12 @@
 //! Row-major index loops only; no `HashMap`, `Date`, or `random`.  The §8-η
 //! Final-gate preserves `DISPATCH_COUNT==1` across successive `eval()` calls.
 //!
-//! # StructureTypeId sentinel
+//! # Registry-free instances
 //!
-//! The trampoline carries no `StructureRegistry` access. All StructureInstances
-//! use `StructureTypeId(u32::MAX)` as a synthetic sentinel (same convention as
-//! `elastic_static.rs`).
+//! The trampoline carries no `StructureRegistry` access, so every
+//! StructureInstance it returns is minted with
+//! `StructureInstanceData::registry_free` (the `ElasticResult` `pre_stress`
+//! through `build_elastic_result`).
 //!
 //! # BucklingMode.mode_shape
 //!
@@ -84,10 +91,10 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
+use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{
     InterpolationKind, OpaqueState, PersistentMap, SampledField, SampledGridKind,
-    StructureInstanceData, StructureTypeId, Value,
+    StructureInstanceData, Value,
 };
 use reify_solver_elastic::{
     BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic, StressElement,
@@ -98,6 +105,7 @@ use reify_solver_elastic::{
 mod column;
 
 use self::column::{ColumnEnd, ColumnMesh};
+use super::elastic_result::{ElasticResultParts, build_elastic_result};
 use super::stdlib_inputs::{
     BucklingMode, BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads,
     InputDecodeError, LoadPath, LoadSpec, decode_loads, read_positional,
@@ -128,8 +136,9 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 ///   `BucklingKernelResult` does not expose an eigensolver iteration count;
 ///   the field is reserved for a future kernel extension (cf. elastic_static
 ///   which propagates the CG iteration count from its solver result).
-/// - `pre_stress`: `ElasticResult`-shaped StructureInstance (Undef fields +
-///   `max_von_mises: Scalar<Pressure>`, `converged: Bool(true)`, `iterations: Int(0)`)
+/// - `pre_stress`: a single-shot `ElasticResult` built by `build_elastic_result`
+///   (displacement + stress, `max_von_mises: Scalar<Pressure>`,
+///   `converged: Bool(true)`, `iterations: Int(0)`; every other channel Undef)
 pub fn solve_buckling_trampoline(
     value_inputs: &[Value],
     _realization_inputs: &[RealizationReadHandle],
@@ -392,30 +401,14 @@ pub fn solve_buckling_trampoline(
     let ps_disp_field = super::sampled_disp_field(ps_disp_sf);
     let ps_stress_field = super::sampled_stress_field(ps_stress_sf);
 
-    // ── (10) Build pre_stress ElasticResult StructureInstance ─────────────────
-    let pre_stress_fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), ps_disp_field),
-        ("stress".to_string(), ps_stress_field),
-        ("frame".to_string(), Value::Undef),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(true)),
-        ("iterations".to_string(), Value::Int(0)),
-    ]
-    .into_iter()
-    .collect();
-
-    let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields: pre_stress_fields,
-    }));
+    // ── (10) Build the pre_stress ElasticResult ───────────────────────────────
+    let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+        ps_disp_field,
+        ps_stress_field,
+        max_von_mises,
+        true,
+        0,
+    ));
 
     // ── (11) Build modes list ─────────────────────────────────────────────────
     //
@@ -466,12 +459,10 @@ pub fn solve_buckling_trampoline(
             ]
             .into_iter()
             .collect();
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "BucklingMode".to_string(),
-                version: 1,
-                fields: mode_fields,
-            }))
+            Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                "BucklingMode",
+                mode_fields,
+            )))
         })
         .collect();
 
@@ -510,12 +501,10 @@ pub fn solve_buckling_trampoline(
     .into_iter()
     .collect();
 
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "BucklingResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }));
+    let result = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "BucklingResult",
+        result_fields,
+    )));
 
     // ── (13) Return ComputeOutcome::Completed ────────────────────────────────
     let diagnostics = buckling_unsupported_option_diagnostics(&options);
@@ -782,11 +771,9 @@ pub(crate) fn buckling_result_from_value(
 ///
 /// # Critical invariants
 ///
-/// - `pre_stress` is reconstructed with **exactly 6 fields**
-///   (`displacement`, `stress`, `frame`, `max_von_mises`, `converged`, `iterations`)
-///   to match the trampoline's `pre_stress_fields` construction — NOT the 10-field
-///   layout of `value_from_elastic_result`, which would change the field count and
-///   break hash-identity.
+/// - `pre_stress` is rebuilt through the same
+///   `build_elastic_result(&ElasticResultParts::single_shot(..))` call the
+///   trampoline makes, so the cold and rehydrated `pre_stress` are identical.
 /// - Mode order is preserved (modes are stored/read in order, index-aligned with
 ///   `eigenvalues`).
 /// - Empty data vecs produce `Value::Undef` for displacement/stress, matching the
@@ -798,7 +785,8 @@ pub(crate) fn value_from_buckling_result(
 
     // Rebuild axis grid for one axis given bounds and element-count.
     // Matches the formula in `resample_multi_nodal_to_grid_instrumented` exactly
-    // (same as value_from_elastic_result) so SampledField metadata is bit-identical.
+    // (same as elastic_result_parts_from_persisted) so SampledField metadata is
+    // bit-identical.
     let rebuild_axis = |bmin: f64, bmax: f64, n: u64| -> (f64, Vec<f64>) {
         let spacing = (bmax - bmin) / n.max(1) as f64;
         let grid = linspace_inclusive(bmin, bmax, spacing).unwrap_or_else(|_| vec![bmin]);
@@ -837,32 +825,14 @@ pub(crate) fn value_from_buckling_result(
         None => Value::Undef,
     };
 
-    // pre_stress: EXACTLY 6 fields matching the trampoline's construction.
-    // Using value_from_elastic_result (10 fields) would change field-count and
-    // break content_hash identity — see design decision D2 in the task plan.
-    let pre_stress_fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), disp_field),
-        ("stress".to_string(), stress_field),
-        ("frame".to_string(), Value::Undef),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: cache.ps_max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(cache.ps_converged)),
-        ("iterations".to_string(), Value::Int(cache.ps_iterations as i64)),
-    ]
-    .into_iter()
-    .collect();
-
-    let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields: pre_stress_fields,
-    }));
+    // The trampoline's own single-shot build, so the hash stays identical.
+    let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+        disp_field,
+        stress_field,
+        cache.ps_max_von_mises,
+        cache.ps_converged,
+        i64::from(cache.ps_iterations),
+    ));
 
     // Rebuild modes list. Stride = base_node_positions.len() = 3·n_active_nodes.
     let n_modes = cache.eigenvalues.len();
@@ -888,12 +858,10 @@ pub(crate) fn value_from_buckling_result(
             .into_iter()
             .collect();
 
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "BucklingMode".to_string(),
-                version: 1,
-                fields: mode_fields,
-            }))
+            Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                "BucklingMode",
+                mode_fields,
+            )))
         })
         .collect();
 
@@ -913,12 +881,10 @@ pub(crate) fn value_from_buckling_result(
     .into_iter()
     .collect();
 
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "BucklingResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }))
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "BucklingResult",
+        result_fields,
+    )))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

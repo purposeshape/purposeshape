@@ -243,8 +243,9 @@ def rows(root):
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
-                baseline=7, target=0,
-                lowered_by="ε #8690, τ #9291 (R5 M5); ζ₀ #9287 and ζ #8693 lowered it"),
+                baseline=1, target=0,
+                lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
+                           "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
         rcr.Row(row_id="registry-free-placeholder",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,

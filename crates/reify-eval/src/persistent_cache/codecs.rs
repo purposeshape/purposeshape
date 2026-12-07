@@ -106,9 +106,10 @@ struct BucklingResultHeader {
 ///
 /// [`crate::compute_targets::buckling::value_from_buckling_result`] must
 /// reconstruct a `Value` whose `content_hash()` is bit-identical to the
-/// original trampoline output. This is guaranteed by reconstructing the
-/// `pre_stress` StructureInstance with **exactly 6 fields** (the trampoline's
-/// layout), not the 10-field layout of [`crate::compute_targets::elastic_static::value_from_elastic_result`].
+/// original trampoline output. The cold trampoline and
+/// `value_from_buckling_result` both build `pre_stress` with
+/// `build_elastic_result(&ElasticResultParts::single_shot(..))`
+/// (`compute_targets/elastic_result.rs`), which is what keeps the hash identical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BucklingResultCache {
     /// Buckling eigenvalues λ, one per mode. Length = n_modes.
