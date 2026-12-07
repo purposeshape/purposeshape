@@ -482,7 +482,10 @@ Environment=SCCACHE_CACHE_SIZE=${size}
 Environment=SCCACHE_IDLE_TIMEOUT=0
 Environment=SCCACHE_START_SERVER=1
 Environment=SCCACHE_NO_DAEMON=1
-ExecStartPre=-${sccache_bin} --stop-server
+# The pre-step must NOT inherit the two foreground-server variables above: sccache
+# refuses \`--stop-server\` while SCCACHE_START_SERVER=1 is set, and the \`-\` prefix
+# would hide that, leaving a stray default-cap server holding the port.
+ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER -u SCCACHE_NO_DAEMON ${sccache_bin} --stop-server
 ExecStart=${sccache_bin}
 Restart=always
 RestartSec=2
