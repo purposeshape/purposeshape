@@ -19,14 +19,14 @@
 use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, Mesh, QueryError, TessError, Value};
 
 const STUB_MSG: &str = "OpenVDB kernel unavailable: reify-kernel-openvdb was built without \
-    the OpenVDB native libraries (cfg has_openvdb unset); run scripts/build-manifold-deps.sh \
-    and rebuild";
+    the OpenVDB native libraries (cfg has_openvdb unset); run scripts/check-manifold-deps.sh \
+    for how to provision them, then rebuild";
 
 /// Stub OpenVDB kernel — all operations return descriptive errors.
 ///
-/// Only compiled when `cfg(not(has_openvdb))` (i.e., `/opt/reify-deps` is
-/// absent). When the OpenVDB environment is present the real FFI-backed kernel
-/// in `src/kernel_real.rs` is used instead.
+/// Only compiled when `cfg(not(has_openvdb))` (i.e., the OpenVDB native
+/// libraries were not found at build time). When they are found the real
+/// FFI-backed kernel in `src/kernel_real.rs` is used instead.
 ///
 /// The `_private: ()` field prevents external struct-literal construction;
 /// callers must go through [`Self::new`] or [`Self::default`].
