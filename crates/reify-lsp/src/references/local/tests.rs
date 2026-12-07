@@ -1356,3 +1356,38 @@ structure S {
     assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[2], g[3]);
     assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[0], g[1]);
 }
+
+#[test]
+fn find_references_reaches_a_port_guard() {
+    let source = "trait T {}
+structure S {
+    param armed : Bool = true
+    port a : in T where armed
+    port b : T { direction = out } where armed
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("port_guard"));
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
+    let armed = occurrences(source, "armed");
+    assert_eq!(armed.len(), 3, "the param and the two port guards");
+
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, armed[0] as u32),
+        true,
+    )
+    .expect("the `armed` declaration resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Param);
+    assert_eq!(
+        refset.references,
+        armed
+            .iter()
+            .map(|&at| span_of(at, "armed"))
+            .collect::<Vec<_>>(),
+        "the guard of each port form is a use of `armed`"
+    );
+}
