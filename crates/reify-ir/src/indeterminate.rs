@@ -14,7 +14,8 @@ use std::fmt::{self, Display};
 
 use reify_core::identity::ValueCellId;
 
-use crate::expr::{BinOp, UnOp};
+use crate::expr::{BinOp, CompiledExpr, CompiledExprKind, SelectorKind, UnOp};
+use crate::value::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IndeterminateReason {
@@ -67,18 +68,91 @@ pub enum ComputeFailureKind {
     Cancelled,
 }
 
-/// Uninhabited until a run-invariant cause can be proven: the first variant
-/// arrives with DIC ε #5419, together with its proof, so no Structural reason
-/// can be recorded without one.
+/// A run-invariant cause, introduced by #5419. Every variant is constructed
+/// only by [`StructuralReason::prove`], so no Structural reason can be
+/// recorded without its proof.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum StructuralReason {}
+pub enum StructuralReason {
+    /// An `==` with an inline `@face`/`@edge` selector operand.
+    UnresolvableSelectors(UnresolvableSelectors),
+}
+
+/// The inline `@face`/`@edge` selector operands of a proven `==`, in operand
+/// order, each rendered as source (`a @ face("top")`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnresolvableSelectors {
+    selectors: Vec<String>,
+}
+
+impl UnresolvableSelectors {
+    pub fn selectors(&self) -> &[String] {
+        &self.selectors
+    }
+}
+
+impl StructuralReason {
+    /// `Some` iff `expr` is a top-level `==` with at least one DIRECT inline
+    /// `@face`/`@edge` selector operand, which makes it undefined on every
+    /// run: reify-expr `eval_ad_hoc_selector` returns `Undef` for those
+    /// kinds and `eval_binop` propagates `Undef` strictly for `==`.
+    pub fn prove(expr: &CompiledExpr) -> Option<Self> {
+        let CompiledExprKind::BinOp {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let selectors: Vec<String> = [left.as_ref(), right.as_ref()]
+            .into_iter()
+            .filter_map(unresolvable_selector)
+            .collect();
+        if selectors.is_empty() {
+            return None;
+        }
+        Some(StructuralReason::UnresolvableSelectors(
+            UnresolvableSelectors { selectors },
+        ))
+    }
+}
+
+fn unresolvable_selector(operand: &CompiledExpr) -> Option<String> {
+    let CompiledExprKind::AdHocSelector {
+        base,
+        selector_kind,
+        args,
+    } = &operand.kind
+    else {
+        return None;
+    };
+    let keyword = unresolvable_selector_keyword(*selector_kind)?;
+    let port = match &base.kind {
+        CompiledExprKind::Literal(Value::String(port)) => port.as_str(),
+        _ => "…",
+    };
+    let name = match args.first().map(|arg| &arg.kind) {
+        Some(CompiledExprKind::Literal(Value::String(name))) => format!("{name:?}"),
+        _ => "…".to_string(),
+    };
+    Some(format!("{port} @ {keyword}({name})"))
+}
+
+fn unresolvable_selector_keyword(kind: SelectorKind) -> Option<&'static str> {
+    match kind {
+        SelectorKind::Face => Some("face"),
+        SelectorKind::Edge => Some("edge"),
+        SelectorKind::Point => None,
+    }
+}
 
 impl IndeterminateReason {
-    /// See [`TransientReason::is_unexpected`].
+    /// See [`TransientReason::is_unexpected`]. A Structural cause is always
+    /// unexpected: a run-invariant verdict is never declaredly abstract.
     pub fn is_unexpected(&self) -> bool {
         match self {
             IndeterminateReason::Transient(reason) => reason.is_unexpected(),
-            IndeterminateReason::Structural(reason) => match *reason {},
+            IndeterminateReason::Structural(_) => true,
         }
     }
 }
@@ -187,8 +261,18 @@ fn unary_symbol(op: UnOp) -> &'static str {
 }
 
 impl Display for StructuralReason {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StructuralReason::UnresolvableSelectors(payload) => {
+                write!(
+                    f,
+                    "`{}` is undefined on every run: no evaluation path resolves \
+                     its inline selector operands ",
+                    binary_symbol(BinOp::Eq)
+                )?;
+                write_joined(f, payload.selectors())
+            }
+        }
     }
 }
 
@@ -208,8 +292,6 @@ mod tests {
     use reify_core::ty::Type;
 
     use super::*;
-    use crate::expr::{CompiledExpr, SelectorKind};
-    use crate::value::Value;
 
     fn undef_inputs() -> TransientReason {
         TransientReason::UndefInputs {
@@ -499,7 +581,10 @@ mod tests {
         let proven_equality = relate(BinOp::Eq, face("a", "top"), face("b", "bottom"));
         let true_literal = CompiledExpr::literal(Value::Bool(true), Type::Bool);
         let unproven = [
-            ("== over two @point selectors", relate(BinOp::Eq, point("a"), point("b"))),
+            (
+                "== over two @point selectors",
+                relate(BinOp::Eq, point("a"), point("b")),
+            ),
             (
                 "!= over two @face selectors",
                 relate(BinOp::Ne, face("a", "top"), face("b", "bottom")),
