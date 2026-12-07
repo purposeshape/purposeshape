@@ -151,9 +151,9 @@ assert "both-profile plan: every test pass carries trailing ' 9<&-'" \
     bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest run)" | grep -vq " 9<&-"' \
     _ "$BOTH_CMDS"
 
-# (1l) verify.sh sources lib_test_semaphore.sh (structural wiring check).
-assert "verify.sh sources scripts/lib_test_semaphore.sh" \
-    grep -q "lib_test_semaphore\.sh" "$REPO_ROOT/scripts/verify.sh"
+# (1l) The executed test region holding its slot through lib_test_semaphore.sh is
+# TestStepEnvironment.test_the_test_region_holds_its_slot_through_the_semaphore_lib
+# in tests/infra/test_verify_plan_structure.py.
 
 # (1m) NO --no-run compile line anywhere in the plan (task 4862 revert: build+test
 # are one unbroken block inside the held slot; no separate compile pass outside).
