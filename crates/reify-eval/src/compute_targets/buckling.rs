@@ -933,6 +933,9 @@ mod tests {
         InterpolationKind, PersistentMap, SampledField, SampledGridKind, StructureInstanceData,
         StructureTypeId, Value,
     };
+    use reify_test_support::result_parity::key_set_parity;
+
+    use crate::compute_targets::elastic_result::{ElasticResultParts, build_elastic_result};
 
     // ── step-3 RED (task #3459): value-bridge hash-identity ──────────────────
     //
@@ -977,39 +980,21 @@ mod tests {
     /// Construct a minimal `BucklingResult`-shaped `Value::StructureInstance`
     /// matching the exact layout emitted by `solve_buckling_trampoline`:
     /// - 2 modes, each with 2 active nodes (6 Real displaced positions)
-    /// - 6-field `pre_stress` (displacement + stress as Regular3D Sampled,
-    ///   frame = Undef, max_von_mises, converged, iterations)
+    /// - a single-shot `pre_stress` ElasticResult built by `build_elastic_result`
+    ///   (displacement + stress as Regular3D Sampled, every other channel Undef)
     /// - `base_node_positions`: 6 Reals (2 nodes × xyz)
     fn make_minimal_buckling_result() -> Value {
-        // Pre-stress fields (6 fields — trampoline layout).
         let disp_sf = make_test_disp_sf();
         let stress_sf = make_test_stress_sf();
         let ps_disp_field = crate::compute_targets::sampled_disp_field(disp_sf);
         let ps_stress_field = crate::compute_targets::sampled_stress_field(stress_sf);
-
-        let pre_stress_fields: PersistentMap<String, Value> = [
-            ("displacement".to_string(), ps_disp_field),
-            ("stress".to_string(), ps_stress_field),
-            ("frame".to_string(), Value::Undef),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 42.0_f64,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(true)),
-            ("iterations".to_string(), Value::Int(0_i64)),
-        ]
-        .into_iter()
-        .collect();
-
-        let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields: pre_stress_fields,
-        }));
+        let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+            ps_disp_field,
+            ps_stress_field,
+            42.0,
+            true,
+            0,
+        ));
 
         // Mode 0: eigenvalue 1.5, 2 active nodes → 6 displaced positions.
         let displaced0: Vec<Value> = [0.1_f64, 0.2, 0.3, 1.1, 0.4, 0.5]
@@ -1113,6 +1098,35 @@ mod tests {
         );
     }
 
+    /// Task 8690 (S15 ε): the rehydrated `pre_stress` is a full ElasticResult —
+    /// it writes exactly the declared field set (PRD §4 C4), and equals the
+    /// cold result's own `pre_stress`.
+    #[test]
+    fn rehydrated_pre_stress_writes_every_declared_elastic_result_field() {
+        let original = make_minimal_buckling_result();
+        let cache = super::buckling_result_from_value(&original)
+            .expect("buckling_result_from_value must return Some for a valid BucklingResult");
+        let rehydrated = super::value_from_buckling_result(&cache);
+        let pre_stress_of = |v: &Value| match v {
+            Value::StructureInstance(data) => data
+                .fields
+                .get("pre_stress")
+                .cloned()
+                .expect("BucklingResult must carry pre_stress"),
+            other => panic!("expected a BucklingResult StructureInstance, got {other:?}"),
+        };
+        let pre_stress = pre_stress_of(&rehydrated);
+        assert_eq!(
+            key_set_parity(
+                reify_test_support::make_engine().structure_registry(),
+                &pre_stress
+            ),
+            Ok(()),
+            "rehydrated pre_stress",
+        );
+        assert_eq!(pre_stress, pre_stress_of(&original));
+    }
+
     /// (amend: suggestion 2) Hash-identity with a non-trivial Regular3D grid
     /// (counts=[2,2,2], spacing=0.5) to catch any formula drift between
     /// `rebuild_axis` in `value_from_buckling_result` and the real resampler.
@@ -1175,28 +1189,13 @@ mod tests {
         let ps_disp_field = crate::compute_targets::sampled_disp_field(disp_sf);
         let ps_stress_field = crate::compute_targets::sampled_stress_field(stress_sf);
 
-        let pre_stress_fields: PersistentMap<String, Value> = [
-            ("displacement".to_string(), ps_disp_field),
-            ("stress".to_string(), ps_stress_field),
-            ("frame".to_string(), Value::Undef),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 100.0_f64,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(true)),
-            ("iterations".to_string(), Value::Int(5_i64)),
-        ]
-        .into_iter()
-        .collect();
-        let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields: pre_stress_fields,
-        }));
+        let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+            ps_disp_field,
+            ps_stress_field,
+            100.0,
+            true,
+            5,
+        ));
 
         // One mode, 4 active nodes → stride = 12.
         let stride = 4_usize * 3;
