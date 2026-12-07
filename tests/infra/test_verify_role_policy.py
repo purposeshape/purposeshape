@@ -17,13 +17,14 @@ tests/infra/test_nextest_slow_priority.sh (Assertions J and K).
 
 Every role's default profile, walls and heavy partition come from
 `python3 -I -B scripts/verify.py --print-role-policy` under the gate's
-REIFY_GATE_EXCLUDE_HEAVY=1, run as a subprocess: this module never imports
-reify_verify. run_all.sh discovers `test_*.sh` only; the gate runs this file
-through its thin wrapper tests/infra/test_verify_role_policy.sh.
+REIFY_GATE_EXCLUDE_HEAVY=1, queried through tests/infra/verify_package_query.py:
+this module never imports reify_verify. run_all.sh discovers `test_*.sh` only;
+the gate runs this file through its thin wrapper
+tests/infra/test_verify_role_policy.sh.
 """
 
 import dataclasses
-import json
+import functools
 import re
 import subprocess
 import sys
@@ -31,17 +32,20 @@ import tomllib
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from verify_ledger_env import hermetic_env  # noqa: E402
+from verify_package_query import (  # noqa: E402
+    HANG_GUARD_SECS,
+    query_env,
+    role_policy_records,
+)
 
 REPO_ROOT = INFRA_DIR.parents[1]
-VERIFY_PY = REPO_ROOT / "scripts" / "verify.py"
 NEXTEST_TOML = REPO_ROOT / ".config" / "nextest.toml"
 HEAVY_FILTER_LIB = REPO_ROOT / "scripts" / "heavy-test-filter-lib.sh"
 ORCH_YAML = REPO_ROOT / "dark-factory-orchestrator.yaml"
-HANG_GUARD_SECS = 300
 
 # Worst-case seconds from `cargo nextest run` to a test's process start, measured.
 # Evidence: docs/notes/heavy-test-per-test-duration-measurement.md.
@@ -55,16 +59,9 @@ MERGE_OUTER_WALL_RE = re.compile(
 )
 
 
-def query_env(**overrides):
-    """hermetic_env() without REIFY_*/DF_*, the gate's heavy knob, then `overrides`."""
-    env = {
-        k: v
-        for k, v in hermetic_env().items()
-        if not k.startswith(("REIFY_", "DF_"))
-    }
-    env["REIFY_GATE_EXCLUDE_HEAVY"] = "1"
-    env.update(overrides)
-    return env
+def gate_env(**overrides):
+    """The query env under the gate's REIFY_GATE_EXCLUDE_HEAVY=1, then `overrides`."""
+    return query_env(**{"REIFY_GATE_EXCLUDE_HEAVY": "1", **overrides})
 
 
 def duration_seconds(text):
@@ -79,8 +76,8 @@ def duration_seconds(text):
 @dataclass(frozen=True)
 class RoleRow:
     role: str
-    profiles: tuple
-    walls: tuple
+    profiles: tuple[str, ...]
+    walls: tuple[tuple[str, int], ...]
     heavy_partition: str
 
     @classmethod
@@ -113,21 +110,14 @@ class RoleRow:
 
 
 def role_rows(**env_overrides):
-    proc = subprocess.run(
-        [sys.executable, "-I", "-B", str(VERIFY_PY), "--print-role-policy"],
-        cwd=REPO_ROOT,
-        env=query_env(**env_overrides),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=HANG_GUARD_SECS,
-    )
-    if proc.returncode != 0:
-        raise AssertionError(
-            f"verify.py --print-role-policy exited {proc.returncode}:\n{proc.stderr}"
-        )
-    records = (json.loads(line) for line in proc.stdout.splitlines())
+    records = role_policy_records(gate_env(**env_overrides))
     return tuple(RoleRow.from_record(r) for r in records if r["kind"] == "role")
+
+
+@functools.cache
+def gate_role_rows():
+    """The knob-free rows, queried once and shared: RoleRow is frozen."""
+    return role_rows()
 
 
 def normalised_filter(text):
@@ -193,10 +183,10 @@ def reaches(wall, ceiling, budget):
 @dataclass(frozen=True)
 class ReachabilityGap:
     role: str
-    profiles: tuple
+    profiles: tuple[str, ...]
     binding_wall: int
     filter: str
-    ceiling: object
+    ceiling: int | None
     budget: int
 
     def render(self):
@@ -248,7 +238,7 @@ def merge_outer_wall_seconds(path):
 
 @dataclass(frozen=True)
 class MergeOuterWallShortfall:
-    walls: tuple
+    walls: tuple[tuple[str, int], ...]
     outer: int
 
     def render(self):
@@ -269,8 +259,11 @@ def merge_outer_wall_shortfall(rows, outer):
     return MergeOuterWallShortfall(walls, outer)
 
 
+@functools.cache
 def real_tiers():
-    return tier_ceilings(slow_timeout_ceilings(NEXTEST_TOML), heavy_atoms())
+    """(heavy, gate_resident) of the real tree, read once and shared read-only."""
+    heavy, gate_resident = tier_ceilings(slow_timeout_ceilings(NEXTEST_TOML), heavy_atoms())
+    return MappingProxyType(heavy), MappingProxyType(gate_resident)
 
 
 class TestHeavyReachability(unittest.TestCase):
@@ -278,7 +271,7 @@ class TestHeavyReachability(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.rows = role_rows()
+        cls.rows = gate_role_rows()
         cls.heavy, _ = real_tiers()
 
     def test_floors(self):
@@ -297,7 +290,7 @@ class TestGateResidentReachability(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.rows = role_rows()
+        cls.rows = gate_role_rows()
         _, cls.gate_resident = real_tiers()
 
     def test_floors(self):
@@ -321,7 +314,7 @@ class TestMergeOuterWall(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.rows = role_rows()
+        cls.rows = gate_role_rows()
 
     def test_floor(self):
         self.assertTrue(merge_row(self.rows).profiles)
@@ -331,15 +324,17 @@ class TestMergeOuterWall(unittest.TestCase):
         self.assertIsNone(shortfall, shortfall and shortfall.render())
 
 
-class TestCheckersReject(unittest.TestCase):
-    """Non-vacuity: the one predicate rejects each drift, at the exact DA6 boundary."""
+class TestCheckersDiscriminate(unittest.TestCase):
+    """Non-vacuity: each checker rejects a drift at its exact boundary and accepts
+    one second past it."""
 
     @classmethod
     def setUpClass(cls):
-        cls.rows = role_rows()
+        cls.rows = gate_role_rows()
         cls.heavy, cls.gate_resident = real_tiers()
         cls.max_heavy = max(cls.heavy.values())
         cls.max_gate_resident = max(cls.gate_resident.values())
+        cls.outer = merge_outer_wall_seconds(ORCH_YAML)
 
     def debug_wall_rows(self, seconds):
         """Rows with every debug wall at `seconds`, witnessed: a bad knob falls back silently."""
@@ -398,16 +393,32 @@ class TestCheckersReject(unittest.TestCase):
         expected = self.debug_bound_roles(rows, RoleRow.runs_non_heavy)
         self.assertEqual(gap_roles(self.gate_resident_gaps(rows)), expected)
 
-    def test_merge_release_wall_at_the_outer_wall(self):
-        outer = merge_outer_wall_seconds(ORCH_YAML)
-        rows = role_rows(REIFY_VERIFY_TEST_TIMEOUT_RELEASE=f"{outer}s")
-        self.assertEqual(merge_row(rows).wall("release"), outer)
-        self.assertIsNotNone(merge_outer_wall_shortfall(rows, outer))
-
     def test_gate_resident_wall_one_second_past_the_boundary(self):
         rows = self.debug_wall_rows(self.max_gate_resident + START_OFFSET_BUDGET_SECONDS + 1)
         gaps = self.gate_resident_gaps(rows)
         self.assertEqual(gaps, [], rendered(gaps))
+
+    def merge_release_wall_rows(self, seconds):
+        """Rows with every release wall at `seconds`, witnessed on the merge role."""
+        rows = role_rows(REIFY_VERIFY_TEST_TIMEOUT_RELEASE=f"{seconds}s")
+        default_walls = dict(merge_row(self.rows).walls)
+        self.assertEqual(dict(merge_row(rows).walls), {**default_walls, "release": seconds})
+        return rows
+
+    def release_wall_filling_the_outer_wall(self):
+        merge = merge_row(self.rows)
+        self.assertEqual(merge.profiles, ("debug", "release"))
+        return self.outer - merge.wall("debug")
+
+    def test_merge_passes_summing_to_exactly_the_outer_wall(self):
+        rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall())
+        shortfall = merge_outer_wall_shortfall(rows, self.outer)
+        self.assertIsNone(shortfall, shortfall and shortfall.render())
+
+    def test_merge_passes_one_second_past_the_outer_wall(self):
+        rows = self.merge_release_wall_rows(self.release_wall_filling_the_outer_wall() + 1)
+        self.assertIsNotNone(merge_outer_wall_shortfall(rows, self.outer))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

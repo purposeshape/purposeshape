@@ -1228,11 +1228,13 @@ scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
 # from verify.py --print-role-policy; scripts/verify.sh, scripts/verify.py and the package modules
 # select it through their tests/infra/test_verify_*.sh rows. The yaml row is load-bearing: the yaml
 # is not a full-gate path, so without it a yaml-only retune of the outer wall would select nothing
-# (the same reason as the test_verify_admission_knob_parity.sh row).
+# (the same reason as the test_verify_admission_knob_parity.sh row). The query's env and runner
+# live in tests/infra/verify_package_query.py, which builds on verify_ledger_env.py.
 .config/nextest.toml    tests/infra/test_verify_role_policy.sh
 scripts/heavy-test-filter-lib.sh    tests/infra/test_verify_role_policy.sh
 dark-factory-orchestrator.yaml    tests/infra/test_verify_role_policy.sh
 tests/infra/test_verify_role_policy.py    tests/infra/test_verify_role_policy.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_role_policy.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_role_policy.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
