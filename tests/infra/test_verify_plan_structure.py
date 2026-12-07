@@ -517,6 +517,51 @@ class TestPsiGateKnobParity(unittest.TestCase):
                 self.assertEqual(self.knobs[name]["default"], value)
 
 
+RELEASE_SKIP_PHASE = "release_skip_marker"
+RELEASE_PASS_PHASES = frozenset({"release_nextest", "release_cargo_test"})
+MERGE_DELTA_SKIP = {"DF_VERIFY_ROLE": "merge", "REIFY_RELEASE_DELTA_SKIP": "1"}
+DOCS_ONLY_CHANGE = "docs/verify-plan-structure-release-delta.md"
+WORKSPACE_GLOBAL_CHANGE = "Cargo.lock"
+
+
+class TestReleaseDeltaDerivation(unittest.TestCase):
+    """The merge role skips the release pass only when the merge's own delta is release-clean, and
+    which delta that is depends on whether the merge is committed or still in progress (PRD D9).
+
+    Each case starts from a topic commit that changes only a docs path (no crate is affected) and
+    a base that has since advanced by a Cargo.lock change (workspace-global: every crate is)."""
+
+    def setUp(self):
+        self.clone = the_clone()
+        self.clone.reset()
+        self.addCleanup(self.clone.reset)
+        base = self.clone.git("rev-parse", "HEAD")
+        self.clone.commit_change(DOCS_ONLY_CHANGE)
+        self.topic = self.clone.git("rev-parse", "HEAD")
+        self.clone.git("reset", "-q", "--hard", base)
+        self.clone.commit_change(WORKSPACE_GLOBAL_CHANGE)
+        self.advanced = self.clone.git("rev-parse", "HEAD")
+
+    def release_phases(self) -> set[str]:
+        """The release-pass and release-skip phases of the merge role's `test --profile both` plan."""
+        env = base_env(**MERGE_DELTA_SKIP, **NO_PROBE_SLEEP)
+        records = plan_records(self.clone.py(["test", "--profile", "both", "--scope", "all", PRINT_JSON], env))
+        return {step["phase"] for step in plan_steps(records)} & (RELEASE_PASS_PHASES | {RELEASE_SKIP_PHASE})
+
+    def test_a_merge_commit_is_judged_on_its_first_parent_delta(self):
+        self.clone.git("merge", "-q", "--no-ff", "-m", "verify-plan-structure: merge the docs topic", self.topic)
+        parents = self.clone.git("rev-list", "--parents", "-n1", "HEAD").split()[1:]
+        self.assertEqual(parents, [self.advanced, self.topic], "premise: HEAD is a two-parent merge")
+        self.assertEqual(self.release_phases(), {RELEASE_SKIP_PHASE}, "the first-parent delta is docs only")
+
+    def test_a_merge_in_progress_is_judged_on_head_against_merge_head(self):
+        self.clone.git("merge", "-q", "--no-commit", "--no-ff", self.topic)
+        self.assertTrue(self.clone.merge_head().is_file(), "premise: a merge is in progress")
+        phases = self.release_phases()
+        self.assertNotIn(RELEASE_SKIP_PHASE, phases, "HEAD..MERGE_HEAD carries the base's Cargo.lock change")
+        self.assertTrue(phases & RELEASE_PASS_PHASES, f"a release pass runs ({sorted(phases)})")
+
+
 @dataclass(frozen=True)
 class AdmissionGate:
     """A gate verb, its pressure-file knobs, and the one line it prints when it bypasses a role
