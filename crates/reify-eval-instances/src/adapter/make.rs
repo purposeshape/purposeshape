@@ -34,15 +34,20 @@ pub(crate) struct Make {
 }
 
 impl Make {
-    /// The instance `request` asks to make, its arguments' undefined reads
-    /// of the classes `classes` gives by reference.
+    /// The instance `request` asks to make at the named chain `chain`, its
+    /// arguments' undefined reads of the classes `classes` gives by
+    /// reference.
     ///
     /// # Panics
     ///
     /// If the request's definition text does not parse as a definition's
     /// path text, or names more than a definition: the second output writes
     /// that text, so either is an earlier stage's fault.
-    pub(crate) fn of_request(request: &MakeRequest, classes: &HashMap<ValueCellId, Class>) -> Self {
+    pub(crate) fn of_request(
+        chain: &[u64],
+        request: &MakeRequest,
+        classes: &HashMap<ValueCellId, Class>,
+    ) -> Self {
         let definition = InstancePath::from_str(request.definition)
             .ok()
             .filter(|path| path.steps().is_empty())
@@ -68,7 +73,7 @@ impl Make {
             })
             .collect();
         Self {
-            chain: request.chain.to_vec(),
+            chain: chain.to_vec(),
             definition,
             arguments: MadeArguments::new(arguments),
         }

@@ -71,8 +71,8 @@ pub enum CountFailure {
 }
 
 /// What a cell's unit may ask that no kind of this crate evaluates yet,
-/// each with the leaf that builds it; and what a sub's declarer wrote that
-/// the second output built no unit for.
+/// each with the leaf that builds it where one is planned; and what a sub's
+/// declarer wrote that the second output built no unit for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
     /// `undetermined`, `constrained` or `partially_determined` (#10661);
@@ -113,4 +113,10 @@ pub enum Unbuilt {
     /// are evaluated values, not written ones, and which of them a solve
     /// reads across owners is #10656's.
     MadeInstanceProblem,
+    /// A constructor call the walk reaches through an evaluation that no
+    /// call site numbers, so its instance would have no name (contract
+    /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
+    /// field's call, by a calculus operator or by a bounded reduction; or
+    /// in a function body a built-in evaluates itself (`solve_load_cases`).
+    UnnumberedMake,
 }

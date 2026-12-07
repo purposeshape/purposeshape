@@ -11,7 +11,9 @@
 //! value, and is recorded answered; any other is recorded missing, once a
 //! chain, and is not here yet ([`super::make`]). A make through an
 //! iteration over a set is not here yet, and is recorded, never missing:
-//! the rounds end refused (Q-I11).
+//! the rounds end refused (Q-I11). A make through an evaluation no call
+//! site numbers is not here yet, and is recorded as a make no kind builds,
+//! never missing: the rounds end unsupplied.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,7 +21,7 @@ use std::collections::HashMap;
 use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, ChainOrder, MakeRequest, PendingReader};
+use reify_expr::{CellRead, MadeAt, MakeRequest, PendingReader};
 use reify_ir::Value;
 
 use super::make::Make;
@@ -116,16 +118,23 @@ impl PendingReader for Reader<'_> {
 
     fn make(&self, request: &MakeRequest) -> CellRead {
         let mut asked = self.asked.borrow_mut();
-        if request.order == ChainOrder::ThroughASet {
-            asked.made_in_set_iteration = true;
-            return CellRead::NotHereYet;
-        }
-        if let Some(value) = self.made.get(request.chain) {
-            asked.answered_makes.push(request.chain.to_vec());
+        let chain = match request.at {
+            MadeAt::InASetIteration => {
+                asked.made_in_set_iteration = true;
+                return CellRead::NotHereYet;
+            }
+            MadeAt::Unnumbered => {
+                asked.unbuilt.get_or_insert(Unbuilt::UnnumberedMake);
+                return CellRead::NotHereYet;
+            }
+            MadeAt::Chain(chain) => chain,
+        };
+        if let Some(value) = self.made.get(chain) {
+            asked.answered_makes.push(chain.clone());
             return CellRead::Here(value.clone());
         }
-        if !asked.makes.iter().any(|make| make.chain == request.chain) {
-            asked.makes.push(Make::of_request(request, self.classes));
+        if !asked.makes.iter().any(|make| make.chain == *chain) {
+            asked.makes.push(Make::of_request(chain, request, self.classes));
         }
         CellRead::NotHereYet
     }

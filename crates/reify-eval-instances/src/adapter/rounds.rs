@@ -19,7 +19,9 @@
 //! was answered ([`super::make`]). The made value is the made instance's
 //! own value, read below the unit's node, and a failed one blocks the unit
 //! there. A make through an iteration over a set ends the rounds
-//! `made-in-set-iteration` (Q-I11, esc-11203-2), before anything is made.
+//! `made-in-set-iteration` (Q-I11, esc-11203-2), and a make through an
+//! evaluation no call site numbers ends them `no-kind-supplied`, naming it
+//! (`Unbuilt::UnnumberedMake`), each before anything is made.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
