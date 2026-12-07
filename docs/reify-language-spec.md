@@ -1273,7 +1273,8 @@ structure def Fixture {
 | `Matrix<M, N, Q>` / `Tensor<R, N, Q>` | a matrix, a tensor, a vector, or a numeric nested list literal (`[[1, 0], [0, 1]]`) | legal; element counts are not checked. A matrix, tensor or vector argument's quantity must match `Q` as for `VectorN<Q>`: `matrix([[1.0, 0.0], [0.0, 1.0]])` at `Matrix<2, 2, Length>` is illegal |
 | `Matrix<M, N, Q>`, or `Tensor<R, N, Q>` with `R ≥ 1` | a scalar: a bare number, a quantity of any dimension, or a dimension-generic `Scalar<Q>` | illegal: a scalar is a rank-0 value. `5kg` at `Matrix<3, 3, MomentOfInertia>` and `5Pa` at `Tensor<2, 3, Pressure>` are illegal |
 | `Tensor<0, N, Q>` | a scalar | legal when its quantity matches `Q`, since a rank-0 tensor is a single scalar value (§3.3.1 "Tensor conversion"): `5m` at `Tensor<0, 3, Length>` is legal and `5kg` is illegal; a bare number is legal only at a dimensionless `Q`; a dimension-generic `Scalar<Q>` is legal, since its dimension is decided only at instantiation |
-| `Field<D, C>` | a field value or a lambda | legal; anything else is illegal |
+| `Field<D, C>` | a field value or a one-parameter lambda | legal when its domain is legal at `D` and its codomain at `C`: a field declared `Length -> Real` at `Field<Point3<Length>, Real>` is illegal (see Known limitations) |
+| `Field<D, C>` | a value that is neither a field nor a lambda | illegal |
 | enum `E` | a value of `E` (generic arguments are not compared) | legal |
 | enum `E` | a value of another enum, or a non-enum | illegal |
 | `Selector` (kind-agnostic, §8.12) | a `FaceSelector`, `EdgeSelector`, `VertexSelector` or `BodySelector` | legal (one-way) |
@@ -1328,6 +1329,8 @@ structure def Assembly {
 - **Known limitation (#7956).** A single selector given to a `List<Geometry>` field is rejected at construction sites, though the same argument to a `fn` parameter is accepted. At a `fn` parameter the selector resolves to the geometry it selects wherever the call is evaluated against realized geometry (§3.3.3); with no realization the parameter holds the selector itself.
 - **Known limitation (#7958).** These field types are not yet checked and accept any argument: `Transform3`, `Orientation`, `Complex`, `Range`, `BoundingBox`, function types, and generic structure types.
 - **Known limitation (#8101).** A `Geometry`-typed field accepts any argument, though a `Geometry` parameter default is checked.
+- **Known limitation (#11326).** A lambda's unannotated parameter is typed `Real` whatever field it fills, so at a `Field<D, C>` field a field value or lambda whose domain is `Real` is not checked.
+- **Known limitation (#11341).** At a `Field<D, C>` field, a lambda with no parameters or with more than one is not checked. Nor is a domain or codomain that is a trait type or an `Option`, or a `List`, `Set` or `Map` given the same kind of collection: a field value of type `Field<Point3<Length>, List<Mass>>` at `Field<Point3<Length>, List<Length>>` is accepted.
 - **Known limitation (#8100).** Constructors inside associated-function bodies (structure-body and trait default `fn`s) are not checked.
 - **Known limitation (#7874).** Omitting a field that has no default is not diagnosed; the field is simply absent.
 - **Known limitation (#6946).** In the `sub x = T(...)` form, neither an unknown named field nor a named argument supplied twice is diagnosed. The block form `sub x : T { ... }` reports the unknown field and warns on the repeated assignment.
@@ -3084,7 +3087,15 @@ where_guard     ::= 'where' expr                         (* per-declaration guar
 param_decl      ::= 'param' IDENT ':' type_expr ('=' expr)? where_guard?
 port_decl       ::= 'port' IDENT ':' dir? type_expr ('{' member* '}')? where_guard?
 sub_decl        ::= 'aux'? 'sub' IDENT ':' type_expr where_guard? ('{' member* '}')? ('at' expr)?
+                  | 'aux'? 'sub' IDENT '=' sub_constructor where_guard? ('at' expr)?   (* constructor form, §4.9 *)
                   | 'aux'? 'sub' IDENT '=' sub_derivation derived_body ('at' expr)?   (* v0.6 derived sub *)
+
+(* The constructor form takes named arguments only (`T(field: v)`, §4.9):
+   positional arguments are a parse error here, unlike the general call
+   'args' below. *)
+sub_constructor ::= (IDENT '.')? TYPE_IDENT type_args? '(' named_args? ')'
+named_args      ::= named_arg (',' named_arg)* ','?
+named_arg       ::= IDENT ':' expr
 
 (* The derived alternative's 'at' tail is deliberate: an explicit 'at' on a
    derived sub PARSES, and is rejected at COMPILE time as

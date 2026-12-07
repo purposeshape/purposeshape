@@ -1,5 +1,11 @@
 pub(super) mod checker;
-use checker::*;
+use checker::{
+    check_phase_build_available_defaults_map, check_phase_check_members_against_requirements,
+    check_phase_collect_trait_bounds, check_phase_inject_defaults,
+    check_phase_pre_register_default_types, check_phase_resolve_assoc_fns,
+    check_phase_resolve_assoc_types, check_phase_resolve_structure_members,
+    collect_structure_assoc_fn_sigs, collect_structure_assoc_type_bindings,
+};
 
 mod realization_let_env;
 use realization_let_env::RealizationLetEnv;
@@ -7,12 +13,26 @@ use realization_let_env::RealizationLetEnv;
 pub(super) mod sub_component_validation;
 pub(crate) use sub_component_validation::check_sub_structure_existence;
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity, SourceSpan, Type,
+};
+use reify_ir::{CompiledExpr, CompiledExprKind};
+
 use crate::ambient_defaults::AmbientDefaults;
+use crate::entity::{EntityDefRef, satisfies_trait_bound, trait_satisfies};
 use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
 use crate::rejected_param_defaults::RejectedParamDefaults;
+use crate::scope::CompilationScope;
 use crate::type_acceptance::{ArgVerdict, ParamFamily, conformance_accepts};
-use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use crate::type_resolution::TypeAliasRegistry;
+use crate::types::{
+    CompiledAssocFn, CompiledAssocType, CompiledConstraint, CompiledTrait, DefaultKind,
+    RequirementKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
+};
+use crate::units::is_geometry_function;
 
 /// Severity of struct-constructor field-conformance diagnostics: **`Error`**.
 ///
@@ -1742,6 +1762,12 @@ mod tests {
     use crate::compile_builder::names_phase::build_resolution_names;
     use crate::compile_builder::pre_pass::collect_decl_refs;
     use crate::compile_builder::traits_phase::phase_traits;
+
+    use reify_core::{ContentHash, ValueCellId};
+    use reify_ir::{CompiledFunction, ResolvedFunction, Value};
+
+    use super::checker::resolve_let_advertised_type;
+    use crate::types::{CompiledPort, EntityKind, Visibility};
 
     /// Everything one `check_trait_conformance` call produced for its conformer.
     ///
@@ -4380,10 +4406,10 @@ mod tests {
         );
     }
 
-    // FENCE (c) — the `Type::Field` HOLD — is pinned by
-    // `field_param_given_erased_analytical_field_stays_clean`
-    // (`struct_ctor_field_conformance_tests.rs`) and ruled in
-    // `crates/reify-core/src/ty.rs`; not re-fixtured here.
+    // FENCE (c) — the `Type::Field` arm's domain/codomain verdicts — is pinned by
+    // the relation's `field_judges_domain_and_codomain_except_where_erased`
+    // (`type_acceptance.rs`) and by `field_judges_typed_args_and_skips_real_domain`
+    // (`acceptance_divergence_parity_tests.rs`); not re-fixtured here.
 
     /// FENCE (d), task 5766: the `Vector` arm's rank-1 `Type::Tensor` arg leg
     /// REJECTS a conflicting dimension.
@@ -4436,7 +4462,7 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             }),
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Vector3<Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
              Rules 1a/1b make Vector conforming at this arm, so the quantity slots are then \
@@ -4473,7 +4499,7 @@ mod tests {
                 }),
             },
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Matrix<3,3,Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
              the families agree and the arm applies no arity check, so the quantity slot is the \
@@ -4658,14 +4684,10 @@ mod tests {
 
     /// Lambda leg of the `Type::Field` arm (task 5465, family 3): a
     /// `Type::Function` arg is a legitimate spelling of a field-shaped arg at a
-    /// `Field` slot.
-    ///
-    /// That accept is an explicit, deliberate branch in the arm and had zero
-    /// coverage — nothing would have noticed it being dropped, or the arm being
-    /// rewritten to reject lambdas. The integration probes for this family cover
-    /// only the erased-`field def` accept and the `String` value floor.
+    /// `Field` slot, and one whose param is Real is not judged, because an
+    /// unannotated lambda param is typed Real whatever slot it targets.
     #[test]
-    fn field_param_accepts_function_arg() {
+    fn field_param_does_not_judge_real_domain_function_arg() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
         let trait_registry: HashMap<String, &CompiledTrait> = HashMap::new();
         let compiled_arg = CompiledExpr::value_ref(
@@ -4699,7 +4721,7 @@ mod tests {
         assert_eq!(
             diagnostics.len(),
             0,
-            "a lambda (Type::Function) arg must be accepted at a Field param, got {}: {:?}",
+            "a Real-param lambda arg must not be judged at a Field param, got {}: {:?}",
             diagnostics.len(),
             diagnostics,
         );
@@ -4707,9 +4729,10 @@ mod tests {
 
     /// A minimal declared-enum table for the two erasure-symmetry probes below.
     ///
-    /// Only `EnumDef::name` is load-bearing here — [`base_enum_name`]'s
-    /// membership test is what distinguishes an applied ENUM from an applied
-    /// generic STRUCTURE (`Coupling<T>`), and it reads nothing else.
+    /// Only `EnumDef::name` is load-bearing here —
+    /// [`crate::type_compat::base_enum_name`]'s membership test is what
+    /// distinguishes an applied ENUM from an applied generic STRUCTURE
+    /// (`Coupling<T>`), and it reads nothing else.
     fn enum_table(names: &[&str]) -> Vec<reify_ir::EnumDef> {
         names
             .iter()
@@ -4742,9 +4765,10 @@ mod tests {
     /// before `Type::Enum(_)` was promoted, and the first cut of family 4 made
     /// it a spurious `ArgTypeMismatch` because `enum_payload_compatible` matches
     /// only a bare `Type::Enum` on the supplied side. Routing both sides through
-    /// [`base_enum_name`] restored the acceptance symmetrically. `Severity` here
-    /// is `Error` (this entry point is the fn-call path), which is exactly why
-    /// the false positive mattered: it failed the compile rather than warning.
+    /// [`crate::type_compat::base_enum_name`] restored the acceptance
+    /// symmetrically. `Severity` here is `Error` (this entry point is the
+    /// fn-call path), which is exactly why the false positive mattered: it
+    /// failed the compile rather than warning.
     #[test]
     fn enum_param_accepts_applied_enum_arg_of_same_base() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
@@ -4835,9 +4859,9 @@ mod tests {
         );
     }
 
-    /// Fence on [`base_enum_name`]'s `enum_defs` membership test at THIS arm: an
-    /// applied generic STRUCTURE (`Coupling<T>`) is spelled `Type::Applied` too,
-    /// and must NOT be treated as an enum.
+    /// Fence on [`crate::type_compat::base_enum_name`]'s `enum_defs` membership
+    /// test at THIS arm: an applied generic STRUCTURE (`Coupling<T>`) is spelled
+    /// `Type::Applied` too, and must NOT be treated as an enum.
     ///
     /// With "Coupling" absent from the enum table both sides resolve to `None`,
     /// so the leaf falls through to `general_leaf_param_family_is_validated`,

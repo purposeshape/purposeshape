@@ -5842,6 +5842,15 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     ConstraintExpressionNotBool,
+    /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
+    /// lowering reported with no more specific kind.
+    ParseSyntaxError,
+    /// Origin: `reify_ast::ParseErrorKind::MemberContinuationAmbiguity` (task #8742). A
+    /// member-list line the grammar joined onto the previous member's expression.
+    MemberContinuationAmbiguity,
+    /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
+    /// lowering error touched, reported by the module-level backstop.
+    UnattributedParseFault,
 }
 
 /// A diagnostic message with location and optional labels.

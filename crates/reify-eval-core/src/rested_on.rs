@@ -21,8 +21,11 @@
 //! declarer. An input is named by its key, which the member its reader's
 //! declaration came from pins, or that declaration where it is itself a
 //! member. The record's frame pins what members do not: the opener's own
-//! declaration, the limit settings, and how far from the opener the nodes
-//! that depended lie.
+//! declaration, the limit settings, how far from the opener the nodes
+//! that depended lie, and the kind and version of each of them a kind
+//! produced. A check never runs a node that depended, so no key of its own
+//! carries that version; a member's does, since the checking core works
+//! the member out again from its own recipe's key.
 //!
 //! A record holds only what the opener's own views read. So a run in whose
 //! trials a view-opener opened a view of its own, which reads what no
@@ -36,9 +39,11 @@ use crate::content::Content;
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
 use crate::key::Key;
+use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::outcome::Outcome;
 use crate::path_table::{PathId, PathTable};
+use crate::recipe::Recipe;
 use crate::reference::Ref;
 use crate::step::Step;
 use crate::substitution::Substitution;
@@ -123,22 +128,27 @@ impl Member {
 }
 
 /// What a record holds besides its members: the opener's own
-/// declaration, the limit settings it was recorded under, and the least
-/// and greatest depth, from the opener's, of a node that depended.
+/// declaration, the limit settings it was recorded under, the least and
+/// greatest depth, from the opener's, of a node that depended, and the
+/// recipes of the nodes that depended which a kind produced, each once,
+/// sorted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Frame {
     declaration: Hash128,
     depth: Option<u64>,
     children_per_node: Option<u64>,
     reach: Option<(i64, i64)>,
+    recipes: Vec<Recipe>,
 }
 
 impl Frame {
     /// Whether an opener declared as `declaration`, `depth` steps below its
-    /// root, under `limits`, is in this frame: its declaration and the
-    /// settings are the same, it is no root, and no node that depended
-    /// would be a root or deeper than the depth setting allows.
-    fn holds(&self, declaration: Hash128, limits: &Limits, depth: usize) -> bool {
+    /// root, under `limits`, in a core with `kinds`, is in this frame: its
+    /// declaration and the settings are the same, it is no root, no node
+    /// that depended would be a root or deeper than the depth setting
+    /// allows, and the core registers each kind that produced one at the
+    /// version recorded.
+    fn holds(&self, declaration: Hash128, limits: &Limits, depth: usize, kinds: &Kinds) -> bool {
         let depth = depth as i64;
         let within = |(least, most): (i64, i64)| {
             depth + least >= 1
@@ -151,6 +161,7 @@ impl Frame {
             && limits.children_per_node() == self.children_per_node
             && depth >= 1
             && self.reach.is_none_or(within)
+            && self.recipes.iter().all(|recipe| kinds.registers(*recipe))
     }
 
     fn encode(&self, encoder: &mut Encoder) {
@@ -170,6 +181,9 @@ impl Frame {
                 .number(most as u64),
             None => encoder.tag("no_reach"),
         };
+        encoder.sequence(self.recipes.iter(), |encoder, recipe| {
+            encoder.hash(recipe.hash());
+        });
     }
 }
 
@@ -187,9 +201,16 @@ pub(crate) struct RestedOn {
 
 impl RestedOn {
     /// Whether the record can apply to an opener declared as
-    /// `declaration`, `depth` steps below its root, under `limits`.
-    pub fn frames(&self, declaration: Hash128, limits: &Limits, depth: usize) -> bool {
-        self.frame.holds(declaration, limits, depth)
+    /// `declaration`, `depth` steps below its root, under `limits`, in a
+    /// core with `kinds`.
+    pub fn frames(
+        &self,
+        declaration: Hash128,
+        limits: &Limits,
+        depth: usize,
+        kinds: &Kinds,
+    ) -> bool {
+        self.frame.holds(declaration, limits, depth, kinds)
     }
 
     pub fn members(&self) -> &[(Member, Content)] {
@@ -234,6 +255,8 @@ pub(crate) struct Recording<N> {
     supposed: Vec<(Ref, Outcome<Input>)>,
     /// The least and greatest depth of a node that depended.
     depths: Option<(usize, usize)>,
+    /// The recipe of each node that depended that a kind produced.
+    recipes: BTreeSet<Recipe>,
     /// Nodes declared by a run not known to depend, whose declarations no
     /// member pins.
     declared_by_independent_runs: BTreeSet<N>,
@@ -251,6 +274,7 @@ impl<N> Default for Recording<N> {
             outside: BTreeMap::new(),
             supposed: Vec::new(),
             depths: None,
+            recipes: BTreeSet::new(),
             declared_by_independent_runs: BTreeSet::new(),
             unfileable: false,
         }
@@ -330,12 +354,20 @@ impl<N: Ord + Copy> Recording<N> {
         self.declared_by_independent_runs.contains(&node)
     }
 
-    /// Notes the answer of `node`, `depth` steps below its root: each
-    /// snapshot input it read is read outside the views; where it
-    /// `depended`, what it read becomes members, and it may not be a
-    /// failure that is a fact about paths (`about_paths`), a limit or a
-    /// cycle; otherwise what it read is forgotten.
-    pub fn answered(&mut self, node: N, depended: bool, depth: usize, about_paths: bool) {
+    /// Notes the answer of `node`, `depth` steps below its root, which the
+    /// kind `recipe` names produced, if a kind did: each snapshot input it
+    /// read is read outside the views; where it `depended`, what it read
+    /// becomes members, `recipe` is recorded, and it may not be a failure
+    /// that is a fact about paths (`about_paths`), a limit or a cycle;
+    /// otherwise what it read is forgotten.
+    pub fn answered(
+        &mut self,
+        node: N,
+        depended: bool,
+        depth: usize,
+        about_paths: bool,
+        recipe: Option<Recipe>,
+    ) {
         let pending = self.pending.remove(&node).unwrap_or_default();
         for (order, read, content) in &pending.reads {
             if let Read::Input(_) = read {
@@ -345,6 +377,7 @@ impl<N: Ord + Copy> Recording<N> {
         if !depended {
             return;
         }
+        self.recipes.extend(recipe);
         if about_paths || pending.unpinned || self.declared_by_independent_runs.contains(&node) {
             self.unfileable = true;
         }
@@ -367,12 +400,13 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// Notes that `node`, `depth` steps below its root, was dropped before
-    /// it answered (contract 10): where it had `depended`, what it read
-    /// becomes members, and the checks for a read no member can pin or a
-    /// node declared by an independent run apply, as for an answer;
-    /// otherwise what it read is forgotten.
-    pub fn dropped(&mut self, node: N, depended: bool, depth: usize) {
-        self.answered(node, depended, depth, false);
+    /// it answered (contract 10), a lookup or a run of the kind `recipe`
+    /// names, if either was working it out: where it had `depended`, what
+    /// it read becomes members, `recipe` is recorded, and the checks for a
+    /// read no member can pin or a node declared by an independent run
+    /// apply, as for an answer; otherwise what it read is forgotten.
+    pub fn dropped(&mut self, node: N, depended: bool, depth: usize, recipe: Option<Recipe>) {
+        self.answered(node, depended, depth, false, recipe);
     }
 
     /// Notes that a view of the run supposes `substitution`.
@@ -407,15 +441,16 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// The record of what the run of the opener at `opener`, declared as
-    /// `declaration`, rested on under `limits`, with what its views read
-    /// outside them; none where it cannot be recorded, or where a member is
-    /// not under the opener's root.
+    /// `declaration`, rested on under `limits` in a core with `kinds`, with
+    /// what its views read outside them; none where it cannot be recorded,
+    /// or where a member is not under the opener's root.
     pub fn finish(
         self,
         opener: PathId,
         declaration: Hash128,
         limits: &Limits,
         paths: &PathTable,
+        kinds: &Kinds,
     ) -> Option<(RestedOn, Outside)> {
         if self.unfileable {
             return None;
@@ -432,8 +467,9 @@ impl<N: Ord + Copy> Recording<N> {
             reach: self
                 .depths
                 .map(|(least, most)| (least as i64 - from, most as i64 - from)),
+            recipes: self.recipes.into_iter().collect(),
         };
-        if !frame.holds(declaration, limits, paths.depth(opener)) {
+        if !frame.holds(declaration, limits, paths.depth(opener), kinds) {
             return None;
         }
         let substitution = Substitution::of(self.supposed);

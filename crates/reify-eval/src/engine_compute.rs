@@ -1135,7 +1135,6 @@ mod tests {
     use crate::Engine;
     use crate::engine_compute::{
         ComputeFn, ComputeOutcome, OptimizedComputeDispatcher, RealizationReadHandle,
-        RealizedContent,
     };
     use crate::graph::CancellationHandle;
 
@@ -3066,280 +3065,6 @@ mod tests {
         );
     }
 
-    // ── α: RealizedContent + RealizationReadHandle content accessors ─────────
-    // Step-1 RED: RealizedContent, new(), content_hash field, content() do not
-    // yet exist — this block fails to compile until step-2 lands them.
-
-    #[test]
-    fn handle_new_stores_content_hash_and_content_accessor_returns_it() {
-        use reify_core::ContentHash;
-        use reify_ir::Mesh;
-        use std::sync::Arc;
-
-        let h = RealizationReadHandle::new(
-            RealizationNodeId::new("n", 0),
-            ContentHash(7),
-            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
-                vertices: vec![],
-                indices: vec![],
-                normals: None,
-            }))),
-        );
-        assert_eq!(
-            h.content_hash,
-            ContentHash(7),
-            "content_hash field must be stored"
-        );
-        assert!(
-            matches!(h.content(), Some(RealizedContent::SurfaceMesh(_))),
-            "content() must return the stored variant",
-        );
-    }
-
-    // ── α step-3 RED: typed accessors + honest-None + Clone Arc-sharing ──────
-    // sdf(), surface_mesh(), volume_mesh() exist after step-4 impl.
-
-    #[test]
-    fn typed_accessor_volume_mesh_returns_some_others_none() {
-        use reify_core::ContentHash;
-        use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
-        use std::sync::Arc;
-
-        let h = RealizationReadHandle::new(
-            RealizationNodeId::new("v", 0),
-            ContentHash(1),
-            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
-                vertices: vec![],
-                connectivity: VolumeConnectivity::Tet {
-                    indices: vec![],
-                    order: ElementOrderTag::P1,
-                },
-                normals: None,
-                boundary: None,
-            }))),
-        );
-        assert!(
-            h.volume_mesh().is_some(),
-            "volume_mesh() must return Some for VolumeMesh content"
-        );
-        assert!(
-            h.sdf().is_none(),
-            "sdf() must return None for VolumeMesh content"
-        );
-        assert!(
-            h.surface_mesh().is_none(),
-            "surface_mesh() must return None for VolumeMesh content"
-        );
-    }
-
-    #[test]
-    fn typed_accessor_surface_mesh_returns_some_others_none() {
-        use reify_core::ContentHash;
-        use reify_ir::Mesh;
-        use std::sync::Arc;
-
-        let h = RealizationReadHandle::new(
-            RealizationNodeId::new("s", 0),
-            ContentHash(2),
-            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
-                vertices: vec![],
-                indices: vec![],
-                normals: None,
-            }))),
-        );
-        assert!(
-            h.surface_mesh().is_some(),
-            "surface_mesh() must return Some for SurfaceMesh content"
-        );
-        assert!(
-            h.sdf().is_none(),
-            "sdf() must return None for SurfaceMesh content"
-        );
-        assert!(
-            h.volume_mesh().is_none(),
-            "volume_mesh() must return None for SurfaceMesh content"
-        );
-    }
-
-    #[test]
-    fn typed_accessor_sdf_returns_some_others_none() {
-        use reify_core::ContentHash;
-        use reify_ir::{InterpolationKind, SampledField, SampledGridKind};
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
-
-        let sf = SampledField {
-            name: "test".to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min: vec![0.0],
-            bounds_max: vec![1.0],
-            spacing: vec![1.0],
-            axis_grids: vec![vec![0.0, 1.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![0.0, 1.0],
-            oob_emitted: AtomicBool::new(false),
-        };
-        let h = RealizationReadHandle::new(
-            RealizationNodeId::new("f", 0),
-            ContentHash(3),
-            Some(RealizedContent::Sdf(Arc::new(sf))),
-        );
-        assert!(h.sdf().is_some(), "sdf() must return Some for Sdf content");
-        assert!(
-            matches!(h.content(), Some(RealizedContent::Sdf(_))),
-            "content() must return Some(Sdf) for Sdf content",
-        );
-        assert!(
-            h.surface_mesh().is_none(),
-            "surface_mesh() must return None for Sdf content"
-        );
-        assert!(
-            h.volume_mesh().is_none(),
-            "volume_mesh() must return None for Sdf content"
-        );
-    }
-
-    #[test]
-    fn typed_accessors_all_none_when_content_is_none() {
-        use reify_core::ContentHash;
-
-        let h = RealizationReadHandle::new(RealizationNodeId::new("x", 0), ContentHash(0), None);
-        assert!(
-            h.content().is_none(),
-            "content() must be None for None-content handle"
-        );
-        assert!(
-            h.sdf().is_none(),
-            "sdf() must be None for None-content handle"
-        );
-        assert!(
-            h.surface_mesh().is_none(),
-            "surface_mesh() must be None for None-content handle"
-        );
-        assert!(
-            h.volume_mesh().is_none(),
-            "volume_mesh() must be None for None-content handle"
-        );
-    }
-
-    #[test]
-    fn boundary_accessor_returns_threaded_association_else_none() {
-        // RED (task 4092 step-7): `RealizationReadHandle::boundary()` surfaces the
-        // per-node BoundaryAssociation threaded onto the realized VolumeMesh, and
-        // is `None` whenever there is no attribution (VolumeMesh.boundary None,
-        // non-VolumeMesh content, or no content). Fails to compile until step-8
-        // adds the accessor (E0599: no method `boundary`).
-        use reify_core::ContentHash;
-        use reify_ir::{
-            BoundaryAssociation, ElementOrderTag, GeometryHandleId, Mesh, NodeAttachment,
-            VolumeConnectivity, VolumeMesh,
-        };
-        use std::sync::Arc;
-
-        // A non-trivial threaded association: two surface nodes on distinct faces.
-        let mut b = BoundaryAssociation::default();
-        b.associate(0, NodeAttachment::OnFace(GeometryHandleId(7)));
-        b.associate(3, NodeAttachment::OnFace(GeometryHandleId(9)));
-
-        let with = RealizationReadHandle::new(
-            RealizationNodeId::new("b", 0),
-            ContentHash(10),
-            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
-                vertices: vec![0.0; 12],
-                connectivity: VolumeConnectivity::Tet {
-                    indices: vec![0, 1, 2, 3],
-                    order: ElementOrderTag::P1,
-                },
-                normals: None,
-                boundary: Some(b.clone()),
-            }))),
-        );
-        // boundary() returns Some(&b) and equals the threaded association.
-        assert_eq!(
-            with.boundary(),
-            Some(&b),
-            "boundary() must return the threaded BoundaryAssociation by reference"
-        );
-        // The mesh accessor is unperturbed — boundary rides inside the Arc<VolumeMesh>.
-        assert!(
-            with.volume_mesh().is_some(),
-            "volume_mesh() must still return Some when boundary is threaded"
-        );
-
-        // VolumeMesh with boundary None → boundary() is None.
-        let no_boundary = RealizationReadHandle::new(
-            RealizationNodeId::new("b", 1),
-            ContentHash(11),
-            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
-                vertices: vec![],
-                connectivity: VolumeConnectivity::Tet {
-                    indices: vec![],
-                    order: ElementOrderTag::P1,
-                },
-                normals: None,
-                boundary: None,
-            }))),
-        );
-        assert!(
-            no_boundary.boundary().is_none(),
-            "boundary() must be None for a VolumeMesh whose boundary is None"
-        );
-
-        // Non-VolumeMesh content → boundary() is None.
-        let surface = RealizationReadHandle::new(
-            RealizationNodeId::new("b", 2),
-            ContentHash(12),
-            Some(RealizedContent::SurfaceMesh(Arc::new(Mesh {
-                vertices: vec![],
-                indices: vec![],
-                normals: None,
-            }))),
-        );
-        assert!(
-            surface.boundary().is_none(),
-            "boundary() must be None for non-VolumeMesh content"
-        );
-
-        // No content → boundary() is None.
-        let empty =
-            RealizationReadHandle::new(RealizationNodeId::new("b", 3), ContentHash(13), None);
-        assert!(
-            empty.boundary().is_none(),
-            "boundary() must be None for a None-content handle"
-        );
-    }
-
-    #[test]
-    fn clone_shares_arc_allocation_ptr_eq() {
-        use reify_core::ContentHash;
-        use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
-        use std::sync::Arc;
-
-        let h = RealizationReadHandle::new(
-            RealizationNodeId::new("c", 0),
-            ContentHash(42),
-            Some(RealizedContent::VolumeMesh(Arc::new(VolumeMesh {
-                vertices: vec![],
-                connectivity: VolumeConnectivity::Tet {
-                    indices: vec![],
-                    order: ElementOrderTag::P1,
-                },
-                normals: None,
-                boundary: None,
-            }))),
-        );
-        let c = h.clone();
-        // Clone must share the inner Arc allocation (ptr_eq invariant §8).
-        assert!(
-            std::ptr::eq(h.volume_mesh().unwrap(), c.volume_mesh().unwrap()),
-            "cloned handle must share the same Arc allocation (ptr_eq)",
-        );
-        assert_eq!(
-            h.content_hash, c.content_hash,
-            "content_hash must match after clone"
-        );
-    }
-
     // ── β / task 4508 step-5: RED — build_compute_realization_inputs ──────────
     //
     // These tests verify the lowering rule: only Value::GeometryHandle args
@@ -4263,7 +3988,7 @@ mod tests {
     // RED in the strong sense: compile failure (not just assertion failure).
 
     use crate::StructuredComputeDetail;
-    use reify_solver_elastic::{ElementId, FeaDiagnosticDetail};
+    use reify_compute_contract::{ElementId, FeaDetail};
 
     /// Mock trampoline: returns Completed with structured_detail carrying
     /// a ProblemElements payload (ElementId(3)) so the thread test can assert
@@ -4280,11 +4005,9 @@ mod tests {
             new_warm_state: None,
             cost_per_byte: None,
             diagnostics: vec![],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![ElementId(3)],
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(3)],
+            })],
         }
     }
 
@@ -4302,11 +4025,9 @@ mod tests {
             diagnostics: vec![reify_core::Diagnostic::error(
                 "mock singular stiffness failure",
             )],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![ElementId(7)],
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(7)],
+            })],
         }
     }
 
@@ -4351,11 +4072,9 @@ mod tests {
             Ok((_value, _diags, sd)) => {
                 assert_eq!(
                     sd,
-                    vec![StructuredComputeDetail::Fea(
-                        FeaDiagnosticDetail::ProblemElements {
-                            ids: vec![ElementId(3)],
-                        }
-                    )],
+                    vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                        ids: vec![ElementId(3)],
+                    })],
                     "Ok 3-tuple structured_detail must carry the trampoline's payload"
                 );
             }
@@ -4408,11 +4127,9 @@ mod tests {
             Err(DispatchError::Failed(_diags, sd)) => {
                 assert_eq!(
                     sd,
-                    vec![StructuredComputeDetail::Fea(
-                        FeaDiagnosticDetail::ProblemElements {
-                            ids: vec![ElementId(7)],
-                        }
-                    )],
+                    vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                        ids: vec![ElementId(7)],
+                    })],
                     "Err Failed structured_detail must carry the trampoline's payload"
                 );
             }
@@ -5009,14 +4726,12 @@ mod tests {
     #[test]
     fn persistent_hit_returns_the_replayed_structured_detail() {
         use crate::persistent_cache::WithDiagnostics;
+        use reify_compute_contract::RigidBodyMode;
         use reify_core::ContentHash;
-        use reify_solver_elastic::DofDirection;
 
-        let seeded = vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )];
+        let seeded = vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })];
         let serve = dispatch_against_seeded_entry(
             &WithDiagnostics {
                 diagnostics: Vec::new(),

@@ -8,8 +8,10 @@ use crate::dependence::Dependence;
 use crate::failure::Failure;
 use crate::index::{Entry, Index, Indexes, NodeKey, StateId};
 use crate::input::InputKey;
+use crate::kinds::Kinds;
 use crate::outcome::Outcome;
 use crate::path_table::{PathId, PathTable};
+use crate::recipe::Recipe;
 use crate::record::Answers;
 use crate::rested_on::{Read, Recording};
 
@@ -256,10 +258,13 @@ pub(crate) fn declared_by_independent_run(
     }
 }
 
-/// Notes the final answer `entry` at `key`.
+/// Notes the final answer `entry` at `key`, with the recipe of the kind
+/// of `kinds` its declaration names, if it has one: the kind whose body or
+/// lookup produced it.
 pub(crate) fn answered(
     key: NodeKey,
     entry: &Entry,
+    kinds: &Kinds,
     indexes: &Indexes,
     paths: &PathTable,
     records: &mut impl Records,
@@ -276,7 +281,11 @@ pub(crate) fn answered(
         if !depended && is_above_opener(key.path, index, paths) {
             recording.answered_as_in_own_state(key, key.path, entry.content);
         } else {
-            recording.answered(key, depended, paths.depth(key.path), about_paths);
+            let recipe = entry
+                .declaration
+                .as_deref()
+                .and_then(|declaration| kinds.recipe_of(declaration));
+            recording.answered(key, depended, paths.depth(key.path), about_paths, recipe);
         }
     }
 }
@@ -291,16 +300,18 @@ fn is_above_opener(node: PathId, index: &Index, paths: &PathTable) -> bool {
 
 /// Notes that the node at `key` left the nodes in progress without
 /// answering, with the `dependence` of what it read so far: it depended
-/// where that is on its view's own substitution.
+/// where that is on its view's own substitution. `recipe` names the kind
+/// of the lookup or body working it out, if one was.
 pub(crate) fn dropped(
     key: NodeKey,
     dependence: Dependence,
+    recipe: Option<Recipe>,
     indexes: &Indexes,
     paths: &PathTable,
     records: &mut impl Records,
 ) {
     if let Some(recording) = of(key.state, indexes, records) {
         let depended = dependence.is_own(indexes.of(key.state).level());
-        recording.dropped(key, depended, paths.depth(key.path));
+        recording.dropped(key, depended, paths.depth(key.path), recipe);
     }
 }

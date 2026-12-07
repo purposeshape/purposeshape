@@ -63,6 +63,18 @@ echo "Avail"
 echo "1073741824"
 """
 
+# The _merge-verify target is a symlink onto the disk that also holds the
+# task-verify lane, and the trim's df follows it, so the service's floor guards
+# that disk. The lane drops its kept build below its 150 GiB floor
+# (task_verify_lane_min_free_gib in the private verify-hosts roster); 250 is
+# that floor plus one lane build.
+LANE_DISK_FREE_TARGET_GIB = 250
+
+STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET = f"""#!/bin/sh
+echo "Avail"
+echo "{(LANE_DISK_FREE_TARGET_GIB - 1) * 2**30}"
+"""
+
 
 def read_unit(path):
     parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -225,8 +237,8 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.kept + self.outside_protect if not p.is_file()],
                          [], "with ample free space the trim evicted inside the age window")
 
-    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
-        self.write_stub("df", STUB_DF_ONE_GIB)
+    def assertEvictsOutsideTheProtectWindowOnly(self, df_stub):
+        self.write_stub("df", df_stub)
         records = self.records()
 
         result = self.run_unit()
@@ -235,6 +247,12 @@ class ExecStartRuns(unittest.TestCase):
         self.assertEqual([str(p) for p in self.outside_protect if p.exists()], [])
         self.assertEqual([str(p) for p in self.kept if not p.is_file()], [])
         self.assertEqual([str(p) for p in records if not p.is_file()], [])
+
+    def test_below_the_floor_the_service_evicts_units_outside_the_protect_window(self):
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB)
+
+    def test_one_gib_under_the_lane_disk_target_the_service_evicts_units_outside_the_protect_window(self):
+        self.assertEvictsOutsideTheProtectWindowOnly(STUB_DF_ONE_GIB_UNDER_LANE_DISK_TARGET)
 
     def test_the_laptop_trim_never_removes_a_fingerprint_record(self):
         """On this persistent target a removed record is gone for good, and

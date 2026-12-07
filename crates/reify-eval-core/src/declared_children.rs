@@ -92,7 +92,7 @@ impl ChildDeclarations {
 /// The ancestors of a path whose runs declared the next step down toward
 /// it (contract 7.1): none for a root; for a child a run declared, those of
 /// its declarer and the declarer; for any other path, those of its parent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct RunDeclarers(Arc<[PathId]>);
 
 impl RunDeclarers {

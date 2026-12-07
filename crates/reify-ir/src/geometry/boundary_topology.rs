@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::geometry::Mesh;
+use super::mesh::Mesh;
 
 /// A topologically welded mesh together with the B-rep identity of its parts.
 #[derive(Debug, Clone)]

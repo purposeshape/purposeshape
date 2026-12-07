@@ -274,6 +274,7 @@ pub fn convert_parse_error(err: &ParseError, source: &str, _uri: &Url) -> lsp_ty
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_ast::ParseErrorKind;
     use reify_test_support::CountingSubscriberBuilder;
     use reify_core::{DiagnosticCode, DiagnosticLabel};
     use std::sync::atomic::Ordering;
@@ -537,10 +538,11 @@ mod tests {
     #[test]
     fn parse_error_converts_to_lsp_diagnostic() {
         let source = "hello\nworld";
-        let err = ParseError {
-            message: "unexpected token".to_string(),
-            span: SourceSpan::new(6, 11),
-        };
+        let err = ParseError::new(
+            ParseErrorKind::Syntax,
+            "unexpected token",
+            SourceSpan::new(6, 11),
+        );
         let lsp_diag = convert_parse_error(&err, source, &test_uri());
         assert_eq!(lsp_diag.severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(lsp_diag.message, "unexpected token");

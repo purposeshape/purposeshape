@@ -316,9 +316,9 @@ fn assert_not_reentrant(sender: &JobSender) {
 /// The ordering given up is query-versus-notification: a query may read text
 /// older than a concurrently-processing `didChange`. That is staleness, never
 /// corruption — `reify-lsp`'s own locks serialise the accesses — and it is
-/// reachable in the shipped app. `gui/src/editor/Editor.tsx` debounces
+/// reachable in the shipped app. `gui/src/editor/lspDocumentSession.ts` debounces
 /// `didChange`, and only rename (F2) and find-uses (Shift-F12) wait for it
-/// (`flushPendingLspChange`); completion, hover, go-to-definition and occurrence
+/// (`syncForRequest`); completion, hover, go-to-definition and occurrence
 /// highlights fire independently, and a stale answer self-corrects on the next
 /// request. A `rename` edit cannot land stale: the server version-stamps it and
 /// `gui/src/editor/rename.ts` refuses a mismatched version. A client that awaits

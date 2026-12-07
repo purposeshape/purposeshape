@@ -9,9 +9,12 @@
 //! counts as it was only below the frontier, the least key of the entry
 //! decided on and of those being worked on: one above it may yet change.
 //! A re-check reads the entry's recorded reads again, in order: all as they
-//! were confirms it, and the first that differs answers it again. An entry
-//! whose content or declaration came out otherwise makes the readers of
-//! that dirty. Once no dirty entry is left, the deferred entries no reader
+//! were confirms it, and the first that differs answers it again. A child's
+//! read of its own declaration also differs where it is now declared
+//! otherwise, by its declarer's run or by its value, since its run
+//! declarers decide which of its reads are back reads. An entry whose
+//! content or declaration came out otherwise makes the readers of that
+//! dirty. Once no dirty entry is left, the deferred entries no reader
 //! re-checked are passed over, and every inherited entry never made dirty
 //! is confirmed with no work: nothing it read changed.
 //!
@@ -440,11 +443,11 @@ impl Confirmer {
     }
 
     /// Reads again, from where it stands, what the entry inherited at
-    /// `path` read, in `index`: its own declaration, as `declared_below`
-    /// gives it or from its snapshot input; each node; each declarer's
-    /// declaration; each input; then each place its views read outside
-    /// them alike. It stops at the first read that differs, or that awaits
-    /// a node not answered in `index`.
+    /// `path` read, in `index`: its own declaration, with the run declarers
+    /// it comes with, as `declared_below` gives it, or from its snapshot
+    /// input; each node; each declarer's declaration; each input; then each
+    /// place its views read outside them alike. It stops at the first read
+    /// that differs, or that awaits a node not answered in `index`.
     pub fn check(
         &mut self,
         path: PathId,
@@ -456,10 +459,9 @@ impl Confirmer {
             let content = match &place {
                 Place::OwnDeclaration => match paths.parent(path) {
                     Some((parent, step)) => {
-                        match declared_below(path, parent, step, index, kinds) {
-                            Some(DeclaredBelow::ByRun(declared)) => declared.read,
-                            Some(DeclaredBelow::ByParent(declared)) => declared.read,
-                            None => return Check::Awaits(parent),
+                        match self.reread_own_declaration(path, parent, step, index, kinds) {
+                            Ok(read) => read,
+                            Err(check) => return check,
                         }
                     }
                     None => {
@@ -504,6 +506,31 @@ impl Confirmer {
                 .get(outside)
                 .map(|(read, content)| (Place::Read(read.clone()), *content)),
         }
+    }
+
+    /// Reads again what the entry inherited at `path`, at `step` below
+    /// `parent`, reads as its own declaration in `index`, as
+    /// `declared_below` gives it, or ends the re-check: it differs where it
+    /// comes with run declarers other than the entry's own, which decide
+    /// which of its reads are back reads; it awaits the parent where no run
+    /// declared it and the parent is unanswered.
+    fn reread_own_declaration(
+        &self,
+        path: PathId,
+        parent: PathId,
+        step: &Step,
+        index: &Index,
+        kinds: &Kinds,
+    ) -> Result<Content, Check> {
+        let (read, run_declarers) = match declared_below(path, parent, step, index, kinds) {
+            Some(DeclaredBelow::ByRun(declared)) => (declared.read, declared.run_declarers),
+            Some(DeclaredBelow::ByParent(declared)) => (declared.read, declared.run_declarers),
+            None => return Err(Check::Awaits(parent)),
+        };
+        if run_declarers != self.entry.run_declarers {
+            return Err(Check::Differs);
+        }
+        Ok(read)
     }
 
     /// Whether `node` is a child the entry inherited at `path` records its

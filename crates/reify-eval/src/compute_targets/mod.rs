@@ -1,20 +1,13 @@
 //! Compute trampolines for `@optimized` stdlib functions.
 //!
-//! # Placement rationale (PRD §8 task η deviation)
+//! # Placement rationale
 //!
-//! The PRD nominates `reify-stdlib` as the host for compute trampolines. The
-//! actual dependency graph rules this out:
-//!   `reify-eval → reify-expr → reify-stdlib`
-//! Adding `reify-eval` as a normal dep of `reify-stdlib` would close that
-//! cycle. `reify-eval` already has `reify-solver-elastic` as a direct dep
-//! and owns `ComputeFn`/`ComputeOutcome`/`CancellationHandle`, so it is the
-//! natural cycle-free host for trampolines in this slice.
+//! The trampolines live in `reify-eval` and not in `reify-stdlib` because the
+//! dependency graph `reify-eval → reify-expr → reify-stdlib` means a
+//! `reify-stdlib` host would need a `reify-eval` dependency and close a cycle.
 //!
-//! The architecturally-clean resolution is to move `ComputeFn`/`ComputeOutcome`/
-//! `CancellationHandle`/`RealizationReadHandle` down into `reify-ir` (which has
-//! no internal deps) so trampolines can then live in their respective
-//! implementation crates (`reify-solver-elastic`, `reify-kernel-gmsh`, etc.).
-//! That refactor is out of scope for this slice.
+//! Their ruled home is the `reify-analysis` crate; the target layout and the
+//! move plan are in `docs/prds/v0_6/analysis-stratum.md`.
 
 /// Task δ (3786): the `fdm::as_printed_material_r_fast` ComputeNode producing a
 /// heterogeneous `Field<Point3<Length>, AnisotropicMaterial>` for an FDM body.
@@ -542,10 +535,13 @@ pub(crate) fn temperature_deg_c(deg_c: f64) -> Value {
     temperature(deg_c + DEG_C_TO_K_OFFSET)
 }
 
-/// Register all compute trampolines shipped in this slice.
-///
-/// Must be called once at engine startup — typically in the same initialisation
-/// block that builds the engine (see `examples/fea_cantilever_smoke.ri` usage).
+/// Registers the FEA / buckling / modal / form-find / multi-case / dynamics /
+/// trajectory trampolines and their realization-demand hooks. This is one half
+/// of the production bundle: production engines get it through
+/// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
+/// which also registers `shell-extract::extract` and the mesh-morph producer.
+/// An engine built from this function alone is degraded — `shell-extract::extract`
+/// stays unregistered.
 ///
 /// Panics if any target is registered twice (duplicate registrations indicate
 /// a double-call or a test-isolation bug).
@@ -555,22 +551,19 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
         elastic_static::solve_elastic_static_trampoline as crate::ComputeFn,
     );
     // Producer-half hook (task 4091): mark FEA as demanding a *tet VolumeMesh*
-    // realization (not a surface Mesh) so that once a geometry argument is wired
-    // to solve_elastic_static downstream (2930 / P2=4092), the static demand pass
+    // realization (not a surface Mesh). When the `body : Solid` overload of
+    // solve_elastic_static (solver_elastic.ri) is called, the static demand pass
     // projects the body's realization as a VolumeMesh into the node's
-    // realization_inputs — which solve_elastic_static_trampoline already consumes
-    // via realized_solver_mesh. No production effect on the current FEA signature
-    // (no geometry arg → the demand override never fires).
+    // realization_inputs, which solve_elastic_static_trampoline consumes via
+    // realized_solver_mesh_with_handle.
     engine.register_volume_mesh_demand("solver::elastic_static");
     // Producer-half hook (task 4092, P2): mark FEA as demanding a *boundary*-
-    // attributed VolumeMesh, so that once a geometry argument is wired to
-    // solve_elastic_static (4370 / Bmig), the realization edge routes the body
+    // attributed VolumeMesh. When the `body : Solid` overload of
+    // solve_elastic_static is called, the realization edge routes the body
     // surface through the gmsh attributed producer and threads a
-    // BoundaryAssociation onto the realized mesh — which the trampoline's
+    // BoundaryAssociation onto the realized mesh, which the trampoline's
     // face-selector BC path (loads_supports_to_bc_node_sets) consumes. Boundary
     // demand implies VolumeMesh demand, so this is additive over the 4091 hook.
-    // No production effect on the current FEA signature (no geometry arg → the
-    // demand override never fires).
     engine.register_volume_mesh_boundary_demand("solver::elastic_static");
     engine.register_compute_fn(
         "solver::buckling",
@@ -664,8 +657,8 @@ pub fn register_compute_fns(engine: &mut crate::Engine) {
     // The mechanism-modal trampoline (κ-modal-bridge, task #4271) lives in
     // `crate::modal_ops` alongside the free-vibration and transient trampolines:
     // it reuses `solve_eigen_dense` + `eigenvalue_to_frequency_hz` (the same
-    // generalized-eigensolve primitives) and the `degenerate_modal_result` /
-    // `placeholder_part` helpers co-located there.
+    // generalized-eigensolve primitives) and the `placeholder_part` helper
+    // co-located there.
     engine.register_compute_fn(
         "modal::mechanism_modal",
         crate::modal_ops::solve_mechanism_modal_trampoline as crate::ComputeFn,

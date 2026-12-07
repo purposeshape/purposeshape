@@ -84,7 +84,7 @@ pub(crate) fn conformance_accepts<'t>(
         Type::Vector { .. } => vector_verdict(param, arg),
         Type::Point { .. } => point_verdict(param, arg),
         Type::Matrix { .. } | Type::Tensor { .. } => matrix_tensor_verdict(param, arg),
-        Type::Field { .. } => field_verdict(arg),
+        Type::Field { domain, codomain } => field_verdict(domain, codomain, arg, enum_defs),
         // docs/prds/v0_6/direction-typing.md C7/D8: exact identity; D2 forbids any coercion.
         Type::Direction | Type::Axis | Type::Plane | Type::Frame(_) => datum_verdict(param, arg),
         // Spec §4.9 Known limitation (#8101): a Geometry field accepts any argument.
@@ -148,12 +148,90 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// Field slots erase to `Field<Real, Real>`, so a field or lambda arg is Unverifiable until
-/// #9569 (PRD esc-8739-2 amendment); anything else is rejected (spec §4.9 Field row).
-fn field_verdict(arg: &Type) -> ArgVerdict<'static> {
+/// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
+/// the param's domain and its codomain at the param's codomain; an arg that is neither a
+/// field nor a lambda is illegal.
+fn field_verdict(
+    param_domain: &Type,
+    param_codomain: &Type,
+    arg: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    let (arg_domain, arg_codomain) = match field_arg_slots(arg) {
+        FieldArgSlots::Slots { domain, codomain } => (domain, codomain),
+        FieldArgSlots::Unjudged => return ArgVerdict::Unverifiable,
+        FieldArgSlots::NotFieldShaped => return ArgVerdict::Reject(ParamFamily::Field),
+    };
+    if domain_may_be_unannotated_lambda_default(arg_domain) {
+        return ArgVerdict::Unverifiable;
+    }
+    match (
+        field_slot_verdict(param_domain, arg_domain, enum_defs),
+        field_slot_verdict(param_codomain, arg_codomain, enum_defs),
+    ) {
+        (rejected @ ArgVerdict::Reject(_), _) | (_, rejected @ ArgVerdict::Reject(_)) => rejected,
+        (ArgVerdict::Accept, ArgVerdict::Accept) => ArgVerdict::Accept,
+        _ => ArgVerdict::Unverifiable,
+    }
+}
+
+/// The domain and codomain a [`field_verdict`] compares, read off the arg.
+enum FieldArgSlots<'t> {
+    Slots {
+        domain: &'t Type,
+        codomain: &'t Type,
+    },
+    /// A lambda of other than one param: reify-expr unpacks a point arg across several
+    /// params, and no rule here relates those params to a Point domain (spec §4.9 Known
+    /// limitation, #11341).
+    Unjudged,
+    NotFieldShaped,
+}
+
+fn field_arg_slots(arg: &Type) -> FieldArgSlots<'_> {
     match arg {
-        Type::Field { .. } | Type::Function { .. } => ArgVerdict::Unverifiable,
-        _ => ArgVerdict::Reject(ParamFamily::Field),
+        Type::Field { domain, codomain } => FieldArgSlots::Slots { domain, codomain },
+        Type::Function {
+            params,
+            return_type,
+        } => match params.as_slice() {
+            [param] => FieldArgSlots::Slots {
+                domain: param,
+                codomain: return_type,
+            },
+            _ => FieldArgSlots::Unjudged,
+        },
+        _ => FieldArgSlots::NotFieldShaped,
+    }
+}
+
+/// An unannotated lambda param is typed Real (crates/reify-compiler/src/expr.rs, Lambda arm),
+/// so a Real domain may be that default rather than a declared one (spec §4.9 Known
+/// limitation, #11326).
+fn domain_may_be_unannotated_lambda_default(arg_domain: &Type) -> bool {
+    *arg_domain == Type::dimensionless_scalar()
+}
+
+/// One Field slot pair, judged by this relation as a leaf pair. A wrapper pair needs the
+/// walker's recursion and a trait-object slot its conformance check, and the walker does not
+/// yet apply either to a Field's slots (spec §4.9 Known limitation, #11341), so neither is
+/// judged.
+fn field_slot_verdict(
+    param_slot: &Type,
+    arg_slot: &Type,
+    enum_defs: &[EnumDef],
+) -> ArgVerdict<'static> {
+    if is_wrapper_pair(param_slot, arg_slot) {
+        return ArgVerdict::Unverifiable;
+    }
+    match conformance_accepts(param_slot, arg_slot, enum_defs) {
+        ArgVerdict::Accept => ArgVerdict::Accept,
+        ArgVerdict::Reject(_) | ArgVerdict::QuantityConflict { .. } => {
+            ArgVerdict::Reject(ParamFamily::Field)
+        }
+        ArgVerdict::Unverifiable | ArgVerdict::RequiresTraitConformance(_) => {
+            ArgVerdict::Unverifiable
+        }
     }
 }
 
@@ -775,29 +853,109 @@ mod tests {
     }
 
     #[test]
-    fn field_does_not_judge_field_shaped_args_and_rejects_others() {
+    fn field_judges_domain_and_codomain_except_where_erased() {
         let f = || field(Type::point3(length()), real());
+        let lambda = |params: Vec<Type>| Type::Function {
+            params,
+            return_type: Box::new(real()),
+        };
+        let reject = ArgVerdict::Reject(ParamFamily::Field);
         assert_rows(&[
+            ("same field", f(), f(), ArgVerdict::Accept),
             (
-                "field arg",
+                "one-param lambda",
+                f(),
+                lambda(vec![Type::point3(length())]),
+                ArgVerdict::Accept,
+            ),
+            (
+                "Int codomain at a Real slot",
+                f(),
+                field(Type::point3(length()), Type::Int),
+                ArgVerdict::Accept,
+            ),
+            ("wrong domain", f(), field(length(), real()), reject),
+            (
+                "lambda with a wrong domain",
+                f(),
+                lambda(vec![length()]),
+                reject,
+            ),
+            (
+                "wrong codomain",
+                field(Type::point3(length()), Type::vec3(length())),
+                f(),
+                reject,
+            ),
+            (
+                "codomain quantity conflict",
+                field(Type::point3(length()), length()),
+                field(Type::point3(length()), mass()),
+                reject,
+            ),
+            (
+                "wrong domain arity",
+                f(),
+                field(Type::point2(length()), real()),
+                reject,
+            ),
+            (
+                "bare Point3 domain",
+                f(),
+                field(Type::StructureRef("Point3".to_string()), real()),
+                reject,
+            ),
+            ("string arg", f(), Type::String, reject),
+            (
+                "Real-domain field",
                 f(),
                 field(real(), real()),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "lambda arg",
+                "untyped lambda",
                 f(),
-                Type::Function {
-                    params: vec![real()],
-                    return_type: Box::new(real()),
-                },
+                lambda(vec![real()]),
                 ArgVerdict::Unverifiable,
             ),
             (
-                "string arg",
+                "point-unpacking lambda",
                 f(),
-                Type::String,
-                ArgVerdict::Reject(ParamFamily::Field),
+                lambda(vec![real(), real(), real()]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "zero-param lambda",
+                f(),
+                lambda(vec![]),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "error domain",
+                f(),
+                field(Type::Error, real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "generic domain",
+                f(),
+                field(Type::TypeParam("T".to_string()), real()),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "trait-object codomain slot",
+                field(
+                    Type::point3(length()),
+                    Type::TraitObject("Marker".to_string()),
+                ),
+                field(Type::point3(length()), Type::StructureRef("A".to_string())),
+                ArgVerdict::Unverifiable,
+            ),
+            (
+                "wrapper codomain slots",
+                field(Type::point3(length()), list(length())),
+                field(Type::point3(length()), list(length())),
+                ArgVerdict::Unverifiable,
             ),
         ]);
     }

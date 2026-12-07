@@ -22,7 +22,7 @@ CLI modes
 
 Pure primitives imported from the sibling ε tuning harness
 (scripts/jobserver-tuning-harness.py) via importlib spec_from_file_location
-(Block-7 precedent in test_jobserver_balancer.sh:540-558).
+(the load-by-path idiom tests/infra/test_jobserver_balancer_units.py uses).
 """
 
 import argparse

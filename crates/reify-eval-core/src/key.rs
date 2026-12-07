@@ -1,7 +1,8 @@
 //! Where a result is filed (contract 5.1): the recipe's key, then one step
 //! per read request, over its items and the contents they read, in order.
 //! A request of several items is one step; a child item enters with its
-//! step and declaration.
+//! step and declaration. A step through a view also covers whether each
+//! item depended on that view's own substitution, which its body is told.
 
 use std::sync::Arc;
 
@@ -29,12 +30,14 @@ impl Key {
 
     /// The key one read request through a view further on: under
     /// `substitution`, each ref with the content of the outcome supposed
-    /// there, `wanted` read `contents`.
+    /// there, `wanted` read `contents`, each item flagged as `depended`
+    /// says it depended on that substitution or not.
     pub fn through_view(
         self,
         substitution: &Substitution,
         wanted: &[Wanted],
         contents: &[Content],
+        depended: &[bool],
     ) -> Self {
         let mut encoder = Encoder::new("key.read_through_view");
         encoder
@@ -43,7 +46,7 @@ impl Key {
                 r.encode(encoder);
                 encoder.hash(Content::of_supposed(supposed).hash());
             });
-        read(&mut encoder, wanted, contents);
+        read_viewed(&mut encoder, wanted, contents, depended);
         Self(encoder.finish())
     }
 
@@ -62,9 +65,33 @@ impl Key {
 
 /// Hashes the items of a read request, each with the content it read.
 fn read(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content]) {
+    assert_eq!(
+        wanted.len(),
+        contents.len(),
+        "each item of a read request read one content, or the key would leave some out"
+    );
     encoder.sequence(wanted.iter().zip(contents), |encoder, (item, content)| {
         item.encode(encoder);
         encoder.hash(content.hash());
+    });
+}
+
+/// Hashes the items of a read request through a view, each with the
+/// content it read and whether it depended on the view's own substitution.
+fn read_viewed(encoder: &mut Encoder, wanted: &[Wanted], contents: &[Content], depended: &[bool]) {
+    assert!(
+        contents.len() == wanted.len() && depended.len() == wanted.len(),
+        "each item of a read request through a view read one content and has one dependence \
+         flag, or the key would leave some out: {} items, {} contents, {} flags",
+        wanted.len(),
+        contents.len(),
+        depended.len(),
+    );
+    let items = wanted.iter().zip(contents).zip(depended);
+    encoder.sequence(items, |encoder, ((item, content), depended)| {
+        item.encode(encoder);
+        encoder.hash(content.hash());
+        encoder.tag(if *depended { "depended" } else { "independent" });
     });
 }
 
@@ -103,7 +130,8 @@ impl Chain {
     }
 
     /// Records that the body read `contents` for `wanted` through a view
-    /// supposing `substitution`. No lookup follows such a step, so it is
+    /// supposing `substitution`, each item depended on that substitution
+    /// or not as `depended` says. No lookup follows such a step, so it is
     /// not among the keys passed through: the key where the first was made
     /// is where the record of what the trials rested on is filed, and the
     /// key the chain ends at is the content of a result not hashed by value
@@ -113,9 +141,12 @@ impl Chain {
         substitution: &Substitution,
         wanted: &[Wanted],
         contents: &[Content],
+        depended: &[bool],
     ) {
         self.viewed_at.get_or_insert(self.key);
-        self.key = self.key.through_view(substitution, wanted, contents);
+        self.key = self
+            .key
+            .through_view(substitution, wanted, contents, depended);
     }
 
     pub fn key(&self) -> Key {

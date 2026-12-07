@@ -71,8 +71,8 @@ pub(crate) fn filed(
         store.file(chain, result);
         Views::NoneOpened
     } else if chain.has_read_through_view() {
-        let recorded =
-            recording.finish(place.path, declaration.content(), place.limits, place.paths);
+        let declared = declaration.content();
+        let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         Views::Opened(recorded.map(|(rested_on, outside)| {
             store.file_rested_on(chain, rested_on, result, place.alternatives);
             outside

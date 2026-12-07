@@ -19,6 +19,9 @@ pub use cancellation::CancellationHandle;
 mod dispatch;
 pub use dispatch::{ComputeFn, ComputeOutcome, DispatchError, StructuredComputeDetail};
 
+mod fea_detail;
+pub use fea_detail::{ElementId, FeaDetail, RigidBodyMode};
+
 mod realization;
 pub use realization::{RealizationReadHandle, RealizedContent};
 

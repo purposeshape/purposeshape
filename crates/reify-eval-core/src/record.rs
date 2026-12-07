@@ -81,13 +81,23 @@ impl Answers {
         self.reads
             .iter()
             .zip(&self.contents)
-            .zip(&self.dependence)
-            .map(|(((read, through), content), dependence)| ItemRead {
+            .zip(self.depended())
+            .map(|(((read, through), content), depended)| ItemRead {
                 read: read.as_ref(),
                 content: *content,
-                depended: dependence.is_own(self.level),
+                depended,
                 through,
             })
+    }
+
+    /// Whether each item's answer depended on the substitution of the
+    /// state that answered it, in order: for a read through a view, that
+    /// view's own.
+    pub fn depended(&self) -> impl Iterator<Item = bool> + '_ {
+        let level = self.level;
+        self.dependence
+            .iter()
+            .map(move |dependence| dependence.is_own(level))
     }
 
     /// The places the items read, in order, each with the content read
@@ -152,14 +162,11 @@ impl Answers {
     /// What each item read gave, as a read through a view reports it:
     /// whether it depended on that view's own substitution.
     pub fn into_viewed(self) -> Vec<Viewed<Erased>> {
-        let level = self.level;
-        let viewed = |(outcome, dependence): (_, Dependence)| Viewed {
-            outcome,
-            depended: dependence.is_own(level),
-        };
+        let depended: Vec<_> = self.depended().collect();
+        let viewed = |(outcome, depended)| Viewed { outcome, depended };
         self.outcomes
             .into_iter()
-            .zip(self.dependence)
+            .zip(depended)
             .map(viewed)
             .collect()
     }
