@@ -514,6 +514,48 @@ mod tests {
         );
     }
 
+    /// The `.ri` spelling of an inertia is `diag([…])` / `matrix([[…]])`, which
+    /// evaluate to a nested `Value::Tensor` of `Value::Tensor` rows. Built
+    /// through the real builtins so the test pins that runtime shape.
+    #[test]
+    fn read_inertia_reads_the_tensor_that_matrix_and_diag_build() {
+        let list = |cells: Vec<Value>| Value::List(cells);
+        let matrix_of = |rows: &[&[f64]], cell: fn(f64) -> Value| {
+            let rows = rows
+                .iter()
+                .map(|row| list(row.iter().map(|&x| cell(x)).collect()))
+                .collect();
+            crate::eval_builtin("matrix", &[list(rows)])
+        };
+        let read = |v: &Value| MassProperties::read_inertia(v);
+
+        let diag = crate::eval_builtin("diag", &[list(vec![moi(1.0), moi(2.0), moi(3.0)])]);
+        assert_eq!(
+            read(&diag),
+            Ok(Some([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]])),
+            "diag([…]) of MOMENT_OF_INERTIA cells"
+        );
+
+        let asymmetric: Vec<&[f64]> = ASYMMETRIC_INERTIA.iter().map(|r| &r[..]).collect();
+        assert_eq!(
+            read(&matrix_of(&asymmetric, moi)),
+            Ok(Some(ASYMMETRIC_INERTIA)),
+            "a 3×3 matrix([[…]]) reads back cell for cell"
+        );
+
+        assert_eq!(
+            read(&matrix_of(&[&[1.0, 0.0], &[0.0, 1.0]], moi)),
+            Ok(None),
+            "a 2×2 matrix([[…]]) is shape-malformed"
+        );
+
+        let identity: [&[f64]; 3] = [&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0], &[0.0, 0.0, 1.0]];
+        assert!(
+            read(&matrix_of(&identity, Value::length)).is_err(),
+            "a 3×3 matrix([[…]]) of LENGTH cells is refused"
+        );
+    }
+
     /// `sample()`'s instance with `name` overwritten by `value`.
     fn sample_with(name: &str, value: Value) -> Value {
         let mut data = instance_data(&sample().to_value()).clone();
