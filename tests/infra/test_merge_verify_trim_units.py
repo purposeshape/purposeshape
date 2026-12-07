@@ -87,22 +87,45 @@ def read_unit(path):
     return parser
 
 
+def list_directive(unit, section, key):
+    """The entries a list directive such as Environment= or ExecStart= holds
+    after every `key` line of `section` applies in file order, an empty
+    assignment resetting the list. read_unit's configparser keeps only the
+    last line of a repeated key, so it cannot represent these."""
+    entries, current = [], None
+    for line in Path(unit).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            continue
+        name, separator, value = line.partition("=")
+        if current == section and separator and name.strip() == key:
+            value = value.strip()
+            entries = entries + [value] if value else []
+    return entries
+
+
 VARIABLE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-def resolved_exec_start(home, drop_in_environment=None):
+def resolved_exec_start(home, drop_in_environment=None, unit=SERVICE):
     """The service's ExecStart argv as a systemd --user manager runs it for a
     user whose home is `home`. Environment= values get %h expanded; the
     drop-in's assignments apply after them, as systemd parses a drop-in after
     the unit; then each ExecStart word gets %h expanded and every ${NAME}
     replaced by its value in effect ('' if unset), staying one argument."""
-    service = read_unit(SERVICE)["Service"]
-    assignments = [token.split("=", 1) for token in shlex.split(service.get("Environment", ""))]
+    assignments = [token.split("=", 1)
+                   for line in list_directive(unit, "Service", "Environment")
+                   for token in shlex.split(line)]
     assignments += list((drop_in_environment or {}).items())
     environment = {name: value.replace("%h", home) for name, value in assignments}
+    commands = list_directive(unit, "Service", "ExecStart")
+    if len(commands) != 1:
+        raise AssertionError(f"the model resolves exactly one ExecStart= command; "
+                             f"{unit} has {len(commands)}")
     return [VARIABLE_REFERENCE.sub(lambda ref: environment.get(ref.group(1), ""),
                                    word.replace("%h", home))
-            for word in shlex.split(service["ExecStart"])]
+            for word in shlex.split(commands[0])]
 
 
 def merge_verify_paths(base):
@@ -122,6 +145,34 @@ def parse_prune_argv(argv):
         else:
             positionals.append(arg)
     return flags, positionals
+
+
+class ExecStartModel(unittest.TestCase):
+    """resolved_exec_start against synthetic units: the systemd list semantics
+    a later edit of the real unit may come to rely on."""
+
+    def resolve(self, service_section):
+        tmp = tempfile.TemporaryDirectory(prefix="test-exec-start-model-")
+        self.addCleanup(tmp.cleanup)
+        unit = Path(tmp.name) / SERVICE_NAME
+        unit.write_text(f"[Unit]\nDescription=model probe\n\n[Service]\n{service_section}",
+                        encoding="utf-8")
+        return resolved_exec_start("/home/u", unit=unit)
+
+    def test_every_environment_line_applies_in_order_and_an_empty_one_resets_the_list(self):
+        argv = self.resolve(
+            "Environment=STALE=1\n"
+            "Environment=\n"
+            'Environment="REIFY_WORKTREE_BASE=%h/src/reify/.worktrees" RUST_LOG=info\n'
+            "Environment=RUST_LOG=debug\n"
+            "ExecStart=%h/bin/probe ${REIFY_WORKTREE_BASE}/x ${STALE}/y ${RUST_LOG}\n")
+
+        self.assertEqual(argv, ["/home/u/bin/probe", "/home/u/src/reify/.worktrees/x", "/y",
+                                "debug"])
+
+    def test_a_second_exec_start_command_is_beyond_the_model(self):
+        with self.assertRaisesRegex(AssertionError, "exactly one ExecStart= command"):
+            self.resolve("ExecStart=/bin/true\nExecStart=/bin/false\n")
 
 
 class DeployContract(unittest.TestCase):
