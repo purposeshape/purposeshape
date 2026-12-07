@@ -178,26 +178,21 @@ mod tests {
     }
 
     #[test]
-    fn a_module_declared_out_of_line_inside_a_test_item_is_reported_as_defective() {
+    fn a_module_declared_out_of_line_inside_a_test_item_is_no_per_file_defect() {
         let defect_of = |text: &str| lex_defect(&lex(text));
-        // Each module follows a one-line `fn before() {}`; the number is the line of its `mod`.
         let out_of_line_modules = [
-            ("#[cfg(test)]\nmod tests;", 3),
-            ("#[cfg(test)] mod tests;", 2),
-            ("#[cfg(test)]\npub(crate) mod tests;", 3),
-            ("#[cfg(test)]\n#[path = \"other.rs\"]\nmod tests;", 4),
-            ("#[cfg(test)]\n/// documented\nmod tests;", 4),
-            ("#[allow(dead_code)] #[cfg(test)] mod tests;", 2),
-            ("mod outer {\n    #[cfg(test)]\n    mod tests;\n}", 4),
-            ("#[cfg(test)]\nmod tests {\n    mod nested;\n}", 4),
+            "#[cfg(test)]\nmod tests;",
+            "#[cfg(test)] mod tests;",
+            "#[cfg(test)]\npub(crate) mod tests;",
+            "#[cfg(test)]\n#[path = \"other.rs\"]\nmod tests;",
+            "#[cfg(test)]\n/// documented\nmod tests;",
+            "#[allow(dead_code)] #[cfg(test)] mod tests;",
+            "mod outer {\n    #[cfg(test)]\n    mod tests;\n}",
+            "#[cfg(test)]\nmod tests {\n    mod nested;\n}",
         ];
-        for (module, mod_line) in out_of_line_modules {
+        for module in out_of_line_modules {
             let text = format!("fn before() {{}}\n{module}");
-            assert_eq!(
-                defect_of(&text),
-                Some(LexDefect::OutOfLineTestModule { line: mod_line }),
-                "module: {module:?}"
-            );
+            assert_eq!(defect_of(&text), None, "module: {module:?}");
         }
         let followable = [
             "#[cfg(test)]\nmod tests {}",

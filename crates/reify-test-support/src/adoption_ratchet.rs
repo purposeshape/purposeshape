@@ -897,6 +897,78 @@ mod tests {
         }
     }
 
+    fn resolved_tree(files: &[(&str, &str)]) -> Vec<SourceFile> {
+        super::source::resolve_test_modules(
+            files
+                .iter()
+                .map(|&(path, text)| source_file(path, text))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_test_gated_file_is_test_code_to_a_production_row_and_counted_by_a_whole_file_row() {
+        let tree = resolved_tree(&[
+            ("src/a.rs", "fn prod() {}\n#[cfg(test)]\nmod tests;"),
+            ("src/a/tests.rs", PROBE_SEED),
+            ("tests/b.rs", ""),
+        ]);
+        let production =
+            Measure::Occurrences(Pattern::production("probe_copy(", &["src/"], PROBE_SEED));
+        let whole_file =
+            Measure::Occurrences(Pattern::whole_file("probe_copy(", &["src/"], PROBE_SEED));
+        assert_eq!(measure(&production, &tree).len(), 0);
+        assert_eq!(measure(&whole_file, &tree).len(), 1);
+        let rows = [
+            Ratchet {
+                name: "probe-production",
+                home: "the probe home",
+                baseline: 0,
+                measure: production,
+            },
+            Ratchet {
+                name: "probe-whole-file",
+                home: "the probe home",
+                baseline: 1,
+                measure: whole_file,
+            },
+        ];
+        assert_eq!(
+            crate_tree_failures(&rows, &tree, PROBE_HOST_FILE),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn crate_tree_failures_name_the_file_line_and_candidates_of_an_unresolved_test_module() {
+        let tree = resolved_tree(&[
+            ("src/a.rs", "fn prod() {}\n#[cfg(test)]\nmod tests;"),
+            (
+                "src/b.rs",
+                "#[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod tests;",
+            ),
+            ("src/elsewhere.rs", ""),
+            ("tests/c.rs", ""),
+        ]);
+        let failures = crate_tree_failures(&[probe_row(0)], &tree, PROBE_HOST_FILE);
+        let missing = failures
+            .iter()
+            .find(|line| line.starts_with("src/a.rs"))
+            .unwrap_or_else(|| panic!("no failure names src/a.rs:\n{}", failures.join("\n")));
+        for fragment in ["line: 3", "\"src/a/tests.rs\"", "\"src/a/tests/mod.rs\""] {
+            assert!(missing.contains(fragment), "{fragment:?} missing from {missing}");
+        }
+        let path_attribute = failures
+            .iter()
+            .find(|line| line.starts_with("src/b.rs"))
+            .unwrap_or_else(|| panic!("no failure names src/b.rs:\n{}", failures.join("\n")));
+        assert!(
+            path_attribute.contains("PathAttribute { line: 3 }"),
+            "{path_attribute}"
+        );
+        assert_eq!(failures.len(), 2, "\n{}", failures.join("\n"));
+    }
+
     #[test]
     fn host_problems_accept_this_file_and_name_a_path_in_crate_that_is_not_the_host_file() {
         let this_file = Host {
