@@ -234,7 +234,7 @@ namespace {
 /// POSTcondition it checks on the result — as opposed to a failure raised
 /// from inside OCCT.
 ///
-/// `wrap_occt_call` gives these their own catch arm so they surface as
+/// `wrap_occt_call` envelopes these as Contract faults, rendered
 /// "<op>: <message>" — the "OCCT <op>: unexpected: …" framing is reserved for
 /// genuine OCCT-originated or otherwise unforeseen exceptions, and labelling a
 /// well-understood contract violation that way misattributes it.
@@ -246,16 +246,47 @@ struct ContractViolation : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-/// Call `fn()` inside the standard 4-arm OCCT exception guard.
+/// A fault `wrap_occt_call` has already enveloped. An enclosing wrap rethrows
+/// it unchanged, so the innermost op's envelope is the one that crosses.
+struct FfiFaultError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+/// Throw the fault envelope: one `FfiFaultTag` byte, then the fault's text —
+/// "<op>: <detail>" for Contract, "OCCT <op>: <detail>" otherwise.
+[[noreturn]] static void throw_fault(FfiFaultTag tag, const char* op, const std::string& detail) {
+    std::string what(1, static_cast<char>(tag));
+    if (tag != FfiFaultTag::Contract) {
+        what += "OCCT ";
+    }
+    what += op;
+    what += ": ";
+    what += detail;
+    throw FfiFaultError(what);
+}
+
+/// A Standard_Failure's message, or its type name when it carries none.
+static std::string standard_failure_detail(const Standard_Failure& e) {
+    const char* message = e.GetMessageString();
+    if (message != nullptr && *message != '\0') {
+        return message;
+    }
+    return std::string(e.DynamicType()->Name()) + " (no message)";
+}
+
+/// Call `fn()` inside the standard OCCT exception guard, the one encoder of
+/// the fault envelope (decoded by `src/ffi_fault.rs`).
 ///
 /// Catch arms:
-///   - Standard_Failure   → "OCCT <name>: <GetMessageString()>"
-///   - ContractViolation  → "<name>: <what()>"   (Reify-authored diagnostic)
-///   - std::exception     → "OCCT <name>: unexpected: <what()>"
-///   - catch-all          → "OCCT <name>: unknown C++ exception"
+///   - FfiFaultError      → rethrown unchanged (a nested wrap's envelope)
+///   - Standard_Failure   → Native:   "OCCT <name>: <message or type name>"
+///   - ContractViolation  → Contract: "<name>: <what()>"
+///   - std::exception     → Internal: "OCCT <name>: unexpected: <what()>"
+///   - catch-all          → Internal: "OCCT <name>: unknown C++ exception"
 ///
-/// The ContractViolation arm must precede the std::exception arm — it derives
-/// from std::runtime_error, so the broader arm would otherwise shadow it.
+/// The FfiFaultError and ContractViolation arms must precede the
+/// std::exception arm — both derive from std::runtime_error, so the broader
+/// arm would otherwise shadow them.
 ///
 /// Return type is deduced from `fn()` via `decltype`, so this helper works
 /// uniformly across all wrapper return types (double, Point3, BBox,
@@ -265,14 +296,16 @@ template <typename F>
 auto wrap_occt_call(const char* name, F&& fn) -> decltype(fn()) {
     try {
         return fn();
+    } catch (FfiFaultError const&) {
+        throw;
     } catch (Standard_Failure const& e) {
-        throw std::runtime_error(std::string("OCCT ") + name + ": " + e.GetMessageString());
+        throw_fault(FfiFaultTag::Native, name, standard_failure_detail(e));
     } catch (ContractViolation const& e) {
-        throw std::runtime_error(std::string(name) + ": " + e.what());
+        throw_fault(FfiFaultTag::Contract, name, e.what());
     } catch (std::exception const& e) {
-        throw std::runtime_error(std::string("OCCT ") + name + ": unexpected: " + e.what());
+        throw_fault(FfiFaultTag::Internal, name, std::string("unexpected: ") + e.what());
     } catch (...) {
-        throw std::runtime_error(std::string("OCCT ") + name + ": unknown C++ exception");
+        throw_fault(FfiFaultTag::Internal, name, "unknown C++ exception");
     }
 }
 

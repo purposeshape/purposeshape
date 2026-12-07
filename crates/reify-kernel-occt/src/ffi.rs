@@ -184,6 +184,17 @@ pub mod ffi {
         AngleModeDeg,
     }
 
+    /// The first byte of a fault `wrap_occt_call` envelopes: which class it
+    /// caught. The one definition of the wire tags, read by the C++ encoder
+    /// through the generated header and by `crate::ffi_fault`'s decoder. ASCII
+    /// SOH/STX/ETX: valid UTF-8, and never the first byte of a natural message.
+    #[repr(u8)]
+    enum FfiFaultTag {
+        Contract = 1,
+        Native = 2,
+        Internal = 3,
+    }
+
     /// Which fault `raise_fault_for_test` throws, so each arm of the fault
     /// envelope (decoded by `crate::ffi_fault`) is driven by a real C++ throw.
     #[derive(Debug)]
