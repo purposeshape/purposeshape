@@ -32,6 +32,7 @@ use super::seen::Seen;
 use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
 };
+use super::unfinished_shapes::{self, LiveThere};
 use crate::probe::{Log, Probe};
 use crate::toy;
 
@@ -214,11 +215,12 @@ impl Opened {
 
 /// What a request that inherited took over: the snapshot its own was
 /// edited from, and the paths told to the live requests there by the time
-/// it was opened.
+/// it was opened; and the shapes of unfinished work there it reached.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
     kept: Vec<ModelPath>,
+    unfinished: BTreeSet<Shape>,
 }
 
 /// A solve answer the session checked.
@@ -451,9 +453,14 @@ impl Session {
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());
         let solve_runs_at_first_open = *self.opened_on.entry(snapshot.id()).or_insert(solve_runs);
-        let inheriting = first_on_snapshot.then(|| self.inheriting(on)).flatten();
-        if inheriting.is_some() {
+        let inheriting = first_on_snapshot
+            .then(|| self.inheriting(on, paths))
+            .flatten();
+        if let Some(inheriting) = &inheriting {
             self.reach.reached(Shape::Inherited);
+            for shape in &inheriting.unfinished {
+                self.reach.reached(*shape);
+            }
         }
         let handle = self.core.evaluate(
             &snapshot,
@@ -479,14 +486,14 @@ impl Session {
         id
     }
 
-    /// What the first request on snapshot `on` inherits, read from the
-    /// session's own record: from the snapshot it was edited from, when a
-    /// live request is on that one, answered in full or not, and the two
-    /// hold equal limit settings. It takes over the paths told by then to
-    /// the live requests there: a demand not yet answered keeps nothing.
-    /// These are exactly the inheritances the core makes, its source's
-    /// own confirmation ended or not.
-    fn inheriting(&self, on: usize) -> Option<Inheriting> {
+    /// What the first request on snapshot `on`, demanding `paths`,
+    /// inherits, read from the session's own record: from the snapshot it
+    /// was edited from, when a live request is on that one, answered in
+    /// full or not, and the two hold equal limit settings. It takes over
+    /// the paths told by then to the live requests there: a demand not yet
+    /// answered keeps nothing. These are exactly the inheritances the core
+    /// makes, its source's own confirmation ended or not.
+    fn inheriting(&self, on: usize, paths: &[ModelPath]) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();
         let live: Vec<&Opened> = self
@@ -508,9 +515,15 @@ impl Session {
             let told = opened.told.iter();
             told.map(|path| opened.demanded[path].clone())
         });
+        let there = live.iter().map(|opened| LiveThere {
+            demanded: &opened.demanded,
+            told: &opened.told,
+            inherited: opened.inheriting.is_some(),
+        });
         inherits.then(|| Inheriting {
             from,
             kept: kept.collect(),
+            unfinished: unfinished_shapes::shapes(there, paths, from + 1 == on),
         })
     }
 

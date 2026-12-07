@@ -45,7 +45,10 @@
 //! what the first did, so the new snapshot inherits what the first request
 //! keeps (contract 4.4); its edit flips the toggled child's flag. The
 //! triple is drawn after every other event, so the drawn events are those
-//! of the same features with inherit off. With probe on, every case also
+//! of the same features with inherit off. With unfinished on as well, the
+//! triple is followed by the unfinished chain (`unfinished`), drawn after
+//! it, so that a snapshot inherits from one whose demand is unanswered and
+//! whose own inheritance may be unconfirmed. With probe on, every case also
 //! declares, under a root of its own, a probe whose reads reach each kind
 //! of dependence flag (`probe_draws`); demands and edits, the inheriting
 //! triple's included, may reach it. It draws from a stream of its own and
@@ -79,6 +82,9 @@ pub const GATE_EVENTS: usize = 16;
 /// How many host events the inheriting triple adds after the drawn ones,
 /// besides the edit a trailing Drive is owed.
 pub const INHERITING_EVENTS: usize = 3;
+
+/// How many host events the unfinished chain adds, at the least.
+pub const UNFINISHED_EVENTS: usize = 4;
 
 /// The case G0 runs for `seed`: every feature, and `GATE_EVENTS` drawn
 /// host events.
@@ -121,6 +127,8 @@ pub struct Features {
     pub toggled_child: bool,
     /// The inheriting triple after the drawn events.
     pub inherit: bool,
+    /// The unfinished chain after the inheriting triple.
+    pub unfinished: bool,
     /// The probe root, whose probe's reads reach each kind of flag.
     pub probe: bool,
 }
@@ -142,6 +150,7 @@ impl Features {
             nested: false,
             toggled_child: false,
             inherit: false,
+            unfinished: false,
             probe: false,
         }
     }
@@ -159,6 +168,7 @@ impl Features {
             nested: true,
             toggled_child: true,
             inherit: true,
+            unfinished: true,
             probe: true,
             ..Self::structure()
         }
@@ -179,6 +189,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         calls: Vec::new(),
         call_steps: BTreeMap::new(),
         paths: Vec::new(),
+        kernel_paths: Vec::new(),
         named: 0,
         solve: SolveDraws::new(seed, features.cycles, features.call),
         nested: NestedDraws::new(seed, features.cycles),
@@ -291,6 +302,8 @@ struct Generator {
     call_steps: BTreeMap<ModelPath, Vec<Step>>,
     /// Every path the design has declared, and a few it never declares.
     paths: Vec<ModelPath>,
+    /// The paths of the members drawn on the kernel.
+    kernel_paths: Vec<ModelPath>,
     named: usize,
     /// The solve feature's draws, from a stream of their own.
     solve: SolveDraws,
@@ -422,6 +435,7 @@ impl Generator {
         }
         match *self.rng.choose(&kinds) {
             ToyKind::Cell if self.features.kernel && self.rng.chance(1, 3) => {
+                self.kernel_paths.push(at);
                 self.on_kernel(earlier)
             }
             ToyKind::Cell => self.member_cell(&at, level, earlier, needed),
@@ -850,15 +864,23 @@ impl Generator {
             push(&mut snapshots, &mut events, event);
         }
         if self.features.inherit {
-            if let Some(&HostEvent::Drive { on, .. }) = events.last() {
-                let owed = self.edit(on, &snapshots[on]);
-                push(&mut snapshots, &mut events, owed);
-            }
+            self.owed_edit(&mut snapshots, &mut events);
             for event in self.inheriting(&snapshots) {
                 push(&mut snapshots, &mut events, event);
             }
+            if self.features.unfinished {
+                self.unfinished(&mut snapshots, &mut events);
+            }
         }
         events
+    }
+
+    /// The edit from its snapshot that a trailing Drive is owed.
+    fn owed_edit(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        if let Some(&HostEvent::Drive { on, .. }) = events.last() {
+            let owed = self.edit(on, &snapshots[on]);
+            push(snapshots, events, owed);
+        }
     }
 
     /// The inheriting triple, after the events that made `snapshots`: an
@@ -929,6 +951,51 @@ impl Generator {
             then: Then::Leave,
         };
         [earlier, HostEvent::Edit { from: on, changes }, later]
+    }
+
+    /// The unfinished chain, after the triple and the edit its Drive is
+    /// owed: an Edit from X, the triple's first snapshot, of inputs its live
+    /// Evaluate reads, making Z; a Drive left live on Z, inheriting from X,
+    /// of that Evaluate's paths and a kernel path, if any; at times a drawn
+    /// Edit from Z; an Edit from Z of inputs the Drive reads; and on it an
+    /// Evaluate of the Drive's paths, at times more, inheriting from Z while
+    /// Z's own inheriting request is unfinished (contract 4.4).
+    fn unfinished(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        let at = events.len() - INHERITING_EVENTS;
+        let HostEvent::Evaluate { on: x, paths, .. } = events[at].clone() else {
+            unreachable!("the inheriting triple opens with an Evaluate")
+        };
+        self.owed_edit(snapshots, events);
+        let changes = self.read_changes(&snapshots[x], &mut unlimited(&snapshots[x]), &paths);
+        push(snapshots, events, HostEvent::Edit { from: x, changes });
+        let (z, mut paths) = (snapshots.len() - 1, paths);
+        if !self.kernel_paths.is_empty() {
+            paths.push(self.rng.choose(&self.kernel_paths).clone());
+        }
+        let drive = HostEvent::Drive {
+            on: z,
+            paths: paths.clone(),
+            turns: self.rng.below(3) as u8,
+            then: Then::Leave,
+        };
+        push(snapshots, events, drive);
+        if self.rng.chance(1, 2) {
+            let drawn = self.edit(z, &snapshots[z]);
+            push(snapshots, events, drawn);
+        }
+        let changes = self.read_changes(&snapshots[z], &mut unlimited(&snapshots[z]), &paths);
+        push(snapshots, events, HostEvent::Edit { from: z, changes });
+        if self.rng.chance(1, 2) {
+            paths.extend(self.demand());
+        }
+        paths.extend(self.solve.instance_demand());
+        let evaluate = HostEvent::Evaluate {
+            on: snapshots.len() - 1,
+            paths,
+            budget: None,
+            then: *self.rng.choose(&[Then::Leave, Then::End]),
+        };
+        push(snapshots, events, evaluate);
     }
 
     /// At times, the removal of an input outside the solve feature's that
@@ -1239,8 +1306,8 @@ mod tests {
     use super::super::reference::{Reference, first_invalid};
     use super::super::trials_rested_on::at_sibling_instances;
     use super::{
-        BLOCKED_PAIR_ZERO, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS, gate_case,
-        gate_cases, generate, is_group_step, is_instances_root,
+        BLOCKED_PAIR_ZERO, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS, UNFINISHED_EVENTS,
+        gate_case, gate_cases, generate, is_group_step, is_instances_root,
     };
 
     /// Every input value a case sets, initially or by an edit.
@@ -1289,9 +1356,9 @@ mod tests {
     #[test]
     fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
         for (seed, case) in gate_cases() {
-            let tail = GATE_EVENTS + INHERITING_EVENTS;
+            let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS;
             assert!(
-                (tail..=tail + 1).contains(&case.events.len()),
+                (tail..=tail + 3).contains(&case.events.len()),
                 "seed {seed}: {} events",
                 case.events.len()
             );
@@ -1333,6 +1400,7 @@ mod tests {
             nested: true,
             toggled_child: true,
             inherit: true,
+            unfinished: true,
             probe: true,
         };
         assert_eq!(Features::every(), every);
@@ -1343,6 +1411,7 @@ mod tests {
         assert!(!Features::structure().solve);
         assert!(!Features::structure().toggled_child);
         assert!(!Features::structure().inherit);
+        assert!(!Features::structure().unfinished);
         assert!(!Features::structure().probe);
         for seed in GATE_SEEDS {
             let case = generate(seed, every, GATE_EVENTS);
@@ -1381,6 +1450,7 @@ mod tests {
             nested: false,
             toggled_child: false,
             inherit: false,
+            unfinished: false,
             probe: false,
         };
         let every = Features::every();
@@ -1448,21 +1518,27 @@ mod tests {
         }
     }
 
-    /// With inherit off a case is the gate's without what follows its
-    /// drawn events: the feature draws nothing until they are drawn.
-    /// With it on, those that follow are the inheriting triple, after the
-    /// edit a trailing Drive is owed.
+    /// With inherit off a case is the gate's without what follows its drawn
+    /// events, and with unfinished off, without its unfinished chain: each
+    /// draws nothing until the events before it are drawn. The triple
+    /// follows the drawn events, after the edit a trailing Drive is owed.
     #[test]
-    fn with_inherit_off_a_case_is_the_gate_case_without_its_inheriting_triple() {
+    fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws() {
         let inherit_off = Features {
             inherit: false,
+            ..Features::every()
+        };
+        let unfinished_off = Features {
+            unfinished: false,
             ..Features::every()
         };
         for (seed, case) in gate_cases() {
             let drawn = generate(seed, inherit_off, GATE_EVENTS);
             assert_eq!(drawn.inputs, case.inputs, "seed {seed}");
             assert_eq!(drawn.events, case.events[..GATE_EVENTS], "seed {seed}");
-            let triple = &case.events[case.events.len() - INHERITING_EVENTS..];
+            let triple_last = generate(seed, unfinished_off, GATE_EVENTS).events;
+            assert_eq!(triple_last, case.events[..triple_last.len()], "seed {seed}");
+            let triple = &triple_last[triple_last.len() - INHERITING_EVENTS..];
             let (kept_on, edit) = match triple {
                 [
                     HostEvent::Evaluate {
@@ -1852,7 +1928,7 @@ mod tests {
         let (mut drawn_divisors, mut blocked_pairs) = (0, 0);
         let (mut edits_off_latest, mut evaluations_off_latest) = (0, 0);
         let (mut zero_left, mut zero_ended) = (0, 0);
-        let mut budgeted = 0;
+        let (mut budgeted, mut unfinished_chains) = (0, 0);
         for (_, case) in gate_cases() {
             budgeted += budgets(&case).filter(Option::is_some).count();
             for decl in decls(&case) {
@@ -1874,12 +1950,13 @@ mod tests {
                     .filter(|bind| matches!(bind, Bind::Passed(_)))
                     .count();
             }
-            let mut latest = 0;
+            let (mut latest, mut made_from) = (0, vec![None]);
             for event in &case.events {
                 match event {
                     HostEvent::Edit { from, .. } => {
                         edits_off_latest += usize::from(*from != latest);
                         latest += 1;
+                        made_from.push(Some(*from));
                     }
                     HostEvent::Evaluate { on, .. } => {
                         evaluations_off_latest += usize::from(*on != latest)
@@ -1896,6 +1973,14 @@ mod tests {
                     } => zero_ended += 1,
                     HostEvent::Drive { .. } => {}
                 }
+            }
+            if let Some(HostEvent::Evaluate { on, .. }) = case.events.last() {
+                let from = made_from[*on];
+                let left_live = |event: &HostEvent| {
+                    matches!(event, HostEvent::Drive { on: driven, then: Then::Leave, .. }
+                        if Some(*driven) == from)
+                };
+                unfinished_chains += usize::from(case.events.iter().any(left_live));
             }
         }
         let all = [
@@ -1925,6 +2010,7 @@ mod tests {
             ("drives of no turns left live", zero_left),
             ("drives of no turns ended", zero_ended),
             ("evaluations with a budget", budgeted),
+            ("unfinished chains", unfinished_chains),
         ];
         for (shape, count) in counts {
             assert!(count > 0, "the gate cases hold no {shape}");
