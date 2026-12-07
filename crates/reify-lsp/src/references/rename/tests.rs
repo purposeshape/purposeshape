@@ -946,12 +946,16 @@ structure S {
         parsed.errors
     );
     let port_has_guard = parsed.declarations.iter().any(|decl| match decl {
-        reify_ast::Declaration::Structure(s) => s.members.iter().any(|m| {
-            matches!(m, reify_ast::MemberDecl::Port(p) if p.name == "a" && p.where_clause.is_some())
+        reify_ast::Declaration::Structure(s) => s.members.iter().any(|m| match m {
+            reify_ast::MemberDecl::Port(p) => p.where_clause.is_some(),
+            _ => false,
         }),
         _ => false,
     });
-    assert!(port_has_guard, "fixture must lower the port's `where` guard");
+    assert!(
+        port_has_guard,
+        "fixture must lower the port's `where` guard"
+    );
 
     let segment_off = source.find("h.diameter").expect("h.diameter present") + 2;
     let segment_pos = offset_to_position(source, segment_off as u32);
@@ -985,7 +989,9 @@ structure S {
         "fixture must lower the derived override the refusal scans"
     );
 
-    let segment_off = source.find("unit_a.diameter").expect("unit_a.diameter present")
+    let segment_off = source
+        .find("unit_a.diameter")
+        .expect("unit_a.diameter present")
         + "unit_a.".len();
     let segment_pos = offset_to_position(source, segment_off as u32);
     assert_all_producers_refuse(
@@ -993,5 +999,101 @@ structure S {
         &parsed,
         segment_pos,
         "inside a derived sub's override value",
+    );
+}
+
+// --- task #9324 step-3: rename and references reach a derived sub's prototype
+// and its transform operand ---
+
+const DERIVED_SUB_SOURCE: &str = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let fold_plane = plane_yz
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across fold_plane { }
+}";
+
+fn parse_derived_sub_fixture() -> ParsedModule {
+    let parsed = reify_syntax::parse(DERIVED_SUB_SOURCE, ModulePath::single("derived"));
+    assert!(
+        parsed.errors.is_empty(),
+        "derived-sub fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    assert!(
+        find_sub(&parsed, "unit_b").derivation.is_some(),
+        "fixture must lower a derivation"
+    );
+    parsed
+}
+
+/// Rename the binding whose token starts at byte `at` to `new_name`, apply the
+/// edits, and assert the edited buffer re-parses clean (Invariant 5).
+fn renamed_buffer(source: &str, parsed: &ParsedModule, at: usize, new_name: &str) -> String {
+    let uri = Url::parse("file:///derived.ri").unwrap();
+    let edits = compute_rename(
+        source,
+        parsed,
+        &uri,
+        offset_to_position(source, at as u32),
+        new_name,
+    )
+    .expect("rename yields a WorkspaceEdit")
+    .changes
+    .expect("changes present")
+    .remove(&uri)
+    .expect("edits for uri");
+    let buffer = apply_edits(source, &edits);
+    let reparsed = reify_syntax::parse(&buffer, ModulePath::single("derived"));
+    assert!(
+        reparsed.errors.is_empty(),
+        "renamed buffer must re-parse with no errors: {:?}\n--- buffer ---\n{buffer}",
+        reparsed.errors
+    );
+    buffer
+}
+
+#[test]
+fn compute_rename_of_a_prototype_sub_edits_the_derivation_prototype() {
+    let source = DERIVED_SUB_SOURCE;
+    let parsed = parse_derived_sub_fixture();
+    let decl_at = source.find("sub unit_a").expect("sub unit_a present") + "sub ".len();
+
+    assert_eq!(
+        renamed_buffer(source, &parsed, decl_at, "unit_a2"),
+        source.replace("unit_a", "unit_a2"),
+        "renaming `sub unit_a` must also rename the `mirror of unit_a` prototype"
+    );
+
+    let prototype_at = source.find("of unit_a").expect("prototype present") + "of ".len();
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, prototype_at as u32),
+        false,
+    )
+    .expect("a cursor on the prototype resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Sub);
+    assert_eq!(refset.declaration, span_of(decl_at, "unit_a"));
+    assert!(
+        refset.references.contains(&span_of(prototype_at, "unit_a")),
+        "the prototype is a use of `sub unit_a`: {:?}",
+        refset.references
+    );
+}
+
+#[test]
+fn compute_rename_of_a_mirror_plane_let_edits_the_derivation_operand() {
+    let source = DERIVED_SUB_SOURCE;
+    let parsed = parse_derived_sub_fixture();
+    let decl_at = source
+        .find("let fold_plane")
+        .expect("let fold_plane present")
+        + "let ".len();
+
+    assert_eq!(
+        renamed_buffer(source, &parsed, decl_at, "hinge_plane"),
+        source.replace("fold_plane", "hinge_plane"),
+        "renaming `let fold_plane` must also rename the mirror plane operand"
     );
 }
