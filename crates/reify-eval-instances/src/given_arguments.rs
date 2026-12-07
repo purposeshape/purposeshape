@@ -1,0 +1,77 @@
+//! The arguments an instance's declarer gave it (PRD 5.4): written in its
+//! declarer's text, a sub's or a keyed entry's, or, for an instance made by
+//! an expression, the values it was made with (design 15.1, rule B). A root
+//! is given none. The verdict on the instance's arguments is given each
+//! parameter they give an argument, with the braces guard it is written
+//! under, which only a written argument has.
+
+use reify_core::PathName;
+
+use crate::declarations::Given;
+use crate::made_arguments::MadeArguments;
+use crate::written_arguments::{WrittenArgument, WrittenArguments};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GivenArguments<'a> {
+    Written(&'a WrittenArguments),
+    Made(&'a MadeArguments),
+}
+
+impl<'a> GivenArguments<'a> {
+    /// The arguments of an instance bound `written` and `made`; none where
+    /// it is bound neither.
+    ///
+    /// # Panics
+    ///
+    /// Where it is bound both: a declaration gives an instance one or the
+    /// other.
+    pub(crate) fn of(
+        written: Option<&'a WrittenArguments>,
+        made: Option<&'a MadeArguments>,
+    ) -> Option<Self> {
+        match (written, made) {
+            (Some(written), None) => Some(GivenArguments::Written(written)),
+            (None, Some(made)) => Some(GivenArguments::Made(made)),
+            (None, None) => None,
+            (Some(written), Some(made)) => panic!(
+                "an instance is given written arguments or made with arguments, never both: \
+                 {written:?} and {made:?}"
+            ),
+        }
+    }
+
+    /// The arguments its declarer wrote; none for one made with.
+    pub(crate) fn written(self) -> Option<&'a WrittenArguments> {
+        match self {
+            GivenArguments::Written(written) => Some(written),
+            GivenArguments::Made(_) => None,
+        }
+    }
+
+    /// Each parameter given an argument, with that argument's braces guard,
+    /// and whether the instance's table declares it, as `declared` says.
+    pub(crate) fn given(self, declared: impl Fn(&PathName) -> bool) -> Vec<Given> {
+        match self {
+            GivenArguments::Written(arguments) => arguments
+                .parameters()
+                .into_iter()
+                .map(|parameter| Given {
+                    argument_guard: match arguments.for_parameter(&parameter) {
+                        Some(WrittenArgument::Guarded { guard, .. }) => Some(guard.index),
+                        _ => None,
+                    },
+                    declared: declared(&parameter),
+                    parameter,
+                })
+                .collect(),
+            GivenArguments::Made(made) => made
+                .parameters()
+                .map(|parameter| Given {
+                    argument_guard: None,
+                    declared: declared(parameter),
+                    parameter: parameter.clone(),
+                })
+                .collect(),
+        }
+    }
+}

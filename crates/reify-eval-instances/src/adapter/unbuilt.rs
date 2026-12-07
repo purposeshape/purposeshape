@@ -2,36 +2,49 @@
 //! yet (`Unbuilt`). A cell that asks one answers this crate's failure under
 //! `no-kind-supplied`, naming it: never a default.
 //!
-//! Forms of the tree are found by one census before the first round: the
+//! Forms of the tree, and of the body of every function written in source
+//! the unit reaches, are found by one census before the first round: the
 //! evaluator has no hook for them, and some panic without engine context.
-//! The census is conservative: a form in an arm no round would take still
-//! counts. Reads are the reader's to find, when the walk asks for one, so a
-//! read in an untaken arm fails nothing (rule A).
+//! The census is conservative: a form in an arm no round would take, or in
+//! a function no round calls, still counts. Reads are the reader's to find,
+//! when the walk asks for one, so a read in an untaken arm fails nothing
+//! (rule A). A constructor call and a call of a function written in source
+//! are built (#10651). Inside a function body every state test is refused,
+//! `determined` included: no determinacy map is there, and `determined`
+//! would answer undefined rather than refuse.
 
 use std::ops::ControlFlow;
 
 use reify_core::Type;
-use reify_ir::{CompiledExpr, CompiledExprKind, DeterminacyPredicateKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind, Value};
 
 use crate::failure::Unbuilt;
 
-/// The first form of `tree`, in pre-order, that no kind evaluates yet.
-pub(crate) fn census(tree: &CompiledExpr) -> Option<Unbuilt> {
-    fn visit(node: &CompiledExpr) -> ControlFlow<Unbuilt> {
-        if let Some(unbuilt) = unbuilt_form(node) {
+/// The first form of `tree`, in pre-order, then of each of `functions`'
+/// parameter defaults, `let`s and result in turn, that no kind evaluates
+/// yet.
+pub(crate) fn census(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt> {
+    fn visit(node: &CompiledExpr, in_function: bool) -> ControlFlow<Unbuilt> {
+        if let Some(unbuilt) = unbuilt_form(node, in_function) {
             return ControlFlow::Break(unbuilt);
         }
-        node.try_for_each_child(&mut visit)
+        node.try_for_each_child(&mut |child| visit(child, in_function))
     }
-    match visit(tree) {
-        ControlFlow::Break(unbuilt) => Some(unbuilt),
-        ControlFlow::Continue(()) => None,
-    }
+    let bodies = functions.iter().flat_map(|function| {
+        let defaults = function.param_defaults.iter().flatten();
+        let lets = function.body.let_bindings.iter().map(|(_, value)| value);
+        defaults
+            .chain(lets)
+            .chain(std::iter::once(&function.body.result_expr))
+    });
+    let tree = std::iter::once((tree, false));
+    tree.chain(bodies.map(|body| (body, true)))
+        .find_map(|(node, in_function)| visit(node, in_function).break_value())
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
 /// geometry member no kind supplies is blocked (scenario G1).
-fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
+fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
         && matches!(
@@ -45,8 +58,7 @@ fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
         return Some(Unbuilt::OpeningAValue);
     }
     match &node.kind {
-        CompiledExprKind::StructureInstanceCtor { .. } => Some(Unbuilt::MakingAnInstance),
-        CompiledExprKind::UserFunctionCall { .. } => Some(Unbuilt::UserFunction),
+        CompiledExprKind::DeterminacyPredicate { .. } if in_function => Some(Unbuilt::StateTest),
         CompiledExprKind::DeterminacyPredicate { kind, .. } => match kind {
             DeterminacyPredicateKind::Determined => None,
             DeterminacyPredicateKind::Undetermined
@@ -60,6 +72,8 @@ fn unbuilt_form(node: &CompiledExpr) -> Option<Unbuilt> {
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
         CompiledExprKind::Literal(_)
+        | CompiledExprKind::StructureInstanceCtor { .. }
+        | CompiledExprKind::UserFunctionCall { .. }
         | CompiledExprKind::ValueRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
@@ -127,7 +141,8 @@ mod tests {
 
     fn census_of(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(SOURCE);
-        census(&member_unit(&definitions, "A", member).tree)
+        let unit = member_unit(&definitions, "A", member);
+        census(&unit.tree, &unit.functions)
     }
 
     /// Member reads on a collection's element value: through a computed
@@ -148,17 +163,39 @@ mod tests {
 
     fn census_of_value_read(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(VALUES);
-        census(&member_unit(&definitions, "B", member).tree)
+        let unit = member_unit(&definitions, "B", member);
+        census(&unit.tree, &unit.functions)
+    }
+
+    /// Built by #10651: these two once pinned `MakingAnInstance` and
+    /// `UserFunction`, which no longer exist.
+    #[test]
+    fn making_an_instance_and_a_user_function_are_built() {
+        assert_eq!(census_of("c"), None);
+        assert_eq!(census_of("f"), None);
+    }
+
+    /// Functions with a state test in a parameter default, a `let`, and the
+    /// result: `determined` is refused there too, as no determinacy map is.
+    const IN_FUNCTIONS: &str = "fn d(x : Length) -> Bool { determined(x) }\n\
+                                fn k(x : Length) -> Bool { let y = constrained(x); y }\n\
+                                fn twice(x : Length) -> Length { x * 2 }\n\
+                                structure def F { param t : Length = 1mm  \
+                                let via_result = d(t)  \
+                                let via_let = k(t)  \
+                                let plain = twice(t) }\n";
+
+    fn census_in_functions(member: &str) -> Option<Unbuilt> {
+        let definitions = compiled(IN_FUNCTIONS);
+        let unit = member_unit(&definitions, "F", member);
+        census(&unit.tree, &unit.functions)
     }
 
     #[test]
-    fn making_an_instance_is_not_built() {
-        assert_eq!(census_of("c"), Some(Unbuilt::MakingAnInstance));
-    }
-
-    #[test]
-    fn a_user_function_is_not_built() {
-        assert_eq!(census_of("f"), Some(Unbuilt::UserFunction));
+    fn every_state_test_in_a_reached_function_body_is_not_built() {
+        assert_eq!(census_in_functions("via_result"), Some(Unbuilt::StateTest));
+        assert_eq!(census_in_functions("via_let"), Some(Unbuilt::StateTest));
+        assert_eq!(census_in_functions("plain"), None);
     }
 
     #[test]

@@ -379,21 +379,36 @@ fn a_root_parameter_with_no_default_is_undefined() {
     assert_eq!(answered, [HostAnswer::Value(reify_ir::Value::Undef)]);
 }
 
-/// A cell whose unit makes an instance answers no-kind-supplied, naming
-/// making an instance.
+/// A cell whose unit makes an instance answers the made instance's value
+/// (built by #10651; this once pinned the cell no-kind-supplied, naming
+/// making an instance). The made instance is below the cell at
+/// `/made[chain]`, its parameter given no argument evaluating its own
+/// default, and what it tells a solve is refused (#10656).
 #[test]
-fn a_cell_making_an_instance_is_not_built() {
+fn a_cell_making_an_instance_answers_the_made_value() {
     let answered = answers(
         "structure def Plate { param t : Length = 1mm }\n\
          structure def A { let c = Plate() }\n",
         "A",
         &MemberKinds::built(),
-        &["A.c"],
+        &[
+            "A.c",
+            "A.c/made[0].t",
+            "A.c/made[0]/arguments",
+            "A.c/made[0]/problem",
+        ],
     );
-    assert_eq!(answered, [not_built(Unbuilt::MakingAnInstance)]);
-    if let HostAnswer::Failed(AnswerFailure::Instance(failure)) = &answered[0] {
-        assert_eq!(failure.code(), "no-kind-supplied");
-    }
+    assert!(
+        matches!(
+            answered[0],
+            HostAnswer::Value(reify_ir::Value::StructureInstance(_))
+        ),
+        "`A.c` answers a structure value, not {:?}",
+        answered[0]
+    );
+    assert_value("A.c/made[0].t", &answered[1], "1 mm");
+    assert_eq!(answered[2], HostAnswer::Verdict(VerdictAnswer::Satisfied));
+    assert_eq!(answered[3], not_built(Unbuilt::MadeInstanceProblem));
 }
 
 /// With no row for cells, a cell answers no-kind-supplied.
@@ -992,14 +1007,17 @@ fn scenario_h4() {
     // The first again through a made instance (κ₂, #10651): `u` is a root's
     // parameter with no value, made into `Plate`'s `t` inline (`c`) and
     // through a function (`d`, D10(d): the parameter keeps its argument's
-    // class); `mk()` binds `t` to the literal `undef` (`e`), which the
-    // verdict on arguments does not count, as `Plate(t: undef)` is not. The
-    // compiler refuses `mk(undef)` (no overload takes the literal's error
-    // type), so the literal comes in as the parameter's default.
+    // class); and `lit()` makes `Plate(t: undef)` in its body (`e`), whose
+    // literal `undef` the verdict on arguments does not count, as inline.
+    // A parameter bound to the literal is reify-expr's to pin (its making
+    // tests, `mk(undef)` built by hand): the compile refuses `mk(undef)`,
+    // and a call `mk()` of a parameter defaulted to `undef` never enters
+    // `mk`, its filled-in literal typed `Error`, which no overload takes.
     let through_made_instance = answers(
         "structure def Plate { param t : Length  constraint t >= 3mm }
-         fn mk(t : Length = undef) -> Plate { Plate(t: t) }
-         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)           let e = mk() }
+         fn mk(t : Length) -> Plate { Plate(t: t) }
+         fn lit() -> Plate { Plate(t: undef) }
+         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)  let e = lit() }
 ",
         "Top",
         &MemberKinds::built(),

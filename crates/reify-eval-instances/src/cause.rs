@@ -6,7 +6,10 @@
 //! 12): a root's parameter with no value and a literal `undef` are
 //! partial; an operation that had no value, and a parameter with no value
 //! below a root, are other; a read of undefined things is partial when
-//! every one of them is, so one "other" makes it other.
+//! every one of them is, so one "other" makes it other. A parameter of an
+//! instance made by an expression whose argument had no value is of the
+//! class its maker read that argument as (PRD 5.4, "A cause across a
+//! constructor call").
 
 use reify_eval_core::Ref;
 
@@ -26,6 +29,8 @@ pub(crate) enum Cause {
     NoValueGiven,
     LiteralUndef,
     OperationHadNoValue,
+    /// The argument an instance was made with had no value.
+    ArgumentHadNoValue,
     Read(Vec<Ref>),
 }
 
@@ -62,6 +67,15 @@ impl Undefined {
         Self {
             cause: Cause::OperationHadNoValue,
             class: Class::Other,
+        }
+    }
+
+    /// The argument the parameter's instance was made with had no value,
+    /// which its maker read as of `class`.
+    pub(crate) fn argument(class: Class) -> Self {
+        Self {
+            cause: Cause::ArgumentHadNoValue,
+            class,
         }
     }
 
@@ -120,5 +134,8 @@ mod tests {
         assert_eq!(Undefined::no_value_given(false).class(), Class::Other);
         assert_eq!(Undefined::literal().class(), Class::Partial);
         assert_eq!(Undefined::operation().class(), Class::Other);
+        for class in [Class::Partial, Class::Other] {
+            assert_eq!(Undefined::argument(class).class(), class);
+        }
     }
 }

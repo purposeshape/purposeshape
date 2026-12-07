@@ -10,9 +10,14 @@
 //! an unknown, constraint, objective or child at or below an alternative,
 //! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
 //!
+//! An instance made by an expression answers `no-kind-supplied` naming
+//! `Unbuilt::MadeInstanceProblem` (#10656): its arguments are evaluated
+//! values, and a list of none given would be an approximation.
+//!
 //! The kind is every instance's fixed child `problem`, bound to its
-//! instance's table, definition, arguments and braces; it declares no
-//! children, and its result follows from those bindings alone.
+//! instance's table, definition, arguments and braces, or the arguments it
+//! was made with; it declares no children, and its result follows from
+//! those bindings alone.
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
@@ -23,9 +28,10 @@ use reify_eval_source::{
 };
 
 use crate::core_seam;
-use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, TABLE};
+use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::kind_ids;
+use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
@@ -41,7 +47,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -59,6 +65,10 @@ impl Kind for ProblemKind {
 /// The problem of the instance whose bindings `cx` reads, or what the body
 /// answers where a binding failed.
 async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Problem>> {
+    let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
+    if made.is_some() {
+        return Ok(Err(InstanceFailure::NotBuilt(Unbuilt::MadeInstanceProblem)));
+    }
     let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
     let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
     let arguments =

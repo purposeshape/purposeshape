@@ -20,7 +20,10 @@
 //! member lists, `children`, `members` and `descendants`, and a
 //! collection's `descendants`, are in space `query`, apart from members of
 //! those names; no typed step names them, so a host cannot ask for one, and
-//! the reader reaches them only through a structural query. There is no
+//! the reader reaches them only through a structural query. An instance a
+//! node's unit made, `/made[chain]`, is in space `made`, keyed by its
+//! chain, every index a site link (rule F has one kind of index); the list
+//! of what a node made, `/made`, is a fixed child. There is no
 //! `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
@@ -34,7 +37,7 @@
 use std::str::FromStr;
 
 use reify_core::{DefinitionName, InstancePath, PathElement, PathKey, PathName, PathStep};
-use reify_eval_core::{Root, Space, Step, StepKey};
+use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
 
 const MEMBER: Space = Space::Named("member");
@@ -48,6 +51,7 @@ const BRACES_GUARD: Space = Space::Named("braces-guard");
 const ELEMENT: Space = Space::Named("element");
 const COUNT: Space = Space::Named("count");
 const QUERY: Space = Space::Named("query");
+const MADE: Space = Space::Named("made");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -60,6 +64,8 @@ const ARGUMENTS_WORD: &str = "arguments";
 const AS_VALUE_WORD: &str = "as-value";
 /// The fixed child holding what an instance tells a solve.
 const PROBLEM_WORD: &str = "problem";
+/// The fixed child holding the list of what a node made.
+const MADE_LIST_WORD: &str = "made";
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -97,6 +103,16 @@ pub(crate) fn as_value() -> Step {
 /// The fixed child holding what an instance tells a solve.
 pub(crate) fn problem() -> Step {
     Step::new(FIXED, StepKey::Name(PROBLEM_WORD.into()))
+}
+
+/// The list of the instances a node's unit made.
+pub(crate) fn made_list() -> Step {
+    Step::new(FIXED, StepKey::Name(MADE_LIST_WORD.into()))
+}
+
+/// The instance a node's unit made at the call `chain` names.
+pub(crate) fn made(chain: &[u64]) -> Step {
+    Step::chain(MADE, chain.iter().map(|&index| Link::Site(index)))
 }
 
 /// The list a structural query `query` reads of an instance, or, for
@@ -306,12 +322,12 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Count(collection) => Some(vec![count(collection)]),
         PathStep::AsValue => Some(vec![as_value()]),
         PathStep::Problem => Some(vec![problem()]),
+        PathStep::Made(chain) => Some(vec![made(chain.indices())]),
+        PathStep::MadeList => Some(vec![made_list()]),
         PathStep::Braces
         | PathStep::Purpose(_)
         | PathStep::At(_)
         | PathStep::Auto(_)
-        | PathStep::MadeList
-        | PathStep::Made(_)
         | PathStep::Open(_)
         | PathStep::Solves => None,
     }
@@ -345,15 +361,18 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
+    use reify_eval_core::{Link, StepKey};
+
     use reify_core::{
-        DefinitionName, InstancePath, ModuleName, PathElement, PathKey, PathName, PathStep,
+        CallChain, DefinitionName, InstancePath, ModuleName, PathElement, PathKey, PathName,
+        PathStep,
     };
 
     use super::{
         arguments, as_value, braces_constraint, braces_constraint_index, braces_guard,
         braces_guard_index, braces_member, braces_member_name, constraint, constraint_index,
         core_steps, count, count_name, definition, definition_name, defs, element, element_of,
-        guard, guard_index, member, member_name, root, summary,
+        guard, guard_index, made, made_list, member, member_name, root, summary,
     };
 
     fn name(text: &str) -> PathName {
@@ -632,6 +651,34 @@ mod tests {
             core_steps(&[PathStep::Solves, PathStep::Member(t)]),
             Err(&PathStep::Solves)
         );
+    }
+
+    #[test]
+    fn a_made_step_is_its_chain_of_sites_and_the_made_list_is_apart() {
+        for chain in [vec![0], vec![0, 0], vec![3, 1, 7]] {
+            let sites: Vec<Link> = chain.iter().map(|&index| Link::Site(index)).collect();
+            assert_eq!(
+                made(&chain).key(),
+                &StepKey::Chain(sites.into()),
+                "{chain:?}"
+            );
+            let typed = CallChain::new(chain.clone()).expect("a chain of one index or more");
+            assert_eq!(
+                core_steps(&[PathStep::Member(name("c")), PathStep::Made(typed)]),
+                Ok(vec![member(&name("c")), made(&chain)])
+            );
+        }
+        assert_ne!(made(&[0]), made(&[0, 0]));
+        assert_eq!(core_steps(&[PathStep::MadeList]), Ok(vec![made_list()]));
+        for other in [
+            made_list(),
+            as_value(),
+            member(&name("made")),
+            constraint(0),
+        ] {
+            assert_ne!(other, made(&[0]), "{other:?}");
+        }
+        assert_ne!(made_list(), member(&name("made")));
     }
 
     #[test]

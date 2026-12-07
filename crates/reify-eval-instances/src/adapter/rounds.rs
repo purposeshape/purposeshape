@@ -1,16 +1,25 @@
 //! A unit evaluated in rounds (PRD 5.5), as a pure state machine: `next`
-//! runs a round over the answers so far and gives the reads still missing
-//! as one need, or the end; `answer` takes the need's answers in need
-//! order. `drive` answers each need with one batched read.
+//! runs a round over the answers so far and gives the reads and the makes
+//! still missing as one need, or the end; `answer` takes the need's answers
+//! in need order. `drive` answers each need with one batched read and the
+//! made instances' declarations (`core_seam::read_and_make`).
 //!
 //! A round asks for every cell its walk reaches, every operand and every
 //! element of a quantifier included, but no arm of an `if` or a `match`
 //! its condition does not take (rule A). A failed answer blocks the unit at
 //! the first failed read in need order. Each round has a fresh sink of
 //! runtime diagnostics and a fresh sink of the evaluator's undef causes,
-//! and only the last round's are kept. Nothing else is attached to the
-//! evaluation: no functions, no determinacy map, no selector hook and no
-//! compute dispatch.
+//! and only the last round's are kept. The functions written in source the
+//! unit reaches are attached to the evaluation; nothing else is: no
+//! determinacy map, no selector hook and no compute dispatch.
+//!
+//! A constructor call with no pending argument asks a make (design 15.1,
+//! rule B): the instance at its chain, with each argument's value and why
+//! it is undefined, read from its origin by the class each undefined read
+//! was answered ([`super::make`]). The made value is the made instance's
+//! own value, read below the unit's node, and a failed one blocks the unit
+//! there. A make through an iteration over a set ends the rounds
+//! `made-in-set-iteration` (Q-I11, esc-11203-2), before anything is made.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
@@ -37,23 +46,29 @@ use reify_eval_source::{ReferenceRead, Unit};
 use reify_expr::{EvalContext, Evaluated, eval_expr_or_pending};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
-use super::reader::Reader;
+use super::make::Make;
+use super::reader::{Answers, Reader};
 use super::state_tests::{DeterminedReads, presence, rewritten};
 use super::unbuilt::census;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
-use crate::failure::Unbuilt;
+use crate::failure::{InstanceFailure, Unbuilt};
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
     tree: CompiledExpr,
     determined: DeterminedReads,
     answers: HashMap<ValueCellId, Value>,
+    /// Each reference answered undefined, with its class.
+    classes: HashMap<ValueCellId, Class>,
+    /// The value of each instance made, by its chain.
+    made: HashMap<Vec<u64>, Value>,
     /// Each ref answered, in need order, once.
     read: Vec<Ref>,
     /// Each ref answered undefined, with its class.
     undefined_reads: Vec<(Ref, Class)>,
     need: Vec<Needed>,
+    makes: Vec<Make>,
     ended: Option<Next>,
 }
 
@@ -66,12 +81,21 @@ struct Needed {
 /// What a unit's rounds ask next, or how they end.
 #[derive(Debug, Clone)]
 pub(crate) enum Next {
-    /// The reads still missing, in first-asked order, each once.
-    Need(Vec<Ref>),
+    Need(Need),
     Finished(UnitEnd),
     Blocked(Ref),
     /// The unit asks something no kind evaluates yet.
     Unsupplied(Unbuilt),
+    /// The unit asks something this crate refuses.
+    Failed(InstanceFailure),
+}
+
+/// What a round still misses: the reads, in first-asked order, each once;
+/// and the makes, in first-asked order, each chain once.
+#[derive(Debug, Clone)]
+pub(crate) struct Need {
+    pub(crate) reads: Vec<Ref>,
+    pub(crate) makes: Vec<Make>,
 }
 
 /// What a unit's rounds finished with; each kind decides what its result
@@ -95,16 +119,19 @@ impl<'u> Rounds<'u> {
             tree,
             determined,
             answers: HashMap::new(),
+            classes: HashMap::new(),
+            made: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
             need: Vec::new(),
-            ended: census(&unit.tree).map(Next::Unsupplied),
+            makes: Vec::new(),
+            ended: census(&unit.tree, &unit.functions).map(Next::Unsupplied),
         }
     }
 
     pub(crate) fn next(&mut self) -> Next {
         assert!(
-            self.need.is_empty(),
+            self.need.is_empty() && self.makes.is_empty(),
             "a need is answered before the next round"
         );
         if let Some(ended) = &self.ended {
@@ -113,12 +140,21 @@ impl<'u> Rounds<'u> {
         let sink = RefCell::new(Vec::new());
         let causes = RefCell::new(Vec::new());
         let values = ValueMap::new();
-        let context = EvalContext::new(&values, &[])
+        let context = EvalContext::new(&values, &self.unit.functions)
             .with_runtime_diagnostics(&sink)
             .with_undef_cause_sink(&causes);
-        let reader = Reader::new(&self.unit.references, &self.determined, &self.answers);
+        let answers = Answers {
+            reads: &self.answers,
+            made: &self.made,
+            classes: &self.classes,
+        };
+        let reader = Reader::new(&self.unit.references, &self.determined, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
+        if asked.made_in_set_iteration {
+            let refused = Next::Failed(InstanceFailure::MadeInSetIteration);
+            return self.ended.insert(refused).clone();
+        }
         if let Some(unbuilt) = asked.unbuilt {
             return Next::Unsupplied(unbuilt);
         }
@@ -136,12 +172,16 @@ impl<'u> Rounds<'u> {
             }
             Evaluated::Pending => {
                 assert!(
-                    !asked.missing.is_empty(),
-                    "a round of the unit {:?} is pending with no read missing",
+                    !asked.missing.is_empty() || !asked.makes.is_empty(),
+                    "a round of the unit {:?} is pending with no read or make missing",
                     self.unit.content
                 );
                 self.need = needed(asked.missing);
-                Next::Need(self.need.iter().map(|needed| needed.at.clone()).collect())
+                self.makes = asked.makes;
+                Next::Need(Need {
+                    reads: self.need.iter().map(|needed| needed.at.clone()).collect(),
+                    makes: self.makes.clone(),
+                })
             }
         }
     }
@@ -159,14 +199,34 @@ impl<'u> Rounds<'u> {
         Undefined::read(self.undefined_reads.clone()).unwrap_or_else(Undefined::operation)
     }
 
-    /// Takes the answers to the last need, in need order. The first answer
-    /// that is no value ends the rounds.
-    pub(crate) fn answer(&mut self, answers: Vec<Answered>) {
+    /// Takes the answers to the last need, its reads' then its made
+    /// instances' values, each in need order. The first answer that is no
+    /// value ends the rounds; a made instance's at the ref its value is
+    /// read at.
+    pub(crate) fn answer(&mut self, answers: Vec<Answered>, made: Vec<Answered>) {
         assert_eq!(
             answers.len(),
             self.need.len(),
             "a need is answered read for read"
         );
+        assert_eq!(
+            made.len(),
+            self.makes.len(),
+            "a need is answered make for make"
+        );
+        for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
+            match answered {
+                Answered::Value(value) => {
+                    self.made.insert(make.chain, value);
+                }
+                Answered::Failed | Answered::Absent => {
+                    self.ended.get_or_insert(Next::Blocked(make.value_at()));
+                }
+                other => {
+                    panic!("a made instance's value is a value or blocks its maker, not {other:?}")
+                }
+            }
+        }
         for (needed, answered) in std::mem::take(&mut self.need).into_iter().zip(answers) {
             if !self.read.contains(&needed.at) {
                 self.read.push(needed.at.clone());
@@ -193,10 +253,11 @@ impl<'u> Rounds<'u> {
                         continue;
                     }
                 };
-                if let Some(class) = undefined
-                    && !self.undefined_reads.iter().any(|(at, _)| *at == needed.at)
-                {
-                    self.undefined_reads.push((needed.at.clone(), class));
+                if let Some(class) = undefined {
+                    self.classes.insert(reference.clone(), class);
+                    if !self.undefined_reads.iter().any(|(at, _)| *at == needed.at) {
+                        self.undefined_reads.push((needed.at.clone(), class));
+                    }
                 }
                 self.answers.insert(reference, value);
             }
@@ -277,10 +338,11 @@ mod tests {
         loop {
             match rounds.next() {
                 Next::Need(need) => {
-                    assert!(!need.is_empty(), "a need asks for something");
-                    let answers = need.iter().map(&mut answer).collect();
-                    needs.push(need);
-                    rounds.answer(answers);
+                    assert!(need.makes.is_empty(), "these units make nothing");
+                    assert!(!need.reads.is_empty(), "a need asks for something");
+                    let answers = need.reads.iter().map(&mut answer).collect();
+                    needs.push(need.reads);
+                    rounds.answer(answers, Vec::new());
                 }
                 end => return (end, needs),
             }
@@ -312,7 +374,7 @@ mod tests {
     fn a_make_in_an_iteration_over_a_set_ends_the_rounds_refused() {
         let definitions = compiled(
             "structure def Plate { param t : Length }\n\
-             structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm }\n",
+             structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm) == Plate(t: 1mm) }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "S", "m"), |at| {
             panic!("nothing is asked of the core, not {at:?}")
@@ -559,12 +621,12 @@ mod tests {
     #[test]
     fn a_form_not_built_ends_the_rounds_before_any_read() {
         let definitions = compiled(
-            "structure def Plate { param t : Length = 1mm }\n\
-             structure def A { param t : Length = 1mm  let c = if t > 0mm then Plate() else Plate() }\n",
+            "structure def A { param t : Length = 1mm  \
+             let c = if t > 0mm then constrained(t) else false }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "c"), |_| Answered::Absent);
         assert!(needs.is_empty(), "nothing is read: {needs:?}");
-        assert_eq!(unsupplied(end), Unbuilt::MakingAnInstance);
+        assert_eq!(unsupplied(end), Unbuilt::StateTest);
     }
 
     #[test]

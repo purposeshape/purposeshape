@@ -6,6 +6,11 @@
 //! reads whether `x` is defined once `x` is answered, and is not here yet,
 //! with `x` missing, before. A read no kind builds yet is not here yet, and
 //! the first one asked is recorded.
+//!
+//! A make asked at a chain the rounds have the made value of reads that
+//! value; any other is recorded missing, once a chain, and is not here yet
+//! ([`super::make`]). A make through an iteration over a set is not here
+//! yet, and is recorded, never missing: the rounds end refused (Q-I11).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,10 +18,12 @@ use std::collections::HashMap;
 use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, MakeRequest, PendingReader};
+use reify_expr::{CellRead, ChainOrder, MakeRequest, PendingReader};
 use reify_ir::Value;
 
+use super::make::Make;
 use super::state_tests::DeterminedReads;
+use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
 use crate::step_map;
@@ -25,7 +32,17 @@ pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
     determined: &'r DeterminedReads,
     answers: &'r HashMap<ValueCellId, Value>,
+    made: &'r HashMap<Vec<u64>, Value>,
+    /// The class of each reference answered undefined.
+    classes: &'r HashMap<ValueCellId, Class>,
     asked: RefCell<Asked>,
+}
+
+/// What a round's reader reads from the rounds so far.
+pub(super) struct Answers<'r> {
+    pub(super) reads: &'r HashMap<ValueCellId, Value>,
+    pub(super) made: &'r HashMap<Vec<u64>, Value>,
+    pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
 
 /// What a round asked and found no answer to.
@@ -36,18 +53,24 @@ pub(super) struct Asked {
     pub(super) missing: Vec<(ValueCellId, Ref)>,
     /// The first read asked that no kind builds yet.
     pub(super) unbuilt: Option<Unbuilt>,
+    /// Each make missing, in first-asked order, once a chain.
+    pub(super) makes: Vec<Make>,
+    /// Whether a make was asked through an iteration over a set.
+    pub(super) made_in_set_iteration: bool,
 }
 
 impl<'r> Reader<'r> {
     pub(super) fn new(
         references: &'r ReferenceTable,
         determined: &'r DeterminedReads,
-        answers: &'r HashMap<ValueCellId, Value>,
+        answers: Answers<'r>,
     ) -> Self {
         Self {
             references,
             determined,
-            answers,
+            answers: answers.reads,
+            made: answers.made,
+            classes: answers.classes,
             asked: RefCell::default(),
         }
     }
@@ -88,13 +111,18 @@ impl PendingReader for Reader<'_> {
         }
     }
 
-    /// No kind makes an instance yet: a make asked (by a lambda body the
-    /// census of the unit's own tree cannot see) is a read no kind builds.
-    fn make(&self, _request: &MakeRequest) -> CellRead {
-        self.asked
-            .borrow_mut()
-            .unbuilt
-            .get_or_insert(Unbuilt::MakingAnInstance);
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        let mut asked = self.asked.borrow_mut();
+        if request.order == ChainOrder::ThroughASet {
+            asked.made_in_set_iteration = true;
+            return CellRead::NotHereYet;
+        }
+        if let Some(value) = self.made.get(request.chain) {
+            return CellRead::Here(value.clone());
+        }
+        if !asked.makes.iter().any(|make| make.chain == request.chain) {
+            asked.makes.push(Make::of_request(request, self.classes));
+        }
         CellRead::NotHereYet
     }
 }

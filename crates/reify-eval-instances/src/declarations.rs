@@ -37,7 +37,20 @@
 //! likewise, and the unit of what it ranges over; each constraint it
 //! declares binds its block's body, instance and writer, and its value as a
 //! constant element. An instance's problem is passed its table, definition,
-//! arguments and braces, and reads nothing evaluated.
+//! arguments and braces, or the arguments it was made with, and reads
+//! nothing evaluated.
+//!
+//! Every node that runs a unit (a cell, a constraint, a forall block over
+//! values and each constraint a forall block declares) and a forall block
+//! over a collection, whose constraints pass them on, also binds the
+//! definition table and the table of member kinds, as a sub binds them
+//! ([`member`]), and its own place, below which it declares each instance
+//! its unit makes ([`running_a_unit`]). A made instance is the instance
+//! kind, passed its maker's definition table and table of member kinds,
+//! its table read through that definition table, holding its definition
+//! and the arguments it was made with as constants: no writer, no root
+//! marker, no guards ([`made_instance`]). A cell given a made argument
+//! holds it as a constant.
 
 use reify_core::{DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Input, InputKey, KindId, Ref, Step};
@@ -46,6 +59,7 @@ use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::failure::InstanceFailure;
 use crate::kind_ids;
+use crate::made_arguments::{MadeArgument, MadeArguments};
 use crate::member_lists::MemberValues;
 use crate::step_map;
 use crate::written_arguments::WrittenArguments;
@@ -110,6 +124,13 @@ pub(crate) const COLLECTION: &str = "collection";
 /// The unit of what a forall block over values ranges over: a range of
 /// `Int`, or a list.
 pub(crate) const VALUES: &str = "values";
+/// The own place of a node that runs a unit, below which it declares the
+/// instances its unit makes.
+pub(crate) const PLACE: &str = "place";
+/// The arguments an instance made by an expression was made with.
+pub(crate) const MADE_ARGUMENTS: &str = "made_arguments";
+/// The argument a cell of a made instance was made with.
+pub(crate) const MADE_ARGUMENT: &str = "made_argument";
 
 pub(crate) fn member_kinds_key() -> InputKey {
     InputKey::named("instances.member-kinds")
@@ -169,21 +190,82 @@ pub(crate) enum CellSource {
         guard: u64,
         default: Option<InputKey>,
     },
+    /// A parameter of an instance made by an expression: the argument it
+    /// was made with.
+    Made(MadeArgument),
     /// No unit: no value is given.
     Nothing,
 }
 
-/// A cell, declared by its instance, as `source` says.
-pub(crate) fn cell(source: &CellSource) -> Declaration {
+/// Where a node that runs a unit is: whether the instance that declares it
+/// is a root, and its step below its declarer.
+pub(crate) struct UnitPlace<'s> {
+    pub(crate) at_root: bool,
+    pub(crate) step: &'s Step,
+}
+
+impl UnitPlace<'_> {
+    /// The place of a node declared by a node that is no instance, which
+    /// passes on what it was bound.
+    pub(crate) fn below_a_node(step: &Step) -> UnitPlace<'_> {
+        UnitPlace {
+            at_root: false,
+            step,
+        }
+    }
+}
+
+/// `declaration`, of a node that runs a unit at `place`: bound the
+/// definition table and the table of member kinds, which an instance its
+/// unit makes is passed, and its own place, below which it declares that
+/// instance.
+pub(crate) fn running_a_unit(declaration: Declaration, place: &UnitPlace<'_>) -> Declaration {
+    declaration
+        .bind(DEFS, definition_table_binding(place.at_root))
+        .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
+        .bind(PLACE, Binding::Declarer(vec![place.step.clone()]))
+}
+
+/// The definition table as a node declared by an instance that is a root
+/// or not binds it: a place below the root, or passed on.
+fn definition_table_binding(at_root: bool) -> Binding {
+    if at_root {
+        Binding::Declarer(vec![step_map::defs()])
+    } else {
+        Binding::Passed(Ref::binding(DEFS))
+    }
+}
+
+/// The instance a unit made at `step` below its maker: of `definition`,
+/// made with `arguments`.
+pub(crate) fn made_instance(definition: &DefinitionName, arguments: &MadeArguments) -> Declaration {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    Declaration::new(kind_ids::INSTANCE)
+        .bind(DEFS, passed(DEFS))
+        .bind(MEMBER_KINDS, passed(MEMBER_KINDS))
+        .bind(
+            TABLE,
+            Binding::Passed(Ref::binding(DEFS).step(step_map::definition(definition))),
+        )
+        .bind(DEFINITION, definition_constant(definition))
+        .bind(
+            MADE_ARGUMENTS,
+            Binding::Constant(Input::of(arguments.clone(), arguments.content())),
+        )
+}
+
+/// A cell, declared at `place` by its instance, as `source` says.
+pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
     let declaration = Declaration::new(kind_ids::CELL);
+    let runs = |declaration| running_a_unit(declaration, place);
     let own_instance = Binding::Declarer(Vec::new());
     let writer = Binding::Passed(Ref::binding(WRITER));
     match source {
-        CellSource::Own { unit } => own_unit(declaration, unit),
-        CellSource::Call { unit } => declaration
+        CellSource::Own { unit } => runs(own_unit(declaration, unit)),
+        CellSource::Call { unit } => runs(declaration)
             .bind(UNIT, Binding::Input(unit.clone()))
             .bind(INSTANCE, writer),
-        CellSource::Braces { unit } => declaration
+        CellSource::Braces { unit } => runs(declaration)
             .bind(UNIT, Binding::Input(unit.clone()))
             .bind(INSTANCE, own_instance)
             .bind(WRITER, writer),
@@ -192,7 +274,7 @@ pub(crate) fn cell(source: &CellSource) -> Declaration {
             guard,
             default,
         } => {
-            let guarded = declaration
+            let guarded = runs(declaration)
                 .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                 .bind(INSTANCE, own_instance)
                 .bind(WRITER, writer)
@@ -206,6 +288,10 @@ pub(crate) fn cell(source: &CellSource) -> Declaration {
                 None => guarded,
             }
         }
+        CellSource::Made(argument) => declaration.bind(
+            MADE_ARGUMENT,
+            Binding::Constant(Input::of(argument.clone(), content_of(argument))),
+        ),
         CellSource::Nothing => declaration.bind(AT_ROOT, Binding::Passed(Ref::binding(AT_ROOT))),
     }
 }
@@ -221,9 +307,12 @@ pub(crate) enum ConstraintSource {
     Braces { unit: InputKey },
 }
 
-/// A constraint of the instance that declares it, as `source` says.
-pub(crate) fn constraint(source: &ConstraintSource) -> Declaration {
-    of_source(Declaration::new(kind_ids::CONSTRAINT), source)
+/// A constraint, declared at `place` by its instance, as `source` says.
+pub(crate) fn constraint(source: &ConstraintSource, place: &UnitPlace<'_>) -> Declaration {
+    running_a_unit(
+        of_source(Declaration::new(kind_ids::CONSTRAINT), source),
+        place,
+    )
 }
 
 /// `declaration` evaluating the unit `source` names, its names read as
@@ -318,6 +407,7 @@ pub(crate) fn problem() -> Declaration {
         .bind(DEFINITION, passed(DEFINITION))
         .bind(ARGUMENTS, passed(ARGUMENTS))
         .bind(BRACES, passed(BRACES))
+        .bind(MADE_ARGUMENTS, passed(MADE_ARGUMENTS))
 }
 
 /// A list of the values `values` names, below its declarer.
@@ -442,48 +532,59 @@ impl CollectionAt {
     }
 }
 
-/// A forall block of the instance that declares it, whose body is the unit
-/// `body` names, ranging over the collection at `over`.
-pub(crate) fn forall_block(body: &ConstraintSource, over: &CollectionAt) -> Declaration {
-    of_source(Declaration::new(kind_ids::FORALL_BLOCK), body).bind(COLLECTION, over.binding())
+/// A forall block, declared at `place` by its instance, whose body is the
+/// unit `body` names, ranging over the collection at `over`.
+pub(crate) fn forall_block(
+    body: &ConstraintSource,
+    over: &CollectionAt,
+    place: &UnitPlace<'_>,
+) -> Declaration {
+    let declaration = of_source(Declaration::new(kind_ids::FORALL_BLOCK), body);
+    running_a_unit(declaration, place).bind(COLLECTION, over.binding())
 }
 
 /// The constraint a forall block declares about the element at `element`
 /// of its collection: its block's body, its names read at its block's
 /// instance and writer, and its variable the element.
 pub(crate) fn element_constraint(element: &Step) -> Declaration {
-    block_constraint().bind(
+    block_constraint(element).bind(
         ELEMENT,
         Binding::Passed(Ref::binding(COLLECTION).step(element.clone())),
     )
 }
 
-/// A forall block over the values of the unit at `values`, whose body is
-/// the unit `body` names.
-pub(crate) fn forall_values(body: &ConstraintSource, values: &InputKey) -> Declaration {
-    of_source(Declaration::new(kind_ids::FORALL_VALUES), body)
-        .bind(VALUES, Binding::Input(values.clone()))
+/// A forall block over the values of the unit at `values`, declared at
+/// `place` by its instance, whose body is the unit `body` names.
+pub(crate) fn forall_values(
+    body: &ConstraintSource,
+    values: &InputKey,
+    place: &UnitPlace<'_>,
+) -> Declaration {
+    let declaration = of_source(Declaration::new(kind_ids::FORALL_VALUES), body);
+    running_a_unit(declaration, place).bind(VALUES, Binding::Input(values.clone()))
 }
 
-/// The constraint a forall block over values declares about `value`: its
-/// block's body, its names read at its block's instance and writer, and its
-/// variable the value, a constant.
-pub(crate) fn value_constraint(value: &CellResult) -> Declaration {
-    block_constraint().bind(
+/// The constraint a forall block over values declares about `value`, at
+/// `position`: its block's body, its names read at its block's instance and
+/// writer, and its variable the value, a constant.
+pub(crate) fn value_constraint(value: &CellResult, position: &Step) -> Declaration {
+    block_constraint(position).bind(
         ELEMENT,
         Binding::Constant(Input::of(value.clone(), value.content())),
     )
 }
 
-/// A constraint a forall block declares, before its element: the block's
-/// body, instance and writer passed on. A block not written in braces binds
-/// no writer, so on its constraints the writer names nothing, which a unit
-/// written outside braces never reads.
-fn block_constraint() -> Declaration {
-    Declaration::new(kind_ids::CONSTRAINT)
+/// A constraint a forall block declares at `step`, before its element: the
+/// block's body, instance and writer passed on, and, as a node that runs a
+/// unit, the block's definition table and table of member kinds. A block
+/// not written in braces binds no writer, so on its constraints the writer
+/// names nothing, which a unit written outside braces never reads.
+fn block_constraint(step: &Step) -> Declaration {
+    let declaration = Declaration::new(kind_ids::CONSTRAINT)
         .bind(UNIT, Binding::Passed(Ref::binding(UNIT)))
         .bind(INSTANCE, Binding::Passed(Ref::binding(INSTANCE)))
-        .bind(WRITER, Binding::Passed(Ref::binding(WRITER)))
+        .bind(WRITER, Binding::Passed(Ref::binding(WRITER)));
+    running_a_unit(declaration, &UnitPlace::below_a_node(step))
 }
 
 /// `declaration` under the guard cells at `guards`, steps of its declarer,
@@ -524,13 +625,8 @@ pub(crate) fn unsupplied(failure: &InstanceFailure) -> Declaration {
 /// from the declarer, as is the table of member kinds. A sub's writer is
 /// its declarer; its braces are bound only where it was written with them.
 pub(crate) fn member(kind: KindId, sub: Option<&Instantiation>, at_root: bool) -> Declaration {
-    let defs = if at_root {
-        Binding::Declarer(vec![step_map::defs()])
-    } else {
-        Binding::Passed(Ref::binding(DEFS))
-    };
     let declaration = Declaration::new(kind)
-        .bind(DEFS, defs)
+        .bind(DEFS, definition_table_binding(at_root))
         .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)));
     let Some(Instantiation {
         definition,
