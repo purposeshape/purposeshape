@@ -5254,6 +5254,19 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
+    /// (introduced by #5419, DIC ε; INV-SF-4).
+    ///
+    /// A connect's frame alignment is refused, and not generated, only when
+    /// `reify_ir::StructuralReason::prove` proves it undefined on every run;
+    /// the proven class is stated there.
+    ///
+    /// Canonical message prefix: `"E_CONSTRAINT_INERT: the frame alignment
+    /// <label> this connect would generate can never be verified"`.
+    ///
+    /// PRD-prose mnemonic: `E_CONSTRAINT_INERT` (severity convention:
+    /// `E_*` → Error).
+    ConstraintInert,
     /// Origin: `crates/reify-compiler/src/geometry_list.rs::push_element_cap_error`
     /// (task #5385, geometry-list lets). One code for both emitters of the cap:
     /// the declaring geometry-list let, and an inline list passed straight to
