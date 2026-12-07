@@ -975,7 +975,7 @@ impl GeometryKernel for ManifoldKernel {
     /// # Error surface
     ///
     /// Returns `Err(GeometryError::MeshContractViolation { kernel: "manifold",
-    /// .. })` if the input fails a [`Mesh::validate`] producer obligation
+    /// .. })` if the input fails a [`Mesh::check_mesh_contract`] producer obligation
     /// (INV-GEO-1) — e.g. a mesh with boundary edges, inconsistent winding,
     /// non-finite coordinates, or degenerate triangles — with structured
     /// per-category counts and a concrete witness identifying the offender.
@@ -1704,7 +1704,7 @@ mod tests {
 
     /// A single open triangle — three vertices, one triangle face. Not a
     /// closed manifold: three boundary edges, no closing surface, so
-    /// `Mesh::validate` rejects it under `MeshInvariant::Closed` with
+    /// `Mesh::check_mesh_contract` rejects it under `MeshInvariant::Closed` with
     /// `counts.open_edges == 3`.
     ///
     /// THE single definition of this fixture in the module — the γ
@@ -1729,7 +1729,7 @@ mod tests {
     /// when given an invalid (non-closed) mesh — INV-GEO-1 kernel-seam γ.
     ///
     /// A single open triangle is structurally not a closed orientable manifold
-    /// (it has three boundary edges with no closing surface): `Mesh::validate`
+    /// (it has three boundary edges with no closing surface): the mesh contract
     /// rejects it under `MeshInvariant::Closed` — with `counts.open_edges == 3`
     /// (each of the triangle's 3 directed edges lacks a reverse on the
     /// position-welded quotient) — *before* `Manifold::from_mesh_f64` is ever
@@ -1762,7 +1762,7 @@ mod tests {
                 );
                 assert!(
                     matches!(invariant, reify_ir::geometry::MeshInvariant::Closed),
-                    "a single open triangle has boundary edges, so validate() must \
+                    "a single open triangle has boundary edges, so the mesh contract must \
                      report the Closed obligation; got {invariant:?}",
                 );
                 assert_eq!(
@@ -2348,10 +2348,10 @@ mod tests {
     /// 8-corner quotient, but that quotient is now open where the dropped
     /// face used to close it.
     ///
-    /// Passes on the current `Mesh::validate`-based path (this pins an
-    /// already-true, previously-unpinned property) and must stay green
-    /// through the task-5166 repoint to `check_mesh_contract_welded`: a
-    /// wrong/over-collapsing threaded remap would flip this to `Ok`.
+    /// Pinned an already-true, previously-unpinned property before the
+    /// task-5166 repoint to `check_mesh_contract_welded`, and must stay green
+    /// through it: a wrong/over-collapsing threaded remap would flip this to
+    /// `Ok`.
     #[cfg(feature = "test-fixtures")]
     #[test]
     fn ingest_mesh_open_unwelded_cube_reports_closed_on_welded_quotient() {

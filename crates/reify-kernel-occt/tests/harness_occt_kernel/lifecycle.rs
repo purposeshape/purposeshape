@@ -550,7 +550,7 @@ fn releasing_operands_leaves_results_that_share_their_sub_shapes_intact() {
     let mesh = kernel
         .tessellate(u, 1e-4)
         .expect("the union still tessellates after its operands are released");
-    if let Err(violation) = mesh.validate(0.0) {
+    if let Err(violation) = mesh.check_mesh_contract(0.0) {
         panic!("the union's mesh must satisfy the mesh contract: {violation:?}");
     }
     let faces = kernel

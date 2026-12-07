@@ -2812,7 +2812,7 @@ pub trait GeometryKernel: Send + Sync {
     /// # Mesh contract (INV-GEO-1)
     ///
     /// The returned [`Mesh`] must satisfy every producer obligation checked
-    /// by [`Mesh::validate`]: finite coordinates, in-bounds indices,
+    /// by [`Mesh::check_mesh_contract`]: finite coordinates, in-bounds indices,
     /// non-degenerate triangles, and — on the mesh's **position-welded
     /// quotient topology** — closed and consistently wound. Closed and
     /// consistently-wound are checked on the WELDED quotient, not the raw
@@ -2820,9 +2820,11 @@ pub trait GeometryKernel: Send + Sync {
     /// corner emitted once per incident face — e.g. OCCT's
     /// `tessellate_shape`, `occt_wrapper.cpp:5847`) is legal: raw-index
     /// welledness is a [`Mesh::weldedness`] ([`WeldednessReport`]) CONSUMER
-    /// CAPABILITY, reported but never gated — not one of `validate`'s
-    /// obligations. A [`ValidatedMesh`] is the proof-carrying witness that
-    /// these obligations held.
+    /// CAPABILITY, reported but never gated — not one of the contract's
+    /// obligations. A [`ValidatedMesh`] minted under
+    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
+    /// obligations held; for one minted under Warn, see
+    /// [`ValidatedMesh::waiver`].
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError>;
 
     /// Tessellate a handle into a topologically welded mesh paired with the
@@ -3000,7 +3002,7 @@ pub trait GeometryKernel: Send + Sync {
     /// # Mesh contract (INV-GEO-1)
     ///
     /// An accepting override should require `_mesh` to satisfy every
-    /// producer obligation checked by [`Mesh::validate`]: finite
+    /// producer obligation checked by [`Mesh::check_mesh_contract`]: finite
     /// coordinates, in-bounds indices, non-degenerate triangles, and — on
     /// the mesh's **position-welded quotient topology** — closed and
     /// consistently wound. Closed and consistently-wound are checked on the
@@ -3010,11 +3012,13 @@ pub trait GeometryKernel: Send + Sync {
     /// unwelded-by-design. Raw-index welledness is a [`Mesh::weldedness`]
     /// ([`WeldednessReport`]) CONSUMER CAPABILITY — reported, not gated — so
     /// an override may reject an invalid mesh (bridging the
-    /// `Err(MeshContractViolation)` from `validate` into
+    /// `Err(MeshContractViolation)` from `check_mesh_contract` into
     /// `Err(GeometryError::MeshContractViolation)` via
     /// [`GeometryError::from_mesh_violation`]) but must not reject
-    /// solely for being unwelded. A [`ValidatedMesh`] is the proof-carrying
-    /// witness that these obligations held.
+    /// solely for being unwelded. A [`ValidatedMesh`] minted under
+    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
+    /// obligations held; for one minted under Warn, see
+    /// [`ValidatedMesh::waiver`].
     ///
     /// # Object safety
     ///

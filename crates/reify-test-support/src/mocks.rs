@@ -889,7 +889,7 @@ fn primary_handle(query: &GeometryQuery) -> GeometryHandleId {
 ///
 /// These mocks used to return a single triangle, described in-comment as "a
 /// minimal valid mesh". It is not: a lone triangle has three boundary edges,
-/// so `reify_ir::geometry::Mesh::validate` rejects it under
+/// so `reify_ir::geometry::Mesh::check_mesh_contract` rejects it under
 /// `MeshInvariant::Closed` (`open_edges == 3`). That was harmless only while
 /// the kernel-seam mesh contract was warn-only. Once site 1 (the
 /// tessellate→ingest handoff in `reify-eval`) flipped to enforce-by-default,

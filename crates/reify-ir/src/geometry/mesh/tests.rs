@@ -1,6 +1,6 @@
 use super::*;
 
-// ── MeshContract (INV-GEO-1): validate() / weld_positions() / weldedness() ──
+// ── MeshContract (INV-GEO-1): check_mesh_contract() / into_validated() / weld_positions() ──
 
 /// V0=(0,0,0) V1=(1,0,0) V2=(0,1,0) V3=(0,0,1) — a minimal outward-wound
 /// closed tetrahedron shared by every `MeshContract` test below.
@@ -52,20 +52,154 @@ fn per_face_block_tetra_mesh() -> Mesh {
     }
 }
 
-#[test]
-fn validate_accepts_valid_closed_welded_tetra() {
-    let mesh = welded_tetra_mesh();
-    let validated = mesh
-        .validate(0.0)
-        .expect("closed outward-wound welded tetra must satisfy the mesh contract");
-    assert_eq!(validated.mesh().vertices, mesh.vertices);
-    assert_eq!(validated.mesh().indices, mesh.indices);
+/// The welded tetra with a NaN x-coordinate on vertex 1.
+fn nan_vertex_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    mesh.vertices[3] = f32::NAN;
+    mesh
+}
+
+/// The welded tetra with an all-finite position buffer but a `+Inf`
+/// y-component on vertex 2's normal.
+fn inf_normal_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    let mut normals = vec![0.0_f32; mesh.vertices.len()];
+    normals[2 * 3 + 1] = f32::INFINITY;
+    mesh.normals = Some(normals);
+    mesh
+}
+
+/// The welded tetra with its last index bumped to 4; only 0..=3 exist.
+fn oob_index_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    let last = mesh.indices.len() - 1;
+    mesh.indices[last] = 4;
+    mesh
+}
+
+/// The welded tetra with a dangling trailing index group.
+fn truncated_indices_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    mesh.indices.pop();
+    mesh
+}
+
+/// The welded tetra with one dangling trailing float in `vertices`.
+fn ragged_vertices_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    mesh.vertices.push(0.0);
+    mesh
+}
+
+/// The welded tetra with a `normals` buffer one vertex short.
+fn short_normals_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    mesh.normals = Some(vec![0.0_f32; mesh.vertices.len() - 3]);
+    mesh
+}
+
+/// The welded tetra with a `normals` buffer one vertex too long.
+fn long_normals_mesh() -> Mesh {
+    let mut mesh = welded_tetra_mesh();
+    mesh.normals = Some(vec![0.0_f32; mesh.vertices.len() + 3]);
+    mesh
+}
+
+/// One triangle whose repeated raw index collapses two corners: zero area
+/// whatever `tol` is.
+fn repeated_index_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 1],
+        normals: None,
+    }
+}
+
+/// One triangle with three distinct raw indices, two of them at coincident
+/// positions: zero area at `tol == 0.0`.
+fn coincident_positions_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    }
+}
+
+/// One non-degenerate triangle: its three directed edges have no reverse,
+/// so the mesh is open.
+fn open_triangle_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    }
+}
+
+/// The welded tetra with face (0,2,1) rewound as (0,1,2): three directed
+/// edges occur twice in the same direction and their true reverses never
+/// occur, tripping both ConsistentWinding and Closed.
+fn reversed_winding_tetra_mesh() -> Mesh {
+    let mut faces = tetra_faces();
+    faces[0] = [faces[0][0], faces[0][2], faces[0][1]];
+    let vertices: Vec<f32> = tetra_positions().into_iter().flatten().collect();
+    let indices: Vec<u32> = faces.into_iter().flatten().collect();
+    Mesh {
+        vertices,
+        indices,
+        normals: None,
+    }
+}
+
+/// Every contract fixture, labelled for assertion messages: two valid
+/// meshes, then at least one violation of each obligation.
+fn contract_fixtures() -> Vec<(&'static str, Mesh)> {
+    vec![
+        ("welded tetra", welded_tetra_mesh()),
+        ("per-face-block tetra", per_face_block_tetra_mesh()),
+        ("NaN vertex", nan_vertex_mesh()),
+        ("+Inf normal", inf_normal_mesh()),
+        ("out-of-bounds index", oob_index_mesh()),
+        ("truncated indices", truncated_indices_mesh()),
+        ("non-multiple-of-3 vertices", ragged_vertices_mesh()),
+        ("short normals", short_normals_mesh()),
+        ("long normals", long_normals_mesh()),
+        ("repeated index", repeated_index_mesh()),
+        ("coincident positions", coincident_positions_mesh()),
+        ("open triangle", open_triangle_mesh()),
+        ("reversed winding", reversed_winding_tetra_mesh()),
+    ]
+}
+
+/// Bit-exact [`Mesh`] equality: several fixtures carry an injected NaN,
+/// and NaN is never `==` to itself.
+fn assert_mesh_bits_eq(actual: &Mesh, expected: &Mesh, ctx: &str) {
+    let bits = |floats: &[f32]| floats.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(&actual.vertices),
+        bits(&expected.vertices),
+        "{ctx}: vertices must be unchanged"
+    );
+    assert_eq!(
+        actual.indices, expected.indices,
+        "{ctx}: indices must be unchanged"
+    );
+    assert_eq!(
+        actual.normals.as_deref().map(bits),
+        expected.normals.as_deref().map(bits),
+        "{ctx}: normals must be unchanged"
+    );
 }
 
 #[test]
-fn validate_accepts_unwelded_per_face_blocks() {
-    let mesh = per_face_block_tetra_mesh();
-    mesh.validate(0.0).expect(
+fn check_mesh_contract_accepts_valid_closed_welded_tetra() {
+    welded_tetra_mesh()
+        .check_mesh_contract(0.0)
+        .expect("closed outward-wound welded tetra must satisfy the mesh contract");
+}
+
+#[test]
+fn check_mesh_contract_accepts_unwelded_per_face_blocks() {
+    per_face_block_tetra_mesh().check_mesh_contract(0.0).expect(
         "unwelded per-face-block tetra (OCCT-style) must be accepted; internal \
              position-welding makes it closed and consistently wound",
     );
@@ -98,7 +232,7 @@ fn weldedness_reports_merges() {
 /// corner encoded as `-0.0` in one triangle vs `+0.0` in another (must
 /// normalize to the same canonical vertex) and a bit-for-bit duplicate
 /// corner (plain shared-vertex welding). Without a direct test of the
-/// remap's actual content, only end-to-end `validate`/
+/// remap's actual content, only end-to-end `into_validated`/
 /// `check_mesh_contract*` tests exercise `weld_positions` indirectly —
 /// those only check the final Ok/Err verdict, so a keying regression
 /// (e.g. dropping the `-0.0` normalization) could silently produce a
@@ -132,12 +266,9 @@ fn weld_positions_normalizes_signed_zero_and_dedups_bit_exact_duplicates() {
 }
 
 #[test]
-fn validate_rejects_non_finite() {
-    // A NaN vertex coordinate on vertex 1 (x-component).
-    let mut nan_vertex_mesh = welded_tetra_mesh();
-    nan_vertex_mesh.vertices[3] = f32::NAN; // vertex 1, x-component (index * stride 3)
-    let err = nan_vertex_mesh
-        .validate(0.0)
+fn check_mesh_contract_rejects_non_finite() {
+    let err = nan_vertex_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a mesh with a NaN vertex coordinate must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::Finite);
     assert!(err.counts.nan_verts >= 1);
@@ -148,14 +279,9 @@ fn validate_rejects_non_finite() {
         other => panic!("expected MeshWitness::Vertex naming the offender, got {other:?}"),
     }
 
-    // A +Inf normal component (y-component of vertex 2's normal) — the
-    // vertex positions themselves stay all-finite.
-    let mut inf_normal_mesh = welded_tetra_mesh();
-    let normal_len = inf_normal_mesh.vertices.len();
-    inf_normal_mesh.normals = Some(vec![0.0_f32; normal_len]);
-    inf_normal_mesh.normals.as_mut().unwrap()[2 * 3 + 1] = f32::INFINITY;
-    let err = inf_normal_mesh
-        .validate(0.0)
+    // The vertex positions stay all-finite; only a normal is not.
+    let err = inf_normal_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a mesh with a +Inf normal component must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::Finite);
     assert!(err.counts.nan_verts >= 1);
@@ -170,14 +296,9 @@ fn validate_rejects_non_finite() {
 }
 
 #[test]
-fn validate_rejects_out_of_bounds_index() {
-    // The last triangle's last index is bumped to 4, but the tetra only
-    // has 4 vertices (valid indices 0..=3).
-    let mut oob_mesh = welded_tetra_mesh();
-    let last = oob_mesh.indices.len() - 1;
-    oob_mesh.indices[last] = 4;
-    let err = oob_mesh
-        .validate(0.0)
+fn check_mesh_contract_rejects_out_of_bounds_index() {
+    let err = oob_index_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a mesh with an out-of-bounds triangle index must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::IndexValid);
     assert!(err.counts.oob_indices >= 1);
@@ -188,25 +309,22 @@ fn validate_rejects_out_of_bounds_index() {
 
     // A dangling trailing group (indices.len() % 3 != 0) is also
     // reported as IndexValid.
-    let mut truncated_mesh = welded_tetra_mesh();
-    truncated_mesh.indices.pop();
+    let truncated_mesh = truncated_indices_mesh();
     assert_ne!(truncated_mesh.indices.len() % 3, 0);
-    let err = truncated_mesh.validate(0.0).expect_err(
+    let err = truncated_mesh.check_mesh_contract(0.0).expect_err(
         "a mesh whose index buffer length is not a multiple of 3 must fail the mesh contract",
     );
     assert_eq!(err.invariant, MeshInvariant::IndexValid);
 }
 
 #[test]
-fn validate_rejects_malformed_vertex_buffer_length() {
-    // A `vertices` buffer whose length isn't a multiple of 3 (one
-    // dangling trailing float) must be a first-class IndexValid
-    // violation rather than silently truncated away by `len() / 3`,
-    // mirroring the analogous `indices` check above.
-    let mut mesh = welded_tetra_mesh();
-    mesh.vertices.push(0.0);
+fn check_mesh_contract_rejects_malformed_vertex_buffer_length() {
+    // A `vertices` buffer whose length isn't a multiple of 3 must be a
+    // first-class IndexValid violation rather than silently truncated
+    // away by `len() / 3`, mirroring the analogous `indices` check above.
+    let mesh = ragged_vertices_mesh();
     assert_ne!(mesh.vertices.len() % 3, 0);
-    let err = mesh.validate(0.0).expect_err(
+    let err = mesh.check_mesh_contract(0.0).expect_err(
         "a vertices buffer whose length isn't a multiple of 3 must fail the mesh contract",
     );
     assert_eq!(err.invariant, MeshInvariant::IndexValid);
@@ -214,38 +332,26 @@ fn validate_rejects_malformed_vertex_buffer_length() {
 }
 
 #[test]
-fn validate_rejects_mismatched_normals_length() {
+fn check_mesh_contract_rejects_mismatched_normals_length() {
     // A `normals` buffer present but not the same length as `vertices`
     // must be rejected rather than silently under/over-scanned by the
     // Finite check's `base + 3 <= normals.len()` guard (which would
     // otherwise let a non-finite value hide in the unmatched region).
-    let mut short_normals = welded_tetra_mesh();
-    let full_len = short_normals.vertices.len();
-    short_normals.normals = Some(vec![0.0_f32; full_len - 3]); // one vertex short
-    let err = short_normals
-        .validate(0.0)
+    let err = short_normals_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a normals buffer shorter than vertices must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::IndexValid);
 
-    let mut long_normals = welded_tetra_mesh();
-    long_normals.normals = Some(vec![0.0_f32; full_len + 3]); // one vertex too many
-    let err = long_normals
-        .validate(0.0)
+    let err = long_normals_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a normals buffer longer than vertices must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::IndexValid);
 }
 
 #[test]
-fn validate_rejects_degenerate_triangle() {
-    // (a) A repeated raw index within a triangle collapses two corners
-    // onto the same position — zero area regardless of tol.
-    let repeated_index_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 1],
-        normals: None,
-    };
-    let err = repeated_index_mesh
-        .validate(0.0)
+fn check_mesh_contract_rejects_degenerate_triangle() {
+    let err = repeated_index_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a triangle with a repeated index must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::NonDegenerate);
     assert!(err.counts.degenerate_tris >= 1);
@@ -254,37 +360,23 @@ fn validate_rejects_degenerate_triangle() {
         other => panic!("expected MeshWitness::Triangle naming the offender, got {other:?}"),
     }
 
-    // (b) Three distinct raw indices, but two reference coincident
-    // vertex positions — also zero area at tol=0.0.
-    let coincident_position_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
-    let err = coincident_position_mesh.validate(0.0).expect_err(
-        "a triangle with coincident vertex positions must fail the mesh contract",
-    );
+    let err = coincident_positions_mesh()
+        .check_mesh_contract(0.0)
+        .expect_err("a triangle with coincident vertex positions must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::NonDegenerate);
     assert!(err.counts.degenerate_tris >= 1);
 
     // A real (non-degenerate) tetra face must NOT be flagged at
     // tol=0.0 — guards against false-rejecting valid geometry.
     welded_tetra_mesh()
-        .validate(0.0)
+        .check_mesh_contract(0.0)
         .expect("a closed outward-wound tetra has no degenerate triangles");
 }
 
 #[test]
-fn validate_rejects_open_boundary() {
-    // A single non-degenerate triangle has three directed edges, none
-    // of which has a reverse anywhere in the mesh — an open boundary.
-    let open_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
-    let err = open_mesh
-        .validate(0.0)
+fn check_mesh_contract_rejects_open_boundary() {
+    let err = open_triangle_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a single open triangle must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::Closed);
     assert!(err.counts.open_edges > 0);
@@ -295,25 +387,12 @@ fn validate_rejects_open_boundary() {
 }
 
 #[test]
-fn validate_rejects_reversed_winding() {
-    // The valid welded tetra with exactly ONE face's winding reversed:
-    // face (0,2,1) becomes (0,1,2). This makes three directed edges
-    // occur twice in the same direction, while their true reverses
-    // never appear anywhere — tripping both ConsistentWinding
-    // (same-direction duplicate) and Closed (missing reverse). Winding
-    // must be reported with priority over closedness.
-    let mut faces = tetra_faces();
-    faces[0] = [faces[0][0], faces[0][2], faces[0][1]];
-    let positions = tetra_positions();
-    let vertices: Vec<f32> = positions.iter().flat_map(|v| v.iter().copied()).collect();
-    let indices: Vec<u32> = faces.into_iter().flatten().collect();
-    let mesh = Mesh {
-        vertices,
-        indices,
-        normals: None,
-    };
-    let err = mesh
-        .validate(0.0)
+fn check_mesh_contract_rejects_reversed_winding() {
+    // The rewound face trips both ConsistentWinding (same-direction
+    // duplicate) and Closed (missing reverse); winding must be reported
+    // with priority over closedness.
+    let err = reversed_winding_tetra_mesh()
+        .check_mesh_contract(0.0)
         .expect_err("a mesh with one face's winding reversed must fail the mesh contract");
     assert_eq!(
         err.invariant,
@@ -357,15 +436,6 @@ fn assert_verdicts_equivalent(
         }
         (a, b) => panic!("{ctx} must agree on verdict: {a:?} vs {b:?}"),
     }
-}
-
-/// [`Mesh::check_mesh_contract`] must return the same verdict as
-/// [`Mesh::validate`] (mapped to drop the witness) — see
-/// [`assert_verdicts_equivalent`] for the comparison semantics.
-fn assert_check_mesh_contract_matches_validate(mesh: &Mesh, tol: f64) {
-    let via_check = mesh.check_mesh_contract(tol);
-    let via_validate = mesh.validate(tol).map(|_| ());
-    assert_verdicts_equivalent(via_check, via_validate, "check_mesh_contract and validate");
 }
 
 /// NaN-safe structural comparison of two [`MeshWitness`] values — used
@@ -429,100 +499,6 @@ fn assert_witness_bits_eq(a: MeshWitness, b: MeshWitness) {
     }
 }
 
-/// [`Mesh::check_mesh_contract`] must return the same verdict as
-/// [`Mesh::validate`] (mapped to drop the witness) across every fixture
-/// exercised by the `validate_accepts_*` / `validate_rejects_*` tests
-/// above — it wraps the identical private `check_contract` body, just
-/// without minting/cloning a `ValidatedMesh`.
-///
-/// RED: fails to compile until `check_mesh_contract` is added to `Mesh`.
-#[test]
-fn check_mesh_contract_matches_validate_verdict() {
-    // Valid meshes — both methods must accept.
-    assert_check_mesh_contract_matches_validate(&welded_tetra_mesh(), 0.0);
-    assert_check_mesh_contract_matches_validate(&per_face_block_tetra_mesh(), 0.0);
-
-    // NaN vertex coordinate — mirrors `validate_rejects_non_finite`.
-    let mut nan_vertex_mesh = welded_tetra_mesh();
-    nan_vertex_mesh.vertices[3] = f32::NAN;
-    assert_check_mesh_contract_matches_validate(&nan_vertex_mesh, 0.0);
-
-    // +Inf normal component — mirrors `validate_rejects_non_finite`.
-    let mut inf_normal_mesh = welded_tetra_mesh();
-    let normal_len = inf_normal_mesh.vertices.len();
-    inf_normal_mesh.normals = Some(vec![0.0_f32; normal_len]);
-    inf_normal_mesh.normals.as_mut().unwrap()[2 * 3 + 1] = f32::INFINITY;
-    assert_check_mesh_contract_matches_validate(&inf_normal_mesh, 0.0);
-
-    // Out-of-bounds triangle index — mirrors
-    // `validate_rejects_out_of_bounds_index`.
-    let mut oob_mesh = welded_tetra_mesh();
-    let last = oob_mesh.indices.len() - 1;
-    oob_mesh.indices[last] = 4;
-    assert_check_mesh_contract_matches_validate(&oob_mesh, 0.0);
-
-    // Dangling trailing index group — same test.
-    let mut truncated_mesh = welded_tetra_mesh();
-    truncated_mesh.indices.pop();
-    assert_check_mesh_contract_matches_validate(&truncated_mesh, 0.0);
-
-    // Non-multiple-of-3 vertex buffer — mirrors
-    // `validate_rejects_malformed_vertex_buffer_length`.
-    let mut malformed_vertices_mesh = welded_tetra_mesh();
-    malformed_vertices_mesh.vertices.push(0.0);
-    assert_check_mesh_contract_matches_validate(&malformed_vertices_mesh, 0.0);
-
-    // Mismatched normals length (short and long) — mirrors
-    // `validate_rejects_mismatched_normals_length`.
-    let mut short_normals = welded_tetra_mesh();
-    let full_len = short_normals.vertices.len();
-    short_normals.normals = Some(vec![0.0_f32; full_len - 3]);
-    assert_check_mesh_contract_matches_validate(&short_normals, 0.0);
-
-    let mut long_normals = welded_tetra_mesh();
-    long_normals.normals = Some(vec![0.0_f32; full_len + 3]);
-    assert_check_mesh_contract_matches_validate(&long_normals, 0.0);
-
-    // Degenerate triangle: repeated raw index — mirrors
-    // `validate_rejects_degenerate_triangle`.
-    let repeated_index_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 1],
-        normals: None,
-    };
-    assert_check_mesh_contract_matches_validate(&repeated_index_mesh, 0.0);
-
-    // Degenerate triangle: coincident positions, distinct indices —
-    // same test.
-    let coincident_position_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
-    assert_check_mesh_contract_matches_validate(&coincident_position_mesh, 0.0);
-
-    // Open boundary — mirrors `validate_rejects_open_boundary`.
-    let open_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
-    assert_check_mesh_contract_matches_validate(&open_mesh, 0.0);
-
-    // Reversed winding — mirrors `validate_rejects_reversed_winding`.
-    let mut faces = tetra_faces();
-    faces[0] = [faces[0][0], faces[0][2], faces[0][1]];
-    let positions = tetra_positions();
-    let vertices: Vec<f32> = positions.iter().flat_map(|v| v.iter().copied()).collect();
-    let indices: Vec<u32> = faces.into_iter().flatten().collect();
-    let reversed_winding_mesh = Mesh {
-        vertices,
-        indices,
-        normals: None,
-    };
-    assert_check_mesh_contract_matches_validate(&reversed_winding_mesh, 0.0);
-}
-
 /// [`Mesh::check_mesh_contract_welded`] must return the same verdict as
 /// [`Mesh::check_mesh_contract`] when handed the mesh's own
 /// `weld_positions().1` remap — verifying verdict-equivalence between
@@ -562,26 +538,8 @@ fn check_mesh_contract_welded_matches_unthreaded() {
     // recomputed".
     assert_welded_matches_unthreaded(&per_face_block_tetra_mesh(), 0.0);
 
-    // Open boundary — mirrors `validate_rejects_open_boundary`.
-    let open_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
-    assert_welded_matches_unthreaded(&open_mesh, 0.0);
-
-    // Reversed winding — mirrors `validate_rejects_reversed_winding`.
-    let mut faces = tetra_faces();
-    faces[0] = [faces[0][0], faces[0][2], faces[0][1]];
-    let positions = tetra_positions();
-    let vertices: Vec<f32> = positions.iter().flat_map(|v| v.iter().copied()).collect();
-    let indices: Vec<u32> = faces.into_iter().flatten().collect();
-    let reversed_winding_mesh = Mesh {
-        vertices,
-        indices,
-        normals: None,
-    };
-    assert_welded_matches_unthreaded(&reversed_winding_mesh, 0.0);
+    assert_welded_matches_unthreaded(&open_triangle_mesh(), 0.0);
+    assert_welded_matches_unthreaded(&reversed_winding_tetra_mesh(), 0.0);
 }
 
 /// Debug-buildable happy-path smoke test for
@@ -662,7 +620,7 @@ fn check_mesh_contract_welded_accepts_correct_non_identity_remap() {
 ///
 /// `#[cfg(not(debug_assertions))]`: a same-length-but-wrong-content
 /// remap trips the matching-length arm's `debug_assert_eq!` (inside
-/// `check_contract`) against a freshly recomputed `weld_positions().1`
+/// `check_mesh_contract_welded`) against a freshly recomputed `weld_positions().1`
 /// — that assert exists precisely to catch this kind of bogus remap in
 /// debug/test builds, so this test observes the release-mode behavior
 /// where the assert is elided (per `check_mesh_contract_welded`'s
@@ -726,7 +684,7 @@ fn check_mesh_contract_welded_consumes_threaded_remap() {
 /// too-short and a too-long bogus remap.
 ///
 /// `#[cfg(not(debug_assertions))]`: in debug/test builds the length
-/// `debug_assert_eq!` inside `check_contract` fires first — loudly, as
+/// `debug_assert_eq!` inside `check_mesh_contract_welded` fires first — loudly, as
 /// intended, to catch this same caller bug during development — before
 /// the fallback branch's own logic ever runs, so the fallback path is
 /// only observable (and only needs to be exercised) in release builds.
@@ -760,11 +718,7 @@ fn check_mesh_contract_welded_falls_back_on_length_mismatch() {
     assert_fallback_matches(&closed_mesh, &[0_u32; 1]); // too short
     assert_fallback_matches(&closed_mesh, &[0_u32; 100]); // too long
 
-    let open_mesh = Mesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        indices: vec![0, 1, 2],
-        normals: None,
-    };
+    let open_mesh = open_triangle_mesh();
     assert_fallback_matches(&open_mesh, &[0_u32; 1]); // too short
     assert_fallback_matches(&open_mesh, &[0_u32; 100]); // too long
 }
@@ -840,43 +794,168 @@ fn mesh_contract_mode_default_is_enforce() {
 }
 
 #[test]
-fn into_validated_moves_mesh_without_cloning_on_success() {
-    let mesh = welded_tetra_mesh();
-    let expected_vertices = mesh.vertices.clone();
-    let expected_indices = mesh.indices.clone();
-    let validated = mesh
-        .into_validated(0.0)
+fn into_validated_witness_holds_the_input_mesh() {
+    let validated = welded_tetra_mesh()
+        .into_validated(0.0, MeshContractMode::Enforce)
         .expect("closed outward-wound welded tetra must satisfy the mesh contract");
-    assert_eq!(validated.mesh().vertices, expected_vertices);
-    assert_eq!(validated.mesh().indices, expected_indices);
+    assert_mesh_bits_eq(validated.mesh(), &welded_tetra_mesh(), "welded tetra");
 }
 
 #[test]
 fn into_validated_returns_mesh_back_on_failure() {
-    let mut mesh = welded_tetra_mesh();
-    mesh.vertices[3] = f32::NAN;
-    let expected_vertices = mesh.vertices.clone();
-    let expected_indices = mesh.indices.clone();
-    let (returned_mesh, err) = *mesh
-        .into_validated(0.0)
+    let (returned, err) = *nan_vertex_mesh()
+        .into_validated(0.0, MeshContractMode::Enforce)
         .expect_err("a mesh with a NaN vertex coordinate must fail the mesh contract");
     assert_eq!(err.invariant, MeshInvariant::Finite);
-    // Bit-pattern comparison, not `assert_eq!` on the `Vec<f32>` directly:
-    // `expected_vertices` carries the injected NaN (cloned from `mesh`
-    // after poisoning it above), and IEEE-754 NaN != NaN under `==`, so a
-    // plain float comparison would fail here even when the mesh really
-    // is byte-for-byte unchanged.
-    assert_eq!(
-        returned_mesh
-            .vertices
-            .iter()
-            .map(|f| f.to_bits())
-            .collect::<Vec<_>>(),
-        expected_vertices
-            .iter()
-            .map(|f| f.to_bits())
-            .collect::<Vec<_>>(),
-        "the mesh must be handed back unchanged on failure"
-    );
-    assert_eq!(returned_mesh.indices, expected_indices);
+    assert_mesh_bits_eq(&returned, &nan_vertex_mesh(), "NaN vertex handed back");
+}
+
+/// BT-ζ1 (PRD `kernel-interface-typed-seam.md` §5 C3, ruling R3): the
+/// `Warn` posture mints a witness over a semantic violation (NonDegenerate,
+/// Closed or ConsistentWinding) and carries that violation as the
+/// witness's waiver, but never waives Finite or IndexValid, which hand the
+/// mesh back unchanged. The `Enforce` control shows the waiver comes from
+/// the posture.
+#[test]
+fn into_validated_under_warn_waives_semantic_but_not_index_valid() {
+    for (label, mesh, waived) in [
+        ("welded tetra", welded_tetra_mesh(), None),
+        (
+            "open triangle",
+            open_triangle_mesh(),
+            Some(MeshInvariant::Closed),
+        ),
+        (
+            "repeated index",
+            repeated_index_mesh(),
+            Some(MeshInvariant::NonDegenerate),
+        ),
+        (
+            "reversed winding",
+            reversed_winding_tetra_mesh(),
+            Some(MeshInvariant::ConsistentWinding),
+        ),
+    ] {
+        let expected = mesh.clone();
+        let witness = mesh
+            .into_validated(0.0, MeshContractMode::Warn)
+            .unwrap_or_else(|refused| {
+                panic!("{label}: Warn must mint over a semantic violation; got {refused:?}")
+            });
+        assert_eq!(
+            witness.waiver().map(|violation| violation.invariant),
+            waived,
+            "{label}: the witness must carry exactly the waived violation"
+        );
+        assert_mesh_bits_eq(witness.mesh(), &expected, label);
+    }
+
+    for (label, mesh, refused) in [
+        (
+            "out-of-bounds index",
+            oob_index_mesh(),
+            MeshInvariant::IndexValid,
+        ),
+        (
+            "truncated indices",
+            truncated_indices_mesh(),
+            MeshInvariant::IndexValid,
+        ),
+        (
+            "non-multiple-of-3 vertices",
+            ragged_vertices_mesh(),
+            MeshInvariant::IndexValid,
+        ),
+        (
+            "short normals",
+            short_normals_mesh(),
+            MeshInvariant::IndexValid,
+        ),
+        (
+            "long normals",
+            long_normals_mesh(),
+            MeshInvariant::IndexValid,
+        ),
+        ("NaN vertex", nan_vertex_mesh(), MeshInvariant::Finite),
+        ("+Inf normal", inf_normal_mesh(), MeshInvariant::Finite),
+    ] {
+        let expected = mesh.clone();
+        let (returned, violation) = *mesh
+            .into_validated(0.0, MeshContractMode::Warn)
+            .expect_err("Warn must never waive Finite or IndexValid");
+        assert_eq!(violation.invariant, refused, "{label}");
+        assert_mesh_bits_eq(&returned, &expected, label);
+    }
+
+    let (_, violation) = *open_triangle_mesh()
+        .into_validated(0.0, MeshContractMode::Enforce)
+        .expect_err("Enforce waives nothing");
+    assert_eq!(violation.invariant, MeshInvariant::Closed);
+}
+
+/// BT-ζ1: the witness carries the weld its mint computed, equal to what
+/// [`Mesh::weld_positions`] and [`Mesh::weldedness`] report for the same
+/// mesh, along with the minting `tol`. A waived witness carries its weld
+/// too. The per-face-block row has a non-identity weld (12 raw vertices to
+/// 4 canonical corners), so an identity or empty weld cannot pass.
+#[test]
+fn witness_weld_equals_weld_positions() {
+    let tol = 1e-9;
+    for (label, mesh, posture, canonical_vertices) in [
+        (
+            "per-face-block tetra",
+            per_face_block_tetra_mesh(),
+            MeshContractMode::Enforce,
+            4,
+        ),
+        (
+            "welded tetra",
+            welded_tetra_mesh(),
+            MeshContractMode::Enforce,
+            4,
+        ),
+        (
+            "open triangle (waived)",
+            open_triangle_mesh(),
+            MeshContractMode::Warn,
+            3,
+        ),
+    ] {
+        let (positions, remap) = mesh.weld_positions();
+        let weldedness = mesh.weldedness(0.0);
+        assert_eq!(positions.len(), canonical_vertices, "{label}");
+        let witness = mesh
+            .into_validated(tol, posture)
+            .unwrap_or_else(|refused| panic!("{label}: must mint; got {refused:?}"));
+        let (witness_positions, witness_remap) = witness.welded();
+        assert_eq!(witness_positions, positions.as_slice(), "{label}");
+        assert_eq!(witness_remap.as_slice(), remap.as_slice(), "{label}");
+        assert_eq!(witness.weldedness(), weldedness, "{label}");
+        assert_eq!(witness.tol(), tol, "{label}");
+    }
+}
+
+/// The two contract entry points agree: minting under `Enforce` refuses
+/// exactly what [`Mesh::check_mesh_contract`] rejects, with the same
+/// violation, and every `Enforce` witness carries no waiver.
+#[test]
+fn into_validated_under_enforce_agrees_with_check_mesh_contract() {
+    for (label, mesh) in contract_fixtures() {
+        let via_check = mesh.check_mesh_contract(0.0);
+        let via_mint = match mesh.into_validated(0.0, MeshContractMode::Enforce) {
+            Ok(witness) => {
+                assert!(
+                    witness.waiver().is_none(),
+                    "{label}: an Enforce witness must carry no waiver"
+                );
+                Ok(())
+            }
+            Err(refused) => Err(refused.1),
+        };
+        assert_verdicts_equivalent(
+            via_mint,
+            via_check,
+            &format!("{label}: into_validated(Enforce) and check_mesh_contract"),
+        );
+    }
 }

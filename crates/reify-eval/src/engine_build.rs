@@ -8642,7 +8642,7 @@ impl Engine {
                                         // (Manifold-ingest validation).
                                         if !from_marching_cubes
                                             && let Err(violation) =
-                                                mesh.validate(per_stage_tol)
+                                                mesh.check_mesh_contract(per_stage_tol)
                                         {
                                             let message = GeometryError::from_mesh_violation(
                                                 source_name,

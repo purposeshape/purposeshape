@@ -41,15 +41,15 @@ fn registry_contains_occt_and_manifold_producers() {
 }
 
 /// Full seam cycle for every real fixture: produce (OCCT tessellate) →
-/// validate(0.0) Ok → weldedness reported (capability, not gated) → consume
+/// check_mesh_contract(0.0) Ok → weldedness reported (capability, not gated) → consume
 /// (`ManifoldKernel::ingest_mesh`) → re-validate
-/// (`manifold.tessellate(handle).validate(0.0)` Ok).
+/// (`manifold.tessellate(handle).check_mesh_contract(0.0)` Ok).
 #[test]
 fn occt_fixtures_ingest_and_revalidate_through_manifold() {
     for (name, build) in common::fixtures() {
         let mesh = build();
 
-        mesh.validate(0.0).unwrap_or_else(|e| {
+        mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
             panic!("[{name}] real OCCT-tessellated mesh must satisfy the mesh contract: {e:?}")
         });
 
@@ -77,7 +77,7 @@ fn occt_fixtures_ingest_and_revalidate_through_manifold() {
             panic!("[{name}] re-tessellating the ingested Manifold handle must succeed: {e:?}")
         });
 
-        re_tessellated.validate(0.0).unwrap_or_else(|e| {
+        re_tessellated.check_mesh_contract(0.0).unwrap_or_else(|e| {
             panic!(
                 "[{name}] re-tessellated Manifold mesh must satisfy the mesh contract: {e:?}"
             )
@@ -97,7 +97,7 @@ fn occt_fixtures_ingest_and_revalidate_through_manifold() {
 fn occt_sphere_ingests_and_revalidates_through_manifold() {
     let mesh = common::occt_sphere();
 
-    mesh.validate(0.0).unwrap_or_else(|e| {
+    mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
         panic!("real OCCT-tessellated sphere must satisfy the mesh contract: {e:?}")
     });
 
@@ -110,7 +110,7 @@ fn occt_sphere_ingests_and_revalidates_through_manifold() {
         panic!("re-tessellating the ingested Manifold sphere handle must succeed: {e:?}")
     });
 
-    re_tessellated.validate(0.0).unwrap_or_else(|e| {
+    re_tessellated.check_mesh_contract(0.0).unwrap_or_else(|e| {
         panic!("re-tessellated Manifold sphere mesh must satisfy the mesh contract: {e:?}")
     });
 }

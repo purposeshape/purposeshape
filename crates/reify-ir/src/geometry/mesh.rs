@@ -1,5 +1,6 @@
 //! The tessellated [`Mesh`] value and its producer contract (INV-GEO-1).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Tessellated mesh for visualization.
@@ -36,31 +37,72 @@ pub struct Mesh {
 //
 // See `docs/prds/kernel-seam-contracts.md` §2/§3 for the full contract. This
 // is the seam between `reify-ir` (kernel-agnostic) and the kernel crates:
-// `Mesh::validate` checks the producer obligations every kernel emitting a
+// `Mesh::into_validated` (the mint) and `Mesh::check_mesh_contract` (the
+// borrowing check) check the producer obligations every kernel emitting a
 // `Mesh` must satisfy; `Mesh::weldedness` reports the orthogonal
-// consumer-capability axis (raw index welding), which is NOT gated by
-// `validate` — OCCT's per-face-block tessellation output
+// consumer-capability axis (raw index welding), which is NOT gated by the
+// contract — OCCT's per-face-block tessellation output
 // (`occt_wrapper.cpp:5847`) is unwelded by design and still fully valid.
 
-/// A [`Mesh`] that has passed [`Mesh::validate`] — a proof-carrying newtype
-/// witnessing that the wrapped mesh satisfies every producer obligation of
-/// the mesh contract (finite, index-valid, non-degenerate, closed, and
-/// consistently wound on its position-welded quotient topology).
+/// A [`Mesh`] admitted through the mesh contract, carrying what its mint
+/// computed: the [`MeshInvariant::NonDegenerate`] `tol` it was checked
+/// under, the position weld its Closed/ConsistentWinding obligations ran
+/// on, and the waiver, if any, its posture granted.
 ///
-/// Minted only by [`Mesh::validate`]; there is no public constructor, so
-/// holding a `ValidatedMesh` is itself evidence the checks ran and passed.
+/// Minted only by [`Mesh::into_validated`]; there is no public constructor,
+/// so holding a `ValidatedMesh` is itself evidence the checks ran. Every
+/// witness satisfies Finite and IndexValid. One minted under
+/// [`MeshContractMode::Enforce`] satisfies every obligation and has no
+/// [`Self::waiver`]; one minted under [`MeshContractMode::Warn`] may carry a
+/// waived NonDegenerate, Closed or ConsistentWinding violation.
 #[derive(Debug, Clone)]
-pub struct ValidatedMesh(Mesh);
+pub struct ValidatedMesh {
+    mesh: Mesh,
+    tol: f64,
+    weld: (Vec<[f32; 3]>, WeldRemap),
+    waiver: Option<MeshContractViolation>,
+}
 
 impl ValidatedMesh {
     /// Borrow the validated mesh.
     pub fn mesh(&self) -> &Mesh {
-        &self.0
+        &self.mesh
     }
 
     /// Consume the wrapper and recover the plain [`Mesh`].
     pub fn into_inner(self) -> Mesh {
-        self.0
+        self.mesh
+    }
+
+    /// The [`MeshInvariant::NonDegenerate`] twice-area epsilon the mesh was
+    /// checked under.
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    /// The mint's position weld, [`Mesh::weld_remap`] of this mesh: the
+    /// canonical positions and the raw-to-canonical remap.
+    // G-allow: consumer is Manifold ingest in ζ₂ #8971, replacing its own weld (kernel-interface-typed-seam.md §4.3)
+    pub fn welded(&self) -> (&[[f32; 3]], &WeldRemap) {
+        (&self.weld.0, &self.weld.1)
+    }
+
+    /// [`Mesh::weldedness`] of this mesh, read from the stored weld.
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
+    pub fn weldedness(&self) -> WeldednessReport {
+        WeldednessReport::from_counts(self.weld.1.as_slice().len(), self.weld.0.len())
+    }
+
+    /// The violation the minting posture waived, or `None` when the mesh
+    /// satisfied every obligation.
+    ///
+    /// A waiver is the FIRST waivable violation found; the obligations after
+    /// it were not evaluated, so `Some(NonDegenerate)` says nothing about
+    /// Closed or ConsistentWinding.
+    // G-allow: consumer is admit_mesh's Warn diagnostic in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
+    pub fn waiver(&self) -> Option<&MeshContractViolation> {
+        self.waiver.as_ref()
     }
 }
 
@@ -98,8 +140,9 @@ impl WeldRemap {
 /// already references each distinct vertex position exactly once, as opposed
 /// to per-face vertex blocks (each corner duplicated per incident face).
 ///
-/// Orthogonal to [`Mesh::validate`]'s producer obligations — an unwelded mesh
-/// can still be a fully valid mesh; this is reported, not gated.
+/// Orthogonal to [`Mesh::check_mesh_contract`]'s producer obligations — an
+/// unwelded mesh can still be a fully valid mesh; this is reported, not
+/// gated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeldednessReport {
     /// `true` if the raw vertex buffer contained no duplicate positions
@@ -110,8 +153,21 @@ pub struct WeldednessReport {
     pub weld_merged_verts: usize,
 }
 
-/// A single producer obligation checked by [`Mesh::validate`]. See
-/// `docs/prds/kernel-seam-contracts.md` §2 for the full obligation ladder.
+impl WeldednessReport {
+    /// The report for a weld that collapsed `raw_vertex_count` raw
+    /// vertices to `canonical_vertex_count` canonical positions.
+    fn from_counts(raw_vertex_count: usize, canonical_vertex_count: usize) -> Self {
+        let weld_merged_verts = raw_vertex_count.saturating_sub(canonical_vertex_count);
+        WeldednessReport {
+            raw_welded: weld_merged_verts == 0,
+            weld_merged_verts,
+        }
+    }
+}
+
+/// A single producer obligation checked by [`Mesh::check_mesh_contract`] and
+/// [`Mesh::into_validated`]. See `docs/prds/kernel-seam-contracts.md` §2 for
+/// the full obligation ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshInvariant {
     /// Every vertex coordinate and (if present) normal component is finite
@@ -132,7 +188,22 @@ pub enum MeshInvariant {
     ConsistentWinding,
 }
 
-/// Per-category offender counts populated by [`Mesh::validate`]. Only the
+impl MeshInvariant {
+    /// Whether a [`MeshContractMode::Warn`] posture may waive a violation
+    /// of this obligation (ruling R3). Finite and IndexValid never are:
+    /// OpenVDB and gmsh read meshes in C++, so a non-finite coordinate or a
+    /// malformed buffer is unsafe whatever the posture.
+    fn is_waivable(self) -> bool {
+        match self {
+            MeshInvariant::Finite | MeshInvariant::IndexValid => false,
+            MeshInvariant::NonDegenerate
+            | MeshInvariant::Closed
+            | MeshInvariant::ConsistentWinding => true,
+        }
+    }
+}
+
+/// Per-category offender counts of a [`MeshContractViolation`]. Only the
 /// categories belonging to the obligation that actually failed are nonzero
 /// — except [`MeshInvariant::ConsistentWinding`] and [`MeshInvariant::Closed`]
 /// which share one directed-edge pass and so populate both
@@ -178,7 +249,8 @@ pub enum MeshWitness {
     Edge { u: u32, v: u32 },
 }
 
-/// Kernel-agnostic mesh-contract violation returned by [`Mesh::validate`].
+/// Kernel-agnostic mesh-contract violation reported by
+/// [`Mesh::check_mesh_contract`] and [`Mesh::into_validated`].
 ///
 /// Deliberately has no `kernel` field: `reify-ir` has no kernel dependencies
 /// and cannot know which kernel produced the mesh. The kernel-aware wiring
@@ -196,14 +268,23 @@ pub struct MeshContractViolation {
     pub witness: MeshWitness,
 }
 
-/// Enforcement posture for the mesh contract (INV-GEO-1) at the kernel
-/// seam wiring sites (task #5105 δ).
+/// Enforcement posture for the mesh contract (INV-GEO-1): which violations
+/// [`Mesh::into_validated`] may waive, and how the kernel seam wiring sites
+/// (task #5105 δ) treat a violation.
 ///
-/// After the δ rollout flip, [`MeshContractMode::Enforce`] is the default:
-/// a mesh failing [`Mesh::validate`] aborts the operation with a structured
-/// `GeometryError::MeshContractViolation`. `REIFY_MESH_CONTRACT=warn` is the
-/// break-glass escape hatch that downgrades a violation to a diagnostic and
-/// lets the mesh through.
+/// [`MeshContractMode::Enforce`] is the default and waives nothing: a
+/// violating mesh is refused, and at a wiring site the operation aborts
+/// with a structured `GeometryError::MeshContractViolation`.
+/// `REIFY_MESH_CONTRACT=warn` selects [`MeshContractMode::Warn`], the
+/// break-glass escape hatch. Under Warn, [`Mesh::into_validated`] waives
+/// only a NonDegenerate, Closed or ConsistentWinding violation, minting a
+/// [`ValidatedMesh`] that carries it as its waiver; Finite and IndexValid
+/// are never waived (ruling R3 of
+/// `docs/prds/v0_6/kernel-interface-typed-seam.md`).
+///
+/// The two wiring sites do not mint yet: under Warn they downgrade EVERY
+/// violation, Finite and IndexValid included, to a diagnostic and let the
+/// mesh through, until #8971 routes them through [`Mesh::into_validated`].
 ///
 /// Lives in `reify-ir` — the only crate both wiring sites can share (site 1
 /// is in `reify-eval`, site 2 in `reify-kernel-manifold`, whose dependency on
@@ -213,7 +294,8 @@ pub struct MeshContractViolation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshContractMode {
     /// Break-glass: report a violation (diagnostic / log) but let the mesh
-    /// through (`REIFY_MESH_CONTRACT=warn`).
+    /// through (`REIFY_MESH_CONTRACT=warn`). [`Mesh::into_validated`] lets
+    /// only a semantic one through; see the enum docs.
     Warn,
     /// Fail closed: a violation aborts the operation with a structured
     /// `GeometryError::MeshContractViolation`. The default.
@@ -261,6 +343,13 @@ impl MeshContractMode {
     pub fn from_env() -> Self {
         Self::from_env_value(std::env::var(Self::ENV_VAR).ok().as_deref())
     }
+
+    /// Whether this posture lets [`Mesh::into_validated`] mint over a
+    /// violation of `invariant`: only [`MeshContractMode::Warn`] does, and
+    /// only for an obligation [`MeshInvariant::is_waivable`] admits.
+    fn waives(self, invariant: MeshInvariant) -> bool {
+        self == MeshContractMode::Warn && invariant.is_waivable()
+    }
 }
 
 impl Mesh {
@@ -271,7 +360,8 @@ impl Mesh {
     /// `-0.0` to `+0.0` so origin-plane corners weld — pinned to Manifold's
     /// `from_mesh_f64` default weld for cross-consumer consistency
     /// (`docs/prds/kernel-seam-contracts.md` §13 Q2). This is the canonical
-    /// implementation shared by [`Mesh::validate`] and [`Mesh::weldedness`];
+    /// implementation shared by the mesh-contract checks and
+    /// [`Mesh::weldedness`];
     /// distance-tolerant welding is deferred (no current consumer needs it).
     ///
     /// Returns `(canonical_vertices, old_to_canonical)` where
@@ -321,427 +411,81 @@ impl Mesh {
     /// Report the CONSUMER-CAPABILITY axis: does the raw index buffer
     /// already reference each distinct vertex position exactly once?
     ///
-    /// Orthogonal to [`Mesh::validate`]'s obligations — OCCT's per-face-block
+    /// Orthogonal to [`Mesh::check_mesh_contract`]'s obligations — OCCT's per-face-block
     /// tessellation output (`occt_wrapper.cpp:5847`) is unwelded by design
     /// and still a fully valid mesh.
     ///
-    /// `tol` is accepted for forward API symmetry with [`Mesh::validate`] but
+    /// `tol` is accepted for forward API symmetry with [`Mesh::check_mesh_contract`] but
     /// currently unused: welding is bit-exact (§13 Q2); distance-tolerant
     /// welding is deferred.
     pub fn weldedness(&self, _tol: f64) -> WeldednessReport {
         let (canon_verts, _) = self.weld_positions();
-        let raw_len = self.vertices.len() / 3;
-        let weld_merged_verts = raw_len.saturating_sub(canon_verts.len());
-        WeldednessReport {
-            raw_welded: weld_merged_verts == 0,
-            weld_merged_verts,
-        }
+        WeldednessReport::from_counts(self.vertices.len() / 3, canon_verts.len())
     }
 
-    /// Shared obligation-checking body for [`Self::validate`] (borrowing;
-    /// clones `self` into the witness on success) and
-    /// [`Self::into_validated`] (by-value; moves `self` instead, to avoid
-    /// the clone on hot paths) — see those methods' docs for the full mesh
-    /// contract.
+    /// The obligation sequence behind every contract entry point, in
+    /// priority order: each obligation may assume every one before it held.
+    /// See [`Self::into_validated`] for the full mesh contract.
     ///
-    /// `welded`, when `Some`, is a caller-supplied position-weld remap (see
-    /// [`Self::weld_positions`]) threaded into the Closed/ConsistentWinding
-    /// obligation in place of a redundant internal re-weld; `None`
-    /// recomputes it via `weld_positions()`.
-    fn check_contract(
-        &self,
-        tol: f64,
-        welded: Option<&[u32]>,
-    ) -> Result<(), MeshContractViolation> {
-        // Obligation 2, part A — IndexValid (buffer shape): `vertices.len()`
-        // must be a multiple of 3, and if `normals` is present its length
-        // must equal `vertices.len()`. Checked FIRST, before Obligation 1
-        // (Finite) below, because Finite's scan walks `vertices.len() / 3`
-        // vertices and only inspects a normal when `base + 3 <=
-        // normals.len()` — a shape defect here would otherwise let a
-        // non-finite value hide in a truncated `vertices` tail or an
-        // unmatched/out-of-sync `normals` region rather than being caught.
-        // Reported as `IndexValid` (reusing its `oob_indices` counter,
-        // parallel to the dangling index-tail case in part B below) rather
-        // than a new invariant, since it's the same "malformed buffer
-        // shape" category.
-        if !self.vertices.len().is_multiple_of(3)
-            || self
-                .normals
-                .as_ref()
-                .is_some_and(|normals| normals.len() != self.vertices.len())
-        {
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::IndexValid,
-                counts: MeshViolationCounts {
-                    oob_indices: 1,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Vertex {
-                    index: (self.vertices.len() / 3) as u32,
-                    coord: [f32::NAN, f32::NAN, f32::NAN],
-                },
-            });
-        }
-
-        // Obligation 1 — Finite: every vertex coordinate and (if present)
-        // normal component must be finite (no NaN/±Infinity). Runs before
-        // every other check since a non-finite coordinate poisons all
-        // downstream geometric tests (bounds, area, winding).
-        let n = self.vertices.len() / 3;
-        let mut nan_verts = 0usize;
-        let mut first_witness: Option<(u32, [f32; 3])> = None;
-        for i in 0..n {
-            let pos = [
-                self.vertices[i * 3],
-                self.vertices[i * 3 + 1],
-                self.vertices[i * 3 + 2],
-            ];
-            let pos_finite = pos.iter().all(|c| c.is_finite());
-            let normal = self.normals.as_ref().and_then(|normals| {
-                let base = i * 3;
-                (base + 3 <= normals.len())
-                    .then(|| [normals[base], normals[base + 1], normals[base + 2]])
-            });
-            let normal_finite = normal.is_none_or(|nv| nv.iter().all(|c| c.is_finite()));
-            if !pos_finite || !normal_finite {
-                nan_verts += 1;
-                if first_witness.is_none() {
-                    // Report whichever of position/normal actually carries
-                    // the non-finite value, so the witness coordinate is
-                    // diagnostic rather than a finite decoy.
-                    let coord = if !pos_finite { pos } else { normal.unwrap() };
-                    first_witness = Some((i as u32, coord));
-                }
-            }
-        }
-        if let Some((index, coord)) = first_witness {
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::Finite,
-                counts: MeshViolationCounts {
-                    nan_verts,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Vertex { index, coord },
-            });
-        }
-
-        // Obligation 2, part B — IndexValid (index bounds): `indices.len()`
-        // must be a multiple of 3 and every index must reference an
-        // in-bounds vertex. Runs before welding (later obligations) so an
-        // out-of-bounds index cannot panic the weld remap.
-        let mut oob_indices = 0usize;
-        let mut index_witness: Option<(usize, [u32; 3])> = None;
-        let complete_tris = self.indices.len() / 3;
-        for tri in 0..complete_tris {
-            let base = tri * 3;
-            let tri_indices = [
-                self.indices[base],
-                self.indices[base + 1],
-                self.indices[base + 2],
-            ];
-            let oob_here = tri_indices
-                .iter()
-                .filter(|&&idx| mesh_vertex(&self.vertices, idx).is_none())
-                .count();
-            if oob_here > 0 {
-                oob_indices += oob_here;
-                if index_witness.is_none() {
-                    index_witness = Some((tri, tri_indices));
-                }
-            }
-        }
-        if !self.indices.len().is_multiple_of(3) {
-            // A dangling trailing group that doesn't form a full triangle —
-            // counted as the one offending group (not per leftover index).
-            oob_indices += 1;
-            if index_witness.is_none() {
-                let base = complete_tris * 3;
-                let mut tail = [u32::MAX; 3];
-                for (slot, &v) in tail.iter_mut().zip(&self.indices[base..]) {
-                    *slot = v;
-                }
-                index_witness = Some((complete_tris, tail));
-            }
-        }
-        if let Some((tri, tri_indices)) = index_witness {
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::IndexValid,
-                counts: MeshViolationCounts {
-                    oob_indices,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Triangle {
-                    tri,
-                    indices: tri_indices,
-                },
-            });
-        }
-
-        // Obligation 3 — NonDegenerate: no triangle may have (near-)zero
-        // area. This also catches a repeated raw index or two distinct
-        // indices at coincident positions: either collapses one edge to
-        // the zero vector, so the cross product is exactly zero regardless
-        // of the third corner — no separate index-repeat check is needed.
-        // Reuses the same `(b-a) × (c-a)` cross-product math as
-        // `compute_facet_normal`, but keeps the raw magnitude (twice the
-        // triangle's area) instead of a normalized direction, since that
-        // magnitude is what `tol` gates. Indices are already bounds-checked
-        // by the IndexValid obligation above, so `mesh_vertex` cannot fail
-        // here.
-        let mut degenerate_tris = 0usize;
-        let mut degenerate_witness: Option<(usize, [u32; 3])> = None;
-        let tol_area = tol * tol;
-        for tri in 0..complete_tris {
-            let base = tri * 3;
-            let tri_indices = [
-                self.indices[base],
-                self.indices[base + 1],
-                self.indices[base + 2],
-            ];
-            let [a, b, c] = tri_indices.map(|idx| {
-                mesh_vertex(&self.vertices, idx)
-                    .expect("index bounds already checked by the IndexValid obligation")
-            });
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let cross = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            let twice_area =
-                (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt() as f64;
-            if twice_area <= tol_area {
-                degenerate_tris += 1;
-                if degenerate_witness.is_none() {
-                    degenerate_witness = Some((tri, tri_indices));
-                }
-            }
-        }
-        if let Some((tri, tri_indices)) = degenerate_witness {
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::NonDegenerate,
-                counts: MeshViolationCounts {
-                    degenerate_tris,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Triangle {
-                    tri,
-                    indices: tri_indices,
-                },
-            });
-        }
-
-        // Obligations 4/5 — ConsistentWinding + Closed: on the
-        // position-welded quotient topology, every directed edge must have
-        // its reverse exactly once. Position-welding first is essential:
-        // OCCT's per-face tessellation output (`occt_wrapper.cpp:5847`)
-        // emits each corner once per incident face, so the RAW index buffer
-        // is (by design) never closed — only the welded quotient is. Lifted
-        // from the closed-orientable-manifold invariant in
-        // `tessellation_winding_integration.rs` (task 4336): a single
-        // directed-edge occurrence map serves both obligations —
-        // `reversed_edges` counts directed edges occurring more than once
-        // in the SAME direction (two triangles agreeing on a shared edge's
-        // direction, which is a winding inconsistency), `open_edges` counts
-        // directed edges whose reverse never occurs at all (a boundary
-        // hole). A same-direction duplicate always also leaves its true
-        // reverse absent, so both counts populate together for that input
-        // — but ConsistentWinding is reported first (PRD §11.1): it is the
-        // more specific diagnosis of the two.
-        // Reuse the caller's weld remap when threaded (already computed on
-        // this exact mesh — see `check_mesh_contract_welded`'s precondition),
-        // else recompute via `weld_positions()` as before. The owned
-        // `Vec<u32>` is declared here (outside the match) so a borrow of it
-        // can outlive the match and unify with the `Some`/fallback arms'
-        // `&[u32]`.
-        //
-        // A length mismatch would otherwise panic on out-of-bounds indexing
-        // below in release builds, where `debug_assert_eq!` alone doesn't
-        // fire — so it is checked in ALL build modes and defended by
-        // falling back to an internal reweld, keeping this public API
-        // panic-free even if a future caller violates the precondition.
-        // The `debug_assert_eq!` still fires first in debug/test builds, so
-        // a length mismatch is caught loudly during development rather
-        // than silently repaired.
-        //
-        // A same-length-but-wrong-content remap can't be defended the same
-        // way — there is no `MeshContractViolation` shape for "caller
-        // passed a bogus remap", so it remains an undetected "garbage in,
-        // garbage out" caller bug in release builds, per
-        // `check_mesh_contract_welded`'s precondition. The matching-length
-        // arm below does `debug_assert_eq!` the supplied remap's CONTENT
-        // against a freshly recomputed `weld_positions().1`, so a
-        // divergence is still caught loudly in debug/test builds even
-        // though release builds pay no cost for it.
-        //
-        // NOTE: that content check re-runs the full O(n) `weld_positions()`
-        // on EVERY threaded call whenever `debug_assertions` are on — which
-        // includes plain `cargo test` / dev-profile builds — fully negating
-        // this method's hot-path saving in that profile. This is intentional
-        // (see above), but it means dev-profile timing of
-        // `check_mesh_contract_welded` does not reflect its release-mode
-        // cost; benchmark or profile this path with `--release`.
-        let recomputed_weld: Vec<u32>;
-        let welded_indices: &[u32] = match welded {
-            Some(w) if w.len() == self.vertices.len() / 3 => {
-                debug_assert_eq!(
-                    w,
-                    self.weld_positions().1.as_slice(),
-                    "check_contract: threaded weld remap content must match \
-                     self.weld_positions().1 — a same-length-but-wrong-content \
-                     remap is an undetected caller bug (GIGO) in release builds, \
-                     per check_mesh_contract_welded's precondition"
-                );
-                w
-            }
-            Some(w) => {
-                debug_assert_eq!(
-                    w.len(),
-                    self.vertices.len() / 3,
-                    "check_contract: threaded weld remap length must equal vertex count \
-                     — falling back to an internal reweld in release builds"
-                );
-                recomputed_weld = self.weld_positions().1;
-                &recomputed_weld
-            }
-            None => {
-                recomputed_weld = self.weld_positions().1;
-                &recomputed_weld
-            }
-        };
-        let remapped: Vec<u32> = self
-            .indices
-            .iter()
-            .map(|&idx| welded_indices[idx as usize])
-            .collect();
-        let mut edge_count: HashMap<(u32, u32), usize> = HashMap::new();
-        for tri in 0..complete_tris {
-            let base = tri * 3;
-            let a = remapped[base];
-            let b = remapped[base + 1];
-            let c = remapped[base + 2];
-            *edge_count.entry((a, b)).or_insert(0) += 1;
-            *edge_count.entry((b, c)).or_insert(0) += 1;
-            *edge_count.entry((c, a)).or_insert(0) += 1;
-        }
-        // Totals: a sum of a per-key predicate over the whole map, so the
-        // result doesn't depend on (nondeterministic) hash-map iteration
-        // order.
-        let mut reversed_edges = 0usize;
-        let mut open_edges = 0usize;
-        for (&(u, v), &count) in &edge_count {
-            if count >= 2 {
-                reversed_edges += 1;
-            }
-            if *edge_count.get(&(v, u)).unwrap_or(&0) == 0 {
-                open_edges += 1;
-            }
-        }
-        // Witnesses: a separate, deterministic pass in triangle-emission
-        // order so the reported offender doesn't depend on hash-map
-        // iteration order, even though the totals above don't need it.
-        let mut winding_witness: Option<(u32, u32)> = None;
-        let mut open_witness: Option<(u32, u32)> = None;
-        'witness_search: for tri in 0..complete_tris {
-            let base = tri * 3;
-            let tri_edges = [
-                (remapped[base], remapped[base + 1]),
-                (remapped[base + 1], remapped[base + 2]),
-                (remapped[base + 2], remapped[base]),
-            ];
-            for (u, v) in tri_edges {
-                if winding_witness.is_none() && *edge_count.get(&(u, v)).unwrap_or(&0) >= 2 {
-                    winding_witness = Some((u, v));
-                }
-                if open_witness.is_none() && *edge_count.get(&(v, u)).unwrap_or(&0) == 0 {
-                    open_witness = Some((u, v));
-                }
-                if winding_witness.is_some() && open_witness.is_some() {
-                    break 'witness_search;
-                }
-            }
-        }
-        if reversed_edges > 0 {
-            let (u, v) =
-                winding_witness.expect("reversed_edges > 0 implies a winding witness was found");
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::ConsistentWinding,
-                counts: MeshViolationCounts {
-                    open_edges,
-                    reversed_edges,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Edge { u, v },
-            });
-        }
-        if open_edges > 0 {
-            let (u, v) = open_witness.expect("open_edges > 0 implies an open witness was found");
-            return Err(MeshContractViolation {
-                invariant: MeshInvariant::Closed,
-                counts: MeshViolationCounts {
-                    open_edges,
-                    reversed_edges,
-                    ..Default::default()
-                },
-                witness: MeshWitness::Edge { u, v },
-            });
-        }
-
-        Ok(())
+    /// `welded` is this mesh's position-weld remap (the second element of
+    /// [`Self::weld_positions`]); precondition:
+    /// `welded.len() == self.vertices.len() / 3`.
+    fn check_contract(&self, tol: f64, welded: &[u32]) -> Result<(), MeshContractViolation> {
+        check_buffer_shape(self)?;
+        check_finite(self)?;
+        check_index_bounds(self)?;
+        check_non_degenerate(self, tol)?;
+        check_closed_and_consistently_wound(self, welded)
     }
 
-    /// Check every producer obligation of the mesh contract and, on success,
-    /// mint a [`ValidatedMesh`] witnessing it. See
-    /// `docs/prds/kernel-seam-contracts.md` §2/§3 for the full contract;
-    /// real rustdoc naming each obligation lives on
+    /// The mesh contract's only mint: check every producer obligation and
+    /// move `self` into a [`ValidatedMesh`] carrying `tol`, the weld and any
+    /// waiver. See `docs/prds/kernel-seam-contracts.md` §2/§3 for the full
+    /// contract; real rustdoc naming each obligation lives on
     /// [`GeometryKernel::tessellate`] and [`GeometryKernel::ingest_mesh`].
     ///
     /// `tol` is the [`MeshInvariant::NonDegenerate`] twice-area epsilon (a
     /// length-scale value; a triangle is degenerate when the magnitude of
     /// its `(b-a) × (c-a)` cross product is `<= tol * tol`). It does NOT
-    /// affect [`Mesh::weld_positions`], which is always bit-exact.
+    /// affect the weld, which is always bit-exact.
     ///
-    /// Clones `self` to mint the witness — this sits on the kernel
-    /// tessellation/ingest hot path, so if the caller doesn't need the
-    /// original `Mesh` back after a successful check, prefer
-    /// [`Self::into_validated`] to move it in instead and skip the clone.
+    /// The mesh is welded once, by [`Self::weld_remap`]; that weld feeds the
+    /// Closed/ConsistentWinding obligations and is stored in the witness. A
+    /// violation `posture` waives (see [`MeshContractMode`]) still mints,
+    /// with the violation as [`ValidatedMesh::waiver`]. Obligations run in
+    /// priority order and stop at the first violation, so a waived violation
+    /// implies Finite and IndexValid held, and the obligations after it went
+    /// unchecked. Any other violation hands `self` back alongside it, boxed per
+    /// `clippy::result_large_err`: the tuple carries a whole [`Mesh`].
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate
     /// [`GeometryKernel::ingest_mesh`]: crate::geometry::GeometryKernel::ingest_mesh
-    pub fn validate(&self, tol: f64) -> Result<ValidatedMesh, MeshContractViolation> {
-        self.check_contract(tol, None)?;
-        Ok(ValidatedMesh(self.clone()))
-    }
-
-    /// By-value sibling of [`Self::validate`]: moves `self` into the minted
-    /// [`ValidatedMesh`] on success instead of cloning it, for callers
-    /// (e.g. kernel tessellation/ingest paths) that don't need to retain
-    /// the original `Mesh` once it's been validated.
-    ///
-    /// On failure, hands `self` back alongside the [`MeshContractViolation`]
-    /// so the mesh isn't lost; callers that must retain ownership on
-    /// failure too should use the borrowing [`Self::validate`] instead.
-    /// Boxed per `clippy::result_large_err` — the tuple carries a whole
-    /// [`Mesh`], so returning it unboxed would bloat every `Ok` path too.
+    // G-allow: production mint is admit_mesh in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn into_validated(
         self,
         tol: f64,
+        posture: MeshContractMode,
     ) -> Result<ValidatedMesh, Box<(Mesh, MeshContractViolation)>> {
-        match self.check_contract(tol, None) {
-            Ok(()) => Ok(ValidatedMesh(self)),
-            Err(violation) => Err(Box::new((self, violation))),
-        }
+        let weld = self.weld_remap();
+        let waiver = match self.check_contract(tol, weld.1.as_slice()) {
+            Ok(()) => None,
+            Err(violation) if posture.waives(violation.invariant) => Some(violation),
+            Err(violation) => return Err(Box::new((self, violation))),
+        };
+        Ok(ValidatedMesh {
+            mesh: self,
+            tol,
+            weld,
+            waiver,
+        })
     }
 
-    /// Non-cloning by-reference sibling of [`Self::validate`]: runs the
-    /// identical producer-obligation checks (see that method's docs for the
-    /// full mesh contract) but returns `Result<(), MeshContractViolation>`
-    /// without minting — and therefore without cloning `self` into — a
-    /// [`ValidatedMesh`] witness. Prefer this over `validate` on hot paths
-    /// (e.g. kernel ingest paths) that only need the `Err` side and don't
-    /// need the witness back.
+    /// The borrowing entry point: runs the producer-obligation checks of
+    /// [`Self::into_validated`] under [`MeshContractMode::Enforce`] (see
+    /// that method's docs for the full mesh contract) and returns only the
+    /// verdict, so `self` is neither moved nor cloned into a
+    /// [`ValidatedMesh`]. Use it for assertions and preflight checks that
+    /// need no witness.
     ///
     /// This is the precondition-free general entry point: unlike
     /// [`Self::check_mesh_contract_welded`], it always (re)computes its own
@@ -751,9 +495,9 @@ impl Mesh {
     /// computed a bit-exact position weld of this exact mesh.
     ///
     /// `tol` has the same [`MeshInvariant::NonDegenerate`] semantics as
-    /// `validate`'s `tol`.
+    /// [`Self::into_validated`]'s `tol`.
     pub fn check_mesh_contract(&self, tol: f64) -> Result<(), MeshContractViolation> {
-        self.check_contract(tol, None)
+        self.check_contract(tol, &self.weld_positions().1)
     }
 
     /// Weld-threaded sibling of [`Self::check_mesh_contract`], for callers
@@ -787,8 +531,276 @@ impl Mesh {
         tol: f64,
         welded_indices: &WeldRemap,
     ) -> Result<(), MeshContractViolation> {
-        self.check_contract(tol, Some(welded_indices.as_slice()))
+        // A length mismatch would make `check_contract` index out of bounds
+        // in release builds, where `debug_assert_eq!` does not fire, so it is
+        // checked in every build mode and defended by an internal reweld:
+        // this public method never panics. The assert still fires first in
+        // debug/test builds, so the caller bug is caught loudly there.
+        //
+        // A same-length remap with the wrong content has no
+        // `MeshContractViolation` shape, so in release builds it stays
+        // garbage in, garbage out. Debug builds compare it with a freshly
+        // recomputed `weld_positions().1`, which re-runs the O(n) weld on
+        // every call and so negates this method's saving in that profile:
+        // benchmark this path with `--release`.
+        let threaded = welded_indices.as_slice();
+        let welded: Cow<'_, [u32]> = if threaded.len() == self.vertices.len() / 3 {
+            debug_assert_eq!(
+                threaded,
+                self.weld_positions().1.as_slice(),
+                "check_mesh_contract_welded: threaded weld remap content must match \
+                 self.weld_positions().1 — a same-length-but-wrong-content \
+                 remap is an undetected caller bug (GIGO) in release builds"
+            );
+            Cow::Borrowed(threaded)
+        } else {
+            debug_assert_eq!(
+                threaded.len(),
+                self.vertices.len() / 3,
+                "check_mesh_contract_welded: threaded weld remap length must equal \
+                 vertex count — falling back to an internal reweld in release builds"
+            );
+            Cow::Owned(self.weld_positions().1)
+        };
+        self.check_contract(tol, &welded)
     }
+}
+
+// ── Mesh-contract obligations, in `Mesh::check_contract`'s order ─────────────
+
+/// IndexValid, buffer-shape half: `vertices` holds whole XYZ triples and a
+/// present `normals` buffer has the same length. Runs before
+/// [`check_finite`], which scans `vertices.len() / 3` vertices and reads a
+/// normal only when `base + 3 <= normals.len()`: without this check a
+/// non-finite value could hide in a truncated `vertices` tail or an
+/// unmatched `normals` region. Counted as one `oob_indices` offender, like
+/// [`check_index_bounds`]'s dangling index tail, since it is the same
+/// malformed-buffer category.
+fn check_buffer_shape(mesh: &Mesh) -> Result<(), MeshContractViolation> {
+    let normals_mismatched = mesh
+        .normals
+        .as_ref()
+        .is_some_and(|normals| normals.len() != mesh.vertices.len());
+    if mesh.vertices.len().is_multiple_of(3) && !normals_mismatched {
+        return Ok(());
+    }
+    Err(MeshContractViolation {
+        invariant: MeshInvariant::IndexValid,
+        counts: MeshViolationCounts {
+            oob_indices: 1,
+            ..Default::default()
+        },
+        witness: MeshWitness::Vertex {
+            index: (mesh.vertices.len() / 3) as u32,
+            coord: [f32::NAN, f32::NAN, f32::NAN],
+        },
+    })
+}
+
+/// Finite: every vertex coordinate and present normal component is finite
+/// (no NaN or ±Infinity). Runs before the index and geometric obligations,
+/// since a non-finite coordinate poisons area and winding tests. The
+/// witness is the first offending vertex, carrying whichever of its
+/// position or normal holds the non-finite value, so the coordinate is
+/// diagnostic rather than a finite decoy.
+fn check_finite(mesh: &Mesh) -> Result<(), MeshContractViolation> {
+    let mut nan_verts = 0usize;
+    let mut first_witness: Option<(u32, [f32; 3])> = None;
+    for i in 0..mesh.vertices.len() / 3 {
+        let base = i * 3;
+        let pos = [
+            mesh.vertices[base],
+            mesh.vertices[base + 1],
+            mesh.vertices[base + 2],
+        ];
+        let pos_finite = pos.iter().all(|c| c.is_finite());
+        let normal = mesh.normals.as_ref().and_then(|normals| {
+            (base + 3 <= normals.len())
+                .then(|| [normals[base], normals[base + 1], normals[base + 2]])
+        });
+        let normal_finite = normal.is_none_or(|nv| nv.iter().all(|c| c.is_finite()));
+        if !pos_finite || !normal_finite {
+            nan_verts += 1;
+            if first_witness.is_none() {
+                let coord = if !pos_finite { pos } else { normal.unwrap() };
+                first_witness = Some((i as u32, coord));
+            }
+        }
+    }
+    let Some((index, coord)) = first_witness else {
+        return Ok(());
+    };
+    Err(MeshContractViolation {
+        invariant: MeshInvariant::Finite,
+        counts: MeshViolationCounts {
+            nan_verts,
+            ..Default::default()
+        },
+        witness: MeshWitness::Vertex { index, coord },
+    })
+}
+
+/// IndexValid, index half: `indices` holds whole triangles and every index
+/// names an in-bounds vertex. Runs before the obligations that index
+/// `vertices` or the weld remap, so an out-of-bounds index cannot panic
+/// them. A dangling trailing group counts as one offender, not one per
+/// leftover index, and its witness pads the missing slots with `u32::MAX`.
+fn check_index_bounds(mesh: &Mesh) -> Result<(), MeshContractViolation> {
+    let mut oob_indices = 0usize;
+    let mut index_witness: Option<(usize, [u32; 3])> = None;
+    for (tri, tri_indices) in triangles(mesh) {
+        let oob_here = tri_indices
+            .iter()
+            .filter(|&&idx| mesh_vertex(&mesh.vertices, idx).is_none())
+            .count();
+        if oob_here > 0 {
+            oob_indices += oob_here;
+            index_witness.get_or_insert((tri, tri_indices));
+        }
+    }
+    let tail = mesh.indices.chunks_exact(3).remainder();
+    if !tail.is_empty() {
+        oob_indices += 1;
+        let mut padded = [u32::MAX; 3];
+        padded[..tail.len()].copy_from_slice(tail);
+        index_witness.get_or_insert((mesh.indices.len() / 3, padded));
+    }
+    let Some((tri, indices)) = index_witness else {
+        return Ok(());
+    };
+    Err(MeshContractViolation {
+        invariant: MeshInvariant::IndexValid,
+        counts: MeshViolationCounts {
+            oob_indices,
+            ..Default::default()
+        },
+        witness: MeshWitness::Triangle { tri, indices },
+    })
+}
+
+/// NonDegenerate: no triangle's twice-area is `<= tol * tol`. This also
+/// catches a repeated raw index, or two distinct indices at coincident
+/// positions: either collapses one edge to the zero vector, so no separate
+/// index-repeat check is needed. Indices are in bounds because
+/// [`check_index_bounds`] ran first.
+fn check_non_degenerate(mesh: &Mesh, tol: f64) -> Result<(), MeshContractViolation> {
+    let tol_area = tol * tol;
+    let mut degenerate_tris = 0usize;
+    let mut degenerate_witness: Option<(usize, [u32; 3])> = None;
+    for (tri, tri_indices) in triangles(mesh) {
+        let [a, b, c] = tri_indices.map(|idx| {
+            mesh_vertex(&mesh.vertices, idx)
+                .expect("index bounds already checked by the IndexValid obligation")
+        });
+        let twice_area = length(edge_cross(a, b, c)) as f64;
+        if twice_area <= tol_area {
+            degenerate_tris += 1;
+            degenerate_witness.get_or_insert((tri, tri_indices));
+        }
+    }
+    let Some((tri, indices)) = degenerate_witness else {
+        return Ok(());
+    };
+    Err(MeshContractViolation {
+        invariant: MeshInvariant::NonDegenerate,
+        counts: MeshViolationCounts {
+            degenerate_tris,
+            ..Default::default()
+        },
+        witness: MeshWitness::Triangle { tri, indices },
+    })
+}
+
+/// ConsistentWinding and Closed, on the position-welded quotient topology:
+/// every directed edge must have its reverse exactly once. Welding first is
+/// essential: OCCT's per-face tessellation (`occt_wrapper.cpp:5847`) emits
+/// each corner once per incident face, so its raw index buffer is never
+/// closed by design; only the welded quotient is.
+///
+/// One directed-edge occurrence map serves both obligations:
+/// `reversed_edges` counts edges occurring more than once in the same
+/// direction (a winding inconsistency), and `open_edges` counts edges whose
+/// reverse never occurs (a boundary hole). A same-direction duplicate also
+/// leaves its true reverse absent, so both counts populate together, but
+/// ConsistentWinding is reported first (PRD §11.1) as the more specific
+/// diagnosis. Totals are per-key sums and the witness is the first
+/// offending edge in triangle-emission order, so neither depends on
+/// hash-map iteration order.
+///
+/// Precondition: `welded.len() == mesh.vertices.len() / 3`, and every index
+/// is in bounds ([`check_index_bounds`] ran first).
+fn check_closed_and_consistently_wound(
+    mesh: &Mesh,
+    welded: &[u32],
+) -> Result<(), MeshContractViolation> {
+    let edges: Vec<(u32, u32)> = triangles(mesh)
+        .flat_map(|(_, tri)| directed_edges(tri.map(|idx| welded[idx as usize])))
+        .collect();
+    let edge_count = count_directed_edges(&edges);
+    let occurrences = |edge: (u32, u32)| edge_count.get(&edge).copied().unwrap_or(0);
+    let counts = MeshViolationCounts {
+        reversed_edges: edge_count.values().filter(|&&n| n >= 2).count(),
+        open_edges: edge_count
+            .keys()
+            .filter(|&&(u, v)| occurrences((v, u)) == 0)
+            .count(),
+        ..Default::default()
+    };
+    let (invariant, witness) = if counts.reversed_edges > 0 {
+        let doubled = edges.iter().find(|&&edge| occurrences(edge) >= 2);
+        (MeshInvariant::ConsistentWinding, doubled)
+    } else if counts.open_edges > 0 {
+        let open = edges.iter().find(|&&(u, v)| occurrences((v, u)) == 0);
+        (MeshInvariant::Closed, open)
+    } else {
+        return Ok(());
+    };
+    let &(u, v) = witness.expect("a nonzero edge total implies an offending edge");
+    Err(MeshContractViolation {
+        invariant,
+        counts,
+        witness: MeshWitness::Edge { u, v },
+    })
+}
+
+/// Each complete triangle of `mesh.indices`, with its 0-based triangle
+/// index; a dangling trailing group is not yielded.
+fn triangles(mesh: &Mesh) -> impl Iterator<Item = (usize, [u32; 3])> + '_ {
+    mesh.indices
+        .chunks_exact(3)
+        .map(|t| [t[0], t[1], t[2]])
+        .enumerate()
+}
+
+/// The directed edges `a→b`, `b→c`, `c→a` of a triangle wound `[a, b, c]`.
+fn directed_edges([a, b, c]: [u32; 3]) -> [(u32, u32); 3] {
+    [(a, b), (b, c), (c, a)]
+}
+
+/// How many times each directed edge occurs in `edges`.
+fn count_directed_edges(edges: &[(u32, u32)]) -> HashMap<(u32, u32), usize> {
+    let mut edge_count = HashMap::new();
+    for &edge in edges {
+        *edge_count.entry(edge).or_insert(0) += 1;
+    }
+    edge_count
+}
+
+/// `(b-a) × (c-a)`: its direction is the triangle's right-hand normal and
+/// its length is twice the triangle's area.
+fn edge_cross(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    [
+        ab[1] * ac[2] - ab[2] * ac[1],
+        ab[2] * ac[0] - ab[0] * ac[2],
+        ab[0] * ac[1] - ab[1] * ac[0],
+    ]
+}
+
+/// Euclidean length of `v`.
+fn length(v: [f32; 3]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// Compute the geometric facet normal for a triangle given its three XYZ
@@ -797,16 +809,8 @@ impl Mesh {
 /// triangle.  The result is independent of `Mesh::normals` (per-vertex, optional)
 /// and is the canonical value written into STL binary/ascii files.
 pub(super) fn compute_facet_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
-    // Edge vectors
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    // Cross product ab × ac
-    let n = [
-        ab[1] * ac[2] - ab[2] * ac[1],
-        ab[2] * ac[0] - ab[0] * ac[2],
-        ab[0] * ac[1] - ab[1] * ac[0],
-    ];
-    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = edge_cross(a, b, c);
+    let len = length(n);
     if len == 0.0 {
         [0.0, 0.0, 0.0]
     } else {
