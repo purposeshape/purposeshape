@@ -6,33 +6,13 @@
 use std::collections::BTreeMap;
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Step, Wanted,
+    Binding, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind,
+    KindId, Outcome, Path, Produced, Ref, Step, Wanted,
 };
 
 use crate::toy::{
-    self, Contented, Members, Part, Solution, Solve, Work, assert_same_at_every_size,
+    self, Contented, Got, Members, Part, Solve, Work, assert_same_at_every_size, got,
 };
-
-/// What a test-local kind's read of the i64 at `name` gives it: the value,
-/// or none where it reads absent; a failure makes it blocked by the ref.
-async fn read_int(cx: &Cx, name: &str) -> Result<Option<i64>, Failure> {
-    let r = Ref::binding(name);
-    match cx.read::<i64>(&r).await {
-        Outcome::Value(value) => Ok(Some(*value)),
-        Outcome::Absent => Ok(None),
-        Outcome::Failure(_) => Err(Failure::BlockedBy { at: r }),
-    }
-}
-
-/// An i64 answer as a kind gives it: none is absent.
-fn produced(read: Result<Option<i64>, Failure>) -> Produced<i64> {
-    Produced::Outcome(match read {
-        Ok(Some(value)) => Outcome::of(value),
-        Ok(None) => Outcome::Absent,
-        Err(failure) => Outcome::Failure(failure),
-    })
-}
 
 /// Reads the i64 at "x", then at "factor" and at "offset", and answers
 /// x * factor + offset. Absent at any of them is its answer, and a failed
@@ -42,7 +22,7 @@ struct Formula;
 async fn formula(cx: &Cx) -> Result<Option<i64>, Failure> {
     let mut operands = Vec::new();
     for name in ["x", "factor", "offset"] {
-        match read_int(cx, name).await? {
+        match toy::read_int(cx, name).await? {
             Some(operand) => operands.push(operand),
             None => return Ok(None),
         }
@@ -56,7 +36,7 @@ impl Kind for Formula {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        produced(formula(cx).await)
+        toy::produced_int(formula(cx).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -72,43 +52,6 @@ fn formula_of(x: Binding, factor: i64, offset: Binding) -> Declaration {
         .bind("offset", offset)
 }
 
-/// Reads the bool at "flag", then the i64 at "then" where it holds and at
-/// "else" where it does not, and answers what that read gave. Absent at
-/// "flag" is its answer, and a failed read makes it blocked by its ref.
-struct Choose;
-
-async fn chosen(cx: &Cx) -> Result<Option<i64>, Failure> {
-    let flag = Ref::binding("flag");
-    let holds = match cx.read::<bool>(&flag).await {
-        Outcome::Value(holds) => *holds,
-        Outcome::Absent => return Ok(None),
-        Outcome::Failure(_) => return Err(Failure::BlockedBy { at: flag }),
-    };
-    read_int(cx, if holds { "then" } else { "else" }).await
-}
-
-impl Kind for Choose {
-    type Out = i64;
-    const ID: KindId = KindId("inherited_view_openers.choose");
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        produced(chosen(cx).await)
-    }
-
-    fn content(out: &i64) -> Option<Hash128> {
-        Some(out.content())
-    }
-}
-
-/// `if flag then then_ else else_`.
-fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
-    Declaration::new(Choose::ID)
-        .bind("flag", flag)
-        .bind("then", then_)
-        .bind("else", else_)
-}
-
 /// Reads the i64 at "u", then its run declares the toy cell "c" over the
 /// constant twice u, and the toy scope "i" over the input "i.members",
 /// whose binding "c" names c. It answers zero whatever its children
@@ -118,7 +61,7 @@ fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
 struct Declarer;
 
 async fn declaring(cx: &Cx) -> Result<Option<i64>, Failure> {
-    let Some(u) = read_int(cx, "u").await? else {
+    let Some(u) = toy::read_int(cx, "u").await? else {
         return Ok(None);
     };
     let c = toy::cell_over([toy::constant(2 * u)]);
@@ -134,7 +77,7 @@ impl Kind for Declarer {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        produced(declaring(cx).await)
+        toy::produced_int(declaring(cx).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -249,7 +192,7 @@ fn declared(groups: &[String]) -> Members {
 fn builder() -> Builder {
     toy::with_every_kind()
         .kind::<Formula>()
-        .and_then(|builder| builder.kind::<Choose>())
+        .and_then(|builder| builder.kind::<toy::Choose>())
         .and_then(|builder| builder.kind::<Planner>())
         .and_then(|builder| builder.kind::<Declarer>())
         .and_then(|builder| builder.kind::<toy::ScopeDeclaringByRun>())
@@ -267,37 +210,6 @@ fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> toy::Problem
         values.into_iter().map(|value| vec![Part::Int(value)]),
         constraints,
     )
-}
-
-/// An answer, rendered so that two cores' answers compare.
-#[derive(Debug, Clone, PartialEq)]
-enum Got {
-    Int(i64),
-    Solved(Vec<Part>),
-    Absent,
-    Failed(Failure),
-    Pending(OutsideFailure),
-}
-
-fn got(answer: Answer<Erased>) -> Got {
-    let value = match answer {
-        Answer::Pending(failure) => return Got::Pending(failure),
-        Answer::Final(Outcome::Absent) => return Got::Absent,
-        Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
-        Answer::Final(value) => value,
-    };
-    if let Outcome::Value(int) = value.clone().downcast::<i64>() {
-        return Got::Int(*int);
-    }
-    match value.downcast::<Solution>() {
-        Outcome::Value(solution) => Got::Solved(solution.0.clone()),
-        other => panic!("an int or a solution, not {other:?}"),
-    }
-}
-
-/// A solution of one int, `value`.
-fn solved(value: i64) -> Got {
-    Got::Solved(vec![Part::Int(value)])
 }
 
 /// What a request for `paths` is told on a fresh core built by `builder`,
@@ -467,7 +379,7 @@ fn a_kept_solve_is_inherited_and_confirmed_without_work() {
     assert_eq!(told, fresh(builder(), &s2_inputs, &demanded));
     assert_eq!(
         told,
-        [solved(3), Got::Int(0)],
+        [Got::solution(3), Got::Int(0)],
         "the first u with u - 3 >= 0"
     );
 }
@@ -602,7 +514,7 @@ fn routed(flag: bool) -> Vec<(InputKey, Input)> {
             ("twice", toy::cell_over([x(), x()])),
             (
                 "m",
-                choose(
+                toy::choose(
                     toy::input("flag"),
                     toy::sibling(&["twice"]),
                     toy::constant(5),
@@ -632,7 +544,7 @@ fn edit_that_routes_a_rested_on_member_through_the_unknown_is_a_miss_not_a_cycle
     let demanded: Vec<&Path> = paths.iter().collect();
     assert_eq!(
         fresh(debugged(), &routed(false), &demanded),
-        [solved(7), Got::Int(7), Got::Int(5), Got::Int(5)],
+        [Got::solution(7), Got::Int(7), Got::Int(5), Got::Int(5)],
         "S1: x is the first value in [1, 8], and m is 5"
     );
     let changed = [toy::named("flag", true)];
@@ -640,7 +552,7 @@ fn edit_that_routes_a_rested_on_member_through_the_unknown_is_a_miss_not_a_cycle
         let told = across_an_edit(debugged, &routed(false), &changed, &demanded, s1);
         assert_eq!(
             told,
-            [solved(4), Got::Int(4), Got::Int(2), Got::Int(8)],
+            [Got::solution(4), Got::Int(4), Got::Int(2), Got::Int(8)],
             "{s1:?}: x is the first value in [1, 5], m = 2x and c = 10 - m holds"
         );
         assert!(
@@ -669,7 +581,7 @@ fn else_literal(otherwise: i64) -> Vec<(InputKey, Input)> {
             ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
             (
                 "m",
-                choose(
+                toy::choose(
                     toy::input("flag"),
                     toy::sibling(&["x"]),
                     toy::input("m.else"),
@@ -732,7 +644,7 @@ fn comes_to_depend(g: bool) -> Vec<(InputKey, Input)> {
             ),
             (
                 "z",
-                choose(
+                toy::choose(
                     toy::input("g"),
                     toy::constant(5),
                     toy::sibling(&["n_plus_one"]),
@@ -765,7 +677,7 @@ fn a_kept_solve_is_answered_again_when_a_member_comes_to_depend_on_its_trial() {
         &[&solve],
         S1::Live,
     );
-    assert_eq!(told, [solved(1)]);
+    assert_eq!(told, [Got::solution(1)]);
 }
 
 /// Root's members: the outer toy solve a owning n, trying 1 to 6, whose
@@ -829,7 +741,7 @@ fn a_kept_outer_solve_is_answered_again_after_an_edit_only_a_deferring_inner_sol
     let demanded: Vec<&Path> = paths.iter().collect();
     assert_eq!(
         fresh(builder(), &outer_over_a_deferring_inner(-2), &demanded),
-        [solved(5), Got::Int(5)],
+        [Got::solution(5), Got::Int(5)],
         "S1: k is 2, so n is the first value with n >= 5"
     );
     let changed = [toy::named("lo", -4_i64)];
@@ -840,7 +752,7 @@ fn a_kept_outer_solve_is_answered_again_after_an_edit_only_a_deferring_inner_sol
         &demanded,
         S1::Live,
     );
-    assert_eq!(told, [solved(3), Got::Int(3)]);
+    assert_eq!(told, [Got::solution(3), Got::Int(3)]);
 }
 
 /// Root "root", declared binding k to the input `source`, whose members
@@ -898,7 +810,11 @@ fn a_kept_solve_is_answered_again_after_an_edit_to_the_declaration_of_a_root_its
         &demanded,
         S1::Live,
     );
-    assert_eq!(told, [solved(3), Got::Int(3)], "u + k2 >= 0 from u = 3");
+    assert_eq!(
+        told,
+        [Got::solution(3), Got::Int(3)],
+        "u + k2 >= 0 from u = 3"
+    );
 }
 
 /// The model of `a_kept_solve_is_inherited_and_confirmed_without_work`, on
@@ -979,7 +895,11 @@ fn a_kept_solve_found_in_the_store_is_answered_again_where_what_its_trials_reste
     let changed = [toy::named("g", false)];
     let inputs = comes_to_depend(true);
     let told = across_an_edit_from(from, builder, &inputs, &changed, &[&solve], S1::Live);
-    assert_eq!(told, [solved(1)], "c now depends on n under each trial");
+    assert_eq!(
+        told,
+        [Got::solution(1)],
+        "c now depends on n under each trial"
+    );
 }
 
 /// How the node e above the solve declares the scope i that holds it.
@@ -1071,23 +991,16 @@ fn after_e_alone(
     told
 }
 
-/// Leo's ruling on esc-10566-3 (2026-12-06), its second correction: a
-/// kept solve under a node whose run declared a child its trials read is
+/// A kept solve under a node whose run declared a child its trials read is
 /// answered again once that run declares the child otherwise, although
-/// the node's answer stays the same. x is the first value with x + r >= 10,
-/// r being 2u, or 0 where e declares no c. The edits: u from 2 to 3, c
-/// declared otherwise; from 0 to 1, where e's result declares i, c newly
-/// declared by e's run after the trials read it as absent; and from 2 to
-/// 0, c no longer declared there. With i declared by e's result or by its
-/// run; kept alone, or with e, which then comes across too; on an empty
-/// store, or on one holding S1's answers, where S1 finds e and the solve in
-/// the store and answers c only in the view the solve's record is checked
-/// in; and with e answered alone first, so that the solve's trials find e
-/// in the store under their views. Before the ruling's first correction,
-/// each case with i declared by e's result and S1's request live answered
-/// as on S1. With i declared by e's run, the review's own shape, every case
-/// tried answered as a fresh core does: what the views read outside them
-/// held the input u as well.
+/// the node's answer stays the same (contract 4.4). x is the first value
+/// with x + r >= 10, r being 2u, or 0 where e declares no c. The edits: u
+/// from 2 to 3, c declared otherwise; from 0 to 1, c newly declared after
+/// the trials read it as absent; and from 2 to 0, c no longer declared.
+/// With i declared by e's result or by its run; kept alone, or with e; on
+/// an empty store or on one holding S1's answers; and with e answered
+/// alone first, so that the trials find e in the store. In every case S2
+/// answers as a fresh core does.
 #[test]
 fn a_kept_solve_is_answered_again_where_a_run_above_it_declares_a_child_its_trials_read_otherwise()
 {
@@ -1107,7 +1020,7 @@ fn a_kept_solve_is_answered_again_where_a_run_above_it_declares_a_child_its_tria
                 .iter()
                 .map(|path| match path {
                     path if **path == e => Got::Int(0),
-                    path if **path == solve => solved(s2_x),
+                    path if **path == solve => Got::solution(s2_x),
                     _ => Got::Int(s2_x),
                 })
                 .collect();

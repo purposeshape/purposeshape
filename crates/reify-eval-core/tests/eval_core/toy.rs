@@ -971,6 +971,63 @@ pub fn with_solve() -> Builder {
         .expect("toy kind ids are distinct")
 }
 
+/// What a kind's read of the i64 at `name` gives it: the value, or none
+/// where it reads absent; a failure makes it blocked by the ref.
+pub async fn read_int(cx: &Cx, name: &str) -> Result<Option<i64>, Failure> {
+    let r = Ref::binding(name);
+    match cx.read::<i64>(&r).await {
+        Outcome::Value(value) => Ok(Some(*value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(_) => Err(Failure::BlockedBy { at: r }),
+    }
+}
+
+/// An i64 answer as a kind gives it: none is absent.
+pub fn produced_int(read: Result<Option<i64>, Failure>) -> Produced<i64> {
+    Produced::Outcome(match read {
+        Ok(Some(value)) => Outcome::of(value),
+        Ok(None) => Outcome::Absent,
+        Err(failure) => Outcome::Failure(failure),
+    })
+}
+
+/// Reads the bool at "flag", then the i64 at "then" where it holds and at
+/// "else" where it does not, and answers what that read gave. Absent at
+/// "flag" is its answer, and a failed read makes it blocked by its ref.
+pub struct Choose;
+
+async fn chosen(cx: &Cx) -> Result<Option<i64>, Failure> {
+    let flag = Ref::binding("flag");
+    let holds = match cx.read::<bool>(&flag).await {
+        Outcome::Value(holds) => *holds,
+        Outcome::Absent => return Ok(None),
+        Outcome::Failure(_) => return Err(Failure::BlockedBy { at: flag }),
+    };
+    read_int(cx, if holds { "then" } else { "else" }).await
+}
+
+impl Kind for Choose {
+    type Out = i64;
+    const ID: KindId = KindId("toy.choose");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        produced_int(chosen(cx).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// `if flag then then_ else else_`.
+pub fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
+    Declaration::new(Choose::ID)
+        .bind("flag", flag)
+        .bind("then", then_)
+        .bind("else", else_)
+}
+
 /// A box the toy kernel made, by the number it handed out.
 #[derive(Debug, PartialEq)]
 pub struct BoxHandle(pub u32);
@@ -1441,6 +1498,41 @@ pub fn fresh_i64(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path
     let demanded: Vec<&Path> = paths.iter().collect();
     let (request, events) = evaluate_to_idle(&mut fresh, &snapshot, &demanded);
     told_i64(&events, &request, paths)
+}
+
+/// An answer of an i64 or a toy solution, rendered so that two cores'
+/// answers compare.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Got {
+    Int(i64),
+    Solved(Vec<Part>),
+    Absent,
+    Failed(Failure),
+    Pending(OutsideFailure),
+}
+
+impl Got {
+    /// A solution of one int, `value`.
+    pub fn solution(value: i64) -> Got {
+        Got::Solved(vec![Part::Int(value)])
+    }
+}
+
+/// `answer` rendered as a `Got`.
+pub fn got(answer: Answer<Erased>) -> Got {
+    let value = match answer {
+        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Final(Outcome::Absent) => return Got::Absent,
+        Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
+        Answer::Final(value) => value,
+    };
+    if let Outcome::Value(int) = value.clone().downcast::<i64>() {
+        return Got::Int(*int);
+    }
+    match value.downcast::<Solution>() {
+        Outcome::Value(solution) => Got::Solved(solution.0.clone()),
+        other => panic!("an int or a solution, not {other:?}"),
+    }
 }
 
 /// The counters G1 asserts on (contract 11), at one moment or between
