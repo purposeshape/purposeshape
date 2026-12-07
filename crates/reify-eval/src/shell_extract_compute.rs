@@ -865,7 +865,7 @@ pub(crate) fn shell_extraction_result_to_value(result: &ShellExtractionResult) -
 ///
 /// This is the **persistent-cache rehydration bridge** for
 /// `"shell-extract::extract"` (task #4071); it mirrors `elastic_result_from_value`
-/// in `crates/reify-eval/src/compute_targets/elastic_static.rs`.
+/// in `crates/reify-eval/src/compute_targets/elastic_result.rs`.
 ///
 /// Strict: `None` for a `Value` that is not a faithful encoding — a wrong type
 /// name at any structure level, a missing or mistyped field, a wrong row

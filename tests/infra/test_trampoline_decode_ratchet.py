@@ -243,7 +243,7 @@ def rows(root):
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
-                baseline=11, target=0,
+                baseline=7, target=0,
                 lowered_by="ε #8690, τ #9291 (R5 M5); ζ₀ #9287 and ζ #8693 lowered it"),
         rcr.Row(row_id="registry-free-placeholder",
                 construct=REGISTRY_FREE_LITERAL,

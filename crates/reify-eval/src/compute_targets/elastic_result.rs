@@ -196,7 +196,7 @@ pub(crate) fn elastic_result_from_value(value: &Value) -> Option<ElasticResultPa
 /// Map a Rust [`BudgetReason`] to the DSL `enum BudgetReason` bare (empty-
 /// payload) `Value::Enum` (task 4902), 1:1 with the variant names declared in
 /// `solver_elastic.ri`.
-pub(crate) fn budget_reason_to_value(reason: &BudgetReason) -> Value {
+fn budget_reason_to_value(reason: &BudgetReason) -> Value {
     let variant = match reason {
         BudgetReason::TargetMissed => "TargetMissed",
         BudgetReason::MaxIterations => "MaxIterations",
@@ -215,7 +215,7 @@ pub(crate) fn budget_reason_to_value(reason: &BudgetReason) -> Value {
 /// `Converged { final_indicator: Real }` and
 /// `NotConverged { reason: BudgetReason }` (the `reason` payload nests
 /// [`budget_reason_to_value`]).
-pub(crate) fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
+fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
     match status {
         ConvergenceStatus::Converged { final_indicator } => Value::Enum {
             type_name: "ConvergenceStatus".to_string(),
@@ -233,7 +233,7 @@ pub(crate) fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
 /// Inverse of [`budget_reason_to_value`]: map a bare (empty-payload)
 /// `Value::Enum` `BudgetReason` back to a Rust [`BudgetReason`] (task #4942).
 /// Returns `None` for any other `Value` shape or an unrecognised variant name.
-pub(crate) fn value_to_budget_reason(v: &Value) -> Option<BudgetReason> {
+fn value_to_budget_reason(v: &Value) -> Option<BudgetReason> {
     match v {
         Value::Enum { variant, .. } => match variant.as_str() {
             "TargetMissed" => Some(BudgetReason::TargetMissed),
@@ -252,7 +252,7 @@ pub(crate) fn value_to_budget_reason(v: &Value) -> Option<BudgetReason> {
 /// shape, an unrecognised variant name, a missing/malformed
 /// `Converged.final_indicator` payload, or a missing/unrecognised
 /// `NotConverged.reason` payload (via [`value_to_budget_reason`]).
-pub(crate) fn value_to_convergence_status(v: &Value) -> Option<ConvergenceStatus> {
+fn value_to_convergence_status(v: &Value) -> Option<ConvergenceStatus> {
     let Value::Enum {
         variant, payload, ..
     } = v

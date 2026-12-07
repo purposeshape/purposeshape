@@ -619,8 +619,8 @@ structure def ElasticResult {
     // non-adaptive single-shot solve reports the trivial `Converged` status and
     // `none` for both optional fields. The engine builds ElasticResult as an
     // explicit Value::StructureInstance (not via this ctor), so it writes these
-    // via a shared helper — see
-    // crates/reify-eval/src/compute_targets/elastic_static.rs.
+    // through its one builder — see
+    // crates/reify-eval/src/compute_targets/elastic_result.rs.
     //
     //   error_indicator — per-element stress-norm error indicator for
     //                     visualisation; `none` when no a-posteriori estimate

@@ -366,8 +366,9 @@ fn check_diagnostics_block_len(len: u64) -> io::Result<()> {
 /// (SPOT) that covers `ElasticResult`, `BucklingResultCache`,
 /// `ShellExtractionResult` and any future persistable target by construction,
 /// instead of three copies of the same encode/decode. On the elastic side a
-/// per-record field is also blocked outright: `elastic_result_from_value` is
-/// pinned by a hash-identity contract, so diagnostics must not enter the
+/// per-record field is also blocked outright: the builder pair in
+/// `compute_targets/elastic_result.rs` (`build_elastic_result` /
+/// `elastic_result_from_value`) is pinned by a hash-identity contract, so diagnostics must not enter the
 /// `Value` — and that bridge has no diagnostics to populate a field with
 /// anyway, since they arrive separately from the trampoline.
 ///

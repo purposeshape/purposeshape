@@ -662,12 +662,12 @@ fn reference_load(val: &Value) -> Result<f64, InputDecodeError> {
 /// | base_node_positions| base_node_positions (List<Real>)                       |
 /// | converged          | converged (Bool)                                       |
 /// | iterations         | iterations (Int cast to u32)                           |
-/// | ps_* fields        | pre_stress via elastic_result_from_value               |
+/// | ps_* fields        | pre_stress via elastic_result_from_value, then persisted_elastic_result |
 /// | solve_time_ms      | 0 (not stored in Value; intentionally left 0, consistent with elastic) |
 ///
 /// `solve_time_ms` is intentionally set to 0 — the trampoline's solve cost is
 /// not stored in the result Value and no call site populates it at write time.
-/// This is consistent with the `elastic_result_from_value` precedent and means
+/// This is consistent with the `persisted_elastic_result` precedent and means
 /// buckling entries are treated as zero-cost by cost-weighted LRU eviction.
 pub(crate) fn buckling_result_from_value(
     v: &Value,
@@ -748,11 +748,12 @@ pub(crate) fn buckling_result_from_value(
         mode_shapes_flat.extend_from_slice(&displaced);
     }
 
-    // Extract pre_stress via the elastic_result_from_value path (type_name=ElasticResult).
-    // That function tolerates missing fields → empty/None; we propagate None only if the
-    // pre_stress field itself is absent or not an ElasticResult StructureInstance.
+    // pre_stress is a builder-shaped ElasticResult (compute_targets/elastic_result.rs);
+    // anything else is not a value this bridge persists.
     let pre_stress_val = fields.get("pre_stress").unwrap_or(&Value::Undef);
-    let er = super::elastic_static::elastic_result_from_value(pre_stress_val)?;
+    let er = super::elastic_static::persisted_elastic_result(
+        &super::elastic_result::elastic_result_from_value(pre_stress_val)?,
+    );
 
     Some(crate::persistent_cache::BucklingResultCache {
         eigenvalues,

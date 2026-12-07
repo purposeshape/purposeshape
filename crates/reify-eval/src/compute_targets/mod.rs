@@ -225,7 +225,7 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 ///
 /// `rotation` carries no information beyond `curl`, so every path that wraps
 /// a curl slab derives it here — the live tet solve and
-/// `value_from_elastic_result`'s persistent-cache reconstruction — and it is
+/// `elastic_result_parts_from_persisted`'s persistent-cache reconstruction — and it is
 /// never written to the compute-contract `ElasticResult`. Persisting it would
 /// store a second copy of the curl data that could disagree with the first.
 /// As a consequence, cache entries written before the channel existed still

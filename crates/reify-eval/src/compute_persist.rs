@@ -21,6 +21,11 @@
 
 // ── Production code (task #3428 step-6 / step-8) ─────────────────────────────
 
+use crate::compute_targets::elastic_result::{build_elastic_result, elastic_result_from_value};
+use crate::compute_targets::elastic_static::{
+    elastic_result_parts_from_persisted, persisted_elastic_result,
+};
+
 /// The persistent-cache write/lookup allowlist.
 ///
 /// Listed targets: `"solver::elastic_static"` (task #3428),
@@ -89,7 +94,7 @@ pub(crate) fn persistent_lookup(
                 &input_hash,
             ) {
                 Ok(Some(entry)) => Some(entry.map_value(|er| {
-                    crate::compute_targets::elastic_static::value_from_elastic_result(&er)
+                    build_elastic_result(&elastic_result_parts_from_persisted(&er))
                 })),
                 Ok(None) => None,
                 Err(e) => {
@@ -207,12 +212,13 @@ pub(crate) fn persistent_write(
     match target {
         "solver::elastic_static" => {
             let Some(er) =
-                crate::compute_targets::elastic_static::elastic_result_from_value(entry.value)
+                elastic_result_from_value(entry.value).map(|parts| persisted_elastic_result(&parts))
             else {
                 tracing::warn!(
                     %cache_key,
-                    "persistent_write: elastic_result_from_value returned None \
-                     for solver::elastic_static; skipping write",
+                    "persistent_write: elastic_result_from_value found no builder-shaped \
+                     ElasticResult for solver::elastic_static, so persisted_elastic_result \
+                     had nothing to persist; skipping write",
                 );
                 return;
             };
