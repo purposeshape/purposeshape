@@ -8,6 +8,7 @@ built = [
     "grammar-purpose",
     "guard",
     "instance",
+    "made",
     "paths",
     "roots",
     "summary",
