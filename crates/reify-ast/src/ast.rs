@@ -20,15 +20,23 @@ impl Expr {
     /// Apply `f` to each DIRECT child expression of `self`, in source order.
     /// Literal parts of an interpolated string and type annotations are not
     /// expressions, so they are not visited.
+    ///
+    /// Every variant and every field is named (no `_` arm, no `..`), so a new
+    /// variant or a new expression-bearing field is a compile error here until
+    /// it is deliberately visited or skipped.
     pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         match &self.kind {
-            ExprKind::MemberAccess { object, .. } => f(object),
-            ExprKind::BinOp { left, right, .. } => {
+            ExprKind::MemberAccess { object, member: _ } => f(object),
+            ExprKind::BinOp { op: _, left, right } => {
                 f(left);
                 f(right);
             }
-            ExprKind::UnOp { operand, .. } => f(operand),
-            ExprKind::FunctionCall { args, .. } => args.iter().for_each(f),
+            ExprKind::UnOp { op: _, operand } => f(operand),
+            ExprKind::FunctionCall {
+                name: _,
+                args,
+                arg_names: _,
+            } => args.iter().for_each(f),
             ExprKind::Conditional {
                 condition,
                 then_branch,
@@ -51,66 +59,105 @@ impl Expr {
             }
             ExprKind::Match { discriminant, arms } => {
                 f(discriminant);
-                for arm in arms {
-                    f(&arm.body);
+                for MatchArm {
+                    patterns: _,
+                    body,
+                    span: _,
+                } in arms
+                {
+                    f(body);
                 }
             }
-            ExprKind::Lambda { body, .. } => f(body),
+            ExprKind::Lambda { params: _, body } => f(body),
             ExprKind::Quantifier {
+                kind: _,
+                variable: _,
+                variable_span: _,
                 collection,
                 predicate,
-                ..
             } => {
                 f(collection);
                 f(predicate);
             }
-            ExprKind::AdHocSelector { base, args, .. } => {
+            ExprKind::AdHocSelector {
+                base,
+                selector: _,
+                args,
+            } => {
                 f(base);
                 args.iter().for_each(f);
             }
-            ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
+            ExprKind::QualifiedAccess {
+                qualifier,
+                member: _,
+            } => f(qualifier),
             ExprKind::InstanceQualifiedAccess { object, qualified } => {
                 f(object);
                 f(qualified);
             }
-            ExprKind::Range { lower, upper, .. } => {
+            ExprKind::Range {
+                lower,
+                upper,
+                lower_inclusive: _,
+                upper_inclusive: _,
+            } => {
                 lower.iter().chain(upper).for_each(|bound| f(bound));
             }
-            ExprKind::TraitMethodCall { object, args, .. } => {
+            ExprKind::TraitMethodCall {
+                object,
+                trait_name: _,
+                method: _,
+                args,
+            } => {
                 f(object);
                 args.iter().for_each(f);
             }
-            ExprKind::TraitStaticCall { args, .. } => args.iter().for_each(f),
-            ExprKind::VariantConstruct { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            ExprKind::TraitStaticCall {
+                trait_name: _,
+                method: _,
+                args,
+            } => args.iter().for_each(f),
+            ExprKind::VariantConstruct { name: _, fields } => fields.iter().for_each(|(_, v)| f(v)),
             ExprKind::InterpolatedString(parts) => {
                 for part in parts {
-                    if let StringPart::Hole(hole) = part {
-                        f(hole);
+                    match part {
+                        StringPart::Hole(hole) => f(hole),
+                        StringPart::Literal(_) => {}
                     }
                 }
             }
-            ExprKind::Auto { params, .. } => params.iter().for_each(|(_, v)| f(v)),
-            ExprKind::NumberLiteral { .. }
-            | ExprKind::QuantityLiteral { .. }
+            ExprKind::Auto { free: _, params } => params.iter().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral {
+                value: _,
+                is_real: _,
+            }
+            | ExprKind::QuantityLiteral { value: _, unit: _ }
             | ExprKind::StringLiteral(_)
             | ExprKind::BoolLiteral(_)
             | ExprKind::Undef
-            | ExprKind::EnumAccess { .. }
+            | ExprKind::EnumAccess {
+                type_name: _,
+                variant: _,
+            }
             | ExprKind::Ident(_) => {}
         }
     }
 
     /// The mutable mirror of [`Expr::for_each_child`]: the same children, in
-    /// the same order.
+    /// the same order, with every variant and field named the same way.
     pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match &mut self.kind {
-            ExprKind::MemberAccess { object, .. } => f(object),
-            ExprKind::BinOp { left, right, .. } => {
+            ExprKind::MemberAccess { object, member: _ } => f(object),
+            ExprKind::BinOp { op: _, left, right } => {
                 f(left);
                 f(right);
             }
-            ExprKind::UnOp { operand, .. } => f(operand),
-            ExprKind::FunctionCall { args, .. } => args.iter_mut().for_each(f),
+            ExprKind::UnOp { op: _, operand } => f(operand),
+            ExprKind::FunctionCall {
+                name: _,
+                args,
+                arg_names: _,
+            } => args.iter_mut().for_each(f),
             ExprKind::Conditional {
                 condition,
                 then_branch,
@@ -135,51 +182,88 @@ impl Expr {
             }
             ExprKind::Match { discriminant, arms } => {
                 f(discriminant);
-                for arm in arms {
-                    f(&mut arm.body);
+                for MatchArm {
+                    patterns: _,
+                    body,
+                    span: _,
+                } in arms
+                {
+                    f(body);
                 }
             }
-            ExprKind::Lambda { body, .. } => f(body),
+            ExprKind::Lambda { params: _, body } => f(body),
             ExprKind::Quantifier {
+                kind: _,
+                variable: _,
+                variable_span: _,
                 collection,
                 predicate,
-                ..
             } => {
                 f(collection);
                 f(predicate);
             }
-            ExprKind::AdHocSelector { base, args, .. } => {
+            ExprKind::AdHocSelector {
+                base,
+                selector: _,
+                args,
+            } => {
                 f(base);
                 args.iter_mut().for_each(f);
             }
-            ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
+            ExprKind::QualifiedAccess {
+                qualifier,
+                member: _,
+            } => f(qualifier),
             ExprKind::InstanceQualifiedAccess { object, qualified } => {
                 f(object);
                 f(qualified);
             }
-            ExprKind::Range { lower, upper, .. } => {
+            ExprKind::Range {
+                lower,
+                upper,
+                lower_inclusive: _,
+                upper_inclusive: _,
+            } => {
                 lower.iter_mut().chain(upper).for_each(|bound| f(bound));
             }
-            ExprKind::TraitMethodCall { object, args, .. } => {
+            ExprKind::TraitMethodCall {
+                object,
+                trait_name: _,
+                method: _,
+                args,
+            } => {
                 f(object);
                 args.iter_mut().for_each(f);
             }
-            ExprKind::TraitStaticCall { args, .. } => args.iter_mut().for_each(f),
-            ExprKind::VariantConstruct { fields, .. } => fields.iter_mut().for_each(|(_, v)| f(v)),
+            ExprKind::TraitStaticCall {
+                trait_name: _,
+                method: _,
+                args,
+            } => args.iter_mut().for_each(f),
+            ExprKind::VariantConstruct { name: _, fields } => {
+                fields.iter_mut().for_each(|(_, v)| f(v))
+            }
             ExprKind::InterpolatedString(parts) => {
                 for part in parts {
-                    if let StringPart::Hole(hole) = part {
-                        f(hole);
+                    match part {
+                        StringPart::Hole(hole) => f(hole),
+                        StringPart::Literal(_) => {}
                     }
                 }
             }
-            ExprKind::Auto { params, .. } => params.iter_mut().for_each(|(_, v)| f(v)),
-            ExprKind::NumberLiteral { .. }
-            | ExprKind::QuantityLiteral { .. }
+            ExprKind::Auto { free: _, params } => params.iter_mut().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral {
+                value: _,
+                is_real: _,
+            }
+            | ExprKind::QuantityLiteral { value: _, unit: _ }
             | ExprKind::StringLiteral(_)
             | ExprKind::BoolLiteral(_)
             | ExprKind::Undef
-            | ExprKind::EnumAccess { .. }
+            | ExprKind::EnumAccess {
+                type_name: _,
+                variant: _,
+            }
             | ExprKind::Ident(_) => {}
         }
     }
