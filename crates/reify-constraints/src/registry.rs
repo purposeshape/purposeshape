@@ -578,7 +578,7 @@ impl SolverRegistry {
             // a per-site decision, which is exactly what #5720 had to fix for
             // `dependent_cells` — is covered by the compile-time tripwire
             // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-            // (this file's `mod tests`) and its solver.rs sibling, which are
+            // (this file's `mod tests`) and its solver/tradeoff.rs sibling, which are
             // ADDITIVE to the spread, not a replacement for it.
             //
             // # Why `dependent_cells` is FILTERED per component (task #5720)
@@ -1063,7 +1063,7 @@ fn solve_lexicographic(
         // for the same reason.  Every site is enumerated by the compile-time
         // tripwires — this file's
         // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-        // and its solver.rs sibling — which catch the failure mode the spread
+        // and its solver/tradeoff.rs sibling — which catch the failure mode the spread
         // itself cannot: a NEW field inherited WHOLESALE instead of getting a
         // per-site decision.
         let stage_problem = ResolutionProblem {
@@ -1314,7 +1314,7 @@ mod tests {
     /// - `registry.rs`: `solve_inner`'s `sub_problem`,
     ///   `solve_lexicographic`'s `stage_problem` and its degenerate
     ///   single-priority `ws_problem`
-    /// - `solver.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
+    /// - `solver/tradeoff.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
     ///   `rob_problem` and `blend_problem`
     /// - `solver/core.rs`: `constraints_witness`'s `feasibility_problem`
     ///
@@ -1336,7 +1336,7 @@ mod tests {
     /// exhaustive destructure carries NO `..` rest pattern, so adding a seventh
     /// field to `ResolutionProblem` fails to COMPILE here (E0027).
     ///
-    /// An IDENTICAL pin lives in `solver.rs`, beside that file's three spreads
+    /// An IDENTICAL pin lives in `solver/tradeoff.rs`, beside that file's three spreads
     /// (`resolution_problem_field_set_is_pinned_at_the_solver_spread_sites`).
     /// The duplication is the point: the pin's value is WHERE the break lands,
     /// and a single copy would break only here while handing the author a list
