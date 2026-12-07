@@ -8,9 +8,11 @@ D14).
 
 Every query runs `python3 -I -B scripts/verify.py` as a subprocess in
 scope_record_harness's shared clone of the tree under test, and a case that
-executes a plan runs it on executor_harness's stub farm. This module never
-imports reify_verify. run_all.sh discovers `test_*.sh` only; the gate runs this
-file through its thin wrapper tests/infra/test_verify_plan_structure.sh.
+executes a plan runs it on executor_harness's stub farm. TestStepEnvironment
+runs scripts/verify.sh there too, while it is the production entrypoint. This
+module never imports reify_verify. run_all.sh discovers `test_*.sh` only; the
+gate runs this file through its thin wrapper
+tests/infra/test_verify_plan_structure.sh.
 """
 
 import functools
@@ -43,6 +45,7 @@ from executor_harness import (  # noqa: E402
     launch,
     open_fifo,
     plan_steps,
+    run_both,
     run_py,
     session_members,
     stubbed,
@@ -691,8 +694,9 @@ class StubEnvRecord:
 
 @dataclass(frozen=True)
 class StepRun:
-    """What one stub-farm run left on disk, read before its scratch dir is deleted."""
+    """What one side's stub-farm run printed and left on disk, read before its scratch dir is deleted."""
 
+    outcome: Outcome
     root: Path
     stub_env: tuple[StubEnvRecord, ...]
     stub_log: tuple[str, ...]
@@ -720,17 +724,26 @@ def config_file(argv: list[str]) -> str:
 
 def step_run(side: Side) -> StepRun:
     return StepRun(
+        outcome=side.outcome,
         root=side.root,
         stub_env=tuple(map(_stub_env_record, _read_lines(side.stub_env))),
         stub_log=tuple(_read_lines(side.root / "stub.log")),
     )
 
 
-class TestStepEnvironment(unittest.TestCase):
-    """The environment each executed step sees, from one stub-farm run of a full test plan (PRD D9, D10).
+def stub_values(run: StepRun, name: str, labels) -> list[str | None]:
+    """The values of `name` the stubs labelled `labels` recorded in `run`."""
+    return [r.value for r in run.stub_env if r.name == name and r.label in labels]
 
+
+class TestStepEnvironment(unittest.TestCase):
+    """The environment each executed step sees, from one stub-farm run of a full test plan through
+    each side, scripts/verify.sh and scripts/verify.py (PRD D9, D10).
+
+    verify.sh is the production entrypoint until ζ retires it, so every claim holds of each side.
     The run's ambient carries a sentinel loader path and CARGO_INCREMENTAL=1, and no
-    DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it saw them."""
+    DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it saw them. What the plan advertises
+    is read from verify.py's JSON plan."""
 
     SCENARIO = stubbed(
         "the step environment", "test", *WIDE, "--test-threads=4",
@@ -747,12 +760,8 @@ class TestStepEnvironment(unittest.TestCase):
         cls.addClassCleanup(clone.reset)
         apply_overlay([cls.SCENARIO])
         cls.plan = json_plan(cls.SCENARIO)
-        seen = []
-        cls.side = run_py(cls.SCENARIO, keep=lambda side: seen.append(step_run(side)))
-        (cls.seen,) = seen
-
-    def values(self, name: str, labels) -> list[str | None]:
-        return [r.value for r in self.seen.stub_env if r.name == name and r.label in labels]
+        cls.runs = {}
+        run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(bash=step_run(pair.bash), py=step_run(pair.py)))
 
     def tool_step_programs(self) -> set[str]:
         """The stub labels of the programs the plan's TOOL steps run."""
@@ -763,7 +772,9 @@ class TestStepEnvironment(unittest.TestCase):
         }
 
     def test_the_run_passes(self):
-        self.assertEqual(self.side.outcome.returncode, 0, self.side.outcome.stderr)
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                self.assertEqual(run.outcome.returncode, 0, run.outcome.stderr)
 
     def test_cargo_steps_run_on_the_advertised_plan_loader_path(self):
         plan_path = advertised(self.plan, "LD_LIBRARY_PATH")
@@ -772,50 +783,67 @@ class TestStepEnvironment(unittest.TestCase):
             "premise: the plan loader path differs from the ambient one (lib_native_ld_path.sh's "
             "cargo-target class finds a loader dir on this host)",
         )
-        seen = self.values("LD_LIBRARY_PATH", {"cargo"})
-        self.assertTrue(seen, "non-vacuity: a cargo step ran")
-        self.assertEqual(set(seen), {plan_path})
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                seen = stub_values(run, "LD_LIBRARY_PATH", {"cargo"})
+                self.assertTrue(seen, "non-vacuity: a cargo step ran")
+                self.assertEqual(set(seen), {plan_path})
 
     def test_tool_steps_run_on_the_ambient_loader_path(self):
         programs = self.tool_step_programs()
-        seen = self.values("LD_LIBRARY_PATH", programs)
-        self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
-        self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                seen = stub_values(run, "LD_LIBRARY_PATH", programs)
+                self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
+                self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
 
     def test_steps_run_with_incremental_compilation_off(self):
-        seen = self.values("CARGO_INCREMENTAL", {"cargo"})
-        self.assertTrue(seen, "non-vacuity: a cargo step ran")
-        self.assertEqual(set(seen), {"0"}, "the ambient CARGO_INCREMENTAL=1 does not reach a cargo step")
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                seen = stub_values(run, "CARGO_INCREMENTAL", {"cargo"})
+                self.assertTrue(seen, "non-vacuity: a cargo step ran")
+                self.assertEqual(set(seen), {"0"}, "the ambient CARGO_INCREMENTAL=1 does not reach a cargo step")
 
     def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
-        held = [line for line in self.side.outcome.stderr.splitlines() if SLOT_HELD.fullmatch(line)]
-        self.assertEqual(len(held), 1, self.side.outcome.stderr)
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                held = [line for line in run.outcome.stderr.splitlines() if SLOT_HELD.fullmatch(line)]
+                self.assertEqual(len(held), 1, run.outcome.stderr)
 
     def test_every_nextest_pass_names_one_generated_config(self):
-        runs = nextest_runs(self.seen)
-        self.assertGreaterEqual(len(runs), 2, f"non-vacuity: the debug, release and gui passes ran ({runs})")
-        configs = {config_file(argv) for argv in runs}
-        self.assertEqual(len(configs), 1, configs)
-        (config,) = configs
-        self.assertEqual(Path(config).parent, self.seen.root / "tmp", "generated under the run's TMPDIR")
-        self.assertNotIn("print-plan-placeholder", config)
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                passes = nextest_runs(run)
+                self.assertGreaterEqual(len(passes), 2, f"non-vacuity: the debug, release, gui passes ran ({passes})")
+                configs = {config_file(argv) for argv in passes}
+                self.assertEqual(len(configs), 1, configs)
+                (config,) = configs
+                self.assertEqual(Path(config).parent, run.root / "tmp", "generated under the run's TMPDIR")
+                self.assertNotIn("print-plan-placeholder", config)
 
     def test_every_nextest_pass_carries_the_cli_test_threads(self):
-        runs = nextest_runs(self.seen)
-        self.assertTrue(runs, "non-vacuity: a nextest pass ran")
-        for argv in runs:
-            self.assertIn(CLI_TEST_THREADS, argv)
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                passes = nextest_runs(run)
+                self.assertTrue(passes, "non-vacuity: a nextest pass ran")
+                for argv in passes:
+                    self.assertIn(CLI_TEST_THREADS, argv)
 
     def test_the_vitest_runner_inherits_the_defaulted_role(self):
         self.assertNotIn("DF_VERIFY_ROLE", self.SCENARIO.env, "premise: the caller exports no role")
-        seen = self.values("DF_VERIFY_ROLE", {GUI_RUNNER})
-        self.assertTrue(seen, f"non-vacuity: {GUI_RUNNER} ran")
-        self.assertEqual(set(seen), {"task"}, "gui/vitest.config.ts's isVerifyLane cap reads the role")
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                seen = stub_values(run, "DF_VERIFY_ROLE", {GUI_RUNNER})
+                self.assertTrue(seen, f"non-vacuity: {GUI_RUNNER} ran")
+                self.assertEqual(set(seen), {"task"}, "gui/vitest.config.ts's isVerifyLane cap reads the role")
 
     def test_no_step_inherits_the_cli_test_threads_knob(self):
-        self.assertTrue(self.values("REIFY_NEXTEST_CLI_TEST_THREADS", {"cargo"}), "non-vacuity: a cargo step ran")
-        inherited = [r for r in self.seen.stub_env if r.name == "REIFY_NEXTEST_CLI_TEST_THREADS" and r.value is not None]
-        self.assertEqual(inherited, [], "the CLI --test-threads reaches the config generator alone")
+        knob = "REIFY_NEXTEST_CLI_TEST_THREADS"
+        for side, run in self.runs.items():
+            with self.subTest(side=side):
+                self.assertTrue(stub_values(run, knob, {"cargo"}), "non-vacuity: a cargo step ran")
+                inherited = [r for r in run.stub_env if r.name == knob and r.value is not None]
+                self.assertEqual(inherited, [], "the CLI --test-threads reaches the config generator alone")
 
 
 class TestNextestConfigRefusal(unittest.TestCase):
