@@ -1,15 +1,18 @@
 //! Child enumeration over the parsed AST: `Expr::for_each_child` and its
-//! mutable mirror `Expr::for_each_child_mut`.
+//! mutable mirror `Expr::for_each_child_mut`, and `MemberDecl::child_scopes`.
 //!
 //! Every exemplar's direct children are `Ident` leaves with distinct spans, and
 //! the expected span sequence is written by hand, so the accessors are pinned by
-//! something other than themselves.
+//! something other than themselves. Child scopes are told apart by the names of
+//! the params inside them.
 
 use reify_ast::{
-    Expr, ExprKind, LambdaParam, MatchArm, MatchPattern, QuantifierKind, StringPart, TypeExpr,
-    TypeExprKind, UnitExpr,
+    ConstraintDecl, Expr, ExprKind, FnDef, GuardedGroupDecl, KeyedSubMemberEntry, LambdaParam,
+    LetDecl, MatchArm, MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MemberDecl,
+    ParamDecl, PortDecl, QuantifierKind, RelateDecl, SketchDecl, StringPart, SubDecl,
+    SubDerivation, SubDerivationKind, TypeExpr, TypeExprKind, UnitExpr,
 };
-use reify_core::SourceSpan;
+use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
 fn span(start: u32) -> SourceSpan {
     SourceSpan::new(start, start + 1)
@@ -336,4 +339,280 @@ fn for_each_child_mut_visits_the_same_children_as_for_each_child() {
             .collect();
         assert_eq!(rewritten, expected, "{name}");
     }
+}
+
+// ── MemberDecl::child_scopes ────────────────────────────────────────────────
+
+fn no_span() -> SourceSpan {
+    SourceSpan::new(0, 1)
+}
+
+fn param(name: &str) -> MemberDecl {
+    MemberDecl::Param(ParamDecl {
+        name: name.to_string(),
+        doc: None,
+        is_priv: false,
+        type_expr: None,
+        default: None,
+        where_clause: None,
+        annotations: Vec::new(),
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn let_member(name: &str) -> MemberDecl {
+    MemberDecl::Let(LetDecl {
+        name: name.to_string(),
+        doc: None,
+        is_pub: false,
+        is_priv: false,
+        is_aux: false,
+        type_expr: None,
+        value: leaf("v", 1),
+        where_clause: None,
+        annotations: Vec::new(),
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn constraint() -> MemberDecl {
+    MemberDecl::Constraint(ConstraintDecl {
+        is_priv: false,
+        label: None,
+        expr: leaf("c", 1),
+        where_clause: None,
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn fn_member() -> MemberDecl {
+    MemberDecl::Fn(FnDef {
+        name: "f".to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        params: Vec::new(),
+        return_type: None,
+        body: None,
+        span: no_span(),
+        content_hash: ContentHash(0),
+        annotations: Vec::new(),
+    })
+}
+
+fn relate() -> MemberDecl {
+    MemberDecl::Relate(RelateDecl {
+        relations: vec![leaf("r", 1)],
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn guarded(members: Vec<MemberDecl>, else_members: Vec<MemberDecl>) -> MemberDecl {
+    MemberDecl::GuardedGroup(GuardedGroupDecl {
+        condition: leaf("cond", 1),
+        members,
+        else_members,
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn port(members: Vec<MemberDecl>) -> MemberDecl {
+    MemberDecl::Port(PortDecl {
+        name: "p".to_string(),
+        direction: Some(PortDirection::In),
+        type_name: "FluidPort".to_string(),
+        is_priv: false,
+        members,
+        frame_expr: None,
+        where_clause: None,
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn sketch(members: Vec<MemberDecl>) -> MemberDecl {
+    MemberDecl::Sketch(SketchDecl {
+        name: "profile".to_string(),
+        members,
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+fn match_arm_group(arms: Vec<(&str, MemberDecl)>) -> MemberDecl {
+    MemberDecl::MatchArmDeclGroup(MatchArmDeclGroupDecl {
+        discriminant: leaf("d", 1),
+        arms: arms
+            .into_iter()
+            .map(|(pattern, member)| MatchArmDeclArmDecl {
+                patterns: vec![pattern.to_string()],
+                member: Box::new(member),
+                span: no_span(),
+            })
+            .collect(),
+        span: no_span(),
+        content_hash: ContentHash(0),
+    })
+}
+
+/// A bare instantiation `sub <name> = Foo()`: opens no child scope.
+fn bare_sub(name: &str) -> SubDecl {
+    SubDecl {
+        name: name.to_string(),
+        structure_name: "Foo".to_string(),
+        type_args: Vec::new(),
+        args: Vec::new(),
+        is_collection: false,
+        where_clause: None,
+        body: None,
+        spec_param_overrides: Vec::new(),
+        spec_param_override_guards: Vec::new(),
+        keyed_members: Vec::new(),
+        is_aux: false,
+        is_priv: false,
+        pose_expr: None,
+        index_binder: None,
+        index_domain: None,
+        relate_relations: Vec::new(),
+        derivation: None,
+        span: no_span(),
+        content_hash: ContentHash(0),
+    }
+}
+
+/// `sub <name> : Foo { members }`.
+fn sub_with_body(name: &str, members: Vec<MemberDecl>) -> SubDecl {
+    SubDecl {
+        body: Some(members),
+        ..bare_sub(name)
+    }
+}
+
+/// `sub <name> : Foo { "k" => { overrides } … }`.
+fn keyed_sub(name: &str, entries: Vec<(&str, Vec<MemberDecl>)>) -> SubDecl {
+    SubDecl {
+        keyed_members: entries
+            .into_iter()
+            .map(|(key, overrides)| KeyedSubMemberEntry {
+                key: key.to_string(),
+                overrides,
+                param_overrides: Vec::new(),
+                param_override_guards: Vec::new(),
+                span: no_span(),
+            })
+            .collect(),
+        ..bare_sub(name)
+    }
+}
+
+/// `sub <name> = mirror of a across <plane> { members }`. Upholds SubDecl's
+/// discriminator invariant: every specialization-scope field is empty.
+fn derived_sub(name: &str, members: Vec<MemberDecl>) -> SubDecl {
+    SubDecl {
+        structure_name: String::new(),
+        derivation: Some(Box::new(SubDerivation {
+            kind: SubDerivationKind::Mirror {
+                plane: leaf("plane", 1),
+            },
+            prototype: SpannedIdent {
+                name: "a".to_string(),
+                span: no_span(),
+            },
+            param_overrides: Vec::new(),
+            param_resets: Vec::new(),
+            dispositions: Vec::new(),
+            members,
+            span: no_span(),
+        })),
+        ..bare_sub(name)
+    }
+}
+
+/// The names of the params in each child scope `member` opens, scope by scope.
+fn scope_param_names(member: &MemberDecl) -> Vec<Vec<String>> {
+    member
+        .child_scopes()
+        .map(|scope| {
+            scope
+                .iter()
+                .map(|m| match m {
+                    MemberDecl::Param(p) => p.name.clone(),
+                    _ => "<not a param>".to_string(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn names(groups: &[&[&str]]) -> Vec<Vec<String>> {
+    groups
+        .iter()
+        .map(|group| group.iter().map(|n| n.to_string()).collect())
+        .collect()
+}
+
+#[test]
+fn child_scopes_yields_each_scope_a_member_opens() {
+    let cases: Vec<(&str, MemberDecl, Vec<Vec<String>>)> = vec![
+        (
+            "GuardedGroup: then branch, then else branch",
+            guarded(vec![param("then")], vec![param("else")]),
+            names(&[&["then"], &["else"]]),
+        ),
+        ("Port body", port(vec![param("a")]), names(&[&["a"]])),
+        ("Sketch body", sketch(vec![param("a")]), names(&[&["a"]])),
+        (
+            "Sub with a specialization body",
+            MemberDecl::Sub(sub_with_body("s", vec![param("a"), param("b")])),
+            names(&[&["a", "b"]]),
+        ),
+        (
+            "keyed Sub: one scope per entry, in entry order",
+            MemberDecl::Sub(keyed_sub(
+                "s",
+                vec![("k1", vec![param("a")]), ("k2", vec![param("b")])],
+            )),
+            names(&[&["a"], &["b"]]),
+        ),
+        (
+            "MatchArmDeclGroup: one single-member scope per arm, in arm order",
+            match_arm_group(vec![("A", param("a")), ("B", param("b"))]),
+            names(&[&["a"], &["b"]]),
+        ),
+        (
+            "derived Sub: the derived body",
+            MemberDecl::Sub(derived_sub("s", vec![param("a")])),
+            names(&[&["a"]]),
+        ),
+        (
+            "bare-instantiation Sub",
+            MemberDecl::Sub(bare_sub("s")),
+            Vec::new(),
+        ),
+        ("Param", param("a"), Vec::new()),
+        ("Let", let_member("a"), Vec::new()),
+        ("Constraint", constraint(), Vec::new()),
+        ("Fn", fn_member(), Vec::new()),
+        ("Relate", relate(), Vec::new()),
+    ];
+    for (name, member, expected) in cases {
+        assert_eq!(scope_param_names(&member), expected, "{name}");
+    }
+}
+
+#[test]
+fn child_scopes_borrows_the_members_own_lists() {
+    let member = guarded(vec![param("then")], vec![param("else")]);
+    let MemberDecl::GuardedGroup(group) = &member else {
+        unreachable!()
+    };
+    let scopes: Vec<&[MemberDecl]> = member.child_scopes().collect();
+    assert_eq!(scopes.len(), 2);
+    assert!(std::ptr::eq(scopes[0], group.members.as_slice()));
+    assert!(std::ptr::eq(scopes[1], group.else_members.as_slice()));
 }

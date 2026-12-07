@@ -2172,9 +2172,10 @@ mod member_test_fixtures {
     use super::{
         Expr, GuardedGroupDecl, KeyedSubMemberEntry, LetDecl, MatchArmDeclArmDecl,
         MatchArmDeclGroupDecl, MemberDecl, ParamDecl, PortDecl, SketchDecl, SubDecl,
+        SubDerivation, SubDerivationKind,
     };
     use crate::ast::ExprKind;
-    use reify_core::{ContentHash, PortDirection, SourceSpan};
+    use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
     /// Build a `MemberDecl::Param` by hand — no parser.
     ///
@@ -2373,6 +2374,31 @@ mod member_test_fixtures {
                     span: SourceSpan::new(0, 1),
                 })
                 .collect(),
+            ..sub_with_body(name, None)
+        }
+    }
+
+    /// Build a derived `SubDecl` by hand — `sub <name> = mirror of a across
+    /// <plane> { members }`. Upholds the discriminator invariant stated on
+    /// `SubDecl.derivation`: every specialization-scope field is empty, so
+    /// `members` is reachable only through `derivation.members`.
+    pub(super) fn derived_sub(name: &str, members: Vec<MemberDecl>) -> SubDecl {
+        SubDecl {
+            structure_name: String::new(),
+            derivation: Some(Box::new(SubDerivation {
+                kind: SubDerivationKind::Mirror {
+                    plane: dummy_expr(),
+                },
+                prototype: SpannedIdent {
+                    name: "a".to_string(),
+                    span: SourceSpan::new(0, 1),
+                },
+                param_overrides: Vec::new(),
+                param_resets: Vec::new(),
+                dispositions: Vec::new(),
+                members,
+                span: SourceSpan::new(0, 1),
+            })),
             ..sub_with_body(name, None)
         }
     }
@@ -3266,7 +3292,8 @@ mod member_walker_contract_tests {
             MemberRecursionSet {
                 sub_overrides: true,
                 port_body: false,
-                sketch_body: false
+                sketch_body: false,
+                derived_body: false
             },
             "walk_specialization_scope_members recurses a sub's specialization overrides \
              (body or keyed entries), not PortDecl.members"
@@ -3276,7 +3303,8 @@ mod member_walker_contract_tests {
             MemberRecursionSet {
                 sub_overrides: false,
                 port_body: true,
-                sketch_body: false
+                sketch_body: false,
+                derived_body: false
             },
             "find_named_member_span recurses PortDecl.members, not a sub's specialization \
              overrides"
@@ -3286,7 +3314,8 @@ mod member_walker_contract_tests {
             MemberRecursionSet {
                 sub_overrides: false,
                 port_body: false,
-                sketch_body: false
+                sketch_body: false,
+                derived_body: false
             },
             "find_param_default_span recurses neither a sub's specialization overrides nor \
              PortDecl.members"
@@ -3296,11 +3325,29 @@ mod member_walker_contract_tests {
             MemberRecursionSet {
                 sub_overrides: true,
                 port_body: true,
-                sketch_body: true
+                sketch_body: true,
+                derived_body: false
             },
             "walk_all_member_bodies (priv_redundant_lint.rs's E_PRIV_REDUNDANT walk) is the \
-             MAXIMAL set: it recurses a sub's specialization overrides, PortDecl.members \
-             AND a sketch body, because a `let`/`constraint` can carry `priv` in any of them"
+             widest WALKER set: it recurses a sub's specialization overrides, PortDecl.members \
+             AND a sketch body, because a `let`/`constraint` can carry `priv` in any of them. \
+             Derived bodies stay out until #6616 decides whether they are walked"
+        );
+        assert_eq!(
+            MemberRecursionSet::EVERY_CHILD_SCOPE,
+            MemberRecursionSet {
+                sub_overrides: true,
+                port_body: true,
+                sketch_body: true,
+                derived_body: true
+            },
+            "MemberDecl::child_scopes yields every child scope a member opens, derived \
+             bodies included"
+        );
+        assert_ne!(
+            MemberRecursionSet::EVERY_CHILD_SCOPE,
+            MemberRecursionSet::ALL_MEMBER_BODIES,
+            "EVERY_CHILD_SCOPE also yields a derived sub's body"
         );
         assert_ne!(
             MemberRecursionSet::SPECIALIZATION_SCOPE,
@@ -3343,6 +3390,7 @@ mod member_walker_contract_tests {
     enum DescendKind {
         Always,
         IfSubOverrides,
+        IfDerivedBody,
         IfPortBody,
         IfSketchBody,
         Never,
@@ -3354,6 +3402,7 @@ mod member_walker_contract_tests {
             MemberDecl::Let(_) => DescendKind::Never,
             MemberDecl::Constraint(_) => DescendKind::Never,
             MemberDecl::ConstraintInst(_) => DescendKind::Never,
+            MemberDecl::Sub(s) if s.derivation.is_some() => DescendKind::IfDerivedBody,
             MemberDecl::Sub(_) => DescendKind::IfSubOverrides,
             MemberDecl::Minimize(_) => DescendKind::Never,
             MemberDecl::Maximize(_) => DescendKind::Never,
@@ -3397,7 +3446,7 @@ mod member_walker_contract_tests {
 
     #[test]
     fn walk_members_recursion_matches_declared_classification() {
-        let nesting_variants: [NestingVariant; 6] = [
+        let nesting_variants: [NestingVariant; 7] = [
             (
                 "Sub",
                 || MemberDecl::Sub(sub_with_body("s", Some(vec![param("marker", (0, 40), None)]))),
@@ -3415,6 +3464,11 @@ mod member_walker_contract_tests {
                     ))
                 },
                 DescendKind::IfSubOverrides,
+            ),
+            (
+                "DerivedSub",
+                || MemberDecl::Sub(derived_sub("s", vec![param("marker", (0, 40), None)])),
+                DescendKind::IfDerivedBody,
             ),
             (
                 "Port",
@@ -3437,7 +3491,7 @@ mod member_walker_contract_tests {
                 DescendKind::IfSketchBody,
             ),
         ];
-        let recursion_sets: [(&str, MemberRecursionSet); 4] = [
+        let recursion_sets: [(&str, MemberRecursionSet); 5] = [
             (
                 "SPECIALIZATION_SCOPE",
                 MemberRecursionSet::SPECIALIZATION_SCOPE,
@@ -3451,6 +3505,7 @@ mod member_walker_contract_tests {
                 MemberRecursionSet::PARAM_DEFAULT_LOOKUP,
             ),
             ("ALL_MEMBER_BODIES", MemberRecursionSet::ALL_MEMBER_BODIES),
+            ("EVERY_CHILD_SCOPE", MemberRecursionSet::EVERY_CHILD_SCOPE),
         ];
 
         for (variant_name, build, expected_kind) in nesting_variants {
@@ -3464,6 +3519,7 @@ mod member_walker_contract_tests {
                 let expected_reach = match expected_kind {
                     DescendKind::Always => true,
                     DescendKind::IfSubOverrides => set.sub_overrides,
+                    DescendKind::IfDerivedBody => set.derived_body,
                     DescendKind::IfPortBody => set.port_body,
                     DescendKind::IfSketchBody => set.sketch_body,
                     DescendKind::Never => false,
@@ -3521,6 +3577,56 @@ mod member_walker_contract_tests {
                 expected_reach,
                 "{set_name}: walk_members must reach a param nested inside a sketch body \
                  exactly when the set is ALL_MEMBER_BODIES"
+            );
+        }
+    }
+
+    /// A derived sub's body is descended into by NO walker set, only by
+    /// `EVERY_CHILD_SCOPE` (`MemberDecl::child_scopes`).
+    ///
+    /// The behaviour-preservation pin for `walk_all_member_bodies`,
+    /// `walk_specialization_scope_members` and the two finders: before
+    /// `child_scopes` existed, every walker reached a sub's members through
+    /// `SubDecl.body`, which is `None` on a derived sub, so none of them saw a
+    /// derived body. Whether they should is #6616's to decide (see
+    /// `SubDerivation::members`), not a side effect of the shared enumeration.
+    #[test]
+    fn derived_body_is_descended_into_by_no_walker_set() {
+        let recursion_sets: [(&str, MemberRecursionSet, bool); 5] = [
+            (
+                "SPECIALIZATION_SCOPE",
+                MemberRecursionSet::SPECIALIZATION_SCOPE,
+                false,
+            ),
+            (
+                "NAMED_MEMBER_LOOKUP",
+                MemberRecursionSet::NAMED_MEMBER_LOOKUP,
+                false,
+            ),
+            (
+                "PARAM_DEFAULT_LOOKUP",
+                MemberRecursionSet::PARAM_DEFAULT_LOOKUP,
+                false,
+            ),
+            (
+                "ALL_MEMBER_BODIES",
+                MemberRecursionSet::ALL_MEMBER_BODIES,
+                false,
+            ),
+            (
+                "EVERY_CHILD_SCOPE",
+                MemberRecursionSet::EVERY_CHILD_SCOPE,
+                true,
+            ),
+        ];
+
+        for (set_name, set, expected_reach) in recursion_sets {
+            let member = MemberDecl::Sub(derived_sub("b", vec![param("marker", (0, 40), None)]));
+            assert_eq!(
+                reaches_marker(member, set),
+                expected_reach,
+                "{set_name}: walk_members must reach a param inside a derived sub's body \
+                 exactly when the set is EVERY_CHILD_SCOPE"
             );
         }
     }
