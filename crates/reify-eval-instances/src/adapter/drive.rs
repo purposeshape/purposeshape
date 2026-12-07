@@ -21,7 +21,7 @@ use crate::step_map;
 
 /// How a unit's rounds ended.
 pub(crate) enum Ended {
-    Finished(UnitEnd),
+    Finished(Box<UnitEnd>),
     /// Blocked by what it read at the ref, which failed.
     Blocked(Ref),
     /// The unit asks something no kind evaluates yet.

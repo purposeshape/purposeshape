@@ -24,7 +24,7 @@ use crate::core_seam::Answered;
 /// failed read does.
 pub(crate) fn presence(answered: &Answered) -> Option<(Value, Option<Class>)> {
     match answered {
-        Answered::Value(_) | Answered::Undefined(_) | Answered::NotACell => {
+        Answered::Value(..) | Answered::Undefined(_) | Answered::NotACell => {
             Some((Value::Bool(true), None))
         }
         Answered::Absent => Some((Value::Bool(false), None)),
@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn presence_tells_a_value_from_nothing_there_from_undetermined() {
         let present = Some((Value::Bool(true), None));
-        assert_eq!(presence(&Answered::Value(Value::Int(1))), present);
+        assert_eq!(presence(&Answered::Value(Value::Int(1), None)), present);
         assert_eq!(
             presence(&Answered::Undefined(Undefined::literal())),
             present,

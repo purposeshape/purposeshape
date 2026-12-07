@@ -8,9 +8,10 @@
 //! the first one asked is recorded.
 //!
 //! A make asked at a chain the rounds have the made value of reads that
-//! value; any other is recorded missing, once a chain, and is not here yet
-//! ([`super::make`]). A make through an iteration over a set is not here
-//! yet, and is recorded, never missing: the rounds end refused (Q-I11).
+//! value, and is recorded answered; any other is recorded missing, once a
+//! chain, and is not here yet ([`super::make`]). A make through an
+//! iteration over a set is not here yet, and is recorded, never missing:
+//! the rounds end refused (Q-I11).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -55,6 +56,8 @@ pub(super) struct Asked {
     pub(super) unbuilt: Option<Unbuilt>,
     /// Each make missing, in first-asked order, once a chain.
     pub(super) makes: Vec<Make>,
+    /// The chain of each make answered, in asked order.
+    pub(super) answered_makes: Vec<Vec<u64>>,
     /// Whether a make was asked through an iteration over a set.
     pub(super) made_in_set_iteration: bool,
 }
@@ -118,6 +121,7 @@ impl PendingReader for Reader<'_> {
             return CellRead::NotHereYet;
         }
         if let Some(value) = self.made.get(request.chain) {
+            asked.answered_makes.push(request.chain.to_vec());
             return CellRead::Here(value.clone());
         }
         if !asked.makes.iter().any(|make| make.chain == request.chain) {

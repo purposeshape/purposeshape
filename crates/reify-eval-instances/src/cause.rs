@@ -9,7 +9,8 @@
 //! every one of them is, so one "other" makes it other. A parameter of an
 //! instance made by an expression whose argument had no value is of the
 //! class its maker read that argument as (PRD 5.4, "A cause across a
-//! constructor call").
+//! constructor call"), and so is a read of such a parameter back out of the
+//! value the reading's cell made (D10(h)).
 
 use reify_eval_core::Ref;
 
@@ -20,6 +21,20 @@ pub enum Class {
     /// `undef`: the design is partial.
     Partial,
     Other,
+}
+
+impl Class {
+    /// The class of `classes` taken together: partial when every one is,
+    /// so one other makes it other; none where there is none.
+    pub(crate) fn of_all(classes: impl IntoIterator<Item = Class>) -> Option<Class> {
+        let mut classes = classes.into_iter().peekable();
+        classes.peek()?;
+        Some(if classes.all(|class| class == Class::Partial) {
+            Class::Partial
+        } else {
+            Class::Other
+        })
+    }
 }
 
 /// The root cause a node knows from its own declaration, or the refs it
@@ -71,7 +86,9 @@ impl Undefined {
     }
 
     /// The argument the parameter's instance was made with had no value,
-    /// which its maker read as of `class`.
+    /// which its maker read as of `class`; or, read back out of a value the
+    /// reading's cell made, the arguments it was made with had none, of
+    /// `class` taken together.
     pub(crate) fn argument(class: Class) -> Self {
         Self {
             cause: Cause::ArgumentHadNoValue,
@@ -82,14 +99,7 @@ impl Undefined {
     /// The refs of `reads` were undefined, each of its class; none where
     /// nothing read was.
     pub(crate) fn read(reads: Vec<(Ref, Class)>) -> Option<Self> {
-        if reads.is_empty() {
-            return None;
-        }
-        let class = if reads.iter().all(|(_, class)| *class == Class::Partial) {
-            Class::Partial
-        } else {
-            Class::Other
-        };
+        let class = Class::of_all(reads.iter().map(|(_, class)| *class))?;
         Some(Self {
             cause: Cause::Read(reads.into_iter().map(|(at, _)| at).collect()),
             class,

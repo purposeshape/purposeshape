@@ -79,6 +79,12 @@ impl Make {
         step_map::made(&self.chain)
     }
 
+    /// The class of the arguments it is made with that have no value,
+    /// taken together; none where every one has a value.
+    pub(crate) fn made_with(&self) -> Option<Class> {
+        self.arguments.undefined_class()
+    }
+
     /// The made instance's declaration.
     pub(crate) fn declaration(&self) -> Declaration {
         declarations::made_instance(&self.definition, &self.arguments)

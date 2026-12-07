@@ -23,6 +23,10 @@
 //! A parameter of an instance made by an expression binds no unit either:
 //! it answers the argument it was made with, which holds why it is
 //! undefined where it is ([`crate::made_arguments`]).
+//!
+//! A cell whose value is exactly one its unit's last round made answers,
+//! beside it, the class of the arguments that value was made with that had
+//! no value (D10(h), [`crate::cell_result`]).
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::Unit;
@@ -121,9 +125,9 @@ async fn no_value_given(cx: &Cx) -> Produced<CellResult> {
 
 async fn evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
     match drive::run(cx, unit).await {
-        Ended::Finished(end) => {
-            core_seam::value(CellResult::new(end.value, end.undefined, &end.diagnostics))
-        }
+        Ended::Finished(end) => core_seam::value(
+            CellResult::new(end.value, end.undefined, &end.diagnostics).made_with(end.made_with),
+        ),
         Ended::Blocked(at) => core_seam::blocked_by(at),
         Ended::Unsupplied(unbuilt) => {
             core_seam::failed(kind_ids::CELL, &InstanceFailure::NotBuilt(unbuilt))

@@ -60,17 +60,38 @@ impl MadeArguments {
     pub(crate) fn parameters(&self) -> impl Iterator<Item = &PathName> {
         self.0.iter().map(|argument| &argument.parameter)
     }
+
+    /// The class of the arguments that had no value, taken together; none
+    /// where every one had a value.
+    pub(crate) fn undefined_class(&self) -> Option<Class> {
+        Class::of_all(
+            self.0
+                .iter()
+                .filter_map(|argument| argument.undefined)
+                .map(|undefined| undefined.cause().class()),
+        )
+    }
+}
+
+impl MadeUndefined {
+    /// Why a parameter given such an argument is undefined.
+    fn cause(self) -> Undefined {
+        match self {
+            MadeUndefined::Literal => Undefined::literal(),
+            MadeUndefined::Of(class) => Undefined::argument(class),
+        }
+    }
 }
 
 impl MadeArgument {
     /// What the parameter's cell answers: the argument's value, undefined
     /// of its literal or of the class its maker read it as.
     pub(crate) fn result(&self) -> CellResult {
-        let undefined = self.undefined.map(|undefined| match undefined {
-            MadeUndefined::Literal => Undefined::literal(),
-            MadeUndefined::Of(class) => Undefined::argument(class),
-        });
-        CellResult::new(self.value.clone(), undefined, &[])
+        CellResult::new(
+            self.value.clone(),
+            self.undefined.map(MadeUndefined::cause),
+            &[],
+        )
     }
 }
 
@@ -119,6 +140,26 @@ mod tests {
                 (&Cause::ArgumentHadNoValue, class)
             );
         }
+    }
+
+    #[test]
+    fn the_undefined_arguments_class_is_partial_only_when_every_one_is() {
+        let of = |undefined: &[Option<MadeUndefined>]| {
+            let arguments = undefined
+                .iter()
+                .map(|undefined| match undefined {
+                    Some(why) => argument(Value::Undef, Some(*why)),
+                    None => argument(Value::Int(1), None),
+                })
+                .collect();
+            MadeArguments::new(arguments).undefined_class()
+        };
+        let partial = Some(MadeUndefined::Of(Class::Partial));
+        let other = Some(MadeUndefined::Of(Class::Other));
+        let literal = Some(MadeUndefined::Literal);
+        assert_eq!(of(&[None]), None);
+        assert_eq!(of(&[None, partial, literal]), Some(Class::Partial));
+        assert_eq!(of(&[partial, other]), Some(Class::Other));
     }
 
     #[test]

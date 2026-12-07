@@ -43,7 +43,8 @@
 //!   there is undetermined, described (first used by θ₁, #10647).
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
-//! defined value, an undefined one with its cause, nothing there, a node
+//! defined value, with the class a value the cell made was made with where
+//! it is one, an undefined one with its cause, nothing there, a node
 //! whose presence is undetermined, a failure the reader is blocked by, or a
 //! node that is no cell. Presence undetermined is decoded here, once, for
 //! every batched read.
@@ -70,7 +71,9 @@ pub(crate) enum Read<T> {
 /// What one read of a cell gave.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Answered {
-    Value(reify_ir::Value),
+    /// A defined value, and, where it is one the cell made, the class of
+    /// the arguments it was made with that had no value (D10(h)).
+    Value(reify_ir::Value, Option<Class>),
     Undefined(Undefined),
     Absent,
     PresenceUndetermined(Class),
@@ -153,7 +156,7 @@ fn answered(outcome: Outcome<CellResult>) -> Answered {
     match outcome {
         Outcome::Value(cell) => match &cell.undefined {
             Some(undefined) => Answered::Undefined(undefined.clone()),
-            None => Answered::Value(cell.value.clone()),
+            None => Answered::Value(cell.value.clone(), cell.made_with),
         },
         Outcome::Absent => Answered::Absent,
         Outcome::Failure(Failure::WrongType { .. }) => Answered::NotACell,
