@@ -155,6 +155,23 @@ shapes! {
     /// limit settings: what the new snapshot inherits is taken then
     /// (contract 4.4).
     Inherited,
+    /// The first request on a snapshot edited from one a live request is
+    /// on, the two holding equal limit settings, demands a path that a
+    /// live request there demanded and had not been told when the new
+    /// request was made. What is inherited is taken then, and nothing
+    /// answered there afterwards is served in the new snapshot (contract
+    /// 4.4).
+    InheritedWhileUnanswered,
+    /// An `InheritedWhileUnanswered` request on a snapshot made by an edit
+    /// from one other than the latest: a preview branching from an earlier
+    /// snapshot.
+    InheritedWhileUnansweredOffLatest,
+    /// The first request on a snapshot edited from one whose own first
+    /// request inherited and had not been answered in full when the new
+    /// request was made. The source's confirmation may be outstanding, and
+    /// the new snapshot starts from the inputs still outstanding as well as
+    /// its own (contract 4.4, third bullet).
+    InheritedFromUnfinishedInheritance,
     /// After an `Inherited` request is answered in full, a node read by an
     /// answer demanded in both snapshots, which reads a changed input
     /// itself or through what it reads, answers the same in both: the
