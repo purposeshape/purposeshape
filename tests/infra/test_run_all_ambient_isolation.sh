@@ -230,7 +230,7 @@ done <<< "$PLAN_LINE_KV"
 # Derivation (source 2 of 4): dark-factory-orchestrator.yaml's verify_env block.
 #
 # verify_env_exports is the awk form of the parse contract stated in the
-# docstring of test_verify_env_ambient_isolation.py::verify_env_exports.
+# docstring of orchestrator_verify_env.py::verify_env_exports.
 # Identical copies live in other members
 # (`git grep -n '^verify_env_exports() {' -- tests/infra`); change every copy
 # and that function together.
