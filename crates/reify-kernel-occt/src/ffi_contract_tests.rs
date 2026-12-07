@@ -24,6 +24,56 @@ fn unenveloped_bridge_exception_decodes_to_internal_with_raw_text() {
     assert_eq!(fault.to_string(), "raise_fault_for_test: unenveloped fault");
 }
 
+/// Each class `wrap_occt_call` catches decodes to its kind, the wrapped op and
+/// the detail, and renders as that class's user-visible text.
+#[test]
+fn wrap_occt_call_envelope_decodes_each_fault_kind() {
+    use ffi::ffi::FfiFaultInjection as Injection;
+    let op = Some("raise_fault_for_test".to_owned());
+    let cases = [
+        (
+            Injection::Contract,
+            FfiFaultKind::Contract,
+            "injected contract violation",
+            "raise_fault_for_test: injected contract violation",
+        ),
+        (
+            Injection::Native,
+            FfiFaultKind::Native,
+            "injected native failure",
+            "OCCT raise_fault_for_test: injected native failure",
+        ),
+        (
+            Injection::NativeEmptyMessage,
+            FfiFaultKind::Native,
+            "Standard_ConstructionError (no message)",
+            "OCCT raise_fault_for_test: Standard_ConstructionError (no message)",
+        ),
+        (
+            Injection::Internal,
+            FfiFaultKind::Internal,
+            "unexpected: injected internal failure",
+            "OCCT raise_fault_for_test: unexpected: injected internal failure",
+        ),
+        (
+            Injection::Unknown,
+            FfiFaultKind::Internal,
+            "unknown C++ exception",
+            "OCCT raise_fault_for_test: unknown C++ exception",
+        ),
+    ];
+    for (injection, kind, detail, text) in cases {
+        let fault = fault_of(ffi::ffi::raise_fault_for_test(injection));
+        let expected = FfiFault {
+            kind,
+            op: op.clone(),
+            detail: detail.to_owned(),
+        };
+        assert_eq!(fault, expected);
+        assert_eq!(fault.to_string(), text);
+    }
+}
+
 // --- Query FFI null-topology guards ---
 
 /// Defense-in-depth: each OCCT geometry-query FFI entry point must reject a
