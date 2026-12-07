@@ -2,11 +2,13 @@
 //! mutable mirror `Expr::for_each_child_mut`, `MemberDecl::child_scopes`, and
 //! `MemberDecl::for_each_direct_expr`.
 //!
-//! Every exemplar's direct children are `Ident` leaves with distinct spans, and
-//! the expected span sequence is written by hand, so the accessors are pinned by
-//! something other than themselves. Child scopes are told apart by the names of
-//! the params inside them. An expression that must NOT be yielded starts at 90
-//! or above, so an exact span-list assertion also proves its absence.
+//! Expressions carry distinct spans, and the expected span sequence is written
+//! by hand, so the accessors are pinned by something other than themselves.
+//! Child scopes are told apart by the names of the params inside them. An
+//! expression that must NOT be yielded starts at 90 or above, so an exact
+//! span-list assertion also proves its absence. Each primitive also has one
+//! nested exemplar whose grandchildren (or nested scope) must not be yielded,
+//! which pins DIRECT.
 
 use reify_ast::{
     Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
@@ -283,6 +285,24 @@ fn every_expr_kind_with_children_yields_them_in_source_order() {
     for (name, expr, expected) in exemplars_with_children() {
         assert_eq!(child_spans(&expr), spans(&expected), "{name}");
     }
+}
+
+#[test]
+fn for_each_child_does_not_descend_into_grandchildren() {
+    let mut expr = node(ExprKind::BinOp {
+        op: "+".to_string(),
+        left: Box::new(Expr {
+            kind: ExprKind::BinOp {
+                op: "*".to_string(),
+                left: boxed("a", 90),
+                right: boxed("b", 91),
+            },
+            span: span(1),
+        }),
+        right: boxed("c", 2),
+    });
+    assert_eq!(child_spans(&expr), spans(&[1, 2]));
+    assert_eq!(child_spans_mut(&mut expr), spans(&[1, 2]));
 }
 
 #[test]
@@ -632,6 +652,17 @@ fn child_scopes_yields_each_scope_a_member_opens() {
 }
 
 #[test]
+fn child_scopes_does_not_flatten_nested_scopes() {
+    let member = port(vec![guarded(vec![param("x")], Vec::new())]);
+    let scopes: Vec<&[MemberDecl]> = member.child_scopes().collect();
+    assert_eq!(scopes.len(), 1, "only the port body itself");
+    assert!(
+        matches!(scopes[0], [MemberDecl::GuardedGroup(_)]),
+        "the port body holds the guarded group, not the param inside its branch"
+    );
+}
+
+#[test]
 fn child_scopes_borrows_the_members_own_lists() {
     let member = guarded(vec![param("then")], vec![param("else")]);
     let MemberDecl::GuardedGroup(group) = &member else {
@@ -691,12 +722,15 @@ fn real_type() -> TypeExpr {
     }
 }
 
-/// A derived sub carrying every expression-bearing derivation part: a `where`
-/// at 1, the operand at 2, a guarded override (value 3, guard 4), an unguarded
-/// override (value 5), a `keep … using` plane at 6 and an `exclude` with none.
+/// A derived sub carrying every expression-bearing derivation part: an `at`
+/// pose at 1, the operand at 2, a guarded override (value 3, guard 4), an
+/// unguarded override (value 5), a `keep … using` plane at 6 and an `exclude`
+/// with none. The pose is the sub's own expression that a derived sub really
+/// carries, and yielding it before the operand is the walk order, not source
+/// order.
 fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
     let mut sub = derived_sub("b", vec![param_with_default("inner", 90)]);
-    sub.where_clause = where_at(1);
+    sub.pose_expr = Some(leaf("pose", 1));
     let derivation = sub.derivation.as_mut().expect("a derived sub");
     derivation.kind = kind;
     derivation.param_overrides = vec![
@@ -835,6 +869,21 @@ fn member_kinds_yield_their_direct_expressions() {
                 ..param_decl("p")
             }),
             vec![1, 2],
+        ),
+        (
+            "Param whose default is compound: the default itself, never its operands",
+            MemberDecl::Param(ParamDecl {
+                default: Some(Expr {
+                    kind: ExprKind::BinOp {
+                        op: "+".to_string(),
+                        left: boxed("a", 90),
+                        right: boxed("b", 91),
+                    },
+                    span: span(1),
+                }),
+                ..param_decl("p")
+            }),
+            vec![1],
         ),
         (
             "Let: value, where",

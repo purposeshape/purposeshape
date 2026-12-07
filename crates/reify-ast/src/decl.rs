@@ -1367,10 +1367,8 @@ fn find_named_member_span_depth<'a>(
 ) -> Option<MemberSpanInfo<'a>> {
     // The `_ => ControlFlow::Continue(())` wildcard below is a name-matching
     // predicate over Param/Let, not a recursion-set decision — only
-    // `walk_members`'s own match is exhaustiveness-load-bearing. Hoisting the
-    // Param/Let name test ahead of the recursion arms cannot reorder
-    // anything, because Param/Let have no recursion arm; first-match-wins is
-    // `Break` propagating out through `walk_members`'s `?`.
+    // `MemberDecl::kinded_child_scopes`'s match is exhaustiveness-load-bearing.
+    // First-match-wins is `Break` propagating out through `walk_members`'s `?`.
     match walk_members(
         members,
         MemberRecursionSet::NAMED_MEMBER_LOOKUP,
@@ -1473,7 +1471,7 @@ fn collect_param_default_candidates<'a>(
     // `return`.
     //
     // The `if let` below is a name-matching predicate over `Param`, not a
-    // recursion-set decision; only `walk_members`'s own match is
+    // recursion-set decision; only `MemberDecl::kinded_child_scopes`'s match is
     // exhaustiveness-load-bearing. `Break` on the second hit unwinds out of
     // every nesting level via `?` — where the hand-rolled loop instead re-tested
     // `out.count > 1` at the top of every frame's every iteration. Both stop
@@ -2985,9 +2983,9 @@ mod member_recursion_set_tests {
     /// ROOT has EVERY entry's overrides walked, in declaration order.
     ///
     /// A code path distinct from the reachability table above: that fixture
-    /// reaches its keyed sub through `walk_members`' recursive `Sub` arm,
-    /// whereas this one hands a keyed sub straight to the root entry point,
-    /// which reads the sub's override lists itself. A keyed ROOT was a silent
+    /// reaches its keyed sub through `walk_members`' recursion into a `Sub`'s
+    /// child scopes, whereas this one hands a keyed sub straight to the root
+    /// entry point, which reads the sub's override lists itself. A keyed ROOT was a silent
     /// no-op until both paths shared `sub_override_bodies`. As with the body
     /// form, the root sub itself is not visited — the walk is over its scope's
     /// members.
@@ -3480,10 +3478,11 @@ mod member_walker_contract_tests {
 
     // ── (b) variant-coverage pin ───────────────────────────────────────────
 
-    /// Mirrors what `walk_members`'s match arms decide for each `MemberDecl`
-    /// variant. EXHAUSTIVE with NO `_` arm: adding a new `MemberDecl` variant
-    /// must break this test's compile, forcing a deliberate classification
-    /// decision here (and, separately, in `walk_members`'s own match).
+    /// Mirrors what `MemberDecl::kinded_child_scopes` decides for each
+    /// `MemberDecl` variant. EXHAUSTIVE with NO `_` arm: adding a new
+    /// `MemberDecl` variant must break this test's compile, forcing a
+    /// deliberate classification decision here (and, separately, in
+    /// `MemberDecl::kinded_child_scopes`'s own match).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum DescendKind {
         Always,

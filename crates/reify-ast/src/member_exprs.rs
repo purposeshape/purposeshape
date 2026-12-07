@@ -2,8 +2,8 @@
 //!
 //! [`MemberDecl::for_each_direct_expr`] is the one statement of that set, as
 //! ruled in `plans/gap-fill-deliberation-reify-20261016.md` §K2-D2: every
-//! expression a member holds itself, in source order, and none held by a member
-//! of a list it opens (those lists are [`MemberDecl::child_scopes`]). Every
+//! expression a member holds itself, and none held by a member of a list it
+//! opens (those lists are [`MemberDecl::child_scopes`]). Every
 //! struct it reaches is destructured with no `..`, so a new field is a compile
 //! error here until it is deliberately yielded or excluded with a reason.
 
@@ -19,7 +19,14 @@ use crate::decl::{
 
 impl MemberDecl {
     /// Apply `visit` to every expression this member carries DIRECTLY, in
-    /// source order, each `where` condition after the expressions it guards.
+    /// reify-lsp's established walk order, each `where` condition after the
+    /// expressions it guards. For a sub that order is NOT source order: the
+    /// sub's own expressions come first (args, override values, pose, index
+    /// domain, relations, then its `where`), then each keyed entry's override
+    /// values, then its derivation's (operand, each override's value and
+    /// guard, each disposition's `using` plane) — although the grammar puts
+    /// `[i in domain]` before the args and `mirror of a across P` before any
+    /// `at`. A consumer must not read first-yielded as first-written.
     ///
     /// Not yielded:
     /// - the members of a child scope: reach them through
