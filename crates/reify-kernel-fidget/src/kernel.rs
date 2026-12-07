@@ -52,7 +52,7 @@ use std::collections::BTreeMap;
 use fidget::context::Tree;
 use fidget::shape::EzShape;
 
-use reify_ir::{BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, QueryError, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, TessError, Value};
+use reify_ir::{BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelId, Mesh, QueryError, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE, TessError, Value, unsupported_export_format, unsupported_op, unsupported_query};
 
 use crate::IsoMeshOptions;
 
@@ -482,21 +482,13 @@ impl GeometryKernel for FidgetKernel {
                 let tree = a.max(b.neg());
                 Ok(self.insert_tree(tree))
             }
-            // The catch-all message names (a) the rejected op, (b) the repr
-            // family (Sdf), and (c) the kernel identity (Fidget) so readers
-            // can attribute the failure. The
-            // fidget_kernel_execute_unsupported_op_names_op_in_message test
-            // pins this format over "Fillet" and "Translate".
-            other => Err(GeometryError::OperationFailed(format!(
-                "Fidget SDF kernel: {} not yet supported on Sdf representation",
-                other.kind_name()
-            ))),
+            other => Err(unsupported_op(other, KernelId::Fidget)),
         }
     }
 
     /// Note on handle validation: this method does NOT check whether the
     /// handle on the query refers to a registered Tree before returning the
-    /// "not yet supported" error. That's a small inconsistency with
+    /// unsupported-query rejection. That's a small inconsistency with
     /// `execute(Boolean { ... })` — which surfaces `InvalidReference` for
     /// unknown handles — but it's deliberate: every Sdf query is uniformly
     /// unsupported (queries require meshing first), so reporting the
@@ -506,16 +498,7 @@ impl GeometryKernel for FidgetKernel {
     /// SDF→Mesh meshing follow-up lands and queries become available,
     /// the handle-validity check moves to the front of this method.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        // The catch-all message names (a) the rejected query (via kind_name()),
-        // (b) the repr family (Sdf), and (c) the kernel identity (Fidget) so
-        // readers can attribute the failure. The
-        // fidget_kernel_query_export_each_emit_op_specific_message test
-        // pins this format over GeometryQuery::Volume.
-        Err(QueryError::QueryFailed(format!(
-            "Fidget SDF kernel: {} queries on Sdf require meshing — see arch §10.8 \
-             (SDF→Mesh follow-up task)",
-            query.kind_name(),
-        )))
+        Err(unsupported_query(query, KernelId::Fidget))
     }
 
     fn export(
@@ -524,10 +507,7 @@ impl GeometryKernel for FidgetKernel {
         format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(format!(
-            "Fidget SDF kernel: {format:?} export from an Sdf representation is not \
-             supported — Sdf→BRep conversion is a v0.3 follow-up",
-        )))
+        Err(unsupported_export_format(format, KernelId::Fidget))
     }
 
     /// Delegates to [`FidgetKernel::iso_mesh`] with `iso_value = 0.0` and
@@ -552,7 +532,6 @@ impl GeometryKernel for FidgetKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::KernelId;
 
     /// Trait-conformance pin: `FidgetKernel` must be `Send + Sync` and
     /// upcastable to `Box<dyn GeometryKernel>` (the dyn-safe trait surface
@@ -604,9 +583,8 @@ mod tests {
         );
     }
 
-    /// Pins the Box-primitive SDF construction. The body in step-2 still
-    /// rejects Box via the catch-all "not yet supported" branch, so this
-    /// test fails until step-4 wires the standard Inigo-Quilez box SDF.
+    /// Pins the Box-primitive SDF construction (the standard Inigo-Quilez
+    /// box SDF).
     #[test]
     fn fidget_kernel_execute_box_returns_handle() {
         let mut kernel = FidgetKernel::new();
