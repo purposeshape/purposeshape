@@ -356,9 +356,10 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 
 - **Kind of test:** counter assertion. **Contract:** 8, 11. **Found by:** round 1, solve (S4); round 1, whole design (W5 (solve keyed by scope alone re-solves).
 - **Model:** Scope S declares a planning node P, a test-local kind that reads the sources of S's constraint cells (snapshot inputs) and nothing computed, and whose result, not its body, declares one toy solver per group of unknowns that a constraint couples. Each group here is one unknown with its bound constraint cells; the unknown is a `solved` node reading its group's solve, and each toy solver tries 0, 1, ..., 10 in order. In the first model there are two groups: a, with 1 <= a <= 5, and c, with c >= 6 and c <= 5, which no value meets.
-- **Sequence:** evaluate demand {a, c} → N = 100, 1,000, 10,000 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
+- **Sequence:** evaluate demand {a, c} → N = 10, 100, 300 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
 - **What went wrong in the draft reviewed:** One solve node per scope bundled independent components, so one failing strict auto poisoned every auto in its scope, and any edit re-solved every component.
 - **What the contract requires:** a = 1; c answers 'blocked by' its solve's failure, and nothing else is affected by it. After editing one of N groups: solver body runs = 1, P's body runs = 1 (it read the edited source), other counters independent of N.
+- **Note for the leaf:** the sizes were first written as N = 100, 1,000, 10,000. Leaf ν asserts at 10, 100 and 300 (the test's `GROUPS`): every view a group's solve opens files P again, and filing it walks each step P's result declares, so a fresh evaluation of N groups takes time that grows as N², which no counter shows. Equal counters at three sizes still show that the edit's work does not grow with N. That cost, and the larger sizes, are left to follow-up ticket tkt_0RXVNHFADDBG7A2J4X387ESCNF.
 
 ### `edit_that_routes_a_rested_on_member_through_the_unknown_is_a_miss_not_a_cycle`
 
