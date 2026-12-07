@@ -76,17 +76,20 @@ impl ValidatedMesh {
 
     /// The [`MeshInvariant::NonDegenerate`] twice-area epsilon the mesh was
     /// checked under.
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
     pub fn tol(&self) -> f64 {
         self.tol
     }
 
     /// The mint's position weld, [`Mesh::weld_remap`] of this mesh: the
     /// canonical positions and the raw-to-canonical remap.
+    // G-allow: consumer is Manifold ingest in ζ₂ #8971, replacing its own weld (kernel-interface-typed-seam.md §4.3)
     pub fn welded(&self) -> (&[[f32; 3]], &WeldRemap) {
         (&self.weld.0, &self.weld.1)
     }
 
     /// [`Mesh::weldedness`] of this mesh, read from the stored weld.
+    // G-allow: witness API of kernel-interface-typed-seam.md §4.3; its &ValidatedMesh consumers land in ζ₂ #8971
     pub fn weldedness(&self) -> WeldednessReport {
         WeldednessReport::from_counts(self.weld.1.as_slice().len(), self.weld.0.len())
     }
@@ -97,6 +100,7 @@ impl ValidatedMesh {
     /// A waiver is the FIRST waivable violation found; the obligations after
     /// it were not evaluated, so `Some(NonDegenerate)` says nothing about
     /// Closed or ConsistentWinding.
+    // G-allow: consumer is admit_mesh's Warn diagnostic in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn waiver(&self) -> Option<&MeshContractViolation> {
         self.waiver.as_ref()
     }
@@ -456,6 +460,7 @@ impl Mesh {
     ///
     /// [`GeometryKernel::tessellate`]: crate::geometry::GeometryKernel::tessellate
     /// [`GeometryKernel::ingest_mesh`]: crate::geometry::GeometryKernel::ingest_mesh
+    // G-allow: production mint is admit_mesh in ζ₂ #8971 (kernel-interface-typed-seam.md §4.3)
     pub fn into_validated(
         self,
         tol: f64,
