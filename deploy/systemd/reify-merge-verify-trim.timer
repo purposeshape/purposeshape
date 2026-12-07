@@ -1,5 +1,5 @@
 [Unit]
-Description=Reify leo-laptop _merge-verify cargo-target trim timer: hourly
+Description=Reify verify-host _merge-verify cargo-target trim timer: hourly
 
 [Timer]
 OnCalendar=hourly

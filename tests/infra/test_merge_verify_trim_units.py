@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_merge_verify_trim_units.py — stdlib unittest for leo-laptop's
+test_merge_verify_trim_units.py — stdlib unittest for a verify host's
 _merge-verify cargo-target trim: deploy/systemd/reify-merge-verify-trim.{service,timer}
 running scripts/prune-unconsulted-target.sh (task 9246).
 
