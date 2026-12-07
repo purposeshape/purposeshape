@@ -74,6 +74,54 @@ fn wrap_occt_call_envelope_decodes_each_fault_kind() {
     }
 }
 
+/// The throws that once escaped `wrap_occt_call` (three hand-rolled catch
+/// sites and three tolerance prechecks) cross as Contract faults naming their
+/// op, rendered exactly as their raw text read.
+#[test]
+fn faults_outside_wrap_occt_call_are_enveloped() {
+    let b = ffi::ffi::make_box(10.0, 10.0, 10.0).expect("box");
+    let cases = [
+        (
+            "adjacent_faces",
+            fault_of(ffi::ffi::adjacent_faces(&b, 6)),
+            "adjacent_faces: face index 6 out of range; shape has 6 faces",
+        ),
+        (
+            "shared_edges",
+            fault_of(ffi::ffi::shared_edges(&b, 0, 6)),
+            "shared_edges: face index 6 out of range; shape has 6 faces",
+        ),
+        (
+            "ancestor_faces_of_edge",
+            fault_of(ffi::ffi::ancestor_faces_of_edge(&b, 12)),
+            "ancestor_faces_of_edge: edge index 12 out of range; shape has 12 edges",
+        ),
+        (
+            "point_on_shape",
+            fault_of(ffi::ffi::point_on_shape(&b, 0.0, 0.0, 0.0, -1.0)),
+            "point_on_shape: tolerance must be a non-negative finite value",
+        ),
+        (
+            "contains_solid",
+            fault_of(ffi::ffi::contains_solid(&b, 0.0, 0.0, 0.0, f64::NAN)),
+            "contains_solid: tolerance must be a non-negative finite value",
+        ),
+        (
+            "geo_equiv_topo_sample",
+            fault_of(ffi::ffi::geo_equiv_topo_sample(&b, &b, 0.0, 8)),
+            "geo_equiv_topo_sample: tolerance must be a strictly positive finite value",
+        ),
+    ];
+    for (op, fault, text) in cases {
+        assert!(
+            matches!(fault.kind, FfiFaultKind::Contract),
+            "{op}: {fault:?}"
+        );
+        assert_eq!(fault.op.as_deref(), Some(op), "{fault:?}");
+        assert_eq!(fault.to_string(), text);
+    }
+}
+
 // --- Query FFI null-topology guards ---
 
 /// Defense-in-depth: each OCCT geometry-query FFI entry point must reject a
