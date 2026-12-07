@@ -56,6 +56,7 @@ from scope_record_harness import (  # noqa: E402
     discard_clone,
     the_clone,
 )
+from orchestrator_verify_env import ORCHESTRATOR_YAML, verify_env_exports  # noqa: E402
 from verify_package_query import query_env, role_policy_records  # noqa: E402
 
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
@@ -485,6 +486,35 @@ class TestGuiSpecAllowlistAgreement(unittest.TestCase):
         self.assertEqual(verify_verdict(gui_test_plan(self.clone, **{GUI_SPECS: pair}), pair), True)
         calls = runner_npm_calls(self.runner, self.scratch, [pair])
         self.assertEqual(runner_verdict(calls, pair), False, "the runner's token is one spec: a space rejects it")
+
+
+PSI_GATE_FAMILY = "REIFY_PSI_GATE_"
+
+
+class TestPsiGateKnobParity(unittest.TestCase):
+    """Every REIFY_PSI_GATE_* value the orchestrator's verify_env pins equals verify's own default
+    for that knob, so the gate behaves the same with or without the orchestrator's env."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.yaml = {
+            name: value
+            for name, value in verify_env_exports(ORCHESTRATOR_YAML).items() if name.startswith(PSI_GATE_FAMILY)
+        }
+        outcome = the_clone().py(["--print-knobs"], query_env())
+        if outcome.returncode != 0:
+            raise AssertionError(f"premise: verify.py --print-knobs (exit {outcome.returncode})\n{outcome.stderr}")
+        records = map(json.loads, outcome.stdout.splitlines())
+        cls.knobs = {record["name"]: record for record in records}
+
+    def test_the_psi_gate_family_is_in_verify_env(self):
+        self.assertTrue(self.yaml, f"non-vacuity: {ORCHESTRATOR_YAML.name}'s verify_env pins a {PSI_GATE_FAMILY}* knob")
+
+    def test_every_psi_gate_verify_env_row_matches_the_knob_default(self):
+        for name, value in self.yaml.items():
+            with self.subTest(knob=name):
+                self.assertIn(name, self.knobs, "verify.py --print-knobs reports the knob")
+                self.assertEqual(self.knobs[name]["default"], value)
 
 
 @dataclass(frozen=True)
