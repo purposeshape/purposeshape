@@ -533,13 +533,21 @@ runs against P1's landed net)
   Traits, functions and templates have no owner in this PRD, and whether a non-pub
   one is reachable from an importer is unmeasured; task #10453 filed follow-up
   ticket `tkt_0RXAZ2VBKR240CFP0BGSA9H3XE` to measure that and assign an owner.
-  *Amended 2026-12-04 (λ #5525, landed shape):* the compile env binds enums through
-  `name_env::bind_visible`, the `Bindings` twin of `name_env::resolve_visible`, at all
-  three enum binds in `compile_builder/enums_phase.rs`: the resolution enums, the
-  variant-payload enums and `PreludeContext`'s enum seed. A direct import offers its
-  `pub` enums and a std module every enum, so a direct import's non-pub enum is unknown
-  at D-9's `E.V` (`unresolved name: <E>`) and at a type position (`unresolved type:
-  <E>`), for enums alone. A variant-payload field is such a type position: before λ, a
+  *Amended 2026-12-07 (λ #5525, landed shape):* the compile env narrows only its
+  NAME-directed enum lookups to `name_env::bind_visible`, the `Bindings` twin of
+  `name_env::resolve_visible`; every TYPE-directed lookup (a `match`'s exhaustiveness and
+  binder types on a value of an enum type) keeps `name_env::bind`'s full table, so a
+  hidden enum's value reached through a `pub` structure's member is still checked against
+  its variants (esc-5525-5, Leo's ruling: "A-narrow"). In `compile_builder/enums_phase.rs`
+  the variant-payload enums and `PreludeContext`'s enum seed bind through `bind_visible`,
+  and `bind_resolution_enums` keeps the full table and hides the names `bind_visible`
+  does not offer from `type_resolution::nameable_enums`, which D-9's `E.V`, enum type
+  positions, `EnumNameScope` and brace-form variant construction read. A direct import
+  offers its `pub` enums and a std module every enum, so a direct import's non-pub enum is
+  unknown at D-9's `E.V` (`unresolved name: <E>`), at a type position (`unresolved type:
+  <E>`) and in brace-form construction of its variants, for enums alone. `Type::Enum`
+  still names an enum without its module, so a same-named enum can capture the
+  type-directed lookup and an enum two imports deep misses it; that is task #11339. A variant-payload field is a type position: before λ, a
   non-generic enum's payload type that resolved to nothing became `Type::Error` without
   a diagnostic, so the narrowing would have surfaced as a silent `undef` field; it now
   draws the same `unresolved type` Error a `param` type does. The pin the 2026-11-23
@@ -551,7 +559,8 @@ runs against P1's landed net)
   `enums_phase.rs`. Pins:
   #10 is `crates/reify-cli/tests/harness_cli/cli_eval_build_multi_file.rs::eval_dispatches_an_imported_pub_function`
   (γ); #11 and #12 are `crates/reify-cli/tests/harness_cli/cli_cross_kind_crossing.rs`
-  over `crates/reify-cli/tests/fixtures/multi_file_crossing/`. That test file is a module
+  over `crates/reify-cli/tests/fixtures/multi_file_crossing/`, which also pins the
+  hidden enum's exhaustiveness and binder typing at the importer. That test file is a module
   of the existing `harness_cli` binary, so λ adds no test binary. #11 covers C-style,
   data-carrying and generic enums: data-carrying enums have shipped, so the earlier
   C-style-only scoping no longer applies. On λ's base, #10, the pub half of #11 and all
