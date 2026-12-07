@@ -424,7 +424,7 @@ mod tests {
         const UNKNOWN_SOURCE: GeometryHandleId = GeometryHandleId(999_999);
         type ErrorMatcher = fn(&GeometryError) -> bool;
         fn names_null_shape(err: &GeometryError) -> bool {
-            matches!(err, GeometryError::OperationFailed(msg) if msg.contains("null shape"))
+            matches!(err, GeometryError::OperationFailed(msg) if msg.contains("null/empty topology"))
         }
         fn is_unknown_source(err: &GeometryError) -> bool {
             matches!(err, GeometryError::InvalidReference(id) if *id == UNKNOWN_SOURCE)

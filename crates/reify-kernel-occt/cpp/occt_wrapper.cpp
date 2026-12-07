@@ -246,6 +246,18 @@ struct ContractViolation : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// The one null-topology precondition of the bridge's query entry points: the
+/// shape's topology, or a ContractViolation when it is null. OCCT dereferences
+/// a null TShape with a hardware fault `wrap_occt_call` cannot catch, or
+/// integrates it to a silent zero. get_shape stays the primary guard at the
+/// Rust boundary; this covers a direct-FFI path that bypasses it.
+static const TopoDS_Shape& live_topology(const OcctShape& shape) {
+    if (shape.shape.IsNull()) {
+        throw ContractViolation("shape has null/empty topology");
+    }
+    return shape.shape;
+}
+
 /// A fault `wrap_occt_call` has already enveloped. An enclosing wrap rethrows
 /// it unchanged, so the innermost op's envelope is the one that crosses.
 struct FfiFaultError : std::runtime_error {
@@ -1419,10 +1431,8 @@ static FfiShapeKind ffi_shape_kind(TopAbs_ShapeEnum type) {
 // wrappers (fillet, chamfer, draft, thicken) are Solid.
 FfiShapeKind body_shape_kind(const OcctShape& shape) {
     return wrap_occt_call("body_shape_kind", [&]() -> FfiShapeKind {
-        if (shape.shape.IsNull()) {
-            throw ContractViolation("cannot classify a null shape");
-        }
-        return ffi_shape_kind(unwrap_boolean_compound(shape.shape).ShapeType());
+        const TopoDS_Shape& s = live_topology(shape);
+        return ffi_shape_kind(unwrap_boolean_compound(s).ShapeType());
     });
 }
 
@@ -4761,22 +4771,10 @@ static double mesh_based_volume(const TopoDS_Shape& shape, double deflection) {
 /// tessellation fallback, and the only source of a volume number in this
 /// wrapper. `query_volume` and `query_volume_measurement` both delegate here,
 /// so they can never disagree about which arm ran or what it returned.
-///
-/// DEFENSE-IN-DEPTH: reject null/empty topology before any deref. The check
-/// lives HERE rather than in each caller so the precondition is enforced at the
-/// same single site that selects the arm, and a future third entry point
-/// inherits an enforced invariant instead of a hand-off contract. `ShapeType()`
-/// below dereferences the TShape handle and would SIGSEGV on null topology
-/// (wrap_occt_call catches C++ exceptions, not the hardware signal). The
-/// primary guard is get_shape at the Rust boundary; this covers any direct-FFI
-/// or future path that bypasses it. Thrown as a ContractViolation with no op
-/// prefix, so each caller's own wrap_occt_call names itself.
 static VolumeMeasurement compute_volume_arm(const OcctShape& shape) {
-    if (shape.shape.IsNull()) {
-        throw ContractViolation("shape has null/empty topology");
-    }
+    const TopoDS_Shape& s = live_topology(shape);
     GProp_GProps props;
-    BRepGProp::VolumeProperties(shape.shape, props);
+    BRepGProp::VolumeProperties(s, props);
     const double vol = props.Mass();
     // Guard is BITWISE, not a tolerance: an FP-noise volume is a measurement,
     // not an absent one. On OCCT 7.8 a revolution-surface solid integrates to a
@@ -4792,8 +4790,8 @@ static VolumeMeasurement compute_volume_arm(const OcctShape& shape) {
     // already produced — the arm's body is unreachable in practice, and the
     // flag can only mean "no measurable volume", never "approximated". #7707
     // rules on deleting the arm outright vs keeping it as defence.
-    if (vol == 0.0 && shape.shape.ShapeType() <= TopAbs_SOLID) {
-        return VolumeMeasurement{mesh_based_volume(shape.shape, 0.01), true};
+    if (vol == 0.0 && s.ShapeType() <= TopAbs_SOLID) {
+        return VolumeMeasurement{mesh_based_volume(s, 0.01), true};
     }
     return VolumeMeasurement{vol, false};
 }
@@ -4812,28 +4810,18 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape) {
 
 double query_area(const OcctShape& shape) {
     return wrap_occt_call("query_area", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before any deref (see
-        // compute_volume_arm). Primary guard is get_shape (Rust boundary); this
-        // covers any direct-FFI/future path that bypasses it.
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_area: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         GProp_GProps props;
-        BRepGProp::SurfaceProperties(shape.shape, props);
+        BRepGProp::SurfaceProperties(s, props);
         return props.Mass();
     });
 }
 
 double query_edge_length(const OcctShape& shape) {
     return wrap_occt_call("query_edge_length", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before any deref (see
-        // compute_volume_arm). Primary guard is get_shape (Rust boundary); this
-        // covers any direct-FFI/future path that bypasses it.
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_edge_length: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         GProp_GProps props;
-        BRepGProp::LinearProperties(shape.shape, props);
+        BRepGProp::LinearProperties(s, props);
         return props.Mass();
     });
 }
@@ -5360,14 +5348,9 @@ double curve_curvature_at(const OcctShape& shape, double px, double py, double p
 /// `query_volume_measurement`'s `tessellation_fallback` flag discriminates.
 Point3 query_centroid(const OcctShape& shape) {
     return wrap_occt_call("query_centroid", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before any deref (see
-        // compute_volume_arm). Pre-fix this returns Ok(origin) for a null shape;
-        // refuse loudly instead. Primary guard is get_shape (Rust boundary).
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_centroid: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         GProp_GProps props;
-        BRepGProp::VolumeProperties(shape.shape, props);
+        BRepGProp::VolumeProperties(s, props);
         gp_Pnt c = props.CentreOfMass();
         return Point3{c.X(), c.Y(), c.Z()};
     });
@@ -5382,15 +5365,9 @@ Point3 query_centroid(const OcctShape& shape) {
 /// need the geometric centroid of the surface.
 Point3 query_face_centroid(const OcctShape& shape) {
     return wrap_occt_call("query_face_centroid", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before any deref (see
-        // compute_volume_arm). Reached from the Centroid dispatch for Face-repr
-        // handles, so pre-fix a null-topology face returns Ok(origin); refuse
-        // loudly instead. Primary guard is get_shape (Rust boundary).
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_face_centroid: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         GProp_GProps props;
-        BRepGProp::SurfaceProperties(shape.shape, props);
+        BRepGProp::SurfaceProperties(s, props);
         gp_Pnt c = props.CentreOfMass();
         return Point3{c.X(), c.Y(), c.Z()};
     });
@@ -5398,13 +5375,9 @@ Point3 query_face_centroid(const OcctShape& shape) {
 
 BBox query_bbox(const OcctShape& shape) {
     return wrap_occt_call("query_bbox", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before any deref (see
-        // compute_volume_arm). Primary guard is get_shape (Rust boundary).
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_bbox: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         Bnd_Box box;
-        BRepBndLib::Add(shape.shape, box);
+        BRepBndLib::Add(s, box);
         double xmin, ymin, zmin, xmax, ymax, zmax;
         box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
         return BBox{xmin, ymin, zmin, xmax, ymax, zmax};
@@ -5773,15 +5746,9 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 /// `query_volume_measurement`'s `tessellation_fallback` flag discriminates.
 InertiaTensor3x3 query_inertia_tensor(const OcctShape& shape, double density) {
     return wrap_occt_call("query_inertia_tensor", [&]() {
-        // DEFENSE-IN-DEPTH: reject null/empty topology before VolumeProperties
-        // (see compute_volume_arm). Guard lives inside the wrap_occt_call
-        // lambda so the throw is caught and mapped to a catchable Err.
-        // Primary guard is get_shape (Rust boundary).
-        if (shape.shape.IsNull()) {
-            throw std::runtime_error("query_inertia_tensor: shape has null/empty topology");
-        }
+        const TopoDS_Shape& s = live_topology(shape);
         GProp_GProps props;
-        BRepGProp::VolumeProperties(shape.shape, props);
+        BRepGProp::VolumeProperties(s, props);
         gp_Mat m = props.MatrixOfInertia();
         // OCCT's MatrixOfInertia() is mathematically symmetric by construction:
         // m(i,j) and m(j,i) are computed from the same volume integral and may

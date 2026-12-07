@@ -1027,7 +1027,7 @@ double query_volume(const OcctShape& shape);
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
 /// to the same `compute_volume_arm` helper, so the returned `volume` is
 /// bit-identical to `query_volume(shape)` and the two can never disagree about
-/// which arm ran. Throws std::runtime_error on null/empty topology.
+/// which arm ran. Null/empty topology fails with a Contract fault.
 VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
