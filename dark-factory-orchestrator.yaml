@@ -1026,14 +1026,14 @@ psi_admission:            # PRD dark_factory plans/load-throttle-harmonisation-p
   # cpu_some_avg10 and own_cpu_some_avg10 deliberately absent: off (D1, D2)
 
 # ── Lever C (multi-host post-merge verify) — ENABLED 2026-06-10 ───────────────
-# leo-laptop is a second verify host. Parity-proven 5/5 (dark-factory
+# A second (laptop) verify host is in use. Parity-proven 5/5 (dark-factory
 # docs/verdict-parity-report.md, 2026-06-10); the operator enable path landed via
-# df task 1716 (merge 26894cceec). Schema RECONCILED to the landed
-# VerifyRunnerConfig + verify_drift_check_every_n_lands — the staged proposal's
-# `drift_check_every_n_lands` key would have been silently dropped (extra='ignore').
-# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation +
-# leo-laptop). Fail-safe: an unreachable laptop falls back to local, never stalls.
-# Remote verify hosts come from the private roster file (dark-factory SETUP.md §12), not from this file.
+# df task 1716 (merge 26894cceec).
+# Since 2026-11-28 (dark_factory gate 11738) this file declares no `verify_runners`
+# block: the remote verify host comes from a private roster file outside the repo
+# (dark-factory SETUP.md §12), and only the policy keys below live here.
+# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation + the
+# remote host). Fail-safe: an unreachable remote host falls back to local, never stalls.
 # verify_host_policy: prefer_remote — 2026-09-30 (task 7269; dark_factory 5097).
 # Take the laptop first when it is free, fall back to local otherwise (the queue never
 # stalls). Measured 2026-09-03: the laptop runs verifies ~2.5x faster (p50 17.4 vs 43.4
