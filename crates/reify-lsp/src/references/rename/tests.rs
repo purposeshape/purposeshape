@@ -924,3 +924,74 @@ structure S {
         "base `cfg` resolves as Sub binding"
     );
 }
+
+// --- task #9324 step-1: the `.member`-segment refusal scans a port's `where`
+// guard and a derived sub's override values, the expressions `collect_uses`
+// reaches through `MemberDecl::for_each_direct_expr` ---
+
+#[test]
+fn member_access_field_segment_refuses_in_port_guard() {
+    let source = "\
+trait T {}
+structure Hole { param diameter: Length = 10mm }
+structure S {
+    param diameter: Length = 5mm
+    sub h = Hole(diameter: 6mm)
+    port a : in T where h.diameter > 1mm
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("portguard"));
+    assert!(
+        parsed.errors.is_empty(),
+        "port-guard fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    let port_has_guard = parsed.declarations.iter().any(|decl| match decl {
+        reify_ast::Declaration::Structure(s) => s.members.iter().any(|m| {
+            matches!(m, reify_ast::MemberDecl::Port(p) if p.name == "a" && p.where_clause.is_some())
+        }),
+        _ => false,
+    });
+    assert!(port_has_guard, "fixture must lower the port's `where` guard");
+
+    let segment_off = source.find("h.diameter").expect("h.diameter present") + 2;
+    let segment_pos = offset_to_position(source, segment_off as u32);
+    assert_all_producers_refuse(source, &parsed, segment_pos, "inside a port guard");
+}
+
+#[test]
+fn member_access_field_segment_refuses_in_derived_sub_override() {
+    let source = "\
+structure Hole { param diameter: Length = 10mm }
+structure S {
+    param diameter: Length = 5mm
+    sub unit_a = Hole(diameter: 6mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        z = unit_a.diameter
+    }
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("derivedoverride"));
+    assert!(
+        parsed.errors.is_empty(),
+        "derived-override fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    let derivation = find_sub(&parsed, "unit_b")
+        .derivation
+        .as_ref()
+        .expect("fixture must lower a derivation");
+    assert_eq!(
+        derivation.param_overrides.len(),
+        1,
+        "fixture must lower the derived override the refusal scans"
+    );
+
+    let segment_off = source.find("unit_a.diameter").expect("unit_a.diameter present")
+        + "unit_a.".len();
+    let segment_pos = offset_to_position(source, segment_off as u32);
+    assert_all_producers_refuse(
+        source,
+        &parsed,
+        segment_pos,
+        "inside a derived sub's override value",
+    );
+}
