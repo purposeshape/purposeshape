@@ -330,6 +330,47 @@ assert "merge + task == TOKENS (C1 still conserved)" \
 _cleanup_balancer
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Block 4a: consumer fixture takes one batch (no daemon)
+#   Offers the consumer twice its read size and asserts it takes one batch and
+#   leaves the rest in the FIFO.  A consumer that reads on after its first
+#   batch would soak a donation the daemon makes in response to it.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block 4a: consumer fixture takes one batch (no daemon) ---"
+
+_b4a_fifo="$(mktemp -u /tmp/test-balancer-batch-XXXXXX)"
+mkfifo "$_b4a_fifo"
+# Held O_RDWR so the buffered bytes persist and a non-blocking read of the
+# drained FIFO gives EAGAIN rather than EOF.
+exec {_b4a_holder}<>"$_b4a_fifo"
+_b4a_seeded=$(( 2 * _JB_CONSUMER_BATCH ))
+head -c "$_b4a_seeded" /dev/zero | tr '\0' '+' >&"$_b4a_holder"
+
+_b4a_held_file=$(mktemp)
+start_batch_consumer "$_b4a_fifo" "$_b4a_held_file" 3.0
+_b4a_pid=$!
+
+_b4a_t0=$(date +%s)
+while [ ! -s "$_b4a_held_file" ]; do
+    [ $(( $(date +%s) - _b4a_t0 )) -ge 10 ] && break
+    sleep 0.05
+done
+
+_b4a_held=$(cat "$_b4a_held_file" 2>/dev/null || echo 0)
+_b4a_left=$(fionread "$_b4a_fifo")
+
+assert "consumer fixture took exactly one batch (held == _JB_CONSUMER_BATCH)" \
+    test "${_b4a_held:-0}" -eq "$_JB_CONSUMER_BATCH"
+
+assert "tokens beyond the batch stay in the FIFO (fionread == seeded - batch)" \
+    test "$_b4a_left" -eq $(( _b4a_seeded - _JB_CONSUMER_BATCH ))
+
+kill "$_b4a_pid" 2>/dev/null || true
+wait "$_b4a_pid" 2>/dev/null || true
+exec {_b4a_holder}>&-
+rm -f "$_b4a_fifo" "$_b4a_held_file"
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Block 4: donate-idle migration via the transfer primitive (test-4)
 #   Direction 1 (just-task): task is fully drained by a consumer → merge should
 #     migrate its idle tokens to the task pool until task is no longer 0-free.
