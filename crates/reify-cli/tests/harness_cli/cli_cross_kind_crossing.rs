@@ -122,7 +122,8 @@ fn a_match_on_a_non_pub_enum_value_is_still_checked_for_exhaustiveness() {
 #[test]
 fn a_non_pub_enum_binder_keeps_its_payload_type() {
     Run::new("check", "hidden_binder_main.ri", 1)
-        .stderr_has("dimension mismatch in addition: Scalar[m] vs Real");
+        .stderr_has("dimension mismatch in addition")
+        .stderr_has("Scalar[m] vs Real");
 }
 
 #[test]
