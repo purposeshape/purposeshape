@@ -45,12 +45,24 @@ ROWS = (
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
             baseline=10, target=0, lowered_by="λ #8741"),
+    # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
+    rcr.Row(row_id="R5",
+            construct=re.compile(
+                r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
+            view=rcr.View.CODE,
+            paths=("crates/reify-lsp/src/references/walk.rs",
+                   "crates/reify-lsp/src/references/local.rs",
+                   "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
+                   "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
+                   "crates/reify-compiler/src/geometry_query_hoist.rs"),
+            baseline=14, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
 )
 
 FIXTURE_LINES = {
     "R1": "    is_geometry_let(&value, functions, &known, &selectors);",
     "R2": '    let name = format!("__connector_{}", index);',
     "R3": "    if args.len() == 3 { return None; }",
+    "R5": "    ExprKind::InterpolatedString(parts) => walk(parts),",
 }
 
 
@@ -138,12 +150,23 @@ NOT_COUNTED = {
         Case(rust_fn("    // args.len() == 3")),
         Case(cfg_test_module("assert!(args.len() == 3);")),
     ),
+    "R5": (
+        Case(rust_fn("    ExprKind::InterpolatedString(_) => false,")),
+        Case(rust_fn("    CompiledExprKind::InterpolatedString(parts) => {}")),
+        Case(rust_fn("    // MemberDecl::Sketch(s) => visit(s)")),
+        Case(rust_fn('    let s = "MemberDecl::Sketch";')),
+        Case(rust_fn("    MemberDecl::Sketches(s);")),
+        Case(cfg_test_module("MemberDecl::Sketch(s) => {}")),
+        Case(rust_fn("    MemberDecl::Sketch(s) => {}"), rel="crates/reify-compiler/src/expr.rs"),
+    ),
 }
 
 COUNTED = {
     "R1": (2, Case(rust_fn("    is_selector_expr(a); classify_geometry_list_let(b);"))),
     "R2": (2, Case(rust_fn('    /* c */ name.starts_with("__connector_") || f("__connector_");'))),
     "R3": (1, Case(rust_fn("    if args.len()==3 {}"))),
+    "R5": (2, Case(rust_fn(
+        "    MemberDecl::Sketch(_) => {} ExprKind::InterpolatedString(p) => f(p),"))),
 }
 
 

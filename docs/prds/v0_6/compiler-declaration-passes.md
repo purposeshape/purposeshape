@@ -464,6 +464,7 @@ predicate added to a pass is caught.
 | R2 | `"__connector_` string literal | `crates/*/src` production code (excluding `#[cfg(test)]` modules) | 4 | 1 (the const) | ζ |
 | R3 | `args.len() == 3` | relation_signatures.rs production region | 10 | 0 | λ (`relation_delta_dof(_kinds)` included; #6669 keeps or lowers) |
 | R4 | inline `guarded_groups` → `members`/`else_members` value-cell union outside `all_value_cells` | `crates/*/src` production code | measured by ν | reify-compiler 0; reify-eval and reify-test-support S4 (#8870); reify-lsp S27 | ν, then S4 and S27 |
+| R5 | an `ExprKind` child-enumeration arm binding `InterpolatedString(…)` (a non-descending `InterpolatedString(_)` arm is not counted), or any `MemberDecl::Sketch`: the variant each hand-rolled `ExprKind` / `MemberDecl` child match names once | reify-lsp `references/walk.rs` and `references/local.rs`; reify-compiler `compile_builder/dot_chain_lint.rs`, `compile_builder/shadow_lint.rs` and `geometry_query_hoist.rs` | 14 (at `746becb1ab`, added by ρ) | 3 (the per-variant property matches local.rs `member_span`, shadow_lint `collect_body_frame_into` and geometry_query_hoist `collect_conditionally_declared_names`, which are not child enumerations) | ψ₂ #9324 (reify-lsp), #7860 (reify-compiler) |
 
 Members of extraction leaves name their ratchet row (INV candidate 5, extract-with-ratchet).
 Leaves whose superseded pattern becomes unrepresentable by type need no row: δ (String gone),

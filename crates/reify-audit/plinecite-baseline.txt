@@ -30,7 +30,6 @@ crates/reify-ast/src/decl.rs :: examples/auto/bearing_computed_default_unevaluat
 crates/reify-ast/src/decl.rs :: examples/m5_connect_chain.ri:6
 crates/reify-ast/src/decl.rs :: examples/m5_guarded_enum.ri:7
 crates/reify-ast/src/decl.rs :: examples/m5_guarded_enum.ri:9
-crates/reify-ast/src/decl.rs :: shadow_lint.rs:39
 crates/reify-builtins/src/macros.rs :: crates/reify-eval/tests/snapshot_cache_divergence_gate.rs:375
 crates/reify-builtins/src/macros.rs :: snapshot_cache_divergence_gate.rs:375
 crates/reify-builtins/src/registry.rs :: crates/reify-compiler/src/analysis_signatures.rs:145
