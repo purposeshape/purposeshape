@@ -503,12 +503,13 @@ pub fn scope(members: &str) -> Declaration {
 }
 
 /// A scope whose run also declares a child (contract 7.1): it reads the
-/// i64 at "u" and declares the toy cell "c" over the constant twice u,
-/// then answers the members it reads at binding "members", which its
-/// result declares as a scope's does. Its answer is the same whatever u
-/// is, while the child its run declared is not. Absent at "u" is its
-/// answer, and a failure there makes it blocked by the ref. It is in no
-/// list of toy kinds: a core that needs it registers it.
+/// i64 at "u" and, unless u is zero, declares the toy cell "c" over the
+/// constant twice u; then it answers the members it reads at binding
+/// "members", which its result declares as a scope's does. Its answer is
+/// the same whatever u is, while the children its run declared are not.
+/// Absent at "u" is its answer, and a failure there makes it blocked by
+/// the ref. It is in no list of toy kinds: a core that needs it registers
+/// it.
 pub struct ScopeDeclaringByRun;
 
 impl Kind for ScopeDeclaringByRun {
@@ -522,8 +523,10 @@ impl Kind for ScopeDeclaringByRun {
             Ok(None) => return Produced::Outcome(Outcome::Absent),
             Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
         };
-        let c = cell_over([constant(2 * u)]);
-        let _ = cx.child::<i64>(Step::named("c"), c).await;
+        if u != 0 {
+            let c = cell_over([constant(2 * u)]);
+            let _ = cx.child::<i64>(Step::named("c"), c).await;
+        }
         Produced::Outcome(read_members(cx).await)
     }
 

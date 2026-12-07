@@ -49,21 +49,27 @@ use crate::step::Step;
 use crate::substitution::Substitution;
 
 /// A place a reader read: a node of its state, the declaration of a node
-/// of its state, or a snapshot input.
+/// of its state, or a snapshot input; or, read only outside a view-opener's
+/// views, the children the run of a node of its state declared, each with
+/// its declaration (contract 7.1), which that node's answer does not hold.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Read {
     Node(PathId),
     Declaration(PathId),
     Input(InputKey),
+    Children(PathId),
 }
 
 /// What a view-opener's views read outside them (contract 4.4, 6), each
 /// place with the content read there, in the order first read: each
 /// snapshot input read in them, each declaration the opener read in its
-/// own state, and each answer a node under them took from its path in the
-/// opener's own state. Everything else its views answered was worked out
-/// from these, so where none of them differs, nor anything the opener read
-/// before its first view, its run would answer as it did.
+/// own state, each answer a node under them took from its path in the
+/// opener's own state, and, for each node above the opener that answered
+/// under them so, the children its run declared, which its answer does
+/// not hold and the paths below it are declared from. Everything else its
+/// views answered was worked out from these, so where none of them
+/// differs, nor anything the opener read before its first view, its run
+/// would answer as it did.
 pub(crate) type Outside = Arc<[(Read, Content)]>;
 
 /// A member of a record, named apart from the place it was recorded at.
@@ -391,12 +397,21 @@ impl<N: Ord + Copy> Recording<N> {
     }
 
     /// Notes the answer, of `content`, of `node`, at `path` above the
-    /// opener, which did not depend on the substitution: it answers as at
+    /// opener, which did not depend on the substitution, and whose run
+    /// declared the children of content `children`: it answers as at
     /// `path` in the opener's own state, which is read outside the views in
-    /// place of what it read.
-    pub fn answered_as_in_own_state(&mut self, node: N, path: PathId, content: Content) {
+    /// place of what it read, with those children.
+    pub fn answered_as_in_own_state(
+        &mut self,
+        node: N,
+        path: PathId,
+        content: Content,
+        children: Content,
+    ) {
         self.pending.remove(&node);
         self.took_from_own_state(path, content);
+        let order = self.next();
+        self.read_outside(order, Read::Children(path), children);
     }
 
     /// Notes that `node`, `depth` steps below its root, was dropped before
@@ -499,11 +514,13 @@ fn in_order(read: BTreeMap<Read, (u64, Content)>) -> impl Iterator<Item = (Read,
 }
 
 /// `read` named from the opener at `opener`; none for a node under
-/// another root, or for the declaration of a node that is neither the
-/// opener nor above it.
+/// another root, for the declaration of a node that is neither the opener
+/// nor above it, or for a record of children, which only the views' reads
+/// outside them hold.
 fn named(read: Read, opener: PathId, paths: &PathTable) -> Option<Member> {
     let node = match read {
         Read::Input(key) => return Some(Member::Input(key)),
+        Read::Children(_) => return None,
         Read::Declaration(node) => {
             let up = paths.steps_up(opener, node)?;
             let root = paths.parent(node).is_none();

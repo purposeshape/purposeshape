@@ -279,7 +279,8 @@ pub(crate) fn answered(
         let index = indexes.of(key.state);
         let depended = entry.dependence.is_own(index.level());
         if !depended && is_above_opener(key.path, index, paths) {
-            recording.answered_as_in_own_state(key, key.path, entry.content);
+            let children = Content::of_children(&entry.children_declared);
+            recording.answered_as_in_own_state(key, key.path, entry.content, children);
         } else {
             let recipe = entry
                 .declaration

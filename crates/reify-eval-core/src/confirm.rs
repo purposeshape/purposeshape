@@ -175,11 +175,12 @@ impl Walk {
         }
     }
 
-    /// Makes dirty each kept entry that back-reads the node at `path` or
-    /// its declaration.
+    /// Makes dirty each kept entry that back-reads the node at `path`, its
+    /// declaration or the children its run declared.
     fn dirty_back_readers_of(&mut self, path: PathId, index: &Index) {
         self.dirty_back_readers(&Read::Node(path), index);
         self.dirty_back_readers(&Read::Declaration(path), index);
+        self.dirty_back_readers(&Read::Children(path), index);
     }
 
     /// The dirty entry being re-checked or answered again, if any.
@@ -268,7 +269,8 @@ impl Walk {
         let mut looked = 0;
         let readers = index
             .kept_readers(&Read::Node(path))
-            .chain(index.kept_readers(&Read::Declaration(path)));
+            .chain(index.kept_readers(&Read::Declaration(path)))
+            .chain(index.kept_readers(&Read::Children(path)));
         for reader in readers {
             looked += 1;
             if self.deferred.contains(&reader) {
@@ -292,9 +294,9 @@ impl Walk {
     }
 
     /// Whether everything `entry`, inherited at `reader`, read before it
-    /// first read the node at `path` or its declaration is, as far as the
-    /// walk knows, as it was, an entry not reached yet only below
-    /// `frontier`.
+    /// first read the node at `path`, its declaration or the children its
+    /// run declared is, as far as the walk knows, as it was, an entry not
+    /// reached yet only below `frontier`.
     fn as_it_was_before(
         &self,
         reader: PathId,
@@ -306,15 +308,19 @@ impl Walk {
     ) -> bool {
         for read in read_keys(reader, entry, paths) {
             match read {
-                Read::Node(read) | Read::Declaration(read) if read == path => return true,
+                Read::Node(read) | Read::Declaration(read) | Read::Children(read)
+                    if read == path =>
+                {
+                    return true;
+                }
                 Read::Input(key) if self.changed.contains(&key) => return false,
                 Read::Input(_) => {}
-                Read::Node(read) | Read::Declaration(read)
+                Read::Node(read) | Read::Declaration(read) | Read::Children(read)
                     if !self.as_it_was(read, frontier, index) =>
                 {
                     return false;
                 }
-                Read::Node(_) | Read::Declaration(_) => {}
+                Read::Node(_) | Read::Declaration(_) | Read::Children(_) => {}
             }
         }
         false
@@ -352,14 +358,16 @@ impl Walk {
         }
         self.dirty_readers(&Read::Node(path), index);
         self.dirty_readers(&Read::Declaration(path), index);
+        self.dirty_readers(&Read::Children(path), index);
         self.dirty_back_readers_of(path, index);
     }
 
     /// Notes that the entry at `path` counts as answered, as `change` says
     /// it differs from the one inherited there: the kept readers of what
-    /// changed become dirty, the back readers of a changed declaration too,
-    /// and the inherited entry at each of `children`, the paths at the
-    /// steps where the two records of declared children differ.
+    /// changed become dirty, the back readers of a changed declaration or
+    /// record of declared children too, and the inherited entry at each of
+    /// `children`, the paths at the steps where the two records of
+    /// declared children differ.
     pub fn settled(&mut self, path: PathId, change: &Change, children: &[PathId], index: &Index) {
         self.working.remove(&path);
         self.deferred.remove(&path);
@@ -374,6 +382,10 @@ impl Walk {
             self.altered.insert(path);
             self.dirty_readers(&Read::Declaration(path), index);
             self.dirty_back_readers(&Read::Declaration(path), index);
+        }
+        if !change.children.is_empty() {
+            self.dirty_readers(&Read::Children(path), index);
+            self.dirty_back_readers(&Read::Children(path), index);
         }
         for child in children {
             self.dirty(*child, index);
@@ -446,7 +458,8 @@ impl Confirmer {
     /// `path` read, in `index`: its own declaration, with the run declarers
     /// it comes with, as `declared_below` gives it, or from its snapshot
     /// input; each node; each declarer's declaration; each input; then each
-    /// place its views read outside them alike. It stops at the first read
+    /// place its views read outside them alike, a record of the children a
+    /// node's run declared as its answer in `index` holds it. It stops at the first read
     /// that differs, or that awaits a node not answered in `index`.
     pub fn check(
         &mut self,
@@ -485,6 +498,10 @@ impl Confirmer {
                 Place::Read(Read::Input(key)) => index
                     .input(key)
                     .map_or_else(Content::absent, Content::of_input),
+                Place::Read(Read::Children(node)) => match index.entry(*node) {
+                    Some(entry) => Content::of_children(&entry.children_declared),
+                    None => return Check::Awaits(*node),
+                },
             };
             if content != recorded {
                 return Check::Differs;

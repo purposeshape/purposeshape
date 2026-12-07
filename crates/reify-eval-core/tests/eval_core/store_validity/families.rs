@@ -580,15 +580,17 @@ pub fn a_member_over_a_cell_over_an_input() -> Family {
 }
 
 /// A solve under root's member e, a scope whose run declares the cell
-/// c = 2u (`toy::ScopeDeclaringByRun`) and whose result declares the scope
-/// i, i's binding "c" naming e/c. i's members: a solve over x whose
-/// constraint is k = x + r - 6, and r, the cell over i's binding "c". r
-/// reads nothing of the trial, so what the trials rested on holds r's
+/// c = 2u unless u is zero (`toy::ScopeDeclaringByRun`), and whose result
+/// declares the scope i, i's binding "c" naming e/c. i's members: a solve
+/// over x whose constraint is k = x + r - 4, and r, the cell over i's
+/// binding "c", which reads c as absent, so as 0, where e declares no c.
+/// r reads nothing of the trial, so what the trials rested on holds r's
 /// answer, and through it c's declaration, which e's run declared and e's
-/// answer, its members, does not hold. Where u is 1, x is 4; where it is
-/// 2, x is 2. u and the unrelated input vary, so that an edit to u, with
-/// each request left live, changes a child whose declarer above the kept
-/// solve answers alike (esc-10566-3, contract 4.4, 7.1).
+/// answer, its members, does not hold. Where u is 0, 1 or 2, x is 4, 2 or
+/// 0. u and the unrelated input vary, so that an edit to u, with each
+/// request left live, declares otherwise, newly or no longer a child
+/// whose declarer above the kept solve answers alike (esc-10566-3,
+/// contract 4.4, 7.1).
 pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> Family {
     let e = toy::scope_declaring_by_run(toy::input("u"), "e.members");
     let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
@@ -602,7 +604,7 @@ pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> F
             toy::cell_over([
                 toy::sibling(&["x"]),
                 toy::sibling(&["r"]),
-                toy::constant(-6),
+                toy::constant(-4),
             ]),
         ),
     ]);
@@ -618,7 +620,10 @@ pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> F
             toy::named("i.members", i_members),
             (InputKey::named("problem"), ints(0..=5, 1)),
         ],
-        varied: vec![varied("u", vec![("1", u(1)), ("2", u(2))]), unrelated()],
+        varied: vec![
+            varied("u", vec![("0", u(0)), ("1", u(1)), ("2", u(2))]),
+            unrelated(),
+        ],
         asked: vec![i_path.child(Step::named("solve")), e_path.clone()],
         never_asked: vec![
             i_path.child(Step::named("x")),

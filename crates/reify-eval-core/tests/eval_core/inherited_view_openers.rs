@@ -1074,55 +1074,52 @@ fn after_e_alone(
 /// Leo's ruling on esc-10566-3 (2026-12-06), its second correction: a
 /// kept solve under a node whose run declared a child its trials read is
 /// answered again once that run declares the child otherwise, although
-/// the node's answer stays the same. Raising u from 2 to 3 makes c, and
-/// so r, 6 in place of 4, and x the first value with x + r >= 10. With i
-/// declared by e's result or by its run; kept alone, or with e, which then
-/// comes across too; on an empty store, or on one holding S1's answers,
-/// where S1 finds e and the solve in the store and answers c only in the
-/// view the solve's record is checked in; and with e answered alone first,
-/// so that the solve's trials find e in the store under their views.
-/// Before the ruling's first correction, each case with i declared by e's
-/// result and S1's request live answered 6. With i declared by e's run,
-/// the review's own shape, every case answered as a fresh core does: what
-/// the views read outside them held the input u as well.
+/// the node's answer stays the same. x is the first value with x + r >= 10,
+/// r being 2u, or 0 where e declares no c. The edits: u from 2 to 3, c
+/// declared otherwise; from 0 to 1, where e's result declares i, c newly
+/// declared by e's run after the trials read it as absent; and from 2 to
+/// 0, c no longer declared there. With i declared by e's result or by its
+/// run; kept alone, or with e, which then comes across too; on an empty
+/// store, or on one holding S1's answers, where S1 finds e and the solve in
+/// the store and answers c only in the view the solve's record is checked
+/// in; and with e answered alone first, so that the solve's trials find e
+/// in the store under their views. Before the ruling's first correction,
+/// each case with i declared by e's result and S1's request live answered
+/// as on S1. With i declared by e's run, the review's own shape, every case
+/// tried answered as a fresh core does: what the views read outside them
+/// held the input u as well.
 #[test]
 fn a_kept_solve_is_answered_again_where_a_run_above_it_declares_a_child_its_trials_read_otherwise()
 {
     let e = toy::member("e");
     let solve = toy::below("root", &["e", "i", "solve"]);
     let x = toy::below("root", &["e", "i", "x"]);
-    let solved_in_four = [solved(4), Got::Int(4)];
     let cases = [
-        (
-            IDeclared::ByResult,
-            vec![&solve, &x],
-            solved_in_four.to_vec(),
-        ),
-        (IDeclared::ByRun, vec![&solve, &x], solved_in_four.to_vec()),
-        (
-            IDeclared::ByRun,
-            vec![&e, &solve, &x],
-            [Got::Int(0), solved(4), Got::Int(4)].to_vec(),
-        ),
+        (IDeclared::ByResult, vec![&solve, &x]),
+        (IDeclared::ByRun, vec![&solve, &x]),
+        (IDeclared::ByRun, vec![&e, &solve, &x]),
     ];
-    let changed = [toy::named("u", 3_i64)];
-    for (declared, paths, expected) in cases {
-        let inputs = under_a_run_declared_child(declared, 2);
-        assert_eq!(
-            fresh(builder(), &inputs, &[&solve]),
-            [solved(6)],
-            "{declared:?}: on S1 r is 4"
-        );
-        for stored in [Stored::Nothing, Stored::S1sAnswers] {
-            for s1 in [S1::Live, S1::Ended] {
-                let told = across_an_edit_from(stored, builder, &inputs, &changed, &paths, s1);
-                assert_eq!(
-                    told, expected,
-                    "{declared:?}, {stored:?}, {s1:?}, {paths:?}"
-                );
+    for (declared, paths) in cases {
+        for (s1_u, s2_u, s2_x) in [(2_i64, 3_i64, 4), (0, 1, 8), (2, 0, 10)] {
+            let inputs = under_a_run_declared_child(declared, s1_u);
+            let changed = [toy::named("u", s2_u)];
+            let expected: Vec<Got> = paths
+                .iter()
+                .map(|path| match path {
+                    path if **path == e => Got::Int(0),
+                    path if **path == solve => solved(s2_x),
+                    _ => Got::Int(s2_x),
+                })
+                .collect();
+            let case = format!("{declared:?}, u from {s1_u} to {s2_u}, {paths:?}");
+            for stored in [Stored::Nothing, Stored::S1sAnswers] {
+                for s1 in [S1::Live, S1::Ended] {
+                    let told = across_an_edit_from(stored, builder, &inputs, &changed, &paths, s1);
+                    assert_eq!(told, expected, "{case}, {stored:?}, {s1:?}");
+                }
             }
+            let told = after_e_alone(&inputs, &changed, &paths);
+            assert_eq!(told, expected, "{case}, e answered first");
         }
-        let told = after_e_alone(&inputs, &changed, &paths);
-        assert_eq!(told, expected, "{declared:?}, e answered first, {paths:?}");
     }
 }

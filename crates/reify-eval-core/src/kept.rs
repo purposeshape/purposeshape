@@ -83,7 +83,11 @@ pub(crate) fn take_over(
     let mut changed: Vec<Read> = edited.changed.iter().cloned().map(Read::Input).collect();
     for path in indexes.of(state).left_out() {
         removed += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
-        changed.extend([Read::Node(path), Read::Declaration(path)]);
+        changed.extend([
+            Read::Node(path),
+            Read::Declaration(path),
+            Read::Children(path),
+        ]);
     }
     let orphans = indexes.of(state).orphans();
     TakenOver {

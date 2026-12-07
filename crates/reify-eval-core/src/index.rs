@@ -325,13 +325,15 @@ fn classified_reads<'a>(
                     parent.is_some_and(|parent| declarers.contains(parent))
                 }
                 (Place::Read(_), Read::Declaration(declarer)) => declarers.contains(*declarer),
-                (Place::Read(_), Read::Node(_) | Read::Input(_)) => false,
+                (Place::Read(_), Read::Node(_) | Read::Input(_) | Read::Children(_)) => false,
             };
             (read, back)
         });
     let outside = outside_read_keys(entry).map(move |read| {
         let back = match &read {
-            Read::Node(node) | Read::Declaration(node) => declarers.contains(*node),
+            Read::Node(node) | Read::Declaration(node) | Read::Children(node) => {
+                declarers.contains(*node)
+            }
             Read::Input(_) => false,
         };
         (read, back)
@@ -358,11 +360,12 @@ fn back_reads<'a>(
     classified_reads(path, entry, paths).filter_map(|(read, back)| back.then_some(read))
 }
 
-/// The path a read of `read` keeps: the node read, or the declarer whose
-/// declaration was read; a snapshot input is no path.
+/// The path a read of `read` keeps: the node read, the declarer whose
+/// declaration was read, or the node whose run's children were read; a
+/// snapshot input is no path.
 fn kept_path(read: &Read) -> Option<PathId> {
     match read {
-        Read::Node(path) | Read::Declaration(path) => Some(*path),
+        Read::Node(path) | Read::Declaration(path) | Read::Children(path) => Some(*path),
         Read::Input(_) => None,
     }
 }
