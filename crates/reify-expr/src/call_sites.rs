@@ -9,10 +9,22 @@
 //! is applied. A function body's trees are numbered as one: its `let`
 //! bindings in order, then its result.
 //!
+//! A lambda application is numbered by the site it is applied at:
+//! - `map_or` and `map_err` are calls of functions written in source that
+//!   apply their one lambda once: that application is index 0 after the
+//!   call's site, and their arguments are evaluated outside the site.
+//! - Every other lambda application is directly inside an iterating site (a
+//!   quantifier, or a built-in that applies a lambda), and takes that site's
+//!   next index.
+//! - An application no site numbers (a field's lambda applied by `sample`,
+//!   a lambda applied in a function body) has no index.
+//!
 //! A [`Chain`] is where one round's walk is among those sites: the site of
 //! each call it is inside, in the numbering of the tree that site is in,
 //! and after an iterating site the index of its element or application. A
-//! constructor call's chain is that, then the call's own number.
+//! constructor call's chain is that, then the call's own number. A
+//! constructor reached through an iteration over a set, or through a link
+//! with no number, has no chain ([`MadeAt`]), and so makes nothing.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -81,14 +93,28 @@ impl SiteNumbers {
     }
 }
 
-/// Whether a chain's iteration indices are positions in an order source can
+/// Where a constructor call makes its instance: the chain that names it, or
+/// why no chain can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MadeAt {
+    /// The sites and iteration indices from the unit's tree to the call.
+    Chain(Vec<u64>),
+    /// Some iterating site on the way iterates a set, which has no order
+    /// source can observe to index it by (Q-I11, esc-11203-2).
+    InASetIteration,
+    /// Some site, application or the call itself on the way has no number:
+    /// an evaluation no call site numbers reached it.
+    Unnumbered,
+}
+
+/// Whether one iteration's indices are positions in an order source can
 /// observe. A set has none (Q-I11, esc-11203-2): an index into one would be
 /// taken from the evaluator's storage order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChainOrder {
-    /// Every iterating site on the chain iterates a list or a count.
+pub(crate) enum ChainOrder {
+    /// The iteration is over a list or a count.
     Ordered,
-    /// Some iterating site on the chain iterates a set.
+    /// The iteration is over a set.
     ThroughASet,
 }
 
@@ -111,8 +137,9 @@ enum Link {
         number: Option<u64>,
         iterating: Option<(ChainOrder, Cell<u64>)>,
     },
-    /// The element or application of the iterating site before it.
-    Index(u64),
+    /// The element or application of the iterating site before it, or
+    /// `None` for a lambda application no site numbers.
+    Index(Option<u64>),
 }
 
 /// The chain of sites one round's walk is in, and the numbering of the tree
@@ -167,7 +194,7 @@ impl Chain {
         });
     }
 
-    pub(crate) fn enter_index(&self, index: u64) {
+    pub(crate) fn enter_index(&self, index: Option<u64>) {
         self.links.borrow_mut().push(Link::Index(index));
     }
 
@@ -191,35 +218,37 @@ impl Chain {
         }
     }
 
-    /// The chain and order of the constructor call `ctor`. A chain is asked
+    /// Where the constructor call `ctor` makes. A set gives no name whatever
+    /// else is on the way, so it is checked first. A named chain is asked
     /// once a round: two calls at one chain would be two instances with one
     /// name.
-    pub(crate) fn of_call(&self, ctor: &CompiledExpr) -> (Vec<u64>, ChainOrder) {
-        let unnumbered = || {
-            panic!(
-                "a constructor call below a site of a tree the walk did not number: an \
-                 evaluation path of reify-expr enters a tree without numbering it"
-            )
-        };
-        let mut chain = Vec::new();
-        let mut order = ChainOrder::Ordered;
-        for link in self.links.borrow().iter() {
-            match link {
-                Link::Site { number, iterating } => {
-                    chain.push(number.unwrap_or_else(unnumbered));
-                    if let Some((ChainOrder::ThroughASet, _)) = iterating {
-                        order = ChainOrder::ThroughASet;
-                    }
+    pub(crate) fn of_call(&self, ctor: &CompiledExpr) -> MadeAt {
+        let links = self.links.borrow();
+        let through_a_set = links.iter().any(|link| {
+            matches!(
+                link,
+                Link::Site {
+                    iterating: Some((ChainOrder::ThroughASet, _)),
+                    ..
                 }
-                Link::Index(index) => chain.push(*index),
-            }
+            )
+        });
+        if through_a_set {
+            return MadeAt::InASetIteration;
         }
-        chain.push(self.number(ctor).unwrap_or_else(unnumbered));
+        let numbers = links.iter().map(|link| match link {
+            Link::Site { number, .. } => *number,
+            Link::Index(index) => *index,
+        });
+        let Some(chain) = numbers.chain([self.number(ctor)]).collect::<Option<Vec<u64>>>()
+        else {
+            return MadeAt::Unnumbered;
+        };
         assert!(
             self.asked.borrow_mut().insert(chain.clone()),
             "two constructor calls of one round at the chain {chain:?}"
         );
-        (chain, order)
+        MadeAt::Chain(chain)
     }
 }
 

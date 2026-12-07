@@ -43,7 +43,7 @@ pub use branch_signature::{
     BranchChoice, BranchEntry, BranchRecord, CALLEE_MARKER, DEPENDENT_MARKER,
     RESERVED_PATH_SEGMENTS, KinkKind, KinkSite, ReductionKind, first_divergence,
 };
-pub use call_sites::{ChainOrder, Site, sites};
+pub use call_sites::{MadeAt, Site, sites};
 pub use dual::{DualValue, Tangent};
 pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
@@ -974,7 +974,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // `std.option_recovery` is ever threaded into eval, gate on that
             // resolved binding here instead of the bare name.
             if function_name == "map_or" && args.len() == 3 {
-                return eval_map_or(args, ctx);
+                return eval_map_or(expr, args, ctx);
             }
             // map_err: ctx-aware Result arrow-type combinator (task
             // result-fallback Layer-B γ #4037), mirroring map_or above. Must
@@ -993,7 +993,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // threaded into eval, gate on that resolved binding here instead
             // of the bare name.
             if function_name == "map_err" && args.len() == 2 {
-                return eval_map_err(args, ctx);
+                return eval_map_err(expr, args, ctx);
             }
             eval_user_function_call(expr, function_name, args, ctx)
         }
@@ -3547,9 +3547,11 @@ fn construct_field_op_recording_failure(
 /// not.  This mirrors Rust's own `Option::map_or` laziness. Under a reader that
 /// may answer "not here yet" every argument is evaluated up front instead (see
 /// [`CombinatorArg`]), and a pending one makes the call pending with `f` unapplied.
+/// `f` is applied at `call`'s site, outside which the arguments are evaluated
+/// (`making::apply_at_site`).
 ///
 /// Precondition: `args.len() == 3` (guaranteed by the caller's arity gate).
-fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     let mark = ctx.pending_mark();
     let subject = eval_expr(&args[0], ctx);
     let dflt = CombinatorArg::of(&args[1], ctx);
@@ -3559,7 +3561,9 @@ fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     }
     match subject {
         // some(x) -> f(x)
-        Value::Option(Some(inner)) => apply_lambda(&f.into_value(ctx), &[*inner], ctx),
+        Value::Option(Some(inner)) => {
+            making::apply_at_site(call, &f.into_value(ctx), &[*inner], ctx)
+        }
         // none -> dflt
         Value::Option(None) => dflt.into_value(ctx),
         // undef subject (Kleene INV-2) -> Undef
@@ -3614,10 +3618,11 @@ fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
 /// mirroring `eval_map_or`'s laziness convention (the Ok-case never evaluates
 /// `f`, so a failing/side-effecting `f` expression never runs when unneeded).
 /// Under a reader that may answer "not here yet" `f` is evaluated up front, as
-/// in `eval_map_or`, and applied only to an `Err` payload.
+/// in `eval_map_or`, and applied only to an `Err` payload, at `call`'s site
+/// (`making::apply_at_site`).
 ///
 /// Precondition: `args.len() == 2` (guaranteed by the caller's arity gate).
-fn eval_map_err(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+fn eval_map_err(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     let mark = ctx.pending_mark();
     let subject = eval_expr(&args[0], ctx);
     let f = CombinatorArg::of(&args[1], ctx);
@@ -3656,7 +3661,7 @@ fn eval_map_err(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
                 .find(|(field, _)| field == "error")
                 .map(|(_, v)| v.clone())
                 .unwrap_or(Value::Undef);
-            let mapped = apply_lambda(&f, &[error_val], ctx);
+            let mapped = making::apply_at_site(call, &f, &[error_val], ctx);
             // Fresh single-field payload, mirroring `eval_ok_or`'s Err
             // construction — the `Err { error: E }` shape only ever carries
             // that one field, so there is no other-fields case to preserve.

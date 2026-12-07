@@ -17,7 +17,7 @@ use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 
 use crate::argument_origin::{ArgumentOrigin, Origins};
-use crate::call_sites::{Chain, ChainOrder};
+use crate::call_sites::{Chain, MadeAt};
 
 /// What the new engine's store answers when asked for one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,10 +49,10 @@ pub trait PendingReader {
 pub struct MakeRequest<'r> {
     /// The definition the call names, as the type name of its node.
     pub definition: &'r str,
-    /// The sites and iteration indices from the unit's tree to the call.
-    pub chain: &'r [u64],
-    /// Whether an iterating site on the chain iterates a set.
-    pub order: ChainOrder,
+    /// Where the call makes: the chain of sites and iteration indices from
+    /// the unit's tree to the call that names the instance, or why no chain
+    /// can (an iteration over a set, or an evaluation no site numbers).
+    pub at: &'r MadeAt,
     /// The call's arguments, in the definition's parameter order.
     pub arguments: &'r [MadeArgument],
 }
