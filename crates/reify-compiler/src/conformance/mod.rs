@@ -1192,6 +1192,10 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
     );
 }
 
+/// The one spelling of a matrix value: a nested list carries no shape or quantity
+/// in its type, so it is rejected at a `Matrix` or rank-2 `Tensor` slot.
+const MATRIX_LIST_MIGRATION_HINT: &str = "write matrix([[...], ...])";
+
 /// The fix hint an [`emit_arg_type_mismatch`] rejection appends, if any.
 /// [`emit_quantity_conflict`] asks it too, for a rank-0 `Tensor`'s quantity slot.
 ///
@@ -1202,13 +1206,20 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
 /// - a `Direction` param given a `Vector3` of any quantity: `dir(...)`
 ///   (docs/prds/v0_6/direction-typing.md C7). The builtin-slot gate,
 ///   `builtin_signatures::direction_mismatch_hint`, must agree; the test
-///   `ctor_and_builtin_direction_slots_agree_on_the_dir_hint` holds them together.
+///   `ctor_and_builtin_direction_slots_agree_on_the_dir_hint` holds them together;
+/// - a `Matrix` or rank-2 `Tensor` param given a nested list `List<List<_>>`:
+///   `matrix([[...], ...])`. A flat list gets no hint: it is not a matrix literal.
 fn arg_type_mismatch_hint(param_type: &Type, arg_ty: &Type) -> Option<String> {
     match (param_type, arg_ty) {
         (Type::Scalar { dimension }, _) if !dimension.is_dimensionless() => {
             Some(dimensioned_scalar_migration_hint(dimension))
         }
         (Type::Direction, Type::Vector { n: 3, .. }) => Some(DIRECTION_MIGRATION_HINT.to_owned()),
+        (Type::Matrix { .. } | Type::Tensor { rank: 2, .. }, Type::List(inner))
+            if matches!(**inner, Type::List(_)) =>
+        {
+            Some(MATRIX_LIST_MIGRATION_HINT.to_owned())
+        }
         _ => None,
     }
 }

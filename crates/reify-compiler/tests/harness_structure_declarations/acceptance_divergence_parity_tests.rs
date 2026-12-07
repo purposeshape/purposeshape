@@ -271,14 +271,17 @@ fn matrix_quantity_slot_rejects_dimensionless_arg() {
     )]);
 }
 
+/// A list at a `Matrix` param is rejected at the ctor and fn-call sites alike, and a
+/// nested one is pointed at `matrix(…)`. The default site is not probed: a list literal
+/// at a `Matrix` default is already a `CollectionLiteralKindMismatch` error there.
 #[test]
-fn matrix_rejects_nested_list_at_every_site_and_string_list() {
+fn matrix_rejects_nested_list_and_string_list() {
     Probe::new(
         "matrix_nested_list",
         "Matrix<3, 3, Length>",
         "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]",
     )
-    .assert_verdict_at_every_site(&[(
+    .assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has type 'List<List<Int>>' but param 'm' requires type \
          'Matrix3x3<Scalar[m]>'; write matrix([[...], ...])",

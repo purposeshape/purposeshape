@@ -134,8 +134,6 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
         (_, Type::Matrix { .. } | Type::Tensor { .. } | Type::Vector { .. }) => {
             quantity_verdict(param, arg)
         }
-        // Nested-list erasure: Unverifiable until #9570 (PRD esc-8739-2 amendment).
-        (_, Type::List(_)) if list_bottoms_out_numeric(arg) => ArgVerdict::Unverifiable,
         // Spec §4.9 `Tensor<0, N, Q>` row: a rank-0 tensor is one scalar, so a scalar arg is
         // compared as its quantity slot (type_compat Rules 2a/2b).
         (
@@ -309,7 +307,7 @@ fn arg_type_is_unverifiable(arg_ty: &Type) -> bool {
 
 /// The scalar-family arg types: `Int`, any `Scalar` whatever its dimension, and a
 /// dimension-generic `ScalarParam`. The Matrix/Tensor arm admits them only at a rank-0
-/// Tensor, and `list_bottoms_out_numeric` accepts them as a nested list's bottom.
+/// Tensor.
 fn is_numeric_scalar_leaf(ty: &Type) -> bool {
     matches!(ty, Type::Int | Type::Scalar { .. } | Type::ScalarParam(_))
 }
@@ -338,17 +336,6 @@ fn quantity_slot(ty: &Type) -> Option<&Type> {
         | Type::Matrix { quantity, .. }
         | Type::Tensor { quantity, .. } => Some(quantity),
         _ => None,
-    }
-}
-
-/// Whether a `List` arg is plausibly a nested numeric matrix literal; unknown (`Error`,
-/// `TypeParam`) elements count as numeric.
-fn list_bottoms_out_numeric(ty: &Type) -> bool {
-    match ty {
-        Type::List(inner) => list_bottoms_out_numeric(inner),
-        Type::Vector { .. } | Type::Matrix { .. } | Type::Tensor { .. } => true,
-        Type::Error | Type::TypeParam(_) => true,
-        other => is_numeric_scalar_leaf(other),
     }
 }
 
