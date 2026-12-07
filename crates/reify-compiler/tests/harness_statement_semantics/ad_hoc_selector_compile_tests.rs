@@ -250,6 +250,18 @@ fn compile_connect_with_point_and_face_selectors_names_only_the_face() {
     assert!(!has_constraint_labelled(&module, "frame_align_a_b"));
 }
 
+/// `chain` desugars each hop into a connection, so a selector-to-selector hop
+/// is refused exactly once, as the same `connect` would be.
+#[test]
+fn compile_chain_with_face_selectors_refuses_frame_alignment_once() {
+    let module = compile_connect(r#"chain a @ face("x") -> b @ face("y")"#);
+    let refusal = sole_constraint_inert_error(&module);
+    assert!(refusal.message.contains(r#"a @ face("x")"#), "{refusal:?}");
+    assert!(refusal.message.contains(r#"b @ face("y")"#), "{refusal:?}");
+    assert!(has_constraint_labelled(&module, "connect_compat_a_b"));
+    assert!(!has_constraint_labelled(&module, "frame_align_a_b"));
+}
+
 /// R2 (never-false-Inert): `@point` selectors are outside the proven inert
 /// class, so their frame alignment is still generated.
 #[test]
