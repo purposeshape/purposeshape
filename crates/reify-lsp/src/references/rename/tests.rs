@@ -640,15 +640,16 @@ structure S {
 #[test]
 fn member_access_field_segment_refusal_descends_into_port_body() {
     // Complements `member_access_field_segment_refusal_descends_into_nested_scopes`,
-    // which only exercises the GuardedGroup (`where`) descent arm.  This fixture
-    // places `h.diameter` inside a Port body, exercising the `Port` arm of
-    // `for_each_child_scope` in `cursor_on_member_segment`.  A regression that
-    // dropped the Port arm while keeping GuardedGroup would pass the existing
-    // nested-scope test but fail here.
+    // which only exercises the GuardedGroup (`where`) descent.  This fixture
+    // places `h.diameter` inside a Port body, the child scope
+    // `MemberDecl::child_scopes` yields for a port to `cursor_on_member_segment`.
+    // A regression that dropped port bodies while keeping guarded branches
+    // would pass the existing nested-scope test but fail here.
     //
     // Note: Sub specialization bodies (`body: Some(...)` on `SubDecl`) are not
-    // producible by the current parser (grammar update pending), so the Port arm
-    // is the closest parser-reachable sibling to cover the child-scope descent.
+    // producible by the current parser (grammar update pending), so the port
+    // body is the closest parser-reachable sibling to cover the child-scope
+    // descent.
     let source = "\
 structure S {
     param diameter: Length = 5mm

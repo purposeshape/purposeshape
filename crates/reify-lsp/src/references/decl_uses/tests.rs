@@ -286,7 +286,7 @@ fn use_inside_a_purpose_body_is_collected() {
 /// site whose name is a plain `String` rather than an expression.
 ///
 /// `ConstraintInstDecl { name: String, args, where_clause, span, … }`, and
-/// `for_each_member_direct_expr` yields only its `args` and `where_clause`,
+/// `MemberDecl::for_each_direct_expr` yields only its `args` and `where_clause`,
 /// so the instantiation NAME is structurally invisible to every ident walk —
 /// the exact same shape as `SubDecl.structure_name`, which is why this
 /// traversal exists at all.

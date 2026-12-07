@@ -11,8 +11,8 @@ fn within(span: SourceSpan, lo: usize, hi: usize) -> bool {
 /// Assert that `collect_references` rooted at the declaration token
 /// `[decl_off, decl_off + name.len())` reaches exactly one use, at
 /// `[use_off, use_off + name.len())`, resolving as `kind` — the shared
-/// positive-reachability tail every `sub_direct_exprs`/keyed-entry
-/// chain-link test in this file's task #5579 suite pins.
+/// positive-reachability tail every sub-expression reachability test in this
+/// file pins.
 ///
 /// Positions are caller-supplied byte offsets rather than derived here via
 /// `occurrences(source, name)`, so a fixture whose identifier is a
@@ -178,19 +178,18 @@ structure S {
 }
 
 // --- task #5579 (amendment): index_binder shadow — pin the deliberate
-// current behavior (reviewer-surfaced gap: neither `sub_direct_exprs` nor
-// its consumers' doc comments previously had a test observing the
-// consequence of NOT registering `index_binder` as a binding site) ---
+// current behavior of NOT registering `index_binder` as a binding site ---
 
 #[test]
 fn collect_references_from_outer_param_reaches_shadowed_index_binder_use() {
     // `i` is declared twice here: once as an outer `param i`, and again as
-    // the indexed-sub's own `index_binder` (`sub xs[i in 0..4] = …`). Per
-    // the deliberate choice documented on `sub_direct_exprs` (mirroring
-    // the "Known limitation" on `collect_idents_in_expr`: binder-
-    // introducing expressions are not modeled as their own scope),
-    // `index_binder` is NOT registered as a local binding, so
-    // `Hole(bore: i)` — logically a use of the BINDER's `i` under
+    // the indexed-sub's own `index_binder` (`sub xs[i in 0..4] = …`).
+    // `MemberDecl::for_each_direct_expr` yields the index domain but not the
+    // binder, which is a binding site rather than a use, and
+    // `collect_bindings_in_scope` does not register the binder either
+    // (mirroring the "Known limitation" on `collect_idents_in_expr`:
+    // binder-introducing expressions are not modeled as their own scope).
+    // So `Hole(bore: i)` — logically a use of the BINDER's `i` under
     // indexed-sub semantics — resolves TODAY as a use of the unrelated
     // OUTER `param i` instead.
     //
@@ -245,9 +244,9 @@ fn collect_references_reaches_inline_relate_block_use() {
     // `index_domain` — this is the positive reachability counterpart to
     // `member_access_field_segment_refuses_in_inline_relate_block`, which
     // only exercises the separate `cursor_on_member_segment` refusal
-    // guard and would stay green even if the
-    // `for rel in &s.relate_relations` walk in the sub use-walk
-    // (now folded into `sub_direct_exprs`) were deleted.
+    // guard and would stay green even if the sub's direct expressions, as
+    // `MemberDecl::for_each_direct_expr` yields them, dropped
+    // `relate_relations`.
     let source = "\
 structure S {
     param gap: Length = 1mm
@@ -273,13 +272,14 @@ structure S {
     assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Param, gap[0], gap[1]);
 }
 
-// --- task #5579 (amendment): mutation-coverage gap closure for the three
-// `sub_direct_exprs` chain links no test previously exercised — deleting
-// `.chain(pose_expr.iter())`, `.chain(where_clause.iter().map(|w|
-// &w.condition))`, or `.chain(spec_param_overrides.iter().map(|(_, e)|
-// e))` each independently left the whole reify-lsp suite green. These
-// three tests mirror `collect_references_reaches_indexed_sub_domain_use`
-// / `_inline_relate_block_use` above, one per previously-uncovered link. ---
+// --- task #5579 (amendment): mutation-coverage gap closure for three of a
+// sub's direct expressions, as `MemberDecl::for_each_direct_expr` yields
+// them, that no test previously exercised — dropping the pose, the `where`
+// guard, or the specialization param overrides each independently left the
+// whole reify-lsp suite green. These three tests mirror
+// `collect_references_reaches_indexed_sub_domain_use` /
+// `_inline_relate_block_use` above, one per previously-uncovered
+// expression. ---
 
 #[test]
 fn collect_references_reaches_sub_pose_expr_use() {
@@ -977,7 +977,7 @@ structure S {
 fn collect_references_reach_into_a_sketch_body_which_owns_its_scope() {
     // A `sketch { … }` body is a nested member-list scope
     // (constrained-2d-sketch α, task 5506), reached by both `collect_uses`
-    // and `collect_bindings_in_scope` only through `for_each_child_scope`.
+    // and `collect_bindings_in_scope` only through `MemberDecl::child_scopes`.
     // (a) an outer param used inside the body is a reference of that param;
     // (b) a sketch-local `let` owns the uses inside the block and the outer
     // same-named `let` owns the uses outside it.
