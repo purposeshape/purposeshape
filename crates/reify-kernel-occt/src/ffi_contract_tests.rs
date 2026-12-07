@@ -2,6 +2,27 @@
 //! (which kernel tests live here, in `tests/`, or in `lib.rs`: the doc on `lib.rs`'s `mod tests`).
 
 use crate::ffi;
+use crate::ffi_fault::{FfiFault, FfiFaultKind};
+
+// --- FFI fault envelope ---
+
+/// The decoded fault of a bridge call that must fail.
+fn fault_of<T: std::fmt::Debug>(r: Result<T, cxx::Exception>) -> FfiFault {
+    FfiFault::from(r.expect_err("bridge call must fail"))
+}
+
+/// A throw that bypasses `wrap_occt_call` carries no envelope: it decodes as an
+/// op-less Internal fault whose text is the raw `what()`, byte for byte.
+#[test]
+fn unenveloped_bridge_exception_decodes_to_internal_with_raw_text() {
+    let fault = fault_of(ffi::ffi::raise_fault_for_test(
+        ffi::ffi::FfiFaultInjection::Unenveloped,
+    ));
+    assert!(matches!(fault.kind, FfiFaultKind::Internal), "{fault:?}");
+    assert_eq!(fault.op, None);
+    assert_eq!(fault.detail, "raise_fault_for_test: unenveloped fault");
+    assert_eq!(fault.to_string(), "raise_fault_for_test: unenveloped fault");
+}
 
 // --- Query FFI null-topology guards ---
 
