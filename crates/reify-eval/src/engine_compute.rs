@@ -3988,7 +3988,7 @@ mod tests {
     // RED in the strong sense: compile failure (not just assertion failure).
 
     use crate::StructuredComputeDetail;
-    use reify_solver_elastic::{ElementId, FeaDiagnosticDetail};
+    use reify_compute_contract::{ElementId, FeaDetail};
 
     /// Mock trampoline: returns Completed with structured_detail carrying
     /// a ProblemElements payload (ElementId(3)) so the thread test can assert
@@ -4005,11 +4005,9 @@ mod tests {
             new_warm_state: None,
             cost_per_byte: None,
             diagnostics: vec![],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![ElementId(3)],
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(3)],
+            })],
         }
     }
 
@@ -4027,11 +4025,9 @@ mod tests {
             diagnostics: vec![reify_core::Diagnostic::error(
                 "mock singular stiffness failure",
             )],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![ElementId(7)],
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(7)],
+            })],
         }
     }
 
@@ -4076,11 +4072,9 @@ mod tests {
             Ok((_value, _diags, sd)) => {
                 assert_eq!(
                     sd,
-                    vec![StructuredComputeDetail::Fea(
-                        FeaDiagnosticDetail::ProblemElements {
-                            ids: vec![ElementId(3)],
-                        }
-                    )],
+                    vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                        ids: vec![ElementId(3)],
+                    })],
                     "Ok 3-tuple structured_detail must carry the trampoline's payload"
                 );
             }
@@ -4133,11 +4127,9 @@ mod tests {
             Err(DispatchError::Failed(_diags, sd)) => {
                 assert_eq!(
                     sd,
-                    vec![StructuredComputeDetail::Fea(
-                        FeaDiagnosticDetail::ProblemElements {
-                            ids: vec![ElementId(7)],
-                        }
-                    )],
+                    vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                        ids: vec![ElementId(7)],
+                    })],
                     "Err Failed structured_detail must carry the trampoline's payload"
                 );
             }
@@ -4734,14 +4726,12 @@ mod tests {
     #[test]
     fn persistent_hit_returns_the_replayed_structured_detail() {
         use crate::persistent_cache::WithDiagnostics;
+        use reify_compute_contract::RigidBodyMode;
         use reify_core::ContentHash;
-        use reify_solver_elastic::DofDirection;
 
-        let seeded = vec![StructuredComputeDetail::Fea(
-            FeaDiagnosticDetail::Unconstrained {
-                rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
-            },
-        )];
+        let seeded = vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
+        })];
         let serve = dispatch_against_seeded_entry(
             &WithDiagnostics {
                 diagnostics: Vec::new(),

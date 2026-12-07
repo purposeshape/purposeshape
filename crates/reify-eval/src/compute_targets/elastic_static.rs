@@ -227,7 +227,7 @@ use super::shell_solve::{
 };
 
 // Task 2929: FEA diagnostic mapping glue.
-use super::fea_diagnostics::fea_diagnostic_to_core;
+use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
     ExecutionParams, GravitySpec, InputDecodeError, LoadPath, LoadSpec, PointLoadSpec,
@@ -728,7 +728,7 @@ pub fn solve_elastic_static_trampoline(
     if supports.is_empty() {
         let failure = FeaFailure::UnderConstrained { support_count: 0 };
         route_diagnostics.push(fea_diagnostic_to_core(&failure, None));
-        if let Some(detail) = failure.structured_detail() {
+        if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
     } else if !any_support_targets(supports, SYNTHETIC_CLAMP_FACE) {
@@ -2882,8 +2882,7 @@ fn degenerate_mesh_outcome(degenerate: DegenerateTet) -> ComputeOutcome {
     let failure = FeaFailure::SingularStiffness(degenerate);
     ComputeOutcome::Failed {
         diagnostics: vec![fea_diagnostic_to_core(&failure, None)],
-        structured_detail: failure
-            .structured_detail()
+        structured_detail: fea_structured_detail(&failure)
             .map(|d| vec![StructuredComputeDetail::Fea(d)])
             .unwrap_or_default(),
     }
@@ -6368,7 +6367,7 @@ mod tests {
 
     /// Asserts `outcome` is the degenerate-mesh `Failed` naming `element_id`, and
     /// returns its one Error diagnostic's message.
-    fn expect_singular_stiffness_failure(outcome: ComputeOutcome, element_id: usize) -> String {
+    fn expect_singular_stiffness_failure(outcome: ComputeOutcome, element_id: u32) -> String {
         let (diagnostics, structured_detail) = match outcome {
             ComputeOutcome::Failed {
                 diagnostics,
@@ -6389,8 +6388,8 @@ mod tests {
         assert_eq!(
             structured_detail,
             vec![StructuredComputeDetail::Fea(
-                reify_solver_elastic::FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![reify_solver_elastic::ElementId(element_id)],
+                reify_compute_contract::FeaDetail::ProblemElements {
+                    ids: vec![reify_compute_contract::ElementId(element_id)],
                 }
             )],
         );

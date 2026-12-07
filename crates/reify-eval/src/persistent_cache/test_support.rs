@@ -63,22 +63,22 @@ fn set_mtime(path: &Path, mtime: std::time::SystemTime) {
         .unwrap_or_else(|e| panic!("set_mtime: set_times on {}: {e}", path.display()));
 }
 
-/// One overlay of every `FeaDiagnosticDetail` variant, so a round trip
+/// One overlay of every FeaDetail variant, so a round trip
 /// covers each wire-mirror arm.
 ///
 /// Exposed `pub(crate)` so every persistence test that must cover all variants
 /// shares ONE list: a new variant is added here once.
 #[cfg(test)]
 pub(crate) fn all_fea_structured_detail() -> Vec<StructuredComputeDetail> {
-    use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+    use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode};
     vec![
-        StructuredComputeDetail::Fea(FeaDiagnosticDetail::Unconstrained {
-            rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+        StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+            rigid_body_modes: RigidBodyMode::ALL.into(),
         }),
-        StructuredComputeDetail::Fea(FeaDiagnosticDetail::ProblemElements {
+        StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
             ids: vec![ElementId(3), ElementId(5)],
         }),
-        StructuredComputeDetail::Fea(FeaDiagnosticDetail::UnresolvedSelector {
+        StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
             selector_path: "top".into(),
         }),
     ]
