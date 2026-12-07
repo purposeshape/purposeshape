@@ -1159,9 +1159,13 @@ impl SubComponentDecl {
 /// A compiled guarded group — a set of members/constraints active only when a guard condition is true.
 #[derive(Debug, Clone)]
 pub struct CompiledGuardedGroup {
-    /// The compiled guard condition expression.
+    /// The compiled guard condition expression. Its value selects a branch:
+    /// `true` selects `members`, `false` selects `else_members`, and any other
+    /// value selects neither — undef, as for a nested group whose enclosing
+    /// branch is inactive.
     pub guard_expr: CompiledExpr,
-    /// Synthetic ValueCellId for the guard (Bool, Let kind).
+    /// Synthetic ValueCellId for the guard (Bool, Let kind). Holds the value of
+    /// `guard_expr`, with the same three-valued branch selection.
     pub guard_value_cell: ValueCellId,
     /// Members active when guard is true.
     pub members: Vec<ValueCellDecl>,
@@ -1171,7 +1175,8 @@ pub struct CompiledGuardedGroup {
     pub else_members: Vec<ValueCellDecl>,
     /// Constraints active when guard is false (else branch).
     pub else_constraints: Vec<CompiledConstraint>,
-    /// Parent guard ValueCellId for nested guards (None for top-level guards).
+    /// The enclosing group's `guard_value_cell` for a nested group, whichever
+    /// branch of it the group sits in (None for top-level guards).
     /// Used to suppress false-positive cross-guard diagnostics when
     /// inner guard members reference outer guard members.
     pub parent_guard: Option<ValueCellId>,

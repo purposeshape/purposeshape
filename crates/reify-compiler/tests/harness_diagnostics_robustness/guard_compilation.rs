@@ -251,22 +251,29 @@ structure S {
         "expected 2 guarded groups (outer + inner)"
     );
 
-    // Find the inner group (the one with x as a member)
+    let outer = template
+        .guarded_groups
+        .iter()
+        .find(|g| g.parent_guard.is_none())
+        .expect("expected one top-level group");
     let inner = template
         .guarded_groups
         .iter()
         .find(|g| g.members.iter().any(|m| m.id.member == "x"))
         .expect("expected inner group with member x");
 
-    // Inner guard_expr should be BinOp::And
-    assert!(
-        matches!(
-            &inner.guard_expr.kind,
-            CompiledExprKind::BinOp { op: BinOp::And, .. }
-        ),
-        "inner guard_expr should be AND conjunction, got {:?}",
-        inner.guard_expr.kind
+    assert_eq!(
+        inner.parent_guard.as_ref(),
+        Some(&outer.guard_value_cell),
+        "the inner group's parent_guard is the outer group's guard cell"
     );
+    let inner_guard_refs = inner.guard_expr.collect_value_refs();
+    for expected in [&outer.guard_value_cell, &ValueCellId::new("S", "b")] {
+        assert!(
+            inner_guard_refs.contains(expected),
+            "the inner guard reads {expected}; it reads {inner_guard_refs:?}"
+        );
+    }
 }
 
 /// Else block: `where cond { param a } else { param b }`
