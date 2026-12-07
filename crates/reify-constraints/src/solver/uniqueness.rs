@@ -445,8 +445,8 @@ pub(super) fn score_solution(
 ///   perturbed re-solve beats — and KEEP `free: false`, so the load-bearing
 ///   warm-start signal is preserved rather than bulk-flipped.
 /// - Exactly ONE is a genuine tie:
-///   `defined_objective_at_fallback_returns_solved` (`solver.rs`'s `mod
-///   tests`), whose `Minimize(if x<=22mm then 1e8 else x)` is the CONSTANT
+///   `defined_objective_at_fallback_returns_solved`
+///   (`tests/solver_integration/objective_validation.rs`), whose `Minimize(if x<=22mm then 1e8 else x)` is the CONSTANT
 ///   `1e8` across the entire feasible region, so both points score
 ///   identically → `NonUnique`. It is flipped to `free: true`, with a
 ///   comment at the fixture naming this mechanism.

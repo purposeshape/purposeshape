@@ -2,7 +2,7 @@
 
 use reify_constraints::{DimensionalSolver, SolveSpaceSolver, SolverRegistry};
 use reify_test_support::*;
-use reify_core::{ContentHash, DimensionVector, Type};
+use reify_core::{DimensionVector, Type};
 use reify_ir::{AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, RankedSolveResult, ResolutionProblem, SolveResult, Value, ValueMap};
 
 /// The box `lo <= Part.x <= hi` (metres) written the way a model states one: two
@@ -2141,107 +2141,17 @@ fn lexicographic_preserves_rank1_within_epsilon_and_improves_rank2() {
 // inherits the `ConstraintSolver` trait DEFAULTS for `solve_with_dispatch` /
 // `solve_ranked_with_dispatch` (task #4880 step-2), which discard `dispatch` and
 // re-enter `solve`/`solve_inner` with no hook. This mirrors the DimensionalSolver
-// fixture in `solver.rs`'s `dispatch_hook_steers_convergence_to_fea_binding_point`
-// (step-5) but drives it through the registry's per-component decomposition.
+// fixture in `tests/solver_integration/compute_dispatch.rs`'s
+// `dispatch_hook_steers_convergence_to_fea_binding_point` (step-5) but drives it
+// through the registry's per-component decomposition.
 //
 // This gap is REAL for the production path: the CLI/GUI `configured_eval_engine`
 // wires `SolverRegistry::production()`, so without the override FEA-in-the-loop
 // would work only for callers that use `DimensionalSolver` directly.
 
-/// A [`reify_ir::ComputeDispatch`] that resolves exactly `"test::stress"` to
-/// `K / t` (reading trial `t` from `args[0]`), counting how many times it was
-/// asked to resolve that target. Every other target is `Unregistered`.
-struct CountingDispatch {
-    calls: std::sync::atomic::AtomicUsize,
-    k: f64,
-}
-
-impl reify_ir::ComputeDispatch for CountingDispatch {
-    fn dispatch(&self, target: &str, args: &[Value]) -> reify_ir::ComputeDispatchOutcome {
-        if target != "test::stress" {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        }
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Some(t) = args.first().and_then(Value::as_f64) else {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        };
-        reify_ir::ComputeDispatchOutcome::Resolved(Value::Scalar {
-            si_value: self.k / t,
-            dimension: DimensionVector::DIMENSIONLESS,
-        })
-    }
-}
-
-/// Builds the shared `stress(t) < LIMIT`, `minimize t` fixture. `K` / `LIMIT` are
-/// chosen so the binding point `t* = K / LIMIT = 0.25` sits strictly inside the
-/// box `1mm <= t <= 1m` its two box constraints declare (and away from the box's
-/// `0.5005` midpoint, the seed, so a pass that actually reaches the optimum is
-/// distinguishable from one that merely reports the unmoved initial guess). Mirrors `solver.rs`'s in-crate step-5
-/// fixture, duplicated here because that one is private to the crate's `mod tests`.
-fn fea_binding_problem() -> (reify_core::ValueCellId, ResolutionProblem) {
-    use reify_core::{ConstraintNodeId, ValueCellId};
-    use reify_ir::{CompiledFnBody, CompiledFunction};
-
-    let params = vec![("t".to_string(), Type::length())];
-    let stress_fn = CompiledFunction {
-        name: "stress".to_string(),
-        doc: None,
-        is_pub: false,
-        param_defaults: CompiledFunction::no_defaults_for(&params),
-        params,
-        return_type: Type::dimensionless_scalar(),
-        body: CompiledFnBody {
-            let_bindings: vec![],
-            result_expr: CompiledExpr::literal(Value::Undef, Type::dimensionless_scalar()),
-        },
-        content_hash: ContentHash::of(b"step11_registry_fea_binding_stress_stub"),
-        annotations: vec![],
-        optimized_target: Some("test::stress".to_string()),
-        type_params: vec![],
-    };
-
-    let t_id = ValueCellId::new("Bracket", "t");
-    let t_ref = CompiledExpr::value_ref(t_id.clone(), Type::length());
-    let stress_call = CompiledExpr::user_function_call(
-        "stress".to_string(),
-        vec![t_ref.clone()],
-        Type::dimensionless_scalar(),
-    );
-    let limit_lit = CompiledExpr::literal(
-        Value::Scalar {
-            si_value: 4.0, // LIMIT; with K = 1.0 below, t* = K / LIMIT = 0.25
-            dimension: DimensionVector::DIMENSIONLESS,
-        },
-        Type::dimensionless_scalar(),
-    );
-    let lt_expr = CompiledExpr::binop(BinOp::Lt, stress_call, limit_lit, Type::Bool);
-    let objective = ObjectiveSet::single(ObjectiveSense::Minimize, t_ref.clone());
-    let box_row = |op: BinOp, metres: f64| {
-        let bound = CompiledExpr::literal(Value::length(metres), Type::length());
-        CompiledExpr::binop(op, t_ref.clone(), bound, Type::Bool)
-    };
-
-    let problem = ResolutionProblem {
-        auto_params: vec![AutoParam {
-            id: t_id.clone(),
-            param_type: Type::length(),
-            free: false,
-        }],
-        constraints: vec![
-            (ConstraintNodeId::new("Bracket", 0), lt_expr),
-            (
-                ConstraintNodeId::new("Bracket", 1),
-                box_row(BinOp::Ge, 0.001),
-            ),
-            (ConstraintNodeId::new("Bracket", 2), box_row(BinOp::Le, 1.0)),
-        ],
-        current_values: ValueMap::new(),
-        objective: Some(objective),
-        functions: vec![stress_fn].into(),
-        dependent_cells: Vec::new(),
-    };
-    (t_id, problem)
-}
+#[path = "common/fea_binding.rs"]
+mod fea_binding;
+use fea_binding::{CountingDispatch, fea_binding_problem};
 
 /// RED before task #4880 step-12: `SolverRegistry` must FORWARD the compute-dispatch
 /// hook to its inner solver rather than swallowing it in the trait default.
