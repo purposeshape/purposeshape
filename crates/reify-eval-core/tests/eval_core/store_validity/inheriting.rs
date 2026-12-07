@@ -49,6 +49,9 @@ impl fmt::Display for Mismatch {
     }
 }
 
+/// The count of answers told from what a snapshot inherited.
+pub const FROM_WHAT_WAS_INHERITED: &str = "told from what was inherited";
+
 /// The count of answers told from a solve a snapshot inherited, which a
 /// walk reaches only where its family files a solve.
 pub const FROM_AN_INHERITED_SOLVE: &str = "told from an inherited solve";
@@ -74,10 +77,7 @@ impl Reached {
         [
             ("sessions", self.sessions),
             ("answers compared", self.compared),
-            (
-                "told from what was inherited",
-                self.told_from_what_was_inherited,
-            ),
+            (FROM_WHAT_WAS_INHERITED, self.told_from_what_was_inherited),
             (FROM_AN_INHERITED_SOLVE, self.told_from_an_inherited_solve),
         ]
     }

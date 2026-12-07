@@ -181,13 +181,20 @@ fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
 /// those a walk of a family that `holds` must leave there. A view-opener
 /// whose trials were not recorded is left out of what a snapshot
 /// inherits, so only a family with a filed solve tells anything from an
-/// inherited solve; and with none filed nothing is claimed of the others,
-/// since every path of a family may then need a solve run.
+/// inherited solve; and with none filed, nothing told from what was
+/// inherited is claimed either, since every path of a family may then
+/// need a solve run. Sessions are made and answers compared in every walk.
 fn is_as_inheriting_expects(unreached: &[&str], holds: Holds) -> bool {
     let from_a_solve = inheriting::FROM_AN_INHERITED_SOLVE;
+    let from_what = inheriting::FROM_WHAT_WAS_INHERITED;
     match holds {
         Holds::NoSolve => unreached == [from_a_solve],
-        Holds::ASolveNeverFiled => unreached.contains(&from_a_solve),
+        Holds::ASolveNeverFiled => {
+            unreached.contains(&from_a_solve)
+                && unreached
+                    .iter()
+                    .all(|count| [from_a_solve, from_what].contains(count))
+        }
         Holds::ASolve | Holds::ASolveAtEachOfTwoPlaces => unreached.is_empty(),
     }
 }
