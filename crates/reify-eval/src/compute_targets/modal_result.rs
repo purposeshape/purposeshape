@@ -189,4 +189,6 @@ pub(crate) fn decode_modal_result_modes(
 }
 
 #[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
 mod tests;

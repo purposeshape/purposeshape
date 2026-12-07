@@ -4117,6 +4117,7 @@ mod tests {
         solve_modal_analysis_trampoline, solve_transient_response_trampoline,
         support_targets,
     };
+    use crate::compute_targets::modal_result::test_support::assert_modal_result_parity;
     use crate::compute_targets::modal_result::{
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
@@ -9414,28 +9415,6 @@ mod tests {
         ]
     }
 
-    /// Assert C4 parity (written == declared, against the prelude's registry)
-    /// on a `ModalResult` and on every entry of its `modes`.
-    fn assert_modal_result_key_set_parity(result: &Value) {
-        use reify_test_support::result_parity::key_set_parity;
-        let engine = reify_test_support::make_engine();
-        let registry = engine.structure_registry();
-        assert_eq!(key_set_parity(registry, result), Ok(()), "ModalResult");
-        let Value::StructureInstance(data) = result else {
-            panic!("expected a ModalResult StructureInstance, got {result:?}");
-        };
-        let Some(Value::List(modes)) = data.fields.get("modes") else {
-            panic!(
-                "ModalResult.modes must be a List; got {:?}",
-                data.fields.get("modes")
-            );
-        };
-        assert!(!modes.is_empty(), "parity over zero modes is vacuous");
-        for (i, mode) in modes.iter().enumerate() {
-            assert_eq!(key_set_parity(registry, mode), Ok(()), "modes[{i}]");
-        }
-    }
-
     /// PRD §4 C4 / §5 T9 (ζ #8693): the free-vibration producer writes exactly
     /// the fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
     #[test]
@@ -9450,7 +9429,7 @@ mod tests {
         let ComputeOutcome::Completed { result, .. } = outcome else {
             panic!("expected a Completed outcome, got {outcome:?}");
         };
-        assert_modal_result_key_set_parity(&result);
+        assert_modal_result_parity(&result);
     }
 
     /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
@@ -9950,8 +9929,9 @@ mod tests {
 
     /// Build a `Mode` with a known frequency (Hz), damping ratio, and full-DOF
     /// mode shape `phi_full` (length 3·n_nodes), through the production
-    /// [`build_mode`] and [`nodal_shape`]. `participation_mass` is a placeholder
-    /// — the transient trampolines never read it.
+    /// [`build_mode`] and [`nodal_shape`]. `participation_mass` may be any
+    /// well-formed Real: the transient readers decode it but do not use its
+    /// value.
     fn mode_struct(frequency_hz: f64, damping_ratio: f64, phi_full: &[f64]) -> Value {
         build_mode(ModeParts {
             frequency_hz,
@@ -10416,6 +10396,20 @@ mod tests {
         );
     }
 
+    /// ζ #8693: a history whose `modal_result` is present but `Undef` (an
+    /// upstream modal solve that failed) is unresolved, so `displacement_at`
+    /// fails quietly, with no diagnostic of its own, instead of completing as
+    /// an all-zero series.
+    #[test]
+    fn displacement_at_over_an_undef_modal_result_fails_quietly() {
+        let history = displacement_history(Value::Undef, &[0.0, 0.1], &[vec![1.0, 2.0]]);
+        let outcome = displacement_at_tip(history);
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("expected a Failed outcome, got {outcome:?}");
+        };
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
     /// A mechanism-shaped `ModalResult`: two lumped modes with no per-node
     /// shape and no participation mass, as `run_mechanism_modal` builds it.
     fn mechanism_shaped_modal_result() -> Value {
@@ -10436,7 +10430,8 @@ mod tests {
 
     /// Characterization (ζ #8693, "transient_response results unchanged"): a
     /// mechanism-shaped `ModalResult` has no shapes to project the forcing onto,
-    /// so the transient completes with every modal coordinate zero.
+    /// so the transient completes with every modal coordinate zero. That silent
+    /// zero is a known gap: #11357 owns refusing it or warning on it.
     #[test]
     fn transient_response_over_a_mechanism_shaped_modal_result_is_all_zero() {
         let outcome = run_transient_with_valid_forcing_and_grid(mechanism_shaped_modal_result());
@@ -10458,7 +10453,8 @@ mod tests {
     }
 
     /// Characterization (ζ #8693): `displacement_at` over a history echoing a
-    /// mechanism-shaped `ModalResult` completes with an all-zero series.
+    /// mechanism-shaped `ModalResult` completes with an all-zero series. That
+    /// silent zero is a known gap: #11357 owns refusing it or warning on it.
     #[test]
     fn displacement_at_over_a_mechanism_shaped_modal_result_is_all_zero() {
         let history = displacement_history(
@@ -12632,7 +12628,7 @@ mod tests {
             flexure_joint(50_000.0),
         );
         let data = solved_mechanism_modal_result(mech, modal_options(vec![]));
-        assert_modal_result_key_set_parity(&Value::StructureInstance(data));
+        assert_modal_result_parity(&Value::StructureInstance(data));
     }
 
     /// Task #7012: the fields the lumped generalized-coordinate model cannot

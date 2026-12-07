@@ -1,7 +1,7 @@
 use reify_core::DimensionVector;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::result_parity::key_set_parity;
 
+use super::test_support::assert_modal_result_parity;
 use super::{
     ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
 };
@@ -126,25 +126,8 @@ fn build_modal_result_part_is_the_zero_field_part_placeholder() {
 /// interim undeclared-write list (#7097).
 #[test]
 fn built_modal_results_write_exactly_the_declared_fields() {
-    let engine = reify_test_support::make_engine();
-    let registry = engine.structure_registry();
-    for (shape, parts) in [
-        ("FEA-shaped", fea_result_parts()),
-        ("mechanism-shaped", mechanism_result_parts()),
-    ] {
-        let result = build_modal_result(parts);
-        assert_eq!(
-            key_set_parity(registry, &result),
-            Ok(()),
-            "{shape} ModalResult"
-        );
-        let Some(Value::List(modes)) = fields_of(&result, "ModalResult").get("modes") else {
-            panic!("{shape} ModalResult.modes must be a List");
-        };
-        for (i, mode) in modes.iter().enumerate() {
-            assert_eq!(key_set_parity(registry, mode), Ok(()), "{shape} modes[{i}]");
-        }
-    }
+    assert_modal_result_parity(&build_modal_result(fea_result_parts()));
+    assert_modal_result_parity(&build_modal_result(mechanism_result_parts()));
 }
 
 /// `value`, a structure instance, with `field` set to `to`, or removed for `None`.

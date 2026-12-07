@@ -36,25 +36,30 @@ impl fmt::Display for UndeclaredWrite {
 /// How the fields a minted instance writes differ from the fields its structure
 /// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
 /// longer admit anything (their field is now declared, or the value does not
-/// write it); all lists sorted.
+/// write it); all lists sorted, the entries by field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySetMismatch {
     pub structure: String,
     pub undeclared_written: Vec<String>,
     pub declared_unwritten: Vec<String>,
-    pub stale_undeclared_writes: Vec<String>,
+    pub stale_undeclared_writes: Vec<UndeclaredWrite>,
 }
 
 impl fmt::Display for KeySetMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let stale: Vec<String> = self
+            .stale_undeclared_writes
+            .iter()
+            .map(UndeclaredWrite::to_string)
+            .collect();
         write!(
             f,
             "{}: written but undeclared {:?}, declared but unwritten {:?}, \
-             stale undeclared-write entries {:?}",
+             stale undeclared-write entries [{}]",
             self.structure,
             self.undeclared_written,
             self.declared_unwritten,
-            self.stale_undeclared_writes
+            stale.join(", ")
         )
     }
 }
@@ -64,6 +69,9 @@ impl fmt::Display for KeySetMismatch {
 /// admits for that structure, each of which it must write. The engine's overlay
 /// keys (`@@source_span`, `@@materialized_annotations`) are not written fields,
 /// so an engine-evaluated instance compares like the builder output it came from.
+/// The stale-by-absence arm assumes builder output: an instance minted by the
+/// `.ri` constructor writes no undeclared field, so it reports every entry for
+/// its structure stale.
 ///
 /// # Panics
 ///
@@ -101,12 +109,12 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .difference(&written)
         .map(|name| name.to_string())
         .collect();
-    let mut stale_undeclared_writes: Vec<String> = entries
-        .iter()
+    let mut stale_undeclared_writes: Vec<UndeclaredWrite> = entries
+        .into_iter()
         .filter(|entry| declared.contains(entry.field) || !written.contains(entry.field))
-        .map(|entry| entry.to_string())
+        .copied()
         .collect();
-    stale_undeclared_writes.sort_unstable();
+    stale_undeclared_writes.sort_unstable_by_key(|entry| entry.field);
     if undeclared_written.is_empty()
         && declared_unwritten.is_empty()
         && stale_undeclared_writes.is_empty()
@@ -234,11 +242,9 @@ mod tests {
             &instance_writing("ModalResult", &["modes", "topology"]),
         )
         .expect_err("an entry for a declared field must be reported stale");
-        let rendered = mismatch.to_string();
-        assert!(
-            rendered.contains("topology") && rendered.contains("7097"),
-            "{rendered}"
-        );
+        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
     }
 
     #[test]
@@ -248,10 +254,22 @@ mod tests {
             &instance_writing("ModalResult", &["modes"]),
         )
         .expect_err("an entry admitting nothing must be reported stale");
-        let rendered = mismatch.to_string();
-        assert!(
-            rendered.contains("topology") && rendered.contains("7097"),
-            "{rendered}"
+        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn a_stale_entry_renders_its_field_and_owner() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes"]),
+        )
+        .expect_err("an entry admitting nothing must be reported stale");
+        assert_eq!(
+            mismatch.to_string(),
+            "ModalResult: written but undeclared [], declared but unwritten [], \
+             stale undeclared-write entries [topology (#7097)]"
         );
     }
 
