@@ -5,8 +5,8 @@
 //! Membership is a rule you can check: a member's stem is `cli_check` or begins
 //! `cli_check_`, AND it consumes the shared `tests/common/` helpers (one that consumes none
 //! belongs in `harness_cli_surface`). The full ordered placement rule for a new reify-cli
-//! integration test lives in `harness_cli.rs`'s header; layout contract C1 lives in the
-//! `tests/infra/test_harness_kloc_cap.sh` header.
+//! integration test lives in `harness_cli.rs`'s header; layout contract C1 lives in
+//! `docs/contributor/harness-layout-contract.md`.
 //!
 //! Every member keeps its former stem, so `test(/^<stem>::/)` filtersets still resolve.
 //! `#[path]` is mandatory: this is an integration-test crate root, where a bare `mod <file>;`

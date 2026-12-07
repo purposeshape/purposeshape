@@ -130,8 +130,8 @@ declare -ga _HL_CRATES=(reify-cli reify-syntax reify-kernel-occt reify-eval reif
 #
 # NOT A SANCTIONED CAP-OVERFLOW DESTINATION (decision, task #6461). None of
 # these 7 stems is a place to park a module whose thematic home is a capped
-# `harness_<subsystem>.rs` (test_harness_kloc_cap.sh rule (a)) in order to
-# relieve that harness's cap pressure.
+# `harness_<subsystem>.rs` (rule (a) of docs/contributor/harness-layout-contract.md)
+# in order to relieve that harness's cap pressure.
 #
 # SCOPE — the destination, not growth. Each stem still grows freely with its
 # OWN thematic content (largest today: analytical_validation); what is
@@ -174,9 +174,9 @@ declare -ga _HL_CRATES=(reify-cli reify-syntax reify-kernel-occt reify-eval reif
 #   - it contradicts the exemption's own rationale: these 7 are permanently
 #     standalone for "distinct harness/#[should_panic]/single-focus
 #     semantics that a shared harness would break" (invariant I1,
-#     test_harness_kloc_cap.sh). A module admitted for cap relief is by
-#     construction thematically foreign, which destroys that single-focus
-#     property and defeats a reader filtering `<stem>::`.
+#     docs/contributor/harness-layout-contract.md). A module admitted for
+#     cap relief is by construction thematically foreign, which destroys that
+#     single-focus property and defeats a reader filtering `<stem>::`.
 #   - precedent: harness_topology_selector came in 7.4% over cap and was
 #     resolved by SPLITTING out harness_selective_demand, not by parking the
 #     overflow in an override stem (test_harness_kloc_cap.sh Section 5b

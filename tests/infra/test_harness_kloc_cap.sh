@@ -5,283 +5,12 @@
 # anti-re-accretion kLOC-cap DRIFT GUARD (task #5265, PRD
 # docs/prds/merge-gate-compile-cost.md §5 C1/C2, decomposition leaf B1).
 #
+# Contract enforced here (C1/C2, rules (a)-(d), I1-I3, the baseline ratchet): docs/contributor/harness-layout-contract.md
+#
 # This guard MUST land before any within-crate test-harness consolidation
 # leaf (C-cli / C-syntax / C-occt / EVAL-1..3 / CMP-1..2); every one of those
-# leaves is verified against the contract encoded here, and the run-all suite
+# leaves is verified against the contract enforced here, and the run-all suite
 # runs this guard on every merge_request (classified `pool`).
-#
-# ===========================================================================
-# C1 — the harness-layout contract (documented here; enforced by the guard).
-# ===========================================================================
-#
-# NAMING. A consolidated test-harness compile unit for subsystem <subsystem>
-# in crate <c> lives at:
-#
-#     crates/<c>/tests/harness_<subsystem>.rs
-#
-# and each former standalone integration binary `crates/<c>/tests/<file>.rs`
-# is MOVED under that harness's module directory:
-#
-#     crates/<c>/tests/harness_<subsystem>/<file>.rs
-#
-# declared from the harness root with a MANDATORY `#[path]` attribute — the
-# form is always:
-#
-#     #[path = "harness_<subsystem>/<file>.rs"]
-#     mod <file>;
-#
-# `#[path]` is the NORM here, not a fallback for awkward module idents.
-# `crates/<c>/tests/harness_<subsystem>.rs` IS an integration-test CRATE ROOT,
-# and Rust resolves a bare `mod <file>;` in a crate root against the crate
-# root's OWN directory — i.e. `tests/<file>.rs` or `tests/<file>/mod.rs`, never
-# `tests/harness_<subsystem>/<file>.rs`. So without `#[path]` the declaration
-# either fails to compile (no such file) or silently binds the WRONG file (a
-# still-present top-level `tests/<file>.rs` mid-move). Because that second mode
-# is SILENT, the rule is not left to prose: Section 6 below ENFORCES it over
-# every `crates/*/tests/harness_<subsystem>.rs` root in the live tree, so the
-# census is re-derived on every run rather than hand-counted and left to stale.
-# (`scripts/check-harness-baseline-registration.sh` states the same rule.)
-#
-# THE ONE PRINCIPLED EXCEPTION is a module that genuinely still lives as a
-# `tests/` SIBLING because it was deliberately NOT moved — the shared `common`
-# helper at `crates/<c>/tests/common/mod.rs`. There a bare `mod common;` is
-# correct precisely BECAUSE crate-root-relative resolution lands on it
-# (harness_cli, harness_fea_solver_e2e, harness_occt_measurement do this —
-# harness_occt itself dropped its bare `mod common;` in the #7466 split, which
-# moved the include to the new sibling along with its consumers; harness_langcore
-# and harness_patterns spell the equivalent `#[path = "common/mod.rs"]`, and
-# harness_cache does the same for `common/differential.rs`). The
-# rule is therefore scoped: `#[path]` is mandatory for every former-standalone
-# file moved under the harness directory, not for a retained `tests/` sibling.
-# Section 6 encodes exactly this scoping — a bare `mod <ident>;` is a violation
-# UNLESS crate-root-relative resolution actually lands on a retained sibling
-# (`tests/<ident>.rs` or `tests/<ident>/mod.rs`), which is the same condition
-# that decides whether the declaration compiles.
-#
-# Declaring the moved file under its ORIGINAL stem is what gives the merged
-# test a stable, predictable module path GOING FORWARD (post-consolidation
-# selectors are `<file>::<test_name>`) — it does NOT preserve the pre-
-# consolidation id. The files being consolidated declare their `#[test]` fns
-# at file top level with no enclosing `mod`, so before consolidation the
-# nextest test name has NO module prefix and the binary id is `<crate>::<file>`;
-# after, the binary id becomes `<crate>::harness_<subsystem>` and the test name
-# gains the `<file>::` prefix. Both halves of the id change (measured,
-# task #5283: `reify-compiler::trait_bounds_tests both_bound_check_paths_combined`
-# -> `reify-compiler::harness_traits trait_bounds_tests::both_bound_check_paths_combined`
-# — space-separated, the form `cargo nextest list` actually prints; `binary$test`
-# appears nowhere in this repo). Consolidation IS layout-only in that no `#[test]`
-# fn is added or removed (invariant I3) — it is NOT test-id-preserving. A
-# hand-written `binary(…)`/`test(=…)` selector naming a former id must be updated
-# in the same diff; nothing in-repo does today (no script/nextest-override/
-# heavy-filter selects a consolidatable stem) — Section 7 below ENFORCES that
-# rather than asserting it in prose (PRD §6 BT-2), and verify.sh's failed-only retry
-# is unaffected — it derives `test(=…)` at run time from its own attempt-0 and
-# refuses on tree_oid drift (scripts/verify.sh retry_failed_only).
-#
-# WITHIN-CRATE ONLY (invariant I2). Consolidation never moves a test across a
-# crate boundary; `harness_<subsystem>.rs` only ever absorbs `tests/*.rs` from
-# its OWN crate. Cross-crate test motion is out of contract.
-#
-# THE 7 NAMED OVERRIDE BINARIES ARE NEVER CONSOLIDATED (invariant I1). Seven
-# standalone integration binaries stay standalone forever (separate compile
-# units by deliberate design — distinct harness/#[should_panic]/single-focus
-# semantics that a shared harness would break):
-#     determinism, analytical_validation, modal_benchmarks   (reify-solver-elastic)
-#     buckling_smoke, fea_diagnostics_e2e                     (reify-eval-fea-tests)
-#     tensegrity_t0a, representation_within_assertion         (reify-eval)
-# They are allow-listed by stem and are NEVER flagged as re-accretion.
-#
-# ===========================================================================
-# C2 — the anti-re-accretion kLOC-cap drift guard (what this script enforces).
-# ===========================================================================
-#
-# For each of the 5 CONSOLIDATABLE crates, enumerate its top-level `tests/*.rs`
-# and assert:
-#
-#   (a) kLOC CAP. Every `harness_<subsystem>.rs` compile unit — the ROOT file
-#       PLUS its own `harness_<subsystem>/` module directory PLUS the files it
-#       includes from OUTSIDE that directory (NOT the root file alone) — is
-#       <= the cap (CAP_LINES, measured as RAW `wc -l` line count summed over
-#       the whole unit — simplest and conservative, PRD §11; ~20 kLOC is the
-#       upper end of the §7 10-20 kLOC band). A harness that grows past the
-#       cap must be SPLIT into a second `harness_<subsystem2>.rs`, never
-#       allowed to balloon unbounded — and never accommodated by raising the
-#       cap, which would loosen the C2 ratchet to fit its first offender and
-#       contradict the ratified §3 W1/§7 band. Parking the overflow in one of
-#       the 7 override binaries instead is likewise refused — see the clause
-#       beside `_HL_OVERRIDE_STEMS` in harness-layout-lib.sh (task #6461).
-#
-#       SUBJECT: harness compile units ONLY. Every OTHER top-level
-#       `tests/*.rs` in these 5 crates — the 7 override binaries and the 348
-#       grandfathered baseline standalones — is UNCAPPED BY DESIGN, not by
-#       omission: the cap is a consolidation-SIZING parameter, and neither is
-#       a consolidation product. Rationale and measured headroom: the clause
-#       beside `_HL_OVERRIDE_STEMS` in harness-layout-lib.sh (task #7004).
-#       Pinned non-vacuously by Section 3c below.
-#
-#       APPROACHING THE CAP IS ITSELF A SIGNAL. A pure pass/fail cap only
-#       speaks on the commit that finally breaks it — by which point the
-#       author owes an unrelated split before their own change can land. So
-#       rule (a) also emits an ADVISORY `reason=approaching-cap` WARN once a
-#       unit passes WARN_PCT% of the cap (see WARN_PCT beside CAP_LINES),
-#       surfacing the squeeze in routine gate output while there is still
-#       headroom to act. Advisory means EXACTLY that: no exit-code change, no
-#       `violations=` increment. The gating half of the signal is the shrinking
-#       `_KLOC_WARN_KNOWN` subset ratchet — a unit may LEAVE the warn set
-#       freely, but a unit ARRIVING in it is red and must be acknowledged in
-#       the same diff. Free departure has a cost, though: the departed unit's
-#       row lingers as a permanently-permissive entry that would wave the unit
-#       back through if it ever grew over the line again. So the ratchet also
-#       emits a NON-GATING `PRUNE:` note for any known row that did not WARN
-#       this run, and DOES red on a row whose file no longer exists on disk at
-#       all — that one is dead by construction, not merely stale, and can only
-#       be produced by the very diff that moved the file. Implemented by
-#       `harness_warn_ratchet_violations`, pinned must-fire/must-not-fire
-#       against hermetic fixtures in Section 4c and driven over the real tree
-#       in Section 5d.
-#
-#       EXTERNAL INCLUDES ARE IN SCOPE. A root may `#[path]`- or bare-`mod`-
-#       include a file that escapes its module dir — in this tree the shared
-#       `tests/common/` helpers. rustc compiles a SEPARATE COPY of such a file
-#       into every including binary, so those lines are real per-unit compile
-#       cost and the cap governs them; charging the same helper to two units
-#       is two real compilations, not double-counting. Excluding them would
-#       leave this ratchet guarding a quantity it does not define, and would
-#       be directionally exploitable (move code into `tests/common/`,
-#       `#[path]`-include it, cap evaded). The measure is the transitive
-#       `mod`-graph closure; the resolution rules live with the measure, in
-#       harness-layout-lib.sh's `harness_layout_unit_lines` header.
-#
-#   (b) NAMING / NO RE-ACCRETION. Every top-level `tests/*.rs` is EITHER a
-#       sanctioned `harness_<subsystem>.rs`, OR one of the 7 override binaries,
-#       OR grandfathered in the baseline manifest (see the ratchet below).
-#       Any OTHER standalone binary is a re-accretion violation: from B1
-#       landing, adding a NEW gratuitous standalone test binary to one of
-#       these 5 crates requires a conscious baseline edit, so "no new
-#       standalone binary silently re-accretes".
-#
-#   (c) STRUCTURED VERDICT. Every pass/fail is emitted as a machine-parseable
-#       token line (NOT a log-scrape) so a failing developer reads the exact
-#       offending crate/file/reason directly:
-#           HARNESS_KLOC_CAP FAIL crate=<c> file=<path> reason=exceeds-cap lines=<n> cap=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n>
-#           HARNESS_KLOC_CAP FAIL crate=<c> file=<path> reason=unsanctioned-standalone
-#           HARNESS_KLOC_CAP PASS crate=<c>
-#           HARNESS_KLOC_CAP SUMMARY crates=<n> violations=<n> warnings=<n>
-#           HARNESS_KLOC_CAP FAIL crate=<c> file=<path> reason=undeclared-member member=<harness_sub/file.rs>
-#           HARNESS_KLOC_CAP PASS crate=<c> scan=undeclared-members roots=<n> members=<n>
-#           HARNESS_KLOC_CAP WARN crate=<c> file=<path> reason=approaching-cap lines=<n> cap=<n> warn_at=<n> pct=<n> root_lines=<n> module_lines=<n> module_files=<n> external_lines=<n> external_files=<n>
-#       (the undeclared-member pair is rule (d)'s and the WARN line is the
-#       advisory tier's; all three are APPENDED here rather than inserted among
-#       the first four, so existing unanchored consumers keep matching — the
-#       same append-don't-insert discipline this rule list already states for
-#       the external breakdown fields, below. `warnings=` is likewise APPENDED
-#       to SUMMARY after `violations=`, for the same reason.)
-#       A WARN is ADVISORY: it never changes the exit code and is never counted
-#       in `violations=`. It carries the SAME five breakdown fields, in the same
-#       order, as `reason=exceeds-cap`, so the three-remedy reading below
-#       applies to it identically — the point being to act on the split while
-#       there is still headroom, not after the gate is already red.
-#       On exceeds-cap, `lines=` is the WHOLE-UNIT total, and the four
-#       breakdown fields decompose it as
-#           lines = root_lines + module_lines + external_lines
-#       so an operator reading an ARCHIVED merge-verify log can tell the three
-#       remedies apart without re-deriving anything by hand:
-#         - module_lines dominates  -> SPLIT the module dir into a second
-#                                      harness_<subsystem2>.rs (module_files
-#                                      says across how many files);
-#         - root_lines dominates    -> trim the root;
-#         - external_lines dominates-> the unit is over ONLY because of a
-#                                      shared out-of-module-dir include (a
-#                                      `tests/common/` helper), so move the
-#                                      including submodules — and the include
-#                                      with them — into their own harness.
-#       The two external fields are APPENDED after `module_files=`, never
-#       inserted before `lines=`, so existing unanchored consumers of this
-#       grammar keep matching.
-#
-#   (d) NO UNDECLARED MEMBER. Rule (c)'s converse direction, not a fourth
-#       independent axis. A `.rs` file physically present under a harness
-#       root's own `crates/<c>/tests/harness_<subsystem>/` module directory,
-#       with no `mod` declaration reachable anywhere in the root's
-#       transitive mod-graph, is never compiled by rustc: its `#[test]` fns
-#       vanish silently — no compile error, no link error, no test-count
-#       signal — and the tree stays green with strictly LESS coverage than
-#       a reader of the source tree would assume. Section 6 below walks
-#       declaration -> file (does every bare `mod` resolve correctly); rule
-#       (d) walks the CONVERSE direction, file -> declaration (does every
-#       file under the module dir have a reachable declaration at all).
-#       Neither direction subsumes the other: Section 6's own principled
-#       exception — a bare `mod x;` that correctly resolves to a retained
-#       `tests/` sibling — is EXACTLY where a module-dir file of the same
-#       stem (`tests/harness_<subsystem>/x.rs`, left behind mid-move) goes
-#       silently dead, because rustc's crate-root-relative resolution binds
-#       the sibling and never looks at the module-dir file at all. This
-#       mechanizes a hazard already named in a commit message —
-#       46a65f5181: "an unregistered file is never compiled, so its tests
-#       would be silently absent... a vacuous pass" — but never before
-#       enforced by a guard.
-#
-#       REMEDY for a genuine FAIL here, so a developer who hits one is not
-#       left choosing between "delete the file" and reverse-engineering the
-#       parser: either (i) DELETE the orphaned file, if it should never have
-#       been compiled (a stale leftover from a move); or (ii) DECLARE it —
-#           #[cfg(any())]
-#           #[path = "harness_<subsystem>/<file>.rs"]
-#           mod <file>;
-#       — which this rule accepts as declared regardless of cfg state, since
-#       the shared parser (_harness_layout_mod_decls) does not evaluate
-#       `#[cfg(...)]` at all (Section 10's must-not-fire fixture for a
-#       `#[cfg(target_os = "linux")]`-gated member pins exactly this). Use
-#       (ii) for a file that must stay in the module dir but is deliberately
-#       never compiled (e.g. a colocated fixture meant to be read via
-#       `include_str!`, not `mod`-ed in) — a permanently-false `cfg(any())`
-#       is deliberate over some other silent exclusion: it keeps the file's
-#       existence at least VISIBLE to a reader of the root, rather than
-#       structurally invisible to both this rule and rustc.
-#
-#       LANDING PRECONDITION. Like Sections 6-9, rule (d) is a WHOLE-TREE
-#       LIVE scan, not diff-scoped — unlike
-#       scripts/check-harness-baseline-registration.sh's rule (b) analogue,
-#       which is diff-scoped precisely because a whole-tree live scan
-#       re-fires on every innocent downstream rebaser once such drift is on
-#       main (the 5260/5266/5288 thrash scripts/verify.sh's own 5300-gate
-#       comment records). That tradeoff is only sound because the
-#       precondition was actually MEASURED, not assumed: on 4a9f2d6d4c the
-#       live tree held 31 harness roots and 585 module-dir member files
-#       across the 5 consolidatable crates, with 0 undeclared and every
-#       module dir flat (no nested subdirs). Re-measured on task #6121: 32
-#       roots and 589 member files, still 0 undeclared and still flat. Both
-#       figures are historical anchors for the commit named beside them, not
-#       running totals — the roots figure grows as consolidation leaves land.
-#       Of that drift #6121 itself contributed exactly +1 root and +0 member
-#       files: splitting `stress_*` out of harness_fea_solver_e2e into
-#       harness_stress_scenarios MOVED seven files between two module dirs,
-#       adding and removing none, so the member count is invariant under a
-#       split. The +4 members came from other work landed since 4a9f2d6d4c.
-#       Should such drift ever land on
-#       main regardless, this whole-tree scan will re-fire on every
-#       innocent rebaser until it is fixed — the remedy there is to fix the
-#       drift, not to loosen this rule.
-#
-# ===========================================================================
-# THE GRANDFATHER-BASELINE RATCHET (harness-layout-baseline.manifest).
-# ===========================================================================
-#
-# The current pre-consolidation tree holds hundreds of un-consolidated
-# standalone `tests/*.rs` across these 5 crates — none are harnesses yet, only
-# 2 are overrides. A literal rule (b) would be RED today. The reconciliation
-# is a checked-in GRANDFATHER BASELINE: harness-layout-baseline.manifest
-# snapshots every currently-sanctioned standalone file, and rule (b) treats a
-# baseline-listed file as sanctioned. On the current tree every file is
-# grandfathered => the guard is GREEN today; a stray un-grandfathered file is
-# flagged immediately.
-#
-# The baseline is a RATCHET, not a permanent allow-list: each consolidation
-# leaf REMOVES its now-consolidated files from the baseline IN THE SAME DIFF
-# that consolidates them (mirroring the mandatory same-diff
-# run-all-classification.manifest row rule; esc-4914-162), so the baseline
-# shrinks leaf-by-leaf and the guard stays green at every intermediate step.
-# Baseline shrinking toward empty == consolidation progress.
 #
 # ===========================================================================
 # This is a self-testing guard: hermetic mktemp -d fixtures drive positive
@@ -343,52 +72,11 @@ CAP_LINES=20000
 # could land. At introduction (task #6121) TWO live units were already above a
 # 90% line — harness_fea_solver_e2e at 19429 (97.1%, split by this same task)
 # and crates/reify-syntax/tests/harness_syntax.rs at 18957 (94.8%, outside this
-# task's scope — see _KLOC_WARN_KNOWN below). A GATING warn
-# would therefore have turned the merge gate RED on main the moment it landed,
-# and would have kept re-firing on every innocent downstream rebaser — exactly
-# the failure mode rule (d)'s LANDING PRECONDITION note above warns about.
-# WHICH units warn is instead ratcheted as a shrinking SUBSET (_KLOC_WARN_KNOWN
-# below), so an ARRIVING unit is red while a unit LEAVING the set is free.
+# task's scope). A GATING warn would therefore have turned the merge gate RED on
+# main the moment it landed, and would have kept re-firing on every innocent
+# downstream rebaser. So WARN prints in the live run (Section 5) and never
+# gates; the remedy for a warning unit is rule (a)'s split.
 WARN_PCT=90
-
-# Units currently between the WARN line and the cap: a SHRINKING ratchet, in the
-# same spirit as harness-layout-baseline.manifest. A unit may LEAVE this list
-# freely (that is progress and must never turn the gate red), but a unit
-# ARRIVING is red until it is added here IN THE SAME DIFF that pushes it over
-# the line -- the "surface the squeeze before it breaks" signal task #6121 added
-# the WARN tier for. Section 5d enforces that against the live tree, and also
-# reds a row whose file left the disk; Section 4c pins the same rule against
-# hermetic fixtures, so an empty list leaves it enforced rather than vacuous.
-#
-# A row added here MUST carry a live `#NNNN` cite to the split that will retire
-# it -- rule (a)'s split, never a CAP_LINES bump -- and must be re-justified or
-# dropped once that cite reaches a terminal state. The cite is load-bearing:
-# departure is free and the stale-row PRUNE note is advisory, so nothing else in
-# this guard will nag about a listed row again.
-#
-# Empty is the healthy end state. The array stays DECLARED because Section 5d
-# expands it under `set -u`, and lives in-script beside CAP_LINES and WARN_PCT
-# rather than in a manifest file.
-#
-# harness_syntax.rs measured 18072/20000 = 90% at task #7809 (root 146 + 17856
-# across 55 module files + 70 external); bare main was already 17994, 6 under
-# the warn line. Its rule (a) split is #9402. #9398 moves the root to
-# harness_syntax/main.rs and must re-path this row in the same diff.
-#
-# harness_modules_ports.rs measured 18074/20000 = 90% at task #7196 (root 90 +
-# 17593 across 30 module files + 391 external); bare main was already 17893,
-# 107 under the warn line. Its rule (a) split is #9503. #9400 moves the root to
-# harness_modules_ports/main.rs and must re-path this row in the same diff.
-#
-# harness_occt.rs measured 18008/20000 = 90% at task #8056 (root 152 + 17856
-# across 51 module files + 0 external); bare main was already 17949, 51 under
-# the warn line. Its rule (a) split is #11293. #9399 moves the root to
-# harness_occt/main.rs and must re-path this row in the same diff.
-_KLOC_WARN_KNOWN=(
-    "crates/reify-syntax/tests/harness_syntax.rs"
-    "crates/reify-compiler/tests/harness_modules_ports.rs"
-    "crates/reify-kernel-occt/tests/harness_occt.rs"
-)
 
 # The checked-in grandfather-baseline ratchet (resolved via the shared lib so
 # the REIFY_HARNESS_LAYOUT_BASELINE override is honored identically by both
@@ -574,6 +262,18 @@ run_harness_layout_scan() {
     _emit SUMMARY "crates=$crate_count" "violations=$total_violations" "warnings=$total_warnings"
     # Return code stays keyed to violations ALONE: a WARN is advisory.
     [ "$total_violations" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# harness_advisory_warn_lines <scan_output>
+#
+# Print every `HARNESS_KLOC_CAP WARN ` line of a scan transcript verbatim, and
+# nothing else. WARN is advisory: this function only surfaces the lines and
+# never decides a verdict, so it always returns 0. Section 5 prints the live
+# WARN tier with it on every run; Section 4b pins it hermetically.
+# ---------------------------------------------------------------------------
+harness_advisory_warn_lines() {
+    printf '%s\n' "$1" | grep -E '^HARNESS_KLOC_CAP WARN ' || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1065,130 +765,6 @@ harness_layout_malformed_rows() {
     local baseline_file="$1"
     _harness_layout_scan_baseline_rows "baseline-row-shape" "malformed-baseline-row" \
         "$baseline_file" _harness_layout_row_in_scope
-}
-
-# ---------------------------------------------------------------------------
-# harness_warn_ratchet_violations <scan_output> <root_dir> [known_row]...
-#
-# The CLASSIFIER behind the WARN-set shrinking ratchet: given one scan
-# transcript and the checked-in allow-list of units already known to WARN,
-# decide which rows are red, which are merely stale, and whether the WARN
-# extraction saw anything at all.
-#
-# EXTRACTED so hermetic fixtures can drive it (Section 4c) exactly as the live
-# tree drives it — the same parameterize-on-(dir, data) discipline every other
-# detector in this file already follows, and the reason Sections 1/1b/4/4b can
-# pin must-fire AND must-not-fire behaviour instead of only observing whatever
-# the real tree happens to contain today. That gap was not hypothetical: this
-# rule's gating branches are reachable ONLY when the live tree is already
-# broken, so before this extraction the only way to exercise them was to
-# hand-break a copy of the guard. The exposure grows in exactly the direction
-# the design intends — the moment _KLOC_WARN_KNOWN empties (the stated healthy
-# end state, since a unit may LEAVE the set freely), the subset check goes
-# vacuous and its own non-vacuity pair is satisfied by 0 == 0, so a later
-# regression in the file=/<root_dir> normalisation would leave an ARRIVING unit
-# silently unratcheted behind a green gate.
-#
-# <scan_output> is a run_harness_layout_scan / harness_layout_violations
-# transcript; its WARN lines carry ABSOLUTE file= paths, because the detector is
-# driven with absolute tests dirs. <root_dir> is the prefix stripped to recover
-# the repo-relative form the rows are checked in as, which is what keeps them
-# stable across worktrees. Each <known_row> is one such repo-relative path.
-#
-# Prints one classification line per finding, in this grammar:
-#
-#   UNKNOWN <path>   a unit WARNed and is NOT a known row           GATING
-#   DEAD    <path>   a known row's file is not on disk              GATING
-#   STALE   <path>   a known row is on disk but did not WARN        advisory
-#   PARSED  <n>      file= values recovered from the WARN lines     (non-vacuity)
-#   EMITTED <n>      WARN lines present in <scan_output>            (non-vacuity)
-#
-# Returns 1 if any UNKNOWN or DEAD was emitted (the two GATING classes), else 0.
-# A STALE row alone NEVER fails: gating it would land on whoever shrank a unit
-# rather than on whoever curates the list — the same punish-progress red an
-# equality pin on `warnings=<n>` was rejected for. Section 5d's banner carries
-# the full severity split and the reasoning behind it.
-#
-# DEAD BEATS STALE: a row whose file is missing cannot WARN, so reporting it as
-# merely "no longer warning" would understate it. Existence is checked first.
-#
-# PARSED/EMITTED are REPORTED, not compared here. They are the non-vacuity pair,
-# and they are deliberately derived by two independent passes over the same
-# input (the read loop vs. a fresh `grep -c`) so that a future regression which
-# breaks one and not the other shows up as a mismatch. Which of the two is
-# authoritative is the caller's assert to make, not the classifier's — this
-# function has no opinion about whether zero WARNs is healthy.
-#
-# NOTE the deliberate asymmetry in what touches the disk: the UNKNOWN class is
-# pure string work over <scan_output>, while DEAD/STALE stat <root_dir>/<row>.
-# That is why <root_dir> is a parameter and not $REPO_ROOT — a fixture points it
-# at a tmpdir and gets both halves hermetically.
-# ---------------------------------------------------------------------------
-harness_warn_ratchet_violations() {
-    local scan_output="$1"
-    local root_dir="$2"
-    shift 2
-    local known_rows=()
-    local _r
-    for _r in "$@"; do known_rows+=("$_r"); done
-
-    local warn_lines line f
-    warn_lines="$(printf '%s\n' "$scan_output" | grep -E '^HARNESS_KLOC_CAP WARN ' || true)"
-
-    local live_files=()
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        f="${line#* file=}"
-        f="${f%% *}"
-        live_files+=("${f#"$root_dir/"}")
-    done <<<"$warn_lines"
-
-    local known_set="" live_set=""
-    for _r in ${known_rows[@]+"${known_rows[@]}"}; do known_set="$known_set|$_r|"; done
-    for _r in ${live_files[@]+"${live_files[@]}"}; do live_set="$live_set|$_r|"; done
-
-    local rc=0
-
-    # (a) SUBSET: every live WARN file must be a known member.
-    for _r in ${live_files[@]+"${live_files[@]}"}; do
-        case "$known_set" in
-            *"|$_r|"*) ;;
-            *) printf 'UNKNOWN %s\n' "$_r"; rc=1 ;;
-        esac
-    done
-
-    # (c) PRUNE DIRECTION: dead rows are gating, stale rows are advisory.
-    for _r in ${known_rows[@]+"${known_rows[@]}"}; do
-        if [ ! -f "$root_dir/$_r" ]; then
-            printf 'DEAD %s\n' "$_r"
-            rc=1
-            continue
-        fi
-        case "$live_set" in
-            *"|$_r|"*) ;;
-            *) printf 'STALE %s\n' "$_r" ;;
-        esac
-    done
-
-    # (b) NON-VACUITY pair — see the header for why these are reported, not
-    # compared, and why the two counts are derived by independent passes.
-    printf 'PARSED %s\n' "${#live_files[@]}"
-    printf 'EMITTED %s\n' \
-        "$(printf '%s\n' "$scan_output" | grep -cE '^HARNESS_KLOC_CAP WARN ' || true)"
-
-    return "$rc"
-}
-
-# ---------------------------------------------------------------------------
-# _warn_ratchet_rows <classification_output> <CLASS>
-#
-# Print the <path> field of every `<CLASS> <path>` line of a
-# harness_warn_ratchet_violations transcript. One place that knows the
-# classification grammar's shape, shared by the hermetic Section 4c and the live
-# Section 5d so the two cannot drift into reading it differently.
-# ---------------------------------------------------------------------------
-_warn_ratchet_rows() {
-    printf '%s\n' "$1" | sed -n "s/^$2 //p"
 }
 
 echo "=== Harness-layout contract + anti-re-accretion kLOC-cap drift guard ==="
@@ -1834,8 +1410,9 @@ run_harness_layout_scan "$_s4b_baseline" 20000 "synthcrate:$_s4b_dir" \
 # Fully `^...$`-anchored: WARN must carry the SAME five breakdown fields, in the
 # same order, as `reason=exceeds-cap`, so rule (c)'s three-remedy reading
 # (module_lines dominates -> split; root_lines -> trim; external_lines ->
-# re-home the includer) applies to a WARN identically.
-_s4b_warn_count="$(grep -cE '^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_warn\.rs reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0$' "$_s4b_out" || true)"
+# re-home the includer) applies to a WARN identically. Case (g) reuses it.
+_s4b_warn_re='^HARNESS_KLOC_CAP WARN crate=synthcrate file=.*harness_warn\.rs reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0$'
+_s4b_warn_count="$(grep -cE "$_s4b_warn_re" "$_s4b_out" || true)"
 assert "4b: exactly one fully-anchored WARN line with the same breakdown fields as exceeds-cap" \
     test "$_s4b_warn_count" -eq 1
 
@@ -1903,199 +1480,39 @@ assert "4b: at cap=10000 the 9500-line unit WARNs with warn_at=9000 (threshold d
 assert "4b: at cap=10000 the 19000-line unit emits no WARN line" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP WARN .*harness_warn\.rs" "$1"' _ "$_s4b_cap10_out"
 
-# ===========================================================================
-# Section 4c: the WARN-set shrinking RATCHET, hermetically.
-#
-# Section 4b pins the WARN LINE (when a unit warns). This section pins what is
-# DONE with those warns: harness_warn_ratchet_violations, the classifier behind
-# Section 5d — the GATING half of an otherwise advisory tier.
-#
-# WHY IT NEEDS ITS OWN FIXTURES rather than riding on Section 5d's live run:
-# 5d's two RED branches are reachable only when the real tree is already broken,
-# so on a healthy tree the live call exercises neither. Everything else in this
-# guard (Sections 1, 1b, 4, 4b, 10) carries must-fire fixtures for exactly that
-# reason, and the ratchet was the one rule that did not. Worse, the exposure
-# GROWS as the design succeeds: once _KLOC_WARN_KNOWN empties — the stated
-# healthy end state, since departure from the warn set is free — the subset
-# check is vacuous and its non-vacuity pair reads 0 == 0, so a regression in the
-# file=/<root_dir> normalisation would let an ARRIVING unit through unratcheted
-# behind a green gate. These fixtures are what keeps the rule pinned in that
-# end state.
-#
-# Fixtures are synthetic SCAN TRANSCRIPTS (not scans): the classifier's input is
-# text plus a root dir, and Section 4b already owns the line->WARN half of the
-# contract. The one exception is the EMITTER SEAM case, which runs the real
-# driver once so that `_s4c_warn` — the hand-written WARN line every other case
-# here is built from — is pinned to the grammar the detector actually emits,
-# rather than trusted to still match it.
-# ===========================================================================
-echo ""
-echo "--- Section 4c: WARN-set shrinking ratchet (hermetic) ---"
+# --- (g): the advisory printer surfaces WARN lines and only WARN lines ---
+# harness_advisory_warn_lines is what Section 5 prints the live WARN tier with
+# on every run. It is driven over the transcripts cases (a), (c) and (d)
+# already captured, and matched with case (a)'s own anchored regex, so the
+# printer's pin cannot drift from the emitter's grammar. Every call captures
+# its status with `|| rc=$?`: the printer must return 0 even when the
+# transcript holds no WARN line, and `set -e` must not hide a non-zero one.
+_s4b_g_rc=0
+_s4b_g_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_out")")" || _s4b_g_rc=$?
+_s4b_g_total="$(printf '%s' "$_s4b_g_warns" | grep -c '' || true)"
+_s4b_g_match="$(printf '%s' "$_s4b_g_warns" | grep -cE "$_s4b_warn_re" || true)"
+assert "4b: the advisory printer prints exactly one line for the WARNing transcript" \
+    test "$_s4b_g_total" -eq 1
+assert "4b: the advisory printer's one line is case (a)'s fully-anchored WARN line, verbatim" \
+    test "$_s4b_g_match" -eq 1
+assert "4b: the advisory printer passes no PASS, SUMMARY or FAIL line through" \
+    bash -c '! printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP (PASS|SUMMARY|FAIL) "' _ "$_s4b_g_warns"
+assert "4b: the advisory printer returns 0 on the WARNing transcript" \
+    test "$_s4b_g_rc" -eq 0
 
-# A synthetic repo root: two harness files that EXIST, and one path deliberately
-# never created (the DEAD case). The EMITTER SEAM case adds a third, over-warn
-# unit beside them.
-_s4c_root="$(mktemp -d)"; _TMPDIRS+=("$_s4c_root")
-mkdir -p "$_s4c_root/crates/synthcrate/tests"
-: > "$_s4c_root/crates/synthcrate/tests/harness_a.rs"
-: > "$_s4c_root/crates/synthcrate/tests/harness_b.rs"
-_s4c_a="crates/synthcrate/tests/harness_a.rs"
-_s4c_b="crates/synthcrate/tests/harness_b.rs"
-_s4c_gone="crates/synthcrate/tests/harness_gone.rs"
+_s4b_g_at_rc=0
+_s4b_g_at_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_at_out")")" || _s4b_g_at_rc=$?
+assert "4b: the advisory printer prints nothing for the at-boundary (no-WARN) transcript" \
+    test -z "$_s4b_g_at_warns"
+assert "4b: the advisory printer returns 0 on a transcript with no WARN line (never a gate)" \
+    test "$_s4b_g_at_rc" -eq 0
 
-# One canonical WARN line for an ABSOLUTE path — the shape the detector really
-# emits (it is driven with absolute tests dirs), which is what makes the
-# <root_dir>-stripping half of the classifier load-bearing rather than cosmetic.
-_s4c_warn() {
-    printf 'HARNESS_KLOC_CAP WARN crate=synthcrate file=%s reason=approaching-cap lines=19000 cap=20000 warn_at=18000 pct=95 root_lines=19000 module_lines=0 module_files=0 external_lines=0 external_files=0\n' "$1"
-}
-
-# Drive the classifier over $_s4c_scan with the given known rows, capturing both
-# the classification transcript and the rc.
-_s4c_run() {
-    _s4c_rc=0
-    _s4c_out="$(harness_warn_ratchet_violations "$_s4c_scan" "$_s4c_root" "$@")" || _s4c_rc=$?
-}
-
-# Exact-set comparison for one classification class (empty string == no rows).
-_s4c_rows_are() {
-    test "$(_warn_ratchet_rows "$_s4c_out" "$1")" = "$2"
-}
-
-# --- EMITTER SEAM. `_s4c_warn` is a COPY of the detector's WARN grammar, and
-# every case below is built from it. If the copy drifted from the emitter — a
-# field renamed or reordered there, Section 4b's regexes updated to match, this
-# helper not — those cases would stay green against a line the detector no
-# longer emits while Section 5d misread the real one. So drive the SAME driver
-# whose output Section 5d classifies over a real over-warn unit laid out as
-# crates/<crate>/tests/, and pin both halves of the seam: the copy is
-# byte-identical to what was emitted, and the classifier reads the emitted
-# transcript (PASS/SUMMARY lines included) as it reads the copy. ---
-_s4c_emit_row="crates/synthcrate/tests/harness_emitted.rs"
-awk 'BEGIN { for (i = 0; i < 19000; i++) print "// x" }' > "$_s4c_root/$_s4c_emit_row"
-_s4c_emit_baseline="$(mktemp)"; _TMPDIRS+=("$_s4c_emit_baseline")
-_s4c_scan="$(run_harness_layout_scan "$_s4c_emit_baseline" 20000 \
-    "synthcrate:$_s4c_root/crates/synthcrate/tests" 2>/dev/null)" || true
-_s4c_emitted_warn="$(printf '%s\n' "$_s4c_scan" | grep -E '^HARNESS_KLOC_CAP WARN ' || true)"
-assert "4c: EMITTER SEAM — _s4c_warn is byte-identical to the WARN line the real driver emits for the same unit" \
-    test "$_s4c_emitted_warn" = "$(_s4c_warn "$_s4c_root/$_s4c_emit_row")"
-_s4c_run
-assert "4c: EMITTER SEAM — the classifier counts and parses exactly the one emitted WARN (EMITTED 1, PARSED 1)" \
-    test "$(_warn_ratchet_rows "$_s4c_out" EMITTED)/$(_warn_ratchet_rows "$_s4c_out" PARSED)" = "1/1"
-assert "4c: EMITTER SEAM — the emitted file= normalises to the repo-relative row and is UNKNOWN, gating (rc 1)" \
-    bash -c 'test "$1" = "$2" && test "$3" -eq 1' _ \
-        "$(_warn_ratchet_rows "$_s4c_out" UNKNOWN)" "$_s4c_emit_row" "$_s4c_rc"
-_s4c_run "$_s4c_emit_row"
-assert "4c: EMITTER SEAM — acknowledging that repo-relative row silences the emitted WARN (rc 0)" \
-    test "$_s4c_rc" -eq 0
-
-# --- (i) a live WARN absent from the known set is RED ---
-_s4c_scan="$(_s4c_warn "$_s4c_root/$_s4c_a")"
-_s4c_run
-assert "4c: a WARNing unit that is not a known row is classified UNKNOWN (repo-relative)" \
-    _s4c_rows_are UNKNOWN "$_s4c_a"
-assert "4c: an UNKNOWN row makes the ratchet GATING (rc 1)" \
-    test "$_s4c_rc" -eq 1
-
-# --- must-not-fire: the SAME warn, acknowledged in the known set, is green.
-# This is also the normalisation assert: the WARN line carries an ABSOLUTE path
-# and the known row is repo-relative, so it can only match if <root_dir> was
-# actually stripped. ---
-_s4c_run "$_s4c_a"
-assert "4c: the same WARN is silent once its repo-relative row is in the known set" \
-    _s4c_rows_are UNKNOWN ""
-assert "4c: an acknowledged WARN leaves the ratchet green (rc 0)" \
-    test "$_s4c_rc" -eq 0
-assert "4c: an acknowledged, still-warning row is not reported STALE" \
-    _s4c_rows_are STALE ""
-
-# --- normalisation, the other direction: a WARN whose file= is NOT under
-# <root_dir> cannot be silently absorbed — it stays absolute and is still RED,
-# so a broken prefix strip surfaces as an unmatchable path rather than as a
-# vacuous pass. ---
-_s4c_scan="$(_s4c_warn "/elsewhere/$_s4c_a")"
-_s4c_run "$_s4c_a"
-assert "4c: a WARN file= outside <root_dir> keeps its absolute path and stays UNKNOWN" \
-    _s4c_rows_are UNKNOWN "/elsewhere/$_s4c_a"
-assert "4c: the out-of-root WARN is gating (rc 1)" \
-    test "$_s4c_rc" -eq 1
-
-# --- (ii) a known row whose path does not exist is RED ---
-_s4c_scan=""
-_s4c_run "$_s4c_gone"
-assert "4c: a known row whose file is not on disk is classified DEAD" \
-    _s4c_rows_are DEAD "$_s4c_gone"
-assert "4c: a DEAD row makes the ratchet GATING (rc 1)" \
-    test "$_s4c_rc" -eq 1
-assert "4c: DEAD BEATS STALE — a missing row is not ALSO reported as merely stale" \
-    _s4c_rows_are STALE ""
-
-# --- (iii) a known row that exists but did not WARN is ADVISORY ---
-_s4c_scan=""
-_s4c_run "$_s4c_a"
-assert "4c: a known row that exists but emitted no WARN is classified STALE" \
-    _s4c_rows_are STALE "$_s4c_a"
-assert "4c: a STALE row alone NEVER gates (rc 0) — gating it would punish progress" \
-    test "$_s4c_rc" -eq 0
-assert "4c: a STALE row is not also reported DEAD" \
-    _s4c_rows_are DEAD ""
-
-# --- severity mixing: one gating class plus one advisory class in a single run.
-# The advisory row must still be REPORTED (it is the only prune signal there is)
-# while the rc is decided by the gating one alone. ---
-_s4c_scan="$(_s4c_warn "$_s4c_root/$_s4c_b")"
-_s4c_run "$_s4c_a"
-assert "4c: a mixed run reports the arriving unit UNKNOWN" \
-    _s4c_rows_are UNKNOWN "$_s4c_b"
-assert "4c: a mixed run STILL reports the departed row STALE (advisory output is not suppressed by a red)" \
-    _s4c_rows_are STALE "$_s4c_a"
-assert "4c: a mixed run is gating on the UNKNOWN alone (rc 1)" \
-    test "$_s4c_rc" -eq 1
-
-# --- (iv) the healthy END STATE: empty known set, zero WARNs. The subset check
-# is vacuous here BY FACT, and the non-vacuity pair must say so honestly (0 ==
-# 0) rather than by silence. ---
-_s4c_scan="$(printf 'HARNESS_KLOC_CAP PASS crate=synthcrate\nHARNESS_KLOC_CAP SUMMARY crates=1 violations=0 warnings=0\n')"
-_s4c_run
-assert "4c: an empty known set with zero WARNs is green (rc 0)" \
-    test "$_s4c_rc" -eq 0
-assert "4c: the end state emits no classification rows at all" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "^(UNKNOWN|DEAD|STALE) "' _ "$_s4c_out"
-assert "4c: the end state reports PARSED 0" \
-    test "$(_warn_ratchet_rows "$_s4c_out" PARSED)" -eq 0
-assert "4c: the end state reports EMITTED 0" \
-    test "$(_warn_ratchet_rows "$_s4c_out" EMITTED)" -eq 0
-
-# --- NON-VACUITY PAIR: the two counts are derived by independent passes, so
-# pin them against a transcript where the WARN lines are OUTNUMBERED by
-# non-WARN noise. A grep that broadened to `^HARNESS_KLOC_CAP ` would read 5
-# here, and a read loop that dropped entries would read fewer than 2. ---
-# NOTE the explicit `\n` after EVERY field: `$(_s4c_warn …)` loses its trailing
-# newline to command substitution, so a `%s%s` here would splice two WARN lines
-# into one and make this fixture read 1 where it must read 2.
-_s4c_scan="$(printf '%s\n%s\n%s\n%s\n%s\n' \
-    'HARNESS_KLOC_CAP PASS crate=synthcrate' \
-    'HARNESS_KLOC_CAP FAIL crate=synthcrate file=/x/harness_z.rs reason=exceeds-cap lines=20001 cap=20000' \
-    "$(_s4c_warn "$_s4c_root/$_s4c_a")" \
-    "$(_s4c_warn "$_s4c_root/$_s4c_b")" \
-    'HARNESS_KLOC_CAP SUMMARY crates=1 violations=1 warnings=2')"
-_s4c_run "$_s4c_a" "$_s4c_b"
-assert "4c: PARSED counts only WARN lines (2), not the PASS/FAIL/SUMMARY noise around them" \
-    test "$(_warn_ratchet_rows "$_s4c_out" PARSED)" -eq 2
-assert "4c: EMITTED agrees with PARSED on the same mixed transcript (non-vacuity pair)" \
-    test "$(_warn_ratchet_rows "$_s4c_out" EMITTED)" -eq 2
-assert "4c: both WARNing units are acknowledged, so the mixed transcript is green (rc 0)" \
-    test "$_s4c_rc" -eq 0
-
-# --- SHRINKING, not equality: a known set LARGER than the live warn set is
-# green (that is the whole point of a subset ratchet), and the surplus row is
-# surfaced as STALE rather than swallowed. ---
-_s4c_scan="$(_s4c_warn "$_s4c_root/$_s4c_a")"
-_s4c_run "$_s4c_a" "$_s4c_b"
-assert "4c: a known set larger than the live warn set is green (SUBSET, never equality)" \
-    test "$_s4c_rc" -eq 0
-assert "4c: the surplus known row is surfaced as STALE, not silently tolerated" \
-    _s4c_rows_are STALE "$_s4c_b"
+_s4b_g_fail_rc=0
+_s4b_g_fail_warns="$(harness_advisory_warn_lines "$(cat "$_s4b_fail_out")")" || _s4b_g_fail_rc=$?
+assert "4b: the advisory printer prints nothing for a FAIL-only transcript" \
+    test -z "$_s4b_g_fail_warns"
+assert "4b: the advisory printer returns 0 on a FAIL-only transcript" \
+    test "$_s4b_g_fail_rc" -eq 0
 
 # ===========================================================================
 # Section 5: LIVE scan — the guard is GREEN on the real pre-consolidation tree
@@ -2147,6 +1564,7 @@ _live_rc=0
 _live_out="$(run_harness_layout_scan "$BASELINE" "$CAP_LINES" "${_live_args[@]}")" || _live_rc=$?
 
 _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY ' || true)"
+_live_warns="$(harness_advisory_warn_lines "$_live_out")"
 
 # On a non-clean live scan, print the captured structured HARNESS_KLOC_CAP
 # lines verbatim to stdout BEFORE the asserts below, so the archived
@@ -2156,12 +1574,18 @@ _live_summary="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP SUMMARY
 # empty), so a failing live scan's own offender lines never reached the
 # archived log (the 2026-07-20 incident: 4 live violations, zero offender
 # lines captured, four investigations blocked). Gated on failure so a clean
-# run's output is byte-for-byte unchanged.
+# run prints only the advisory WARN lines (the `elif` arm), not the transcript.
 if [ "$_live_rc" -ne 0 ] || ! printf '%s\n' "$_live_summary" \
         | grep -qE '^HARNESS_KLOC_CAP SUMMARY crates=5 violations=0 warnings=[0-9]+$'; then
     echo "  ---- Section 5: live scan output (captured, printed on failure) ----"
     printf '%s\n' "$_live_out"
     echo "  ---- Section 5: end live scan output ----"
+elif [ -n "$_live_warns" ]; then
+    # A green run still prints the advisory WARN tier, so the squeeze shows in
+    # routine gate output. The failure dump above already carries these lines.
+    echo "  ---- Section 5: ADVISORY approaching-cap units (never gating; rule (a)'s remedy is a split) ----"
+    printf '%s\n' "$_live_warns"
+    echo "  ---- Section 5: end advisory approaching-cap units ----"
 fi
 
 assert "5: live scan is green on the current tree (rc 0, zero violations)" \
@@ -2170,9 +1594,9 @@ assert "5: live scan is green on the current tree (rc 0, zero violations)" \
 # deliberately NOT pinned to a number here. WARN is advisory (it never changes
 # the exit code or `violations=`), and an equality on the count would turn this
 # gate RED the moment an unrelated live unit innocently SHRANK below the WARN
-# line — punishing progress. WHICH units warn is ratcheted as a shrinking
-# SUBSET in Section 5d, which is where an ARRIVING unit is caught.
-assert "5: live SUMMARY line reads crates=5 violations=0 (warn count advisory, ratcheted in 5d)" \
+# line — punishing progress. WHICH units warn is advisory and printed above,
+# never gated.
+assert "5: live SUMMARY line reads crates=5 violations=0 (warn count advisory)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=5 violations=0 warnings=[0-9]+$"' _ "$_live_summary"
 
 # ===========================================================================
@@ -2261,10 +1685,9 @@ assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lin
 #
 # The tightest live unit is whatever `harness_layout_unit_lines` reports the
 # largest `total` for: re-measure rather than reading one off this comment,
-# whose figures above are dated readings, not current state. Every unit above
-# WARN_PCT must be an acknowledged member of _KLOC_WARN_KNOWN (Section 5d's
-# subset ratchet), and the remedy for a unit approaching the cap is always rule
-# (a)'s SPLIT.
+# whose figures above are dated readings, not current state. A unit above
+# WARN_PCT prints an advisory WARN (Section 5); the remedy for a unit
+# approaching the cap is always rule (a)'s SPLIT.
 
 # ===========================================================================
 # Section 5c: live non-vacuity of the EXTERNAL attribution — the out-of-module-
@@ -2289,139 +1712,11 @@ assert "5c: at least one live harness attributes an out-of-module-dir include (e
     test "$_S5BC_EXTERNAL_WIRED" -eq 1
 
 # ===========================================================================
-# Section 5d: the LIVE WARN-set shrinking ratchet — every unit that currently
-# WARNs must be a member of the checked-in _KLOC_WARN_KNOWN set.
-#
-# This is the GATING half of the advisory WARN tier. The WARN line itself never
-# changes the exit code (see WARN_PCT), so on its own it would be pure log
-# noise that a hurried reader scrolls past. The ratchet is what makes it a
-# signal: SUBSET, not equality, so a unit may LEAVE the warn set freely (it
-# shrank — that is progress and must never turn the gate red) while a unit
-# ARRIVING is RED and must be acknowledged in the same diff that pushes it over
-# the line. Same shape as harness-layout-baseline.manifest's own ratchet, whose
-# semantics a reviewer already knows.
-#
-# An equality pin on `warnings=<n>` was deliberately NOT used: it would go red
-# the moment harness_syntax innocently dropped below 90%, punishing progress.
-# Section 5's live SUMMARY assert therefore tolerates any warn COUNT; WHICH
-# units warn is pinned here.
-#
-# SUBSET-ONLY CUTS BOTH WAYS, so (c) below closes the other direction. Because
-# departure is free and silent, a row whose unit dropped back under the line
-# lingers forever as a permanently-permissive entry — and if that unit later
-# grew back over 90%, (a) would wave it through and the "an ARRIVING unit must
-# be acknowledged" property would be lost for that path with nothing on screen
-# saying so. (a) cannot see it (it only inspects live WARNs) and (b) cannot
-# either (it only compares two counts). (c) makes the stale row VISIBLE without
-# making it FATAL, splitting the two failure modes by severity:
-#   - unit still on disk, no longer WARNs -> ADVISORY `PRUNE:` note. Gating
-#     this would re-introduce exactly the punish-progress red the equality pin
-#     was rejected for, and would land on whoever shrank the unit rather than
-#     on whoever curates this list.
-#   - path not on disk at all             -> GATING. Such a row can never WARN
-#     again, so it is dead rather than stale; and the only diff that can create
-#     one is the diff that renamed or deleted the harness, which is precisely
-#     where the row's removal belongs.
-#
-# All three rules above are implemented by harness_warn_ratchet_violations
-# (defined with the other detectors, pinned must-fire/must-not-fire against
-# hermetic fixtures in Section 4c). This section is the LIVE DRIVER only: it
-# supplies the real inputs and renders the operator-facing remedy prose an
-# ARCHIVED merge-verify log has to be readable from. Nothing that decides a
-# verdict lives below this banner.
-#
-# Reuses Section 5's ALREADY-CAPTURED $_live_out — no second live scan. Same
-# one-scan-feeds-two-sections discipline Sections 5b/5c use, and for the same
-# reason: this guard runs on the merge gate and each live unit measured costs
-# real wall clock in a PRD about cutting merge-gate CPU.
-# ===========================================================================
-echo ""
-echo "--- Section 5d: live WARN-set shrinking ratchet ---"
-
-_s5d_class_rc=0
-_s5d_class="$(harness_warn_ratchet_violations "$_live_out" "$REPO_ROOT" \
-    ${_KLOC_WARN_KNOWN[@]+"${_KLOC_WARN_KNOWN[@]}"})" || _s5d_class_rc=$?
-
-mapfile -t _s5d_unknown < <(_warn_ratchet_rows "$_s5d_class" UNKNOWN)
-mapfile -t _s5d_dead    < <(_warn_ratchet_rows "$_s5d_class" DEAD)
-mapfile -t _s5d_stale   < <(_warn_ratchet_rows "$_s5d_class" STALE)
-_s5d_parsed="$(_warn_ratchet_rows "$_s5d_class" PARSED)"
-_s5d_emitted="$(_warn_ratchet_rows "$_s5d_class" EMITTED)"
-
-# Kept for the verbatim dumps below: an operator needs the WHOLE offending WARN
-# line (lines=/pct=/the five breakdown fields), not just the path the classifier
-# returns.
-_s5d_live_warn_lines="$(printf '%s\n' "$_live_out" | grep -E '^HARNESS_KLOC_CAP WARN ' || true)"
-
-# On failure, dump the offending WARN lines verbatim using the Section 5 idiom,
-# so an operator reading an ARCHIVED merge-verify log sees the exact unit and
-# its percentage without re-deriving anything by hand.
-if [ "${#_s5d_unknown[@]}" -ne 0 ]; then
-    echo "  ---- Section 5d: live WARN lines NOT in _KLOC_WARN_KNOWN ----"
-    for _s5d_f in "${_s5d_unknown[@]}"; do
-        printf '%s\n' "$_s5d_live_warn_lines" | grep -F -- "file=$REPO_ROOT/$_s5d_f " || true
-    done
-    echo "  REMEDY: split the unit (rule (a)'s prescribed remedy for a"
-    echo "  module_lines-dominated squeeze), or, if it is genuinely tolerated"
-    echo "  for now, add its repo-relative path to _KLOC_WARN_KNOWN IN THIS DIFF."
-    echo "  ---- Section 5d: end offending WARN lines ----"
-fi
-
-assert "5d: every live WARNing unit is a member of the checked-in _KLOC_WARN_KNOWN set (subset ratchet)" \
-    test "${#_s5d_unknown[@]}" -eq 0
-
-# (b) NON-VACUITY: a regression that made the file= extraction return the empty
-# set would silently turn (a) above into a no-op no matter how many units warn.
-# Pin that the parsed count matches the emitted WARN count — including the
-# healthy zero-warn end state, where both are 0 and (a) is vacuous BY FACT, not
-# by parser breakage.
-assert "5d: the WARN file= extraction parsed exactly as many entries as the live scan emitted (non-vacuity)" \
-    test "$_s5d_parsed" -eq "$_s5d_emitted"
-
-# (c) PRUNE DIRECTION: report known rows that did not WARN this run (advisory)
-# and fail on known rows whose file is gone (gating). See the banner above for
-# why the two are split by severity.
-for _s5d_k in ${_s5d_stale[@]+"${_s5d_stale[@]}"}; do
-    echo "  PRUNE: _KLOC_WARN_KNOWN row '$_s5d_k' emitted no WARN this run — it is"
-    echo "  back under ${WARN_PCT}% of CAP_LINES=${CAP_LINES}. ADVISORY, not a failure:"
-    echo "  drop the row next time this file is touched, so the row cannot silently"
-    echo "  re-admit the unit if it grows back over the line."
-done
-if [ "${#_s5d_stale[@]}" -eq 0 ] && [ "${#_s5d_dead[@]}" -eq 0 ]; then
-    echo "  (prune check: all ${#_KLOC_WARN_KNOWN[@]} _KLOC_WARN_KNOWN row(s) still live-WARN — nothing stale)"
-fi
-
-# Same verbatim-dump idiom as (a): an operator reading an ARCHIVED merge-verify
-# log gets the offending rows without re-deriving anything by hand.
-if [ "${#_s5d_dead[@]}" -ne 0 ]; then
-    echo "  ---- Section 5d: DEAD _KLOC_WARN_KNOWN rows (path not on disk) ----"
-    for _s5d_k in "${_s5d_dead[@]}"; do
-        echo "    $_s5d_k"
-    done
-    echo "  REMEDY: the harness was renamed, split or deleted, so this row can"
-    echo "  never fire again. Drop it — or repoint it at the new path if the unit"
-    echo "  merely moved and is still over the line — IN THE SAME DIFF."
-    echo "  ---- Section 5d: end DEAD rows ----"
-fi
-
-assert "5d: every _KLOC_WARN_KNOWN row names a file that still exists on disk (no dead allowlist rows)" \
-    test "${#_s5d_dead[@]}" -eq 0
-
-# WIRING: the classifier's return code must agree with the gating classes it
-# just emitted. The rc RULE is pinned hermetically in Section 4c; this is the
-# live half — it catches a mis-wired `|| _s5d_class_rc=$?` capture silently
-# swallowing a red, which no assert above would notice because they all read the
-# printed classes rather than the status.
-_s5d_expect_rc=0
-{ [ "${#_s5d_unknown[@]}" -eq 0 ] && [ "${#_s5d_dead[@]}" -eq 0 ]; } || _s5d_expect_rc=1
-assert "5d: the live ratchet's return code agrees with the gating classes it emitted" \
-    test "$_s5d_class_rc" -eq "$_s5d_expect_rc"
-
-# ===========================================================================
 # Section 6: C1 `#[path]` MANDATE — every `mod <ident>;` in a harness root
 # either carries `#[path]` or resolves to a real retained `tests/` sibling.
 #
-# This closes the header's named SILENT failure mode: a bare `mod <file>;` for
+# This closes the SILENT failure mode the contract names
+# (docs/contributor/harness-layout-contract.md, C1): a bare `mod <file>;` for
 # a file moved under `tests/harness_<subsystem>/` resolves crate-root-relative
 # and binds a stale top-level `tests/<file>.rs` instead. Hermetic must-fire /
 # must-not-fire fixtures, then a LIVE scan over every harness root on disk.
@@ -2848,7 +2143,7 @@ assert "8: live orphan scan emits a structured PASS line carrying the data-row c
 
 # DELIBERATELY NO `rows >= N` NON-VACUITY FLOOR HERE, unlike Section 6's
 # `>= 13 harness roots` and Section 7's `>= 300 stems`. The analogy is tempting
-# and it is a landmine: this file's own header states the baseline is "a RATCHET,
+# and it is a landmine: the manifest's own header states the baseline is "a RATCHET,
 # not a permanent allow-list" and that "shrinking toward empty == consolidation
 # progress". A `rows >= N` floor would therefore RED the merge gate as a REWARD
 # for FINISHING the consolidation (#5693-#5696) that this very guard exists to
