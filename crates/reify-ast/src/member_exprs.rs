@@ -39,6 +39,7 @@ impl MemberDecl {
     ///
     /// The visitor is `&mut dyn FnMut` rather than a generic because callers
     /// recurse through it; a generic would monomorphise without end.
+    // G-allow: consumers ψ₂ #9324 (reify-lsp references) and #7860 (reify-compiler lints) — see compiler-declaration-passes.md D12 R5
     pub fn for_each_direct_expr<'a>(&'a self, visit: &mut dyn FnMut(&'a Expr)) {
         match self {
             MemberDecl::Param(ParamDecl {
