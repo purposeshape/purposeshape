@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use reify_core::Type;
-use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, Mesh, QueryError, SampledField, TessError, Value, VoxelResolution, write_stl_binary};
+use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelId, Mesh, QueryError, SampledField, TessError, Value, VoxelResolution, unsupported_export_format, unsupported_op, unsupported_query, write_stl_binary};
 
 use crate::ffi::ffi as openvdb_ffi;
 use crate::init::ensure_initialized;
@@ -708,10 +708,7 @@ impl GeometryKernel for OpenVdbKernel {
                 *left,
                 *right,
             ),
-            other => Err(GeometryError::OperationFailed(format!(
-                "unsupported op {} on openvdb kernel",
-                other.kind_name()
-            ))),
+            other => Err(unsupported_op(other, KernelId::OpenVdb)),
         }
     }
 
@@ -857,10 +854,7 @@ impl GeometryKernel for OpenVdbKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(format!(
-            "unsupported query {} on openvdb kernel",
-            query.kind_name()
-        )))
+        Err(unsupported_query(query, KernelId::OpenVdb))
     }
 
     fn export(
@@ -878,9 +872,7 @@ impl GeometryKernel for OpenVdbKernel {
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 write_stl_binary(&mesh, writer).map_err(|e| ExportError::IoError(e.to_string()))
             }
-            other => Err(ExportError::FormatError(format!(
-                "OpenVDB kernel cannot export {other:?}; only Stl is supported"
-            ))),
+            other => Err(unsupported_export_format(other, KernelId::OpenVdb)),
         }
     }
 
