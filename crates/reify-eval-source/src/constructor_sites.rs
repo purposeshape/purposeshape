@@ -63,17 +63,18 @@ impl ConstructorSites {
         )
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &ConstructorSite> {
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ConstructorSite> {
         self.0.iter()
     }
 
     /// The site at `place`, if a constructor call stands there.
-    pub fn at(&self, place: &[usize]) -> Option<&ConstructorSite> {
+    pub(crate) fn at(&self, place: &[usize]) -> Option<&ConstructorSite> {
         self.0.iter().find(|site| site.place == place)
     }
 
     /// `tree`, the tree these sites are of, with each constructor node
-    /// naming its definition by path text.
+    /// naming its definition by path text, and every hash rebuilt.
     pub(crate) fn named_in(&self, mut tree: CompiledExpr) -> CompiledExpr {
         name_by_place(&mut tree, &mut Vec::new(), self);
         tree.map_value_refs(&mut |id| id)

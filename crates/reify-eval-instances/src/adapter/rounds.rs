@@ -382,8 +382,14 @@ mod tests {
 
     /// Steps `unit` to its end, answering each need with `answer`, and
     /// gives the end and every need in order.
-    fn driven(unit: &Unit, mut answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
-        let mut rounds = Rounds::new(unit);
+    fn driven(unit: &Unit, answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
+        driven_from(Rounds::new(unit), answer)
+    }
+
+    fn driven_from(
+        mut rounds: Rounds<'_>,
+        mut answer: impl FnMut(&Ref) -> Answered,
+    ) -> (Next, Vec<Vec<Ref>>) {
         let mut needs = Vec::new();
         loop {
             match rounds.next() {
@@ -707,7 +713,10 @@ mod tests {
     /// value flowed through another cell. A read of a cell carries, beside a
     /// value the cell made, the class of the undefined parameters it was
     /// made with. `d.t` itself is opening a value (#10652), so the field is
-    /// read here in a function the unit calls.
+    /// read here in a function the unit calls. The census refuses every
+    /// member read in a function body until #10652 opens a value, so the
+    /// reader's half of the ruling, built here, is driven with the census's
+    /// refusal checked and then lifted.
     #[test]
     fn a_value_read_beside_the_class_it_was_made_with_gives_that_class() {
         let definitions = compiled(
@@ -720,9 +729,13 @@ mod tests {
             .with_field(t, Value::Undef)
             .into_value();
         let class_of = |made_with: Option<Class>| {
-            let (end, needs) = driven(member_unit(&definitions, "A", "r"), |_| {
-                Answered::Value(plate.clone(), made_with)
-            });
+            let unit = member_unit(&definitions, "A", "r");
+            let mut rounds = Rounds::new(unit);
+            assert!(matches!(
+                rounds.ended.take(),
+                Some(Next::Unsupplied(Unbuilt::OpeningAValue))
+            ));
+            let (end, needs) = driven_from(rounds, |_| Answered::Value(plate.clone(), made_with));
             assert_eq!(needs, [vec![own(&["d"])]]);
             match end {
                 Next::Finished(end) if end.value == Value::Undef => end

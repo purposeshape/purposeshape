@@ -33,27 +33,6 @@ use std::rc::Rc;
 use reify_core::Type;
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
-/// One site of a tree: its place, the child indices from the root in
-/// [`CompiledExpr::for_each_child`] order, and its number.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Site {
-    pub place: Vec<usize>,
-    pub number: u64,
-}
-
-/// The sites of `tree`, in pre-order.
-pub fn sites(tree: &CompiledExpr) -> Vec<Site> {
-    let mut sites = Vec::new();
-    let mut next = 0;
-    number_sites(tree, &mut Vec::new(), &mut next, &mut |place, _, number| {
-        sites.push(Site {
-            place: place.to_vec(),
-            number,
-        })
-    });
-    sites
-}
-
 /// The number of each site of one tree, found by its node's address, as the
 /// walk meets the nodes.
 pub(crate) struct SiteNumbers(HashMap<*const CompiledExpr, u64>);
@@ -79,7 +58,7 @@ impl SiteNumbers {
         let mut numbers = HashMap::new();
         let mut next = 0;
         for tree in trees {
-            number_sites(tree, &mut Vec::new(), &mut next, &mut |_, node, number| {
+            number_sites(tree, &mut next, &mut |node, number| {
                 numbers.insert(node as *const CompiledExpr, number);
             });
         }
@@ -272,25 +251,18 @@ fn is_site(node: &CompiledExpr) -> bool {
 }
 
 /// Number the sites of `node`'s tree from `*next`, in pre-order, telling
-/// `found` each one's place, node and number. A lambda's body is skipped.
+/// `found` each one's node and number. A lambda's body is skipped.
 fn number_sites<'t>(
     node: &'t CompiledExpr,
-    place: &mut Vec<usize>,
     next: &mut u64,
-    found: &mut dyn FnMut(&[usize], &'t CompiledExpr, u64),
+    found: &mut dyn FnMut(&'t CompiledExpr, u64),
 ) {
     if is_site(node) {
-        found(place, node, *next);
+        found(node, *next);
         *next += 1;
     }
     if matches!(node.kind, CompiledExprKind::Lambda { .. }) {
         return;
     }
-    let mut index = 0;
-    node.for_each_child(&mut |child| {
-        place.push(index);
-        number_sites(child, place, next, found);
-        place.pop();
-        index += 1;
-    });
+    node.for_each_child(&mut |child| number_sites(child, next, found));
 }

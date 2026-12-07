@@ -54,7 +54,7 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     {
         return Some(Unbuilt::SelectorOrGeometry);
     }
-    if opens_a_structure_value(node) {
+    if opens_a_structure_value(node, in_function) {
         return Some(Unbuilt::OpeningAValue);
     }
     match &node.kind {
@@ -101,13 +101,17 @@ const WILDCARD_STRUCTURE: &str = "Structure";
 
 /// A member read on a structure value that the second output's walk did not
 /// type: the compiler lowers `<receiver>.<member>` on a structure-typed
-/// receiver to an index by the member's name. Only a parameter read through
-/// a read of a concrete structure type stays built, since the walk routes
-/// every other member of such a receiver to a reference. A receiver that is
-/// not a read, or a read typed as the wildcard structure (an element of
-/// `self.children` and its kin) or as a trait object, is opening a value
-/// (#10652); an index computed from data is #10886's.
-fn opens_a_structure_value(node: &CompiledExpr) -> bool {
+/// receiver to an index by the member's name. In a unit's own tree only a
+/// parameter read through a read of a concrete structure type stays built,
+/// since the walk routes every other member of such a receiver to a
+/// reference. A function body is the existing compile's tree, which no walk
+/// routes, so there every member read on a structure value is opening it:
+/// a `let` member would otherwise read undefined from a value holding only
+/// parameters. A receiver that is not a read, or a read typed as the
+/// wildcard structure (an element of `self.children` and its kin) or as a
+/// trait object, is opening a value (#10652); an index computed from data
+/// is #10886's.
+fn opens_a_structure_value(node: &CompiledExpr, in_function: bool) -> bool {
     let CompiledExprKind::IndexAccess { object, index } = &node.kind else {
         return false;
     };
@@ -116,7 +120,7 @@ fn opens_a_structure_value(node: &CompiledExpr) -> bool {
     }
     let read = matches!(object.kind, CompiledExprKind::ValueRef(_));
     match &object.result_type {
-        Type::StructureRef(name) => !read || name == WILDCARD_STRUCTURE,
+        Type::StructureRef(name) => in_function || !read || name == WILDCARD_STRUCTURE,
         Type::TraitObject(_) => true,
         _ => false,
     }
@@ -196,6 +200,29 @@ mod tests {
         assert_eq!(census_in_functions("via_result"), Some(Unbuilt::StateTest));
         assert_eq!(census_in_functions("via_let"), Some(Unbuilt::StateTest));
         assert_eq!(census_in_functions("plain"), None);
+    }
+
+    /// A member read on a structure value in a reached function body, on a
+    /// parameter and on a `let`-bound local: no walk routes it, so a `let`
+    /// member would read undefined from the value.
+    const MEMBER_IN_FUNCTIONS: &str = "structure def Plate { param t : Length  pub let w = t * 2 }\n\
+                                       fn w_of(p : Plate) -> Length { p.w }\n\
+                                       fn made_w() -> Length { let p = Plate(t: 1mm); p.w }\n\
+                                       structure def A { param d : Plate  \
+                                       let r = w_of(d)  \
+                                       let m = made_w() }\n";
+
+    #[test]
+    fn a_member_read_on_a_structure_value_in_a_function_body_opens_a_value() {
+        let definitions = compiled(MEMBER_IN_FUNCTIONS);
+        for member in ["r", "m"] {
+            let unit = member_unit(&definitions, "A", member);
+            assert_eq!(
+                census(&unit.tree, &unit.functions),
+                Some(Unbuilt::OpeningAValue),
+                "{member}"
+            );
+        }
     }
 
     #[test]
