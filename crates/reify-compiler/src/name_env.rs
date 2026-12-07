@@ -784,10 +784,10 @@ mod tests {
         }
     }
 
-    fn first_named<'a>(templates: &'a [TopologyTemplate], name: &str) -> &'a TopologyTemplate {
-        templates
+    fn first_named<'a, D: Definition>(definitions: &'a [D], name: &str) -> &'a D {
+        definitions
             .iter()
-            .find(|t| t.name == name)
+            .find(|d| d.name() == name)
             .unwrap_or_else(|| panic!("fixture declares {name}"))
     }
 
@@ -896,13 +896,6 @@ mod tests {
         }
     }
 
-    fn first_enum_named<'a>(enums: &'a [EnumDef], name: &str) -> &'a EnumDef {
-        enums
-            .iter()
-            .find(|e| e.name == name)
-            .unwrap_or_else(|| panic!("fixture declares enum {name}"))
-    }
-
     /// An import binds only its `pub` enums, a std module every enum, and an
     /// import outranks std whatever the prelude's slice order.
     #[test]
@@ -923,14 +916,13 @@ mod tests {
             assert!(
                 bound
                     .get("Own")
-                    .is_some_and(|e| std::ptr::eq(e, first_enum_named(&local, "Own"))),
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&local, "Own"))),
                 "a local enum binds (prelude {order:?})"
             );
             assert!(
-                bound.get("Shared").is_some_and(|e| std::ptr::eq(
-                    e,
-                    first_enum_named(&import.enum_defs, "Shared")
-                )),
+                bound
+                    .get("Shared")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&import.enum_defs, "Shared"))),
                 "an import's pub enum outranks std's (prelude {order:?})"
             );
             assert!(
@@ -940,7 +932,7 @@ mod tests {
             assert!(
                 bound
                     .get("StdOnly")
-                    .is_some_and(|e| std::ptr::eq(e, first_enum_named(&std.enum_defs, "StdOnly"))),
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&std.enum_defs, "StdOnly"))),
                 "a std module's non-pub enum binds (prelude {order:?})"
             );
         }
