@@ -87,12 +87,11 @@ pub enum ObjectiveConsumption {
 /// components it routes on and the [`ObjectiveConsumption`] verdict those
 /// components imply.
 ///
-/// This is the single source both `solve_inner` and the public
-/// [`objective_consumption`] read — not two copies kept in step, but one body
-/// with one caller each — so the routing decision and the reported fact cannot
-/// diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
-/// `solve_inner`'s own early exit, so no decomposition work is added on that
-/// path.
+/// `solve_inner`, the public [`objective_consumption`] and the public
+/// [`decompose_problem`] all read this one body, not copies kept in step, so
+/// the routing decision and the reported facts cannot diverge (G7). The
+/// `auto_params.is_empty()` short-circuit mirrors `solve_inner`'s own early
+/// exit, so no decomposition work is added on that path.
 ///
 /// Sharing the whole prelude, rather than just the decomposition call, is what
 /// makes the claim hold for LET-INDIRECTED objectives (task #5417 step-18,
@@ -193,10 +192,9 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     // LAYER 2 (task #5467 / PRD2 α): the CONSTRAINT side follows
     // `dependent_cells` too, so `constraint s == 10.0` over `let s = a + b`
     // couples `a` and `b` into one component instead of referencing no auto at
-    // all and being skipped. `_with_reads` is called directly with the map built
-    // once above — the 4-arg `decompose_into_components` wrapper would rebuild
-    // it, a second transitive walk on the solve hot path.
-    let components = crate::decompose::decompose_into_components_with_reads(
+    // all and being skipped. The map built once above is passed in, not
+    // rebuilt.
+    let components = crate::decompose::decompose_into_components(
         problem.into(),
         objective.as_ref(),
         &dependent_auto_reads,
@@ -261,11 +259,25 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
 /// practice: without it a `minimize` over a derived cell was reported dropped
 /// while the solver was consuming it (task #5417 step-18).
 ///
-/// Cost is one `decompose_into_components_with_reads` pass plus the transitive
+/// Cost is one `decompose_into_components` pass plus the transitive
 /// dependent-cell walk it needs — cheap relative to the solve it accompanies,
 /// and skipped entirely when the problem has no auto params.
 pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumption {
     decompose_and_classify(problem).1
+}
+
+/// The components [`SolverRegistry`] routes `problem` on: the decomposition
+/// half of `decompose_prelude`.
+///
+/// The objective's refs come from every [`ObjectiveSet`] term, expanded
+/// through `dependent_cells`. The vector is in first-constraint declaration
+/// order, and [`ObjectiveConsumption::Consumed`]'s `component` indexes into it.
+///
+/// A thin projection, deliberately NOT a second implementation: there is one
+/// prelude body, and this returns one of its three outputs.
+// G-allow: public test seam over SolverRegistry's decomposition prelude; consumers are reify-constraints' integration tests (component_routing_tests, decompose_tests, registry_tests' sole_component_domain and registry_mixed_dimensional_and_geometric, resolution_seam_determinism), which cannot reach a pub(crate) item
+pub fn decompose_problem(problem: &ResolutionProblem) -> Vec<SubProblem> {
+    decompose_prelude(problem).components
 }
 
 /// A registry that dispatches constraint sub-problems to domain-specific solvers.

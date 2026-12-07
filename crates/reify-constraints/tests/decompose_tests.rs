@@ -1,18 +1,31 @@
 //! Tests for connected-component decomposition of constraint problems.
 //!
-//! Every call below passes an EMPTY `dependent_cells` (`&[]`), and that is
-//! itself an assertion, not boilerplate: PRD2 α's INVARIANT D1 requires models
-//! with no dependent cells to decompose BYTE-IDENTICALLY to pre-α. An empty
+//! Every problem below has an EMPTY `dependent_cells`, and that is itself an
+//! assertion, not boilerplate: PRD2 α's INVARIANT D1 requires models with no
+//! dependent cells to decompose BYTE-IDENTICALLY to pre-α. An empty
 //! slice yields an empty `dependent_cell_auto_reads` map, from which
 //! `dependent_reads::reach_of` reaches nothing — so these expectations
 //! are exactly the pre-α ones and must never move. The transitive (non-empty
 //! `dependent_cells`) behaviour is pinned by the layer-2 units in
 //! `decompose.rs`'s own `mod tests`.
 
-use reify_constraints::decompose_into_components;
+use reify_constraints::decompose_problem;
+use reify_core::{ConstraintNodeId, Type};
+use reify_ir::{AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, ResolutionProblem};
 use reify_test_support::*;
-use reify_core::Type;
-use reify_ir::BinOp;
+
+fn problem(
+    auto_params: Vec<AutoParam>,
+    constraints: Vec<(ConstraintNodeId, CompiledExpr)>,
+    objective: Option<ObjectiveSet>,
+) -> ResolutionProblem {
+    ResolutionProblem {
+        auto_params,
+        constraints,
+        objective,
+        ..empty_problem()
+    }
+}
 
 /// 3 constraints each referencing a unique auto param → 3 components.
 #[test]
@@ -38,7 +51,7 @@ fn three_independent_constraints_three_components() {
         (cnid("Part", 2), c3),
     ];
 
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
     assert_eq!(
         components.len(),
         3,
@@ -65,7 +78,7 @@ fn shared_param_merges_into_one_component() {
 
     let constraints = vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)];
 
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
     assert_eq!(
         components.len(),
         1,
@@ -95,7 +108,7 @@ fn chain_constraints_single_component() {
 
     let constraints = vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)];
 
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
     assert_eq!(
         components.len(),
         1,
@@ -115,7 +128,7 @@ fn empty_constraints_zero_components() {
     let auto_params = vec![single_auto_param(vcid("Part", "a"))];
 
     let constraints: Vec<(_, _)> = vec![];
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
     assert_eq!(
         components.len(),
         0,
@@ -137,7 +150,7 @@ fn constraint_without_auto_params_excluded() {
 
     let constraints = vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)];
 
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
 
     // C2 references no auto params, so it should be excluded
     // Only C1 should appear in a component
@@ -190,7 +203,7 @@ fn collect_value_refs_handles_nested_conditional() {
     // Single constraint using the conditional expression
     let constraints = vec![(cnid("Part", 0), conditional)];
 
-    let components = decompose_into_components(&auto_params, &constraints, None, &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, None));
 
     // All 4 params referenced by one constraint → 1 component with all 4 params
     assert_eq!(
@@ -212,9 +225,7 @@ fn collect_value_refs_handles_nested_conditional() {
 /// Objective expression merges independent params into one component.
 ///
 /// When the objective references params from multiple independent components,
-/// those components must be merged via the union-find. This test calls
-/// `decompose_into_components` with the new third argument (objective expression).
-///
+/// those components must be merged via the union-find.
 #[test]
 fn objective_merges_independent_params_into_one_component() {
     let a = vcid("Part", "a");
@@ -228,16 +239,13 @@ fn objective_merges_independent_params_into_one_component() {
 
     let constraints = vec![(cnid("Part", 0), c1), (cnid("Part", 1), c2)];
 
-    // Objective references both params — build the ref set directly.
-    // (decompose_into_components now takes Option<&HashSet<ValueCellId>>)
-    use std::collections::HashSet;
-    let _objective_expr = binop(BinOp::Add, value_ref("Part", "a"), value_ref("Part", "b"));
-    let mut obj_refs = HashSet::new();
-    obj_refs.insert(a.clone());
-    obj_refs.insert(b.clone());
+    // The objective references both params.
+    let objective = ObjectiveSet::single(
+        ObjectiveSense::Minimize,
+        binop(BinOp::Add, value_ref("Part", "a"), value_ref("Part", "b")),
+    );
 
-    // decompose_into_components with objective refs should merge both into 1 component
-    let components = decompose_into_components(&auto_params, &constraints, Some(&obj_refs), &[]);
+    let components = decompose_problem(&problem(auto_params, constraints, Some(objective)));
     assert_eq!(
         components.len(),
         1,
