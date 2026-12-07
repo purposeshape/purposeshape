@@ -49,3 +49,72 @@ fn geometry_error_mesh_contract_violation_display_and_from_mesh_violation() {
         other => panic!("expected MeshContractViolation, got {other:?}"),
     }
 }
+
+const FFI_OP: &str = "make_pipe_with_history";
+const SWEEP_DETAIL: &str = "profile could not be swept along the spine";
+
+#[test]
+fn kernel_failure_display_is_detail_and_op_is_debug_only() {
+    let e = GeometryError::KernelFailure {
+        op: FFI_OP.into(),
+        detail: SWEEP_DETAIL.into(),
+    };
+    let rendered = e.to_string();
+    assert!(
+        rendered.contains(SWEEP_DETAIL),
+        "Display must carry the user-facing detail: {rendered}"
+    );
+    assert!(
+        !rendered.contains(FFI_OP),
+        "Display must not show the kernel-side op: {rendered}"
+    );
+    let debugged = format!("{e:?}");
+    assert!(
+        debugged.contains(FFI_OP),
+        "Debug must keep the kernel-side op: {debugged}"
+    );
+}
+
+#[test]
+fn contract_violation_display_carries_detail() {
+    let e = GeometryError::ContractViolation {
+        detail: SWEEP_DETAIL.into(),
+    };
+    let rendered = e.to_string();
+    assert!(
+        rendered.contains(SWEEP_DETAIL),
+        "Display must carry the user-facing detail: {rendered}"
+    );
+}
+
+#[test]
+fn corrupt_handle_display_names_the_handle_and_differs_from_invalid_reference() {
+    let id = GeometryHandleId(3);
+    let corrupt = GeometryError::CorruptHandle(id).to_string();
+    assert!(
+        corrupt.contains(&format!("{id:?}")),
+        "Display must name the handle: {corrupt}"
+    );
+    assert_ne!(
+        corrupt,
+        GeometryError::InvalidReference(id).to_string(),
+        "a corrupt handle must not read as an unknown one"
+    );
+}
+
+#[test]
+fn kernel_failure_and_contract_violation_render_distinct_classes() {
+    let kernel_failure = GeometryError::KernelFailure {
+        op: FFI_OP.into(),
+        detail: SWEEP_DETAIL.into(),
+    }
+    .to_string();
+    let contract_violation = GeometryError::ContractViolation {
+        detail: SWEEP_DETAIL.into(),
+    }
+    .to_string();
+    assert_ne!(
+        kernel_failure, contract_violation,
+        "the error class must survive into the user text"
+    );
+}

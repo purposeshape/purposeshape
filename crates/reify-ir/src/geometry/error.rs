@@ -47,6 +47,31 @@ pub enum GeometryError {
         /// What failed, naming the offending ordinals.
         error: TopologyBuildError,
     },
+    /// A resident handle whose stored shape is null or wraps empty topology.
+    /// Unlike [`InvalidReference`](GeometryError::InvalidReference), the
+    /// handle is known. `ShapeStore::get` returns this once #9306 lands.
+    CorruptHandle(GeometryHandleId),
+    /// A geometry-kernel contract was violated, in either direction: the
+    /// kernel refused its input, or it returned a value outside its contract
+    /// (e.g. an unrecognised shape kind). The FFI fault decoder produces this
+    /// for an `FfiFault` of kind `Contract` once #9304 lands. Not to be
+    /// confused with
+    /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
+    /// a kernel-emitted mesh breaks reify's own mesh contract.
+    ContractViolation {
+        /// What was violated, as user text.
+        detail: String,
+    },
+    /// A kernel operation failed natively. The FFI fault decoder (#9304) and
+    /// the kernel actor (#9306) produce this once they land.
+    KernelFailure {
+        /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
+        /// at runtime. Kept for debugging only: Display never shows it, and
+        /// DSL-op attribution is #5895's.
+        op: String,
+        /// What failed, as user text.
+        detail: String,
+    },
 }
 
 impl fmt::Display for GeometryError {
@@ -78,11 +103,38 @@ impl fmt::Display for GeometryError {
                 "kernel '{kernel}' could not build a tessellated body satisfying the \
                  topology side-channel contract: {error}"
             ),
+            GeometryError::CorruptHandle(id) => write_corrupt_handle(f, "", *id),
+            GeometryError::ContractViolation { detail } => write_contract_violation(f, "", detail),
+            GeometryError::KernelFailure { op: _, detail } => write_kernel_failure(f, "", detail),
         }
     }
 }
 
 impl std::error::Error for GeometryError {}
+
+// The user text of the three kernel-fault classes, shared by `GeometryError`
+// and the error types its `From` impls target. `site` names where the fault
+// surfaced (e.g. `" during query"`), or is empty. `KernelFailure`'s `op` is
+// not a parameter, so no Display can show it.
+
+fn write_corrupt_handle(
+    f: &mut fmt::Formatter<'_>,
+    site: &str,
+    id: GeometryHandleId,
+) -> fmt::Result {
+    write!(
+        f,
+        "corrupt geometry handle{site}: {id:?} (null or empty topology)"
+    )
+}
+
+fn write_contract_violation(f: &mut fmt::Formatter<'_>, site: &str, detail: &str) -> fmt::Result {
+    write!(f, "geometry kernel contract violated{site}: {detail}")
+}
+
+fn write_kernel_failure(f: &mut fmt::Formatter<'_>, site: &str, detail: &str) -> fmt::Result {
+    write!(f, "geometry kernel operation failed{site}: {detail}")
+}
 
 impl GeometryError {
     /// Attach the producing kernel's name to a kernel-agnostic
@@ -108,14 +160,29 @@ pub enum ExportError {
     InvalidHandle(GeometryHandleId),
     IoError(String),
     FormatError(String),
+    /// See [`GeometryError::CorruptHandle`].
+    CorruptHandle(GeometryHandleId),
+    /// See [`GeometryError::ContractViolation`].
+    ContractViolation {
+        detail: String,
+    },
+    /// See [`GeometryError::KernelFailure`]: Display never shows `op`.
+    KernelFailure {
+        op: String,
+        detail: String,
+    },
 }
 
 impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const SITE: &str = " during export";
         match self {
             ExportError::InvalidHandle(id) => write!(f, "invalid handle for export: {:?}", id),
             ExportError::IoError(msg) => write!(f, "export I/O error: {}", msg),
             ExportError::FormatError(msg) => write!(f, "export format error: {}", msg),
+            ExportError::CorruptHandle(id) => write_corrupt_handle(f, SITE, *id),
+            ExportError::ContractViolation { detail } => write_contract_violation(f, SITE, detail),
+            ExportError::KernelFailure { op: _, detail } => write_kernel_failure(f, SITE, detail),
         }
     }
 }
@@ -128,13 +195,28 @@ impl std::error::Error for ExportError {}
 pub enum TessError {
     InvalidHandle(GeometryHandleId),
     TessellationFailed(String),
+    /// See [`GeometryError::CorruptHandle`].
+    CorruptHandle(GeometryHandleId),
+    /// See [`GeometryError::ContractViolation`].
+    ContractViolation {
+        detail: String,
+    },
+    /// See [`GeometryError::KernelFailure`]: Display never shows `op`.
+    KernelFailure {
+        op: String,
+        detail: String,
+    },
 }
 
 impl fmt::Display for TessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const SITE: &str = " during tessellation";
         match self {
             TessError::InvalidHandle(id) => write!(f, "invalid handle for tessellation: {:?}", id),
             TessError::TessellationFailed(msg) => write!(f, "tessellation failed: {}", msg),
+            TessError::CorruptHandle(id) => write_corrupt_handle(f, SITE, *id),
+            TessError::ContractViolation { detail } => write_contract_violation(f, SITE, detail),
+            TessError::KernelFailure { op: _, detail } => write_kernel_failure(f, SITE, detail),
         }
     }
 }
@@ -157,10 +239,22 @@ pub enum QueryError {
         u: f64,
         v: f64,
     },
+    /// See [`GeometryError::CorruptHandle`].
+    CorruptHandle(GeometryHandleId),
+    /// See [`GeometryError::ContractViolation`].
+    ContractViolation {
+        detail: String,
+    },
+    /// See [`GeometryError::KernelFailure`]: Display never shows `op`.
+    KernelFailure {
+        op: String,
+        detail: String,
+    },
 }
 
 impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const SITE: &str = " during query";
         match self {
             QueryError::InvalidHandle(id) => write!(f, "invalid handle for query: {:?}", id),
             QueryError::QueryFailed(msg) => write!(f, "geometry query failed: {}", msg),
@@ -168,14 +262,19 @@ impl fmt::Display for QueryError {
                 f,
                 "geometry query received non-finite parameter: u={u}, v={v}"
             ),
+            QueryError::CorruptHandle(id) => write_corrupt_handle(f, SITE, *id),
+            QueryError::ContractViolation { detail } => write_contract_violation(f, SITE, detail),
+            QueryError::KernelFailure { op: _, detail } => write_kernel_failure(f, SITE, detail),
         }
     }
 }
 
 impl std::error::Error for QueryError {}
 
-// `InvalidReference` is the only invalid-handle case; every other
-// `GeometryError` is a failure carrying its cause.
+// An unknown handle (`InvalidReference`) becomes the target's `InvalidHandle`;
+// `CorruptHandle`, `ContractViolation` and `KernelFailure` keep their class in
+// the namesake variant; every other `GeometryError` becomes the target's
+// failure variant carrying its cause.
 impl GeometryError {
     fn into_failure_text(self) -> String {
         match self {
@@ -189,6 +288,9 @@ impl From<GeometryError> for QueryError {
     fn from(e: GeometryError) -> Self {
         match e {
             GeometryError::InvalidReference(id) => QueryError::InvalidHandle(id),
+            GeometryError::CorruptHandle(id) => QueryError::CorruptHandle(id),
+            GeometryError::ContractViolation { detail } => QueryError::ContractViolation { detail },
+            GeometryError::KernelFailure { op, detail } => QueryError::KernelFailure { op, detail },
             other => QueryError::QueryFailed(other.into_failure_text()),
         }
     }
@@ -198,6 +300,13 @@ impl From<GeometryError> for ExportError {
     fn from(e: GeometryError) -> Self {
         match e {
             GeometryError::InvalidReference(id) => ExportError::InvalidHandle(id),
+            GeometryError::CorruptHandle(id) => ExportError::CorruptHandle(id),
+            GeometryError::ContractViolation { detail } => {
+                ExportError::ContractViolation { detail }
+            }
+            GeometryError::KernelFailure { op, detail } => {
+                ExportError::KernelFailure { op, detail }
+            }
             other => ExportError::FormatError(other.into_failure_text()),
         }
     }
@@ -207,6 +316,9 @@ impl From<GeometryError> for TessError {
     fn from(e: GeometryError) -> Self {
         match e {
             GeometryError::InvalidReference(id) => TessError::InvalidHandle(id),
+            GeometryError::CorruptHandle(id) => TessError::CorruptHandle(id),
+            GeometryError::ContractViolation { detail } => TessError::ContractViolation { detail },
+            GeometryError::KernelFailure { op, detail } => TessError::KernelFailure { op, detail },
             other => TessError::TessellationFailed(other.into_failure_text()),
         }
     }
