@@ -110,6 +110,7 @@ pub use geometry::{
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
+    UnresolvableSelectors,
 };
 pub use kernel_validation::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
