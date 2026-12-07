@@ -8,7 +8,11 @@
 //! A function parameter keeps the origin of the argument it was bound to,
 //! and a `let` local of a function body the origin of its binding: the walk
 //! notes each read of a binder, and a parameter's or local's read brings its
-//! origin along. A lambda's and a quantifier's binders carry none.
+//! origin along. A lambda's and a quantifier's binders carry none, and
+//! neither do a lambda's captures: a binder's origin is looked up in the
+//! function frame innermost when the read runs, so a captured read brings
+//! the origin the applying function's frame holds for that id, if any
+//! (PRD 5.5, "Argument origins"; section 16 keeps the lambda's case open).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
