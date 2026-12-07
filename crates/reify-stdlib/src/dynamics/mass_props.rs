@@ -119,8 +119,10 @@ impl MassProperties {
             .map(|((mass, com), inertia)| Self { mass, com, inertia }))
     }
 
-    /// Read a 3×3 inertia — a `Value::Matrix`, or a `Value::List` of
-    /// `List`/`Vector` rows — of MOMENT_OF_INERTIA cells or bare numbers.
+    /// Read a 3×3 inertia — a `Value::Matrix`, a `Value::List` of
+    /// `List`/`Vector` rows, or the nested `Value::Tensor` that
+    /// `matrix([[…]])` / `diag([…])` build — of MOMENT_OF_INERTIA cells or
+    /// bare numbers.
     /// `Ok(None)` unless the value is exactly 3×3 with every cell resolved;
     /// `Err` on the first refused cell.
     pub fn read_inertia(v: &Value) -> Result<Option<[[f64; 3]; 3]>, ArgRejection> {
@@ -167,8 +169,10 @@ fn fields(v: &Value) -> Option<[&Value; 3]> {
     ])
 }
 
-/// The three rows of a 3×3 `Value::Matrix` (or nested `Value::List` of
-/// `List`/`Vector` rows), or `None` unless the value is exactly 3×3.
+/// The three rows of a 3×3 `Value::Matrix`, or of a nested `Value::List` /
+/// `Value::Tensor` of `List`/`Vector`/`Tensor` rows (the nested `Tensor` is
+/// what `matrix([[…]])` and `diag([…])` build), or `None` unless the value is
+/// exactly 3×3.
 fn matrix3_rows(v: &Value) -> Option<[&[Value]; 3]> {
     fn row(cells: &[Value]) -> Option<&[Value]> {
         (cells.len() == 3).then_some(cells)
@@ -177,10 +181,10 @@ fn matrix3_rows(v: &Value) -> Option<[&[Value]; 3]> {
         Value::Matrix(rows) if rows.len() == 3 => {
             Some([row(&rows[0])?, row(&rows[1])?, row(&rows[2])?])
         }
-        Value::List(outer) if outer.len() == 3 => {
+        Value::List(outer) | Value::Tensor(outer) if outer.len() == 3 => {
             fn nested(r: &Value) -> Option<&[Value]> {
                 match r {
-                    Value::List(cells) | Value::Vector(cells) => row(cells),
+                    Value::List(cells) | Value::Vector(cells) | Value::Tensor(cells) => row(cells),
                     _ => None,
                 }
             }
