@@ -210,6 +210,16 @@ impl DimensionVector {
     pub const ABSORBED_DOSE: DimensionVector = DimensionVector::from_exps(&[(0, 2), (2, -2)]);
     /// Angular velocity: rad·s⁻¹
     pub const ANGULAR_VELOCITY: DimensionVector = DimensionVector::from_exps(&[(2, -1), (7, 1)]);
+    /// Angular acceleration: rad·s⁻²
+    ///
+    /// The rate of [`ANGULAR_VELOCITY`](Self::ANGULAR_VELOCITY): the vector
+    /// stdlib `Rate<AngularVelocity>` already composes, named here. Under the
+    /// rad⁻² [`MOMENT_OF_INERTIA`](Self::MOMENT_OF_INERTIA) it is τ/I, so
+    /// τ = I·α closes on [`TORQUE`](Self::TORQUE) (pinned by the identity tests
+    /// below). Angular momentum L = I·ω is deliberately left unnamed
+    /// (docs/prds/v0_6/angle-dimension-completion.md D3/§11, task #6182).
+    pub const ANGULAR_ACCELERATION: DimensionVector =
+        DimensionVector::from_exps(&[(2, -2), (7, 1)]);
     /// Dynamic viscosity: kg·m⁻¹·s⁻¹
     pub const DYNAMIC_VISCOSITY: DimensionVector =
         DimensionVector::from_exps(&[(0, -1), (1, 1), (2, -1)]);
@@ -755,6 +765,9 @@ pub static NAMED_DIMENSIONS: &[(DimensionVector, &str)] = &[
     // Stiffness alias precedent (task 3603 / GHR-α convention).
     (DimensionVector::IMPULSE, "Impulse"),
     (DimensionVector::IMPULSE, "Momentum"),
+    // Task #6182 / angle-dimension-completion δ. Sole holder of rad·s⁻², so the
+    // position is not load-bearing.
+    (DimensionVector::ANGULAR_ACCELERATION, "AngularAcceleration"),
 ];
 
 /// SI base-unit symbol for each slot of a [`DimensionVector`], in slot order.
@@ -1584,13 +1597,11 @@ mod tests {
     }
 
     /// τ = I·α — moment of inertia times an angular acceleration must be a
-    /// TORQUE (N·m/rad). α = rad·s⁻², written ω/t: no ANGULAR_ACCELERATION
-    /// const exists. Task #5825, ruled by Leo 2026-07-30.
+    /// TORQUE (N·m/rad). Task #5825, ruled by Leo 2026-07-30.
     #[test]
     fn moment_of_inertia_closes_the_torque_identity() {
-        let angular_acceleration = DimensionVector::ANGULAR_VELOCITY.div(&DimensionVector::TIME);
         assert_eq!(
-            DimensionVector::MOMENT_OF_INERTIA.mul(&angular_acceleration),
+            DimensionVector::MOMENT_OF_INERTIA.mul(&DimensionVector::ANGULAR_ACCELERATION),
             DimensionVector::TORQUE,
             "τ = I·α must close: MomentOfInertia · AngularAcceleration should be Torque \
              (kg·m²/rad² · rad·s⁻² = N·m/rad). Task #5825, ruled 2026-07-30."
@@ -1614,6 +1625,63 @@ mod tests {
             mass_second_moment,
             "the named rotational inertia carries rad⁻² and must not collapse onto \
              the kernel's kg·m². Task #5825, ruled 2026-07-30."
+        );
+    }
+
+    // ─── Task #6182 (angle-dimension-completion δ): ANGULAR_ACCELERATION ───────
+
+    #[test]
+    fn angular_acceleration_has_rad_per_s_squared_exponents() {
+        let alpha = DimensionVector::ANGULAR_ACCELERATION;
+        assert_eq!(alpha, DimensionVector::from_exps(&[(2, -2), (7, 1)]));
+        assert_eq!(alpha.canonical_name(), Some("AngularAcceleration"));
+    }
+
+    /// α = dω/dt — the vector stdlib `Rate<AngularVelocity>` composes, so such
+    /// values carry the name.
+    #[test]
+    fn angular_acceleration_is_the_rate_of_angular_velocity() {
+        assert_eq!(
+            DimensionVector::ANGULAR_ACCELERATION,
+            DimensionVector::ANGULAR_VELOCITY.div(&DimensionVector::TIME),
+            "α = dω/dt: AngularVelocity / Time should be AngularAcceleration (rad·s⁻²)"
+        );
+    }
+
+    /// α = τ/I — closes only under the rad⁻² MOMENT_OF_INERTIA (#5844).
+    #[test]
+    fn angular_acceleration_is_torque_per_moment_of_inertia() {
+        assert_eq!(
+            DimensionVector::TORQUE.div(&DimensionVector::MOMENT_OF_INERTIA),
+            DimensionVector::ANGULAR_ACCELERATION,
+            "α = τ/I: Torque / MomentOfInertia should be AngularAcceleration \
+             (N·m/rad ÷ kg·m²/rad² = rad·s⁻²)"
+        );
+    }
+
+    #[test]
+    fn angular_acceleration_is_distinct_from_linear_acceleration() {
+        // ACCELERATION is m·s⁻²; ANGULAR_ACCELERATION is rad·s⁻².
+        assert_ne!(
+            DimensionVector::ANGULAR_ACCELERATION,
+            DimensionVector::ACCELERATION
+        );
+    }
+
+    /// The name→dim direction `resolve_dimension_type` scans. Row position is
+    /// not asserted: no other named row shares rad·s⁻².
+    #[test]
+    fn angular_acceleration_name_resolves_via_forward_lookup() {
+        let rows: Vec<&DimensionVector> = super::NAMED_DIMENSIONS
+            .iter()
+            .filter(|(_, name)| *name == "AngularAcceleration")
+            .map(|(dim, _)| dim)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![&DimensionVector::ANGULAR_ACCELERATION],
+            "NAMED_DIMENSIONS should contain exactly one \"AngularAcceleration\" row, \
+             mapping to ANGULAR_ACCELERATION"
         );
     }
 
