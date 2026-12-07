@@ -311,6 +311,8 @@ mod tests {
 
     use crate::Engine;
     use crate::cache::{CachedResult, NodeCache, NodeId};
+    use crate::compute_targets::elastic_result::build_elastic_result;
+    use crate::compute_targets::elastic_static::elastic_result_parts_from_persisted;
     use crate::deps::DependencyTrace;
     use crate::engine_compute::{ComputeOutcome, RealizationReadHandle};
     use crate::graph::CancellationHandle;
@@ -1304,11 +1306,10 @@ mod tests {
             .with_candidates(["tet", "hex"])
     }
 
-    /// A `solver::elastic_static` result `Value` in the shape the bridge's
-    /// `elastic_result_from_value` reader expects.
+    /// A `solver::elastic_static` result `Value` as the builder writes it.
     fn elastic_static_cache_value() -> Value {
-        crate::compute_targets::elastic_static::value_from_elastic_result(&minimal_elastic_result(
-            42.0,
+        build_elastic_result(&elastic_result_parts_from_persisted(
+            &minimal_elastic_result(42.0),
         ))
     }
 
@@ -1795,9 +1796,9 @@ mod tests {
         // an empty list rather than a decode failure.
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0003_7245_0003_7245_0003_7245_0003_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(7.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),
@@ -1853,9 +1854,9 @@ mod tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0004_7245_0004_7245_0004_7245_0004_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(13.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),

@@ -220,10 +220,7 @@ pub(crate) fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
         ConvergenceStatus::Converged { final_indicator } => Value::Enum {
             type_name: "ConvergenceStatus".to_string(),
             variant: "Converged".to_string(),
-            payload: vec![(
-                "final_indicator".to_string(),
-                Value::Real(*final_indicator),
-            )],
+            payload: vec![("final_indicator".to_string(), Value::Real(*final_indicator))],
         },
         ConvergenceStatus::NotConverged { reason } => Value::Enum {
             type_name: "ConvergenceStatus".to_string(),

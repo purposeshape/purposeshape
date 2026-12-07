@@ -200,14 +200,14 @@ use reify_ir::{
     VolumeMesh,
 };
 
-use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
 use super::elastic_result::{convergence_status_to_value, value_to_convergence_status};
+use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement,
-    CgIterationControl, CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus,
-    DORFLER_THETA, DirichletBc, DiscreteCellField, ElementOrder, FaceOrder, GradientElement,
-    GridSpec, IsotropicElastic, OrthotropicMaterial, RefinementBudget, ScalarElement,
-    StressElement, TransverseIsotropicMaterial, apply_body_force, apply_dirichlet_row_elimination,
+    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, CgIterationControl,
+    CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus, DORFLER_THETA, DirichletBc,
+    DiscreteCellField, ElementOrder, FaceOrder, GradientElement, GridSpec, IsotropicElastic,
+    OrthotropicMaterial, RefinementBudget, ScalarElement, StressElement,
+    TransverseIsotropicMaterial, apply_body_force, apply_dirichlet_row_elimination,
     apply_patch_resultant, apply_traction_load, assemble_global_stiffness, compute_zz_indicator,
     curl_from_gradient, element_gradient_p1, element_stiffness, element_stiffness_p1_with_field,
     element_stress_p1, free_faces_within, recover_nodal_gradient_p1, recover_nodal_scalar_p1,
@@ -5111,6 +5111,9 @@ fn aposteriori_adaptive_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compute_targets::elastic_result::{
+        AposterioriParts, ElasticResultParts, build_elastic_result, elastic_result_from_value,
+    };
     use reify_solver_elastic::{
         AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
         OrthotropicMaterial, RefinementBudget, run_adaptive_refinement,
@@ -5910,7 +5913,7 @@ mod tests {
     /// - `per_element.len()` == the solve's tet count.
     /// - `n_dofs` == `3 * n_nodes`.
     /// - the problem records `last_global_indicator` == the returned
-    ///   `relative_error` (threaded into `aposteriori_adaptive_fields` even
+    ///   `relative_error` (threaded into the tet arm's `AposterioriParts` even
     ///   on a budget-capped `NotConverged` outcome — see step-7/8).
     ///
     /// RED: `CantileverAdaptiveProblem` does not exist yet → compile-fail
@@ -7362,122 +7365,6 @@ mod tests {
             diagnostic.message.contains("#5800"),
             "the message cites the owner: {:?}",
             diagnostic.message
-        );
-    }
-
-    /// step-7 RED (task 4910; supersedes task 4902's version of this test):
-    /// `aposteriori_adaptive_fields` threads the REAL `ConvergenceStatus`
-    /// (via `convergence_status_to_value`), a populated
-    /// `global_relative_energy_error`, AND (as of task 4910) an opaque
-    /// caller-supplied `error_indicator` `Value` — the function is a pure
-    /// 3-argument passthrough/wrapper, not a hardcoder of `error_indicator`.
-    /// The field-NAME set must exactly match
-    /// `aposteriori_nonadaptive_default_fields` (`convergence_status`,
-    /// `error_indicator`, `global_relative_energy_error`) so the tet-site
-    /// `.chain` merge stays field-for-field consistent between the adaptive
-    /// and non-adaptive branches.
-    ///
-    /// RED: `aposteriori_adaptive_fields` is currently 2-arg → compile-fail.
-    #[test]
-    fn aposteriori_adaptive_fields_thread_status_and_global_error() {
-        use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
-
-        // A placeholder `Some`-wrapped `Value::Field` — shaped like the real
-        // `error_indicator` field (Point3<Length> -> Pressure, Sampled) but
-        // with a distinguishing `tag` in its SampledField data so distinct
-        // calls are distinguishable by `assert_eq!`.
-        fn placeholder_error_indicator(tag: f64) -> Value {
-            Value::Option(Some(Box::new(Value::Field {
-                domain_type: reify_core::Type::point3(reify_core::Type::length()),
-                codomain_type: reify_core::Type::Scalar {
-                    dimension: DimensionVector::PRESSURE,
-                },
-                source: FieldSourceKind::Sampled,
-                lambda: Arc::new(Value::SampledField(SampledField {
-                    name: "error_indicator".to_string(),
-                    kind: SampledGridKind::Regular1D,
-                    bounds_min: vec![0.0],
-                    bounds_max: vec![1.0],
-                    spacing: vec![1.0],
-                    axis_grids: vec![vec![0.0, 1.0]],
-                    interpolation: InterpolationKind::Linear,
-                    data: vec![tag],
-                    oob_emitted: AtomicBool::new(false),
-                })),
-            })))
-        }
-
-        // Converged: convergence_status must thread the REAL final_indicator
-        // (not the trivial 0.0 non-adaptive constant), global_relative_energy_error
-        // must carry the same numeric value, and error_indicator must thread
-        // the passed placeholder Value verbatim.
-        let converged = ConvergenceStatus::Converged { final_indicator: 0.083 };
-        let converged_error_indicator = placeholder_error_indicator(100.0);
-        let converged_fields: std::collections::HashMap<String, Value> =
-            aposteriori_adaptive_fields(&converged, 0.083, converged_error_indicator.clone())
-                .into_iter()
-                .collect();
-        assert_eq!(
-            converged_fields.get("convergence_status"),
-            Some(&convergence_status_to_value(&converged)),
-            "convergence_status must thread the real ConvergenceStatus via convergence_status_to_value"
-        );
-        assert_eq!(
-            converged_fields.get("error_indicator"),
-            Some(&converged_error_indicator),
-            "error_indicator must thread the caller-supplied Value verbatim (task 4910)"
-        );
-        assert_eq!(
-            converged_fields.get("global_relative_energy_error"),
-            Some(&Value::Option(Some(Box::new(Value::Real(0.083))))),
-            "global_relative_energy_error must be populated with the real global error"
-        );
-
-        // NotConverged: same three-field shape, with the nested BudgetReason
-        // threaded through convergence_status, and DISTINCT global_error /
-        // error_indicator values (proves the fn threads all three arguments
-        // rather than hardcoding any of them).
-        let not_converged = ConvergenceStatus::NotConverged { reason: BudgetReason::MaxIterations };
-        let not_converged_error_indicator = placeholder_error_indicator(271.0);
-        let not_converged_fields: std::collections::HashMap<String, Value> =
-            aposteriori_adaptive_fields(&not_converged, 0.271, not_converged_error_indicator.clone())
-                .into_iter()
-                .collect();
-        assert_eq!(
-            not_converged_fields.get("convergence_status"),
-            Some(&convergence_status_to_value(&not_converged)),
-            "convergence_status must thread the real ConvergenceStatus via convergence_status_to_value"
-        );
-        assert_eq!(
-            not_converged_fields.get("error_indicator"),
-            Some(&not_converged_error_indicator),
-            "error_indicator must thread the caller-supplied Value verbatim (task 4910)"
-        );
-        assert_ne!(
-            converged_error_indicator, not_converged_error_indicator,
-            "sanity: the two placeholder error_indicator values must be distinct"
-        );
-        assert_eq!(
-            not_converged_fields.get("global_relative_energy_error"),
-            Some(&Value::Option(Some(Box::new(Value::Real(0.271))))),
-            "global_relative_energy_error must be populated with the real global error"
-        );
-
-        // Field-NAME set must exactly match aposteriori_nonadaptive_default_fields
-        // so the tet-site `.chain` merge is field-for-field consistent between
-        // the adaptive and non-adaptive branches.
-        let adaptive_names: std::collections::HashSet<String> =
-            converged_fields.keys().cloned().collect();
-        let nonadaptive_names: std::collections::HashSet<String> =
-            aposteriori_nonadaptive_default_fields()
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-        assert_eq!(
-            adaptive_names, nonadaptive_names,
-            "aposteriori_adaptive_fields must produce exactly the same field-name set as \
-             aposteriori_nonadaptive_default_fields (convergence_status, error_indicator, \
-             global_relative_energy_error)"
         );
     }
 
@@ -9459,54 +9346,23 @@ mod tests {
         );
     }
 
-    // ── step-3 RED (task #3428): Value<->ElasticResult bridge round-trip ────────
+    // ── Persistent-cache bridge round trip (tasks #3428, #8690) ────────────────
     //
-    // These tests will fail to compile until step-4 adds:
-    //   - `pub(crate) fn elastic_result_from_value(v: &Value) -> Option<ElasticResult>`
-    //   - `pub(crate) fn value_from_elastic_result(er: &ElasticResult) -> Value`
-    // and extends ElasticResult with grid + divergence/gradient/curl fields.
-    //
-    // Hash-identity requirement: `value_from_elastic_result(elastic_result_from_value(v))` must
-    // produce a Value whose content_hash() == v.content_hash().  This pins that ALL 5
+    // Hash-identity requirement: a trampoline output decoded to parts, persisted,
+    // rehydrated and rebuilt has the output's content_hash(). This pins that ALL 5
     // resampled Regular3D channels (displacement/stress/divergence/gradient/curl) plus the
     // grid spec, scalars, bools, int, frame, and shell_channels are faithfully round-tripped.
 
-    /// step-11 (a-posteriori): the shared `aposteriori_nonadaptive_default_fields`
-    /// helper yields the trivial non-adaptive a-posteriori field set —
-    /// `convergence_status = Converged { final_indicator: 0.0 }` and `none` for
-    /// both optional estimate fields — mirroring the `.ri` ElasticResult defaults
-    /// (stdlib/solver_elastic.ri). RED: the helper does not exist yet
-    /// (compile error until step-12 adds it).
-    #[test]
-    fn aposteriori_nonadaptive_default_fields_are_trivial_converged_and_none() {
-        let fields: std::collections::HashMap<String, Value> =
-            aposteriori_nonadaptive_default_fields().into_iter().collect();
-
-        assert_eq!(
-            fields.get("convergence_status"),
-            Some(&Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "Converged".to_string(),
-                payload: vec![("final_indicator".to_string(), Value::Real(0.0))],
-            }),
-            "convergence_status must be the trivial Converged {{ final_indicator: 0.0 }}"
-        );
-        assert_eq!(
-            fields.get("error_indicator"),
-            Some(&Value::Option(None)),
-            "error_indicator must be none for a non-adaptive solve"
-        );
-        assert_eq!(
-            fields.get("global_relative_energy_error"),
-            Some(&Value::Option(None)),
-            "global_relative_energy_error must be none for a non-adaptive solve"
-        );
+    /// `parts` through the persistent cache's bridge: persisted, rehydrated and
+    /// rebuilt.
+    fn cache_bridge_round_trip(parts: &ElasticResultParts) -> Value {
+        build_elastic_result(&elastic_result_parts_from_persisted(
+            &persisted_elastic_result(parts),
+        ))
     }
 
-    /// Tet-path round-trip: `value_from_elastic_result(elastic_result_from_value(v))`
-    /// must reconstruct a Value with the SAME content_hash as the trampoline output.
-    ///
-    /// RED: `elastic_result_from_value` and `value_from_elastic_result` do not exist yet.
+    /// Tet-path round-trip: the trampoline output is the builder's own value, and
+    /// the cache bridge reconstructs it with the SAME content_hash.
     #[test]
     fn elastic_result_value_bridge_tet_path_round_trips_hash_identically() {
         // Tet-route fixture: 0.1m cube, shell_force=Off, nx=6 implicit.
@@ -9527,10 +9383,8 @@ mod tests {
             other => panic!("expected Completed, got {other:?}"),
         };
 
-        // step-11 wiring: the engine-built tet ElasticResult must carry the
-        // trivial non-adaptive a-posteriori fields (from the shared
-        // `aposteriori_nonadaptive_default_fields` helper merged at the tet
-        // construction site).
+        // The tet arm's non-adaptive solve writes the trivial a-posteriori
+        // fields (`AposterioriParts::single_shot`).
         let Value::StructureInstance(data) = &result else {
             panic!("trampoline result must be a StructureInstance");
         };
@@ -9554,27 +9408,26 @@ mod tests {
             "tet ElasticResult global_relative_energy_error must be none (non-adaptive solve)"
         );
 
-        // Bridge: Value -> ElasticResult -> Value.
-        // `elastic_result_from_value` and `value_from_elastic_result` are added in step-4.
-        let er = elastic_result_from_value(&result)
-            .expect("elastic_result_from_value must succeed on a valid ElasticResult Value");
-        let reconstructed = value_from_elastic_result(&er);
+        let parts = elastic_result_from_value(&result)
+            .expect("the tet arm writes an ElasticResult the builder's inverse decodes");
+        assert_eq!(
+            build_elastic_result(&parts),
+            result,
+            "the tet arm's ElasticResult is build_elastic_result of its own parts"
+        );
 
         // Hash-identity: the reconstructed Value must produce the same content_hash
         // as the original.  Pins that all 5 channels + grid + scalars are faithfully
         // round-tripped without data loss or shape drift.
         assert_eq!(
             result.content_hash(),
-            reconstructed.content_hash(),
-            "value_from_elastic_result(elastic_result_from_value(v)) must be hash-identical to v \
-             (tet path)"
+            cache_bridge_round_trip(&parts).content_hash(),
+            "the cache bridge must reconstruct the tet arm's ElasticResult hash-identically"
         );
     }
 
     /// Shell-path round-trip: the same hash-identity guarantee must hold on the
     /// shell route where `shell_channels` is a real ShellStress StructureInstance.
-    ///
-    /// RED: same as above — bridge functions do not exist yet.
     #[test]
     fn elastic_result_value_bridge_shell_path_round_trips_hash_identically() {
         // Shell-route fixture: thin 50mm × 10mm × 1mm flexure, shell_force=On.
@@ -9595,36 +9448,28 @@ mod tests {
             other => panic!("expected Completed, got {other:?}"),
         };
 
-        let er = elastic_result_from_value(&result)
-            .expect("elastic_result_from_value must succeed on the shell route too");
-        let reconstructed = value_from_elastic_result(&er);
+        let parts = elastic_result_from_value(&result)
+            .expect("the shell arm writes an ElasticResult the builder's inverse decodes");
 
         assert_eq!(
             result.content_hash(),
-            reconstructed.content_hash(),
-            "value_from_elastic_result(elastic_result_from_value(v)) must be hash-identical to v \
-             (shell path)"
+            cache_bridge_round_trip(&parts).content_hash(),
+            "the cache bridge must reconstruct the shell arm's ElasticResult hash-identically"
         );
     }
 
-    /// step-3 RED (task #4942): adaptive-path Value<->ElasticResult bridge
-    /// round-trip, exercising the FULL cache path (not just the in-memory
-    /// bridge): `elastic_result_from_value(v)` -> `serialize_to_writer` ->
-    /// `deserialize_from_reader` -> `value_from_elastic_result`, asserting the
-    /// reconstructed Value hashes IDENTICALLY to the hand-built input.
+    /// Adaptive-path bridge round-trip (task #4942), exercising the FULL cache
+    /// path (not just the in-memory bridge): decoded parts ->
+    /// `persisted_elastic_result` -> `serialize_to_writer` ->
+    /// `deserialize_from_reader` -> `elastic_result_parts_from_persisted` ->
+    /// `build_elastic_result`, asserting the reconstructed Value hashes
+    /// IDENTICALLY to the input.
     ///
     /// Unlike the tet/shell path tests above (which drive the real
-    /// trampoline), this test hand-builds an `ElasticResult`-typed Value
-    /// carrying the ADAPTIVE a-posteriori triple directly, on the SAME
-    /// Regular3D grid as every other channel — isolating the bridge/serde
-    /// contract from the adaptive solver itself.
-    ///
-    /// RED: `elastic_result_from_value` currently discards the parsed triple
-    /// (`aposteriori: None` per step-2), and `value_from_elastic_result`
-    /// unconditionally emits `aposteriori_nonadaptive_default_fields()` —
-    /// degrading NotConverged/Some(error_indicator)/Some(global_error) to
-    /// Converged{0.0}/None/None, so the reconstructed hash differs from the
-    /// input's until step-4 threads the three fields through both directions.
+    /// trampoline), this test builds an `ElasticResult` carrying the ADAPTIVE
+    /// a-posteriori triple directly, on the SAME Regular3D grid as every other
+    /// channel — isolating the bridge/serde contract from the adaptive solver
+    /// itself.
     #[test]
     fn elastic_result_value_bridge_adaptive_path_round_trips_hash_identically() {
         use reify_core::persistent_cache::PersistentlyCacheable;
@@ -9669,83 +9514,46 @@ mod tests {
         };
         let global_error = 0.031415926_f64;
         let error_indicator_sf = make_sf("error_indicator", 1, 600.0);
-        let aposteriori_fields = aposteriori_adaptive_fields(
-            &status,
-            global_error,
-            Value::Option(Some(Box::new(super::super::sampled_error_indicator_field(
-                error_indicator_sf,
-            )))),
-        );
 
-        let fields: PersistentMap<String, Value> = [
-            (
-                "displacement".to_string(),
-                super::super::sampled_disp_field(make_sf("displacement", 3, 100.0)),
-            ),
-            (
-                "stress".to_string(),
-                super::super::sampled_stress_field(make_sf("stress", 9, 200.0)),
-            ),
-            ("frame".to_string(), Value::Undef),
-            ("shell_channels".to_string(), Value::Undef),
-            (
-                "divergence".to_string(),
-                super::super::sampled_divergence_field(make_sf("divergence", 1, 300.0)),
-            ),
-            (
-                "gradient".to_string(),
-                super::super::sampled_gradient_field(make_sf("gradient", 9, 400.0)),
-            ),
-            (
-                "curl".to_string(),
-                super::super::sampled_curl_field(make_sf("curl", 3, 500.0)),
-            ),
+        let input = build_elastic_result(&ElasticResultParts {
+            displacement: super::super::sampled_disp_field(make_sf("displacement", 3, 100.0)),
+            stress: super::super::sampled_stress_field(make_sf("stress", 9, 200.0)),
+            divergence: super::super::sampled_divergence_field(make_sf("divergence", 1, 300.0)),
+            gradient: super::super::sampled_gradient_field(make_sf("gradient", 9, 400.0)),
+            curl: super::super::sampled_curl_field(make_sf("curl", 3, 500.0)),
             // ruling #6164: the live tet path emits a `rotation` channel derived
             // from the curl SampledField (= curl/2), so the round-trip fixture
             // must carry it too — it models what production actually produces.
             //
             // NOTE this makes the round trip a second, stronger guard on the
-            // derive: `elastic_result_from_value` deliberately does NOT extract
+            // derive: `persisted_elastic_result` deliberately does NOT extract
             // rotation (rotation is never persisted), so hash identity holds
-            // ONLY IF `value_from_elastic_result` re-derives byte-for-byte the
-            // same field from the curl slab. If the derive ever drifted between
-            // the live and cache paths, this test would red.
-            (
-                "rotation".to_string(),
-                super::super::sampled_rotation_field(super::super::rotation_sf_from_curl(
-                    &make_sf("curl", 3, 500.0),
-                )),
-            ),
+            // ONLY IF `elastic_result_parts_from_persisted` re-derives
+            // byte-for-byte the same field from the curl slab. If the derive ever
+            // drifted between the live and cache paths, this test would red.
+            rotation: super::super::sampled_rotation_field(super::super::rotation_sf_from_curl(
+                &make_sf("curl", 3, 500.0),
+            )),
             // task #6183 σ: like rotation, shear_angles is not persisted, so hash
             // identity holds only if the cache path re-derives it byte-for-byte.
-            (
-                "shear_angles".to_string(),
-                super::super::sampled_shear_angles_field(
-                    super::super::shear_angles_sf_from_gradient(&make_sf("gradient", 9, 400.0))
-                        .expect("stride-9 gradient fixture"),
-                ),
+            shear_angles: super::super::sampled_shear_angles_field(
+                super::super::shear_angles_sf_from_gradient(&make_sf("gradient", 9, 400.0))
+                    .expect("stride-9 gradient fixture"),
             ),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 1.23e8,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(false)),
-            ("iterations".to_string(), Value::Int(17)),
-            ("warm_started".to_string(), Value::Bool(false)),
-        ]
-        .into_iter()
-        .chain(aposteriori_fields)
-        .collect();
-
-        let input = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields,
-        }));
+            frame: Value::Undef,
+            shell_channels: Value::Undef,
+            max_von_mises: 1.23e8,
+            converged: false,
+            iterations: 17,
+            warm_started: false,
+            aposteriori: AposterioriParts {
+                convergence_status: status,
+                error_indicator: Some(super::super::sampled_error_indicator_field(
+                    error_indicator_sf,
+                )),
+                global_relative_energy_error: Some(global_error),
+            },
+        });
 
         // Fixture sanity: confirm the triple really is the ADAPTIVE
         // configuration (NotConverged + Some + Some), not the non-adaptive
@@ -9775,42 +9583,37 @@ mod tests {
             "fixture sanity: global_relative_energy_error must be Some(..)"
         );
 
-        // Full cache path: Value -> ElasticResult -> bytes -> ElasticResult -> Value.
-        let er = elastic_result_from_value(&input).expect(
-            "elastic_result_from_value must succeed on a valid adaptive ElasticResult Value",
-        );
+        // Full cache path: Value -> parts -> ElasticResult -> bytes ->
+        // ElasticResult -> parts -> Value.
+        let parts = elastic_result_from_value(&input)
+            .expect("an adaptive ElasticResult the builder wrote decodes");
         let mut buf: Vec<u8> = Vec::new();
-        er.serialize_to_writer(&mut buf)
+        persisted_elastic_result(&parts)
+            .serialize_to_writer(&mut buf)
             .expect("serialize_to_writer must succeed");
         let round_tripped = ElasticResult::deserialize_from_reader(&mut &buf[..])
             .expect("deserialize_from_reader must succeed");
-        let reconstructed = value_from_elastic_result(&round_tripped);
+        let reconstructed =
+            build_elastic_result(&elastic_result_parts_from_persisted(&round_tripped));
 
         assert_eq!(
             input.content_hash(),
             reconstructed.content_hash(),
-            "value_from_elastic_result(deserialize(serialize(elastic_result_from_value(v)))) must \
-             be hash-identical to v (adaptive path: NotConverged + Some(error_indicator) + \
-             Some(global_relative_energy_error))"
+            "the full cache path must reconstruct an adaptive ElasticResult hash-identically \
+             (NotConverged + Some(error_indicator) + Some(global_relative_energy_error))"
         );
     }
 
-    /// elastic_result_from_value returns None for non-ElasticResult Values.
-    ///
-    /// RED: function does not exist yet.
+    /// D3: the persistent cache does not store `warm_started`, so a replayed
+    /// result reports a cold start.
     #[test]
-    fn elastic_result_from_value_returns_none_for_non_elastic_result() {
+    fn elastic_result_parts_from_persisted_reports_a_cold_start() {
+        let warm = ElasticResultParts {
+            warm_started: true,
+            ..ElasticResultParts::single_shot(Value::Undef, Value::Undef, 0.0, true, 3)
+        };
         assert!(
-            elastic_result_from_value(&Value::Undef).is_none(),
-            "Undef must yield None"
-        );
-        assert!(
-            elastic_result_from_value(&Value::Bool(true)).is_none(),
-            "Bool must yield None"
-        );
-        assert!(
-            elastic_result_from_value(&Value::Int(42)).is_none(),
-            "Int must yield None"
+            !elastic_result_parts_from_persisted(&persisted_elastic_result(&warm)).warm_started
         );
     }
 
@@ -14044,8 +13847,8 @@ mod tests {
 
     /// (c) CACHE-RECONSTRUCTION path — THE LOAD-BEARING ONE.
     ///
-    /// `value_from_elastic_result` rebuilds an `ElasticResult` `Value` from the
-    /// persisted compute-contract record. That record carries a `curl` slab and
+    /// `elastic_result_parts_from_persisted` rebuilds an `ElasticResult`'s parts
+    /// from the persisted compute-contract record. That record carries a `curl` slab and
     /// no rotation slab (rotation is never persisted; see
     /// `rotation_sf_from_curl`).
     ///
@@ -14080,9 +13883,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let curl_sf = expect_sampled_field(
@@ -14216,7 +14019,7 @@ mod tests {
     }
 
     /// (c) CACHE-RECONSTRUCTION path: a persisted record carries a `gradient`
-    /// slab and no shear slab, so `value_from_elastic_result` must derive
+    /// slab and no shear slab, so `elastic_result_parts_from_persisted` must derive
     /// `shear_angles` bit-identically to the live tet path's derive.
     #[test]
     fn shear_angles_channel_cache_reconstruction_derives_from_gradient_slab() {
@@ -14245,9 +14048,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let grad_sf = expect_sampled_field(
@@ -14306,9 +14109,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let grad_sf = expect_sampled_field(
