@@ -1232,3 +1232,127 @@ structure S {
         "a cursor off any identifier must return None"
     );
 }
+
+// --- task #9324 step-4: a derived sub's expressions are uses, and its body is
+// a child scope ---
+
+/// Parse a derived-sub fixture, asserting it parses clean and that
+/// `sub unit_b` lowered a derivation, so no assertion on it passes vacuously.
+fn parse_derived_fixture(source: &str) -> ParsedModule {
+    let parsed = reify_syntax::parse(source, ModulePath::single("derived"));
+    assert!(
+        parsed.errors.is_empty(),
+        "derived-sub fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    assert!(
+        find_sub(&parsed, "unit_b").derivation.is_some(),
+        "fixture must lower a derivation"
+    );
+    parsed
+}
+
+#[test]
+fn collect_references_reaches_derived_override_value_and_guard() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    param z0: Length = 1mm
+    param hinged: Bool = true
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        z = z0 where hinged
+    }
+}";
+    let parsed = parse_derived_fixture(source);
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert!(
+        derivation.param_overrides[0].guard.is_some(),
+        "fixture must lower the override's `where` guard"
+    );
+
+    let z0 = occurrences(source, "z0");
+    assert_eq!(z0.len(), 2, "param decl + the override value");
+    assert_sole_use_reachable(source, &parsed, "z0", RefSymbolKind::Param, z0[0], z0[1]);
+
+    let hinged = occurrences(source, "hinged");
+    assert_eq!(hinged.len(), 2, "param decl + the override guard");
+    assert_sole_use_reachable(
+        source,
+        &parsed,
+        "hinged",
+        RefSymbolKind::Param,
+        hinged[0],
+        hinged[1],
+    );
+}
+
+#[test]
+fn collect_references_reaches_derived_disposition_using_plane() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let fold_plane = plane_yz
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across fold_plane {
+        keep hub using fold_plane
+    }
+}";
+    let parsed = parse_derived_fixture(source);
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert!(
+        derivation.dispositions[0].using_plane.is_some(),
+        "fixture must lower the disposition's `using` plane"
+    );
+
+    // fp[0] = `let fold_plane` decl, fp[1] = the mirror operand,
+    // fp[2] = the `using` tail.
+    let fp = occurrences(source, "fold_plane");
+    assert_eq!(fp.len(), 3, "let decl + operand + using tail");
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, fp[0] as u32),
+        false,
+    )
+    .expect("fold_plane declaration resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Let);
+    assert_eq!(
+        refset.references,
+        vec![span_of(fp[1], "fold_plane"), span_of(fp[2], "fold_plane")],
+        "the mirror operand and the `using` tail are both uses of `let fold_plane`"
+    );
+}
+
+#[test]
+fn collect_references_reach_into_a_derived_body_which_owns_its_scope() {
+    let source = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let gap = 2mm
+    constraint gap > 0mm
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        let gap = 3mm
+        constraint gap > 1mm
+    }
+}";
+    let parsed = parse_derived_fixture(source);
+    assert_eq!(
+        find_sub(&parsed, "unit_b")
+            .derivation
+            .as_ref()
+            .unwrap()
+            .members
+            .len(),
+        2,
+        "fixture must lower the derived body's let and constraint"
+    );
+
+    // g[0] = outer decl, g[1] = outer use, g[2] = derived-body decl,
+    // g[3] = derived-body use.
+    let g = occurrences(source, "gap");
+    assert_eq!(g.len(), 4, "outer decl + use, derived-body decl + use");
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[2], g[3]);
+    assert_sole_use_reachable(source, &parsed, "gap", RefSymbolKind::Let, g[0], g[1]);
+}
