@@ -91,10 +91,13 @@ pub(crate) trait CellReader {
     /// The store as one map, for a hook whose contract takes a map ([`crate::SymbolicSelectorCtorFn`]).
     fn as_value_map(&self) -> &ValueMap;
 
-    /// Whether a read may be answered "not here yet". When it may, the walk
-    /// evaluates every operand outside an arm, so that one round asks for
-    /// every cell the expression reads.
-    fn may_answer_not_here_yet(&self) -> bool;
+    /// Whether a read may be answered "not here yet": exactly when this is
+    /// the new engine's round reader. When it may, the walk evaluates every
+    /// operand outside an arm, so that one round asks for every cell the
+    /// expression reads.
+    fn may_answer_not_here_yet(&self) -> bool {
+        self.round().is_some()
+    }
 
     /// How many reads so far were answered "not here yet".
     fn not_here_yet_count(&self) -> usize;
@@ -111,10 +114,6 @@ impl CellReader for ValueMap {
 
     fn as_value_map(&self) -> &ValueMap {
         self
-    }
-
-    fn may_answer_not_here_yet(&self) -> bool {
-        false
     }
 
     fn not_here_yet_count(&self) -> usize {
@@ -180,10 +179,6 @@ impl CellReader for RoundReader<'_> {
 
     fn as_value_map(&self) -> &ValueMap {
         &self.no_map
-    }
-
-    fn may_answer_not_here_yet(&self) -> bool {
-        true
     }
 
     fn not_here_yet_count(&self) -> usize {

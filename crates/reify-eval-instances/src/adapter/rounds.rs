@@ -18,8 +18,9 @@
 //! it is undefined, read from its origin by the class each undefined read
 //! was answered ([`super::make`]). The made value is the made instance's
 //! own value, read below the unit's node, and a failed one blocks the unit
-//! there. A make through an iteration over a set ends the rounds
-//! `made-in-set-iteration` (Q-I11, esc-11203-2), and a make through an
+//! there, unless a read of the same need failed. A make through an
+//! iteration over a set ends the rounds `made-in-set-iteration` (Q-I11,
+//! esc-11203-2), and a make through an
 //! evaluation no call site numbers ends them `no-kind-supplied`, naming it
 //! (`Unbuilt::UnnumberedMake`), each before anything is made.
 //!
@@ -144,7 +145,7 @@ impl<'u> Rounds<'u> {
             made_reads: Vec::new(),
             need: Vec::new(),
             makes: Vec::new(),
-            ended: census(&unit.tree, &unit.functions).map(Next::Unsupplied),
+            ended: census(unit).map(Next::Unsupplied),
         }
     }
 
@@ -237,8 +238,8 @@ impl<'u> Rounds<'u> {
 
     /// Takes the answers to the last need, its reads' then its made
     /// instances' values, each in need order. The first answer that is no
-    /// value ends the rounds; a made instance's at the ref its value is
-    /// read at.
+    /// value ends the rounds, so a failed read before any failed made
+    /// instance; a made instance's at the ref its value is read at.
     pub(crate) fn answer(&mut self, answers: Vec<Answered>, made: Vec<Answered>) {
         assert_eq!(
             answers.len(),
@@ -250,22 +251,6 @@ impl<'u> Rounds<'u> {
             self.makes.len(),
             "a need is answered make for make"
         );
-        for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
-            match answered {
-                Answered::Value(value, _) => {
-                    if let Some(class) = make.made_with() {
-                        self.made_with.insert(make.chain.clone(), class);
-                    }
-                    self.made.insert(make.chain, value);
-                }
-                Answered::Failed | Answered::Absent => {
-                    self.ended.get_or_insert(Next::Blocked(make.value_at()));
-                }
-                other => {
-                    panic!("a made instance's value is a value or blocks its maker, not {other:?}")
-                }
-            }
-        }
         for (needed, answered) in std::mem::take(&mut self.need).into_iter().zip(answers) {
             if !self.read.contains(&needed.at) {
                 self.read.push(needed.at.clone());
@@ -304,6 +289,22 @@ impl<'u> Rounds<'u> {
                     }
                 }
                 self.answers.insert(reference, value);
+            }
+        }
+        for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
+            match answered {
+                Answered::Value(value, _) => {
+                    if let Some(class) = make.made_with() {
+                        self.made_with.insert(make.chain.clone(), class);
+                    }
+                    self.made.insert(make.chain, value);
+                }
+                Answered::Failed | Answered::Absent => {
+                    self.ended.get_or_insert(Next::Blocked(make.value_at()));
+                }
+                other => {
+                    panic!("a made instance's value is a value or blocks its maker, not {other:?}")
+                }
             }
         }
     }
@@ -592,6 +593,26 @@ mod tests {
         match end {
             Next::Blocked(at) => assert_eq!(at, own(&["b"])),
             other => panic!("two failures block, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_read_blocks_before_a_failed_make_of_the_same_need() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def A { param w : Length = 2mm  \
+             let d = [Plate(t: 1mm), Plate(t: w)] }\n",
+        );
+        let mut rounds = Rounds::new(member_unit(&definitions, "A", "d"));
+        let Next::Need(need) = rounds.next() else {
+            panic!("the first round needs a read and a make");
+        };
+        assert_eq!(need.reads, [own(&["w"])]);
+        assert_eq!(need.makes.len(), 1, "the literal-argument call makes");
+        rounds.answer(vec![Answered::Failed], vec![Answered::Failed]);
+        match rounds.next() {
+            Next::Blocked(at) => assert_eq!(at, own(&["w"])),
+            other => panic!("the failed read blocks, not {other:?}"),
         }
     }
 
