@@ -4421,3 +4421,37 @@ fn edit_param_outer_guard_flip_deactivates_and_reactivates_nested_else() {
         .expect("edit_param(on, true) must succeed");
     assert_length_mm(&on.values, &s("ge"), 9.0);
 }
+
+fn else_if_chain_source(a: bool, b: bool) -> String {
+    format!(
+        "structure def S {{
+    param a : Bool = {a}
+    param b : Bool = {b}
+    where a {{
+        let k : Length = 1mm
+    }} else {{
+        where b {{
+            let k : Length = 2mm
+        }} else {{
+            let k : Length = 3mm
+        }}
+    }}
+}}"
+    )
+}
+
+#[test]
+fn else_if_chain_takes_nested_arm_when_outer_guard_false() {
+    for (b, mm) in [(true, 2.0), (false, 3.0)] {
+        let values = eval_source(&else_if_chain_source(false, b));
+        assert_length_mm(&values, &s("k"), mm);
+    }
+}
+
+#[test]
+fn else_if_chain_takes_first_arm_when_outer_guard_true() {
+    for b in [true, false] {
+        let values = eval_source(&else_if_chain_source(true, b));
+        assert_length_mm(&values, &s("k"), 1.0);
+    }
+}
