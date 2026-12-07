@@ -70,8 +70,8 @@ use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Type};
 use reify_ir::{
     CompiledExpr, CompiledExprKind, ComputeDispatch, ComputeDispatchFailure,
     ComputeDispatchOutcome, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
-    ConstraintResult, IndeterminateReason, RefusedOperation, Satisfaction, TransientReason,
-    Value,
+    ConstraintResult, IndeterminateReason, RefusedOperation, Satisfaction, StructuralReason,
+    TransientReason, Value,
 };
 
 /// Does any leaf operand of `expr` resolve to `Undef` in `values`?
@@ -281,9 +281,11 @@ fn value_kind_label(v: &Value) -> String {
 /// and checks whether they are satisfied (true), violated (false), or
 /// indeterminate (undef).
 ///
-/// An indeterminate verdict records the [`classify_undef`] reason; its
-/// diagnostic is an error when that reason is unexpected under INV-SF-4
-/// ([`IndeterminateReason::is_unexpected`]) and a warning otherwise.
+/// An indeterminate verdict records the Structural proof
+/// ([`StructuralReason::prove`]) when one applies, else the
+/// [`classify_undef`] reason; its diagnostic is an error when that reason is
+/// unexpected under INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a
+/// warning otherwise.
 pub struct SimpleConstraintChecker;
 
 impl ConstraintChecker for SimpleConstraintChecker {
@@ -333,12 +335,15 @@ fn check_one(
             None,
         ),
         Value::Undef => {
-            let classified = classify_undef(expr, &ctx);
-            indeterminate_result(
-                id,
-                classified,
+            let cause = match StructuralReason::prove(expr) {
+                Some(proof) => IndeterminateReason::Structural(proof),
+                None => IndeterminateReason::Transient(classify_undef(expr, &ctx)),
+            };
+            let (reason, forwarded) = attribute_dispatch_failure(
+                cause,
                 recorder.and_then(FailureRecordingDispatch::into_first_failure),
-            )
+            );
+            indeterminate_result(id, reason, forwarded)
         }
         _ => (
             Satisfaction::Violated,
@@ -374,41 +379,55 @@ fn eval_context<'a>(
     }
 }
 
-/// The verdict for a constraint that evaluated to `Undef`, whose cause
-/// [`classify_undef`] gave as `classified`.
+/// Merges a recorded dispatch failure (one whose body fallback was itself
+/// `Undef`) into the `Undef`'s `cause`, returning the final reason and the
+/// failure diagnostics to forward with it.
 ///
-/// A recorded dispatch failure (one whose body fallback was itself `Undef`)
-/// replaces only the all-leaves-defined guess (`OperatorUndefinedForKinds`):
-/// an undefined input is the more upstream cause and keeps precedence. The
+/// The failure replaces only the all-leaves-defined guess
+/// (`OperatorUndefinedForKinds`): an undefined input is the more upstream
+/// cause and keeps precedence, and a Structural proof is run-invariant and
+/// keeps it too, though the failure's diagnostics are still forwarded. The
 /// failure is proven to have contributed an `Undef`, not to be the only cause:
 /// in `(f(x) > 1 or true) and <refused operator>` the failed `f` is absorbed
 /// and the refusal decides, yet the failure is still named.
+fn attribute_dispatch_failure(
+    cause: IndeterminateReason,
+    failure: Option<(String, ComputeDispatchFailure)>,
+) -> (IndeterminateReason, Vec<Diagnostic>) {
+    match (cause, failure) {
+        (
+            IndeterminateReason::Transient(TransientReason::OperatorUndefinedForKinds { .. }),
+            Some((target, failure)),
+        ) => (
+            IndeterminateReason::Transient(TransientReason::ComputeDispatchFailed {
+                target,
+                kind: failure.kind,
+            }),
+            failure.diagnostics,
+        ),
+        (proof @ IndeterminateReason::Structural(_), Some((_, failure))) => {
+            (proof, failure.diagnostics)
+        }
+        (cause, _) => (cause, Vec::new()),
+    }
+}
+
+/// The verdict for a constraint that evaluated to `Undef` for `reason`.
 ///
-/// The indeterminate line is an error when the final reason is unexpected
-/// under INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a warning
-/// otherwise. The failure's own diagnostics follow it at their
-/// producer's severity, each restated as a claim about this constraint (see
+/// The indeterminate line is an error when the reason is unexpected under
+/// INV-SF-4 ([`IndeterminateReason::is_unexpected`]) and a warning otherwise.
+/// The `forwarded` failure diagnostics follow it at their producer's
+/// severity, each restated as a claim about this constraint (see
 /// [`forwarded_claim`]).
 fn indeterminate_result(
     id: &ConstraintNodeId,
-    classified: TransientReason,
-    failure: Option<(String, ComputeDispatchFailure)>,
+    reason: IndeterminateReason,
+    forwarded: Vec<Diagnostic>,
 ) -> (
     Satisfaction,
     ConstraintDiagnostics,
     Option<IndeterminateReason>,
 ) {
-    let (reason, forwarded) = match (classified, failure) {
-        (TransientReason::OperatorUndefinedForKinds { .. }, Some((target, failure))) => (
-            TransientReason::ComputeDispatchFailed {
-                target,
-                kind: failure.kind,
-            },
-            failure.diagnostics,
-        ),
-        (reason, _) => (reason, Vec::new()),
-    };
-    let reason = IndeterminateReason::Transient(reason);
     let claim = format!("constraint {} indeterminate: {}", id, reason);
     let indeterminate = if reason.is_unexpected() {
         Diagnostic::error(claim.clone())
@@ -1809,5 +1828,35 @@ mod tests {
             transient(TransientReason::OperatorUndefinedForKinds { kinds: vec![] })
         );
         assert_eq!(result.diagnostics.messages[0].severity, Severity::Warning);
+    }
+
+    /// A dispatch failure beside a Structural proof does not displace the
+    /// run-invariant reason, but its diagnostics are still forwarded.
+    #[test]
+    fn a_failure_beside_a_structural_proof_is_forwarded_not_named() {
+        let expr = frames_coincide(face_selector("a", "top"), stress_call("beside_face"));
+
+        let result = check_one_with(
+            &expr,
+            &ValueMap::new(),
+            &[optimized_stress_fn()],
+            &FailingDispatch {
+                kind: ComputeFailureKind::Failed,
+            },
+        );
+
+        assert_eq!(structural_selectors(&result), [r#"a @ face("top")"#]);
+        let reason = result
+            .indeterminate_reason
+            .as_ref()
+            .expect("a Structural reason is recorded");
+        let claim = format!("constraint Probe#constraint[0] indeterminate: {reason}");
+        assert_eq!(
+            error_messages(&result),
+            [
+                claim.as_str(),
+                format!("{claim}: stiffness matrix is singular").as_str()
+            ]
+        );
     }
 }
