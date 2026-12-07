@@ -8,10 +8,14 @@
 //! resolved again.
 
 use reify_eval_core::{
-    Binding, Budget, Builder, Core, Event, Input, InputKey, Path, Request, Snapshot, Turn,
+    Binding, Budget, Builder, Core, Cx, Declaration, Event, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Path, Produced, Ref, Request, Snapshot, Turn,
 };
 
-use crate::toy::{self, GateKeeper, Scope, edited, fresh_i64, told_i64, with_changed};
+use crate::toy::{
+    self, BoxShape, Contented, GateKeeper, SIZES, Scope, Shape, ToyKernel, Work,
+    assert_same_at_every_size, edited, fresh_i64, told_i64, with_changed,
+};
 
 /// R's members: box, a shape of side "side"; c, a cell over the input a;
 /// and e, a cell over the input b.
@@ -208,4 +212,421 @@ fn edit_made_while_the_parent_is_still_evaluating_never_inherits_a_stale_answer(
         assert_eq!(area_in_c, fresh_c, "{when:?}: C");
         assert_eq!(area_in_p, fresh_p, "{when:?}: P");
     }
+}
+
+/// Reads the box at "shape" and measures it in a section on the toy
+/// kernel, then answers 0 whatever the box measured: a variant of the toy
+/// measure (PRD 5.4) whose answer an edit to the box leaves as it was.
+struct ZeroMeasure;
+
+impl Kind for ZeroMeasure {
+    type Out = i64;
+    const ID: KindId = KindId("inherited_unfinished.zero_measure");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let shape = match cx.read::<BoxShape>(&Ref::binding("shape")).await {
+            Outcome::Value(shape) => shape,
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+        };
+        cx.exclusive(move |kernel: &mut ToyKernel, _| kernel.measure(shape.handle.0))
+            .await;
+        Produced::Outcome(Outcome::of(0_i64))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// A zero measure of the box `shape` names.
+fn zero_measure(shape: Binding) -> Declaration {
+    Declaration::new(ZeroMeasure::ID).bind("shape", shape)
+}
+
+/// A shape whose side is the sibling `side`.
+fn shape_of(side: &str) -> Declaration {
+    Declaration::new(Shape::ID).bind("side", toy::sibling(&[side]))
+}
+
+/// The toy kinds, scopes, the zero measure and the toy choose.
+fn kinds() -> Builder {
+    with_box()
+        .kind::<ZeroMeasure>()
+        .and_then(|builder| builder.kind::<toy::Choose>())
+        .expect("the kinds of this module have ids of their own")
+}
+
+/// `count` terms of the input `name`, which a cell sums to count times it.
+fn times(name: &str, count: usize) -> impl Iterator<Item = Binding> {
+    (0..count).map(move |_| toy::input(name))
+}
+
+/// Model (1) of the catalogue: R's members: s, a shape of side h; m, the
+/// zero measure of s; x = a * 10 + m, ten terms of a and one of m; and
+/// y = b * 10, ten terms of b.
+fn held_walk(a: i64, b: i64, h: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("a", a), toy::named("b", b), toy::named("h", h)];
+    let x = times("a", 10).chain([toy::sibling(&["m"])]);
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("s", toy::shape("h")),
+            ("m", zero_measure(toy::sibling(&["s"]))),
+            ("x", toy::cell_over(x)),
+            ("y", toy::cell_over(times("b", 10))),
+        ]),
+    ));
+    inputs
+}
+
+/// Whether the request on S1 stays live until S2's is answered, or is
+/// ended once S2's first request is made, so that every path resolved
+/// after that is resolved for S2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum S1Request {
+    LiveThroughout,
+    EndedAfterS2sFirst,
+}
+
+/// Model (1): S0 at rest, live; S1 = S0.edit(a := 2, h := 2), whose walk
+/// waits on s's new section, held, with x not yet confirmed; S2 =
+/// S1.edit(b := 2), its first request made while S1's is live. S2's
+/// answers, with the paths resolved for S2 where S1's request was ended
+/// once S2's first was made, and the events.
+fn s2_after_a_held_walk(s1_request: S1Request) -> (Vec<i64>, Option<u64>, Vec<Event>) {
+    let watch = toy::Watch::default();
+    let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
+    let paths = [toy::below("R", &["x"]), toy::below("R", &["y"])];
+    let s0 = core.snapshot(held_walk(1, 1, 1));
+    let on_s0 = core.evaluate(&s0, toy::demand(&paths), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+
+    let s1 = edited(&s0, [toy::named("a", 2_i64), toy::named("h", 2_i64)]);
+    let on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "S1's walk waits on s"
+    );
+    keeper.entered();
+
+    let before = core.counters().paths_resolved();
+    let s2 = edited(&s1, [toy::named("b", 2_i64)]);
+    let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
+    let on_s1 = match s1_request {
+        S1Request::LiveThroughout => Some(on_s1),
+        S1Request::EndedAfterS2sFirst => {
+            core.end(on_s1);
+            None
+        }
+    };
+    drop(keeper);
+    core.run();
+    let resolved = on_s1
+        .is_none()
+        .then(|| core.counters().paths_resolved() - before);
+    let events = core.take_events();
+    let told = told_i64(&events, &on_s2, &paths);
+    for request in [Some(on_s0), on_s1, Some(on_s2)].into_iter().flatten() {
+        core.end(request);
+    }
+    core.drain();
+    (told, resolved, events)
+}
+
+/// Model (2) of the catalogue: R's members: n = g * 2, two terms of g;
+/// and r = if f then n else 0.
+fn reader_of_n(f: bool, g: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("f", f), toy::named("g", g)];
+    let r = toy::choose(toy::input("f"), toy::sibling(&["n"]), toy::constant(0));
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("n", toy::cell(&["g", "g"])), ("r", r)]),
+    ));
+    inputs
+}
+
+/// When the second request on S, demanding n, is made.
+#[derive(Debug, Clone, Copy)]
+enum SecondOnS {
+    BeforeAnyTurn,
+    AfterRest,
+}
+
+/// Model (2): P evaluates {r}, left live; S = P.edit(f := false, g := 5)
+/// evaluates {r}, and a second request on S demands {n}, made as `when`
+/// says. The answers at r and at n, and the events.
+fn r_then_n(when: SecondOnS) -> (Vec<i64>, Vec<i64>, Vec<Event>) {
+    let mut core = kinds().debug_mode().build();
+    let (r, n) = ([toy::below("R", &["r"])], [toy::below("R", &["n"])]);
+    let p = core.snapshot(reader_of_n(true, 1));
+    let (on_p, mut events) = toy::evaluate_to_idle(&mut core, &p, &[&r[0]]);
+    let s = edited(&p, [toy::named("f", false), toy::named("g", 5_i64)]);
+    let first = core.evaluate(&s, toy::demand(&r), Budget::unlimited());
+    if let SecondOnS::AfterRest = when {
+        assert_eq!(core.turn(), Turn::Idle);
+    }
+    let second = core.evaluate(&s, toy::demand(&n), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::Idle);
+    events.extend(core.take_events());
+    let told = (
+        told_i64(&events, &first, &r),
+        told_i64(&events, &second, &n),
+    );
+    for request in [on_p, first, second] {
+        core.end(request);
+    }
+    (told.0, told.1, events)
+}
+
+/// The catalogue's two models (leaf ξ₁). (1) S2 is edited from S1 while
+/// S1's walk waits on s's held section, x not yet confirmed there: x is
+/// confirmed again in S2 before it is served, and S2 inherited, resolving
+/// fewer paths than a fresh core. The catalogue's "y is answered" after
+/// S1's one turn is not asserted: a walk confirms the entries it did not
+/// make dirty only at its end. (2) r, whose earlier read f changed, leaves
+/// n, which a second request on S then demands, before any turn on S and
+/// once S's first request is at rest.
+#[test]
+fn entry_inherited_from_an_unfinished_walk_is_reconfirmed_before_it_is_served() {
+    let paths = [toy::below("R", &["x"]), toy::below("R", &["y"])];
+    let (fresh, fresh_resolved) = fresh_on_kernel(kinds(), held_walk(2, 2, 2), &paths);
+    assert_eq!(fresh, [20, 20]);
+    for s1_request in [S1Request::LiveThroughout, S1Request::EndedAfterS2sFirst] {
+        let (told, resolved, events) = s2_after_a_held_walk(s1_request);
+        let disagreed = disagreements(&events);
+        assert!(disagreed.is_empty(), "{s1_request:?}: {disagreed:?}");
+        assert_eq!(told, fresh, "{s1_request:?}: x and y in S2");
+        if let Some(resolved) = resolved {
+            assert!(
+                resolved < fresh_resolved,
+                "S2 resolved {resolved} paths, a fresh core {fresh_resolved}: it inherited from S1"
+            );
+        }
+    }
+
+    let (r, n) = ([toy::below("R", &["r"])], [toy::below("R", &["n"])]);
+    let s_inputs = reader_of_n(false, 5);
+    let (fresh_r, fresh_n) = (
+        fresh_i64(kinds(), s_inputs.clone(), &r),
+        fresh_i64(kinds(), s_inputs, &n),
+    );
+    assert_eq!(
+        (fresh_r.as_slice(), fresh_n.as_slice()),
+        ([0].as_slice(), [10].as_slice())
+    );
+    for when in [SecondOnS::BeforeAnyTurn, SecondOnS::AfterRest] {
+        let (told_r, told_n, events) = r_then_n(when);
+        let disagreed = disagreements(&events);
+        assert!(disagreed.is_empty(), "{when:?}: {disagreed:?}");
+        assert_eq!(told_r, fresh_r, "{when:?}: r");
+        assert_eq!(told_n, fresh_n, "{when:?}: n");
+    }
+}
+
+/// R's members: x = a; side_cell = side; s, a shape of side side_cell, so
+/// it lies above x in the walk's order; m, the zero measure of s; and
+/// r = x + m, which reads x first.
+fn reader_of_a_re_answered_node(a: i64, side: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("a", a), toy::named("side", side)];
+    let r = toy::cell_over([toy::sibling(&["x"]), toy::sibling(&["m"])]);
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("x", toy::cell(&["a"])),
+            ("side_cell", toy::cell(&["side"])),
+            ("s", shape_of("side_cell")),
+            ("m", zero_measure(toy::sibling(&["s"]))),
+            ("r", r),
+        ]),
+    ));
+    inputs
+}
+
+/// S1's walk has answered x again, with another content, while r, which
+/// read x, is still to be checked, and the walk waits on s's held section.
+/// S2 = S1.edit(c := 1), c read by nothing r reads. In S2, x is S1's new
+/// entry, whose re-check finds nothing changed, so r is reached only from
+/// what S1's walk still had to check (contract 4.4, second and third
+/// bullets).
+#[test]
+fn an_answer_the_parent_s_walk_changed_reaches_its_unconfirmed_reader() {
+    let watch = toy::Watch::default();
+    let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
+    let r = [toy::below("R", &["r"])];
+    let s0 = core.snapshot(reader_of_a_re_answered_node(1, 1));
+    let on_s0 = core.evaluate(&s0, toy::demand(&r), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+    let s1 = edited(&s0, [toy::named("a", 2_i64), toy::named("side", 2_i64)]);
+    let on_s1 = core.evaluate(&s1, toy::demand(&r), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "S1's walk waits on s"
+    );
+    keeper.entered();
+
+    let s2 = edited(&s1, [toy::named("c", 1_i64)]);
+    let on_s2 = core.evaluate(&s2, toy::demand(&r), Budget::unlimited());
+    drop(keeper);
+    core.run();
+    let events = core.take_events();
+    let told = told_i64(&events, &on_s2, &r);
+    for request in [on_s0, on_s1, on_s2] {
+        core.end(request);
+    }
+    core.drain();
+
+    let disagreed = disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+    let mut s2_inputs = reader_of_a_re_answered_node(2, 2);
+    s2_inputs.push(toy::named("c", 1_i64));
+    let (fresh, _) = fresh_on_kernel(kinds(), s2_inputs, &r);
+    assert_eq!(fresh, [2]);
+    assert_eq!(told, fresh, "r in S2");
+}
+
+/// R's members: x, a cell over a; and z, a cell over c.
+fn two_cells() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("a", 1_i64), toy::named("c", 3_i64)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("x", toy::cell(&["a"])), ("z", toy::cell(&["c"]))]),
+    ));
+    inputs
+}
+
+/// S1's walk starts at its first request, which ends before any turn: the
+/// walk, with no live request on S1, pauses with x still to check. A
+/// second request on S1 is made, and S2 = S1.edit(b := 3) is evaluated
+/// while it is live. S2 starts from what S1's paused walk still had to
+/// check: x is answered again, and the rest is confirmed. S1's second
+/// request is ended once S2's first is made, so that every path resolved
+/// after that is resolved for S2.
+#[test]
+fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
+    let mut core = kinds().debug_mode().build();
+    let paths = [toy::below("R", &["x"]), toy::below("R", &["z"])];
+    let demanded: Vec<&Path> = paths.iter().collect();
+    let s0 = core.snapshot(two_cells());
+    let (on_s0, mut events) = toy::evaluate_to_idle(&mut core, &s0, &demanded);
+    let s1 = edited(&s0, [toy::named("a", 2_i64)]);
+    let first_on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
+    core.end(first_on_s1);
+    assert_eq!(core.turn(), Turn::Idle, "no request is on S1");
+    let second_on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
+
+    let before = core.counters().paths_resolved();
+    let s2 = edited(&s1, [toy::named("b", 3_i64)]);
+    let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
+    core.end(second_on_s1);
+    assert_eq!(core.turn(), Turn::Idle);
+    let resolved = core.counters().paths_resolved() - before;
+    events.extend(core.take_events());
+    let told = told_i64(&events, &on_s2, &paths);
+    core.end(on_s0);
+    core.end(on_s2);
+
+    let disagreed = disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+    let changed = [toy::named("a", 2_i64), toy::named("b", 3_i64)];
+    let s2_inputs = with_changed(&two_cells(), &changed);
+    assert_eq!(told, [2, 3]);
+    assert_eq!(told, fresh_i64(kinds(), s2_inputs.clone(), &paths));
+    let fresh = toy::fresh_resolved(kinds(), s2_inputs, &paths);
+    assert!(
+        resolved < fresh,
+        "S2 resolved {resolved} paths, a fresh core {fresh}: it inherited from S1"
+    );
+}
+
+/// R's members: p_i, a cell over its own input a_i, for each i below
+/// `parts`; side_cell = side; s, a shape of side side_cell; and m, the
+/// zero measure of s. With the path of each.
+fn parts_beside_a_shape(parts: usize) -> (Vec<(InputKey, Input)>, Vec<Path>) {
+    let names: Vec<String> = (0..parts).map(|i| format!("p{i}")).collect();
+    let mut inputs: Vec<_> = (0..parts)
+        .map(|i| toy::named(&format!("a{i}"), 1_i64))
+        .collect();
+    inputs.push(toy::named("side", 1_i64));
+    let mut members: Vec<(&str, Declaration)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let own = toy::input(&format!("a{i}"));
+            (name.as_str(), toy::cell_over([own]))
+        })
+        .collect();
+    members.push(("side_cell", toy::cell(&["side"])));
+    members.push(("s", shape_of("side_cell")));
+    members.push(("m", zero_measure(toy::sibling(&["s"]))));
+    let paths = members
+        .iter()
+        .map(|(name, _)| toy::below("R", &[*name]))
+        .collect();
+    inputs.extend(toy::root_scope("R", toy::members(members)));
+    (inputs, paths)
+}
+
+/// The work of S2's first request on `parts_beside_a_shape(parts)`, all
+/// demanded throughout: S0 at rest, live; S1 = S0.edit(side := 2,
+/// a0 := 7), whose walk waits on s's held section after one turn; S2 =
+/// S1.edit(a1 := 9), evaluated while S1's request is live, which is then
+/// ended before the section is let through.
+fn work_over_an_unfinished_walk(parts: usize) -> Work {
+    let watch = toy::Watch::default();
+    let (mut core, keeper) = toy::gated(kinds(), &watch);
+    let (inputs, paths) = parts_beside_a_shape(parts);
+    let s0 = core.snapshot(inputs);
+    let on_s0 = core.evaluate(&s0, toy::demand(&paths), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+    let s1 = edited(&s0, [toy::named("side", 2_i64), toy::named("a0", 7_i64)]);
+    let on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "S1's walk waits on s"
+    );
+    keeper.entered();
+
+    let kinds = [toy::Cell::ID, Scope::ID, Shape::ID, ZeroMeasure::ID];
+    let before = Work::of(&core, &kinds);
+    let s2 = edited(&s1, [toy::named("a1", 9_i64)]);
+    let on_s2 = core.evaluate(&s2, toy::demand(&paths), Budget::unlimited());
+    core.end(on_s1);
+    drop(keeper);
+    core.run();
+    let work = Work::of(&core, &kinds).since(&before);
+    let told = toy::answers(&core.take_events(), on_s2.id());
+    assert_eq!(
+        told.len(),
+        paths.len(),
+        "S2 is told every path at N = {parts}"
+    );
+    core.end(on_s0);
+    core.end(on_s2);
+    core.drain();
+    work
+}
+
+/// G1 while edits outrun evaluation (contract 11, 4.4): an edit made while
+/// the confirmation of the snapshot it is edited from is unfinished costs
+/// work that does not grow with N.
+#[test]
+fn an_edit_while_the_parent_s_confirmation_is_unfinished_costs_work_independent_of_n() {
+    let works: Vec<Work> = SIZES
+        .iter()
+        .map(|parts| work_over_an_unfinished_walk(*parts))
+        .collect();
+    assert_same_at_every_size(&SIZES, &works, Work::runs, "body runs");
+    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups");
+    assert_same_at_every_size(&SIZES, &works, |work| work.touched, "index entries touched");
 }
