@@ -2032,11 +2032,10 @@ fn scalar_param_at_rank0_tensor_param_stays_clean() {
 }
 
 // The `Matrix`/`Tensor` arm's rows/cols check on a genuinely `Type::Matrix`-
-// typed arg at a `Matrix` param is pinned by
-// `matrix_param_rejects_matrix_arg_of_other_arity` in `conformance/mod.rs`'s own
-// `mod tests`, alongside the Point-arity probes and for the same reason: no
-// inline `.ri` fixture reliably yields a `Type::Matrix`-typed arg, so the `Type`
-// is constructed directly. The probes above cover only the LOOSE accepts
+// typed arg at a `Matrix` param is pinned by the parity probes in
+// `acceptance_divergence_parity_tests.rs` (`matrix_rejects_matrix_arg_of_other_arity`,
+// `matrix_judges_a_transposed_arg_by_its_true_shape`), which take that arg from a
+// `Matrix`-typed param. The probes above cover only the LOOSE accepts
 // (`Vector` → `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0
 // `Tensor`).
 

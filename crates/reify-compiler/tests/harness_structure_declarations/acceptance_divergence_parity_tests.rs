@@ -298,6 +298,45 @@ fn matrix_rejects_nested_list_and_string_list() {
     )]);
 }
 
+/// The `matrix(…)` hint covers a rank-2 `Tensor` slot too, and no other rank: a flat
+/// list at a rank-1 `Tensor` is not a matrix literal.
+#[test]
+fn tensor_list_hint_is_rank2_only() {
+    Probe::new(
+        "tensor2_nested_list",
+        "Tensor<2, 3, Length>",
+        "[[1mm, 0mm, 0mm], [0mm, 1mm, 0mm], [0mm, 0mm, 1mm]]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Scalar[m]>>' but param 'm' requires type \
+         'Tensor2x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
+    Probe::new(
+        "tensor1_flat_list",
+        "Tensor<1, 3, Length>",
+        "[1mm, 2mm, 3mm]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<Scalar[m]>' but param 'm' requires type \
+         'Tensor1x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
+fn matrix_rejects_matrix_arg_of_other_arity() {
+    Probe {
+        root_members: "    param a : Matrix<2, 2, Length> = undef",
+        ..Probe::new("matrix_matrix_arity", "Matrix<3, 3, Length>", "a")
+    }
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
 #[test]
 fn matrix_rejects_other_column_count() {
     Probe::new(

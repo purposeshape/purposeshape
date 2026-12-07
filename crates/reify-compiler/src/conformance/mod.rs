@@ -1170,9 +1170,8 @@ fn emit_selector_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut WalkCtx<
 /// mismatch, a datum slot given another type, …). No new diagnostic code is
 /// minted — `ArgTypeMismatch` already exists.
 ///
-/// Two rejections append a fix hint after `"; "` (see [`arg_type_mismatch_hint`]):
-/// one at a DIMENSIONED `Scalar` param, and a `Vector3` at a `Direction` param.
-/// The label never carries a hint.
+/// Some rejections append a fix hint after `"; "`; [`arg_type_mismatch_hint`]
+/// lists which. The label never carries a hint.
 fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_>) {
     let mut message = format!(
         "argument '{}' has type '{}' but param '{}' requires type '{}'",
@@ -4485,9 +4484,8 @@ mod tests {
     /// REJECTS a conflicting dimension.
     ///
     /// `matrix_param_rejects_matrix_arg_of_other_arity` below builds a
-    /// same-dimension `Matrix` arg, so it exercises only the arity leg; the
-    /// family's one `.ri`-level tightening fixture routes through a `Type::Tensor`
-    /// arg. This is the `Type::Matrix`-arg quantity reject leg.
+    /// same-dimension `Matrix` arg, so it exercises only the arity leg. This is
+    /// the `Type::Matrix`-arg quantity reject leg.
     ///
     /// Note the deliberate arity AGREEMENT here (`Matrix<3,3>` at `Matrix<3,3>`):
     /// the arity check passes, so the quantity slot is the only thing that can
@@ -4642,9 +4640,10 @@ mod tests {
     ///
     /// Since task 9570 a nested list is no longer a matrix spelling, so every
     /// matrix arg carries its shape in its type and the arm checks rows/cols
-    /// before the quantity slot, as the `Point`/`Vector` arms check arity. No
-    /// inline `.ri` fixture reliably yields a `Type::Matrix`-typed arg, so the
-    /// `Type` is constructed directly.
+    /// before the quantity slot, as the `Point`/`Vector` arms check arity. The
+    /// `.ri`-level twin, which takes its `Type::Matrix` arg from a
+    /// `Matrix`-typed param, is the parity probe
+    /// `matrix_rejects_matrix_arg_of_other_arity`.
     #[test]
     fn matrix_param_rejects_matrix_arg_of_other_arity() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
