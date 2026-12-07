@@ -5,6 +5,8 @@
 //! request still waiting waits on a ring; each ring is broken by the rule of
 //! `cycle` (contract 7.7), and the work goes on.
 
+mod openers;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,7 +51,7 @@ use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
 use crate::resource::Resources;
-use crate::rested_on::{Read, Recording, RestedOn};
+use crate::rested_on::{Read, RestedOn};
 use crate::serve;
 use crate::serve::section::{Delivery, InFlight};
 use crate::serve::view_read::{Opener, Opens};
@@ -59,6 +61,7 @@ use crate::substitution::Substitution;
 use crate::task::Task;
 use crate::waits::Waits;
 use crate::wanted::Wanted;
+use openers::Openers;
 
 /// What is left after a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1871,30 +1874,5 @@ impl Drop for Executor {
         self.indexes.clear();
         self.store.clear();
         self.events.clear();
-    }
-}
-
-/// The records of the openers of views the executor holds: its running
-/// bodies' and its checking lookups'.
-struct Openers<'a> {
-    tasks: &'a mut BTreeMap<NodeKey, Task>,
-    lookups: &'a mut BTreeMap<NodeKey, Lookup>,
-}
-
-impl<'a> Openers<'a> {
-    fn of(
-        tasks: &'a mut BTreeMap<NodeKey, Task>,
-        lookups: &'a mut BTreeMap<NodeKey, Lookup>,
-    ) -> Self {
-        Self { tasks, lookups }
-    }
-}
-
-impl recorder::Records for Openers<'_> {
-    fn recording(&mut self, opener: NodeKey) -> Option<&mut Recording<NodeKey>> {
-        match self.tasks.get_mut(&opener) {
-            Some(task) => Some(task.recording()),
-            None => self.lookups.get_mut(&opener)?.recording(),
-        }
     }
 }
