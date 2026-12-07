@@ -192,10 +192,11 @@ wait_for_seed() {
 # ──────────────────────────────────────────────────────────────────────────────
 # start_batch_consumer <fifo> <held_file> <wait_seconds>
 #   Launch a backgrounded consumer that takes tokens from <fifo> and keeps them
-#   (never writes back), simulating rustc holding jobserver tokens.  Reads up to
-#   _JB_CONSUMER_BATCH bytes at a time until a read hits EAGAIN with tokens in
-#   hand, or <wait_seconds> pass.  Writes the held byte count to <held_file>,
-#   then holds for 30 s.  The caller collects the pid with $! straight after.
+#   (never writes back), simulating rustc holding jobserver tokens.  Makes one
+#   non-blocking read of up to _JB_CONSUMER_BATCH bytes, retrying only while it
+#   has read nothing, for at most <wait_seconds>; a donation the daemon makes in
+#   response stays in the FIFO.  Writes the held byte count to <held_file>, then
+#   holds for 30 s.  The caller collects the pid with $! straight after.
 # ──────────────────────────────────────────────────────────────────────────────
 start_batch_consumer() {
     python3 - "$1" "$2" "$3" "$_JB_CONSUMER_BATCH" <<'PY' &
@@ -208,11 +209,12 @@ deadline = time.monotonic() + wait_seconds
 while time.monotonic() < deadline:
     try:
         data = os.read(fd, batch)
-        held += len(data)
     except BlockingIOError:
-        if held > 0:
-            break
-        time.sleep(0.01)
+        data = b''
+    if data:
+        held = len(data)
+        break
+    time.sleep(0.01)
 os.close(fd)
 with open(count_file, 'w') as f:
     f.write(str(held))
@@ -389,9 +391,8 @@ _cleanup_balancer
 start_balancer 4 0.02
 wait_for_seed 10 || true
 
-# Drain the task FIFO completely: read all bytes from it in a tight non-blocking
-# loop, holding the tokens (never writing back) to simulate rustc holding tokens.
-# We use python3 with O_RDONLY|O_NONBLOCK so the read is non-blocking.
+# Take the task FIFO's tokens in one read and hold them (never writing back),
+# simulating rustc holding tokens.
 _b4_consumer_held_file=$(mktemp)
 start_batch_consumer "$_TASK_FIFO" "$_b4_consumer_held_file" 3.0
 _b4_consumer_pid=$!
@@ -402,7 +403,7 @@ _b4_consumer_pid=$!
 # transient 0-free window is far shorter than the bash detector's ~80ms
 # effective sample period and would be missed on most runs (flaky).  Instead we
 # gate on the consumer's held-count file becoming non-empty: the consumer writes
-# its held count AFTER draining to EAGAIN and BEFORE its 30s hold, so a non-empty
+# its held count AFTER its read and BEFORE its 30s hold, so a non-empty
 # file (held > 0) proves it actually grabbed tokens — the demand signal.
 _b4_task_drained=0
 _b4_t0=$(date +%s)
@@ -572,7 +573,7 @@ start_balancer 8 0.05
 wait_for_seed 10 || true
 
 # Consumer drains+holds the task pool (simulates rustc holding all task tokens).
-# The consumer reads to EAGAIN, writes held count to a file, then sleeps 30s.
+# The consumer takes one batch, writes held count to a file, then sleeps 30s.
 _b11a_held_file=$(mktemp)
 start_batch_consumer "$_TASK_FIFO" "$_b11a_held_file" 5.0
 _b11a_consumer_pid=$!
