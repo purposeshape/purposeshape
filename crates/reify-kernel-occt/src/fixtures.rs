@@ -5,6 +5,7 @@ use reify_ir::{BRepKind, ExportError, GeometryError, GeometryHandleId};
 
 use crate::ffi;
 use crate::ffi::ffi::{StepGuardFault, StepGuardProbeResult};
+use crate::ffi_fault::FfiFault;
 use crate::shape_store::{ReprPolicy, ShapeStore};
 
 /// Store a fixture shape under a stated kind. A `Fixed` policy always names
@@ -28,6 +29,7 @@ pub(crate) fn export_step_with_injected_fault(
 ) -> Result<StepGuardProbeResult, ExportError> {
     let shape = store.get(handle)?;
     ffi::ffi::export_step_with_injected_fault_for_test(shape, schema, fault)
+        .map_err(FfiFault::from)
         .map_err(|e| ExportError::FormatError(e.to_string()))
 }
 
@@ -39,6 +41,7 @@ pub(crate) fn step_guard_probe(
 ) -> Result<StepGuardProbeResult, ExportError> {
     let shape = store.get(handle)?;
     ffi::ffi::step_guard_probe_for_test(shape, schema, fault)
+        .map_err(FfiFault::from)
         .map_err(|e| ExportError::FormatError(e.to_string()))
 }
 
@@ -199,6 +202,7 @@ pub(crate) fn half_space(
     nz: f64,
 ) -> Result<GeometryHandleId, GeometryError> {
     let shape = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     Ok(store.insert(shape, ReprPolicy::Fixed(BRepKind::Solid))?.id)
 }

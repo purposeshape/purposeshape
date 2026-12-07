@@ -901,10 +901,11 @@ fn gtransform_shape_singular_linear_returns_error() {
     );
     match result {
         Err(e) => {
-            let msg = e.to_string().to_lowercase();
+            let fault = FfiFault::from(e);
+            let msg = fault.to_string().to_lowercase();
             assert!(
                 msg.contains("singular"),
-                "expected error containing 'singular', got: {e}"
+                "expected error containing 'singular', got: {fault}"
             );
         }
         Ok(_) => panic!("expected Err for singular linear part (det=0), got Ok"),

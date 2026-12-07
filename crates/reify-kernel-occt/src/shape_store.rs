@@ -10,6 +10,7 @@ use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, QueryE
 
 use crate::ffi;
 use crate::ffi::ffi::FfiShapeKind;
+use crate::ffi_fault::FfiFault;
 
 /// The sub-shape kinds [`ShapeStore::sub_shapes`] enumerates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub(crate) enum ReprPolicy {
 /// on `ShapeType()` sees COMPOUND where `repr_of` says Solid.
 pub(crate) fn brep_kind_of_shape(shape: &ffi::ffi::OcctShape) -> Result<BRepKind, GeometryError> {
     let kind = ffi::ffi::body_shape_kind(shape)
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     BRepKind::try_from(kind)
 }
@@ -241,11 +243,13 @@ impl ShapeStore {
                 SubShapeKind::Face => ffi::ffi::get_faces(shape),
                 SubShapeKind::Vertex => ffi::ffi::get_vertices(shape),
             }
+            .map_err(FfiFault::from)
             .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
             let len = ffi::ffi::shape_vec_len(&vec);
             let mut buf = Vec::with_capacity(len);
             for i in 0..len {
                 let sub = ffi::ffi::shape_vec_at(&vec, i)
+                    .map_err(FfiFault::from)
                     .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
                 buf.push(sub);
             }
@@ -511,7 +515,7 @@ mod tests {
         let mut mismatches = Vec::new();
         for (ordinal, name, expected) in concrete {
             let decoded = ffi::ffi::shape_kind_of_topabs_for_test(ordinal)
-                .map_err(|e| e.to_string())
+                .map_err(|e| FfiFault::from(e).to_string())
                 .and_then(|kind| BRepKind::try_from(kind).map_err(|e| format!("{e:?}")));
             if decoded.as_ref() != Ok(&expected) {
                 mismatches.push(format!(
@@ -522,7 +526,7 @@ mod tests {
 
         match ffi::ffi::shape_kind_of_topabs_for_test(8) {
             Err(e) => {
-                let msg = e.to_string();
+                let msg = FfiFault::from(e).to_string();
                 if !(msg.starts_with("shape_kind_of_topabs_for_test: ")
                     && msg.contains("TopAbs_SHAPE"))
                 {
