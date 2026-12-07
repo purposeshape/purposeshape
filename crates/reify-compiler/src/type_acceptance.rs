@@ -150,54 +150,53 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// The rows and columns of a rank-2 shape; `None` where the type does not say.
-#[derive(Debug, Clone, Copy)]
+/// The rows and columns of a rank-2 shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rank2Shape {
-    rows: Option<usize>,
-    cols: Option<usize>,
+    rows: usize,
+    cols: usize,
 }
 
 /// A param's rank-2 shape: `Matrix<M, N>` is M×N and `Tensor<2, N>` is N×N.
 fn param_rank2_shape(param: &Type) -> Option<Rank2Shape> {
     match *param {
-        Type::Matrix { m, n, .. } => Some(Rank2Shape {
-            rows: Some(m),
-            cols: Some(n),
-        }),
-        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape {
-            rows: Some(n),
-            cols: Some(n),
-        }),
+        Type::Matrix { m, n, .. } => Some(Rank2Shape { rows: m, cols: n }),
+        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape { rows: n, cols: n }),
         _ => None,
     }
 }
 
-/// An arg's rank-2 shape. A rank-2 `Tensor`'s `n` is its column count only, with the
-/// rows unknown, because `matrix(…)` projects an M×N literal to `n = N`
-/// (math_signatures.rs, the `"matrix"` arm's D5); `n == 0` is the unknown-shape degrade.
-fn arg_rank2_shape(arg: &Type) -> Option<Rank2Shape> {
+/// What an arg's type guarantees about its rank-2 extent.
+#[derive(Debug, Clone, Copy)]
+enum ArgRank2Extent {
+    /// A `Matrix<M, N>` arg: M rows and N columns, in that order.
+    Ordered(Rank2Shape),
+    /// A rank-2 `Tensor`'s `n`: one of the value's two dimensions, orientation unknown
+    /// (math_signatures.rs, the `"matrix"` arm's D5 and the `"transpose"` arm).
+    OneDimension(usize),
+}
+
+/// An arg's rank-2 extent; `None` for a non-rank-2 arg and for a rank-2 `Tensor` with
+/// `n == 0`, the unknown-shape degrade.
+fn arg_rank2_extent(arg: &Type) -> Option<ArgRank2Extent> {
     match *arg {
-        Type::Matrix { m, n, .. } => Some(Rank2Shape {
-            rows: Some(m),
-            cols: Some(n),
-        }),
-        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape {
-            rows: None,
-            cols: (n != 0).then_some(n),
-        }),
+        Type::Matrix { m, n, .. } => Some(ArgRank2Extent::Ordered(Rank2Shape { rows: m, cols: n })),
+        Type::Tensor { rank: 2, n: 0, .. } => None,
+        Type::Tensor { rank: 2, n, .. } => Some(ArgRank2Extent::OneDimension(n)),
         _ => None,
     }
 }
 
-/// Whether a rank-2 param/arg pair differs in a row or column count both sides know.
+/// Whether a rank-2 param/arg pair disagrees in an extent the arg's type guarantees.
 /// Any other pair (a vector, a rank-1 tensor) is not judged here.
 fn rank2_shapes_conflict(param: &Type, arg: &Type) -> bool {
-    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_shape(arg)) else {
+    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_extent(arg)) else {
         return false;
     };
-    let differs =
-        |p: Option<usize>, a: Option<usize>| matches!((p, a), (Some(p), Some(a)) if p != a);
-    differs(param.rows, arg.rows) || differs(param.cols, arg.cols)
+    match arg {
+        ArgRank2Extent::Ordered(arg) => arg != param,
+        ArgRank2Extent::OneDimension(n) => n != param.rows && n != param.cols,
+    }
 }
 
 /// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at

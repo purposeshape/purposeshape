@@ -311,7 +311,9 @@ pub(crate) fn math_fn_result_type(
         // `matrix(rows)` → rank-2 Tensor; n = column count from a depth-2 list.
         // D5: an M×N matrix projects to `n = column count`; the row count M is
         // intentionally DISCARDED (`Type::Tensor` carries a single `n`). Future
-        // consumers reading `Type::Tensor.n` must NOT assume a square N×N matrix.
+        // consumers reading `Type::Tensor.n` must NOT assume a square N×N matrix,
+        // nor which dimension `n` is: `transpose` keeps `n`, so there it is the
+        // row count.
         "matrix" => {
             let (n, quantity) = first.map_or((0, Type::dimensionless_scalar()), matrix_shape);
             Type::Tensor {
@@ -466,11 +468,17 @@ pub(crate) fn math_fn_result_type(
                     .ok_or(ResultDimensionOverflow)?,
             )),
         },
-        // `transpose` preserves shape + quantity: identity over a statically
-        // shaped matrix; otherwise degrade to a rank-2 Tensor variant (never the
-        // first-arg type, D7).
+        // `transpose` preserves the quantity. A Matrix's rows and columns swap. A
+        // rank-2 Tensor's `n` names one of its two dimensions (D5), which transpose
+        // keeps, so the Tensor comes back unchanged. Anything else degrades to a
+        // rank-2 Tensor variant (never the first-arg type, D7).
         "transpose" => match first.map(|a| &a.result_type) {
-            Some(t @ (Type::Tensor { .. } | Type::Matrix { .. })) => t.clone(),
+            Some(Type::Matrix { m, n, quantity }) => Type::Matrix {
+                m: *n,
+                n: *m,
+                quantity: quantity.clone(),
+            },
+            Some(t @ Type::Tensor { .. }) => t.clone(),
             _ => Type::Tensor {
                 rank: 2,
                 n: arg_matrix_n(args, 0),

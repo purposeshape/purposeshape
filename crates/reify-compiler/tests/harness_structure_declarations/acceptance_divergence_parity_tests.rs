@@ -325,7 +325,11 @@ fn matrix_judges_a_transposed_arg_by_its_true_shape() {
     const TWO_BY_THREE: &str = "    param a : Matrix<2, 3, Length> = undef";
     Probe {
         root_members: TWO_BY_THREE,
-        ..Probe::new("matrix_transposed_matrix", "Matrix<3, 2, Length>", "transpose(a)")
+        ..Probe::new(
+            "matrix_transposed_matrix",
+            "Matrix<3, 2, Length>",
+            "transpose(a)",
+        )
     }
     .assert_verdict(SILENT);
     Probe {
