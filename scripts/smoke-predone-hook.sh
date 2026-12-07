@@ -98,8 +98,8 @@ service_env=$(systemctl --user show "$SERVICE" --property=Environment 2>/dev/nul
 if ! echo "$service_env" | grep -qE "\b${ENV_VAR}="; then
     echo "FAIL: expected ${ENV_VAR} in $SERVICE service Environment= directives." >&2
     echo "      Run: systemctl --user show $SERVICE --property=Environment" >&2
-    echo "      Then add: Environment=${ENV_VAR}=<path-to-binary> --task {id} --pre-done" >&2
-    echo "      to /home/leo/.config/systemd/user/$SERVICE.service and reload." >&2
+    echo "      Then re-deploy with: bash scripts/deploy-reify-audit-predone-hook.sh" >&2
+    echo "      (writes /home/leo/.config/systemd/user/$SERVICE.service.d/predone-hook-reify.conf)." >&2
     exit 1
 fi
 
@@ -184,8 +184,9 @@ if [[ "$(basename "$binary")" != "$WRAPPER_BASENAME" ]]; then
     echo "      REFUSE-mode freshness guard in scripts/reify-audit-freshness.sh," >&2
     echo "      so a stale detector runs silently on every done-flip." >&2
     echo "      Re-deploy with: bash scripts/deploy-reify-audit-predone-hook.sh" >&2
-    echo "      (idempotent; backs up the unit and re-probes end-to-end)." >&2
-    echo "      Do NOT hand-edit /home/leo/.config/systemd/user/$SERVICE.service." >&2
+    echo "      (idempotent; backs up the drop-in and re-probes end-to-end)." >&2
+    echo "      Do NOT hand-edit /home/leo/.config/systemd/user/$SERVICE.service.d/predone-hook-reify.conf" >&2
+    echo "      or /home/leo/.config/systemd/user/$SERVICE.service." >&2
     exit 1
 fi
 

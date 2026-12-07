@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # scripts/deploy-reify-audit-predone-hook.sh
 #
-# Deploy the P5 pre-done hook: rebuild reify-audit from main and repoint
+# Deploy the P5 pre-done hook: rebuild reify-audit from main and point
 # fused-memory.service's FUSED_MEMORY_PREDONE_HOOK_REIFY at the staleness-guard
-# wrapper (scripts/reify-audit-predone-wrapper.sh) instead of the raw binary.
+# wrapper (scripts/reify-audit-predone-wrapper.sh) instead of the raw binary, by
+# writing the unit's drop-in fused-memory.service.d/predone-hook-reify.conf.
 #
 # WHAT THIS FIXES
 # ---------------
@@ -50,8 +51,8 @@
 # below is deliberately fatal — this script must fail loudly rather than deploy
 # half-way or deploy the wrong thing.  It is also idempotent: a second run over
 # an already-deployed system finds the binary current (the installer is a
-# no-op), finds the systemd line already pointing at the wrapper, and skips the
-# edit.
+# no-op), finds the drop-in already holding exactly the wrapper assignment, and
+# writes nothing.
 #
 # THE DISRUPTIVE STEP
 # -------------------
@@ -64,18 +65,22 @@
 #
 # ORDER OF OPERATIONS (each step aborts non-zero on any problem)
 # --------------------------------------------------------------
-#   1. Precondition: verify #6345's fix is actually present in the working tree
-#      (the vacuous `done_provenance.as_ref()?` bail is GONE from
-#      crates/reify-audit/src/p5_phantom_done.rs).  Deploying before that lands
-#      would refresh the binary to still-vacuous P5 logic and burn the action.
-#      The dependency gate is not trusted — it is verified.
+#   1. Preconditions, checked before anything is installed or written:
+#      a. #6345's fix is actually present in the working tree (the vacuous
+#         `done_provenance.as_ref()?` bail is GONE from
+#         crates/reify-audit/src/p5_phantom_done.rs).  Deploying before that
+#         lands would refresh the binary to still-vacuous P5 logic and burn the
+#         action.  The dependency gate is not trusted — it is verified.
+#      b. The unit itself no longer assigns the variable (dark_factory task
+#         13022 moves that line into the drop-in).  Step 4 never writes the
+#         drop-in beside it: two copies would hide which one is live.
 #   2. Install: scripts/reify-audit-reinstall.sh --no-escalate (the installer
 #      hooks/reference-transaction also launches on every main landing; this
 #      attended run reports its own failure, so it files no escalation).
 #   3. Verify the install took: reify_audit_is_stale, the predicate the
 #      wrapper's guard applies (the build record the installer writes).
-#   4. Repoint the systemd Environment line, idempotently, after backing the
-#      unit file up to a timestamped copy.
+#   4. Write the predone-hook-reify.conf drop-in, idempotently, after backing
+#      up a differing one to a timestamped copy.
 #   5. daemon-reload + restart, then wait for `is-active` and confirm the unit's
 #      effective Environment now names the wrapper.
 #   6. Sanity-check the guard is live end-to-end by invoking the wrapper for a
@@ -95,12 +100,12 @@
 #   <task-id>   Optional. A live task id used for step 6's end-to-end probe.
 #               When omitted, step 6 is SKIPPED gracefully (never invented).
 #   --dry-run   Run every non-mutating check, print the exact commands and the
-#               exact replacement unit line that a real run would apply, and
-#               mutate nothing: no install, no unit-file edit, no
-#               daemon-reload, no restart.  Steps whose meaning depends on a
-#               mutation having happened (3, and 5's freshness verify) degrade
-#               to informational.  Step 1 and the step-4 unit-file validation
-#               stay FATAL — they are exactly the checks worth rehearsing.
+#               exact drop-in content that a real run would write, and mutate
+#               nothing: no install, no drop-in write, no daemon-reload, no
+#               restart.  Steps whose meaning depends on a mutation having
+#               happened (3, and 5's freshness verify) degrade to
+#               informational.  Step 1's preconditions stay FATAL — they are
+#               exactly the checks worth rehearsing.
 #
 # EXIT CODES
 # ----------
@@ -110,7 +115,8 @@
 # ENVIRONMENT OVERRIDES (all default to the production values; they exist so the
 # logic can be exercised against throwaway copies without touching the fleet)
 #   REIFY_DEPLOY_MAIN_CHECKOUT      Expected repo root (default /home/leo/src/reify)
-#   REIFY_PREDONE_UNIT_FILE         systemd unit path
+#   REIFY_PREDONE_UNIT_FILE         systemd unit path; the drop-in is
+#                                   <it>.d/predone-hook-reify.conf
 #                                   (default $HOME/.config/systemd/user/fused-memory.service)
 #   REIFY_PREDONE_SERVICE           unit name (default fused-memory.service)
 #   REIFY_AUDIT_BIN                 installed binary (default $HOME/.cargo/bin/reify-audit)
@@ -126,7 +132,11 @@
 #   scripts/reify-audit-freshness.sh         the WARN-OPEN guard it sources
 #   scripts/reify-audit-reinstall.sh         the installer step 2 delegates to
 #   docs/architecture-audit/f-infra-design.md §11.1.6   install design
+#   dark-factory OPERATIONS.md §"A project's pre-done hook (fused-memory drop-in)"
+#     and scripts/check_fused_memory_unit_parity.py::recognise_predone_hook_dropin
+#                                            the drop-in contract step 4 writes
 #   task #6939 (this deploy), #6345 (the P5 vacuity fix it waits for)
+#   dark_factory tasks 13021 (the drop-in contract), 13022 (the host migration)
 #   provenance: reify esc-6345-6, ruled by Leo 2026-08-28
 
 set -euo pipefail
@@ -156,7 +166,10 @@ AUDIT_BIN="${REIFY_AUDIT_BIN:-$HOME/.cargo/bin/reify-audit}"
 ACTIVE_WAIT_SECS="${REIFY_DEPLOY_ACTIVE_WAIT_SECS:-90}"
 PROBE_RETRIES="${REIFY_DEPLOY_PROBE_RETRIES:-12}"
 
-ENV_VAR="FUSED_MEMORY_PREDONE_HOOK_REIFY"
+PROJECT_ID="reify"
+ENV_VAR="FUSED_MEMORY_PREDONE_HOOK_${PROJECT_ID^^}"
+DROPIN_DIR="${UNIT_FILE}.d"
+DROPIN="${DROPIN_DIR}/predone-hook-${PROJECT_ID}.conf"
 
 DRY_RUN=0
 PROBE_TASK_ID=""
@@ -171,10 +184,11 @@ usage() {
     cat <<EOF
 Usage: deploy-reify-audit-predone-hook.sh [<task-id>] [--dry-run] [--help]
 
-Installs reify-audit and repoints $SERVICE's $ENV_VAR
-Environment line at scripts/reify-audit-predone-wrapper.sh, then restarts the
-service.  Invoked as reify task #6939's before_done action; any non-zero exit
-becomes an infra_issue escalation.
+Installs reify-audit and writes $SERVICE's drop-in
+$DROPIN, pointing $ENV_VAR at
+scripts/reify-audit-predone-wrapper.sh, then restarts the service.  Invoked as
+reify task #6939's before_done action; any non-zero exit becomes an
+infra_issue escalation.
 
   <task-id>   live task id for the end-to-end wrapper probe (step 6).
               Omitted => step 6 is skipped, not faked.
@@ -204,18 +218,18 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$DRY_RUN" = "1" ]; then
-    step "DRY RUN — nothing will be installed, edited, reloaded or restarted."
+    step "DRY RUN — nothing will be installed, written, reloaded or restarted."
 fi
 
 # ── Step 0: refuse to run from anywhere but the main checkout ────────────────
-# The path this script writes into the systemd unit must be a PERMANENT one.
+# The path this script writes into the drop-in must be a PERMANENT one.
 # Reify has ~250 linked worktrees; deriving the wrapper path from a warm lane
 # would wire the fleet's pre-done hook to a directory that gets reclaimed out
 # from under it.  Fail loudly rather than guess.
 step "Step 0: checkout identity"
 if [ "$REPO_ROOT" != "$MAIN_CHECKOUT" ]; then
     die "this script must run from the main checkout ($MAIN_CHECKOUT), not '$REPO_ROOT'.
-     The systemd unit is rewritten to reference an absolute path in this repo; a
+     The drop-in it writes references an absolute path in this repo; a
      worktree path would be reclaimed and would break the fleet's pre-done hook.
      (Override with REIFY_DEPLOY_MAIN_CHECKOUT only for testing.)"
 fi
@@ -234,7 +248,7 @@ note "wrapper:   $WRAPPER"
 # detector exists to catch.  The whole statement is matched: a bare
 # `done_provenance.as_ref()?` also matches later, legitimate Option chains
 # (h2_range's), which made this step refuse every tree.
-step "Step 1: precondition — #6345's P5 vacuity fix is present"
+step "Step 1: preconditions — #6345's P5 vacuity fix is present; the unit is migrated"
 P5_SRC="$REPO_ROOT/crates/reify-audit/src/p5_phantom_done.rs"
 P5_VACUOUS_BAIL='let prov = meta.done_provenance.as_ref()?;'
 [ -f "$P5_SRC" ] || die "expected source file missing: $P5_SRC
@@ -249,6 +263,19 @@ $(grep -nF "$P5_VACUOUS_BAIL" "$P5_SRC" | sed 's/^/       /')
      the action. Aborting — re-run this deploy once #6345 is genuinely on main."
 fi
 note "vacuous bail absent — #6345's fix is in the tree"
+
+[ -f "$UNIT_FILE" ] || die "systemd unit file not found: $UNIT_FILE"
+# Match ONLY assignment lines, never the surrounding prose comments.
+HOOK_LINE_RE="^Environment=.*${ENV_VAR}"
+if grep -q -- "$HOOK_LINE_RE" "$UNIT_FILE"; then
+    die "the unit itself still assigns $ENV_VAR; run dark_factory task 13022 first:
+$(grep -nH -- "$HOOK_LINE_RE" "$UNIT_FILE" | sed 's/^/       /')
+     That migration moves the line out of the unit into $DROPIN.
+     This script will not also write the drop-in: systemd applies drop-ins after
+     the unit and the last assignment wins, so two copies would hide which one
+     is live.  Nothing was installed or written."
+fi
+note "$UNIT_FILE assigns no $ENV_VAR — the drop-in is its only home"
 
 if [ -e "$AUDIT_BIN" ]; then
     _before_mtime="$(portable_mtime "$AUDIT_BIN" 2>/dev/null || echo '?')"
@@ -271,7 +298,7 @@ if [ "$DRY_RUN" = "1" ]; then
 else
     if ! "$REINSTALL" --no-escalate; then
         die "scripts/reify-audit-reinstall.sh failed — reify-audit was NOT installed. Nothing has been
-     changed: the systemd unit is untouched and the service was not restarted.
+     changed: no drop-in was written and the service was not restarted.
      The failed stage and its build log are named in the installer's output above."
     fi
     note "install completed"
@@ -290,70 +317,60 @@ else
     if reify_audit_is_stale "$AUDIT_BIN" "$REPO_ROOT"; then
         die "the install did NOT take: '$AUDIT_BIN' is still stale at $REPO_ROOT HEAD:
        $(reify_audit_stale_evidence "$AUDIT_BIN" "$REPO_ROOT")
-     Refusing to repoint systemd at a wrapper whose guard would immediately
+     Refusing to point the hook at a wrapper whose guard would immediately
      report the binary as stale."
     fi
     note "'$AUDIT_BIN' is fresh at $REPO_ROOT HEAD"
 fi
 
-# ── Step 4: repoint the systemd Environment line, idempotently ───────────────
-step "Step 4: repoint $ENV_VAR in $UNIT_FILE"
-[ -f "$UNIT_FILE" ] || die "systemd unit file not found: $UNIT_FILE"
-[ -w "$UNIT_FILE" ] || die "systemd unit file is not writable: $UNIT_FILE"
+# ── Step 4: write the drop-in, idempotently ──────────────────────────────────
+step "Step 4: write $ENV_VAR into $DROPIN"
 
-# Match ONLY assignment lines, never the surrounding prose comments.
-HOOK_LINE_RE="^Environment=.*${ENV_VAR}"
-hook_line_count="$(grep -c -- "$HOOK_LINE_RE" "$UNIT_FILE" || true)"
-if [ "$hook_line_count" != "1" ]; then
-    die "expected exactly ONE 'Environment=' line naming $ENV_VAR in
-     $UNIT_FILE, found $hook_line_count. Refusing to guess which one to rewrite."
-fi
-current_line="$(grep -- "$HOOK_LINE_RE" "$UNIT_FILE")"
-note "current: $current_line"
-
-# The unit quotes the whole assignment because the value contains spaces.
+# The value contains spaces, so the whole assignment is quoted.  The drop-in
+# holds this [Service] section and nothing else (the contract named in RELATED).
 desired_line="Environment=\"${ENV_VAR}=${WRAPPER} --task {id} --pre-done\""
-expected_stale_line="Environment=\"${ENV_VAR}=${AUDIT_BIN} --task {id} --pre-done\""
+render_dropin() { printf '[Service]\n%s\n' "$desired_line"; }
 
-if [ "$current_line" = "$desired_line" ]; then
-    note "already points at the wrapper — nothing to change (idempotent no-op)."
-elif [ "$current_line" != "$expected_stale_line" ]; then
-    die "the $ENV_VAR line is in an UNRECOGNISED form; refusing to rewrite it.
-       found:    $current_line
-       expected: $expected_stale_line
-       (or the already-deployed form: $desired_line)
-     Someone changed this line by hand. Reconcile it manually, then re-run."
+if [ -f "$DROPIN" ] && render_dropin | cmp -s - "$DROPIN"; then
+    note "already holds exactly the wrapper assignment — nothing to change (idempotent no-op)."
 else
-    note "desired: $desired_line"
-    backup="${UNIT_FILE}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
-    # The backup sits beside the unit deliberately (most discoverable place for
-    # an operator). Its name does not end in a systemd unit suffix, so the unit
-    # loader ignores it.
+    backup=""
+    if [ -e "$DROPIN" ]; then
+        # Beside the drop-in, where an operator looks first; not ending in .conf,
+        # so neither systemd nor dark-factory's parity check loads it.
+        backup="${DROPIN}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+    fi
     if [ "$DRY_RUN" = "1" ]; then
-        plan "cp -p '$UNIT_FILE' '$backup'   # then rewrite the line above"
+        [ -d "$DROPIN_DIR" ] || plan "mkdir -p '$DROPIN_DIR'"
+        [ -z "$backup" ] || plan "cp -p '$DROPIN' '$backup'"
+        note "[dry-run] would write '$DROPIN' with exactly:"
+        render_dropin | sed 's/^/        /'
     else
-        cp -p "$UNIT_FILE" "$backup" || die "failed to back up $UNIT_FILE to $backup — not editing."
-        note "backup: $backup"
+        if [ -n "$backup" ]; then
+            cp -p "$DROPIN" "$backup" || die "failed to back up $DROPIN to $backup — not writing."
+            note "backup: $backup"
+            restore="Restore from the backup: cp -p '$backup' '$DROPIN'"
+        else
+            restore="Remove it: rm '$DROPIN'"
+        fi
+        mkdir -p "$DROPIN_DIR" || die "failed to create the drop-in dir $DROPIN_DIR."
 
-        tmp="$(mktemp "${UNIT_FILE}.new.XXXXXX")"
+        # Temp file + mv, so a reload never sees a half-written drop-in.
+        tmp="$(mktemp "${DROPIN}.new.XXXXXX")" || die "failed to create a temp file in $DROPIN_DIR."
         # shellcheck disable=SC2064
         trap "rm -f '$tmp'" EXIT
-        awk -v want="$desired_line" -v var="$ENV_VAR" '
-            $0 ~ ("^Environment=.*" var) { print want; next }
-            { print }
-        ' "$UNIT_FILE" > "$tmp" || die "failed to render the rewritten unit file."
-
-        # cp INTO the existing file so mode/ownership/inode are preserved.
-        cp "$tmp" "$UNIT_FILE" || die "failed to write $UNIT_FILE (backup at $backup)."
-        rm -f "$tmp"
+        render_dropin > "$tmp" || die "failed to write $tmp."
+        chmod 644 "$tmp" || die "failed to chmod $tmp."
+        mv "$tmp" "$DROPIN" || die "failed to move $tmp onto $DROPIN."
         trap - EXIT
 
-        readback="$(grep -- "$HOOK_LINE_RE" "$UNIT_FILE" || true)"
-        [ "$readback" = "$desired_line" ] || die "readback mismatch after rewriting $UNIT_FILE.
-       wanted: $desired_line
-       got:    $readback
-     Restore from the backup: cp '$backup' '$UNIT_FILE'"
-        note "rewritten and read back OK"
+        render_dropin | cmp -s - "$DROPIN" || die "readback mismatch after writing $DROPIN.
+       wanted:
+$(render_dropin | sed 's/^/         /')
+       got:
+$(sed 's/^/         /' "$DROPIN" 2>&1)
+     $restore"
+        note "written and read back OK"
     fi
 fi
 
@@ -382,14 +399,15 @@ else
     note "$SERVICE is active (after ${waited}s)"
 
     # Prove daemon-reload actually picked the new value up, rather than trusting
-    # that editing the file was enough.
+    # that writing the drop-in was enough.
     effective="$(systemctl --user show "$SERVICE" -p Environment 2>/dev/null || true)"
     case "$effective" in
         *"$WRAPPER"*) note "effective Environment now names the wrapper" ;;
         *) die "the running unit's Environment does NOT name the wrapper after reload+restart.
        effective: $effective
-     The file was rewritten but systemd is serving something else (a drop-in
-     override under ${UNIT_FILE}.d/ ?). The hook is still bypassing the guard." ;;
+     $DROPIN was written but systemd is serving something else: another layer
+     overrides it (a later-sorting *.conf under $DROPIN_DIR/, or a system-level
+     drop-in). The hook is still bypassing the guard." ;;
     esac
 fi
 
@@ -457,5 +475,5 @@ fi
 if [ "$DRY_RUN" = "1" ]; then
     step "DRY RUN complete — validated, nothing changed."
 else
-    step "Deploy complete: reify-audit installed, $SERVICE now routes $ENV_VAR through the staleness guard."
+    step "Deploy complete: reify-audit installed, $SERVICE now routes $ENV_VAR through the staleness guard ($DROPIN)."
 fi
