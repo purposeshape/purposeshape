@@ -1669,14 +1669,14 @@ fn option_wrapped_point_param_given_string_errors() {
     );
 }
 
-// ── (b) excluded family: Matrix ← nested list literal ────────────────────────
+// ── Matrix ← nested list literal: rejected, with a `matrix(…)` hint ─────────
 //
-// A nested list literal is the idiomatic spelling of a Matrix3x3, but it
-// compiles to `List<List<Real>>` and `type_compatible` has no
-// `List<List<Real>>` → Matrix arm. This is NOT a placeholder artifact — it is
-// a genuinely missing coercion rule, so it cannot be fixed by placeholder
-// detection alone. Shape from the MassProperties ctor
-// in every examples/dynamics/*_idyn.ri.
+// A nested list literal compiles to `List<List<_>>`, which carries neither a
+// row/column count nor a quantity slot. Since task 9570 the `Matrix`/`Tensor`
+// arm rejects every `List` arg, as the `Vector` arm always has: the one spelling
+// of a matrix value is the typed rank-2 constructor `matrix([[…]])` (or `diag([…])`
+// for a diagonal), whose compiled `Tensor` type carries both. Shape from the
+// `MassProperties` ctor the dynamics examples used to write.
 const SRC_FAMILY_MATRIX: &str = r#"module test.family_matrix
 structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
 structure def Root {
@@ -1684,24 +1684,72 @@ structure def Root {
 }
 "#;
 
-/// Clean fixture for the promoted `Matrix` family.
-///
-/// A nested list literal is the IDIOMATIC spelling of a `Matrix3x3` — it is what
-/// the `MassProperties` ctor in `examples/dynamics/pendulum_idyn.ri:29` writes —
-/// and it compiles to `List<List<Real>>`. `List<List<Real>>` carries no element
-/// counts in its type, so the declared m/n arity is structurally unverifiable at
-/// this leaf; the dedicated `Matrix`/`Tensor` arm therefore accepts `Type::List`
-/// and deliberately applies NO arity check (spec §4.9 Matrix/Tensor row:
-/// "element counts are not checked").
+/// A bare nested list at a `Matrix` param is an `ArgTypeMismatch` whose message
+/// ends with the fix: the typed `matrix([[…]])` constructor.
 #[test]
-fn matrix_param_given_nested_list_literal_stays_clean() {
+fn matrix_param_given_nested_list_literal_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_FAMILY_MATRIX);
-    let diags = ctor_conformance_diags(&module);
+    let diags = assert_single_arg_type_mismatch_error_in(
+        &module,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← [[Real]]",
+    );
     assert!(
-        diags.is_empty(),
-        "a Matrix<3,3,_> param given a nested list literal must emit ZERO ctor-conformance \
-         diagnostics — the literal compiles to List<List<Real>> and no List→Matrix coercion \
-         rule exists in type_compat.rs. Got: {diags:#?}"
+        diags[0].message.ends_with("; write matrix([[...], ...])"),
+        "the nested-list rejection must name the one matrix spelling, got: {:?}",
+        diags[0].message
+    );
+}
+
+const SRC_MATRIX_GIVEN_2X2_LIST: &str = r#"module test.matrix_2x2_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]])
+}
+"#;
+
+/// A 2×2 nested list at a 3×3 param: the wrong arity, written as a list.
+#[test]
+fn matrix_param_given_2x2_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_2X2_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 [[MomentOfInertia]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_LENGTH_LIST: &str = r#"module test.matrix_length_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1m, 0m, 0m], [0m, 1m, 0m], [0m, 0m, 1m]])
+}
+"#;
+
+/// A 3×3 nested list of the wrong quantity (Length) at a MomentOfInertia param.
+#[test]
+fn matrix_param_given_length_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_LENGTH_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 3×3 [[Length]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS: &str = r#"module test.matrix_typed_constructors
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let d = Body(inertia: diag([1kg*m^2/rad^2, 2kg*m^2/rad^2, 3kg*m^2/rad^2]))
+    let m = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 2kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 0kg*m^2/rad^2, 3kg*m^2/rad^2]]))
+}
+"#;
+
+/// The clean twin: `diag([…])` and a 3×3 `matrix([[…]])` of MomentOfInertia
+/// entries are the accepted spellings at the same param.
+#[test]
+fn matrix_param_given_diag_or_matrix_of_its_quantity_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS,
+        "Matrix<3,3,MomentOfInertia> ← diag([…]) / matrix([[…]]) of MomentOfInertia",
     );
 }
 
@@ -1729,18 +1777,12 @@ structure def Root {
 }
 "#;
 
-/// Value floor on the `Matrix`/`Tensor` arm's `Type::List` ACCEPT itself.
+/// A flat `List<String>` at a `Matrix` param is rejected like any other list.
 ///
-/// The arm accepts `Type::List` because a nested list literal is the idiomatic
-/// `Matrix3x3` spelling — but "is a list" is a weaker claim than "is a matrix
-/// literal". A `Matrix`-typed param never pairs with the literal walker's
+/// A `Matrix`-typed param never pairs with the literal walker's
 /// `(Type::List(param), ListLiteral)` arm (the param is `Matrix`, not `List`),
-/// so `["a", "b"]` reaches this leaf as a bare `List<String>` type. An
-/// unconstrained `Type::List(_)` accept therefore left the just-promoted family
-/// silent on exactly the shape the accept was written to admit.
-///
-/// `list_bottoms_out_numeric` closes it by peeling `List` recursively and
-/// requiring a numeric/tensor bottom.
+/// so `["a", "b"]` reaches the `Matrix`/`Tensor` arm as a bare `List<String>`
+/// type. It is not a nested list, so its message carries no `matrix(…)` hint.
 #[test]
 fn matrix_param_given_string_list_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -1976,8 +2018,8 @@ fn scalar_param_at_rank0_tensor_param_stays_clean() {
 // in `conformance/mod.rs`'s own `mod tests`, alongside the Point-arity probes
 // and for the same reason: no inline `.ri` fixture reliably yields a
 // `Type::Matrix`-typed arg, so the `Type` is constructed directly. The probes
-// above cover only the LOOSE accepts (nested list literal, `Vector` →
-// `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0 `Tensor`).
+// above cover only the LOOSE accepts (`Vector` → `Tensor<1,…>`, a matching or
+// dimension-generic scalar at a rank-0 `Tensor`).
 
 // ── (b) excluded family: Field ← Real-domain Field<Real, Real> ───────────────
 //
@@ -4028,17 +4070,14 @@ fn matrix_builtin_cross_dimension_at_inertia_param_errors_arg_type_mismatch() {
     );
 }
 
-// FENCES (a) and (b) for this family are ALREADY PINNED above and must stay
-// green through the tightening; they are cited here rather than cloned, because
-// re-asserting an identical fixture in two places is the lockstep duplication
-// that rots (house rule G7):
+// FENCES (a) and (b) for this family are ALREADY PINNED above; they are cited
+// here rather than cloned, because re-asserting an identical fixture in two
+// places is the lockstep duplication that rots (house rule G7):
 //
-//   (a) `matrix_param_given_nested_list_literal_stays_clean` — a
+//   (a) `matrix_param_given_nested_list_literal_errors_arg_type_mismatch` — a
 //       `Matrix<3,3,MomentOfInertia>` param fed `[[0.0, …], …]`. `Type::List`
-//       carries NO quantity slot, so there is nothing to compare and the arm
-//       must stay silent. This is the spelling all 12 corpus
-//       `MassProperties.inertia` sites use (`examples/dynamics/*_idyn.ri`), and
-//       it is the reason strict equality is unavailable for this family.
+//       carries no quantity slot, so since task 9570 the arm rejects the list
+//       itself and points at `matrix([[…]])`, whose type does carry one.
 //   (b) `tensor_param_given_vector_stays_clean` — a `Tensor<1,3,Length>` param
 //       fed `vec3(0m, 0m, 1m)`: dimensions AGREE, so silent.
 

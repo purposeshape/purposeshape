@@ -272,13 +272,17 @@ fn matrix_quantity_slot_rejects_dimensionless_arg() {
 }
 
 #[test]
-fn matrix_does_not_judge_numeric_nested_list_and_rejects_string_list() {
+fn matrix_rejects_nested_list_at_every_site_and_string_list() {
     Probe::new(
         "matrix_nested_list",
         "Matrix<3, 3, Length>",
         "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]",
     )
-    .assert_verdict(SILENT);
+    .assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Int>>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
     Probe::new(
         "matrix_string_list",
         "Matrix<3, 3, Length>",

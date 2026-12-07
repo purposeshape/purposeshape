@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn matrix_and_tensor_judge_nominal_shapes_and_lists() {
+    fn matrix_and_tensor_judge_nominal_shapes_and_reject_lists() {
         let (length, mass, real) = (length(), mass(), real());
         let m33 = || Type::matrix(3, 3, length.clone());
         let reject = ArgVerdict::Reject(ParamFamily::MatrixTensor);
@@ -760,7 +760,25 @@ mod tests {
                 "numeric nested list",
                 m33(),
                 list(list(real.clone())),
-                ArgVerdict::Unverifiable,
+                reject,
+            ),
+            (
+                "nested list of the param's own quantity",
+                m33(),
+                list(list(length.clone())),
+                reject,
+            ),
+            (
+                "flat numeric list at a rank-1 tensor",
+                Type::tensor(1, 3, length.clone()),
+                list(length.clone()),
+                reject,
+            ),
+            (
+                "nested list with an error element: the shape is wrong whatever the elements",
+                m33(),
+                list(list(Type::Error)),
+                reject,
             ),
             ("string list", m33(), list(Type::String), reject),
             ("string arg", m33(), Type::String, reject),
