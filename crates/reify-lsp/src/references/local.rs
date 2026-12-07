@@ -2,10 +2,7 @@
 //! entity body: binding collection, scope-aware use resolution, and the
 //! `.member`-segment refusal.
 
-use reify_ast::{
-    Expr, ExprKind, ForallConnectBody, ForallConstraintBody, MAX_MEMBER_NESTING_DEPTH, MemberDecl,
-    ParsedModule, StringPart,
-};
+use reify_ast::{Expr, ExprKind, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule};
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
@@ -14,7 +11,6 @@ use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
 use super::walk::{
     entity_members, for_each_child_scope, for_each_direct_subexpr, for_each_member_direct_expr,
-    keyed_entry_param_override_exprs, sub_direct_exprs,
 };
 
 /// The kind of symbol a [`ReferenceSet`] resolves to.
@@ -161,8 +157,8 @@ pub(super) fn collect_references_at(
     // member segment; this guard layers the AST-aware refusal at the shared
     // chokepoint so all four producers (find-references, prepare_rename,
     // compute_rename, compute_document_highlights) inherit it consistently.
-    // See `cursor_on_member_segment` for the detection logic (depth-bounded
-    // member walk mirroring `collect_uses` + `for_each_child_scope`).
+    // See `cursor_on_member_segment` for the detection logic (a depth-bounded
+    // scan over the same reify-ast enumeration `collect_uses` reads).
     if cursor_on_member_segment(members, offset as u32, 0) {
         return None;
     }
@@ -214,282 +210,47 @@ pub(super) fn collect_references_at(
 
 // ─── Member-segment detection helpers ────────────────────────────────────────
 //
-// These two helpers implement the AST-aware guard in `collect_references_at`
-// that refuses to resolve the cursor when it sits on the `.member` segment of a
-// `MemberAccess` expression (e.g. the `.diameter` in `h.diameter`).
-//
-// Design mirrors the existing traversal pair: `expr_member_segment_hit` mirrors
-// `collect_idents_in_expr` (exhaustive, no-wildcard ExprKind recursion) and
-// `cursor_on_member_segment` mirrors `collect_uses` (member-kind dispatch +
-// nested-scope descent, depth-bounded by `MAX_MEMBER_NESTING_DEPTH`). Keeping
-// the two scanners symmetric ensures the detection scan never drifts from the
-// use-collection scan.
-//
-// The `MemberDecl::Sub` arm's field set is centralized in `sub_direct_exprs`
-// (plus each keyed entry's own fields in `keyed_entry_param_override_exprs`)
-// — see their doc comments for why.
+// The scan reads the same reify-ast enumeration as `collect_uses`
+// (`MemberDecl::for_each_direct_expr` + `MemberDecl::child_scopes`, and
+// `Expr::for_each_child` below them), so the refusal scan and the use scan
+// cannot disagree about which expressions exist.
 
 /// Return `true` when the cursor byte offset `off` falls on the `.member`
 /// segment of a `MemberAccess` node anywhere in `expr`.
 ///
 /// The `.member` segment is exactly `[object.span.end, expr.span.end)`: the
-/// `.`, optional whitespace, and the member name. The cursor is on the SEGMENT
-/// iff `off >= object.span.end && off < expr.span.end`. When `off` is below
-/// `object.span.end` the cursor is on the BASE, which must stay renameable, so
-/// we recurse into `object` only.
-///
-/// The match is exhaustive (no wildcard) so a new `ExprKind` variant is a
-/// compile error that forces a deliberate decision here, keeping this walker
-/// symmetric with `collect_idents_in_expr`.
+/// `.`, optional whitespace, and the member name. A cursor below
+/// `object.span.end` is on the BASE, which must stay renameable.
 fn expr_member_segment_hit(expr: &Expr, off: u32) -> bool {
-    match &expr.kind {
-        ExprKind::MemberAccess { object, .. } => {
-            // Cursor on the member segment (past the object's span end)?
-            if off >= object.span.end && off < expr.span.end {
-                return true;
-            }
-            // Cursor may be on the base object or inside it — recurse.
-            expr_member_segment_hit(object, off)
-        }
-        ExprKind::BinOp { left, right, .. } => {
-            expr_member_segment_hit(left, off) || expr_member_segment_hit(right, off)
-        }
-        ExprKind::UnOp { operand, .. } => expr_member_segment_hit(operand, off),
-        ExprKind::FunctionCall { args, .. } => {
-            args.iter().any(|a| expr_member_segment_hit(a, off))
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            expr_member_segment_hit(condition, off)
-                || expr_member_segment_hit(then_branch, off)
-                || expr_member_segment_hit(else_branch, off)
-        }
-        ExprKind::ListLiteral(items) | ExprKind::SetLiteral(items) => {
-            items.iter().any(|i| expr_member_segment_hit(i, off))
-        }
-        ExprKind::MapLiteral(entries) => entries
-            .iter()
-            .any(|(k, v)| expr_member_segment_hit(k, off) || expr_member_segment_hit(v, off)),
-        ExprKind::IndexAccess { object, index } => {
-            expr_member_segment_hit(object, off) || expr_member_segment_hit(index, off)
-        }
-        ExprKind::Match { discriminant, arms } => {
-            expr_member_segment_hit(discriminant, off)
-                || arms.iter().any(|a| expr_member_segment_hit(&a.body, off))
-        }
-        ExprKind::Lambda { body, .. } => expr_member_segment_hit(body, off),
-        ExprKind::Quantifier {
-            collection,
-            predicate,
-            ..
-        } => {
-            expr_member_segment_hit(collection, off) || expr_member_segment_hit(predicate, off)
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            expr_member_segment_hit(base, off) || args.iter().any(|a| expr_member_segment_hit(a, off))
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => expr_member_segment_hit(qualifier, off),
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            expr_member_segment_hit(object, off) || expr_member_segment_hit(qualified, off)
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            lower.as_ref().is_some_and(|l| expr_member_segment_hit(l, off))
-                || upper.as_ref().is_some_and(|u| expr_member_segment_hit(u, off))
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            expr_member_segment_hit(object, off)
-                || args.iter().any(|a| expr_member_segment_hit(a, off))
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            args.iter().any(|a| expr_member_segment_hit(a, off))
-        }
-        ExprKind::VariantConstruct { fields, .. } => fields
-            .iter()
-            .any(|(_, v)| expr_member_segment_hit(v, off)),
-        ExprKind::InterpolatedString(parts) => parts.iter().any(|p| {
-            if let StringPart::Hole(e) = p {
-                expr_member_segment_hit(e, off)
-            } else {
-                false
-            }
-        }),
-        // Recurse into `auto(seed = expr, …)` params so a cursor landing inside a
-        // param value resolves to its symbol (mirrors collect_idents_in_expr).
-        ExprKind::Auto { params, .. } => {
-            params.iter().any(|(_, v)| expr_member_segment_hit(v, off))
-        }
-        // Leaves with no sub-expressions.
-        ExprKind::Ident(_)
-        | ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Undef => false,
+    if let ExprKind::MemberAccess { object, .. } = &expr.kind
+        && off >= object.span.end
+        && off < expr.span.end
+    {
+        return true;
     }
+    let mut hit = false;
+    expr.for_each_child(&mut |child| hit = hit || expr_member_segment_hit(child, off));
+    hit
 }
 
 /// Return `true` when the cursor byte offset `off` falls on the `.member`
 /// segment of a `MemberAccess` expression anywhere within `members` at any
-/// nesting depth up to `MAX_MEMBER_NESTING_DEPTH`.
-///
-/// Mirrors the member-kind dispatch of `collect_uses` AND the
-/// nested-scope descent of `for_each_child_scope`: for each member,
-/// runs `expr_member_segment_hit` over its direct expressions, then recurses
-/// into its child member lists (GuardedGroup where/else bodies, Port body, Sub
-/// specialization body / keyed-block overrides, MatchArmDeclGroup per-arm
-/// members) at `depth + 1`. Returns `true` on the first hit.
-///
-/// The public guard in `collect_references_at` calls this with `depth = 0`.
+/// nesting depth up to `MAX_MEMBER_NESTING_DEPTH`, the bound `collect_uses`
+/// shares.
 fn cursor_on_member_segment(members: &[MemberDecl], off: u32, depth: usize) -> bool {
-    // Mirror collect_uses' recursion bound so the detection scan and the use-
-    // collection scan share the same depth limit (same stack-overflow backstop).
     if depth > MAX_MEMBER_NESTING_DEPTH {
         return false;
     }
-    for member in members {
-        let direct_hit = match member {
-            MemberDecl::Param(p) => {
-                p.default.as_ref().is_some_and(|d| expr_member_segment_hit(d, off))
-                    || p.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::Let(l) => {
-                expr_member_segment_hit(&l.value, off)
-                    || l.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::Constraint(c) => {
-                expr_member_segment_hit(&c.expr, off)
-                    || c.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::ConstraintInst(c) => {
-                c.args.iter().any(|(_, a)| expr_member_segment_hit(a, off))
-                    || c.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::PurposeApplication(p) => {
-                p.args.iter().any(|a| expr_member_segment_hit(a, off))
-                    || p.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::Sub(s) => {
-                sub_direct_exprs(s).any(|e| expr_member_segment_hit(e, off))
-                    // Each keyed entry's own `param_overrides` values (task
-                    // #5579 amendment) — see `keyed_entry_param_override_exprs`.
-                    || s.keyed_members.iter().any(|entry| {
-                        keyed_entry_param_override_exprs(entry)
-                            .any(|e| expr_member_segment_hit(e, off))
-                    })
-            }
-            MemberDecl::Minimize(m) => {
-                expr_member_segment_hit(&m.expr, off)
-                    || m.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::Maximize(m) => {
-                expr_member_segment_hit(&m.expr, off)
-                    || m.where_clause
-                        .as_ref()
-                        .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-            }
-            MemberDecl::GuardedGroup(g) => {
-                // Guard condition is an outer-scope expression; child bodies are
-                // recursed below via for_each_child_scope.
-                expr_member_segment_hit(&g.condition, off)
-            }
-            MemberDecl::Port(p) => {
-                // Frame expr is an outer-scope expression; port body is recursed below.
-                p.frame_expr
-                    .as_ref()
-                    .is_some_and(|f| expr_member_segment_hit(f, off))
-            }
-            MemberDecl::Connect(c) => {
-                expr_member_segment_hit(&c.left.expr, off)
-                    || expr_member_segment_hit(&c.right.expr, off)
-                    || c.params.iter().any(|(_, p)| expr_member_segment_hit(p, off))
-            }
-            MemberDecl::Chain(c) => {
-                c.elements.iter().any(|e| expr_member_segment_hit(e, off))
-            }
-            MemberDecl::ForallConnect(f) => {
-                expr_member_segment_hit(&f.collection, off)
-                    || match &f.body {
-                        ForallConnectBody::Connect(c) => {
-                            expr_member_segment_hit(&c.left.expr, off)
-                                || expr_member_segment_hit(&c.right.expr, off)
-                                || c.params.iter().any(|(_, p)| expr_member_segment_hit(p, off))
-                        }
-                        ForallConnectBody::Chain(c) => {
-                            c.elements.iter().any(|e| expr_member_segment_hit(e, off))
-                        }
-                    }
-            }
-            MemberDecl::ForallConstraint(f) => {
-                expr_member_segment_hit(&f.collection, off)
-                    || match &f.body {
-                        ForallConstraintBody::Constraint(c) => {
-                            expr_member_segment_hit(&c.expr, off)
-                                || c.where_clause
-                                    .as_ref()
-                                    .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-                        }
-                        ForallConstraintBody::Instantiation(c) => {
-                            c.args.iter().any(|(_, a)| expr_member_segment_hit(a, off))
-                                || c.where_clause
-                                    .as_ref()
-                                    .is_some_and(|w| expr_member_segment_hit(&w.condition, off))
-                        }
-                    }
-            }
-            MemberDecl::MatchArmDeclGroup(g) => {
-                // Discriminant is outer-scope; arm member bodies are recursed below.
-                expr_member_segment_hit(&g.discriminant, off)
-            }
-            // A member-level `relate { … }` block's relations are direct-scope
-            // expressions (task δ 4384) — scan each like Chain's elements.
-            MemberDecl::Relate(r) => {
-                r.relations.iter().any(|rel| expr_member_segment_hit(rel, off))
-            }
-            // A `sketch { … }` block carries NO direct-scope expressions of its
-            // own — its `let` values and bare relations live in its nested
-            // member list, which the `for_each_child_scope` recursion below
-            // visits at `depth + 1` (constrained-2d-sketch α, task 5506). This
-            // is the `GuardedGroup`/`Port` shape, not the `Relate` shape: a
-            // relate block holds `Vec<Expr>` directly, a sketch holds
-            // `Vec<MemberDecl>`.
-            MemberDecl::Sketch(_) => false,
-            // Not walked by `collect_uses` — no tracked binding.
-            MemberDecl::Fn(_) | MemberDecl::AssociatedType(_) | MemberDecl::MetaBlock(_) => false,
-        };
-        if direct_hit {
-            return true;
-        }
-        // Recurse into nested member-list scopes exactly as for_each_child_scope
-        // and collect_uses do: GuardedGroup where/else bodies, Port body,
-        // Sub specialization body / keyed-block overrides, MatchArmDeclGroup
-        // per-arm members. This mirrors `collect_bindings_in_scope`'s recursion.
-        let mut child_hit = false;
-        for_each_child_scope(member, |child| {
-            if !child_hit {
-                child_hit = cursor_on_member_segment(child, off, depth + 1);
-            }
+    members.iter().any(|member| {
+        let mut direct_hit = false;
+        member.for_each_direct_expr(&mut |expr| {
+            direct_hit = direct_hit || expr_member_segment_hit(expr, off);
         });
-        if child_hit {
-            return true;
-        }
-    }
-    false
+        direct_hit
+            || member
+                .child_scopes()
+                .any(|child| cursor_on_member_segment(child, off, depth + 1))
+    })
 }
 
 // ─── End member-segment detection helpers ────────────────────────────────────
