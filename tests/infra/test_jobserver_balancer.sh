@@ -479,6 +479,7 @@ echo "--- Block 4: donate-idle migration — direction 2 (consumer drains merge)
 # hysteresis is β's scope), making the "migrated to merge" assertion racy.
 start_balancer 8 0.02
 wait_for_seed 10 || true
+_b4_merge_seeded=$(fionread "$_MERGE_FIFO")
 
 _b4_consumer_held_file2=$(mktemp)
 start_batch_consumer "$_MERGE_FIFO" "$_b4_consumer_held_file2" 3.0
@@ -502,6 +503,12 @@ done
 
 assert "consumer drained merge pool (held > 0, demand signal established)" \
     test "$_b4_merge_drained" -eq 1
+
+# One read empties the pool only when _JB_CONSUMER_BATCH >= the seeded pool; a
+# smaller batch leaves merge/task both > 0, so no donation fires and the
+# migration assertion below would pass vacuously.
+assert "consumer's one batch emptied the merge pool (held == seeded merge pool)" \
+    test "$(cat "$_b4_consumer_held_file2" 2>/dev/null || echo 0)" -eq "$_b4_merge_seeded"
 
 # Wait for balancer to migrate tokens from task → merge
 _b4_migrated_to_merge=0
