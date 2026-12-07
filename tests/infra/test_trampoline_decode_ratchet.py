@@ -223,6 +223,17 @@ def decoded_param_rows(root):
 RESULT_TYPE_LITERALS = tuple((f"result-type-literal-{slug}", structure, owner, lowered_by)
                              for slug, structure, owner, lowered_by in RESULT_TYPE_STRUCTURES)
 
+# The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
+# reify-expr's invoke_solve_elastic_static writes an empty ElasticResult as its
+# contract-body fallback; reify-expr sits below reify-eval, so it cannot call the
+# builder. The residual is counted, not excluded: excluding crates/reify-expr/src/lib.rs
+# would hide a second ElasticResult write there.
+RESULT_TYPE_RESIDUALS = {
+    "result-type-literal-elastic-result": (
+        1, 0, "#5961 deletes reify-expr's invoke_solve_elastic_static contract-body "
+              "ElasticResult fallback"),
+}
+
 
 def result_type_literal_rows(root):
     """C3: a result structure's type_name is written only by its owner's builder.
@@ -231,12 +242,18 @@ def result_type_literal_rows(root):
     # One scan for every row: the rows differ only by their owner.
     production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
                           SRC_TEST_ONLY_NAMES)
-    return tuple(rcr.Row(row_id=row_id,
-                         construct=result_type_write(structure),
-                         view=rcr.View.STARTS_IN_CODE,
-                         paths=tuple(path for path in production if path != owner),
-                         baseline=0, target=0, lowered_by=lowered_by)
+    return tuple(result_type_literal_row(production, row_id, structure, owner, lowered_by)
                  for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
+
+
+def result_type_literal_row(production, row_id, structure, owner, lowered_by):
+    """One structure's row: every production write outside `owner` counts."""
+    baseline, target, lowered_by = RESULT_TYPE_RESIDUALS.get(row_id, (0, 0, lowered_by))
+    return rcr.Row(row_id=row_id,
+                   construct=result_type_write(structure),
+                   view=rcr.View.STARTS_IN_CODE,
+                   paths=tuple(path for path in production if path != owner),
+                   baseline=baseline, target=target, lowered_by=lowered_by)
 
 
 def rows(root):
