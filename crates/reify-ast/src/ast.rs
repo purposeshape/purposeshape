@@ -16,6 +16,175 @@ pub struct Expr {
     pub span: SourceSpan,
 }
 
+impl Expr {
+    /// Apply `f` to each DIRECT child expression of `self`, in source order.
+    /// Literal parts of an interpolated string and type annotations are not
+    /// expressions, so they are not visited.
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match &self.kind {
+            ExprKind::MemberAccess { object, .. } => f(object),
+            ExprKind::BinOp { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            ExprKind::UnOp { operand, .. } => f(operand),
+            ExprKind::FunctionCall { args, .. } => args.iter().for_each(f),
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                f(condition);
+                f(then_branch);
+                f(else_branch);
+            }
+            ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => elems.iter().for_each(f),
+            ExprKind::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    f(k);
+                    f(v);
+                }
+            }
+            ExprKind::IndexAccess { object, index } => {
+                f(object);
+                f(index);
+            }
+            ExprKind::Match { discriminant, arms } => {
+                f(discriminant);
+                for arm in arms {
+                    f(&arm.body);
+                }
+            }
+            ExprKind::Lambda { body, .. } => f(body),
+            ExprKind::Quantifier {
+                collection,
+                predicate,
+                ..
+            } => {
+                f(collection);
+                f(predicate);
+            }
+            ExprKind::AdHocSelector { base, args, .. } => {
+                f(base);
+                args.iter().for_each(f);
+            }
+            ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
+            ExprKind::InstanceQualifiedAccess { object, qualified } => {
+                f(object);
+                f(qualified);
+            }
+            ExprKind::Range { lower, upper, .. } => {
+                lower.iter().chain(upper).for_each(|bound| f(bound));
+            }
+            ExprKind::TraitMethodCall { object, args, .. } => {
+                f(object);
+                args.iter().for_each(f);
+            }
+            ExprKind::TraitStaticCall { args, .. } => args.iter().for_each(f),
+            ExprKind::VariantConstruct { fields, .. } => fields.iter().for_each(|(_, v)| f(v)),
+            ExprKind::InterpolatedString(parts) => {
+                for part in parts {
+                    if let StringPart::Hole(hole) = part {
+                        f(hole);
+                    }
+                }
+            }
+            ExprKind::Auto { params, .. } => params.iter().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral { .. }
+            | ExprKind::QuantityLiteral { .. }
+            | ExprKind::StringLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Undef
+            | ExprKind::EnumAccess { .. }
+            | ExprKind::Ident(_) => {}
+        }
+    }
+
+    /// The mutable mirror of [`Expr::for_each_child`]: the same children, in
+    /// the same order.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match &mut self.kind {
+            ExprKind::MemberAccess { object, .. } => f(object),
+            ExprKind::BinOp { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            ExprKind::UnOp { operand, .. } => f(operand),
+            ExprKind::FunctionCall { args, .. } => args.iter_mut().for_each(f),
+            ExprKind::Conditional {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                f(condition);
+                f(then_branch);
+                f(else_branch);
+            }
+            ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
+                elems.iter_mut().for_each(f)
+            }
+            ExprKind::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    f(k);
+                    f(v);
+                }
+            }
+            ExprKind::IndexAccess { object, index } => {
+                f(object);
+                f(index);
+            }
+            ExprKind::Match { discriminant, arms } => {
+                f(discriminant);
+                for arm in arms {
+                    f(&mut arm.body);
+                }
+            }
+            ExprKind::Lambda { body, .. } => f(body),
+            ExprKind::Quantifier {
+                collection,
+                predicate,
+                ..
+            } => {
+                f(collection);
+                f(predicate);
+            }
+            ExprKind::AdHocSelector { base, args, .. } => {
+                f(base);
+                args.iter_mut().for_each(f);
+            }
+            ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
+            ExprKind::InstanceQualifiedAccess { object, qualified } => {
+                f(object);
+                f(qualified);
+            }
+            ExprKind::Range { lower, upper, .. } => {
+                lower.iter_mut().chain(upper).for_each(|bound| f(bound));
+            }
+            ExprKind::TraitMethodCall { object, args, .. } => {
+                f(object);
+                args.iter_mut().for_each(f);
+            }
+            ExprKind::TraitStaticCall { args, .. } => args.iter_mut().for_each(f),
+            ExprKind::VariantConstruct { fields, .. } => fields.iter_mut().for_each(|(_, v)| f(v)),
+            ExprKind::InterpolatedString(parts) => {
+                for part in parts {
+                    if let StringPart::Hole(hole) = part {
+                        f(hole);
+                    }
+                }
+            }
+            ExprKind::Auto { params, .. } => params.iter_mut().for_each(|(_, v)| f(v)),
+            ExprKind::NumberLiteral { .. }
+            | ExprKind::QuantityLiteral { .. }
+            | ExprKind::StringLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Undef
+            | ExprKind::EnumAccess { .. }
+            | ExprKind::Ident(_) => {}
+        }
+    }
+}
+
 /// Expression kinds in the AST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
