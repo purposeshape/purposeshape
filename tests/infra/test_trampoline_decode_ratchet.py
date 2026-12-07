@@ -273,8 +273,9 @@ def rows(root):
                 construct=SILENT_ZERO,
                 view=rcr.View.CODE,
                 paths=(MODAL_OPS,),
-                baseline=3, target=3,
-                lowered_by="β #8679 removed ModalOptions.shift_frequency's; the rest are "
+                baseline=2, target=2,
+                lowered_by="β #8679 removed ModalOptions.shift_frequency's; ζ #8693 "
+                           "removed Mode.participation_mass's; the rest are "
                            "non-input index/sampler residuals"),
         rcr.Row(row_id="inline-failed",
                 construct=INLINE_FAILED,

@@ -1634,11 +1634,10 @@ pub(crate) fn run_modal_analysis(
             // modal integrator AND into its cache key.
             let damping_ratio =
                 total_damping_ratio(plan.zeta_material, plan.alpha, plan.beta, omega);
-            let participation_mass = core.participation_mass.get(i).copied().unwrap_or(0.0);
             ModeParts {
                 frequency_hz: f,
                 shape: core.phi_full.get(i).map(|p| nodal_shape(p)),
-                participation_mass: Some(participation_mass),
+                participation_mass: core.participation_mass.get(i).copied(),
                 damping_ratio,
             }
         })
