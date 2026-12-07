@@ -491,7 +491,8 @@ mod tests {
     use reify_core::{ConstraintNodeId, DiagnosticCode, DimensionVector, Severity, Type, ValueCellId};
     use reify_ir::{
         BinOp, CompiledExpr, ComputeDispatchFailure, ComputeDispatchOutcome, ComputeFailureKind,
-        IndeterminateReason, RefusedOperation, TransientReason, UnOp, Value, ValueMap,
+        IndeterminateReason, RefusedOperation, SelectorKind, StructuralReason, TransientReason,
+        UnOp, Value, ValueMap,
     };
 
     fn mm(v: f64) -> Value {
@@ -1709,5 +1710,104 @@ mod tests {
             matches!(errors[..], [only] if only.ends_with("test::stress diverged")),
             "only the named failure's diagnostics are forwarded: {errors:?}"
         );
+    }
+
+    fn string_literal(text: &str) -> CompiledExpr {
+        CompiledExpr::literal(Value::String(text.to_string()), Type::String)
+    }
+
+    /// `port @ face("label")`, as the compiler lowers it.
+    fn face_selector(port: &str, label: &str) -> CompiledExpr {
+        CompiledExpr::ad_hoc_selector(
+            string_literal(port),
+            SelectorKind::Face,
+            vec![string_literal(label)],
+        )
+    }
+
+    /// `port @ point(0mm, 0mm, 0mm)`, as the compiler lowers it.
+    fn point_selector(port: &str) -> CompiledExpr {
+        let origin = || CompiledExpr::literal(mm(0.0), Type::length());
+        CompiledExpr::ad_hoc_selector(
+            string_literal(port),
+            SelectorKind::Point,
+            vec![origin(), origin(), origin()],
+        )
+    }
+
+    fn frames_coincide(left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+        CompiledExpr::binop(BinOp::Eq, left, right, Type::Bool)
+    }
+
+    fn structural_selectors(result: &ConstraintResult) -> Vec<String> {
+        match &result.indeterminate_reason {
+            Some(IndeterminateReason::Structural(StructuralReason::UnresolvableSelectors(
+                payload,
+            ))) => payload.selectors().to_vec(),
+            other => panic!("expected a Structural reason, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inline_face_selector_equality_is_a_structural_reason() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(face_selector("a", "top"), face_selector("b", "bottom")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(
+            structural_selectors(&result),
+            [r#"a @ face("top")"#, r#"b @ face("bottom")"#]
+        );
+        let reason = result
+            .indeterminate_reason
+            .as_ref()
+            .expect("a Structural reason is recorded");
+        let [indeterminate] = result.diagnostics.messages.as_slice() else {
+            panic!(
+                "expected exactly one diagnostic, got {:?}",
+                result.diagnostics.messages
+            );
+        };
+        assert_eq!(indeterminate.severity, Severity::Error);
+        assert_eq!(
+            indeterminate.code,
+            Some(DiagnosticCode::ConstraintIndeterminate)
+        );
+        assert_eq!(
+            indeterminate.message,
+            format!("constraint Root#constraint[0] indeterminate: {reason}")
+        );
+    }
+
+    #[test]
+    fn point_and_face_selector_equality_is_structural() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(point_selector("a"), face_selector("b", "bottom")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(structural_selectors(&result), [r#"b @ face("bottom")"#]);
+    }
+
+    /// R2 (never-false-Inert): `@point` frames are outside the proven class.
+    #[test]
+    fn point_selector_equality_stays_transient() {
+        let result = check_single(
+            cnid("Root", 0),
+            &frames_coincide(point_selector("a"), point_selector("b")),
+            &ValueMap::new(),
+        );
+
+        assert_eq!(result.satisfaction, Satisfaction::Indeterminate);
+        assert_eq!(
+            result.indeterminate_reason,
+            transient(TransientReason::OperatorUndefinedForKinds { kinds: vec![] })
+        );
+        assert_eq!(result.diagnostics.messages[0].severity, Severity::Warning);
     }
 }

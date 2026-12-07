@@ -15,7 +15,7 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::{BuildScheduler, CheckResult, ConstraintCheckEntry, Engine};
 use reify_ir::{
     BinOp, ExportFormat, GeometryHandleId, IndeterminateReason, RefusedOperation, Satisfaction,
-    TransientReason, Value,
+    StructuralReason, TransientReason, Value,
 };
 use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
 
@@ -29,6 +29,18 @@ const DIC_INERT_CONNECT: &str =
 /// whose generated frame_align constraint is Indeterminate.
 const POINT_SELECTOR_CONNECT: &str =
     include_str!("../../../reify-cli/tests/fixtures/point_selector_connect.ri");
+
+/// A hand-written inline @face frame equality: it compiles clean, and no
+/// evaluation path resolves its selectors, so it is undefined on every run.
+const FACE_SELECTOR_EQUALITY: &str = r#"
+trait T { param d : Length }
+structure def FaceEqRig {
+    let shape = cylinder(10mm, 20mm)
+    port a : out T { param d : Length = 5mm }
+    port b : in T { param d : Length = 5mm }
+    constraint a @ face("top") == b @ face("bottom")
+}
+"#;
 
 /// The `reify check` fixture the CLI harness drives: the tolerance divides by
 /// a zero param and is Undef, so the constraint that reads it is Indeterminate
@@ -194,6 +206,43 @@ fn point_selector_connect_records_the_operator_undefined_reason() {
     assert_eq!(connect_compat.indeterminate_reason, None);
 }
 
+/// The checker's backstop records the same proof the compiler's refusal uses,
+/// and a run-invariant cause is reported as an error.
+#[test]
+fn inline_face_selector_equality_records_a_structural_reason() {
+    let result = check_kernel_less(FACE_SELECTOR_EQUALITY);
+
+    let name = "FaceEqRig#constraint[0]";
+    let entry = entry_named(&result, name);
+    assert_eq!(entry.satisfaction, Satisfaction::Indeterminate);
+    let Some(
+        reason @ IndeterminateReason::Structural(StructuralReason::UnresolvableSelectors(payload)),
+    ) = &entry.indeterminate_reason
+    else {
+        panic!(
+            "expected a Structural reason, got {:?}",
+            entry.indeterminate_reason
+        );
+    };
+    assert_eq!(
+        payload.selectors(),
+        [r#"a @ face("top")"#, r#"b @ face("bottom")"#]
+    );
+
+    let expected = format!("constraint {name} indeterminate: {reason}");
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(DiagnosticCode::ConstraintIndeterminate) && d.message == expected)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected diagnostic {expected:?}; got {:#?}",
+                result.diagnostics
+            )
+        });
+    assert_eq!(diagnostic.severity, Severity::Error);
+}
+
 #[test]
 fn undef_input_records_the_undefined_input_cell() {
     let result = check_kernel_less(BRACKET_INDETERMINATE);
@@ -213,7 +262,11 @@ fn undef_input_records_the_undefined_input_cell() {
 /// constraint's reported name.
 #[test]
 fn indeterminate_diagnostic_renders_the_recorded_reason() {
-    for source in [POINT_SELECTOR_CONNECT, BRACKET_INDETERMINATE] {
+    for source in [
+        POINT_SELECTOR_CONNECT,
+        BRACKET_INDETERMINATE,
+        FACE_SELECTOR_EQUALITY,
+    ] {
         let result = check_kernel_less(source);
         let indeterminate: Vec<&ConstraintCheckEntry> = result
             .constraint_results
@@ -248,6 +301,10 @@ fn indeterminate_diagnostic_renders_the_recorded_reason() {
 fn every_first_party_indeterminate_records_a_reason() {
     let results = [
         ("point_selector_connect", check_kernel_less(POINT_SELECTOR_CONNECT)),
+        (
+            "face_selector_equality",
+            check_kernel_less(FACE_SELECTOR_EQUALITY),
+        ),
         ("bracket_indeterminate", check_kernel_less(BRACKET_INDETERMINATE)),
         (
             "representation_within_unmeasured",
