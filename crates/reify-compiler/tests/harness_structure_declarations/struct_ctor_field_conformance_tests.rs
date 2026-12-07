@@ -1753,6 +1753,25 @@ fn matrix_param_given_diag_or_matrix_of_its_quantity_stays_clean() {
     );
 }
 
+const SRC_MATRIX_BUILTIN_OF_OTHER_ARITY: &str = r#"module test.matrix_builtin_other_arity
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]]))
+}
+"#;
+
+/// The task signal on the canonical spelling: a 2×2 `matrix([[…]])` of the
+/// param's own quantity at a 3×3 param. The arm checks rows/cols before the
+/// quantity slot.
+#[test]
+fn matrix_builtin_of_other_arity_at_moment_of_inertia_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_BUILTIN_OF_OTHER_ARITY,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 matrix([[MomentOfInertia]])",
+    );
+}
+
 const SRC_MATRIX_GIVEN_STRING: &str = r#"module test.matrix_string
 structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
 structure def Root {
@@ -2012,14 +2031,14 @@ fn scalar_param_at_rank0_tensor_param_stays_clean() {
     );
 }
 
-// The `Matrix`/`Tensor` arm's NOMINAL SELF-ACCEPT (a genuinely `Type::Matrix`-
-// typed arg at a `Matrix` param, and with it the deliberate ABSENCE of an m/n
-// arity check) is pinned by `matrix_param_accepts_matrix_arg_without_arity_check`
-// in `conformance/mod.rs`'s own `mod tests`, alongside the Point-arity probes
-// and for the same reason: no inline `.ri` fixture reliably yields a
-// `Type::Matrix`-typed arg, so the `Type` is constructed directly. The probes
-// above cover only the LOOSE accepts (`Vector` → `Tensor<1,…>`, a matching or
-// dimension-generic scalar at a rank-0 `Tensor`).
+// The `Matrix`/`Tensor` arm's rows/cols check on a genuinely `Type::Matrix`-
+// typed arg at a `Matrix` param is pinned by
+// `matrix_param_rejects_matrix_arg_of_other_arity` in `conformance/mod.rs`'s own
+// `mod tests`, alongside the Point-arity probes and for the same reason: no
+// inline `.ri` fixture reliably yields a `Type::Matrix`-typed arg, so the `Type`
+// is constructed directly. The probes above cover only the LOOSE accepts
+// (`Vector` → `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0
+// `Tensor`).
 
 // ── (b) excluded family: Field ← Real-domain Field<Real, Real> ───────────────
 //

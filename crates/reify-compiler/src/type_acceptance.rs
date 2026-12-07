@@ -779,6 +779,76 @@ mod tests {
     }
 
     #[test]
+    fn matrix_and_tensor_check_rows_and_cols_of_rank2_shapes() {
+        let (length, mass) = (length(), mass());
+        let m = |rows, cols| Type::matrix(rows, cols, length.clone());
+        let t2 = |n| Type::tensor(2, n, length.clone());
+        let reject = ArgVerdict::Reject(ParamFamily::MatrixTensor);
+        assert_rows(&[
+            ("3x3 matrix <- 2x2 matrix", m(3, 3), m(2, 2), reject),
+            ("3x3 matrix <- 3x2 matrix", m(3, 3), m(3, 2), reject),
+            (
+                "3x3 matrix <- rank-2 tensor of 2 cols",
+                m(3, 3),
+                t2(2),
+                reject,
+            ),
+            (
+                "3x2 matrix <- rank-2 tensor of 3 cols",
+                m(3, 2),
+                t2(3),
+                reject,
+            ),
+            (
+                "3x3 tensor <- 2x3 matrix: rows 2 != 3",
+                t2(3),
+                m(2, 3),
+                reject,
+            ),
+            (
+                "3x3 tensor <- rank-2 tensor of 2 cols",
+                t2(3),
+                t2(2),
+                reject,
+            ),
+            (
+                "arity is checked before quantity",
+                m(3, 3),
+                Type::tensor(2, 2, mass.clone()),
+                reject,
+            ),
+            (
+                "2x3 matrix <- matrix(…) of 3 cols: a matrix(…) value records only its column \
+                 count (math_signatures.rs D5)",
+                m(2, 3),
+                t2(3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x3 matrix <- rank-2 tensor of unknown shape (n = 0)",
+                m(3, 3),
+                t2(0),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x3 tensor <- 3x3 matrix",
+                t2(3),
+                m(3, 3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "same arity, other quantity",
+                m(3, 3),
+                Type::matrix(3, 3, mass.clone()),
+                ArgVerdict::QuantityConflict {
+                    param_q: &length,
+                    arg_q: &mass,
+                },
+            ),
+        ]);
+    }
+
+    #[test]
     fn scalar_family_arg_is_legal_only_at_a_rank0_tensor_matching_its_quantity() {
         let (length, mass, real, int) = (length(), mass(), real(), Type::Int);
         let scalar_param = || Type::ScalarParam("Q".to_string());

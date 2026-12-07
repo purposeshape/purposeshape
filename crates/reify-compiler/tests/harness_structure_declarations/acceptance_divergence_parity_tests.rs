@@ -299,6 +299,20 @@ fn matrix_rejects_nested_list_and_string_list() {
 }
 
 #[test]
+fn matrix_rejects_other_column_count() {
+    Probe::new(
+        "matrix_arity",
+        "Matrix<3, 3, Length>",
+        "matrix([[1mm, 0mm], [0mm, 1mm]])",
+    )
+    .assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Tensor2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
 fn matrix_rejects_scalar_leg_and_rank0_tensor_compares_its_quantity() {
     Probe::new("matrix_scalar", "Matrix<3, 3, Length>", "5kg").assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,

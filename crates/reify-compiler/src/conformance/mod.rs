@@ -4318,7 +4318,7 @@ mod tests {
             "Real",
             "Scalar[m]",
             "a Tensor2x3<Length> arg at a DIMENSIONLESS Matrix3x3<Dimensionless> param must be \
-             REJECTED (task 6159): this arm applies no arity check, so the quantity slot is the \
+             REJECTED (task 6159): the arity check passes, so the quantity slot is the \
              only separator — and the ty.rs ruling's Matrix/Tensor consequence is stated in terms \
              of exactly this cell.",
         );
@@ -4484,14 +4484,14 @@ mod tests {
     /// FENCE (f), task 5766: the `Matrix`/`Tensor` arm's `Type::Matrix` arg leg
     /// REJECTS a conflicting dimension.
     ///
-    /// `matrix_param_accepts_matrix_arg_without_arity_check` below builds a
-    /// same-dimension `Matrix` arg, so it exercises only the accept leg; the
+    /// `matrix_param_rejects_matrix_arg_of_other_arity` below builds a
+    /// same-dimension `Matrix` arg, so it exercises only the arity leg; the
     /// family's one `.ri`-level tightening fixture routes through a `Type::Tensor`
-    /// arg. This is the `Type::Matrix`-arg reject leg.
+    /// arg. This is the `Type::Matrix`-arg quantity reject leg.
     ///
     /// Note the deliberate arity AGREEMENT here (`Matrix<3,3>` at `Matrix<3,3>`):
-    /// the arm applies no arity check, so the quantity slot is the only thing
-    /// that can separate these two types.
+    /// the arity check passes, so the quantity slot is the only thing that can
+    /// separate these two types.
     #[test]
     fn matrix_param_rejects_cross_dimension_matrix_arg() {
         assert_quantity_slot_conflict(
@@ -4513,7 +4513,7 @@ mod tests {
             "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Matrix<3,3,Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
-             the families agree and the arm applies no arity check, so the quantity slot is the \
+             the families agree and the arity check passes, so the quantity slot is the \
              only separator and both sides name a concrete — and different — dimension \
              (task 5766).",
         );
@@ -4637,20 +4637,16 @@ mod tests {
         );
     }
 
-    /// Self-accept leg of the `Matrix`/`Tensor` arm (task 5465, family 2): a
-    /// genuinely `Type::Matrix`-typed value cell at a `Matrix` param.
+    /// Arity leg of the `Matrix`/`Tensor` arm: a genuinely `Type::Matrix`-typed
+    /// value cell whose rows and columns differ from the `Matrix` param's.
     ///
-    /// The family's integration probes all exercise the LOOSE accepts — the
-    /// nested-list-literal spelling and the `Vector` → `Tensor<1,…>` conversion —
-    /// so nothing pinned that the nominal family accepts ITSELF. Note the
-    /// deliberate m/n difference (`Matrix<2,2>` arg at a `Matrix<3,3>` param):
-    /// the arm applies NO arity check, because `List<List<Real>>` — the
-    /// idiomatic spelling — carries no element counts, so an arity rule would be
-    /// unenforceable for exactly the shape that matters. This test is what makes
-    /// that asymmetry with the `Point`/`Vector` arms a pinned fact rather than
-    /// an unstated consequence.
+    /// Since task 9570 a nested list is no longer a matrix spelling, so every
+    /// matrix arg carries its shape in its type and the arm checks rows/cols
+    /// before the quantity slot, as the `Point`/`Vector` arms check arity. No
+    /// inline `.ri` fixture reliably yields a `Type::Matrix`-typed arg, so the
+    /// `Type` is constructed directly.
     #[test]
-    fn matrix_param_accepts_matrix_arg_without_arity_check() {
+    fn matrix_param_rejects_matrix_arg_of_other_arity() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
         let trait_registry: HashMap<String, &CompiledTrait> = HashMap::new();
         let compiled_arg = CompiledExpr::value_ref(
@@ -4685,11 +4681,17 @@ mod tests {
         );
         assert_eq!(
             diagnostics.len(),
-            0,
-            "a Matrix-typed arg must be accepted at a Matrix param (nominal family self-accept, \
-             NO arity check), got {}: {:?}",
+            1,
+            "a Matrix2x2 arg at a Matrix3x3 param must be rejected once, got {}: {:?}",
             diagnostics.len(),
             diagnostics,
+        );
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert_eq!(diagnostics[0].code, Some(DiagnosticCode::ArgTypeMismatch));
+        assert_eq!(
+            diagnostics[0].message,
+            "argument 'inertia' has type 'Matrix2x2<Scalar[m]>' but param 'inertia' requires \
+             type 'Matrix3x3<Scalar[m]>'",
         );
     }
 
