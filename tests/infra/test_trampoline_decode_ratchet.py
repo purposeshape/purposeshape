@@ -48,12 +48,14 @@ EXCLUSIONS = IR_AND_CTOR_PATH + TEST_ONLY + CTOR_EQUIVALENT_PLACEHOLDERS
 GUI_TEST_ONLY = ("gui/src-tauri/src/tests/",)
 MASS_PROPERTIES_OWNER = "crates/reify-stdlib/src/dynamics/mass_props.rs"
 MODAL_RESULT_OWNER = "crates/reify-eval/src/compute_targets/modal_result.rs"
+ELASTIC_RESULT_OWNER = "crates/reify-eval/src/compute_targets/elastic_result.rs"
 # One result-type-literal row per result structure: (slug, structure, the one
 # file whose builder writes its type_name, lowered_by).
 RESULT_TYPE_STRUCTURES = (
     ("mass-properties", "MassProperties", MASS_PROPERTIES_OWNER, "η #8697"),
     ("modal-result", "ModalResult", MODAL_RESULT_OWNER, "ζ #8693"),
     ("mode", "Mode", MODAL_RESULT_OWNER, "ζ #8693"),
+    ("elastic-result", "ElasticResult", ELASTIC_RESULT_OWNER, "ε #8690"),
 )
 
 REIFY_EVAL_SOURCES = "crates/reify-eval/src/**/*.rs"
@@ -338,8 +340,9 @@ def sample_file(row_id):
 
 def write_clean_twin(root):
     """Every row's scope, holding exactly `baseline` samples per row."""
-    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER, EVAL_TRAMPOLINE,
-                 SHELL_EXTRACT, SHELL_EXTRACT_PHASE_DIAGNOSTICS)
+    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER,
+                 ELASTIC_RESULT_OWNER, EVAL_TRAMPOLINE, SHELL_EXTRACT,
+                 SHELL_EXTRACT_PHASE_DIAGNOSTICS)
                 + CTOR_EQUIVALENT_PLACEHOLDERS + STDLIB_INPUTS_CONSUMERS):
         write_file(root, rel, rust_fn())
     for row in rows(root):
