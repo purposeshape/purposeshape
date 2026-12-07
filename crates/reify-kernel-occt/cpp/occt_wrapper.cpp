@@ -5615,14 +5615,13 @@ Point3 vertex_point(const OcctShape& shape) {
 }
 
 bool point_on_shape(const OcctShape& shape, double px, double py, double pz, double tolerance) {
-    // Validate tolerance early: negative or non-finite values silently produce wrong results.
-    // Negative → always false (dist >= 0 means dist <= negative is never true).
-    // NaN      → dist.Value() <= NaN is always false (IEEE 754).
-    if (!(std::isfinite(tolerance) && tolerance >= 0.0)) {
-        throw std::runtime_error(
-            "point_on_shape: tolerance must be a non-negative finite value");
-    }
     return wrap_occt_call("point_on_shape", [&]() {
+        // Validate tolerance early: negative or non-finite values silently produce wrong results.
+        // Negative → always false (dist >= 0 means dist <= negative is never true).
+        // NaN      → dist.Value() <= NaN is always false (IEEE 754).
+        if (!(std::isfinite(tolerance) && tolerance >= 0.0)) {
+            throw ContractViolation("tolerance must be a non-negative finite value");
+        }
         gp_Pnt query_pnt(px, py, pz);
         BRepBuilderAPI_MakeVertex vertex_maker(query_pnt);
         if (!vertex_maker.IsDone()) {
@@ -5640,13 +5639,12 @@ bool point_on_shape(const OcctShape& shape, double px, double py, double pz, dou
 }
 
 bool contains_solid(const OcctShape& shape, double px, double py, double pz, double tolerance) {
-    // Validate tolerance: negative or non-finite silently produce wrong results.
-    // Mirrors the `point_on_shape` precondition check.
-    if (!(std::isfinite(tolerance) && tolerance >= 0.0)) {
-        throw std::runtime_error(
-            "contains_solid: tolerance must be a non-negative finite value");
-    }
     return wrap_occt_call("contains_solid", [&]() {
+        // Validate tolerance: negative or non-finite silently produce wrong results.
+        // Mirrors the `point_on_shape` precondition check.
+        if (!(std::isfinite(tolerance) && tolerance >= 0.0)) {
+            throw ContractViolation("tolerance must be a non-negative finite value");
+        }
         BRepClass3d_SolidClassifier classifier(shape.shape);
         classifier.Perform(gp_Pnt(px, py, pz), tolerance);
         TopAbs_State s = classifier.State();
@@ -5661,17 +5659,16 @@ bool geo_equiv_topo_sample(const OcctShape& a, const OcctShape& b,
     // STRICT-VARIANT NOTE: This is the asymmetric sampled-point geo_equiv (PRD §5.1,
     // KGQ-δ).  A future `geo_equiv_strict` using symmetric Hausdorff distance is
     // deferred to v0.4 per PRD §5.1 + Open Question §10.
-    //
-    // Validate tolerance: must be strictly positive and finite.  A zero tolerance
-    // makes tol_sq = 0 and causes `pa.SquareDistance(pb) >= tol_sq` to be true even
-    // for exactly-coincident points (0 >= 0), so geo_equiv(a, a, 0) would return
-    // false — a confusing trap.  Negative or non-finite values are similarly
-    // meaningless as a distance bound.
-    if (!(std::isfinite(tolerance) && tolerance > 0.0)) {
-        throw std::runtime_error(
-            "geo_equiv_topo_sample: tolerance must be a strictly positive finite value");
-    }
     return wrap_occt_call("geo_equiv_topo_sample", [&]() -> bool {
+        // Validate tolerance: must be strictly positive and finite.  A zero tolerance
+        // makes tol_sq = 0 and causes `pa.SquareDistance(pb) >= tol_sq` to be true even
+        // for exactly-coincident points (0 >= 0), so geo_equiv(a, a, 0) would return
+        // false — a confusing trap.  Negative or non-finite values are similarly
+        // meaningless as a distance bound.
+        if (!(std::isfinite(tolerance) && tolerance > 0.0)) {
+            throw ContractViolation("tolerance must be a strictly positive finite value");
+        }
+
         // (1) Topology check: compare per-kind counts for vertex, edge, and face.
         // A count mismatch means the shapes cannot be equivalent — return false
         // without reaching the sampling step.
@@ -5775,71 +5772,64 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 /// at zero mass this returns the degenerate ALL-ZERO TENSOR rather than failing.
 /// `query_volume_measurement`'s `tessellation_fallback` flag discriminates.
 InertiaTensor3x3 query_inertia_tensor(const OcctShape& shape, double density) {
-    // wrap_occt_call wraps only BRepGProp::VolumeProperties — the sole OCCT call that may
-    // legitimately throw (Standard_Failure or std::exception).  MatrixOfInertia() and
-    // m.Value(i,j) are pure inline accessors on already-computed GProp_GProps state; they
-    // don't perform OCCT computation and don't throw in practice, so they live outside the
-    // guard to avoid re-wrapping the intentional symmetry-check diagnostic.
-    GProp_GProps props;
-    wrap_occt_call("query_inertia_tensor", [&]() {
+    return wrap_occt_call("query_inertia_tensor", [&]() {
         // DEFENSE-IN-DEPTH: reject null/empty topology before VolumeProperties
         // (see compute_volume_arm). Guard lives inside the wrap_occt_call
-        // lambda so the throw is caught and mapped to a catchable Err; the
-        // MatrixOfInertia math below stays outside the lambda by design.
+        // lambda so the throw is caught and mapped to a catchable Err.
         // Primary guard is get_shape (Rust boundary).
         if (shape.shape.IsNull()) {
             throw std::runtime_error("query_inertia_tensor: shape has null/empty topology");
         }
+        GProp_GProps props;
         BRepGProp::VolumeProperties(shape.shape, props);
+        gp_Mat m = props.MatrixOfInertia();
+        // OCCT's MatrixOfInertia() is mathematically symmetric by construction:
+        // m(i,j) and m(j,i) are computed from the same volume integral and may
+        // only differ by floating-point noise.  That noise scales with the
+        // magnitude of the entries, so an absolute symmetry threshold spuriously
+        // fires for large/dense shapes (entries ~1e9+) while being meaningless for
+        // sub-millimetre shapes (entries ~1e-6).  Average each symmetric pair to
+        // (a) suppress noise, (b) guarantee the returned tensor has m(i,j) == m(j,i)
+        // bit-exactly, and (c) eliminate any threshold-tuning hazard.
+        //
+        // Defensive relative-tolerance check: if m(i,j) and m(j,i) ever differ by more
+        // than 1 part in 1e9 (plus a 1e-12 absolute floor for near-zero entries), that
+        // exceeds any plausible FP noise from OCCT's integration and signals a gross
+        // asymmetry — e.g. a future OCCT regression or a corrupted shape.  This check
+        // is scale-correct and cannot fire spuriously on any well-formed geometry.
+        // A violated symmetry is a Reify-checked postcondition, so a Contract fault.
+        //
+        // NOTE: this branch is best-effort defensive; it cannot be exercised in CI
+        // without access to OCCT internals to construct a synthetic asymmetric gp_Mat.
+        auto check_sym = [](double a, double b, const char* label) {
+            const double diff = std::abs(a - b);
+            const double scale = std::max(std::abs(a), std::abs(b));
+            if (diff > 1e-9 * scale + 1e-12) {
+                throw ContractViolation(
+                    std::string("MatrixOfInertia is not symmetric (") + label + ")");
+            }
+        };
+        check_sym(m.Value(1, 2), m.Value(2, 1), "m12/m21");
+        check_sym(m.Value(1, 3), m.Value(3, 1), "m13/m31");
+        check_sym(m.Value(2, 3), m.Value(3, 2), "m23/m32");
+        const double m12 = (m.Value(1, 2) + m.Value(2, 1)) * 0.5;
+        const double m13 = (m.Value(1, 3) + m.Value(3, 1)) * 0.5;
+        const double m23 = (m.Value(2, 3) + m.Value(3, 2)) * 0.5;
+        const double m12d = m12 * density;
+        const double m13d = m13 * density;
+        const double m23d = m23 * density;
+        return InertiaTensor3x3{
+            m.Value(1, 1) * density,
+            m12d,
+            m13d,
+            m12d,
+            m.Value(2, 2) * density,
+            m23d,
+            m13d,
+            m23d,
+            m.Value(3, 3) * density,
+        };
     });
-    gp_Mat m = props.MatrixOfInertia();
-    // OCCT's MatrixOfInertia() is mathematically symmetric by construction:
-    // m(i,j) and m(j,i) are computed from the same volume integral and may
-    // only differ by floating-point noise.  That noise scales with the
-    // magnitude of the entries, so an absolute symmetry threshold spuriously
-    // fires for large/dense shapes (entries ~1e9+) while being meaningless for
-    // sub-millimetre shapes (entries ~1e-6).  Average each symmetric pair to
-    // (a) suppress noise, (b) guarantee the returned tensor has m(i,j) == m(j,i)
-    // bit-exactly, and (c) eliminate any threshold-tuning hazard.
-    //
-    // Defensive relative-tolerance check: if m(i,j) and m(j,i) ever differ by more
-    // than 1 part in 1e9 (plus a 1e-12 absolute floor for near-zero entries), that
-    // exceeds any plausible FP noise from OCCT's integration and signals a gross
-    // asymmetry — e.g. a future OCCT regression or a corrupted shape.  This check
-    // is scale-correct and cannot fire spuriously on any well-formed geometry.
-    // The lambda throws a fully-prefixed diagnostic directly (no enclosing handler
-    // intercepts it), so the Rust/cxx layer sees the clean message verbatim.
-    //
-    // NOTE: this branch is best-effort defensive; it cannot be exercised in CI
-    // without access to OCCT internals to construct a synthetic asymmetric gp_Mat.
-    auto check_sym = [](double a, double b, const char* label) {
-        const double diff = std::abs(a - b);
-        const double scale = std::max(std::abs(a), std::abs(b));
-        if (diff > 1e-9 * scale + 1e-12) {
-            throw std::runtime_error(
-                std::string("OCCT query_inertia_tensor: MatrixOfInertia is not symmetric (") + label + ")");
-        }
-    };
-    check_sym(m.Value(1, 2), m.Value(2, 1), "m12/m21");
-    check_sym(m.Value(1, 3), m.Value(3, 1), "m13/m31");
-    check_sym(m.Value(2, 3), m.Value(3, 2), "m23/m32");
-    const double m12 = (m.Value(1, 2) + m.Value(2, 1)) * 0.5;
-    const double m13 = (m.Value(1, 3) + m.Value(3, 1)) * 0.5;
-    const double m23 = (m.Value(2, 3) + m.Value(3, 2)) * 0.5;
-    const double m12d = m12 * density;
-    const double m13d = m13 * density;
-    const double m23d = m23 * density;
-    return InertiaTensor3x3{
-        m.Value(1, 1) * density,
-        m12d,
-        m13d,
-        m12d,
-        m.Value(2, 2) * density,
-        m23d,
-        m13d,
-        m23d,
-        m.Value(3, 3) * density,
-    };
 }
 
 // --- Conformance queries ---
@@ -6853,19 +6843,19 @@ TopologyCacheBuildCounts topology_cache_build_counts(const OcctShape& shape) {
 }
 
 rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index) {
-    try {
+    return wrap_occt_call("adjacent_faces", [&]() {
         // Use the lazy cached face map (1-based IndexedMap, deduplicates by
         // IsSame). Converts 1-based OCCT indices to 0-based for callers.
         const TopTools_IndexedMapOfShape& face_map = shape.face_map();
 
         const uint32_t face_count = static_cast<uint32_t>(face_map.Extent());
         if (face_index >= face_count) {
-            std::string msg = "adjacent_faces: face index "
+            std::string msg = "face index "
                 + std::to_string(face_index)
                 + " out of range; shape has "
                 + std::to_string(face_count)
                 + " faces";
-            throw std::runtime_error(msg);
+            throw ContractViolation(msg);
         }
 
         // Use the lazy cached edge -> faces incidence map.
@@ -6902,37 +6892,31 @@ rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index) 
             out.push_back(i);
         }
         return out;
-    } catch (Standard_Failure const& e) {
-        throw std::runtime_error(std::string("OCCT adjacent_faces: ") + e.GetMessageString());
-    } catch (std::exception const& e) {
-        throw std::runtime_error(std::string("OCCT adjacent_faces: ") + e.what());
-    } catch (...) {
-        throw std::runtime_error("OCCT adjacent_faces: unknown C++ exception");
-    }
+    });
 }
 
 rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, uint32_t face_b_index) {
-    try {
+    return wrap_occt_call("shared_edges", [&]() {
         // Use the lazy cached face map (1-based IndexedMap, deduplicates by
         // IsSame). Converts 1-based OCCT indices to 0-based for callers.
         const TopTools_IndexedMapOfShape& face_map = shape.face_map();
 
         const uint32_t face_count = static_cast<uint32_t>(face_map.Extent());
         if (face_a_index >= face_count) {
-            std::string msg = "shared_edges: face index "
+            std::string msg = "face index "
                 + std::to_string(face_a_index)
                 + " out of range; shape has "
                 + std::to_string(face_count)
                 + " faces";
-            throw std::runtime_error(msg);
+            throw ContractViolation(msg);
         }
         if (face_b_index >= face_count) {
-            std::string msg = "shared_edges: face index "
+            std::string msg = "face index "
                 + std::to_string(face_b_index)
                 + " out of range; shape has "
                 + std::to_string(face_count)
                 + " faces";
-            throw std::runtime_error(msg);
+            throw ContractViolation(msg);
         }
 
         // Same-face short-circuit: by design we treat shared_edges(f, f) as
@@ -6974,17 +6958,11 @@ rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, 
             out.push_back(i);
         }
         return out;
-    } catch (Standard_Failure const& e) {
-        throw std::runtime_error(std::string("OCCT shared_edges: ") + e.GetMessageString());
-    } catch (std::exception const& e) {
-        throw std::runtime_error(std::string("OCCT shared_edges: ") + e.what());
-    } catch (...) {
-        throw std::runtime_error("OCCT shared_edges: unknown C++ exception");
-    }
+    });
 }
 
 rust::Vec<uint32_t> ancestor_faces_of_edge(const OcctShape& shape, uint32_t edge_index) {
-    try {
+    return wrap_occt_call("ancestor_faces_of_edge", [&]() {
         // Use the lazy cached edge / face maps (1-based IndexedMap,
         // deduplicates by IsSame). Converts 1-based OCCT indices to 0-based
         // for callers — same convention as adjacent_faces / shared_edges.
@@ -6993,12 +6971,12 @@ rust::Vec<uint32_t> ancestor_faces_of_edge(const OcctShape& shape, uint32_t edge
 
         const uint32_t edge_count = static_cast<uint32_t>(edge_map.Extent());
         if (edge_index >= edge_count) {
-            std::string msg = "ancestor_faces_of_edge: edge index "
+            std::string msg = "edge index "
                 + std::to_string(edge_index)
                 + " out of range; shape has "
                 + std::to_string(edge_count)
                 + " edges";
-            throw std::runtime_error(msg);
+            throw ContractViolation(msg);
         }
 
         // Use the lazy cached edge -> faces incidence map.
@@ -7025,13 +7003,7 @@ rust::Vec<uint32_t> ancestor_faces_of_edge(const OcctShape& shape, uint32_t edge
             out.push_back(i);
         }
         return out;
-    } catch (Standard_Failure const& e) {
-        throw std::runtime_error(std::string("OCCT ancestor_faces_of_edge: ") + e.GetMessageString());
-    } catch (std::exception const& e) {
-        throw std::runtime_error(std::string("OCCT ancestor_faces_of_edge: ") + e.what());
-    } catch (...) {
-        throw std::runtime_error("OCCT ancestor_faces_of_edge: unknown C++ exception");
-    }
+    });
 }
 
 // --- Topology extractors (task 318) ---
