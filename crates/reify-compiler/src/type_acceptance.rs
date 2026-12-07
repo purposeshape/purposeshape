@@ -841,7 +841,7 @@ mod tests {
             ("3x3 matrix <- 2x2 matrix", m(3, 3), m(2, 2), reject),
             ("3x3 matrix <- 3x2 matrix", m(3, 3), m(3, 2), reject),
             (
-                "3x3 matrix <- rank-2 tensor of 2 cols",
+                "3x3 matrix <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
                 m(3, 3),
                 t2(2),
                 reject,
@@ -866,7 +866,7 @@ mod tests {
                 reject,
             ),
             (
-                "3x3 tensor <- rank-2 tensor of 2 cols",
+                "3x3 tensor <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
                 t2(3),
                 t2(2),
                 reject,
