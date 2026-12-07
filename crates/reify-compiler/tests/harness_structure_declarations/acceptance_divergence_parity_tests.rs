@@ -271,14 +271,21 @@ fn matrix_quantity_slot_rejects_dimensionless_arg() {
     )]);
 }
 
+/// A list at a `Matrix` param is rejected at the ctor and fn-call sites alike, and a
+/// nested one is pointed at `matrix(…)`. The default site is not probed: a list literal
+/// at a `Matrix` default is already a `CollectionLiteralKindMismatch` error there.
 #[test]
-fn matrix_does_not_judge_numeric_nested_list_and_rejects_string_list() {
+fn matrix_rejects_nested_list_and_string_list() {
     Probe::new(
         "matrix_nested_list",
         "Matrix<3, 3, Length>",
         "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]",
     )
-    .assert_verdict(SILENT);
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Int>>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
     Probe::new(
         "matrix_string_list",
         "Matrix<3, 3, Length>",
@@ -288,6 +295,94 @@ fn matrix_does_not_judge_numeric_nested_list_and_rejects_string_list() {
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has type 'List<String>' but param 'm' requires type \
          'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+/// The `matrix(…)` hint covers a rank-2 `Tensor` slot too, and no other rank: a flat
+/// list at a rank-1 `Tensor` is not a matrix literal.
+#[test]
+fn tensor_list_hint_is_rank2_only() {
+    Probe::new(
+        "tensor2_nested_list",
+        "Tensor<2, 3, Length>",
+        "[[1mm, 0mm, 0mm], [0mm, 1mm, 0mm], [0mm, 0mm, 1mm]]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Scalar[m]>>' but param 'm' requires type \
+         'Tensor2x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
+    Probe::new(
+        "tensor1_flat_list",
+        "Tensor<1, 3, Length>",
+        "[1mm, 2mm, 3mm]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<Scalar[m]>' but param 'm' requires type \
+         'Tensor1x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
+fn matrix_rejects_matrix_arg_of_other_arity() {
+    Probe {
+        root_members: "    param a : Matrix<2, 2, Length> = undef",
+        ..Probe::new("matrix_matrix_arity", "Matrix<3, 3, Length>", "a")
+    }
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
+fn matrix_rejects_other_column_count() {
+    Probe::new(
+        "matrix_arity",
+        "Matrix<3, 3, Length>",
+        "matrix([[1mm, 0mm], [0mm, 1mm]])",
+    )
+    .assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Tensor2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+/// `transpose` of a 2×3 value is 3×2, whether it was built by `matrix(…)` or typed
+/// `Matrix<2, 3, …>`, so a 3×2 slot accepts it and a 2×3 slot rejects the Matrix one.
+#[test]
+fn matrix_judges_a_transposed_arg_by_its_true_shape() {
+    Probe::new(
+        "matrix_transposed_tensor",
+        "Matrix<3, 2, Length>",
+        "transpose(matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]]))",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    const TWO_BY_THREE: &str = "    param a : Matrix<2, 3, Length> = undef";
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new(
+            "matrix_transposed_matrix",
+            "Matrix<3, 2, Length>",
+            "transpose(a)",
+        )
+    }
+    .assert_verdict(SILENT);
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new(
+            "matrix_transposed_matrix_unswapped",
+            "Matrix<2, 3, Length>",
+            "transpose(a)",
+        )
+    }
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix3x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix2x3<Scalar[m]>'",
     )]);
 }
 

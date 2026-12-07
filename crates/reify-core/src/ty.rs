@@ -165,8 +165,9 @@
 //! **Provenance: the arg side was TOLERANT from task 5766 until task 9568.**  A
 //! dimensionless `Scalar` or `Int` arg slot named nothing, on the premise that
 //! arg slots are systematically erased.  The erasure routes cited for that never
-//! reach this rule: a nested `List<List<Real>>` matrix arg is Unverifiable at
-//! its own arm (#9570), `Field` then compared no slot at all, and task 5344
+//! reach this rule: a nested `List<List<Real>>` matrix arg is rejected at its own
+//! arm since task 9570 (the typed `matrix(…)` / `diag(…)` spelling carries a real
+//! quantity slot), `Field` then compared no slot at all, and task 5344
 //! gave `point3(…)` a real quantity slot.  The remaining beneficiary was the
 //! unit-less direction idiom, `vec3(0, 1, 0)` at a `Vector3<Length>` axis, which
 //! direction typing (`docs/prds/v0_6/direction-typing.md`) retires in favour of a

@@ -748,4 +748,7 @@ everywhere (#8121, #8317, #8101, re-pointed to edit the relation's arms; a scala
 rank-0 Tensor with a matching dimension, Rule 2a); Vector ← dimensionless
 rejects everywhere (V2, #9568, held on the direction-type ruling); Field ← lambda and Matrix ←
 nested list are Unverifiable everywhere until #9569 / #9570 remove the erasure. D7 and B11 are
-amended in place.
+amended in place. **Resolved by task 9570:** Matrix ← nested list is Reject at every site, not
+Unverifiable, agreeing with the fn-call site's exact overload match. The one matrix spelling is the
+typed `matrix([[…]])` / `diag([…])` constructor, and the Matrix/Tensor arm then checks rank-2
+rows/cols before the quantity slot.
