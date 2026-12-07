@@ -17,6 +17,7 @@ import functools
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import unittest
@@ -27,15 +28,23 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
+    HANG_GUARD_SECS,
     Side,
     apply_overlay,
+    await_handshake,
+    cargo_knob,
     discard_farm,
     executed_steps,
     json_plan,
+    kill_pids,
+    launch,
+    open_fifo,
     plan_steps,
     run_py,
+    session_members,
     stubbed,
 )
+from proc_strays import kill_strays  # noqa: E402
 from scope_record_harness import (  # noqa: E402
     CONCURRENT_READS,
     Outcome,
@@ -118,9 +127,14 @@ def programs_run(command) -> set[str]:
 
 
 @functools.cache
+def verify_role_policies() -> dict[str, dict]:
+    """{role: policy} of every role `verify.py --print-role-policy` reports."""
+    return {r["role"]: r["policy"] for r in role_policy_records(query_env()) if r["kind"] == "role"}
+
+
 def verify_roles() -> tuple[str, ...]:
-    """Every role `verify.py --print-role-policy` reports, so a new role cannot escape a corpus."""
-    return tuple(r["role"] for r in role_policy_records(query_env()) if r["kind"] == "role")
+    """Every role verify reports, so a new role cannot escape a corpus."""
+    return tuple(verify_role_policies())
 
 
 @functools.cache
@@ -270,6 +284,111 @@ class TestSelectiveInfraSteps(unittest.TestCase):
             with self.subTest(glob=step["command"]["glob"]):
                 self.assertEqual((step["kind"], step["scrub"]), ("tool", True))
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
+
+
+@dataclass(frozen=True)
+class AdmissionGate:
+    """A gate verb, its pressure-file knobs, and the one line it prints when it bypasses a role
+    or fails open on a kernel lacking its cpu pressure file (cpu-admit.sh's verdicts)."""
+
+    action: str
+    cpu_knob: str
+    mem_knob: str
+    bypass: str
+    fail_open: str
+
+    def expected(self, role: str, exempt: bool, cpu: Path) -> list[str]:
+        return [self.bypass.format(role=role) if exempt else self.fail_open.format(cpu=cpu)]
+
+
+ADMISSION_GATES = (
+    AdmissionGate(
+        "compile-gate", "REIFY_COMPILE_GATE_PROC_PATH", "REIFY_COMPILE_GATE_MEM_PROC_PATH",
+        "verify.sh: compile-gate bypass (role={role})",
+        "verify.sh: WARNING — compile-gate fail-open — kernel lacks {cpu}",
+    ),
+    AdmissionGate(
+        "psi-gate", "REIFY_PSI_GATE_PROC_PATH", "REIFY_PSI_GATE_MEM_PROC_PATH",
+        "verify.sh: PSI gate bypass (role={role}) — timestamp bumped",
+        "verify.sh: WARNING — PSI gate disabled — kernel lacks {cpu}",
+    ),
+)
+
+
+class TestAdmissionGatesPerRole(unittest.TestCase):
+    """Each admission gate reaches cpu-admit.sh for every role, which bypasses exactly the roles the
+    role table marks admission_exempt (PRD D10)."""
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-gates-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.cpu = Path(scratch.name) / "missing-cpu-pressure"
+        clone = the_clone()
+        cases = [(role, gate) for role in verify_roles() for gate in ADMISSION_GATES]
+
+        def run(case):
+            role, gate = case
+            env = base_env(
+                DF_VERIFY_ROLE=role,
+                REIFY_PSI_GATE_DISPATCH_FILE=str(Path(scratch.name) / f"dispatch-{role}-{gate.action}"),
+                **{gate.cpu_knob: str(cls.cpu), gate.mem_knob: str(Path(scratch.name) / "missing-memory-pressure")},
+            )
+            return case, clone.py([gate.action], env)
+
+        with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
+            cls.runs = dict(pool.map(run, cases))
+
+    def test_a_gate_bypasses_exactly_the_admission_exempt_roles(self):
+        policies = verify_role_policies()
+        self.assertTrue(any(p["admission_exempt"] for p in policies.values()), "non-vacuity: a role is exempt")
+        self.assertFalse(all(p["admission_exempt"] for p in policies.values()), "non-vacuity: a role is not")
+        for (role, gate), outcome in self.runs.items():
+            with self.subTest(role=role, gate=gate.action):
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                self.assertEqual(
+                    outcome.stderr.splitlines(), gate.expected(role, policies[role]["admission_exempt"], self.cpu)
+                )
+
+
+class TestExecutorTeardown(unittest.TestCase):
+    """TERM ends a run 143 once the running step's own session is torn down (PRD D10 Signals, Teardown).
+
+    test_verify_executor_contract.py's TestSignals holds the full signal matrix."""
+
+    TEST_ALL = ("test", "--scope", "all")
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([stubbed("teardown", *cls.TEST_ALL)])
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-teardown-")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.addCleanup(kill_strays, str(self.scratch))
+
+    def test_term_tears_down_the_running_steps_session(self):
+        fifo = self.scratch / "step.fifo"
+        reader = open_fifo(fifo)
+        self.addCleanup(os.close, reader)
+        scenario = stubbed(
+            "TERM while a step blocks", *self.TEST_ALL,
+            REIFY_REAPER_GRACE_SECS="1", **{cargo_knob("nextest", "FIFO"): str(fifo)},
+        )
+        launched = launch(scenario, self.scratch)
+        self.addCleanup(launched.close)
+        stub = await_handshake(reader, launched, "the nextest step's handshake")
+        self.assertNotEqual(stub.sid, os.getsid(launched.proc.pid), "premise: the step runs in a session of its own")
+        launched.proc.send_signal(signal.SIGTERM)
+        returncode = launched.proc.wait(timeout=HANG_GUARD_SECS)
+        survivors = session_members(stub.sid)
+        kill_pids(survivors)
+        outcome = launched.finish()
+        self.assertEqual(returncode, 143, outcome.stderr)
+        self.assertEqual(survivors, [], f"the step's session {stub.sid} outlived verify")
 
 
 @dataclass(frozen=True)
