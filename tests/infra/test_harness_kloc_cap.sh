@@ -2688,4 +2688,111 @@ _s11a_total_coherent() {
 assert "11a: total == root_lines + module_lines + external_lines for every tree-A tuple" \
     _s11a_total_coherent
 
+echo ""
+echo "--- Section 11b: BT2 tree A — every detector visits both root shapes ---"
+
+_s11b_baseline="$(mktemp)"; _TMPDIRS+=("$_s11b_baseline")
+: > "$_s11b_baseline"   # empty fixture baseline (nothing grandfathered)
+
+# _s11b_copy_tree_a — print a fresh mktemp dir holding a copy of tree A, so a
+# must-fire mutation never touches the shared fixture.
+_s11b_copy_tree_a() {
+    local d
+    d="$(mktemp -d)"
+    cp -R "$_s11a_dir/." "$d/"
+    printf '%s\n' "$d"
+}
+
+# --- rules (a)/(b): a main.rs root is neither over the cap nor a standalone ---
+_s11b_ab_out="$(mktemp)"; _TMPDIRS+=("$_s11b_ab_out")
+_s11b_ab_rc=0
+harness_layout_violations synthcrate "$_s11a_dir" "$_s11b_baseline" 20000 \
+    > "$_s11b_ab_out" 2>/dev/null || _s11b_ab_rc=$?
+assert "11b: tree A passes rules (a)/(b) (rc 0)" \
+    test "$_s11b_ab_rc" -eq 0
+assert "11b: tree A emits a structured PASS line" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate$' "$_s11b_ab_out"
+assert "11b: tree A emits no FAIL line" \
+    bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s11b_ab_out"
+
+# --- rule (a) must-fire: the cap measures a main.rs unit ---
+_s11b_big_dir="$(mktemp -d)"; _TMPDIRS+=("$_s11b_big_dir")
+mkdir -p "$_s11b_big_dir/harness_big"
+printf 'mod m;\n' > "$_s11b_big_dir/harness_big/main.rs"
+_s11_lines 20001 > "$_s11b_big_dir/harness_big/m.rs"
+_s11b_big_out="$(mktemp)"; _TMPDIRS+=("$_s11b_big_out")
+_s11b_big_rc=0
+harness_layout_violations synthcrate "$_s11b_big_dir" "$_s11b_baseline" 20000 \
+    > "$_s11b_big_out" 2>/dev/null || _s11b_big_rc=$?
+assert "11b: an over-cap main.rs unit fires the kLOC cap (returns 1)" \
+    test "$_s11b_big_rc" -eq 1
+assert "11b: the main.rs cap verdict names main.rs, with main.rs as the root and its dir as the module dir" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_big/main\.rs reason=exceeds-cap lines=20002 cap=20000 root_lines=1 module_lines=20001 module_files=1 external_lines=0 external_files=0$' "$_s11b_big_out"
+
+# --- Section 6 precision: bare `mod` is the norm in a main.rs root ---
+_s11b_s6_ok_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s6_ok_out")
+_s11b_s6_ok_rc=0
+harness_path_attr_violations synthcrate "$_s11a_dir" \
+    > "$_s11b_s6_ok_out" 2>/dev/null || _s11b_s6_ok_rc=$?
+assert "11b: Section 6 passes tree A — harness_b's bare in-dir mods are not flagged (rc 0)" \
+    test "$_s11b_s6_ok_rc" -eq 0
+
+# --- Section 6 must-fire: a main.rs root's bare `mod common;` names a retained
+# tests/ sibling, which main.rs does not resolve (the forgotten step-A rewrite) ---
+_s11b_s6_bad_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s6_bad_dir")
+printf 'mod y;\nmod nested;\nmod common;\n' > "$_s11b_s6_bad_dir/harness_b/main.rs"
+_s11b_s6_bad_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s6_bad_out")
+_s11b_s6_bad_rc=0
+harness_path_attr_violations synthcrate "$_s11b_s6_bad_dir" \
+    > "$_s11b_s6_bad_out" 2>/dev/null || _s11b_s6_bad_rc=$?
+assert "11b: a bare \`mod common;\` in a main.rs root fires Section 6 (returns 1)" \
+    test "$_s11b_s6_bad_rc" -eq 1
+assert "11b: the main.rs violation is a structured missing-path-attr FAIL naming module=common line=3" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_b/main\.rs reason=missing-path-attr module=common line=3$' "$_s11b_s6_bad_out"
+assert "11b: the in-dir bare mods (y, nested) are not flagged (precision)" \
+    bash -c '! grep -qE "module=(y|nested) " "$1"' _ "$_s11b_s6_bad_out"
+
+# --- Section 10: main.rs is a root, never a member ---
+_s11b_s10_ok_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s10_ok_out")
+_s11b_s10_ok_rc=0
+harness_undeclared_member_violations synthcrate "$_s11a_dir" \
+    > "$_s11b_s10_ok_out" 2>/dev/null || _s11b_s10_ok_rc=$?
+assert "11b: Section 10 passes tree A (rc 0)" \
+    test "$_s11b_s10_ok_rc" -eq 0
+assert "11b: Section 10 counts both roots and the four in-dir members, never main.rs (roots=2 members=4)" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=2 members=4$' "$_s11b_s10_ok_out"
+
+# --- Section 10 must-fire: an undeclared file in a main.rs unit's dir ---
+_s11b_s10_bad_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s10_bad_dir")
+printf '#[test]\nfn t() {}\n' > "$_s11b_s10_bad_dir/harness_b/orphan.rs"
+_s11b_s10_bad_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s10_bad_out")
+_s11b_s10_bad_rc=0
+harness_undeclared_member_violations synthcrate "$_s11b_s10_bad_dir" \
+    > "$_s11b_s10_bad_out" 2>/dev/null || _s11b_s10_bad_rc=$?
+assert "11b: an undeclared file in a main.rs unit's dir fires Section 10 (returns 1)" \
+    test "$_s11b_s10_bad_rc" -eq 1
+assert "11b: the violation names the main.rs root and member=harness_b/orphan.rs" \
+    grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_b/main\.rs reason=undeclared-member member=harness_b/orphan\.rs$' "$_s11b_s10_bad_out"
+assert "11b: main.rs itself is never reported as an undeclared member" \
+    bash -c '! grep -q "member=harness_b/main.rs" "$1"' _ "$_s11b_s10_bad_out"
+
+# --- Move invariance at detector level: Section 10 prints the same PASS line
+# for the old-shape and the moved harness_m, and Section 6 passes both. ---
+_s11b_move_s10_old="$(mktemp)"; _TMPDIRS+=("$_s11b_move_s10_old")
+_s11b_move_s10_new="$(mktemp)"; _TMPDIRS+=("$_s11b_move_s10_new")
+harness_undeclared_member_violations synthcrate "$_s11a_old_dir" > "$_s11b_move_s10_old" 2>/dev/null || true
+harness_undeclared_member_violations synthcrate "$_s11a_new_dir" > "$_s11b_move_s10_new" 2>/dev/null || true
+assert "11b: move invariance — Section 10 on the old-shape harness_m reads roots=1 members=1" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=1$' "$_s11b_move_s10_old"
+assert "11b: move invariance — Section 10 on the moved harness_m prints the identical line" \
+    grep -Eq '^HARNESS_KLOC_CAP PASS crate=synthcrate scan=undeclared-members roots=1 members=1$' "$_s11b_move_s10_new"
+_s11b_move_s6_old_rc=0
+_s11b_move_s6_new_rc=0
+harness_path_attr_violations synthcrate "$_s11a_old_dir" > /dev/null 2>&1 || _s11b_move_s6_old_rc=$?
+harness_path_attr_violations synthcrate "$_s11a_new_dir" > /dev/null 2>&1 || _s11b_move_s6_new_rc=$?
+assert "11b: move invariance — Section 6 passes the old-shape harness_m (rc 0)" \
+    test "$_s11b_move_s6_old_rc" -eq 0
+assert "11b: move invariance — Section 6 passes the moved harness_m (rc 0)" \
+    test "$_s11b_move_s6_new_rc" -eq 0
+
 test_summary
