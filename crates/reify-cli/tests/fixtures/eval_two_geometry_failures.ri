@@ -1,0 +1,10 @@
+module eval_two_geometry_failures
+
+// Two distinct failing geometry ops (both fillet radii exceed the 10mm box):
+// `reify eval` must print one `error:` line for each (task 9304, #5346 item 2).
+
+structure Part {
+    let b = box(10mm, 10mm, 10mm)
+    let f = fillet(b, 50mm)
+    let g = fillet(b, 60mm)
+}

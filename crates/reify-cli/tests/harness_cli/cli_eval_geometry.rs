@@ -437,3 +437,53 @@ fn fillet_top_edges_example_check_eval_build_exit_clean() {
         built.stderr
     );
 }
+
+/// The `error:` lines `reify eval` printed on stderr.
+fn eval_error_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.starts_with("error: "))
+        .collect()
+}
+
+/// One failing geometry op prints exactly one `error:` line, in the bridge
+/// fault's user-visible text (task 9304; #5346 item 2 did not reproduce, so
+/// this is a characterization pin). Exit status is asserted unconditionally;
+/// the line assertions only when the OCCT kernel is compiled in.
+#[test]
+fn eval_single_failing_geometry_op_prints_exactly_one_error_line() {
+    let path = common::fixture_path("eval_single_geometry_failure.ri");
+
+    let (status, stdout, stderr) = common::run_subcommand("eval", &path);
+
+    assert!(
+        !status.success(),
+        "reify eval of a failing fillet must exit non-zero.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping error-line assertions: OCCT unavailable (stub-mode build)");
+        return;
+    }
+    let expected = "error: geometry error: geometry operation failed: \
+                    OCCT make_fillet_with_history: unexpected: BRepFilletAPI_MakeFillet failed";
+    assert_eq!(eval_error_lines(&stderr), [expected], "stderr: {stderr}");
+}
+
+/// Two distinct failing geometry ops print one `error:` line each (task 9304,
+/// #5346 item 2). Gated like the single-failure pin above.
+#[test]
+fn eval_two_failing_geometry_ops_print_one_error_line_each() {
+    let path = common::fixture_path("eval_two_geometry_failures.ri");
+
+    let (status, stdout, stderr) = common::run_subcommand("eval", &path);
+
+    assert!(
+        !status.success(),
+        "reify eval of two failing fillets must exit non-zero.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping error-line assertions: OCCT unavailable (stub-mode build)");
+        return;
+    }
+    assert_eq!(eval_error_lines(&stderr).len(), 2, "stderr: {stderr}");
+}
