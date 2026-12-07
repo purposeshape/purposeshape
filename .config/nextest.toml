@@ -96,6 +96,9 @@ occt = { max-threads = 24 }
 # mechanised, not asserted — tests/infra/test_verify_role_policy.py derives
 # every heavy-running role's binding wall under the gate's
 # REIFY_GATE_EXCLUDE_HEAVY=1 and reds on any role the ceiling does not fit under.
+# That covers the roles as the gate resolves them, and no more: the manual run
+# with REIFY_GATE_EXCLUDE_HEAVY unset, where task and merge run heavy too, is
+# argued by DA6, not mechanised.
 #
 # There is no residual allowlist any more (task 9103). A role whose wall cannot
 # reach a ceiling reds that member. Fix it by raising the wall, lowering the
