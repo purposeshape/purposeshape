@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use reify_core::Type;
 use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry, Value};
 
 /// The engine's overlay keys: attached to an evaluated instance's fields map,
@@ -130,10 +131,33 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     }
 }
 
+/// A registry whose `structure` declares `source`'s field set edited by `edit`,
+/// standing in for a `.ri` that lacks or adds a field in C4 fixture self-tests
+/// (PRD §4 C4).
+///
+/// # Panics
+///
+/// When `source` does not register `structure`.
+pub fn registry_with_layout(
+    source: &StructureRegistry,
+    structure: &str,
+    edit: impl FnOnce(&mut Vec<(String, Type)>),
+) -> StructureRegistry {
+    let mut meta = source
+        .id_for(structure)
+        .and_then(|id| source.meta(id))
+        .unwrap_or_else(|| panic!("structure {structure:?} is not registered"))
+        .clone();
+    edit(&mut meta.field_layout);
+    let mut seeded = StructureRegistry::new();
+    seeded.intern(structure, meta);
+    seeded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_core::{SourceSpan, Type};
+    use reify_core::SourceSpan;
     use reify_ir::{StructureInstanceData, StructureMeta, StructureRegistry, Value};
 
     /// A registry declaring one structure, `structure { declared.. }`.
