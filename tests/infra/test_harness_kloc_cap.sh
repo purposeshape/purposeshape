@@ -85,11 +85,10 @@ WARN_PCT=90
 FLOOR_ROOTS=13
 FLOOR_MEMBERS=300
 FLOOR_STEMS=300
-# Section 5b's module-dir witness: a unit whose root is under
-# MODULE_WITNESS_ROOT_BELOW lines while the whole unit is over
-# MODULE_WITNESS_TOTAL_ABOVE, which a root-only measure can never report.
-MODULE_WITNESS_ROOT_BELOW=500
-MODULE_WITNESS_TOTAL_ABOVE=10000
+# Section 5b's module-dir witness: a unit whose module_lines alone are over
+# MODULE_WITNESS_MODULE_ABOVE. Neither a root-only measure nor a walk that
+# charges the members as external can report that.
+MODULE_WITNESS_MODULE_ABOVE=10000
 
 # The checked-in grandfather-baseline ratchet (resolved via the shared lib so
 # the REIFY_HARNESS_LAYOUT_BASELINE override is honored identically by both
@@ -326,12 +325,15 @@ _bare_mod_decls() {
 # C1 bare-`mod` detector over every root `harness_layout_roots` enumerates. A
 # bare `mod <ident>;` in a crate root resolves against the root's OWN
 # directory, so ONE retained-sibling test (`tests/<ident>.rs` or
-# `tests/<ident>/mod.rs` exists) decides it, inverted by root shape:
+# `tests/<ident>/mod.rs` exists) decides it, inverted by root shape (a main.rs
+# root also checks its own dir):
 #   - harness_<x>.rs (root dir = tests/): a bare mod is correct only when it
 #     names a retained sibling (`common`); a moved member needs `#[path]`.
 #   - harness_<x>/main.rs (root dir = the unit dir): a bare mod is the norm,
-#     and is wrong only when it names a retained sibling, which it would not
-#     reach; the remedy is `#[path = "../<ident>…"]`.
+#     and is wrong only when it names a retained sibling and no in-dir
+#     `<ident>.rs` / `<ident>/mod.rs` exists, so it would reach nothing; the
+#     remedy is `#[path = "../<ident>…"]`. With an in-dir candidate present,
+#     rustc binds that member, so the bare mod is correct.
 # A bare mod that resolves nowhere is left to rustc, which fails loudly.
 #
 # WHY THIS IS A GUARD AND NOT A COMMENT. In the old shape, a bare `mod` for a
@@ -375,6 +377,13 @@ harness_path_attr_violations() {
             fi
             if _harness_layout_root_is_main "$root"; then
                 [ "$names_sibling" -eq 1 ] || continue
+                # rustc binds an in-dir candidate when one exists, and that
+                # file is the member the bare mod names.
+                _harness_layout_root_moddir "$root"
+                if [ -f "$_HL_MODDIR_OUT/$ident.rs" ] \
+                   || [ -f "$_HL_MODDIR_OUT/$ident/mod.rs" ]; then
+                    continue
+                fi
             else
                 [ "$names_sibling" -eq 0 ] || continue
             fi
@@ -801,8 +810,8 @@ harness_layout_malformed_rows() {
 
 # _s5bc_scan <root_dir> <crate>... — Sections 5b/5c's witnesses over every root
 # in <root_dir>/crates/<crate>/tests. Sets _S5BC_MODULE_WITNESS to the first
-# root whose unit has a root under MODULE_WITNESS_ROOT_BELOW lines and a total
-# over MODULE_WITNESS_TOTAL_ABOVE (the module dir is read), and
+# root whose unit has module_lines over MODULE_WITNESS_MODULE_ABOVE (the
+# module dir is read and its members are charged to it), and
 # _S5BC_EXTERNAL_WITNESS to the first with external_files > 0 (the external
 # walk is wired); each is empty when no root shows it. Stops once both are in
 # hand. Paths, not flags: a fixture tree's witness cannot be satisfied by a
@@ -822,9 +831,8 @@ _s5bc_scan() {
             # Each fact gates on its OWN fields being numeric, so a garbled
             # field cannot suppress the other witness.
             if [ -z "$_S5BC_MODULE_WITNESS" ] \
-               && [[ "$root" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[0-9]+$ ]] \
-               && [ "$root" -lt "$MODULE_WITNESS_ROOT_BELOW" ] \
-               && [ "$total" -gt "$MODULE_WITNESS_TOTAL_ABOVE" ]; then
+               && [[ "$mod" =~ ^[0-9]+$ ]] \
+               && [ "$mod" -gt "$MODULE_WITNESS_MODULE_ABOVE" ]; then
                 _S5BC_MODULE_WITNESS="$f"
             fi
             if [ -z "$_S5BC_EXTERNAL_WITNESS" ] \
@@ -1727,13 +1735,15 @@ echo ""
 echo "--- Section 5b: live non-vacuity (measure actually reads module dirs) ---"
 
 # A non-vacuity witness that the shared measure `harness_layout_unit_lines`
-# reads the module dir at all: some live unit must show a SMALL root (under
-# MODULE_WITNESS_ROOT_BELOW lines) alongside a LARGE whole unit (over
-# MODULE_WITNESS_TOTAL_ABOVE), which a root-only measure could never report.
-# The largest live root, for comparison:
+# reads the module dir and charges its members to it: some live unit must
+# report module_lines over MODULE_WITNESS_MODULE_ABOVE. The gate is on
+# module_lines, not the whole-unit total: a root-only measure reports 0 there,
+# and so does a walk with a wrong module dir, which re-charges every member as
+# external and leaves the total unchanged. The live module_lines, largest last:
 #   bash -c 'source tests/infra/harness-layout-lib.sh
-#            for d in crates/*/tests; do harness_layout_roots "$d"; done' \
-#     | xargs wc -l | sort -n | tail -2
+#            for d in crates/*/tests; do harness_layout_roots "$d"; done \
+#              | while read -r f; do harness_layout_unit_lines "$f"; done' \
+#     | awk '{print $3}' | sort -n | tail -2
 #
 # ONE scan (`_s5bc_scan`, in the function block) feeds both this section and
 # Section 5c, stopping as soon as both witnesses are in hand. The ASSERTS stay
@@ -1742,7 +1752,7 @@ echo "--- Section 5b: live non-vacuity (measure actually reads module dirs) ---"
 # one-cause-one-failure rule the NOTE below states.
 _s5bc_scan "$REPO_ROOT" "${CONSOLIDATABLE_CRATES[@]}"
 echo "  5b module witness: ${_S5BC_MODULE_WITNESS#"$REPO_ROOT"/}"
-assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lines (module dir is actually read)" \
+assert "5b: at least one live harness has module_lines>10000 (module dir is actually read and charged as module)" \
     test -n "$_S5BC_MODULE_WITNESS"
 
 # NOTE: deliberately no second assert re-checking $_live_summary here — it
@@ -2841,6 +2851,23 @@ assert "11b: the main.rs violation is a structured missing-path-attr FAIL naming
 assert "11b: the in-dir bare mods (y, nested) are not flagged (precision)" \
     bash -c '! grep -qE "module=(y|nested) " "$1"' _ "$_s11b_s6_bad_out"
 
+# --- Section 6 must-not-fire: the same bare `mod common;` beside an in-dir
+# member of that stem (harness_b/common.rs, and harness_b/common/mod.rs) binds
+# the member, as rustc does, so the retained tests/common sibling is no
+# violation ---
+for _s11b_s6_member in common.rs common/mod.rs; do
+    _s11b_s6_indir_dir="$(_s11b_copy_tree_a)"; _TMPDIRS+=("$_s11b_s6_indir_dir")
+    printf 'mod y;\nmod nested;\nmod common;\n' > "$_s11b_s6_indir_dir/harness_b/main.rs"
+    _s11b_s6_member_path="$_s11b_s6_indir_dir/harness_b/$_s11b_s6_member"
+    mkdir -p "${_s11b_s6_member_path%/*}"
+    printf 'pub fn member() {}\n' > "$_s11b_s6_member_path"
+    _s11b_s6_indir_rc=0
+    harness_path_attr_violations synthcrate "$_s11b_s6_indir_dir" \
+        > /dev/null 2>&1 || _s11b_s6_indir_rc=$?
+    assert "11b: a main.rs root's bare \`mod common;\` binding an in-dir harness_b/$_s11b_s6_member passes Section 6 (rc 0)" \
+        test "$_s11b_s6_indir_rc" -eq 0
+done
+
 # --- Section 10: main.rs is a root, never a member ---
 _s11b_s10_ok_out="$(mktemp)"; _TMPDIRS+=("$_s11b_s10_ok_out")
 _s11b_s10_ok_rc=0
@@ -2926,20 +2953,26 @@ _s11c_in_tree_b() {
     return 1
 }
 
-# --- Section 5: rules (a)/(b) over tree B's two crates ---
+# --- Section 5: rules (a)/(b) over tree B's two crates. A synthetic cap puts
+# harness_a0 (10068 lines) past its warn line (9900) and every other unit under
+# it, so warnings=1 proves the scan measured a main.rs unit: a scan that visited
+# no root would print the same green SUMMARY with warnings=0. ---
 _s11c_baseline="$(mktemp)"; _TMPDIRS+=("$_s11c_baseline")
 : > "$_s11c_baseline"   # empty fixture baseline (nothing grandfathered)
+_s11c_cap=11000
 _s11c_scan_rc=0
-_s11c_scan_out="$(run_harness_layout_scan "$_s11c_baseline" "$CAP_LINES" \
+_s11c_scan_out="$(run_harness_layout_scan "$_s11c_baseline" "$_s11c_cap" \
     "syn_a:$_s11c_root/crates/syn_a/tests" "syn_b:$_s11c_root/crates/syn_b/tests")" || _s11c_scan_rc=$?
 assert "11c: Section 5 scan of tree B is green (rc 0)" \
     test "$_s11c_scan_rc" -eq 0
-assert "11c: Section 5 SUMMARY reads crates=2 violations=0" \
-    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=2 violations=0 warnings=[0-9]+$"' _ "$_s11c_scan_out"
+assert "11c: Section 5 SUMMARY reads crates=2 violations=0 warnings=1" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=2 violations=0 warnings=1$"' _ "$_s11c_scan_out"
+assert "11c: the one WARN names harness_a0/main.rs, its dir charged as module (root_lines=23 module_lines=10045)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP WARN crate=syn_a file=.*harness_a0/main\.rs reason=approaching-cap lines=10068 cap=11000 warn_at=9900 pct=91 root_lines=23 module_lines=10045 module_files=23 external_lines=0 external_files=0$"' _ "$_s11c_scan_out"
 
 # --- Sections 5b/5c: both witnesses are found in tree B ---
 _s5bc_scan "$_s11c_root" syn_a syn_b
-assert "11c: Section 5b's module witness is a tree-B unit (root small, unit over the threshold)" \
+assert "11c: Section 5b's module witness is a tree-B unit (its module_lines over the threshold)" \
     _s11c_in_tree_b "$_S5BC_MODULE_WITNESS"
 assert "11c: Section 5c's external witness is a tree-B unit (an out-of-dir include attributed)" \
     _s11c_in_tree_b "$_S5BC_EXTERNAL_WITNESS"
