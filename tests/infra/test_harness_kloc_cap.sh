@@ -78,6 +78,19 @@ CAP_LINES=20000
 # gates; the remedy for a warning unit is rule (a)'s split.
 WARN_PCT=90
 
+# Live non-vacuity floors. The live scans (Sections 5b/5c, 6, 7, 10) and the
+# BT2 main.rs-only tree (Section 11c) must each reach these, so a glob or walk
+# that silently stopped visiting roots fails instead of passing vacuously. The
+# live counts are printed on every run (`live non-vacuity counts:`).
+FLOOR_ROOTS=13
+FLOOR_MEMBERS=300
+FLOOR_STEMS=300
+# Section 5b's module-dir witness: a unit whose root is under
+# MODULE_WITNESS_ROOT_BELOW lines while the whole unit is over
+# MODULE_WITNESS_TOTAL_ABOVE, which a root-only measure can never report.
+MODULE_WITNESS_ROOT_BELOW=500
+MODULE_WITNESS_TOTAL_ABOVE=10000
+
 # The checked-in grandfather-baseline ratchet (resolved via the shared lib so
 # the REIFY_HARNESS_LAYOUT_BASELINE override is honored identically by both
 # guards; default path is unchanged).
@@ -778,6 +791,100 @@ harness_layout_malformed_rows() {
     local baseline_file="$1"
     _harness_layout_scan_baseline_rows "baseline-row-shape" "malformed-baseline-row" \
         "$baseline_file" _harness_layout_row_in_scope
+}
+
+# ---------------------------------------------------------------------------
+# The live non-vacuity scans. Each takes a <root_dir>, so Section 11c proves
+# the BT2 main.rs-only tree with the same code (and the same FLOOR_* /
+# MODULE_WITNESS_* constants) the live sections run on the real tree.
+# ---------------------------------------------------------------------------
+
+# _s5bc_scan <root_dir> <crate>... — Sections 5b/5c's witnesses over every root
+# in <root_dir>/crates/<crate>/tests. Sets _S5BC_MODULE_WITNESS to the first
+# root whose unit has a root under MODULE_WITNESS_ROOT_BELOW lines and a total
+# over MODULE_WITNESS_TOTAL_ABOVE (the module dir is read), and
+# _S5BC_EXTERNAL_WITNESS to the first with external_files > 0 (the external
+# walk is wired); each is empty when no root shows it. Stops once both are in
+# hand. Paths, not flags: a fixture tree's witness cannot be satisfied by a
+# scan of the live tree, and the live witness reaches the archived log.
+_s5bc_scan() {
+    local root_dir="$1"
+    shift
+    local c f tuple total root mod files ext extfiles
+
+    _S5BC_MODULE_WITNESS=""
+    _S5BC_EXTERNAL_WITNESS=""
+    for c in "$@"; do
+        while IFS= read -r f; do
+            [ -n "$_S5BC_MODULE_WITNESS" ] && [ -n "$_S5BC_EXTERNAL_WITNESS" ] && return 0
+            tuple="$(harness_layout_unit_lines "$f" 2>/dev/null)" || continue
+            read -r total root mod files ext extfiles <<<"$tuple"
+            # Each fact gates on its OWN fields being numeric, so a garbled
+            # field cannot suppress the other witness.
+            if [ -z "$_S5BC_MODULE_WITNESS" ] \
+               && [[ "$root" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[0-9]+$ ]] \
+               && [ "$root" -lt "$MODULE_WITNESS_ROOT_BELOW" ] \
+               && [ "$total" -gt "$MODULE_WITNESS_TOTAL_ABOVE" ]; then
+                _S5BC_MODULE_WITNESS="$f"
+            fi
+            if [ -z "$_S5BC_EXTERNAL_WITNESS" ] \
+               && [[ "$ext" =~ ^[0-9]+$ ]] && [[ "$extfiles" =~ ^[0-9]+$ ]] \
+               && [ "$extfiles" -gt 0 ] && [ "$ext" -gt 0 ]; then
+                _S5BC_EXTERNAL_WITNESS="$f"
+            fi
+        done < <(harness_layout_roots "$root_dir/crates/$c/tests")
+    done
+    return 0
+}
+
+# _s6s10_scan <root_dir> <s6_out> <s10_out> — ONE pass over every
+# <root_dir>/crates/*/tests dir holding a harness root (any crate, not only
+# the consolidatable ones) feeding both Section 6 (harness_path_attr_violations
+# into <s6_out>) and Section 10 (harness_undeclared_member_violations into
+# <s10_out>). Sets _S6S10_ROOTS (roots counted from harness_layout_roots, the
+# one count both sections' floors read) and _S6S10_S6_RC / _S6S10_S10_RC (1 if
+# any crate failed that detector, else 0).
+_s6s10_scan() {
+    local root_dir="$1" s6_out="$2" s10_out="$3"
+    local d c
+    local -a roots
+
+    _S6S10_ROOTS=0
+    _S6S10_S6_RC=0
+    _S6S10_S10_RC=0
+    : > "$s6_out"
+    : > "$s10_out"
+    for d in "$root_dir"/crates/*/tests; do
+        [ -d "$d" ] || continue
+        mapfile -t roots < <(harness_layout_roots "$d")
+        [ "${#roots[@]}" -gt 0 ] || continue
+        _S6S10_ROOTS=$((_S6S10_ROOTS + ${#roots[@]}))
+        c="${d%/tests}"; c="${c##*/}"
+        harness_path_attr_violations "$c" "$d" >> "$s6_out" 2>/dev/null || _S6S10_S6_RC=1
+        harness_undeclared_member_violations "$c" "$d" >> "$s10_out" 2>/dev/null || _S6S10_S10_RC=1
+    done
+    return 0
+}
+
+# _s10_members_sum <s10_out> — print the sum of the `members=` fields of the
+# Section 10 PASS lines in <s10_out> (0 when there are none). `|| true`: under
+# pipefail a legitimate zero-match grep exits 1, which awk's END never masks.
+_s10_members_sum() {
+    grep -E '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=undeclared-members roots=[0-9]+ members=[0-9]+$' "$1" \
+        | awk -F'members=' '{sum += $2} END {print sum + 0}' || true
+}
+
+# _s7_stem_count <root_dir> — print the number of former-standalone stems in
+# <root_dir>: every *.rs under a crates/*/tests/harness_*/ unit dir except a
+# main.rs root. Counted off the tree, independently of
+# harness_stale_selector_violations, so a detector regression fails once.
+_s7_stem_count() {
+    local d n=0
+    for d in "$1"/crates/*/tests/harness_*/; do
+        [ -d "$d" ] || continue
+        n=$((n + $(find "$d" -type f -name '*.rs' ! -name main.rs | wc -l)))
+    done
+    printf '%s\n' "$n"
 }
 
 echo "=== Harness-layout contract + anti-re-accretion kLOC-cap drift guard ==="
@@ -1619,51 +1726,24 @@ assert "5: live SUMMARY line reads crates=5 violations=0 (warn count advisory)" 
 echo ""
 echo "--- Section 5b: live non-vacuity (measure actually reads module dirs) ---"
 
-# Under a root-only measure the largest live root is 170 lines
-# (harness_cli.rs) — no live harness could ever report an aggregate over
-# 10000 lines. This is a direct non-vacuity witness that the shared measure
-# `harness_layout_unit_lines` is wired to the module dir at all: at least one
-# live harness must show a SMALL root (<500 lines) alongside a LARGE aggregate
-# (>10000 lines).
+# A non-vacuity witness that the shared measure `harness_layout_unit_lines`
+# reads the module dir at all: some live unit must show a SMALL root (under
+# MODULE_WITNESS_ROOT_BELOW lines) alongside a LARGE whole unit (over
+# MODULE_WITNESS_TOTAL_ABOVE), which a root-only measure could never report.
+# The largest live root, for comparison:
+#   bash -c 'source tests/infra/harness-layout-lib.sh
+#            for d in crates/*/tests; do harness_layout_roots "$d"; done' \
+#     | xargs wc -l | sort -n | tail -2
 #
-# ONE live scan feeds BOTH this section and Section 5c: the two loops were
-# byte-identical apart from their predicate, and each live unit measured costs
-# real merge-gate wall clock in a PRD about cutting merge-gate CPU. The scan
-# stops as soon as BOTH witnesses are in hand, so it never costs more than the
-# earlier separate loops did — each of those also early-exited on its first
-# witness, so the saving here is one unit's measure, not a whole traversal.
-#
-# The ASSERTS stay separate (one flag each): a module-dir-walk regression and an
-# external-walk regression are different causes, and each must report as its own
-# failure — the same one-cause-one-failure rule the NOTE below states.
-_S5BC_MODULE_WIRED=0
-_S5BC_EXTERNAL_WIRED=0
-_s5bc_scan() {
-    local c f tuple total root mod files ext extfiles
-    for c in "${CONSOLIDATABLE_CRATES[@]}"; do
-        for f in "$REPO_ROOT/crates/$c/tests"/harness_*.rs; do
-            [ "$_S5BC_MODULE_WIRED" -eq 1 ] && [ "$_S5BC_EXTERNAL_WIRED" -eq 1 ] && return 0
-            [ -f "$f" ] || continue
-            tuple="$(harness_layout_unit_lines "$f" 2>/dev/null)" || continue
-            read -r total root mod files ext extfiles <<<"$tuple"
-            # Each fact gates on its OWN fields being numeric, exactly as the
-            # two separate loops did — a garbled field must not suppress the
-            # other witness.
-            if [[ "$root" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[0-9]+$ ]] \
-               && [ "$root" -lt 500 ] && [ "$total" -gt 10000 ]; then
-                _S5BC_MODULE_WIRED=1
-            fi
-            if [[ "$ext" =~ ^[0-9]+$ ]] && [[ "$extfiles" =~ ^[0-9]+$ ]] \
-               && [ "$extfiles" -gt 0 ] && [ "$ext" -gt 0 ]; then
-                _S5BC_EXTERNAL_WIRED=1
-            fi
-        done
-    done
-    return 0
-}
-_s5bc_scan
+# ONE scan (`_s5bc_scan`, in the function block) feeds both this section and
+# Section 5c, stopping as soon as both witnesses are in hand. The ASSERTS stay
+# separate: a module-dir-walk regression and an external-walk regression are
+# different causes, and each must report as its own failure — the same
+# one-cause-one-failure rule the NOTE below states.
+_s5bc_scan "$REPO_ROOT" "${CONSOLIDATABLE_CRATES[@]}"
+echo "  5b module witness: ${_S5BC_MODULE_WITNESS#"$REPO_ROOT"/}"
 assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lines (module dir is actually read)" \
-    test "$_S5BC_MODULE_WIRED" -eq 1
+    test -n "$_S5BC_MODULE_WITNESS"
 
 # NOTE: deliberately no second assert re-checking $_live_summary here — it
 # would be byte-identical to Section 5's "live SUMMARY line reads exactly
@@ -1715,14 +1795,15 @@ assert "5b: at least one live harness has root<500 lines yet aggregate>10000 lin
 # report external_files > 0.
 #
 # The witness comes from `_s5bc_scan` under Section 5b — one live scan collects
-# both non-vacuity facts. This assert reads its own flag, so an external-walk
+# both non-vacuity facts. This assert reads its own witness, so an external-walk
 # regression still fails HERE and alone.
 # ===========================================================================
 echo ""
 echo "--- Section 5c: live non-vacuity of the external attribution ---"
 
+echo "  5c external witness: ${_S5BC_EXTERNAL_WITNESS#"$REPO_ROOT"/}"
 assert "5c: at least one live harness attributes an out-of-module-dir include (external_files>0 — the walk is wired on the real tree)" \
-    test "$_S5BC_EXTERNAL_WIRED" -eq 1
+    test -n "$_S5BC_EXTERNAL_WITNESS"
 
 # ===========================================================================
 # Section 6: C1 `#[path]` MANDATE — every `mod <ident>;` in a harness root
@@ -1789,33 +1870,17 @@ assert "6: clean harness root emits a structured PASS line" \
 assert "6: clean harness root emits no FAIL line (precision — no blunt \"always #[path]\")" \
     bash -c '! grep -qE "^HARNESS_KLOC_CAP FAIL" "$1"' _ "$_s6_ok_out"
 
-# --- LIVE scan: every crates/*/tests dir holding a harness root, on disk. Not
-# scoped to CONSOLIDATABLE_CRATES, so a harness root appearing in any other
-# crate is still covered. ONE pass feeds BOTH this section's #[path]-mandate
-# check AND Section 10's undeclared-member check below (task #7042
-# amendment, the Section 5b/5c pattern — see that pair for the precedent):
-# the two loops were byte-identical over `crates/*/tests` apart from which
-# detector they called and which output they accumulated into, so a single
-# traversal now populates this section's $_s6_live_out/$_s6_live_rc AND
-# Section 10's $_s10_live_out/$_s10_live_rc, plus the ONE shared
-# $_s6s10_live_roots count both sections' non-vacuity asserts read — so the
-# two counts can never silently drift apart. Section 10 below runs no loop
-# of its own; it only asserts on the globals this loop sets. ---
+# --- LIVE scan: every crates/*/tests dir holding a harness root, on disk, via
+# `_s6s10_scan` (function block). ONE pass feeds BOTH this section's check AND
+# Section 10's undeclared-member check below, plus the ONE shared
+# $_s6s10_live_roots count both sections' non-vacuity asserts read, so the two
+# counts can never drift apart. Section 10 runs no loop of its own. ---
 _s6_live_out="$(mktemp)"; _TMPDIRS+=("$_s6_live_out")
-_s6_live_rc=0
 _s10_live_out="$(mktemp)"; _TMPDIRS+=("$_s10_live_out")
-_s10_live_rc=0
-_s6s10_live_roots=0
-: > "$_s6_live_out"
-: > "$_s10_live_out"
-for _d in "$REPO_ROOT"/crates/*/tests; do
-    [ -d "$_d" ] || continue
-    compgen -G "$_d/harness_*.rs" > /dev/null || continue
-    _s6s10_live_roots=$((_s6s10_live_roots + $(compgen -G "$_d/harness_*.rs" | wc -l)))
-    _c="$(basename "$(dirname "$_d")")"
-    harness_path_attr_violations "$_c" "$_d" >> "$_s6_live_out" 2>/dev/null || _s6_live_rc=1
-    harness_undeclared_member_violations "$_c" "$_d" >> "$_s10_live_out" 2>/dev/null || _s10_live_rc=1
-done
+_s6s10_scan "$REPO_ROOT" "$_s6_live_out" "$_s10_live_out"
+_s6s10_live_roots="$_S6S10_ROOTS"
+_s6_live_rc="$_S6S10_S6_RC"
+_s10_live_rc="$_S6S10_S10_RC"
 
 # Offender lines to the archived log on failure (the Section 5 idiom).
 if [ "$_s6_live_rc" -ne 0 ]; then
@@ -1828,10 +1893,10 @@ assert "6: live tree honors the C1 #[path] mandate in every harness root (rc 0)"
     test "$_s6_live_rc" -eq 0
 # Non-vacuity: the live scan must actually have visited harness roots, or a
 # future glob/layout change would silently turn the assert above into a
-# no-op. Shared with Section 10's own roots assert below — see the fused-loop
+# no-op. Shared with Section 10's own roots assert below — see the fused-scan
 # comment above.
 assert "6: live scan actually visited harness roots (>= 13 found, non-vacuity)" \
-    test "$_s6s10_live_roots" -ge 13
+    test "$_s6s10_live_roots" -ge "$FLOOR_ROOTS"
 
 # ===========================================================================
 # Section 7: PRD §6 BT-2 — no repo-resident selector names a PRE-consolidation
@@ -1917,13 +1982,10 @@ assert "7: no live repo-resident selector names a pre-consolidation id (BT-2, rc
 # would pass by having nothing to compare against. Counted INDEPENDENTLY off
 # the tree rather than parsed out of the detector's own PASS line — a detector
 # regression must surface as ONE failure here, not two (the Section 5b rule).
-_s7_live_stems=0
-for _d in "$REPO_ROOT"/crates/*/tests/harness_*/; do
-    [ -d "$_d" ] || continue
-    _s7_live_stems=$((_s7_live_stems + $(find "$_d" -type f -name '*.rs' ! -name main.rs | wc -l)))
-done
+# Derivation: find crates/*/tests/harness_*/ -name '*.rs' ! -name main.rs | wc -l
+_s7_live_stems="$(_s7_stem_count "$REPO_ROOT")"
 assert "7: live consolidated-stem set is non-empty (>= 300 stems, non-vacuity)" \
-    test "$_s7_live_stems" -ge 300
+    test "$_s7_live_stems" -ge "$FLOOR_STEMS"
 
 # ===========================================================================
 # Section 8: the CONVERSE of rule (b) — every grandfather-baseline row must
@@ -2595,16 +2657,14 @@ assert "10: the silent-bind residue module-dir file DOES fire (returns 1)" \
 assert "10: silent-bind residue reported as undeclared-member member=harness_synth/x.rs" \
     grep -Eq '^HARNESS_KLOC_CAP FAIL crate=synthcrate file=.*harness_synth\.rs reason=undeclared-member member=harness_synth/x\.rs$' "$_s10_bind_out"
 
-# --- LIVE scan: fused into Section 6's live loop above (task #7042
-# amendment, the Section 5b/5c pattern — see that loop's comment) rather than
-# a second byte-identical traversal of `crates/*/tests` here. $_s10_live_out,
-# $_s10_live_rc and the shared $_s6s10_live_roots are already populated by
-# the time this section runs; nothing below re-scans. This is the
-# WHOLE-TREE-LIVE landing precondition prerequisite pre-1 measured before any
-# code was written (31 roots, 585 module-dir member files, 0 undeclared, on
-# 4a9f2d6d4c): a rule (d) that visited every root but silently compared zero
-# member files (a broken find glob, a moddir guard that always `continue`s,
-# a declared-set that accidentally contains everything) would pass an rc-0 +
+# --- LIVE scan: fused into Section 6's `_s6s10_scan` call above rather than
+# a second traversal of `crates/*/tests` here. $_s10_live_out, $_s10_live_rc
+# and the shared $_s6s10_live_roots are already populated by the time this
+# section runs; nothing below re-scans. The live roots and members are printed
+# below as `live non-vacuity counts:`. A rule (d) that visited every root but
+# silently compared zero member files (a broken find glob, a moddir guard that
+# always `continue`s, a declared-set that accidentally contains everything)
+# would pass an rc-0 +
 # roots-floor assert VACUOUSLY — the exact silent-failure mode this whole
 # task exists to close, one level up. The member-count floor below guards
 # the guard. ---
@@ -2622,7 +2682,7 @@ assert "10: live tree — every harness root declares every module-dir member (r
 # SAME fused scan populated both, so this can no longer silently drift from
 # Section 6's count the way two independently-maintained variables could.
 assert "10: live scan actually visited harness roots (>= 13 found, non-vacuity)" \
-    test "$_s6s10_live_roots" -ge 13
+    test "$_s6s10_live_roots" -ge "$FLOOR_ROOTS"
 
 # Non-vacuity (members): roots alone are not enough — see the block comment
 # above. harness_undeclared_member_violations emits one aggregate `PASS
@@ -2630,25 +2690,23 @@ assert "10: live scan actually visited harness roots (>= 13 found, non-vacuity)"
 # (i.e. per crate — the same granularity Section 6 is called at, and now
 # carrying the SAME crate= field Section 6's own PASS line does — task #7042
 # amendment, so an operator reading the archived merge-verify log can tell
-# which crate contributed which counts), so the live loop above accumulates
+# which crate contributed which counts), so the live scan above accumulates
 # one such line per clean crate into $_s10_live_out. Summing their
-# `members=` fields across every crate is the whole-tree member count this
-# rule actually ratchets (585 today, measured on 4a9f2d6d4c — the count only
-# grows as consolidation leaves land, so this is a floor, not a pin,
-# mirroring Sections 8/9's own declared-row floors).
+# `members=` fields across every crate (`_s10_members_sum`) is the whole-tree
+# member count this rule actually ratchets — a floor, not a pin. Derivation:
+# find crates/*/tests/harness_*/ -name '*.rs' ! -name main.rs | wc -l
 assert "10: live scan emits the new aggregate PASS grammar (crate=C scan=undeclared-members roots=N members=N)" \
     grep -Eq '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=undeclared-members roots=[0-9]+ members=[0-9]+$' "$_s10_live_out"
 
-# `|| true` (the Section 4 idiom: its `_s4_summary_count` grep -c):
-# under `set -o pipefail` a legitimate zero-match grep exits 1, and awk's
-# unconditional `END { print sum + 0 }` never masks that — without `|| true`
-# this whole command substitution would abort the script here, before
-# test_summary ever runs (the same class of hazard test_helpers.sh's assert()
-# guards against at its own `rm -f`/`return 0`).
-_s10_live_members="$(grep -E '^HARNESS_KLOC_CAP PASS crate=[A-Za-z0-9_-]+ scan=undeclared-members roots=[0-9]+ members=[0-9]+$' "$_s10_live_out" \
-    | awk -F'members=' '{sum += $2} END {print sum + 0}' || true)"
-assert "10: live scan actually compared >= 300 module-dir member files across all crates (non-vacuity floor, 585 today)" \
-    test "$_s10_live_members" -ge 300
+_s10_live_members="$(_s10_members_sum "$_s10_live_out")"
+assert "10: live scan actually compared >= 300 module-dir member files across all crates (non-vacuity floor)" \
+    test "$_s10_live_members" -ge "$FLOOR_MEMBERS"
+
+# One informational line (not an assert) with every live floor's count, so the
+# archived log carries the figures the floors above are measured against.
+echo "  live non-vacuity counts: roots=$_s6s10_live_roots members=$_s10_live_members" \
+    "stems=$_s7_live_stems module_witness=${_S5BC_MODULE_WITNESS#"$REPO_ROOT"/}" \
+    "external_witness=${_S5BC_EXTERNAL_WITNESS#"$REPO_ROOT"/}"
 
 # ===========================================================================
 # Section 11: BT2 — both root shapes. Until β₁–β₅ (#9397–#9401) move every
@@ -2880,9 +2938,7 @@ assert "11c: Section 5 SUMMARY reads crates=2 violations=0" \
     bash -c 'printf "%s\n" "$1" | grep -qE "^HARNESS_KLOC_CAP SUMMARY crates=2 violations=0 warnings=[0-9]+$"' _ "$_s11c_scan_out"
 
 # --- Sections 5b/5c: both witnesses are found in tree B ---
-_S5BC_MODULE_WITNESS=""
-_S5BC_EXTERNAL_WITNESS=""
-_s5bc_scan "$_s11c_root" syn_a syn_b || true
+_s5bc_scan "$_s11c_root" syn_a syn_b
 assert "11c: Section 5b's module witness is a tree-B unit (root small, unit over the threshold)" \
     _s11c_in_tree_b "$_S5BC_MODULE_WITNESS"
 assert "11c: Section 5c's external witness is a tree-B unit (an out-of-dir include attributed)" \
@@ -2899,16 +2955,16 @@ assert "11c: Section 6 passes tree B (rc 0)" \
 assert "11c: Section 10 passes tree B (rc 0)" \
     test "$_S6S10_S10_RC" -eq 0
 assert "11c: the fused scan visits at least FLOOR_ROOTS main.rs roots" \
-    test "$_S6S10_ROOTS" -ge "${FLOOR_ROOTS:-}"
+    test "$_S6S10_ROOTS" -ge "$FLOOR_ROOTS"
 _s11c_members="$(_s10_members_sum "$_s11c_s10_out" 2>/dev/null || true)"
 assert "11c: Section 10 compares at least FLOOR_MEMBERS members" \
-    test "$_s11c_members" -ge "${FLOOR_MEMBERS:-}"
+    test "$_s11c_members" -ge "$FLOOR_MEMBERS"
 
 # --- Section 7: the stem floor, and no stale selector (`binary(harness_a0)`
 # names a live unit, not a stem) ---
 _s11c_stems="$(_s7_stem_count "$_s11c_root" 2>/dev/null || true)"
 assert "11c: the stem count reaches FLOOR_STEMS" \
-    test "$_s11c_stems" -ge "${FLOOR_STEMS:-}"
+    test "$_s11c_stems" -ge "$FLOOR_STEMS"
 _s11c_s7_rc=0
 harness_stale_selector_violations "$_s11c_root" "$_s11c_root/cfg" > /dev/null 2>&1 || _s11c_s7_rc=$?
 assert "11c: a selector naming a main.rs unit is not stale (rc 0)" \
