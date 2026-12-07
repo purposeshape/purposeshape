@@ -1,6 +1,10 @@
 //! What a new snapshot inherits (contract 4.4, 7.1, PRD 12.2): what is
 //! kept, at its first request, in the index of the snapshot it was edited
-//! from, less the entries no snapshot inherits. A node whose run declared
+//! from, less the entries no snapshot inherits. A live request there keeps
+//! what it demands and what its answered paths read, whether or not it has
+//! been answered in full: nothing a running body has read so far is kept,
+//! and nothing answered there later reaches the new snapshot, whose index
+//! is a persistent copy taken then. A node whose run declared
 //! children is inherited with them; a kept child reads its own declaration
 //! back from its declarer's record, a read that keeps nothing, so a child
 //! whose declarer is not inherited with it starts dirty. A node that
@@ -21,24 +25,21 @@ use crate::rested_on::{Read, Site};
 use crate::snapshot::Edited;
 
 /// What the snapshot a new one was edited from offers it: its index, if it
-/// is open; whether a live request is on it; and whether one of those
-/// still wants a node.
+/// is open, and whether a live request is on it.
 pub(crate) struct Source<'a> {
     pub index: Option<&'a Index>,
     pub live: bool,
-    pub unfinished: bool,
 }
 
 /// Whether a new snapshot with the limit settings `limits` inherits from
-/// `source`: only from an index whose every entry counts as answered, with
-/// a live request on it and none of them still wanting a node (otherwise
-/// leaf ξ₁ applies), and only across equal limit settings (otherwise leaf
-/// ξ₃ applies).
+/// `source`: only from an index with a live request on it, answered in
+/// full or not, whose every entry counts as answered, and only across
+/// equal limit settings (otherwise leaf ξ₃ applies).
 pub(crate) fn inherits(source: &Source<'_>, limits: &Limits) -> bool {
     let Some(index) = source.index else {
         return false;
     };
-    source.live && !source.unfinished && !index.is_confirming() && same(index.limits(), limits)
+    source.live && !index.is_confirming() && same(index.limits(), limits)
 }
 
 fn same(one: &Limits, other: &Limits) -> bool {

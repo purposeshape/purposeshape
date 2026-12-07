@@ -151,10 +151,9 @@ shapes! {
     /// given an answer that is not a failure.
     InnerSolveDeferred,
     /// The first request on a snapshot edited from one that a live request
-    /// is on, where every live request there has been told an answer at
-    /// each path it demanded, and the two snapshots hold equal limit
-    /// settings: what the new snapshot inherits is taken then (contract
-    /// 4.4).
+    /// is on, answered in full or not, where the two snapshots hold equal
+    /// limit settings: what the new snapshot inherits is taken then
+    /// (contract 4.4).
     Inherited,
     /// After an `Inherited` request is answered in full, a node read by an
     /// answer demanded in both snapshots, which reads a changed input

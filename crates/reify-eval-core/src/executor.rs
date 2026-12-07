@@ -225,7 +225,6 @@ impl Executor {
         let source = Source {
             index: self.indexes.is_open(from).then(|| self.indexes.of(from)),
             live: self.requests.any_on(edited.from),
-            unfinished: self.requests.unfinished_on(edited.from),
         };
         let limits = Limits::of(snapshot.inputs());
         kept::inherits(&source, &limits).then(|| edited.clone())

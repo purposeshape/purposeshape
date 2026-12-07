@@ -200,7 +200,7 @@ struct Opened {
     /// Whether it was told the answer of a solve.
     told_solve: bool,
     /// What it inherited, as the first request on a snapshot edited from
-    /// one whose live requests were each answered in full.
+    /// one a live request was on.
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
     told: BTreeSet<Path>,
@@ -213,7 +213,8 @@ impl Opened {
 }
 
 /// What a request that inherited took over: the snapshot its own was
-/// edited from, and the paths the live requests there demanded.
+/// edited from, and the paths told to the live requests there by the time
+/// it was opened.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
@@ -480,23 +481,15 @@ impl Session {
 
     /// What the first request on snapshot `on` inherits, read from the
     /// session's own record: from the snapshot it was edited from, when a
-    /// live request is on that one, each live request there was answered
-    /// in full, and the two hold equal limit settings.
+    /// live request is on that one, answered in full or not, and the two
+    /// hold equal limit settings. It takes over the paths told by then to
+    /// the live requests there: a demand not yet answered keeps nothing.
     ///
-    /// The core has one more condition, which the record cannot see: the
-    /// source's own inherited entries must all be confirmed. A source
-    /// whose confirmation still runs, or was abandoned when its last live
-    /// request ended mid-way, gives nothing. Whether a confirmation ended
-    /// is not readable from what the requests were told: a request may be
-    /// unanswered because a fresh node is still being worked out, after
-    /// the confirmation ended. So this model can name an inheritance the
-    /// core did not make, and never misses one it made. That direction is
-    /// the one `within_budget` can stand. A missed inheritance would hold
-    /// a request that shared resolutions to a fresh evaluation's least,
-    /// and fail it. A wrongly named one only skips that check for the
-    /// request, and may count an inheritance shape the core did not
-    /// reach, and that only where the source itself inherited and its
-    /// confirmation did not end.
+    /// The core still refuses a source whose own confirmation is
+    /// unfinished, which the record cannot see. So this model can name an
+    /// inheritance the core did not make, never one it missed: the
+    /// direction `within_budget` can stand, since a wrongly named one only
+    /// skips that check for the request.
     fn inheriting(&self, on: usize) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();
@@ -514,12 +507,11 @@ impl Session {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         };
-        let inherits = !live.is_empty()
-            && live.iter().all(|opened| opened.answered_in_full())
-            && limits(&self.models[from]) == limits(&self.models[on]);
-        let kept = live
-            .iter()
-            .flat_map(|opened| opened.demanded.values().cloned());
+        let inherits = !live.is_empty() && limits(&self.models[from]) == limits(&self.models[on]);
+        let kept = live.iter().flat_map(|opened| {
+            let told = opened.told.iter();
+            told.map(|path| opened.demanded[path].clone())
+        });
         inherits.then(|| Inheriting {
             from,
             kept: kept.collect(),
