@@ -7,17 +7,13 @@
 //! An imported file's header diagnostic reaches the program entry coded and
 //! naming that file (task #6953, PRD resolution-unification ξ).
 //!
-//! Each header diagnostic is labelled on its `module` line, or at the top of a
-//! file with none (task #6795).
+//! A header diagnostic is labelled at its `module` line, else file top (#6795).
 
 use std::fs;
-use std::path::Path;
 
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
-use reify_compiler::program::{
-    CompiledProgram, compile_program, compile_program_with_parsed_entry,
-};
+use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
@@ -131,14 +127,15 @@ fn the_rehomed_parts_diagnostic(program: &CompiledProgram, code: DiagnosticCode)
 fn an_imported_files_wrong_header_surfaces_on_the_entry_naming_its_file() {
     let (program, parts_path) = compile_entry_importing_parts(
         ENTRY_IMPORTING_PARTS,
-        &format!("module wrongname\n{PARTS_BODY}"),
+        &format!("// parts\nmodule wrongname\n{PARTS_BODY}"),
     );
 
     let mismatch = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModulePathMismatch);
     assert_eq!(mismatch.severity, Severity::Error);
+    let module_line = format!("{parts_path}:2:1");
     assert!(
-        mismatch.message.contains(&parts_path),
-        "the mismatch should name the imported file {parts_path}, got: {}",
+        mismatch.message.contains(&module_line),
+        "the mismatch should name the imported file at its `module` line {module_line}, got: {}",
         mismatch.message
     );
     assert!(
@@ -146,6 +143,7 @@ fn an_imported_files_wrong_header_surfaces_on_the_entry_naming_its_file() {
         "the mismatch should name the corrective `module parts`, got: {}",
         mismatch.message
     );
+    assert_labels_moved_to_the_prelude(mismatch);
 }
 
 #[test]
@@ -154,15 +152,26 @@ fn an_imported_files_missing_header_surfaces_on_the_entry_naming_its_file() {
 
     let missing = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModuleDeclMissing);
     assert_eq!(missing.severity, Severity::Warning);
+    let top_of_file = format!("{parts_path}:1:1");
     assert!(
-        missing.message.contains(&parts_path),
-        "the missing-header warning should name the imported file {parts_path}, got: {}",
+        missing.message.contains(&top_of_file),
+        "the missing-header warning should name the imported file at its top {top_of_file}, got: {}",
         missing.message
     );
     assert!(
         missing.message.contains("module parts"),
         "the missing-header warning should name the expected `module parts`, got: {}",
         missing.message
+    );
+    assert_labels_moved_to_the_prelude(missing);
+}
+
+/// A re-homed `diag` keeps its labels but marks no imported-file offset in the entry.
+fn assert_labels_moved_to_the_prelude(diag: &Diagnostic) {
+    assert!(
+        !diag.labels.is_empty() && diag.labels.iter().all(|l| l.span.is_prelude()),
+        "a re-homed header diagnostic's labels all sit at the prelude sentinel, got: {:?}",
+        diag.labels
     );
 }
 
@@ -193,26 +202,21 @@ fn the_entrys_own_header_diagnostic_carries_the_same_code() {
     );
 }
 
-/// The PRD driver-contract ν signal, on the real fixture, through the in-process
-/// sequence `reify check` runs: the CLI prints only `{severity}: {message}`, so the
-/// code and the label are observed on the diagnostic its compile returns.
+/// The PRD driver-contract ν signal on the real fixture, via the in-process sequence
+/// `reify check` runs; the CLI prints neither code nor label, so both are read here.
 #[test]
 fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/prd-gate/fixtures/driver_contract_header_mismatch.ri");
-    let source = fs::read_to_string(&path).unwrap();
-    let parsed = reify_compiler::parse_with_stdlib(
-        &source,
-        ModulePath::single("driver_contract_header_mismatch"),
-    );
-    assert!(
-        parsed.errors.is_empty(),
-        "fixture must parse: {:?}",
-        parsed.errors
-    );
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/prd-gate/fixtures/driver_contract_header_mismatch.ri"
+    ));
+    let source = fs::read_to_string(path).unwrap();
+    let stem = ModulePath::single("driver_contract_header_mismatch");
+    let parsed = reify_compiler::parse_with_stdlib(&source, stem);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let parent = path.parent().unwrap();
-    let program = compile_program_with_parsed_entry(
-        &path,
+    let program = reify_compiler::program::compile_program_with_parsed_entry(
+        path,
         &source,
         &parsed,
         &ModuleResolver::new(parent, parent.join("crates/reify-compiler/stdlib")),
@@ -220,17 +224,12 @@ fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );
 
-    let mismatches: Vec<&Diagnostic> = program
+    let mut coded = program
         .entry_own_diagnostics()
-        .filter(|d| d.code == Some(DiagnosticCode::ModulePathMismatch))
-        .collect();
-    assert_eq!(
-        mismatches.len(),
-        1,
-        "expected exactly one coded E_MODULE_PATH_MISMATCH, got: {:?}",
-        program.entry().diagnostics
-    );
-    let mismatch = mismatches[0];
+        .filter(|d| d.code == Some(DiagnosticCode::ModulePathMismatch));
+    let (Some(mismatch), None) = (coded.next(), coded.next()) else {
+        panic!("one coded mismatch: {:?}", program.entry().diagnostics)
+    };
     assert_eq!(mismatch.severity, Severity::Error);
     assert!(
         mismatch.message.starts_with(
@@ -240,51 +239,9 @@ fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
         "the message keeps the CLI baseline text, got: {}",
         mismatch.message
     );
-    assert_eq!(
-        mismatch.labels.len(),
-        1,
-        "one label, got: {:?}",
-        mismatch.labels
-    );
-    let span = mismatch.labels[0].span;
-    assert_eq!(
-        &source[span.start as usize..span.end as usize],
-        "module totally_wrong_name"
-    );
-}
-
-/// `diag`, re-homed onto the entry, keeps its labels but marks no offset of the
-/// imported file in the entry.
-fn assert_labels_moved_to_the_prelude(diag: &Diagnostic) {
-    assert!(
-        !diag.labels.is_empty() && diag.labels.iter().all(|l| l.span.is_prelude()),
-        "a re-homed header diagnostic's labels all sit at the prelude sentinel, got: {:?}",
-        diag.labels
-    );
-}
-
-#[test]
-fn an_imported_files_header_diagnostic_is_located_at_its_module_line() {
-    let (program, parts_path) = compile_entry_importing_parts(
-        ENTRY_IMPORTING_PARTS,
-        &format!("// parts\nmodule wrongname\n{PARTS_BODY}"),
-    );
-    let mismatch = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModulePathMismatch);
-    let module_line = format!("{parts_path}:2:1");
-    assert!(
-        mismatch.message.contains(&module_line),
-        "the mismatch should locate parts.ri's `module` line {module_line}, got: {}",
-        mismatch.message
-    );
-    assert_labels_moved_to_the_prelude(mismatch);
-
-    let (program, parts_path) = compile_entry_importing_parts(ENTRY_IMPORTING_PARTS, PARTS_BODY);
-    let missing = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModuleDeclMissing);
-    let top_of_file = format!("{parts_path}:1:1");
-    assert!(
-        missing.message.contains(&top_of_file),
-        "the missing-header warning should locate the top of parts.ri {top_of_file}, got: {}",
-        missing.message
-    );
-    assert_labels_moved_to_the_prelude(missing);
+    let [label] = &mismatch.labels[..] else {
+        panic!("expected one label, got: {:?}", mismatch.labels)
+    };
+    let labelled = &source[label.span.start as usize..label.span.end as usize];
+    assert_eq!(labelled, "module totally_wrong_name");
 }
