@@ -134,7 +134,9 @@ impl PendingReader for Reader<'_> {
             return CellRead::Here(value.clone());
         }
         if !asked.makes.iter().any(|make| make.chain == *chain) {
-            asked.makes.push(Make::of_request(chain, request, self.classes));
+            asked
+                .makes
+                .push(Make::of_request(chain, request, self.classes));
         }
         CellRead::NotHereYet
     }

@@ -240,7 +240,9 @@ impl Chain {
             Link::Site { number, .. } => *number,
             Link::Index(index) => *index,
         });
-        let Some(chain) = numbers.chain([self.number(ctor)]).collect::<Option<Vec<u64>>>()
+        let Some(chain) = numbers
+            .chain([self.number(ctor)])
+            .collect::<Option<Vec<u64>>>()
         else {
             return MadeAt::Unnumbered;
         };

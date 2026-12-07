@@ -56,7 +56,8 @@ struct Compiled {
 }
 
 fn compiled() -> Compiled {
-    let parsed = reify_compiler::parse_with_stdlib(SOURCE, reify_core::ModulePath::single("making"));
+    let parsed =
+        reify_compiler::parse_with_stdlib(SOURCE, reify_core::ModulePath::single("making"));
     assert!(
         parsed.errors.is_empty(),
         "parse errors: {:?}",
@@ -471,10 +472,7 @@ fn two_map_ors_make_at_their_own_sites_and_no_chain_repeats() {
     let reader = StubReader::new();
     pending_eval(&compiled, "two_map_ors", &reader);
     let chains = reader.chains();
-    assert_eq!(
-        chains,
-        vec![vec![1], vec![0, 0, 0], vec![3], vec![2, 0, 0]]
-    );
+    assert_eq!(chains, vec![vec![1], vec![0, 0, 0], vec![3], vec![2, 0, 0]]);
     assert_eq!(chains.iter().collect::<BTreeSet<_>>().len(), chains.len());
 }
 
@@ -502,7 +500,10 @@ fn a_calculus_operator_applying_a_lambda_more_than_once_makes_unnumbered_each_ti
     pending_eval(&compiled, "sampled_gradient", &reader);
     let places = reader.places();
     assert!(places.len() > 1, "{places:?}");
-    assert!(places.iter().all(|at| *at == MadeAt::Unnumbered), "{places:?}");
+    assert!(
+        places.iter().all(|at| *at == MadeAt::Unnumbered),
+        "{places:?}"
+    );
 }
 
 // ── (9) the old engine's reader makes nothing new ───────────────────────────
