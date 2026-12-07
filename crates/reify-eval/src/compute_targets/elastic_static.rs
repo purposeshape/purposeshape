@@ -201,8 +201,9 @@ use reify_ir::{
 };
 
 use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
+use super::elastic_result::{convergence_status_to_value, value_to_convergence_status};
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, BudgetReason,
+    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement,
     CgIterationControl, CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus,
     DORFLER_THETA, DirichletBc, DiscreteCellField, ElementOrder, FaceOrder, GradientElement,
     GridSpec, IsotropicElastic, OrthotropicMaterial, RefinementBudget, ScalarElement,
@@ -5071,43 +5072,6 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
         || params.max_dofs != DEFAULT_MAX_DOFS
 }
 
-/// Map a Rust [`BudgetReason`] to the DSL `enum BudgetReason` bare (empty-
-/// payload) `Value::Enum` (task 4902), 1:1 with the variant names declared in
-/// `solver_elastic.ri`.
-fn budget_reason_to_value(reason: &BudgetReason) -> Value {
-    let variant = match reason {
-        BudgetReason::TargetMissed => "TargetMissed",
-        BudgetReason::MaxIterations => "MaxIterations",
-        BudgetReason::MaxDofs => "MaxDofs",
-        BudgetReason::Stalled => "Stalled",
-    };
-    Value::Enum {
-        type_name: "BudgetReason".to_string(),
-        variant: variant.to_string(),
-        payload: vec![],
-    }
-}
-
-/// Map a Rust [`ConvergenceStatus`] to the DSL `enum ConvergenceStatus`
-/// data-carrying `Value::Enum` (task 4902), 1:1 with `solver_elastic.ri`:
-/// `Converged { final_indicator: Real }` and
-/// `NotConverged { reason: BudgetReason }` (the `reason` payload nests
-/// [`budget_reason_to_value`]).
-fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
-    match status {
-        ConvergenceStatus::Converged { final_indicator } => Value::Enum {
-            type_name: "ConvergenceStatus".to_string(),
-            variant: "Converged".to_string(),
-            payload: vec![("final_indicator".to_string(), Value::Real(*final_indicator))],
-        },
-        ConvergenceStatus::NotConverged { reason } => Value::Enum {
-            type_name: "ConvergenceStatus".to_string(),
-            variant: "NotConverged".to_string(),
-            payload: vec![("reason".to_string(), budget_reason_to_value(reason))],
-        },
-    }
-}
-
 /// The three a-posteriori error-estimation fields for an ADAPTIVE solve, as
 /// `(field-name, Value)` entries to merge into an `ElasticResult`
 /// `StructureInstance` fields map (task 4902; `error_indicator` threading
@@ -5142,54 +5106,13 @@ fn aposteriori_adaptive_fields(
     ]
 }
 
-/// Inverse of [`budget_reason_to_value`]: map a bare (empty-payload)
-/// `Value::Enum` `BudgetReason` back to a Rust [`BudgetReason`] (task #4942).
-/// Returns `None` for any other `Value` shape or an unrecognised variant name.
-fn value_to_budget_reason(v: &Value) -> Option<BudgetReason> {
-    match v {
-        Value::Enum { variant, .. } => match variant.as_str() {
-            "TargetMissed" => Some(BudgetReason::TargetMissed),
-            "MaxIterations" => Some(BudgetReason::MaxIterations),
-            "MaxDofs" => Some(BudgetReason::MaxDofs),
-            "Stalled" => Some(BudgetReason::Stalled),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Inverse of [`convergence_status_to_value`]: map the DSL `enum
-/// ConvergenceStatus` data-carrying `Value::Enum` back to a Rust
-/// [`ConvergenceStatus`] (task #4942). Returns `None` for any other `Value`
-/// shape, an unrecognised variant name, a missing/malformed
-/// `Converged.final_indicator` payload, or a missing/unrecognised
-/// `NotConverged.reason` payload (via [`value_to_budget_reason`]).
-fn value_to_convergence_status(v: &Value) -> Option<ConvergenceStatus> {
-    let Value::Enum { variant, payload, .. } = v else {
-        return None;
-    };
-    match variant.as_str() {
-        "Converged" => match payload.iter().find(|(k, _)| k == "final_indicator") {
-            Some((_, Value::Real(r))) => Some(ConvergenceStatus::Converged { final_indicator: *r }),
-            _ => None,
-        },
-        "NotConverged" => {
-            let reason_val = payload.iter().find(|(k, _)| k == "reason").map(|(_, v)| v)?;
-            Some(ConvergenceStatus::NotConverged {
-                reason: value_to_budget_reason(reason_val)?,
-            })
-        }
-        _ => None,
-    }
-}
-
 // ── unit tests ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use reify_solver_elastic::{
-        AnisotropicMaterial, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
+        AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
         OrthotropicMaterial, RefinementBudget, run_adaptive_refinement,
     };
 
@@ -7439,82 +7362,6 @@ mod tests {
             diagnostic.message.contains("#5800"),
             "the message cites the owner: {:?}",
             diagnostic.message
-        );
-    }
-
-    /// step-3 RED (task 4902): `budget_reason_to_value` maps each
-    /// `BudgetReason` variant to a bare (empty-payload) `Value::Enum` whose
-    /// `variant` string matches the DSL `enum BudgetReason`
-    /// (`solver_elastic.ri`) exactly: `TargetMissed` / `MaxIterations` /
-    /// `MaxDofs` / `Stalled`.
-    ///
-    /// RED: `budget_reason_to_value` does not exist yet → compile-fail.
-    #[test]
-    fn budget_reason_to_value_maps_each_variant() {
-        use reify_solver_elastic::BudgetReason;
-
-        let cases = [
-            (BudgetReason::TargetMissed, "TargetMissed"),
-            (BudgetReason::MaxIterations, "MaxIterations"),
-            (BudgetReason::MaxDofs, "MaxDofs"),
-            (BudgetReason::Stalled, "Stalled"),
-        ];
-        for (reason, variant) in cases {
-            assert_eq!(
-                budget_reason_to_value(&reason),
-                Value::Enum {
-                    type_name: "BudgetReason".to_string(),
-                    variant: variant.to_string(),
-                    payload: vec![],
-                },
-                "BudgetReason variant {variant} must map to a bare BudgetReason/{variant} enum value"
-            );
-        }
-    }
-
-    /// step-5 RED (task 4902): `convergence_status_to_value` maps both
-    /// `ConvergenceStatus` variants to the DSL `enum ConvergenceStatus`
-    /// data-carrying `Value::Enum` shape (`solver_elastic.ri`):
-    /// `Converged { final_indicator: Real }` and
-    /// `NotConverged { reason: BudgetReason }` (the `reason` payload nests
-    /// the `budget_reason_to_value` shape from step-4).
-    ///
-    /// RED: `convergence_status_to_value` does not exist yet → compile-fail.
-    #[test]
-    fn convergence_status_to_value_maps_both_variants() {
-        use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
-
-        // Converged { final_indicator } → Enum { variant: "Converged",
-        // payload: [("final_indicator", Real)] }.
-        let converged = ConvergenceStatus::Converged { final_indicator: 0.042 };
-        assert_eq!(
-            convergence_status_to_value(&converged),
-            Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "Converged".to_string(),
-                payload: vec![("final_indicator".to_string(), Value::Real(0.042))],
-            },
-            "Converged must map to Enum{{variant:Converged, payload:[final_indicator]}}"
-        );
-
-        // NotConverged { reason } → Enum { variant: "NotConverged", payload:
-        // [("reason", <nested BudgetReason Value::Enum>)] }.
-        let not_converged = ConvergenceStatus::NotConverged { reason: BudgetReason::MaxDofs };
-        assert_eq!(
-            convergence_status_to_value(&not_converged),
-            Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "NotConverged".to_string(),
-                payload: vec![(
-                    "reason".to_string(),
-                    Value::Enum {
-                        type_name: "BudgetReason".to_string(),
-                        variant: "MaxDofs".to_string(),
-                        payload: vec![],
-                    }
-                )],
-            },
-            "NotConverged must map to Enum{{variant:NotConverged, payload:[reason: nested BudgetReason Enum]}}"
         );
     }
 
