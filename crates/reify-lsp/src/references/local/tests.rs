@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::references::derived_fixture::parse_derived_fixture;
 use crate::test_fixtures::{find_sub, occurrences, span_of};
 use reify_core::ModulePath;
 
@@ -1236,22 +1237,6 @@ structure S {
 // --- task #9324 step-4: a derived sub's expressions are uses, and its body is
 // a child scope ---
 
-/// Parse a derived-sub fixture, asserting it parses clean and that
-/// `sub unit_b` lowered a derivation, so no assertion on it passes vacuously.
-fn parse_derived_fixture(source: &str) -> ParsedModule {
-    let parsed = reify_syntax::parse(source, ModulePath::single("derived"));
-    assert!(
-        parsed.errors.is_empty(),
-        "derived-sub fixture must parse clean: {:?}",
-        parsed.errors
-    );
-    assert!(
-        find_sub(&parsed, "unit_b").derivation.is_some(),
-        "fixture must lower a derivation"
-    );
-    parsed
-}
-
 #[test]
 fn collect_references_reaches_derived_override_value_and_guard() {
     let source = "\
@@ -1264,7 +1249,7 @@ structure S {
         z = z0 where hinged
     }
 }";
-    let parsed = parse_derived_fixture(source);
+    let parsed = parse_derived_fixture(source, "unit_b");
     let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
     assert!(
         derivation.param_overrides[0].guard.is_some(),
@@ -1298,7 +1283,7 @@ structure S {
         keep hub using fold_plane
     }
 }";
-    let parsed = parse_derived_fixture(source);
+    let parsed = parse_derived_fixture(source, "unit_b");
     let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
     assert!(
         derivation.dispositions[0].using_plane.is_some(),
@@ -1337,7 +1322,7 @@ structure S {
         constraint gap > 1mm
     }
 }";
-    let parsed = parse_derived_fixture(source);
+    let parsed = parse_derived_fixture(source, "unit_b");
     assert_eq!(
         find_sub(&parsed, "unit_b")
             .derivation

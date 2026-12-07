@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::references::derived_fixture::parse_derived_fixture;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{find_sub, occurrences, span_of};
 use reify_core::ModulePath;
@@ -974,16 +975,8 @@ structure S {
         z = unit_a.diameter
     }
 }";
-    let parsed = reify_syntax::parse(source, ModulePath::single("derivedoverride"));
-    assert!(
-        parsed.errors.is_empty(),
-        "derived-override fixture must parse clean: {:?}",
-        parsed.errors
-    );
-    let derivation = find_sub(&parsed, "unit_b")
-        .derivation
-        .as_ref()
-        .expect("fixture must lower a derivation");
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
     assert_eq!(
         derivation.param_overrides.len(),
         1,
@@ -1014,20 +1007,6 @@ structure S {
     sub unit_b = mirror of unit_a across fold_plane { }
 }";
 
-fn parse_derived_sub_fixture() -> ParsedModule {
-    let parsed = reify_syntax::parse(DERIVED_SUB_SOURCE, ModulePath::single("derived"));
-    assert!(
-        parsed.errors.is_empty(),
-        "derived-sub fixture must parse clean: {:?}",
-        parsed.errors
-    );
-    assert!(
-        find_sub(&parsed, "unit_b").derivation.is_some(),
-        "fixture must lower a derivation"
-    );
-    parsed
-}
-
 /// Rename the binding whose token starts at byte `at` to `new_name`, apply the
 /// edits, and assert the edited buffer re-parses clean (Invariant 5).
 fn renamed_buffer(source: &str, parsed: &ParsedModule, at: usize, new_name: &str) -> String {
@@ -1057,7 +1036,7 @@ fn renamed_buffer(source: &str, parsed: &ParsedModule, at: usize, new_name: &str
 #[test]
 fn compute_rename_of_a_prototype_sub_edits_the_derivation_prototype() {
     let source = DERIVED_SUB_SOURCE;
-    let parsed = parse_derived_sub_fixture();
+    let parsed = parse_derived_fixture(source, "unit_b");
     let decl_at = source.find("sub unit_a").expect("sub unit_a present") + "sub ".len();
 
     assert_eq!(
@@ -1086,7 +1065,7 @@ fn compute_rename_of_a_prototype_sub_edits_the_derivation_prototype() {
 #[test]
 fn compute_rename_of_a_mirror_plane_let_edits_the_derivation_operand() {
     let source = DERIVED_SUB_SOURCE;
-    let parsed = parse_derived_sub_fixture();
+    let parsed = parse_derived_fixture(source, "unit_b");
     let decl_at = source
         .find("let fold_plane")
         .expect("let fold_plane present")

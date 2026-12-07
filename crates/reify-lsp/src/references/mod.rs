@@ -33,6 +33,8 @@
 
 mod cross_file;
 mod decl_uses;
+#[cfg(test)]
+mod derived_fixture;
 mod local;
 mod rename;
 #[cfg(test)]
