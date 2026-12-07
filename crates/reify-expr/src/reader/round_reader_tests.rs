@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 
-use super::{CellRead, CellReader, PendingReader, RoundReader};
+use super::{CellRead, CellReader, PendingReader, RoundReader, UncalledFunction};
 use crate::{MadeAt, MakeRequest};
 
 fn cell(member: &str) -> ValueCellId {
@@ -41,8 +41,8 @@ impl PendingReader for StubStore {
         }
     }
 
-    fn function_not_reached(&self, function: &str) -> CellRead {
-        panic!("this file calls reached functions only: {function}")
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        panic!("this file calls reached functions only: {function} ({why:?})")
     }
 }
 

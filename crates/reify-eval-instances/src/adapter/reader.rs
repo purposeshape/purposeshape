@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, MadeAt, MakeRequest, PendingReader};
+use reify_expr::{CellRead, MadeAt, MakeRequest, PendingReader, UncalledFunction};
 use reify_ir::Value;
 
 use super::make::Make;
@@ -141,11 +141,12 @@ impl PendingReader for Reader<'_> {
         CellRead::NotHereYet
     }
 
-    fn function_not_reached(&self, _function: &str) -> CellRead {
-        self.asked
-            .borrow_mut()
-            .unbuilt
-            .get_or_insert(Unbuilt::UnreachedFunction);
+    fn function_not_called(&self, _function: &str, why: UncalledFunction) -> CellRead {
+        let unbuilt = match why {
+            UncalledFunction::NotInTable => Unbuilt::UnreachedFunction,
+            UncalledFunction::NoOverloadMatches => Unbuilt::NoMatchingOverload,
+        };
+        self.asked.borrow_mut().unbuilt.get_or_insert(unbuilt);
         CellRead::NotHereYet
     }
 }

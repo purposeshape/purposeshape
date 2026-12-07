@@ -484,6 +484,21 @@ mod tests {
         assert_eq!(unsupplied(end), Unbuilt::UnreachedFunction);
     }
 
+    /// A call relying on a parameter default of `undef` names a function
+    /// the unit reaches, but its filled-in literal is typed `Error`, which no
+    /// overload takes: the rounds end unsupplied naming that, not an
+    /// unreached function.
+    #[test]
+    fn a_call_no_overload_of_a_reached_function_takes_ends_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn mk(t : Length = undef) -> Plate { Plate(t: t) }\n\
+             structure def A { let e = mk() }\n",
+        );
+        let (end, _) = driven(member_unit(&definitions, "A", "e"), |_| Answered::Absent);
+        assert_eq!(unsupplied(end), Unbuilt::NoMatchingOverload);
+    }
+
     #[test]
     fn both_operands_of_or_are_needed_in_one_batch() {
         let definitions = compiled(P);

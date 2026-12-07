@@ -12,7 +12,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    PendingReader, eval_expr, eval_expr_or_pending,
+    PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -201,8 +201,8 @@ impl PendingReader for StubReader {
         }
     }
 
-    fn function_not_reached(&self, function: &str) -> CellRead {
-        panic!("every function this file calls is in its table: {function}")
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        panic!("every function this file calls is in its table: {function} ({why:?})")
     }
 }
 

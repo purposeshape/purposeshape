@@ -44,10 +44,22 @@ pub trait PendingReader {
     fn make(&self, request: &MakeRequest) -> CellRead;
 
     /// The answer for a call of the function written in source named
-    /// `function` that the unit's function table does not hold: a lambda
-    /// another cell made calls it. The walk cannot evaluate the call; a
-    /// store that answers not here yet refuses it.
-    fn function_not_reached(&self, function: &str) -> CellRead;
+    /// `function` that the walk cannot enter, for the reason `why`. The
+    /// walk cannot evaluate the call; a store that answers not here yet
+    /// refuses it.
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead;
+}
+
+/// Why the walk cannot enter a call of a function written in source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UncalledFunction {
+    /// The unit's function table holds no function of the name: a lambda
+    /// another cell made calls a function only that cell's unit reaches.
+    NotInTable,
+    /// The table holds functions of the name, but none takes the call's
+    /// compiled argument types: a call relying on a parameter default of
+    /// `undef`, whose filled-in literal is typed `Error`.
+    NoOverloadMatches,
 }
 
 /// What the walk asks its store to make at one constructor call.
@@ -144,9 +156,9 @@ impl<'r> RoundReader<'r> {
         self.answer(self.store.make(request))
     }
 
-    /// The value of a call of `function`, which the unit does not reach.
-    pub(crate) fn function_not_reached(&self, function: &str) -> Value {
-        self.answer(self.store.function_not_reached(function))
+    /// The value of a call of `function`, which the walk cannot enter.
+    pub(crate) fn function_not_called(&self, function: &str, why: UncalledFunction) -> Value {
+        self.answer(self.store.function_not_called(function, why))
     }
 
     fn answer(&self, read: CellRead) -> Value {

@@ -22,7 +22,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap
 
 use crate::argument_origin::ArgumentOrigin;
 use crate::call_sites::{ChainOrder, iteration_order};
-use crate::reader::{MadeArgument, MakeRequest, RoundReader};
+use crate::reader::{MadeArgument, MakeRequest, RoundReader, UncalledFunction};
 use crate::{EvalContext, apply_lambda, eval_compiled_function_with_values, eval_expr};
 
 /// The round reader the walk reads through, when it is the new engine's.
@@ -157,16 +157,22 @@ pub(crate) fn function_local(
     value
 }
 
-/// A call of the function written in source `function` that the unit's
-/// function table does not hold. Under the old engine's reader it has no
-/// value; under the new engine's the store refuses it, since the walk
+/// A call of the function written in source `function` that no function
+/// of the unit's table takes: none has its name, or none of that name takes
+/// the call's compiled argument types. Under the old engine's reader it has
+/// no value; under the new engine's the store refuses it, since the walk
 /// cannot evaluate it.
 #[inline(never)]
-pub(crate) fn function_not_reached(function: &str, ctx: &EvalContext) -> Value {
-    match round(ctx) {
-        Some(round) => round.function_not_reached(function),
-        None => Value::Undef,
-    }
+pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
+    let Some(round) = round(ctx) else {
+        return Value::Undef;
+    };
+    let why = if ctx.functions.iter().any(|f| f.name == function) {
+        UncalledFunction::NoOverloadMatches
+    } else {
+        UncalledFunction::NotInTable
+    };
+    round.function_not_called(function, why)
 }
 
 /// Enter the iterating site `site` over `iterated`: a quantifier over its

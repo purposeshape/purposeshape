@@ -124,4 +124,9 @@ pub enum Unbuilt {
     /// table does not hold: the body of a lambda another cell made calls a
     /// function only that cell's unit reaches (#11399).
     UnreachedFunction,
+    /// A call of a function written in source whose name the unit's
+    /// function table holds, but no function of which takes the call's
+    /// compiled argument types: a call relying on a parameter default of
+    /// `undef`, whose filled-in literal the compile types `Error` (#11358).
+    NoMatchingOverload,
 }

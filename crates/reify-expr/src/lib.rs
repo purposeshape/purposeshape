@@ -49,7 +49,7 @@ pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
-pub use reader::{CellRead, MadeArgument, MakeRequest, PendingReader};
+pub use reader::{CellRead, MadeArgument, MakeRequest, PendingReader, UncalledFunction};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 
@@ -2001,7 +2001,7 @@ fn eval_user_function_call(
     // these result_types selects the same overload the compiler chose.
     let func = match find_matching_compiled_function(ctx.functions, function_name, args) {
         Some(f) => f,
-        None => return making::function_not_reached(function_name, ctx),
+        None => return making::function_not_called(function_name, ctx),
     };
 
     // `@optimized` compute-dispatch hook (task #4880). See
