@@ -6,12 +6,10 @@
 //! (`_private: ()` field, `new()` constructor, all-error trait impl).
 //! `crates/reify-test-support/src/mocks.rs` — `FailingMockGeometryKernel`.
 //!
-//! # v0.2 scope
+//! # When this stub is used
 //!
-//! Real OpenVDB FFI is deferred to a follow-up task. This stub exists so the
-//! `inventory::submit!` in `register.rs` has a factory that compiles. When
-//! the follow-up task lands, the factory can switch to the real impl behind
-//! `cfg(has_openvdb)` without changing the registration shape.
+//! This stub is compiled only when the OpenVDB native libraries are absent
+//! (`cfg(has_openvdb)` unset); the real kernel is `src/kernel_real.rs`.
 
 // This entire module is only compiled when `cfg(not(has_openvdb))`.  The
 // outer gate in `src/lib.rs` (`#[cfg(not(has_openvdb))] pub mod kernel;`)
@@ -20,9 +18,9 @@
 
 use reify_ir::{DenseSdfGrid, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, Mesh, QueryError, TessError, Value};
 
-const STUB_MSG: &str = "OpenVDB voxel kernel not yet implemented; \
-    reify-kernel-openvdb is a registration-only scaffold for v0.2 task 2645. \
-    Real OpenVDB FFI is a follow-up.";
+const STUB_MSG: &str = "OpenVDB kernel unavailable: reify-kernel-openvdb was built without \
+    the OpenVDB native libraries (cfg has_openvdb unset); run scripts/build-manifold-deps.sh \
+    and rebuild";
 
 /// Stub OpenVDB kernel — all operations return descriptive errors.
 ///
