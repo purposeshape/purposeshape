@@ -15,6 +15,8 @@ LIB_REAPER="$REPO_ROOT/scripts/lib_proc_reaper.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
@@ -839,23 +841,29 @@ assert "_verify_cleanup calls reaper_teardown" \
 # -- NO-PLAN-CHURN guard --
 # reaper_run_in_pgroup / reaper_teardown must NOT appear in any plan line
 # (they live in the executor and traps, below the --print-plan early-exit).
-assert "NO-PLAN-CHURN: 'reaper' absent from verify.sh --print-plan output (test scope)" \
-    env REPO_ROOT="$REPO_ROOT" bash -c '
-        cd "$REPO_ROOT"
-        REIFY_TEST_SEMAPHORE_DISABLE=1 \
-        bash scripts/verify.sh test --scope all --print-plan 2>/dev/null \
-            | grep -v "^#" \
-            | grep -qF "reaper" && exit 1 || exit 0
-    '
+_NPC_TEST_PLAN=""
+_NPC_ALL_PLAN=""
+capture_print_plan _NPC_TEST_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
+    bash scripts/verify.sh test --scope all --print-plan 2>/dev/null || true
+capture_print_plan _NPC_ALL_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
+    bash scripts/verify.sh all --scope all --include-infra --print-plan 2>/dev/null || true
 
+# _plan_cmds_lack <plan> <needle> — 0 iff no command line of <plan> contains <needle>.
+_plan_cmds_lack() {
+    case "$(plan_strip_comments "$1")" in *"$2"*) return 1 ;; *) return 0 ;; esac
+}
+
+assert "NO-PLAN-CHURN: test-scope plan capture is complete" \
+    plan_capture_complete "$_NPC_TEST_PLAN"
+assert "NO-PLAN-CHURN: 'reaper' absent from verify.sh --print-plan output (test scope)" \
+    _plan_cmds_lack "$_NPC_TEST_PLAN" reaper
+
+assert "NO-PLAN-CHURN: all-scope plan capture is complete" \
+    plan_capture_complete "$_NPC_ALL_PLAN"
 assert "NO-PLAN-CHURN: 'lib_proc_reaper' absent from verify.sh --print-plan (all scope)" \
-    env REPO_ROOT="$REPO_ROOT" bash -c '
-        cd "$REPO_ROOT"
-        REIFY_TEST_SEMAPHORE_DISABLE=1 \
-        bash scripts/verify.sh all --scope all --include-infra --print-plan 2>/dev/null \
-            | grep -v "^#" \
-            | grep -qF "lib_proc_reaper" && exit 1 || exit 0
-    '
+    _plan_cmds_lack "$_NPC_ALL_PLAN" lib_proc_reaper
 
 # ===========================================================================
 # Part 5 — end-to-end SIGKILL verification via reap-orphaned-test-binaries.sh

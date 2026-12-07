@@ -25,6 +25,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_in_plan (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -64,11 +66,14 @@ echo "--- Test 2: --print-plan yields the OFFLINE plan (role=offline, profile=re
 
 # Capture rc via `|| PLAN_RC=$?` so a RED-phase missing wrapper (pre step-2,
 # `bash <missing-file>` exits 127) reports clean assertion FAILs below
-# instead of tripping this script's own set -e on the failing command
-# substitution. Stderr discarded so PLAN_FULL is pure stdout.
+# instead of tripping this script's own set -e on a failed capture.
+# Stderr discarded so PLAN_FULL is pure stdout.
 PLAN_RC=0
-PLAN_FULL="$(bash "$RUN_OFFLINE_DEEP" --print-plan 2>/dev/null)" || PLAN_RC=$?
-PLAN_CMDS="$(printf '%s\n' "$PLAN_FULL" | grep -v '^#')"
+PLAN_FULL=""
+capture_print_plan PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$RUN_OFFLINE_DEEP" --print-plan 2>/dev/null || PLAN_RC=$?
+assert "run-offline-deep.sh --print-plan: plan capture is complete" plan_capture_complete "$PLAN_FULL"
+PLAN_CMDS="$(plan_strip_comments "$PLAN_FULL")"
 
 assert "run-offline-deep.sh --print-plan exits 0" \
     test "$PLAN_RC" -eq 0

@@ -23,6 +23,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
@@ -105,7 +108,9 @@ plan_for() {
         printf 'x\n' > "$FIX/$f"
         git -C "$FIX" add "$f"
     done
-    PLAN_OUT="$(cd "$FIX" && bash scripts/verify.sh "$action" --profile debug --scope staged --print-plan)"
+    capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env -C "$FIX" bash scripts/verify.sh "$action" --profile debug --scope staged --print-plan 2>/dev/null || true
+    assert "plan_for $action $*: plan capture is complete" plan_capture_complete "$PLAN_OUT"
     git -C "$FIX" reset -q -- . 2>/dev/null || true
     for f in "$@"; do rm -f "$FIX/$f"; done
 }
@@ -175,7 +180,10 @@ assert "(e) gui-feature check present for action=lint" \
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (f) prefix-purity: cargo check prefixed, ensure line clean ---"
-ROLE_PLAN="$(DF_VERIFY_ROLE=task bash "$FIX/scripts/verify.sh" all --scope all --profile debug --print-plan)"
+ROLE_PLAN=""
+capture_print_plan ROLE_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task bash "$FIX/scripts/verify.sh" all --scope all --profile debug --print-plan 2>/dev/null || true
+assert "(f) plan capture is complete" plan_capture_complete "$ROLE_PLAN"
 # f1: the cargo check -p reify-gui line carries the task role prefix
 assert "(f) cargo check line has 'nice -n 15 ionice -c 2 -n 7 cargo'" \
     bash -c 'printf "%s\n" "$1" | grep -qE "nice -n 15 ionice -c 2 -n 7 cargo check -p reify-gui"' \

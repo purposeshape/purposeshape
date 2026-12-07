@@ -24,6 +24,7 @@ import adoption_ratchet as ar  # noqa: E402
 
 DISCOVERY_ROW = "inline-discovery-loop"
 RAW_CAPTURE_ROW = "raw-print-plan-capture"
+UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
 
 
 def parse(text):
@@ -201,6 +202,9 @@ class RealManifest(TempRoot):
     def raw_capture_row(self):
         return self.real_row(RAW_CAPTURE_ROW)
 
+    def unpiped_capture_row(self):
+        return self.real_row(UNPIPED_CAPTURE_ROW)
+
     def test_discovery_row_holds_run_all_at_zero(self):
         row = self.discovery_row()
         self.assertEqual(row.path_glob, "tests/infra/run_all.sh")
@@ -277,6 +281,60 @@ class RealManifest(TempRoot):
         ):
             with self.subTest(shape):
                 self.assertIsNone(pattern.search(shape))
+
+    def test_unpiped_capture_row_scans_every_infra_shell_member(self):
+        self.assertEqual(self.unpiped_capture_row().path_glob, "tests/infra/test_*.sh")
+
+    def test_unpiped_capture_row_holds_infra_members_at_zero(self):
+        self.assertEqual(self.unpiped_capture_row().ceiling, 0)
+
+    def test_unpiped_capture_row_matches_every_historical_unpiped_capture(self):
+        pattern = self.unpiped_capture_row().pattern
+        for shape in (
+            r'''MERGE_PLAN_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"''',
+            r'''PLAN_OUT="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true''',
+            'TASK_TEST_PLAN="$(DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" test '
+            '--scope all --print-plan \\',
+            r'''TT_GUI_PASS="$(_gui_feature_pass_lines "$(bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null)")"''',
+            r'''    bash "$VERIFY" test --print-plan 2>/dev/null || true)"''',
+            r'''    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true''',
+            r'''    bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true''',
+            r'''        bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)" || return 1''',
+            r'''PLAN_E2E="$(bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null)" || E2E_RC=$?''',
+            r'''NX0_FULL="$(nx_run bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"''',
+        ):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_unpiped_capture_row_ignores_the_capture_lib_forms_and_non_captures(self):
+        pattern = self.unpiped_capture_row().pattern
+        for shape in (
+            'capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \\',
+            r'''    env -C "$FIX_B" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null || true''',
+            '        bash -c \'cd "$1" && exec env PATH="$2:$PATH" bash scripts/verify.sh all '
+            '--profile debug --scope staged --include-infra --print-plan 2>"$3"\' \\',
+            r'''assert "S1 knob-off/merge: PLAN_S1 non-empty (verify.sh --print-plan OK)" _nonempty "$PLAN_S1"''',
+            '    bash -c \'DF_VERIFY_ROLE=task bash "$1/scripts/verify.sh" test --scope all '
+            '--print-plan >/dev/null 2>&1\' \\',
+            r'''_real_print_plan() { ( cd "$_REPO_ROOT" && bash scripts/verify.sh lint --print-plan 2>/dev/null ); }''',
+            r'''MERGE_TEST_PLAN="$(plan_strip_comments "$MERGE_PLAN_FULL")"''',
+            'assert "TEST_PLAN_SEGS: --print-plan capture complete (structural markers present, '
+            'load-robust)" \\',
+            r'''bash "$RUN_OFFLINE_DEEP" --print-plan >"$_t4_pass_stdout" 2>"$_t4_pass_stderr" || true''',
+            r'''fixture_plan "plan_for_branch" PLAN_OUT "$FIX_B" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan''',
+        ):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_re_adding_an_unpiped_capture_reds_the_row(self):
+        row = self.unpiped_capture_row()
+        self.write("tests/infra/test_x.sh",
+                   'PLAN="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true\n'
+                   'TWO_LINE="$(DF_VERIFY_ROLE=task \\\n'
+                   '    bash "$VERIFY" test --print-plan 2>/dev/null || true)"\n')
+        (result,) = ar.evaluate((row,), self.root)
+        self.assertEqual(result.count, 2)
+        self.assertEqual(result.violation is not None, row.ceiling < 2)
 
 
 class LiveTree(unittest.TestCase):
