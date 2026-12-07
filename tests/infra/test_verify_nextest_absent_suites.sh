@@ -361,7 +361,10 @@ echo "--- S: covered suites reach test_summary with rc=0 / 0 FAIL / >= pass floo
 # nextest-ful count, the difference is the asserts deliberately guarded away
 # as nextest-only, and the delta is recorded here so a further shrink is
 # visible as a diff to this table rather than as silence:
-#   compile_gate      35 nextest-less / 35 ambient  (all recovered by widening)
+#   compile_gate      39 nextest-less / 39 ambient  (all recovered by widening;
+#                                                    re-measured at η2 #9104,
+#                                                    41 → 39: W6's two asserts
+#                                                    moved to test_verify_plan_structure.py)
 #   semaphore_wiring  25 nextest-less / 25 ambient  (all recovered by widening;
 #                                                    re-measured at η2 #9104,
 #                                                    26 → 25: assert (1l) moved
@@ -488,8 +491,8 @@ echo "--- S: covered suites reach test_summary with rc=0 / 0 FAIL / >= pass floo
 # (occt_gated_scope) carries a 1-assert delta whose reason is recorded above,
 # the same shape S3/S4 use. Any future row whose two numbers differ must carry
 # its reason here too.
-assert "S1: test_verify_compile_gate.sh reaches test_summary with rc=0 / 0 FAIL / >= 35 passed on a nextest-less host" \
-    _suite_is_clean_without_nextest test_verify_compile_gate.sh 35
+assert "S1: test_verify_compile_gate.sh reaches test_summary with rc=0 / 0 FAIL / >= 39 passed on a nextest-less host" \
+    _suite_is_clean_without_nextest test_verify_compile_gate.sh 39
 
 assert "S2: test_verify_semaphore_wiring.sh reaches test_summary with rc=0 / 0 FAIL / >= 25 passed on a nextest-less host" \
     _suite_is_clean_without_nextest test_verify_semaphore_wiring.sh 25

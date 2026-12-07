@@ -2,8 +2,10 @@
 # tests/infra/test_cpu_admit.sh — integration tests for scripts/cpu-admit.sh.
 #
 # Drives `cpu-admit.sh <mode>` in isolation with injected PSI fixtures and
-# verifies the α-layer wiring contract (verify.sh sources cpu-admit.sh; guard
-# classifies it as load-bearing).  Modeled on scripts/test_psi_gate.sh.
+# verifies the α-layer wiring contract (the guard classifies cpu-admit.sh as
+# load-bearing; that each verify gate reaches cpu-admit.sh, per role, is pinned
+# by tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole).
+# Modeled on scripts/test_psi_gate.sh.
 #
 # Skip guard: exits 0 (skip) on hosts without /proc/pressure/cpu.
 # Fail-open (missing PSI source) is still exercised via PROC_PATH override.
@@ -1030,17 +1032,12 @@ assert "FC-b: requeue poll loop forks ZERO date calls (got $_FC_DATE_CALLS)" \
     test "$_FC_DATE_CALLS" -eq 0
 
 # ---------------------------------------------------------------------------
-# Cycle W: α wiring contract — verify.sh sources cpu-admit.sh; guard classifies
-# it as load-bearing; plan shape is unchanged
+# Cycle W: α wiring contract — guard classifies cpu-admit.sh as load-bearing;
+# plan shape is unchanged. That verify's gates reach cpu-admit.sh for every
+# role is tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Cycle W: α wiring (verify.sh ↔ cpu-admit.sh) ---"
-
-# W1: verify.sh contains a real `source "$SCRIPT_DIR/cpu-admit.sh"` statement
-# (anchored to start-of-line to exclude comment lines, mirrors test_verify_throughput.sh
-# preflight at L75)
-assert "W1: verify.sh contains source \"\$SCRIPT_DIR/cpu-admit.sh\"" \
-    bash -c 'grep -qE "^[[:space:]]*source \"\\\$SCRIPT_DIR/cpu-admit\.sh\"" "$1"' _ "$VERIFY"
 
 # W2: cpu-admit.sh is auto-classified as load-bearing by verify-pipeline-guard.sh
 # (guard auto-derives sourced libs live from verify.sh's source lines)

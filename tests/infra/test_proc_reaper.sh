@@ -3,7 +3,8 @@
 #   reaper_kill_pgroup  — TERM->grace->KILL escalation for a process group
 #   reaper_run_in_pgroup / reaper_teardown — run-in-pgroup + tracked teardown
 #   reap-orphans subcommand  — host-wide orphan scan
-# And for verify.sh wiring and the end-to-end scripts/reap-orphaned-test-binaries.sh.
+# And for verify.sh's plan staying reaper-free and the end-to-end
+# scripts/reap-orphaned-test-binaries.sh.
 #
 # Auto-discovered by tests/infra/run_all.sh.
 
@@ -818,27 +819,16 @@ assert "a representative wired load-scaled poll (_poll_pid_gone) emits a HEARTBE
     '
 
 # ===========================================================================
-# Part 4 — verify.sh wiring (structural, hermetic)
+# Part 4 — NO-PLAN-CHURN: verify.sh's plan carries no reaper (hermetic)
 # ===========================================================================
+# That verify's executor runs each step in a session of its own and tears it
+# down on TERM is pinned behaviourally by tests/infra/test_verify_plan_structure.py
+# TestExecutorTeardown; the full signal matrix is
+# tests/infra/test_verify_executor_contract.py TestSignals.
 
 echo ""
-echo "--- Part 4: verify.sh wiring (structural) ---"
+echo "--- Part 4: NO-PLAN-CHURN (verify.sh --print-plan carries no reaper) ---"
 
-_VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
-
-assert "verify.sh sources lib_proc_reaper.sh" \
-    grep -qE '^[[:space:]]*source "\$SCRIPT_DIR/lib_proc_reaper\.sh"' "$_VERIFY_SH"
-
-assert "verify.sh executor routes non-node-lane commands through reaper_run_in_pgroup" \
-    bash -c 'grep -qF "reaper_run_in_pgroup" "$1"' _ "$_VERIFY_SH"
-
-assert "verify.sh installs TERM trap that calls _verify_cleanup (which invokes reaper_teardown)" \
-    bash -c 'grep -qE "trap.*_verify_cleanup.*TERM" "$1"' _ "$_VERIFY_SH"
-
-assert "_verify_cleanup calls reaper_teardown" \
-    bash -c 'grep -A 30 "_verify_cleanup()" "$1" | grep -q "reaper_teardown"' _ "$_VERIFY_SH"
-
-# -- NO-PLAN-CHURN guard --
 # reaper_run_in_pgroup / reaper_teardown must NOT appear in any plan line
 # (they live in the executor and traps, below the --print-plan early-exit).
 _NPC_TEST_PLAN=""
