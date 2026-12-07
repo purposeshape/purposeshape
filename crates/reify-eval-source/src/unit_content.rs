@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use reify_compiler::{TopologyTemplate, assoc_fn_symbol};
+use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
 use reify_core::hash::ContentHash;
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
@@ -36,14 +36,26 @@ impl UnitContent {
     }
 }
 
+/// What the walk of a unit's tree and of the functions it reaches finds.
+pub(crate) struct Walked<'p, 'm> {
+    pub(crate) content: UnitContent,
+    /// The functions folded, each with its declaring module, in fold order.
+    pub(crate) reached: Vec<Reached<'p, 'm>>,
+    /// The name of the first call, in walk order, that the existing compile
+    /// left a built-in's call although no built-in has its name and the
+    /// module it is written in binds a function written in source of that
+    /// name: a call of the function itself, or of one declared after it,
+    /// in its body (#7686).
+    pub(crate) unresolved_call: Option<String>,
+}
+
 /// The content of the unit whose compiled tree is `tree`, whose references
 /// are `references`, whose roots are `roots` and whose text is `text`'s,
 /// among `modules`. A function the tree reaches, calling it or through a
 /// function that does, is folded in once, in the order a depth-first walk in
 /// tree order first calls it; a call with no body here, a built-in's, is the
 /// built-in code's version. A function's content is taken from `functions`,
-/// computed there the first time any unit reaches it. Beside the content,
-/// the functions folded, each with its declaring module, in that order.
+/// computed there the first time any unit reaches it.
 pub(crate) fn content<'p, 'm>(
     tree: &CompiledExpr,
     references: &ReferenceTable,
@@ -51,7 +63,7 @@ pub(crate) fn content<'p, 'm>(
     text: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     functions: &mut FunctionContents<'m>,
-) -> (UnitContent, Vec<Reached<'p, 'm>>) {
+) -> Walked<'p, 'm> {
     let own = InstanceReads::of_unit(references, roots, modules);
     let mut callees = Callees {
         modules,
@@ -60,6 +72,7 @@ pub(crate) fn content<'p, 'm>(
         folded: HashSet::new(),
         contents: Vec::new(),
         reached: Vec::new(),
+        unresolved_call: None,
     };
     callees.visit(tree, text);
     let parts = [
@@ -69,10 +82,11 @@ pub(crate) fn content<'p, 'm>(
     .into_iter()
     .chain(references.iter().map(reference_content))
     .chain(callees.contents);
-    (
-        UnitContent(ContentHash::combine_all(parts)),
-        callees.reached,
-    )
+    Walked {
+        content: UnitContent(ContentHash::combine_all(parts)),
+        reached: callees.reached,
+        unresolved_call: callees.unresolved_call,
+    }
 }
 
 /// The content of each function the units of one lowering reach, with its
@@ -156,12 +170,23 @@ struct Callees<'s, 'p, 'm> {
     folded: HashSet<ByAddress<'m, CompiledFunction>>,
     contents: Vec<ContentHash>,
     reached: Vec<Reached<'p, 'm>>,
+    unresolved_call: Option<String>,
 }
 
 impl<'p, 'm> Callees<'_, 'p, 'm> {
     /// Fold each function `expr`, written in `module`'s text, calls, and
-    /// those its body reaches in turn.
+    /// those its body reaches in turn, noting the first call left unresolved.
     fn visit(&mut self, expr: &CompiledExpr, module: &'p ModuleContext<'m>) {
+        if let CompiledExprKind::FunctionCall { function, .. } = &expr.kind
+            && self.unresolved_call.is_none()
+            && !is_known_builtin(&function.name)
+            && !self
+                .modules
+                .functions_called(module, &function.name)
+                .is_empty()
+        {
+            self.unresolved_call = Some(function.name.clone());
+        }
         if let CompiledExprKind::UserFunctionCall { function_name, .. } = &expr.kind {
             for (function, declaring) in self.modules.functions_called(module, function_name) {
                 if !self.folded.insert(ByAddress(function)) {

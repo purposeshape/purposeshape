@@ -129,4 +129,9 @@ pub enum Unbuilt {
     /// compiled argument types: a call relying on a parameter default of
     /// `undef`, whose filled-in literal the compile types `Error` (#11358).
     NoMatchingOverload,
+    /// A call the existing compile left a built-in's call although it names
+    /// a function written in source, not a built-in: in a function's body, a
+    /// call of the function itself or of one declared after it, which the
+    /// compile does not resolve and the evaluator answers undefined (#7686).
+    UnresolvedCall,
 }

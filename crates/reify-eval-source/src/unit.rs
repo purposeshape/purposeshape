@@ -41,6 +41,7 @@ pub struct Unit {
     /// The functions written in source the tree reaches, calling them or
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
+    pub(crate) unresolved_call: Option<String>,
 }
 
 impl PartialEq for Unit {
@@ -56,6 +57,14 @@ impl Unit {
     /// (design 15.1).
     pub fn may_make_instances(&self) -> bool {
         instance_making::may_make_instances(&self.tree)
+    }
+
+    /// The name of a call in the tree or in a reached function's body that
+    /// the existing compile left a built-in's call, although no built-in has
+    /// that name and the module it is written in binds a function written
+    /// in source of that name. Evaluated, it would answer undefined.
+    pub fn unresolved_call(&self) -> Option<&str> {
+        self.unresolved_call.as_deref()
     }
 }
 

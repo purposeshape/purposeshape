@@ -11,19 +11,28 @@
 //! (rule A). A constructor call and a call of a function written in source
 //! are built (#10651). Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
-//! would answer undefined rather than refuse.
+//! would answer undefined rather than refuse. A call the existing compile
+//! left a built-in's although it names a function written in source, which
+//! the second output finds ([`Unit::unresolved_call`]), is refused after
+//! every form: evaluated, it would answer undefined.
 
 use std::ops::ControlFlow;
 
 use reify_core::Type;
+use reify_eval_source::Unit;
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind, Value};
 
 use crate::failure::Unbuilt;
 
-/// The first form of `tree`, in pre-order, then of each of `functions`'
-/// parameter defaults, `let`s and result in turn, that no kind evaluates
-/// yet.
-pub(crate) fn census(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt> {
+/// The first form of `unit`'s tree, in pre-order, then of each of its
+/// reached functions' parameter defaults, `let`s and result in turn, that no
+/// kind evaluates yet; failing that, a call the compile left unresolved.
+pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
+    forms(&unit.tree, &unit.functions)
+        .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
+}
+
+fn forms(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt> {
     fn visit(node: &CompiledExpr, in_function: bool) -> ControlFlow<Unbuilt> {
         if let Some(unbuilt) = unbuilt_form(node, in_function) {
             return ControlFlow::Break(unbuilt);
@@ -146,7 +155,7 @@ mod tests {
     fn census_of(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(SOURCE);
         let unit = member_unit(&definitions, "A", member);
-        census(&unit.tree, &unit.functions)
+        census(unit)
     }
 
     /// Member reads on a collection's element value: through a computed
@@ -168,7 +177,7 @@ mod tests {
     fn census_of_value_read(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(VALUES);
         let unit = member_unit(&definitions, "B", member);
-        census(&unit.tree, &unit.functions)
+        census(unit)
     }
 
     /// Built by #10651: these two once pinned `MakingAnInstance` and
@@ -192,7 +201,7 @@ mod tests {
     fn census_in_functions(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(IN_FUNCTIONS);
         let unit = member_unit(&definitions, "F", member);
-        census(&unit.tree, &unit.functions)
+        census(unit)
     }
 
     #[test]
@@ -217,11 +226,7 @@ mod tests {
         let definitions = compiled(MEMBER_IN_FUNCTIONS);
         for member in ["r", "m"] {
             let unit = member_unit(&definitions, "A", member);
-            assert_eq!(
-                census(&unit.tree, &unit.functions),
-                Some(Unbuilt::OpeningAValue),
-                "{member}"
-            );
+            assert_eq!(census(unit), Some(Unbuilt::OpeningAValue), "{member}");
         }
     }
 
@@ -236,6 +241,35 @@ mod tests {
     fn arithmetic_and_determined_are_built() {
         assert_eq!(census_of("plain"), None);
         assert_eq!(census_of("d"), None);
+    }
+
+    /// Calls the existing compile leaves a built-in's although they name a
+    /// function written in source (#7686): a function calling itself, one
+    /// computing a number so, and one calling a function declared after it,
+    /// which the unit does not otherwise reach. A function calling a
+    /// built-in, and the built-in called inline, stay built.
+    const UNRESOLVED: &str = "structure def Plate { param t : Length }\n\
+                              fn rec(n : Int) -> Plate { if n <= 0 then Plate(t: 1mm) else rec(n - 1) }\n\
+                              fn fact(n : Int) -> Int { if n <= 0 then 1 else n * fact(n - 1) }\n\
+                              fn early(n : Int) -> Int { later(n) }\n\
+                              fn later(n : Int) -> Int { n + 1 }\n\
+                              fn positive(x : Real) -> Real { abs(x) }\n\
+                              structure def A { let r = rec(2)  let f = fact(3) == 6  \
+                              let e = early(3)  let p = positive(-2.0)  let a = abs(-2.0) }\n";
+
+    #[test]
+    fn a_call_the_compile_left_unresolved_is_not_built() {
+        let definitions = compiled(UNRESOLVED);
+        for (member, called) in [("r", "rec"), ("f", "fact"), ("e", "later")] {
+            let unit = member_unit(&definitions, "A", member);
+            assert_eq!(unit.unresolved_call(), Some(called), "{member}");
+            assert_eq!(census(unit), Some(Unbuilt::UnresolvedCall), "{member}");
+        }
+        for member in ["p", "a"] {
+            let unit = member_unit(&definitions, "A", member);
+            assert_eq!(unit.unresolved_call(), None, "{member}");
+            assert_eq!(census(unit), None, "{member}");
+        }
     }
 
     #[test]

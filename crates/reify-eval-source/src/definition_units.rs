@@ -136,7 +136,7 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
-    let (content, reached_functions) = unit_content::content(
+    let walked = unit_content::content(
         &compiled.expr,
         &references,
         &roots,
@@ -146,11 +146,12 @@ fn finished<'m>(
     );
     let sites = ConstructorSites::new(&compiled.instance_requests, constructs);
     Unit {
-        content,
+        content: walked.content,
         references,
         tree: sites.named_in(compiled.expr),
         sites,
-        functions: reached.of_unit(&reached_functions),
+        functions: reached.of_unit(&walked.reached),
+        unresolved_call: walked.unresolved_call,
     }
 }
 
