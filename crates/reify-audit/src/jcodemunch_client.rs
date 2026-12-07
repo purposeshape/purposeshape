@@ -3408,6 +3408,15 @@ mod tests {
         /// the stop flag: a liveness tick, not a deadline.
         const READ_POLL: Duration = Duration::from_millis(50);
 
+        /// The two error kinds std documents for an expired
+        /// `set_read_timeout`: `WouldBlock` on Unix, `TimedOut` on Windows.
+        const READ_TIMEOUT_TICKS: [io::ErrorKind; 2] =
+            [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+
+        fn is_read_timeout_tick(kind: io::ErrorKind) -> bool {
+            READ_TIMEOUT_TICKS.contains(&kind)
+        }
+
         /// A read bounded by the stub's lifetime rather than a deadline:
         /// each read-timeout tick is retried until `stop` is raised, so
         /// teardown, never host load, ends a pending read.
@@ -3420,13 +3429,9 @@ mod tests {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 loop {
                     match self.inner.read(buf) {
-                        // `TimedOut` is how non-Linux platforms report a
-                        // read-timeout tick.
                         Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                            ) && !self.stop.load(Ordering::Relaxed) => {}
+                            if is_read_timeout_tick(e.kind())
+                                && !self.stop.load(Ordering::Relaxed) => {}
                         other => return other,
                     }
                 }
@@ -3738,9 +3743,10 @@ mod tests {
         }
 
         /// A reader that stays silent for its first `ticks` reads, each
-        /// reported as `WouldBlock` (what Linux reports when `SO_RCVTIMEO`
-        /// expires), then yields `data`, then EOF.
+        /// reported as a `tick` error (what an expired read timeout looks
+        /// like), then yields `data`, then EOF.
         struct SilentForTicks {
+            tick: io::ErrorKind,
             ticks: usize,
             data: &'static [u8],
         }
@@ -3749,7 +3755,7 @@ mod tests {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 if self.ticks > 0 {
                     self.ticks -= 1;
-                    return Err(io::ErrorKind::WouldBlock.into());
+                    return Err(self.tick.into());
                 }
                 let n = self.data.len().min(buf.len());
                 buf[..n].copy_from_slice(&self.data[..n]);
@@ -3763,20 +3769,23 @@ mod tests {
         #[test]
         fn a_pending_read_waits_out_silent_ticks_while_the_stub_runs() {
             let stop = AtomicBool::new(false);
-            let mut reader = StopBoundedRead {
-                inner: SilentForTicks {
-                    ticks: 3,
-                    data: b"late request",
-                },
-                stop: &stop,
-            };
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 3,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
 
-            let mut received = Vec::new();
-            reader
-                .read_to_end(&mut received)
-                .expect("silent ticks must be waited out while the stub runs");
+                let mut received = Vec::new();
+                reader.read_to_end(&mut received).unwrap_or_else(|e| {
+                    panic!("{tick:?} ticks must be waited out while the stub runs: {e}")
+                });
 
-            assert_eq!(received, b"late request");
+                assert_eq!(received, b"late request", "after {tick:?} ticks");
+            }
         }
 
         /// Teardown still ends a pending read: once the stub is stopped,
@@ -3785,19 +3794,22 @@ mod tests {
         #[test]
         fn a_pending_read_ends_at_the_first_silent_tick_once_the_stub_is_stopped() {
             let stop = AtomicBool::new(true);
-            let mut reader = StopBoundedRead {
-                inner: SilentForTicks {
-                    ticks: 1,
-                    data: b"late request",
-                },
-                stop: &stop,
-            };
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 1,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
 
-            let err = reader
-                .read(&mut [0u8; 32])
-                .expect_err("a stopped stub must not keep waiting, nor deliver data");
+                let err = reader
+                    .read(&mut [0u8; 32])
+                    .expect_err("a stopped stub must not keep waiting, nor deliver data");
 
-            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+                assert_eq!(err.kind(), tick);
+            }
         }
 
         /// How long the raw client below stays silent after connecting. It
@@ -3811,11 +3823,8 @@ mod tests {
         /// `ureq` as `Network Error: Unexpected EOF` where the status line
         /// should be.
         ///
-        /// A raw `TcpStream` stages the stall because `JcodemunchClient`
-        /// cannot be made to stall. The stall is observed through a
-        /// client-side read timeout rather than slept through, and nothing
-        /// bounds it from above: host load can only lengthen it, which the
-        /// stub tolerates by construction.
+        /// A raw `TcpStream` stages the stall; `JcodemunchClient` cannot be
+        /// made to stall.
         #[test]
         fn a_client_that_stalls_between_connect_and_send_is_still_answered() {
             let stub = RecordingStub::start();
@@ -3825,13 +3834,7 @@ mod tests {
                 .expect("set the stall timeout");
             let stalled = conn.read(&mut [0u8; 1]);
             assert!(
-                matches!(
-                    &stalled,
-                    Err(e) if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    )
-                ),
+                matches!(&stalled, Err(e) if is_read_timeout_tick(e.kind())),
                 "the stub hung up (or sent unprompted) on a connected client \
                  that had not yet sent its request; got {stalled:?}. `ureq` \
                  reports this as `Network Error: Unexpected EOF` (esc-8620-1)",
