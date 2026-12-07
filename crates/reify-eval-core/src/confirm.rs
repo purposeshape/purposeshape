@@ -42,7 +42,7 @@ use crate::input::InputKey;
 use crate::kinds::Kinds;
 use crate::path_table::{PathId, PathTable};
 use crate::resolve::{DeclaredBelow, declared_below, declared_content, root_declaration};
-use crate::rested_on::Read;
+use crate::rested_on::{Read, Site};
 use crate::step::Step;
 
 /// The confirmation of one new snapshot's inherited entries.
@@ -121,13 +121,13 @@ impl Change {
 }
 
 impl Walk {
-    /// The walk over the index `index`, just inherited, from the places
-    /// `changed_places`: the inputs in `changed_inputs`, which the edit
-    /// changed, and the nodes and declarations of the entries left out;
-    /// each of `orphans` starts dirty.
+    /// The walk over the index `index`, just inherited, from the sites
+    /// `changed_sites`: the inputs in `changed_inputs`, which the edit
+    /// changed, and the nodes, declarations and declared children of the
+    /// entries left out; each of `orphans` starts dirty.
     pub fn start(
         changed_inputs: Arc<BTreeSet<InputKey>>,
-        changed_places: &[Read],
+        changed_sites: &[Site],
         orphans: &BTreeSet<PathId>,
         index: &Index,
     ) -> Self {
@@ -140,11 +140,11 @@ impl Walk {
             current: None,
             working: BTreeSet::new(),
         };
-        for read in changed_places {
-            if let Read::Node(path) = read {
+        for site in changed_sites {
+            if let Site::Read(Read::Node(path)) = site {
                 walk.altered.insert(*path);
             }
-            walk.dirty_readers(read, index);
+            walk.dirty_readers(site, index);
         }
         for orphan in orphans {
             walk.dirty(*orphan, index);
@@ -162,15 +162,15 @@ impl Walk {
         }
     }
 
-    fn dirty_readers(&mut self, read: &Read, index: &Index) {
-        for reader in index.kept_readers(read) {
+    fn dirty_readers(&mut self, site: &Site, index: &Index) {
+        for reader in index.kept_readers(site) {
             self.dirty(reader, index);
         }
     }
 
-    /// Makes dirty each kept entry that back-reads `read`.
-    fn dirty_back_readers(&mut self, read: &Read, index: &Index) {
-        for reader in index.back_readers(read) {
+    /// Makes dirty each kept entry that back-reads `site`.
+    fn dirty_back_readers(&mut self, site: &Site, index: &Index) {
+        for reader in index.back_readers(site) {
             self.dirty(reader, index);
         }
     }
@@ -178,9 +178,9 @@ impl Walk {
     /// Makes dirty each kept entry that back-reads the node at `path`, its
     /// declaration or the children its run declared.
     fn dirty_back_readers_of(&mut self, path: PathId, index: &Index) {
-        self.dirty_back_readers(&Read::Node(path), index);
-        self.dirty_back_readers(&Read::Declaration(path), index);
-        self.dirty_back_readers(&Read::Children(path), index);
+        for site in Site::of_node(path) {
+            self.dirty_back_readers(&site, index);
+        }
     }
 
     /// The dirty entry being re-checked or answered again, if any.
@@ -267,10 +267,8 @@ impl Walk {
             .filter_map(|working| index.unconfirmed(*working))
             .fold(decided.order(), |least, entry| least.min(entry.order()));
         let mut looked = 0;
-        let readers = index
-            .kept_readers(&Read::Node(path))
-            .chain(index.kept_readers(&Read::Declaration(path)))
-            .chain(index.kept_readers(&Read::Children(path)));
+        let sites = Site::of_node(path);
+        let readers = sites.iter().flat_map(|site| index.kept_readers(site));
         for reader in readers {
             looked += 1;
             if self.deferred.contains(&reader) {
@@ -306,21 +304,19 @@ impl Walk {
         index: &Index,
         paths: &PathTable,
     ) -> bool {
-        for read in read_keys(reader, entry, paths) {
-            match read {
-                Read::Node(read) | Read::Declaration(read) | Read::Children(read)
-                    if read == path =>
-                {
-                    return true;
+        for site in read_keys(reader, entry, paths) {
+            let node = match site {
+                Site::Read(Read::Input(key)) if self.changed.contains(&key) => return false,
+                Site::Read(Read::Input(_)) => continue,
+                Site::Read(Read::Node(node) | Read::Declaration(node)) | Site::Children(node) => {
+                    node
                 }
-                Read::Input(key) if self.changed.contains(&key) => return false,
-                Read::Input(_) => {}
-                Read::Node(read) | Read::Declaration(read) | Read::Children(read)
-                    if !self.as_it_was(read, frontier, index) =>
-                {
-                    return false;
-                }
-                Read::Node(_) | Read::Declaration(_) | Read::Children(_) => {}
+            };
+            if node == path {
+                return true;
+            }
+            if !self.as_it_was(node, frontier, index) {
+                return false;
             }
         }
         false
@@ -356,9 +352,9 @@ impl Walk {
         if self.current == Some(path) {
             self.current = None;
         }
-        self.dirty_readers(&Read::Node(path), index);
-        self.dirty_readers(&Read::Declaration(path), index);
-        self.dirty_readers(&Read::Children(path), index);
+        for site in Site::of_node(path) {
+            self.dirty_readers(&site, index);
+        }
         self.dirty_back_readers_of(path, index);
     }
 
@@ -376,16 +372,17 @@ impl Walk {
         }
         if change.content {
             self.altered.insert(path);
-            self.dirty_readers(&Read::Node(path), index);
+            self.dirty_readers(&Site::Read(Read::Node(path)), index);
         }
         if change.declaration {
+            let declaration = Site::Read(Read::Declaration(path));
             self.altered.insert(path);
-            self.dirty_readers(&Read::Declaration(path), index);
-            self.dirty_back_readers(&Read::Declaration(path), index);
+            self.dirty_readers(&declaration, index);
+            self.dirty_back_readers(&declaration, index);
         }
         if !change.children.is_empty() {
-            self.dirty_readers(&Read::Children(path), index);
-            self.dirty_back_readers(&Read::Children(path), index);
+            self.dirty_readers(&Site::Children(path), index);
+            self.dirty_back_readers(&Site::Children(path), index);
         }
         for child in children {
             self.dirty(*child, index);
@@ -413,6 +410,15 @@ pub(crate) struct Confirmer {
     next: usize,
     /// Whether it is queued to be stepped; as a lookup's.
     queued: bool,
+}
+
+/// A read a re-check reads again, as the entry records it: its own
+/// declaration, a place it or its views read, or the children a node's run
+/// declared, which only its views read.
+enum Reread<'a> {
+    OwnDeclaration,
+    Read(&'a Read),
+    Children(PathId),
 }
 
 /// What a re-check found.
@@ -458,9 +464,9 @@ impl Confirmer {
     /// `path` read, in `index`: its own declaration, with the run declarers
     /// it comes with, as `declared_below` gives it, or from its snapshot
     /// input; each node; each declarer's declaration; each input; then each
-    /// place its views read outside them alike, a record of the children a
-    /// node's run declared as its answer in `index` holds it. It stops at the first read
-    /// that differs, or that awaits a node not answered in `index`.
+    /// site its views read outside them alike, the children a node's run
+    /// declared as its answer in `index` holds them. It stops at the first
+    /// read that differs, or that awaits a node not answered in `index`.
     pub fn check(
         &mut self,
         path: PathId,
@@ -469,8 +475,8 @@ impl Confirmer {
         kinds: &Kinds,
     ) -> Check {
         while let Some((place, recorded)) = self.recorded(self.next) {
-            let content = match &place {
-                Place::OwnDeclaration => match paths.parent(path) {
+            let content = match place {
+                Reread::OwnDeclaration => match paths.parent(path) {
                     Some((parent, step)) => {
                         match self.reread_own_declaration(path, parent, step, index, kinds) {
                             Ok(read) => read,
@@ -484,23 +490,25 @@ impl Confirmer {
                         declared_content(&root_declaration(root, index))
                     }
                 },
-                Place::Read(Read::Node(node)) if self.declares_again(path, *node, index, paths) => {
+                Reread::Read(Read::Node(node))
+                    if self.declares_again(path, *node, index, paths) =>
+                {
                     return Check::Declares(*node);
                 }
-                Place::Read(Read::Node(node)) => match index.entry(*node) {
+                Reread::Read(Read::Node(node)) => match index.entry(*node) {
                     Some(entry) => entry.content,
                     None => return Check::Awaits(*node),
                 },
-                Place::Read(Read::Declaration(declarer)) => match index.declaration(*declarer) {
+                Reread::Read(Read::Declaration(declarer)) => match index.declaration(*declarer) {
                     Some(declaration) => Content::of_declaration(declaration),
                     None => return Check::Awaits(*declarer),
                 },
-                Place::Read(Read::Input(key)) => index
+                Reread::Read(Read::Input(key)) => index
                     .input(key)
                     .map_or_else(Content::absent, Content::of_input),
-                Place::Read(Read::Children(node)) => match index.entry(*node) {
+                Reread::Children(node) => match index.entry(node) {
                     Some(entry) => Content::of_children(&entry.children_declared),
-                    None => return Check::Awaits(*node),
+                    None => return Check::Awaits(node),
                 },
             };
             if content != recorded {
@@ -513,15 +521,23 @@ impl Confirmer {
 
     /// The entry's read at `at`, counting on from its own reads through
     /// what its views read outside them, with the content recorded there.
-    fn recorded(&self, at: usize) -> Option<(Place, Content)> {
+    fn recorded(&self, at: usize) -> Option<(Reread<'_>, Content)> {
         let own = &self.entry.reads;
         match at.checked_sub(own.len()) {
-            None => own.get(at).cloned(),
-            Some(outside) => self
-                .entry
-                .outside()
-                .get(outside)
-                .map(|(read, content)| (Place::Read(read.clone()), *content)),
+            None => own.get(at).map(|(place, content)| {
+                let reread = match place {
+                    Place::OwnDeclaration => Reread::OwnDeclaration,
+                    Place::Read(read) => Reread::Read(read),
+                };
+                (reread, *content)
+            }),
+            Some(outside) => self.entry.outside().get(outside).map(|(site, content)| {
+                let reread = match site {
+                    Site::Read(read) => Reread::Read(read),
+                    Site::Children(node) => Reread::Children(*node),
+                };
+                (reread, *content)
+            }),
         }
     }
 

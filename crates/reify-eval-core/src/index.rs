@@ -21,7 +21,7 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
-use crate::rested_on::{Outside, Read};
+use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 
 /// A view, numbered in the order the core opened it.
@@ -171,7 +171,7 @@ impl Entry {
 
     /// What its views read outside them, if it opened any and that was
     /// recorded; nothing otherwise.
-    pub fn outside(&self) -> &[(Read, Content)] {
+    pub fn outside(&self) -> &[(Site, Content)] {
         match &self.views {
             Views::Opened(Some(outside)) => outside,
             Views::NoneOpened | Views::Opened(None) => &[],
@@ -252,11 +252,11 @@ struct Kept {
     /// own entries hold it. Only `Index::put`, `amend`, `keep` and
     /// `unkeep` write either copy, and each writes both alike.
     entries: OrdMap<PathId, Entry>,
-    /// Which kept entries read each place, back reads apart.
-    readers: OrdMap<Read, OrdSet<PathId>>,
-    /// Which kept entries back-read each place: they keep nothing, and are
+    /// Which kept entries read each site, back reads apart.
+    readers: OrdMap<Site, OrdSet<PathId>>,
+    /// Which kept entries back-read each site: they keep nothing, and are
     /// made dirty through it, never decided on through it.
-    back_readers: OrdMap<Read, OrdSet<PathId>>,
+    back_readers: OrdMap<Site, OrdSet<PathId>>,
     /// The paths some kept entry back-reads that have no kept entry: whose
     /// back readers a new snapshot cannot confirm through them.
     unkept_targets: OrdSet<PathId>,
@@ -264,20 +264,21 @@ struct Kept {
     left_out: OrdSet<PathId>,
 }
 
-/// The place each read of `entry`, the answer at `path`, names, then each
-/// place its views read outside them: its own declaration is a read of its
+/// The site each read of `entry`, the answer at `path`, names, then each
+/// site its views read outside them: its own declaration is a read of its
 /// parent's answer, or of a root's snapshot input.
 pub(crate) fn read_keys<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
-    own_read_keys(path, entry, paths).chain(outside_read_keys(entry))
+) -> impl Iterator<Item = Site> + 'a {
+    let own = own_read_keys(path, entry, paths).map(Site::Read);
+    own.chain(outside_read_keys(entry))
 }
 
-/// The place each place `entry`'s views read outside them names.
-fn outside_read_keys(entry: &Entry) -> impl Iterator<Item = Read> + '_ {
-    entry.outside().iter().map(|(read, _)| read.clone())
+/// Each site `entry`'s views read outside them.
+fn outside_read_keys(entry: &Entry) -> impl Iterator<Item = Site> + '_ {
+    entry.outside().iter().map(|(site, _)| site.clone())
 }
 
 /// The place each read of `entry`, the answer at `path`, names, as
@@ -313,7 +314,7 @@ fn classified_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = (Read, bool)> + 'a {
+) -> impl Iterator<Item = (Site, bool)> + 'a {
     let parent = paths.parent(path).map(|(parent, _)| parent);
     let declarers = &entry.run_declarers;
     let places = entry.reads.iter().map(|(place, _)| place);
@@ -325,18 +326,13 @@ fn classified_reads<'a>(
                     parent.is_some_and(|parent| declarers.contains(parent))
                 }
                 (Place::Read(_), Read::Declaration(declarer)) => declarers.contains(*declarer),
-                (Place::Read(_), Read::Node(_) | Read::Input(_) | Read::Children(_)) => false,
+                (Place::Read(_), Read::Node(_) | Read::Input(_)) => false,
             };
-            (read, back)
+            (Site::Read(read), back)
         });
-    let outside = outside_read_keys(entry).map(move |read| {
-        let back = match &read {
-            Read::Node(node) | Read::Declaration(node) | Read::Children(node) => {
-                declarers.contains(*node)
-            }
-            Read::Input(_) => false,
-        };
-        (read, back)
+    let outside = outside_read_keys(entry).map(move |site| {
+        let back = kept_path(&site).is_some_and(|node| declarers.contains(node));
+        (site, back)
     });
     own.chain(outside)
 }
@@ -347,7 +343,7 @@ fn linked_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
+) -> impl Iterator<Item = Site> + 'a {
     classified_reads(path, entry, paths).filter_map(|(read, back)| (!back).then_some(read))
 }
 
@@ -356,17 +352,19 @@ fn back_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
+) -> impl Iterator<Item = Site> + 'a {
     classified_reads(path, entry, paths).filter_map(|(read, back)| back.then_some(read))
 }
 
-/// The path a read of `read` keeps: the node read, the declarer whose
+/// The path a read of `site` keeps: the node read, the declarer whose
 /// declaration was read, or the node whose run's children were read; a
 /// snapshot input is no path.
-fn kept_path(read: &Read) -> Option<PathId> {
-    match read {
-        Read::Node(path) | Read::Declaration(path) | Read::Children(path) => Some(*path),
-        Read::Input(_) => None,
+fn kept_path(site: &Site) -> Option<PathId> {
+    match site {
+        Site::Read(Read::Node(path) | Read::Declaration(path)) | Site::Children(path) => {
+            Some(*path)
+        }
+        Site::Read(Read::Input(_)) => None,
     }
 }
 
@@ -475,16 +473,16 @@ impl Index {
         self.declared_by_run.get(&path)
     }
 
-    /// The kept entries that read `read`, back reads apart, by path.
-    pub fn kept_readers(&self, read: &Read) -> impl Iterator<Item = PathId> + '_ {
-        self.kept.readers.get(read).into_iter().flatten().copied()
+    /// The kept entries that read `site`, back reads apart, by path.
+    pub fn kept_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
+        self.kept.readers.get(site).into_iter().flatten().copied()
     }
 
-    /// The kept entries that back-read `read`, by path.
-    pub fn back_readers(&self, read: &Read) -> impl Iterator<Item = PathId> + '_ {
+    /// The kept entries that back-read `site`, by path.
+    pub fn back_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
         self.kept
             .back_readers
-            .get(read)
+            .get(site)
             .into_iter()
             .flatten()
             .copied()
@@ -496,6 +494,7 @@ impl Index {
     pub fn orphans(&self) -> BTreeSet<PathId> {
         let targets = self.kept.unkept_targets.iter();
         let reads = targets.flat_map(|path| [Read::Node(*path), Read::Declaration(*path)]);
+        let reads = reads.map(Site::Read);
         reads
             .flat_map(|read| self.back_readers(&read).collect::<Vec<_>>())
             .collect()
@@ -610,7 +609,7 @@ impl Index {
         }
     }
 
-    fn forget_reader(&mut self, read: &Read, reader: PathId) {
+    fn forget_reader(&mut self, read: &Site, reader: PathId) {
         if let Some(readers) = self.kept.readers.get_mut(read) {
             readers.remove(&reader);
             if readers.is_empty() {
@@ -621,7 +620,7 @@ impl Index {
 
     /// Notes the kept entry at `reader` as a back reader of `read`, whose
     /// path is an unkept target while it has no kept entry.
-    fn add_back_reader(&mut self, read: Read, reader: PathId) {
+    fn add_back_reader(&mut self, read: Site, reader: PathId) {
         let target = kept_path(&read).expect("a back read is of a node or a declaration");
         self.kept
             .back_readers
@@ -635,7 +634,7 @@ impl Index {
 
     /// Forgets `reader` as a back reader of `read`; a path no kept entry
     /// back-reads any more is no unkept target.
-    fn forget_back_reader(&mut self, read: &Read, reader: PathId) {
+    fn forget_back_reader(&mut self, read: &Site, reader: PathId) {
         if let Some(readers) = self.kept.back_readers.get_mut(read) {
             readers.remove(&reader);
             if readers.is_empty() {
@@ -651,7 +650,7 @@ impl Index {
     /// Whether some kept entry back-reads the node at `path` or its
     /// declaration.
     fn is_back_read(&self, path: PathId) -> bool {
-        let back_read = |read: Read| self.kept.back_readers.contains_key(&read);
+        let back_read = |read: Read| self.kept.back_readers.contains_key(&Site::Read(read));
         back_read(Read::Node(path)) || back_read(Read::Declaration(path))
     }
 
@@ -680,8 +679,8 @@ impl Index {
         while let Some(read) = risen.pop() {
             let height = self.entries.get(&read).map_or(0, |entry| entry.height);
             let readers: Vec<_> = self
-                .kept_readers(&Read::Node(read))
-                .chain(self.kept_readers(&Read::Declaration(read)))
+                .kept_readers(&Site::Read(Read::Node(read)))
+                .chain(self.kept_readers(&Site::Read(Read::Declaration(read))))
                 .collect();
             for reader in readers {
                 let rises = self

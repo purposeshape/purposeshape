@@ -1547,7 +1547,7 @@ impl Executor {
                             }
                             continue;
                         }
-                        None | Some(Read::Children(_)) => {
+                        None => {
                             self.next_record(key);
                             continue;
                         }

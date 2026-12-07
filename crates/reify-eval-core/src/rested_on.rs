@@ -49,19 +49,45 @@ use crate::step::Step;
 use crate::substitution::Substitution;
 
 /// A place a reader read: a node of its state, the declaration of a node
-/// of its state, or a snapshot input; or, read only outside a view-opener's
-/// views, the children the run of a node of its state declared, each with
-/// its declaration (contract 7.1), which that node's answer does not hold.
+/// of its state, or a snapshot input.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Read {
     Node(PathId),
     Declaration(PathId),
     Input(InputKey),
+}
+
+/// A place an answer rests on in its state: a place it read, or the
+/// children the run of a node of its state declared, each with its
+/// declaration (contract 7.1), which that node's answer does not hold.
+/// Only a view-opener's views read children, outside them; a record's
+/// members and an entry's own reads are places read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Site {
+    Read(Read),
     Children(PathId),
 }
 
+impl Site {
+    /// The sites of the node at `path`: its answer, its declaration and the
+    /// children its run declared.
+    pub fn of_node(path: PathId) -> [Site; 3] {
+        [
+            Site::Read(Read::Node(path)),
+            Site::Read(Read::Declaration(path)),
+            Site::Children(path),
+        ]
+    }
+}
+
+impl From<Read> for Site {
+    fn from(read: Read) -> Self {
+        Site::Read(read)
+    }
+}
+
 /// What a view-opener's views read outside them (contract 4.4, 6), each
-/// place with the content read there, in the order first read: each
+/// site with the content read there, in the order first read: each
 /// snapshot input read in them, each declaration the opener read in its
 /// own state, each answer a node under them took from its path in the
 /// opener's own state, and, for each node above the opener that answered
@@ -70,7 +96,7 @@ pub(crate) enum Read {
 /// views answered was worked out from these, so where none of them
 /// differs, nor anything the opener read before its first view, its run
 /// would answer as it did.
-pub(crate) type Outside = Arc<[(Read, Content)]>;
+pub(crate) type Outside = Arc<[(Site, Content)]>;
 
 /// A member of a record, named apart from the place it was recorded at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,10 +280,10 @@ pub(crate) struct Recording<N> {
     /// Each member by its place, with the order it was first read in and
     /// its content.
     members: BTreeMap<Read, (u64, Content)>,
-    /// What the views read outside them (`Outside`), by place, with the
+    /// What the views read outside them (`Outside`), by site, with the
     /// order first read in and the content; never forgotten, whatever
     /// becomes of the reader.
-    outside: BTreeMap<Read, (u64, Content)>,
+    outside: BTreeMap<Site, (u64, Content)>,
     supposed: Vec<(Ref, Outcome<Input>)>,
     /// The least and greatest depth of a node that depended.
     depths: Option<(usize, usize)>,
@@ -315,7 +341,7 @@ impl<N: Ord + Copy> Recording<N> {
             .entry(read.clone())
             .or_insert_with(|| (order, content()));
         if outside {
-            self.read_outside(order, read, content);
+            self.read_outside(order, read, || content);
         }
     }
 
@@ -326,7 +352,7 @@ impl<N: Ord + Copy> Recording<N> {
         let read = Read::Declaration(declarer);
         self.rested_on(read.clone(), content);
         let (order, content) = self.members[&read];
-        self.read_outside(order, read, content);
+        self.read_outside(order, read, || content);
     }
 
     /// Notes that a reader under one of the views read the declaration, of
@@ -334,20 +360,28 @@ impl<N: Ord + Copy> Recording<N> {
     /// as the opener's own state holds it.
     pub fn read_declaration_outside(&mut self, declarer: PathId, content: Content) {
         let order = self.next();
-        self.read_outside(order, Read::Declaration(declarer), content);
+        self.read_outside(order, Read::Declaration(declarer), || content);
     }
 
     /// Notes that a node under one of the views took its answer, of
     /// `content`, from its path `node` in the opener's own state.
     pub fn took_from_own_state(&mut self, node: PathId, content: Content) {
         let order = self.next();
-        self.read_outside(order, Read::Node(node), content);
+        self.read_outside(order, Read::Node(node), || content);
     }
 
-    /// Notes that the views read `read`, outside them, as `content`; the
-    /// first read of a place holds.
-    fn read_outside(&mut self, order: u64, read: Read, content: Content) {
-        self.outside.entry(read).or_insert((order, content));
+    /// Notes that the views read `site`, outside them, as `content`; the
+    /// first read of a site holds, so `content` is worked out only where
+    /// `site` was not read yet.
+    fn read_outside(
+        &mut self,
+        order: u64,
+        site: impl Into<Site>,
+        content: impl FnOnce() -> Content,
+    ) {
+        self.outside
+            .entry(site.into())
+            .or_insert_with(|| (order, content()));
     }
 
     /// Notes that `node` was declared by a run not known to depend.
@@ -377,7 +411,7 @@ impl<N: Ord + Copy> Recording<N> {
         let pending = self.pending.remove(&node).unwrap_or_default();
         for (order, read, content) in &pending.reads {
             if let Read::Input(_) = read {
-                self.read_outside(*order, read.clone(), *content);
+                self.read_outside(*order, read.clone(), || *content);
             }
         }
         if !depended {
@@ -400,18 +434,20 @@ impl<N: Ord + Copy> Recording<N> {
     /// opener, which did not depend on the substitution, and whose run
     /// declared the children of content `children`: it answers as at
     /// `path` in the opener's own state, which is read outside the views in
-    /// place of what it read, with those children.
+    /// place of what it read, with those children. A node above the opener
+    /// answers so in every trial, and the first read of a site holds, so
+    /// `children` is worked out only on the first.
     pub fn answered_as_in_own_state(
         &mut self,
         node: N,
         path: PathId,
         content: Content,
-        children: Content,
+        children: impl FnOnce() -> Content,
     ) {
         self.pending.remove(&node);
         self.took_from_own_state(path, content);
         let order = self.next();
-        self.read_outside(order, Read::Children(path), children);
+        self.read_outside(order, Site::Children(path), children);
     }
 
     /// Notes that `node`, `depth` steps below its root, was dropped before
@@ -445,7 +481,7 @@ impl<N: Ord + Copy> Recording<N> {
         }
         for (read, content) in more {
             let order = self.next();
-            self.read_outside(order, read, content);
+            self.read_outside(order, read, || content);
         }
         Some(in_order(self.outside).collect())
     }
@@ -505,7 +541,7 @@ impl<N: Ord + Copy> Recording<N> {
 }
 
 /// Each place of `read` with its content, in the order first read.
-fn in_order(read: BTreeMap<Read, (u64, Content)>) -> impl Iterator<Item = (Read, Content)> {
+fn in_order<P>(read: BTreeMap<P, (u64, Content)>) -> impl Iterator<Item = (P, Content)> {
     let mut ordered: Vec<_> = read.into_iter().collect();
     ordered.sort_by_key(|(_, (order, _))| *order);
     ordered
@@ -514,13 +550,11 @@ fn in_order(read: BTreeMap<Read, (u64, Content)>) -> impl Iterator<Item = (Read,
 }
 
 /// `read` named from the opener at `opener`; none for a node under
-/// another root, for the declaration of a node that is neither the opener
-/// nor above it, or for a record of children, which only the views' reads
-/// outside them hold.
+/// another root, or for the declaration of a node that is neither the
+/// opener nor above it.
 fn named(read: Read, opener: PathId, paths: &PathTable) -> Option<Member> {
     let node = match read {
         Read::Input(key) => return Some(Member::Input(key)),
-        Read::Children(_) => return None,
         Read::Declaration(node) => {
             let up = paths.steps_up(opener, node)?;
             let root = paths.parent(node).is_none();
