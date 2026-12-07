@@ -17,7 +17,10 @@ import functools
 import json
 import os
 import re
+import shutil
 import signal
+import string
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -47,6 +50,7 @@ from executor_harness import (  # noqa: E402
 from proc_strays import kill_strays  # noqa: E402
 from scope_record_harness import (  # noqa: E402
     CONCURRENT_READS,
+    Clone,
     Outcome,
     base_env,
     discard_clone,
@@ -75,6 +79,12 @@ SLOT_HELD = re.compile(
 )
 NEXTEST_RUN = "cargo nextest run "
 CLI_TEST_THREADS = "--test-threads=4"
+GUI_RUNNER = "scripts/gui-vitest-run.sh"
+GUI_FULL_SUITE = f"../{GUI_RUNNER}"
+GUI_SPECS = "REIFY_GUI_RETRY_SPECS"
+GUI_SPECS_REJECTED = f"verify.sh: WARNING — {GUI_SPECS} contains characters outside "
+TWO_SPECS = ("src/__tests__/a.test.ts", "src/__tests__/b.test.ts")
+FLAKE_ARTIFACT = "node_modules/.reify-gui-rpc-flake.json"
 
 
 def tearDownModule():
@@ -284,6 +294,197 @@ class TestSelectiveInfraSteps(unittest.TestCase):
             with self.subTest(glob=step["command"]["glob"]):
                 self.assertEqual((step["kind"], step["scrub"]), ("tool", True))
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
+
+
+def gui_project(records: list[dict]) -> dict:
+    """The plan's one gui node project: the NodeProject command whose dir is gui."""
+    (project,) = [
+        node
+        for step in plan_steps(records)
+        for node in command_nodes(step["command"])
+        if node["type"] == "NodeProject" and node["dir"] == "gui"
+    ]
+    return project
+
+
+def gui_run(records: list[dict]) -> str:
+    """The gui project's last command: its vitest run."""
+    return gui_project(records)["commands"][-1]
+
+
+def gui_test_plan(clone: Clone, **env: str) -> Outcome:
+    """`test --scope all --print-plan=json` in `clone`, under base_env and `env`."""
+    return clone.py(["test", "--scope", "all", PRINT_JSON], base_env(**NO_PROBE_SLEEP, **env))
+
+
+def eligible_retry(scratch: Path) -> dict[str, str]:
+    """A merge-role failed_only retry whose attempt sidecar pins the tree it retries (as
+    test_verify_executor_contract.py's _eligible_retry sets one up)."""
+    tree = "verify-plan-structure-retry-tree"
+    sidecar, filter_file = scratch / "attempt.json", scratch / "retry-filter.txt"
+    sidecar.write_text(json.dumps({"tree_oid": tree}) + "\n", encoding="utf-8")
+    filter_file.write_text("reify_doc::tests::alpha\n", encoding="utf-8")
+    return {
+        "DF_VERIFY_ROLE": "merge",
+        "REIFY_VERIFY_RETRY_SCOPE": "failed_only",
+        "REIFY_VERIFY_ATTEMPT_SIDECAR": str(sidecar),
+        "REIFY_VERIFY_RETRY_TREE_OID": tree,
+        "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE": str(filter_file),
+    }
+
+
+class TestGuiVitestArm(unittest.TestCase):
+    """The gui project runs vitest through scripts/gui-vitest-run.sh alone, inside its 15-minute
+    wall; REIFY_GUI_RETRY_SPECS narrows that runner, or is rejected loudly (PRD D9).
+
+    The 15 minutes are kept on purpose: the measured basis is docs/notes/verify-pipeline-knobs.md,
+    "GUI worker-RPC starvation marker & bounded retry"."""
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-gui-")
+        cls.addClassCleanup(scratch.cleanup)
+        specs = " ".join(TWO_SPECS)
+        cases = {
+            "full": {},
+            "narrowed": {GUI_SPECS: specs},
+            "rejected": {GUI_SPECS: f"-a.test.ts {TWO_SPECS[0]}"},
+            "retry": {GUI_SPECS: specs, **eligible_retry(Path(scratch.name))},
+        }
+        with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
+            outcomes = pool.map(lambda env: gui_test_plan(clone, **env), cases.values())
+            cls.plans = {name: (outcome, plan_records(outcome)) for name, outcome in zip(cases, outcomes)}
+
+    def records(self, name: str) -> list[dict]:
+        return self.plans[name][1]
+
+    def test_the_full_suite_arm_runs_the_runner(self):
+        records = self.records("full")
+        self.assertEqual(gui_run(records), GUI_FULL_SUITE)
+        npm_tests = [
+            text
+            for step in plan_steps(records)
+            for node in command_nodes(step["command"]) if node["type"] == "NodeProject"
+            for text in node["commands"] if text.startswith("npm test")
+        ]
+        self.assertEqual(npm_tests, [], "a node project runs vitest around the runner")
+
+    def test_the_gui_block_keeps_its_fifteen_minute_wall(self):
+        self.assertEqual(gui_project(self.records("full"))["minutes"], 15)
+
+    def test_valid_specs_narrow_the_runner(self):
+        self.assertEqual(gui_run(self.records("narrowed")), " ".join((GUI_FULL_SUITE, *TWO_SPECS)))
+
+    def test_rejected_specs_fall_back_to_the_full_runner_loudly(self):
+        outcome, records = self.plans["rejected"]
+        self.assertEqual(gui_run(records), GUI_FULL_SUITE)
+        warnings = [line for line in outcome.stderr.splitlines() if line.startswith(GUI_SPECS_REJECTED)]
+        self.assertEqual(len(warnings), 1, outcome.stderr)
+
+    def test_the_retry_marker_counts_the_validated_specs(self):
+        records = self.records("retry")
+        self.assertEqual(gui_run(records), " ".join((GUI_FULL_SUITE, *TWO_SPECS)), "premise: the retry narrows")
+        (marker,) = [record for record in records if record["record"] == "retry_scope"]
+        self.assertEqual(marker["gui"], len(TWO_SPECS))
+
+
+NPM_FLAKE_ONCE = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$NPM_ARGV_LOG"
+if [ -f "$NPM_FIRST_ARTIFACT" ]; then
+    mv "$NPM_FIRST_ARTIFACT" "$NPM_ARTIFACT_DEST"
+    exit 1
+fi
+exit 0
+"""
+
+
+def runner_npm_calls(runner: Path, scratch: Path, suites: list[str]) -> list[str]:
+    """The argv of each npm call gui-vitest-run.sh makes when its first vitest run fails and the
+    flake reporter's artifact names `suites`, in a fixture laid out like the repo."""
+    fix = Path(tempfile.mkdtemp(dir=scratch))
+    for directory in ("scripts", "gui/node_modules", "bin"):
+        (fix / directory).mkdir(parents=True)
+    shutil.copy2(runner, fix / GUI_RUNNER)
+    npm = fix / "bin" / "npm"
+    npm.write_text(NPM_FLAKE_ONCE, encoding="utf-8")
+    npm.chmod(0o755)
+    artifact = fix / "artifact.json"
+    artifact.write_text(
+        json.dumps({"kind": "worker_rpc_timeout", "suites": suites, "methods": ["fetch"]}), encoding="utf-8"
+    )
+    argv_log = fix / "npm-argv.log"
+    env = base_env(
+        PATH=os.pathsep.join((str(fix / "bin"), os.environ.get("PATH", os.defpath))),
+        NPM_ARGV_LOG=str(argv_log),
+        NPM_FIRST_ARTIFACT=str(artifact),
+        NPM_ARTIFACT_DEST=str(fix / "gui" / FLAKE_ARTIFACT),
+    )
+    subprocess.run(
+        ["bash", str(fix / GUI_RUNNER)],
+        cwd=fix, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=HANG_GUARD_SECS,
+    )
+    return _read_lines(argv_log)
+
+
+def runner_verdict(calls: list[str], token: str) -> bool | None:
+    """True: the runner retried exactly `token`; False: it refused to retry; None: neither."""
+    if calls == ["test", f"test -- {token}"]:
+        return True
+    return False if calls == ["test"] else None
+
+
+def verify_verdict(outcome: Outcome, token: str) -> bool | None:
+    """True: verify narrowed the gui runner to `token`; False: it ran the full suite; None: neither."""
+    run = gui_run(plan_records(outcome))
+    if run == f"{GUI_FULL_SUITE} {token}":
+        return True
+    return False if run == GUI_FULL_SUITE else None
+
+
+class TestGuiSpecAllowlistAgreement(unittest.TestCase):
+    """verify's REIFY_GUI_RETRY_SPECS check and the runner's artifact check accept the same spec
+    tokens: a deliberate duplicate (one string of specs, one JSON array of them) that must not drift.
+
+    The runner's path rules (no absolute path, no `..`) apply to file sources only and are
+    outside this corpus by design."""
+
+    TOKENS = (
+        *(f"a{char}b.test.ts" for char in string.punctuation),
+        *(f"a{char}b.test.ts" for char in "Az09"),
+        "-a.test.ts",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("node") is None:
+            raise unittest.SkipTest("the runner parses its flake artifact with node, absent here")
+        clone = the_clone()
+        clone.reset()
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-allowlist-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.clone, cls.runner, cls.scratch = clone, clone.root / GUI_RUNNER, Path(scratch.name)
+        with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
+            plans = pool.map(lambda token: gui_test_plan(clone, **{GUI_SPECS: token}), cls.TOKENS)
+            calls = pool.map(lambda token: runner_npm_calls(cls.runner, cls.scratch, [token]), cls.TOKENS)
+            cls.verdicts = {
+                token: (verify_verdict(plan, token), runner_verdict(call, token))
+                for token, plan, call in zip(cls.TOKENS, plans, calls)
+            }
+
+    def test_verify_and_the_runner_accept_the_same_tokens(self):
+        undecided = {token: verdicts for token, verdicts in self.verdicts.items() if None in verdicts}
+        self.assertEqual(undecided, {}, "tokens a side neither narrowed to nor refused")
+        disagreements = {token: verdicts for token, verdicts in self.verdicts.items() if len(set(verdicts)) != 1}
+        self.assertEqual(disagreements, {}, "(verify, runner) verdicts that differ")
+        accepted = {verify for verify, _ in self.verdicts.values()}
+        self.assertEqual(accepted, {True, False}, "non-vacuity: the corpus holds accepted and rejected tokens")
+
+    def test_verify_also_splits_a_space_separated_list(self):
+        pair = " ".join(TWO_SPECS)
+        self.assertEqual(verify_verdict(gui_test_plan(self.clone, **{GUI_SPECS: pair}), pair), True)
+        calls = runner_npm_calls(self.runner, self.scratch, [pair])
+        self.assertEqual(runner_verdict(calls, pair), False, "the runner's token is one spec: a space rejects it")
 
 
 @dataclass(frozen=True)
@@ -516,6 +717,12 @@ class TestStepEnvironment(unittest.TestCase):
         self.assertTrue(runs, "non-vacuity: a nextest pass ran")
         for argv in runs:
             self.assertIn(CLI_TEST_THREADS, argv)
+
+    def test_the_vitest_runner_inherits_the_defaulted_role(self):
+        self.assertNotIn("DF_VERIFY_ROLE", self.SCENARIO.env, "premise: the caller exports no role")
+        seen = self.values("DF_VERIFY_ROLE", {GUI_RUNNER})
+        self.assertTrue(seen, f"non-vacuity: {GUI_RUNNER} ran")
+        self.assertEqual(set(seen), {"task"}, "gui/vitest.config.ts's isVerifyLane cap reads the role")
 
     def test_no_step_inherits_the_cli_test_threads_knob(self):
         self.assertTrue(self.values("REIFY_NEXTEST_CLI_TEST_THREADS", {"cargo"}), "non-vacuity: a cargo step ran")
