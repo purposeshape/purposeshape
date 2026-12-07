@@ -154,6 +154,7 @@
 #include <StepData_StepModel.hxx>
 #include <Interface_Static.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_ConstructionError.hxx>
 
 // OCCT STEP import (XDE) — the assembly reader
 #include <STEPCAFControl_Controller.hxx>
@@ -6370,6 +6371,28 @@ std::unique_ptr<OcctShape> make_null_shape_for_test() {
     // throw, so no wrap_occt_call is needed and the bridge fn returns a plain
     // UniquePtr (no Result).
     return std::make_unique<OcctShape>();
+}
+
+void raise_fault_for_test(FfiFaultInjection injection) {
+    if (injection == FfiFaultInjection::Unenveloped) {
+        throw std::runtime_error("raise_fault_for_test: unenveloped fault");
+    }
+    wrap_occt_call("raise_fault_for_test", [&]() {
+        switch (injection) {
+            case FfiFaultInjection::Contract:
+                throw ContractViolation("injected contract violation");
+            case FfiFaultInjection::Native:
+                throw Standard_ConstructionError("injected native failure");
+            case FfiFaultInjection::NativeEmptyMessage:
+                throw Standard_ConstructionError();
+            case FfiFaultInjection::Internal:
+                throw std::runtime_error("injected internal failure");
+            case FfiFaultInjection::Unknown:
+                throw 42;
+            case FfiFaultInjection::Unenveloped:
+                break;  // thrown above, outside the wrap
+        }
+    });
 }
 
 std::unique_ptr<OcctShape> make_edge_for_test() {

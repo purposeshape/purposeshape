@@ -99,6 +99,9 @@ enum class StepReadStatus : ::std::uint8_t;
 /// Returned by `body_shape_kind`; defined by the cxx bridge (ffi.rs).
 /// Declared opaquely for the same reason as `StepGuardFault`.
 enum class FfiShapeKind : ::std::uint8_t;
+/// Taken by `raise_fault_for_test`; defined by the cxx bridge (ffi.rs).
+/// Declared opaquely for the same reason as `StepGuardFault`.
+enum class FfiFaultInjection : ::std::uint8_t;
 /// Returned by `step_document_tree`; defined by the cxx bridge (ffi.rs).
 struct StepTreeRecords;
 /// Returned by the four `*_op_history_records` accessors; defined by the cxx bridge
@@ -1575,6 +1578,10 @@ std::unique_ptr<OcctShape> make_compsolid_for_test();
 /// inertia_tensor); such a shape cannot be constructed from Rust because
 /// `OcctShape` is opaque. Default construction cannot throw.
 std::unique_ptr<OcctShape> make_null_shape_for_test();
+
+/// Always throws the fault `injection` names (documented on the enum in
+/// ffi.rs), to drive each arm of the fault envelope from a real C++ throw.
+void raise_fault_for_test(FfiFaultInjection injection);
 
 /// `body_shape_kind`'s TopAbs switch on a raw `TopAbs_ShapeEnum` ordinal, the
 /// only way to reach its `TopAbs_SHAPE` arm; throws on any non-TopAbs value.

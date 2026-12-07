@@ -47,6 +47,8 @@ mod ffi;
 #[cfg(all(test, has_occt))]
 mod ffi_contract_tests;
 #[cfg(has_occt)]
+mod ffi_fault;
+#[cfg(has_occt)]
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
