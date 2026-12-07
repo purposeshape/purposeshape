@@ -48,12 +48,14 @@ EXCLUSIONS = IR_AND_CTOR_PATH + TEST_ONLY + CTOR_EQUIVALENT_PLACEHOLDERS
 GUI_TEST_ONLY = ("gui/src-tauri/src/tests/",)
 MASS_PROPERTIES_OWNER = "crates/reify-stdlib/src/dynamics/mass_props.rs"
 MODAL_RESULT_OWNER = "crates/reify-eval/src/compute_targets/modal_result.rs"
+ELASTIC_RESULT_OWNER = "crates/reify-eval/src/compute_targets/elastic_result.rs"
 # One result-type-literal row per result structure: (slug, structure, the one
 # file whose builder writes its type_name, lowered_by).
 RESULT_TYPE_STRUCTURES = (
     ("mass-properties", "MassProperties", MASS_PROPERTIES_OWNER, "η #8697"),
     ("modal-result", "ModalResult", MODAL_RESULT_OWNER, "ζ #8693"),
     ("mode", "Mode", MODAL_RESULT_OWNER, "ζ #8693"),
+    ("elastic-result", "ElasticResult", ELASTIC_RESULT_OWNER, "ε #8690"),
 )
 
 REIFY_EVAL_SOURCES = "crates/reify-eval/src/**/*.rs"
@@ -221,6 +223,17 @@ def decoded_param_rows(root):
 RESULT_TYPE_LITERALS = tuple((f"result-type-literal-{slug}", structure, owner, lowered_by)
                              for slug, structure, owner, lowered_by in RESULT_TYPE_STRUCTURES)
 
+# The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
+# reify-expr's invoke_solve_elastic_static writes an empty ElasticResult as its
+# contract-body fallback; reify-expr sits below reify-eval, so it cannot call the
+# builder. The residual is counted, not excluded: excluding crates/reify-expr/src/lib.rs
+# would hide a second ElasticResult write there.
+RESULT_TYPE_RESIDUALS = {
+    "result-type-literal-elastic-result": (
+        1, 0, "#5961 deletes reify-expr's invoke_solve_elastic_static contract-body "
+              "ElasticResult fallback"),
+}
+
 
 def result_type_literal_rows(root):
     """C3: a result structure's type_name is written only by its owner's builder.
@@ -229,12 +242,18 @@ def result_type_literal_rows(root):
     # One scan for every row: the rows differ only by their owner.
     production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
                           SRC_TEST_ONLY_NAMES)
-    return tuple(rcr.Row(row_id=row_id,
-                         construct=result_type_write(structure),
-                         view=rcr.View.STARTS_IN_CODE,
-                         paths=tuple(path for path in production if path != owner),
-                         baseline=0, target=0, lowered_by=lowered_by)
+    return tuple(result_type_literal_row(production, row_id, structure, owner, lowered_by)
                  for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
+
+
+def result_type_literal_row(production, row_id, structure, owner, lowered_by):
+    """One structure's row: every production write outside `owner` counts."""
+    baseline, target, lowered_by = RESULT_TYPE_RESIDUALS.get(row_id, (0, 0, lowered_by))
+    return rcr.Row(row_id=row_id,
+                   construct=result_type_write(structure),
+                   view=rcr.View.STARTS_IN_CODE,
+                   paths=tuple(path for path in production if path != owner),
+                   baseline=baseline, target=target, lowered_by=lowered_by)
 
 
 def rows(root):
@@ -243,8 +262,9 @@ def rows(root):
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
                 paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
-                baseline=11, target=0,
-                lowered_by="ε #8690, τ #9291 (R5 M5); ζ₀ #9287 and ζ #8693 lowered it"),
+                baseline=1, target=0,
+                lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
+                           "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
         rcr.Row(row_id="registry-free-placeholder",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
@@ -337,8 +357,9 @@ def sample_file(row_id):
 
 def write_clean_twin(root):
     """Every row's scope, holding exactly `baseline` samples per row."""
-    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER, EVAL_TRAMPOLINE,
-                 SHELL_EXTRACT, SHELL_EXTRACT_PHASE_DIAGNOSTICS)
+    for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER,
+                 ELASTIC_RESULT_OWNER, EVAL_TRAMPOLINE, SHELL_EXTRACT,
+                 SHELL_EXTRACT_PHASE_DIAGNOSTICS)
                 + CTOR_EQUIVALENT_PLACEHOLDERS + STDLIB_INPUTS_CONSUMERS):
         write_file(root, rel, rust_fn())
     for row in rows(root):

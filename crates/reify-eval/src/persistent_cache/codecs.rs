@@ -106,9 +106,10 @@ struct BucklingResultHeader {
 ///
 /// [`crate::compute_targets::buckling::value_from_buckling_result`] must
 /// reconstruct a `Value` whose `content_hash()` is bit-identical to the
-/// original trampoline output. This is guaranteed by reconstructing the
-/// `pre_stress` StructureInstance with **exactly 6 fields** (the trampoline's
-/// layout), not the 10-field layout of [`crate::compute_targets::elastic_static::value_from_elastic_result`].
+/// original trampoline output. The cold trampoline and
+/// `value_from_buckling_result` both build `pre_stress` with
+/// `build_elastic_result(&ElasticResultParts::single_shot(..))`
+/// (`compute_targets/elastic_result.rs`), which is what keeps the hash identical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BucklingResultCache {
     /// Buckling eigenvalues λ, one per mode. Length = n_modes.
@@ -366,8 +367,9 @@ fn check_diagnostics_block_len(len: u64) -> io::Result<()> {
 /// (SPOT) that covers `ElasticResult`, `BucklingResultCache`,
 /// `ShellExtractionResult` and any future persistable target by construction,
 /// instead of three copies of the same encode/decode. On the elastic side a
-/// per-record field is also blocked outright: `elastic_result_from_value` is
-/// pinned by a hash-identity contract, so diagnostics must not enter the
+/// per-record field is also blocked outright: the builder pair in
+/// `compute_targets/elastic_result.rs` (`build_elastic_result` /
+/// `elastic_result_from_value`) is pinned by a hash-identity contract, so diagnostics must not enter the
 /// `Value` — and that bridge has no diagnostics to populate a field with
 /// anyway, since they arrive separately from the trampoline.
 ///
