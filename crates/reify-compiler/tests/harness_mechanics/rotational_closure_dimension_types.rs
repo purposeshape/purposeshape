@@ -12,7 +12,7 @@ use std::path::Path;
 
 use crate::common;
 
-use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl};
+use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl, find_template};
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 use reify_test_support::examples_corpus::examples_dir;
 use reify_test_support::strict_compile::compile_entry_file;
@@ -41,7 +41,8 @@ fn rotational_closure_example_closes_every_typed_pin() {
     let module = program.entry();
     assert_compiles_clean(&path, module);
 
-    let template = template(module, "RotationalClosure");
+    let template = find_template(&module.templates, "RotationalClosure")
+        .unwrap_or_else(|| panic!("template `RotationalClosure` not found"));
     let pins: &[(&str, DimensionVector, &str)] = &[
         ("inertia", DimensionVector::MOMENT_OF_INERTIA, "input"),
         ("omega", DimensionVector::ANGULAR_VELOCITY, "input"),
@@ -195,14 +196,6 @@ fn assert_compiles_clean(path: &Path, module: &CompiledModule) {
         "{} should carry no ParamDefaultTypeMismatch of any severity, got: {mismatches:?}",
         path.display()
     );
-}
-
-fn template<'m>(module: &'m CompiledModule, name: &str) -> &'m TopologyTemplate {
-    module
-        .templates
-        .iter()
-        .find(|t| t.name == name)
-        .unwrap_or_else(|| panic!("template `{name}` not found"))
 }
 
 fn cell<'t>(template: &'t TopologyTemplate, member: &str) -> &'t ValueCellDecl {
