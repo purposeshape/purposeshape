@@ -312,6 +312,37 @@ fn matrix_rejects_other_column_count() {
     )]);
 }
 
+/// `transpose` of a 2×3 value is 3×2, whether it was built by `matrix(…)` or typed
+/// `Matrix<2, 3, …>`, so a 3×2 slot accepts it and a 2×3 slot rejects the Matrix one.
+#[test]
+fn matrix_judges_a_transposed_arg_by_its_true_shape() {
+    Probe::new(
+        "matrix_transposed_tensor",
+        "Matrix<3, 2, Length>",
+        "transpose(matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]]))",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    const TWO_BY_THREE: &str = "    param a : Matrix<2, 3, Length> = undef";
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new("matrix_transposed_matrix", "Matrix<3, 2, Length>", "transpose(a)")
+    }
+    .assert_verdict(SILENT);
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new(
+            "matrix_transposed_matrix_unswapped",
+            "Matrix<2, 3, Length>",
+            "transpose(a)",
+        )
+    }
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix3x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix2x3<Scalar[m]>'",
+    )]);
+}
+
 #[test]
 fn matrix_rejects_scalar_leg_and_rank0_tensor_compares_its_quantity() {
     Probe::new("matrix_scalar", "Matrix<3, 3, Length>", "5kg").assert_verdict(&[(

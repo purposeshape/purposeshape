@@ -848,9 +848,16 @@ mod tests {
                 reject,
             ),
             (
-                "3x2 matrix <- rank-2 tensor of 3 cols",
+                "3x2 matrix <- rank-2 tensor whose one recorded dimension is 3: transpose keeps \
+                 n as the row count, so n may name either dimension",
                 m(3, 2),
                 t2(3),
+                ArgVerdict::Accept,
+            ),
+            (
+                "3x2 matrix <- rank-2 tensor whose one dimension, 4, is neither 3 nor 2",
+                m(3, 2),
+                t2(4),
                 reject,
             ),
             (

@@ -2114,6 +2114,23 @@ mod tests {
         );
     }
 
+    /// transpose of an M×N Matrix is the N×M Matrix of the same quantity; a square
+    /// Matrix comes back unchanged.
+    #[test]
+    fn transpose_swaps_the_rows_and_cols_of_a_matrix() {
+        let length = || sca(DimensionVector::LENGTH);
+        assert_eq!(
+            result_type_of("transpose", &[typed(Type::matrix(2, 3, length()))]),
+            Type::matrix(3, 2, length()),
+            "transpose(Matrix<2,3,Q>) must be Matrix<3,2,Q>"
+        );
+        assert_eq!(
+            result_type_of("transpose", &[typed(Type::matrix(2, 2, length()))]),
+            Type::matrix(2, 2, length()),
+            "transpose(Matrix<2,2,Q>) must be the identical Matrix<2,2,Q>"
+        );
+    }
+
     /// trace sums the diagonal → a single quantity scalar:
     /// trace(Tensor<2,N,Q>) → Scalar<Q>.
     #[test]
