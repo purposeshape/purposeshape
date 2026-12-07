@@ -169,6 +169,7 @@ plan_for_staged_role() {
 # capture is complete. Env assignments lead <argv...>; env(1) applies them.
 fixture_plan() {
     local _fp_label="$1" _fp_var="$2" _fp_dir="$3"
+    _require_fixture _fp_dir 'make_fixture or make_branch_fixture' || return 1
     shift 3
     capture_print_plan "$_fp_var" "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
         env -C "$_fp_dir" "$@" 2>/dev/null || true
