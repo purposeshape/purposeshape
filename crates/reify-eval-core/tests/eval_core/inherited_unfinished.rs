@@ -14,7 +14,8 @@ use reify_eval_core::{
 
 use crate::toy::{
     self, BoxShape, Contented, GateKeeper, SIZES, Scope, Shape, ToyKernel, Work,
-    assert_same_at_every_size, edited, fresh_i64, told_i64, with_changed,
+    assert_same_at_every_size, disagreements, edited, fresh_i64, fresh_on_kernel, told_i64,
+    with_changed,
 };
 
 /// R's members: box, a shape of side "side"; c, a cell over the input a;
@@ -80,36 +81,11 @@ fn a_new_snapshot_inherits_from_a_source_whose_request_is_unfinished() {
     );
 }
 
-/// The i64 answers a fresh core built by `builder`, on an ungated toy
-/// kernel, gives at `paths` on a snapshot of `inputs`, and how many paths
-/// it resolved.
-fn fresh_on_kernel(
-    builder: Builder,
-    inputs: Vec<(InputKey, Input)>,
-    paths: &[Path],
-) -> (Vec<i64>, u64) {
-    let mut fresh = toy::ungated(builder, &toy::Watch::default());
-    let snapshot = fresh.snapshot(inputs);
-    let request = fresh.evaluate(&snapshot, toy::demand(paths), Budget::unlimited());
-    fresh.run();
-    let told = told_i64(&fresh.take_events(), &request, paths);
-    fresh.end(request);
-    fresh.drain();
-    (told, fresh.counters().paths_resolved())
-}
-
-/// Every disagreement the debug mode found among `events`.
-fn disagreements(events: &[Event]) -> Vec<&Event> {
-    let disagreed = |event: &&Event| matches!(event, Event::Disagreed { .. });
-    events.iter().filter(disagreed).collect()
-}
-
 /// R's members: s, a shape of side "side", 0; k, a measure of s, which
 /// answers 0; and area = w * 10 + k, a cell of ten terms of the input w
 /// and one of k.
 fn area_over_a_held_shape(w: i64) -> Vec<(InputKey, Input)> {
-    let mut terms: Vec<Binding> = (0..10).map(|_| toy::input("w")).collect();
-    terms.push(toy::sibling(&["k"]));
+    let terms = times("w", 10).chain([toy::sibling(&["k"])]);
     let mut inputs = vec![toy::named("w", w), toy::named("side", 0_i64)];
     inputs.extend(toy::root_scope(
         "R",
@@ -447,36 +423,77 @@ fn reader_of_a_re_answered_node(a: i64, side: i64) -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// S1's walk has answered x again, with another content, while r, which
-/// read x, is still to be checked, and the walk waits on s's held section.
-/// S2 = S1.edit(c := 1), c read by nothing r reads. In S2, x is S1's new
-/// entry, whose re-check finds nothing changed, so r is reached only from
-/// what S1's walk still had to check (contract 4.4, second and third
-/// bullets).
-#[test]
-fn an_answer_the_parent_s_walk_changed_reaches_its_unconfirmed_reader() {
+/// What `s1_s_walk_held_after_answering_x_again` leaves: the core and its
+/// keeper, the requests on S0 and S1, S1, and the events taken so far.
+struct HeldAfterX {
+    core: Core,
+    keeper: GateKeeper,
+    on_s0: Request,
+    on_s1: Request,
+    s1: Snapshot,
+    events: Vec<Event>,
+}
+
+/// S0 = (a := 1, side := 1) on `reader_of_a_re_answered_node`, its request
+/// on r at rest, live; S1 = S0.edit(a := 2, side := 2), its first request
+/// on r and x made. After one turn S1's walk has answered x again, with
+/// another content, told to that request, and waits on s's held section;
+/// r, which reads x and then m, is still to be checked.
+fn s1_s_walk_held_after_answering_x_again() -> HeldAfterX {
     let watch = toy::Watch::default();
     let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
-    let r = [toy::below("R", &["r"])];
+    let (r, x) = (toy::below("R", &["r"]), toy::below("R", &["x"]));
     let s0 = core.snapshot(reader_of_a_re_answered_node(1, 1));
-    let on_s0 = core.evaluate(&s0, toy::demand(&r), Budget::unlimited());
+    let on_s0 = core.evaluate(&s0, toy::demand([&r]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
     keeper.let_one_through();
     core.run();
     let s1 = edited(&s0, [toy::named("a", 2_i64), toy::named("side", 2_i64)]);
-    let on_s1 = core.evaluate(&s1, toy::demand(&r), Budget::unlimited());
+    let on_s1 = core.evaluate(&s1, toy::demand([&r, &x]), Budget::unlimited());
     assert_eq!(
         core.turn(),
         Turn::SectionsRunning(1),
         "S1's walk waits on s"
     );
     keeper.entered();
+    let events = core.take_events();
+    assert_eq!(
+        told_i64(&events, &on_s1, &[x]),
+        [2],
+        "S1's walk answered x again before it waits on s"
+    );
+    HeldAfterX {
+        core,
+        keeper,
+        on_s0,
+        on_s1,
+        s1,
+        events,
+    }
+}
 
+/// S1's walk has answered x again, with another content, while r, which
+/// read x, is still to be checked, and the walk waits on s's held section
+/// (`s1_s_walk_held_after_answering_x_again`). S2 = S1.edit(c := 1), c
+/// read by nothing r reads. In S2, x is S1's new entry, whose re-check
+/// finds nothing changed, so r is reached only from what S1's walk still
+/// had to check (contract 4.4, second and third bullets).
+#[test]
+fn an_answer_the_parent_s_walk_changed_reaches_its_unconfirmed_reader() {
+    let HeldAfterX {
+        mut core,
+        keeper,
+        on_s0,
+        on_s1,
+        s1,
+        mut events,
+    } = s1_s_walk_held_after_answering_x_again();
+    let r = [toy::below("R", &["r"])];
     let s2 = edited(&s1, [toy::named("c", 1_i64)]);
     let on_s2 = core.evaluate(&s2, toy::demand(&r), Budget::unlimited());
     drop(keeper);
     core.run();
-    let events = core.take_events();
+    events.extend(core.take_events());
     let told = told_i64(&events, &on_s2, &r);
     for request in [on_s0, on_s1, on_s2] {
         core.end(request);
@@ -513,16 +530,16 @@ fn cells_and_a_shape() -> Vec<(InputKey, Input)> {
 }
 
 /// S1 = S0.edit(a := 2, side := 2): after one turn its walk has answered
-/// x again and waits on s's held section. Its only request then ends, and
-/// the walk, with no live request on S1, pauses: what it had confirmed or
-/// answered again stays in S1's index, and what it had still to check
-/// leaves it with the demand that kept it (contract 4.4). A second request
-/// on S1 is made, and S2 = S1.edit(b := 3), its first request made while
-/// that one is live, inherits from S1: x is confirmed, not resolved again.
-/// S1's second request is ended once S2's first is made, so that every
-/// path resolved after that is resolved for S2.
+/// x again, told to S1's request, and waits on s's held section. That
+/// request then ends, and the walk, with no live request on S1, pauses:
+/// what it had answered again stays in S1's index, and what it had still
+/// to check leaves it with the demand that kept it (contract 4.4). A
+/// second request on S1 is made, and S2 = S1.edit(b := 3), its first
+/// request made while that one is live, inherits from S1: x is confirmed,
+/// not resolved again. S1's second request is ended once S2's first is
+/// made, so that every path resolved after that is resolved for S2.
 #[test]
-fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
+fn a_snapshot_whose_confirmation_paused_can_still_be_inherited_from() {
     let watch = toy::Watch::default();
     let (mut core, keeper) = toy::gated(kinds().debug_mode(), &watch);
     let paths = [toy::below("R", &["x"]), toy::below("R", &["z"])];
@@ -540,8 +557,18 @@ fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
         "S1's walk waits on s"
     );
     keeper.entered();
+    let mut events = core.take_events();
+    assert_eq!(
+        told_i64(&events, &first_on_s1, &paths[..1]),
+        [2],
+        "S1's walk answered x again before it waits on s"
+    );
     core.end(first_on_s1);
-    core.turn();
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "with no request on S1, only s's held section runs"
+    );
     let second_on_s1 = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
 
     let before = core.counters().paths_resolved();
@@ -551,7 +578,7 @@ fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
     drop(keeper);
     core.run();
     let resolved = core.counters().paths_resolved() - before;
-    let events = core.take_events();
+    events.extend(core.take_events());
     let told = told_i64(&events, &on_s2, &paths);
     core.end(on_s0);
     core.end(on_s2);
@@ -572,6 +599,45 @@ fn a_snapshot_whose_confirmation_paused_passes_on_what_is_still_outstanding() {
         resolved < fresh,
         "S2 resolved {resolved} paths, a fresh core {fresh}: it inherited from S1"
     );
+}
+
+/// S1's walk waits on s's held section, having answered x again
+/// (`s1_s_walk_held_after_answering_x_again`). S1's only request then
+/// ends, and its walk pauses. A second request on S1, demanding r again,
+/// made once s's section has been let through, is answered as a fresh core
+/// answers it, with no disagreement.
+#[test]
+fn a_request_that_comes_again_on_a_snapshot_whose_walk_paused_is_answered_as_a_fresh_core_answers()
+{
+    let HeldAfterX {
+        mut core,
+        keeper,
+        on_s0,
+        on_s1,
+        s1,
+        mut events,
+    } = s1_s_walk_held_after_answering_x_again();
+    let r = [toy::below("R", &["r"])];
+    core.end(on_s1);
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "with no request on S1, only s's held section runs"
+    );
+    drop(keeper);
+    let second_on_s1 = core.evaluate(&s1, toy::demand(&r), Budget::unlimited());
+    core.run();
+    events.extend(core.take_events());
+    let told = told_i64(&events, &second_on_s1, &r);
+    core.end(on_s0);
+    core.end(second_on_s1);
+    core.drain();
+
+    let disagreed = disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+    let (fresh, _) = fresh_on_kernel(kinds(), reader_of_a_re_answered_node(2, 2), &r);
+    assert_eq!(fresh, [2]);
+    assert_eq!(told, fresh, "r in S1");
 }
 
 /// R's members: p_i, a cell over its own input a_i, for each i below

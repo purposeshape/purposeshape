@@ -1510,6 +1510,30 @@ pub fn fresh_resolved(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &
     fresh.counters().paths_resolved()
 }
 
+/// The i64 answers a fresh core built by `builder`, on an ungated toy
+/// kernel, gives at `paths` on a snapshot of `inputs`, and how many paths
+/// it resolved.
+pub fn fresh_on_kernel(
+    builder: Builder,
+    inputs: Vec<(InputKey, Input)>,
+    paths: &[Path],
+) -> (Vec<i64>, u64) {
+    let mut fresh = ungated(builder, &Watch::default());
+    let snapshot = fresh.snapshot(inputs);
+    let request = fresh.evaluate(&snapshot, demand(paths), Budget::unlimited());
+    fresh.run();
+    let told = told_i64(&fresh.take_events(), &request, paths);
+    fresh.end(request);
+    fresh.drain();
+    (told, fresh.counters().paths_resolved())
+}
+
+/// Every disagreement the debug mode found among `events`.
+pub fn disagreements(events: &[Event]) -> Vec<&Event> {
+    let disagreed = |event: &&Event| matches!(event, Event::Disagreed { .. });
+    events.iter().filter(disagreed).collect()
+}
+
 /// An answer of an i64 or a toy solution, rendered so that two cores'
 /// answers compare.
 #[derive(Debug, Clone, PartialEq)]
