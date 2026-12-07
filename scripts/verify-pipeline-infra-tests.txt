@@ -1236,6 +1236,8 @@ dark-factory-orchestrator.yaml    tests/infra/test_verify_role_policy.sh
 tests/infra/test_verify_role_policy.py    tests/infra/test_verify_role_policy.sh
 tests/infra/verify_package_query.py    tests/infra/test_verify_role_policy.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_role_policy.sh
+# S18 η2 (#9104): the orchestrator yaml's verify_env reader, moved out of the ambient-isolation member.
+tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_env_ambient_isolation.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_corpus.sh
