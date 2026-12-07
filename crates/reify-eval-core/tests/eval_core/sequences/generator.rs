@@ -865,11 +865,12 @@ impl Generator {
         }
         if self.features.inherit {
             self.owed_edit(&mut snapshots, &mut events);
-            for event in self.inheriting(&snapshots) {
+            let (live, triple) = self.inheriting(&snapshots);
+            for event in triple {
                 push(&mut snapshots, &mut events, event);
             }
             if self.features.unfinished {
-                self.unfinished(&mut snapshots, &mut events);
+                self.unfinished(live, &mut snapshots, &mut events);
             }
         }
         events
@@ -883,21 +884,25 @@ impl Generator {
         }
     }
 
-    /// The inheriting triple, after the events that made `snapshots`: an
-    /// Evaluate left live on the latest, an Edit from it, and an Evaluate
-    /// or a Drive on the edit demanding what the first did, and at times
-    /// more. The first demands drawn paths and, mostly, a reader: a path
-    /// whose work reads a place. The edit then changes inputs that first
-    /// place reads, and at times removes an input the reader reads itself,
-    /// which reads absent and stops a cell at that term, so the reader may
-    /// leave a place it read; or else it changes inputs the drawn paths
-    /// read. It also makes the solve, nested, toggled child and probe
-    /// features' changes, and keeps what their demands draw. Each Evaluate
-    /// also demands the solve of a sibling instance, as every unbudgeted
-    /// one does. The solve feature's draws come from its own streams, and its
-    /// nodes, which no other node reads, do not bias the edit, so with it
-    /// on the generator's own stream draws as it does with it off.
-    fn inheriting(&mut self, snapshots: &[Inputs]) -> [HostEvent; INHERITING_EVENTS] {
+    /// The snapshot and paths of the inheriting triple's first event, and
+    /// the triple, after the events that made `snapshots`: an Evaluate left
+    /// live on the latest, an Edit from it, and an Evaluate or a Drive on
+    /// the edit demanding what the first did, and at times more. The first
+    /// demands drawn paths and, mostly, a reader: a path whose work reads a
+    /// place. The edit then changes inputs that first place reads, and at
+    /// times removes an input the reader reads itself, which reads absent
+    /// and stops a cell at that term, so the reader may leave a place it
+    /// read; or else it changes inputs the drawn paths read. It also makes
+    /// the solve, nested, toggled child and probe features' changes, and
+    /// keeps what their demands draw. Each Evaluate also demands the solve
+    /// of a sibling instance, as every unbudgeted one does. The solve
+    /// feature's draws come from its own streams, and its nodes, which no
+    /// other node reads, do not bias the edit, so with it on the
+    /// generator's own stream draws as it does with it off.
+    fn inheriting(
+        &mut self,
+        snapshots: &[Inputs],
+    ) -> ((usize, Vec<ModelPath>), [HostEvent; INHERITING_EVENTS]) {
         let on = snapshots.len() - 1;
         let mut reference = unlimited(&snapshots[on]);
         let mut drawn = self.drawn_paths();
@@ -946,29 +951,32 @@ impl Generator {
         };
         let earlier = HostEvent::Evaluate {
             on,
-            paths: kept,
+            paths: kept.clone(),
             budget: None,
             then: Then::Leave,
         };
-        [earlier, HostEvent::Edit { from: on, changes }, later]
+        let triple = [earlier, HostEvent::Edit { from: on, changes }, later];
+        ((on, kept), triple)
     }
 
     /// The unfinished chain, after the triple and the edit its Drive is
-    /// owed: an Edit from X, the triple's first snapshot, of inputs its live
-    /// Evaluate reads, making Z; a Drive left live on Z, inheriting from X,
-    /// of that Evaluate's paths and a kernel path, if any; at times a drawn
-    /// Edit from Z; an Edit from Z of inputs the Drive reads; and on it an
-    /// Evaluate of the Drive's paths, at times more, inheriting from Z while
-    /// Z's own inheriting request is unfinished (contract 4.4).
-    fn unfinished(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
-        let at = events.len() - INHERITING_EVENTS;
-        let HostEvent::Evaluate { on: x, paths, .. } = events[at].clone() else {
-            unreachable!("the inheriting triple opens with an Evaluate")
-        };
+    /// owed, from X and the paths of the triple's live Evaluate on it: an
+    /// Edit from X of inputs those paths read, making Z; a Drive left live
+    /// on Z, inheriting from X, of those paths and a kernel path, if any;
+    /// at times a drawn Edit from Z; an Edit from Z of inputs the Drive
+    /// reads; and on it an Evaluate of the Drive's paths, at times more,
+    /// inheriting from Z while Z's own inheriting request is unfinished
+    /// (contract 4.4).
+    fn unfinished(
+        &mut self,
+        (x, mut paths): (usize, Vec<ModelPath>),
+        snapshots: &mut Vec<Inputs>,
+        events: &mut Vec<HostEvent>,
+    ) {
         self.owed_edit(snapshots, events);
         let changes = self.read_changes(&snapshots[x], &mut unlimited(&snapshots[x]), &paths);
         push(snapshots, events, HostEvent::Edit { from: x, changes });
-        let (z, mut paths) = (snapshots.len() - 1, paths);
+        let z = snapshots.len() - 1;
         if !self.kernel_paths.is_empty() {
             paths.push(self.rng.choose(&self.kernel_paths).clone());
         }
