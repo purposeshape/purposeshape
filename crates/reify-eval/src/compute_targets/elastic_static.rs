@@ -33,26 +33,14 @@
 //!
 //! ## Cache key & determinism
 //!
-//! `deterministic` (like `threads`) is **excluded from the FEA cache key** by
-//! design — it changes the result bit-pattern, not its engineering value. The
-//! compute-node key is composed by [`crate::compute_cache_key::compute_cache_key`],
-//! whose *exclusion contract* mandates that thread count, determinism mode, and
-//! any future "execution profile" flag be filtered out by the upstream
-//! `options_hash` producer (`ElasticOptions::cacheable_hash`, deferred to P3.4).
-//! Today that producer is not yet wired: the FEA node's `options_hash` is a
-//! `ContentHash(0)` placeholder, and the per-call `ElasticOptions(...)` literal
-//! is not lowered into the node's `value_inputs` (the γ-slice shallow walk in
-//! `engine_eval.rs` captures only direct `ValueRef` args). So *no* `ElasticOptions`
-//! field — neither `deterministic` nor `shell_force` — participates in the key
-//! yet. This mirrors the mesher's treatment of `MeshingOptions.deterministic`.
-//!
-//! **Consequence (cache hit vs. bit-stability):** because `deterministic` is not
-//! in the key, a `deterministic: true` request can be served a previously-cached
-//! result that was produced by a *non-deterministic / parallel* solve. The
-//! bit-stability guarantee therefore holds for a **fresh (cold-cache) solve**,
-//! not necessarily for a cache hit. A consumer needing a guaranteed bit-stable
-//! baseline (e.g. a golden / regression run) must evaluate on a cold cache
-//! (fresh engine) rather than expect the flag to invalidate a cached result.
+//! Every dispatch site, the body and as-printed redispatch included, keys the
+//! persistent FEA cache with [`crate::compute_cache_key::persistent_cache_key`]
+//! over the node and its evaluated args. `ElasticOptions` enters that key
+//! through `compute_options_hash.rs`, which removes only `threads`. So
+//! `deterministic`, `element_order`, `shell_force`, and any result-affecting
+//! field added later, such as `linear_solver`, all re-key a solve, and a
+//! `deterministic: true` request is never served an entry that a
+//! non-deterministic solve wrote.
 //!
 //! ## Default-behavior change (PRD task #16)
 //!
