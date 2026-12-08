@@ -27,8 +27,8 @@
 # shared 16-slot semaphore (outer-envelope timeout -> exit 124 -> BLOCKED).
 #
 # Oracle: verify.sh --print-plan (hermetic, never runs cargo/npm) inside an
-# isolated mktemp git fixture. make_branch_fixture mirrors
-# tests/infra/test_verify_scope.sh:make_branch_fixture verbatim (reuse note).
+# isolated mktemp git fixture whose sandbox is built by
+# tests/infra/copy_list_preflight_lib.sh::copy_verify_sandbox (reuse note).
 #
 # RED now: verify.sh still gates run_all.sh on INCLUDE_INFRA, so the MERGE
 # capture (no --include-infra) LACKS run_all.sh, and the TASK capture (with
@@ -51,45 +51,27 @@ source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
 
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
+
 _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
 trap cleanup EXIT
 
 echo "=== run_all.sh tiering drift-guard tests (task 5125) ==="
 
-# make_branch_fixture VARNAME — isolated throwaway git repo with a 'main'
-# branch containing just the scripts verify.sh needs. Mirrors
-# tests/infra/test_verify_scope.sh:make_branch_fixture verbatim.
+# make_branch_fixture VARNAME — isolated throwaway git repo whose 'main'
+# branch commits a verify sandbox built by
+# copy_list_preflight_lib.sh::copy_verify_sandbox.
 make_branch_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)"
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
+    copy_verify_sandbox "$dir" || exit 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
-    git -C "$dir" add scripts
+    git -C "$dir" add -A
     git -C "$dir" commit -q -m "base"
     git -C "$dir" branch -M main
     printf -v "$_var" '%s' "$dir"
