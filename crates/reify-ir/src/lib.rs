@@ -101,7 +101,7 @@ pub use geometry::{
     DeletedRecord, EdgeCurveKind, ElementOrderTag, ExportError, ExportFormat, ExportOptions,
     ExportWarning, FaceSurfaceKind,
     FeatureId, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook,
+    GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook, KernelFault,
     KernelAttributeOutcome, KernelHandle, KernelId, KernelRegistration, LocalFeatureOpHistoryRecords,
     LoftOpHistoryRecords, Mesh, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
