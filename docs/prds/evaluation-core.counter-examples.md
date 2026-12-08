@@ -339,7 +339,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S0: evaluate demand {ok} → S1 = S0.edit(flag := true); evaluate demand {ok, ok/X} → S2 = S1.edit(flag := false); evaluate demand {ok, ok/X}
 - **What went wrong in the draft reviewed:** Not reviewed: the rule is the post-round-4 fix to F4.
 - **What the contract requires:** S2: ok = true; ok/X answers absent, as a fresh evaluation of S2 does. Missing: a rule that fires whenever the parent's answer changes which children it records, whether that answer came from a run or from the store.
-- **The text does not yet settle this** (undetermined). See the PRD's list of open points.
+- **The text does not yet settle this** (undetermined). See the PRD's list of open points. Settled since: leaf μ₂ (#10565) built the rule, approved by Leo on 2026-12-02 (esc-10565-3); it is in contract 7.1, with a sentence in 4.4.
 
 ### `branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked`
 
@@ -348,7 +348,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Sequence:** S1 (load = 150N): evaluate demand {r}: detailed = true; the FEA child runs → S2 = S1.edit(load := 50N); evaluate demand {r}; read the FEA kind's body-run counter
 - **What went wrong in the draft reviewed:** Every input of a body's last trace was brought up to date before the body ran, including reads after one whose content had changed, so the untaken branch's expensive node was evaluated (against G3).
 - **What the contract requires:** S2: the FEA child's body runs 0 times; r = 25 (load / 2); a later request on S2 that demands the FEA child's path gets 'absent': the entry passed over when r left that branch was removed from S2's index, so it is not served. Missing: a sentence that a kept node reached by the outward work is not re-checked until its readers' earlier reads are known unchanged (equivalently, that kept nodes are re-checked only through their readers, in read order).
-- **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **The text does not yet settle this** (partly). See the PRD's list of open points. Settled since: contract 7.1 says, as leaf μ₂ (#10565) proposed and Leo approved on 2026-12-02 (esc-10565-3), that a child whose declarer is deferred or passed over is not confirmed without a re-check through its declarer.
 
 ## Leaf ν: Inheriting a node that opened a view
 
@@ -356,9 +356,10 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 
 - **Kind of test:** counter assertion. **Contract:** 8, 11. **Found by:** round 1, solve (S4); round 1, whole design (W5 (solve keyed by scope alone re-solves).
 - **Model:** Scope S declares a planning node P, a test-local kind that reads the sources of S's constraint cells (snapshot inputs) and nothing computed, and whose result, not its body, declares one toy solver per group of unknowns that a constraint couples. Each group here is one unknown with its bound constraint cells; the unknown is a `solved` node reading its group's solve, and each toy solver tries 0, 1, ..., 10 in order. In the first model there are two groups: a, with 1 <= a <= 5, and c, with c >= 6 and c <= 5, which no value meets.
-- **Sequence:** evaluate demand {a, c} → N = 100, 1,000, 10,000 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
+- **Sequence:** evaluate demand {a, c} → N = 10, 100, 300 independent groups under S, all demanded; edit the source of one group's bound; read core.counters()
 - **What went wrong in the draft reviewed:** One solve node per scope bundled independent components, so one failing strict auto poisoned every auto in its scope, and any edit re-solved every component.
 - **What the contract requires:** a = 1; c answers 'blocked by' its solve's failure, and nothing else is affected by it. After editing one of N groups: solver body runs = 1, P's body runs = 1 (it read the edited source), other counters independent of N.
+- **Note for the leaf:** the sizes were first written as N = 100, 1,000, 10,000. Leaf ν asserts at 10, 100 and 300 (the test's `GROUPS`): every view a group's solve opens files P again, and filing it walks each step P's result declares, so a fresh evaluation of N groups takes time that grows as N², which no counter shows. Equal counters at three sizes still show that the edit's work does not grow with N. That cost, and the larger sizes, are left to follow-up ticket tkt_0RXVNHFADDBG7A2J4X387ESCNF.
 
 ### `edit_that_routes_a_rested_on_member_through_the_unknown_is_a_miss_not_a_cycle`
 
@@ -366,8 +367,8 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Model:** Input flag. Toy solver owning x on a fixed grid of trial values; its problem is constraint cells c1 (x >= 1), c2 (x <= 8), c (m <= 10), whose sources are snapshot inputs. Cell m = if flag then 2*x else 5. The solver reads its problem, then for each t reads c1, c2, c through cx.suppose([(x, t)]) and returns the first t satisfying all. Demand x.
 - **Sequence:** S1 = snapshot(flag = false); evaluate demand {x}: the solve runs trials x := t and records rested-on set {src(c1), src(c2), c = OK} → S2 = S1.edit(flag := true) → evaluate S2 demand {x}; run in two variants: (A) S1's request on x is still live, so x, solve, c, m are inherited kept entries; (B) S1's request was dropped first, so x is answered through the store routine → compare every answer with a fresh evaluation of S2
 - **What went wrong in the draft reviewed:** View reads that did not depend on `with` were recorded as reads of the caller, and the 4.2 lookup replayed them in the outer snapshot, outside the view. In S2 replaying c reaches m -> x -> solve, the node being looked up, and 7.7 answered 'cycle' for {x, solve, m}; the body run fresh reads m through the view and has no cycle. G0 failed for deterministic kinds.
-- **What the contract requires:** Both variants: x = the toy solver's solution of {x >= 1, x <= 8, 2x <= 10} (in [1, 5]), final; m = 2x; c = OK; never 'cycle' and never a hang; identical to a fresh evaluation of S2. Missing for variant A: a sentence saying that when a read waits on an unconfirmed inherited entry whose confirmation leads back to the waiting reader, the entry is treated as the 4.2 lookup treats a chain that leads back (it does not apply and its body is run), or that re-checking a kept node is exactly the 4.2 chain walk with its rules.
-- **The text does not yet settle this** (partly). See the PRD's list of open points.
+- **What the contract requires:** Both variants: x = the toy solver's solution of {x >= 1, x <= 8, 2x <= 10} (in [1, 5]), final; m = 2x; c = OK; never 'cycle' and never a hang; identical to a fresh evaluation of S2. Missing for variant A: a sentence saying that when a read waits on an unconfirmed inherited entry whose confirmation leads back to the waiting reader, the entry is treated as the 4.2 lookup treats a chain that leads back (it does not apply and its body is run), or that re-checking a kept node is exactly the 4.2 chain walk with its rules. Settled since: leaf ν (#10566) built such a rule, approved by Leo on 2026-12-06 with corrections (esc-10566-3); it is in contract 4.4 and 7.7: a kept view-opener's re-check reads only what its views read outside them, after its own reads, and where one differs the node is answered again by the routine of 4.2; a chain of waits through such a re-check is not a cycle.
+- **The text does not yet settle this** (partly). See the PRD's list of open points. Settled since: leaf ν (#10566) built the rule, approved by Leo on 2026-12-06 with corrections (esc-10566-3); it is in contract 4.4, with a sentence in 7.7.
 
 ## Leaf ξ₁: Inheriting from a snapshot whose work was unfinished
 
@@ -682,7 +683,7 @@ These have no critic report behind them. Each was found by the review of the PRD
 - **Sequence:** flag false; demand `ok` and the child's path (answered "absent") → edit flag to true; evaluate the same demand.
 - **What goes wrong without a rule:** `ok` runs, declares the child and returns true. Its content is unchanged, so nothing downstream is looked at. Its earlier answer declared no child, so no child is re-checked. The child's path stays "absent".
 - **What the contract requires:** the child's path answers the child's result, as a fresh evaluation gives.
-- **The text does not yet settle this.** PRD section 13, point 9.
+- **The text does not yet settle this.** PRD section 13, point 9. Settled since: leaf μ₂ (#10565) built the rule, approved by Leo on 2026-12-02 (esc-10565-3); it is in contract 7.1, with a sentence in 4.4.
 
 ### `repointing_a_passed_along_binding_reaches_the_child`
 

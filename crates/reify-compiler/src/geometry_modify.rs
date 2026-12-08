@@ -1,4 +1,8 @@
-use super::*;
+use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan};
+use reify_ir::CompiledExpr;
+
+use crate::arg_check::{check_arg_count_at_least, check_arg_count_exact};
+use crate::types::{CompiledGeometryOp, GeomRef, ModifyKind};
 
 /// Shared helper for 2-argument modify operations (thicken, chamfer, fillet).
 ///
@@ -365,6 +369,11 @@ pub(crate) fn compile_modify_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use reify_core::{DiagnosticCode, Type, ValueCellId};
+    use reify_ir::{CompiledExprKind, Value};
+
+    use crate::types::BooleanOp;
 
     fn scalar_literal(v: f64) -> CompiledExpr {
         CompiledExpr::literal(Value::Real(v), Type::dimensionless_scalar())
@@ -961,10 +970,38 @@ mod tests {
         (decls, call)
     }
 
+    /// The only diagnostic is the typed rejection of the scalar `target` (task #5425,
+    /// PRD uniform-member-access C2): a coded `GeometryOperandNotGeometry` naming its type.
+    fn assert_single_typed_target_rejection(fn_name: &str, diagnostics: &[Diagnostic]) {
+        let [d] = diagnostics else {
+            panic!(
+                "{fn_name}(): expected exactly the target's typed rejection, got: {diagnostics:?}"
+            );
+        };
+        assert_eq!(
+            d.severity,
+            reify_core::Severity::Error,
+            "{fn_name}(): {d:?}"
+        );
+        assert_eq!(
+            d.code,
+            Some(DiagnosticCode::GeometryOperandNotGeometry),
+            "{fn_name}(): {d:?}"
+        );
+        assert!(
+            d.message.contains(&format!(
+                "{fn_name}() argument 1 must be a geometry expression"
+            )) && d.message.contains("Scalar[m]"),
+            "{fn_name}(): names the position and the type: {}",
+            d.message
+        );
+    }
+
     /// Assert that `fn_name(target, tail[0], tail[1], ...)` with a scalar `target` param
-    /// falls back to `GeomRef::Step(0)` (the step_offset when there are no prior sub-ops).
-    /// Each [`TailParam`] becomes a `param` declaration in the generated source; the call is
-    /// `fn_name(target, name0, name1, ...)`.
+    /// is rejected by type, and still lowers with its target falling back to
+    /// `GeomRef::Step(0)` (the step_offset when there are no prior sub-ops) so lowering
+    /// is anti-cascade. Each [`TailParam`] becomes a `param` declaration in the
+    /// generated source; the call is `fn_name(target, name0, name1, ...)`.
     ///
     /// Tail arg values are `(i+2)` in their declared dimension regardless of real-world
     /// semantics (e.g. `draft`'s `plane` would be a geometry). This is intentional: the
@@ -990,12 +1027,7 @@ mod tests {
             parsed.errors
         );
         let compiled = crate::compile(&parsed);
-        assert!(
-            compiled.diagnostics.is_empty(),
-            "{}(): unexpected diagnostics: {:?}",
-            fn_name,
-            compiled.diagnostics
-        );
+        assert_single_typed_target_rejection(fn_name, &compiled.diagnostics);
         let ops = &compiled.templates[0].realizations[0].operations;
         assert_eq!(
             ops.len(),
@@ -1110,9 +1142,10 @@ mod tests {
     }
 
     /// Regression-lock helper: verify that `fn_name(target, tail[0], ...)` with a
-    /// scalar `target` param nested inside `union(sphere(1mm), fn_name(target, ...))` falls back
-    /// to `GeomRef::Step(1)` (the step_offset after the sphere occupies step 0), NOT a
-    /// hardcoded `Step(0)` as was the pre-fix bug (task-612/task-1732).
+    /// scalar `target` param nested inside `union(sphere(1mm), fn_name(target, ...))` is
+    /// rejected by type and falls back to `GeomRef::Step(1)` (the step_offset after the
+    /// sphere occupies step 0), NOT a hardcoded `Step(0)` as was the pre-fix bug
+    /// (task-612/task-1732).
     ///
     /// Tail params are declared exactly as in `assert_non_geometry_target_fallback` — see it
     /// for the rationale (the fallback path is independent of tail arg types).
@@ -1142,12 +1175,7 @@ mod tests {
             parsed.errors
         );
         let compiled = crate::compile(&parsed);
-        assert!(
-            compiled.diagnostics.is_empty(),
-            "{}(): unexpected diagnostics: {:?}",
-            fn_name,
-            compiled.diagnostics
-        );
+        assert_single_typed_target_rejection(fn_name, &compiled.diagnostics);
         let ops = &compiled.templates[0].realizations[0].operations;
         assert_eq!(
             ops.len(),

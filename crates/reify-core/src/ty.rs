@@ -28,34 +28,30 @@
 //! established surface-syntax contract, and the ruling below does not revisit it
 //! (populating the slot and checking it are separate questions).
 //!
-//! ### NORMATIVE: how the slot is CHECKED (task 5766; param side ruled task 6159)
+//! ### NORMATIVE: how the slot is CHECKED (task 5766; param side task 6159; arg side task 9568)
 //!
 //! This section is the single normative home of the quantity-slot conformance
 //! rule.  `crates/reify-compiler/src/type_acceptance.rs` implements it as
-//! `param_quantity_slot_dimension` / `arg_quantity_slot_dimension`, compared in
-//! `quantity_verdict`; PRD
+//! `quantity_slot_dimension`, compared in `quantity_verdict`; PRD
 //! `docs/prds/v0_6/dimensioned-construction-strictness.md` §12 points here rather
 //! than restating it.
 //!
-//! **The rule — STRICT param side, dimensionless-TOLERANT arg side.**  For
-//! `Type::Vector`, `Type::Point`, `Type::Matrix` and `Type::Tensor`, an
-//! argument's quantity slot CONFLICTS with a param's — and is rejected as
-//! `ArgTypeMismatch` — **iff each side's own predicate names a
-//! [`DimensionVector`] and those two differ** (strict derived `PartialEq`, the
-//! same primitive the bare-`Scalar` leaf rule uses).  The two predicates differ
-//! on exactly one input, a dimensionless `Scalar`:
+//! **The rule — STRICT on both sides (task 9568, Leo's V2 ruling, esc-8739-2,
+//! 2026-10-29).**  For `Type::Vector`, `Type::Point`, `Type::Matrix` and
+//! `Type::Tensor`, an argument's quantity slot CONFLICTS with a param's — and is
+//! rejected as `ArgTypeMismatch` — **iff both sides name a [`DimensionVector`]
+//! and those two differ** (strict derived `PartialEq`, the same primitive the
+//! bare-`Scalar` leaf rule uses).  One predicate, `quantity_slot_dimension`,
+//! serves both sides: a `Type::Scalar` names its dimension, dimensionless
+//! included; a `Type::Int` names `DIMENSIONLESS`; a `Type::ScalarParam` and every
+//! other type name nothing (D4-5), so the check is silent when either side is
+//! one of those.
 //!
-//! * **ARG side** — names a dimension only for a NON-dimensionless `Scalar`.  A
-//!   dimensionless `Scalar`, a `Type::Int` and a `Type::ScalarParam` all name
-//!   nothing, so the check stays silent.
-//! * **PARAM side** — names a dimension for ANY `Type::Scalar`, dimensionless
-//!   included.  `Type::Int` and `Type::ScalarParam` still name nothing.
-//!
-//! So the check is silent whenever either side declines, and the one cell the
-//! two predicates disagree about — a `Dimensionless` PARAM slot fed a concretely
-//! dimensioned ARG — is REJECTED.  This SUPERSEDES task 5766's symmetric ruling
-//! **on the param side only**; the concrete×concrete cell and the whole arg side
-//! are unchanged.
+//! So `vec3(0, 1, 0)` (`Vector3<Int>`) and `vec3(0.0, 1.0, 0.0)`
+//! (`Vector3<Real>`) are rejected at `Vector3<Length>` and accepted at
+//! `Vector3<Dimensionless>`, and a dimensioned arg at a `Dimensionless` param is
+//! rejected.  The fn-call site's exact overload match already gave these
+//! verdicts; the constructor and param-default sites now agree with it.
 //!
 //! **Why the param side is strict (task 6159).**  A param's quantity slot is a
 //! WRITTEN DECLARATION, never `infer_type()` output, and `.ri` surface syntax
@@ -88,7 +84,7 @@
 //! [`Type::dimensionless_scalar`] IS that `Scalar` — and the
 //! dimension-EXPRESSION route the `Vector` / `Point` arms take special-cases the
 //! two names together in one condition.  Both render as `Real` and both name
-//! `DIMENSIONLESS` to the strict param-side predicate, so `Vector3<Real>`,
+//! `DIMENSIONLESS` to the predicate, so `Vector3<Real>`,
 //! `Point3<Real>` and `Matrix<M, N, Real>` params are tightened exactly as the
 //! `Dimensionless` spellings are.
 //!
@@ -161,25 +157,31 @@
 //! carries a real quantity slot, and no site may re-derive an erasure claim from
 //! it.
 //!
-//! One site in THIS file rested on the same premise and HAS BEEN re-argued: "Why
-//! the ARG side is tolerant rather than strict", a few paragraphs down, which
-//! now carries the whole account of what the retired route cost that ruling and
-//! why it survives on the two that remain.  That paragraph is this file's single
-//! home for it.
-//!
 //! The `Real` quantity slots on `stdlib/solver_elastic.ri`'s `ElasticResult`
-//! `gradient` / `frame` params are out of the measurement's reach for a
-//! different and durable reason: they sit inside `Field<…>`, and the `Field`
-//! arm below does not recurse into its `domain` / `codomain`.
+//! `gradient` / `frame` params sit inside `Field<…>`, so this rule reaches them
+//! only through the `Field` arm, and only for an arg whose domain is not `Real`
+//! (see the `Type::Field` provenance below).
 //!
-//! **The asymmetry is a RULING, not an inconsistency — do not "fix" it by
-//! symmetry.**  It tracks a real difference in what the two sides know: erasure
-//! is an ARG-side phenomenon and only an arg-side one (see "Why the arg side is
-//! tolerant" below).  Making the arg side strict would compare a declaration
-//! against a hole and would false-reject `vec3(0, 1, 0)` at
-//! `Revolute.axis : Vec3<Length>`; making the param side tolerant discards real
-//! signal for no gain.  This is the same failure mode the `Type::Field` HOLD
-//! paragraph below was written to prevent.
+//! **Provenance: the arg side was TOLERANT from task 5766 until task 9568.**  A
+//! dimensionless `Scalar` or `Int` arg slot named nothing, on the premise that
+//! arg slots are systematically erased.  The erasure routes cited for that never
+//! reach this rule: a nested `List<List<Real>>` matrix arg is rejected at its own
+//! arm since task 9570 (the typed `matrix(…)` / `diag(…)` spelling carries a real
+//! quantity slot), `Field` then compared no slot at all, and task 5344
+//! gave `point3(…)` a real quantity slot.  The remaining beneficiary was the
+//! unit-less direction idiom, `vec3(0, 1, 0)` at a `Vector3<Length>` axis, which
+//! direction typing (`docs/prds/v0_6/direction-typing.md`) retires in favour of a
+//! `Direction` field and `dir(x, y, z)`; a unit-less position at a `Length` slot
+//! was always a bug.  Pinned at the relation (`type_acceptance.rs`'s unit table),
+//! at the walker (`vector_param_rejects_dimensionless_vector_arg`,
+//! `point_param_rejects_dimensionless_point_arg`,
+//! `int_quantity_vector_arg_at_dimensioned_param_rejects` and
+//! `int_quantity_vector_param_rejects_dimensioned_vector_arg` in
+//! `conformance/mod.rs`), and from `.ri` source
+//! (`vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`,
+//! `point3_dimensionless_at_dimensioned_point_param_errors_arg_type_mismatch`,
+//! and `acceptance_divergence_parity_tests.rs`, which asserts one verdict at the
+//! constructor, fn-call and param-default sites).
 //!
 //! **SEVERITY is inherited from the entry point, not fixed by this rule.**  The
 //! check lives in the walker both conformance entry points share, so it fires at
@@ -195,58 +197,20 @@
 //! quantity slots — so these four arms are reached from a real call only via a
 //! param that also carries a trait object (e.g. `Map<Vector3<Length>, SomeTrait>`).
 //!
-//! **`Type::Field` is HELD LOOSE BY DECISION, on a different axis.**  `Field` has
-//! no quantity slot at all: it carries `domain` / `codomain` `Type` slots, and
-//! BOTH erase to `Real` at every call site (`examples/fea_shell_channels.ri`
-//! supplies `Real -> Real` analytical field defs to `stdlib/solver_elastic.ri`'s
-//! `Field<Point3<Length>, Tensor<2,3,Pressure>>` slots).  There is nothing for a
-//! quantity rule to compare, so a `Field` tightening would be zero-signal and
-//! non-zero-risk.  This is a ruling, not an oversight — do not "fix" the asymmetry
-//! with the other four arms by symmetry.  Pinned by
-//! `field_param_given_erased_analytical_field_stays_clean`
-//! (`crates/reify-compiler/tests/harness_structure_declarations/struct_ctor_field_conformance_tests.rs`).
-//! What motivated the shape-only arm: before it existed,
-//! `examples/fea_shell_channels.ri` alone produced six such false warnings (top /
-//! mid / bottom / displacement / stress / frame).
-//!
-//! **Why the ARG side is tolerant rather than strict.**  This rationale is
-//! ARG-SIDE ONLY — it is what the param-side ruling above does *not* inherit.
-//! The arg side of these arms is systematically erased, so strict equality would
-//! compare a declaration against a hole.  TWO erasure routes carry this:
-//! `Matrix<3,3,MomentOfInertia>` is spelled `List<List<Real>>` at every corpus
-//! site; and a `Field`'s slots always erase to `Field<Real, Real>`, which is what
-//! produced the `fea_shell_channels.ri` false warnings recorded above.  Neither route exists
-//! on the param side, where the slot is always written out.
-//!
-//! There used to be a THIRD, listed first: `point3(…)` is an eval-builtin with no
-//! `.ri` return type, so its calls arrive as `Scalar[m]` / `Int` placeholders.
-//! Task 5344 retired it.  **The ruling survives the loss because that route did
-//! not become STRICT — it became CORRECT.**  A `point3(…)` arg now carries a real
-//! quantity slot, so at the `Point` arm the tolerance is no longer NEEDED rather
-//! than no longer JUSTIFIED, and nothing that was silent for a good reason has
-//! started comparing a declaration against a hole.
-//!
-//! What the remaining tolerance still buys at that arm is measured, in both
-//! directions, by an accept/reject pair of `.ri` fixtures in
-//! `struct_ctor_field_conformance_tests.rs`:
-//! `point3_dimensionless_at_dimensioned_point_param_stays_clean` — `point3(0, 0,
-//! 1)` at a `Point3<Length>` param, SILENT, which is what the tolerance is for —
-//! and `point3_cross_dimension_at_dimensioned_point_param_warns_arg_type_mismatch`
-//! — `point3(1kg, 0kg, 0kg)` at the same param, REJECTED.  Those two are where
-//! the arm's line now sits, and they are the fixtures a future tightening has to
-//! move deliberately rather than by accident.
-//!
-//! **The residual this knowingly leaves — an ARG-side one, deliberately kept.**
-//! A `Vector3<Length>` param fed a *dimensionless* vector stays silent: the
-//! corpus's idiomatic spelling for a *direction* is dimensionless even where a
-//! declaration says `Length`, so rejecting it would false-reject `vec3(0, 1, 0)`.
-//! That is the same bounded-cost class as the `Point` arm's tolerance of a
-//! scalar-family arg (any `Type::Scalar { .. }`, dimensioned or not, plus `Int`
-//! and `ScalarParam` — not a bare literal alone), and it is accepted for the
-//! same reason.  Pinned by
-//! `vector_param_accepts_dimensionless_vector_arg` (`conformance/mod.rs`) and
-//! `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`
-//! (`struct_ctor_field_conformance_tests.rs`).
+//! **Provenance: `Type::Field` was SHAPE-ONLY from task 5465 until task 9569.**
+//! `Field` has no quantity slot: it carries `domain` / `codomain` `Type` slots,
+//! and the shape-only arm rested on both erasing to `Real` at every call site.
+//! That held for two routes only: `compile_field` dropped an applied field-def
+//! type's args (`Point3<Length>` became `StructureRef("Point3")`), and an
+//! unannotated lambda param is typed `Real`.  Task 9569 resolved the first, and
+//! the `Field` arm (`type_acceptance.rs`) now judges each domain / codomain slot
+//! pair through the same relation, quantity rules included, except for an arg
+//! whose domain is `Real`, which may be the second route's default (spec §4.9,
+//! Field row and its Known limitation).  That exception keeps
+//! `examples/fea_shell_channels.ri`, whose `Real -> Real` analytical field defs
+//! fill `stdlib/solver_elastic.ri`'s `Field<Point3<Length>, Tensor<2,3,Pressure>>`
+//! slots, free of the six diagnostics (top / mid / bottom / displacement /
+//! stress / frame) it produced before the shape-only arm existed.
 //!
 //! **What the arg side infers from a literal (task 5889, CLOSED).**  All three
 //! routes from `.ri` source into a quantity slot — `list_shape` (`vec` /
@@ -264,40 +228,36 @@
 //! translational and rotational blocks — is seen, not just heterogeneity within
 //! row 0.
 //!
-//! The consequence for THIS rule: a heterogeneous aggregate's arg slot names no
-//! dimension, so `arg_quantity_slot_dimension` (`type_acceptance.rs`) returns
-//! `None` and the rule falls silent BY CONSTRUCTION — no case for it in the
-//! walker, and none is wanted.  Read that precisely in both directions.  The
-//! false-REJECT is GONE: a correctly-declared heterogeneous matrix is no longer
-//! rejected because cell `[0][0]` happened to disagree with the declaration.
-//! The dual false-ACCEPT is NOT detected — a genuinely wrong heterogeneous
-//! matrix is still accepted; what changed is that the silence is now principled
-//! rather than an accident of which cell sat first.  Per-cell dimension checking
-//! would be a separate and much larger ruling, and nothing here should be read
-//! as having made it.
+//! The consequence for THIS rule: a heterogeneous aggregate's degraded quantity
+//! is COMPARED, as `DIMENSIONLESS` (task 9568).  It is rejected at a dimensioned
+//! slot, as the fn-call site's exact overload match already rejected it, and
+//! accepted at a `Dimensionless` one; either way the verdict does not depend on
+//! component ORDER.  Such a literal evaluates to Undef (eval refuses mixed
+//! dimensions), so the rejection reports a real fault, though its message names
+//! the arg quantity `Real`.  Per-cell dimension checking would be a separate and
+//! much larger ruling.
 //!
-//! Pinned end to end, one fixture per route, in
+//! Pinned end to end in
 //! `crates/reify-compiler/tests/harness_structure_declarations/struct_ctor_field_conformance_tests.rs`:
+//! `matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch`
+//! (`matrix_shape`, rejected at a dimensioned slot), and, silent at a
+//! `Dimensionless` slot,
 //! `vec_builtin_heterogeneous_list_at_dimensionless_vector_param_stays_clean`
-//! (`list_shape`),
-//! `matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_stays_clean`
-//! (`matrix_shape`, the across-row-block case), and
-//! `vec3_dimensioned_first_component_at_dimensionless_vector_param_stays_clean`
-//! (the inline arm) — the last paired with
+//! (`list_shape`) plus the inline-arm pair
+//! `vec3_dimensioned_first_component_at_dimensionless_vector_param_stays_clean` /
 //! `vec3_dimensioned_off_first_component_at_dimensionless_vector_param_stays_clean`,
-//! since the two together are what pin that the rule's accept/reject outcome no
-//! longer depends on component ORDER (the inferred `Type` is still element
-//! `[0]`'s, which this rule never reads).  Each has a still-rejecting
-//! HOMOGENEOUS twin — same route, same param — which is what keeps it
-//! non-vacuous.
+//! which together pin order independence.  Each has a HOMOGENEOUS twin — same
+//! route, same param.
 //!
-//! **The unknown-ness fence is preserved.**  `is_numeric_placeholder_leaf`
-//! (`type_acceptance.rs`) still admits a scalar-family arg at the `Point` and
-//! `Matrix`/`Tensor` arms, and `arg_type_is_unverifiable` is NOT widened to carry
-//! this rule.  The quantity check runs only AFTER an arm's family/arity check has
-//! passed and only on args that actually carry a quantity slot, so a placeholder
-//! scalar never reaches it (still accepted) and a `String` is rejected by the
-//! family check before it (still rejected).
+//! **Scalar-family args at shaped slots.**  Where a scalar-family arg (`Int`,
+//! any `Scalar`, a `ScalarParam`) is admitted at a shaped slot is listed once,
+//! in the doc of `is_numeric_scalar_leaf` in
+//! `crates/reify-compiler/src/type_acceptance.rs`.  A `ScalarParam` quantity
+//! names nothing on either side (D4-5), and `arg_type_is_unverifiable` is NOT
+//! widened to carry this rule.  The quantity check runs only AFTER an arm's
+//! family/arity check has passed, and only on args that carry a quantity slot,
+//! so a scalar at a `Point` slot, like a `String`, is rejected by the Point
+//! arm's family check before any quantity check runs.
 //!
 //! ## Direction: unit is not the same property as dimensionless
 //!
@@ -401,8 +361,8 @@ impl std::fmt::Display for SelectorKind {
 /// `strum::EnumDiscriminants` generates a fieldless `TypeDiscriminants` enum
 /// (one unit variant per `Type` variant, iterable via `EnumIter`, countable via
 /// `EnumCount`) — the only way to enumerate these field-carrying variants for
-/// completeness checking. Precedent: `GeometryOp` at
-/// `crates/reify-ir/src/geometry.rs:567`. Consumed by the compiler-type-hygiene
+/// completeness checking. Precedent: `GeometryOp` in
+/// `crates/reify-ir/src/geometry/op.rs`. Consumed by the compiler-type-hygiene
 /// ε2 MemberAccess completeness canary (INV-COMP-1) in
 /// `crates/reify-compiler/src/expr.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, strum::EnumDiscriminants)]

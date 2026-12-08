@@ -25,8 +25,8 @@
 //! All three roots share the `tests/fixtures/` `.ri` tree; a `.ri` file is not a seam signal
 //! and costs nothing under C2. The #7365 provenance and pre-split measurement are stated
 //! once, in `harness_cli_surface.rs`'s header. No post-split line count is hand-copied here:
-//! `tests/infra/test_harness_kloc_cap.sh` measures every root live on every run, which is the
-//! only figure that cannot go stale.
+//! rule (a) of `docs/contributor/harness-layout-contract.md` is measured live for every root
+//! on every run, which is the only figure that cannot go stale.
 //!
 //! `mod common;` below is bare (no `#[path]`): crate-root directory-relative resolution
 //! finds the retained `tests/common/mod.rs` from here, so the shared CLI test helpers
@@ -92,8 +92,12 @@ mod cli_eval_datum_units;
 mod cli_eval_dir_builtin;
 #[path = "harness_cli/cli_eval_direction_display.rs"]
 mod cli_eval_direction_display;
+#[path = "harness_cli/cli_eval_extrude_infinite_clip.rs"]
+mod cli_eval_extrude_infinite_clip;
 #[path = "harness_cli/cli_eval_fallback_recovery.rs"]
 mod cli_eval_fallback_recovery;
+#[path = "harness_cli/cli_eval_fea_load_kind_unsupported.rs"]
+mod cli_eval_fea_load_kind_unsupported;
 #[path = "harness_cli/cli_eval_generic_enum.rs"]
 mod cli_eval_generic_enum;
 #[path = "harness_cli/cli_eval_geometry.rs"]

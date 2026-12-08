@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    RealizationNodeId, SourceSpan, Type, ValueCellId,
+    KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet};
 
@@ -426,20 +426,15 @@ pub struct CompiledModule {
     /// validation outcome would force them to re-derive it from
     /// `module.pragmas`.
     pub solver_pragma: Option<SolverPragma>,
-    /// Module-level `#kernel` value (the user-declared kernel ident), or None
-    /// when absent / when the pragma was malformed.
+    /// Module-level `#kernel` target.
     ///
-    /// Populated by `module_pragmas::apply_module_pragmas` from the first
-    /// well-formed `#kernel(<ident>)` module-level pragma. Storage reflects
-    /// the user-declared name regardless of validation outcome (per PRD §4 —
-    /// round-trip + doc-tool consumption), mirroring the policy used by
-    /// `declared_version` and `solver_pragma`. v0.1 dispatch always uses OCCT
-    /// regardless of the stored value: a non-`occt` ident produces an
-    /// error-level diagnostic, but the user-declared name is still stored so
-    /// downstream tooling (doc generator, future kernel-registry lookup) sees
-    /// the verbatim intent. Only malformed shapes (zero args, key=value-first,
-    /// non-Ident bare values) leave the field as None.
-    pub kernel_pragma: Option<String>,
+    /// `Some(kernel)` only for the first well-formed `#kernel(<ident>)`
+    /// module-level pragma whose ident names a pragma target
+    /// ([`KernelId::is_pragma_target`]). An unknown or excluded ident gets an
+    /// error diagnostic and stores `None`; malformed shapes warn and store
+    /// `None`. Build and tessellate pass it to the dispatcher as the
+    /// preferred kernel's registry name.
+    pub kernel_pragma: Option<KernelId>,
     /// Module-scope `#deterministic` flag (PRD task #18). `true` when a
     /// well-formed `#deterministic` module-level pragma is present, else `false`.
     ///
@@ -697,6 +692,8 @@ pub struct TopologyTemplate {
     pub relations: Vec<CompiledExpr>,
     pub ports: Vec<CompiledPort>,
     pub connections: Vec<CompiledConnection>,
+    /// Parent-first: every group comes before any group nested in it, so a
+    /// group's `parent_guard` names the `guard_value_cell` of an earlier entry.
     pub guarded_groups: Vec<CompiledGuardedGroup>,
     /// ValueCellIds whose boolean value controls topology (guard cells).
     pub structure_controlling: HashSet<ValueCellId>,
@@ -1164,9 +1161,13 @@ impl SubComponentDecl {
 /// A compiled guarded group — a set of members/constraints active only when a guard condition is true.
 #[derive(Debug, Clone)]
 pub struct CompiledGuardedGroup {
-    /// The compiled guard condition expression.
+    /// The compiled guard condition expression. Its value selects a branch:
+    /// `true` selects `members`, `false` selects `else_members`, and any other
+    /// value selects neither — undef, as for a nested group whose enclosing
+    /// branch is inactive.
     pub guard_expr: CompiledExpr,
-    /// Synthetic ValueCellId for the guard (Bool, Let kind).
+    /// Synthetic ValueCellId for the guard (Bool, Let kind). Holds the value of
+    /// `guard_expr`, with the same three-valued branch selection.
     pub guard_value_cell: ValueCellId,
     /// Members active when guard is true.
     pub members: Vec<ValueCellDecl>,
@@ -1176,7 +1177,8 @@ pub struct CompiledGuardedGroup {
     pub else_members: Vec<ValueCellDecl>,
     /// Constraints active when guard is false (else branch).
     pub else_constraints: Vec<CompiledConstraint>,
-    /// Parent guard ValueCellId for nested guards (None for top-level guards).
+    /// The enclosing group's `guard_value_cell` for a nested group, whichever
+    /// branch of it the group sits in (None for top-level guards).
     /// Used to suppress false-positive cross-guard diagnostics when
     /// inner guard members reference outer guard members.
     pub parent_guard: Option<ValueCellId>,
@@ -1934,6 +1936,23 @@ pub enum GeomRef {
     Step(usize),
     /// A sub-component's geometry output.
     Sub(String),
+    /// A geometry member of a `let`-constructed structure instance.
+    InstanceMember(InstanceMemberRef),
+}
+
+/// A geometry member read from a `let`-constructed structure instance
+/// (`c.body` for `let c = Cutter()`).
+///
+/// Produced by `geometry_operand` from `member_path::resolve_member_path`'s
+/// value receiver; realized per instance by PRD uniform-member-access M3.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceMemberRef {
+    /// Binding path from the consuming entity to the instance: `["c"]` for
+    /// `c.body`, `["k", "cutter"]` for `k.cutter.body`.
+    pub instance_path: Vec<String>,
+    /// The concrete structure that declares `member`.
+    pub structure: String,
+    pub member: String,
 }
 
 /// A compiled unit — the public output representation in `CompiledModule`.

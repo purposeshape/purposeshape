@@ -1,0 +1,25 @@
+[package]
+name = "reify-foreign-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Generated foreign modules: the header codec, the module emitter and the ForeignModuleProvider seam (docs/prds/v0_6/step-assembly-import.md §5 C2/C3)"
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-core.workspace = true
+reify-ir.workspace = true
+reify-syntax.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+pathdiff.workspace = true
+
+[dev-dependencies]
+# Not reify-test-support: it depends on reify-compiler, which will depend on
+# this crate once the compiler consumes generated foreign modules.
+tempfile.workspace = true
+# Structured assertions over reify_syntax::parse output (reify-syntax's
+# `pub use reify_ast::*` is transient).
+reify-ast.workspace = true

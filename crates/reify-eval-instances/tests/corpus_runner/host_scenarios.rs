@@ -7,7 +7,7 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, InstancePath, PathName, Severity, Type,
 };
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
+    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings, Totals,
     Unbuilt, VerdictAnswer,
 };
 use reify_eval_source::{
@@ -379,21 +379,36 @@ fn a_root_parameter_with_no_default_is_undefined() {
     assert_eq!(answered, [HostAnswer::Value(reify_ir::Value::Undef)]);
 }
 
-/// A cell whose unit makes an instance answers no-kind-supplied, naming
-/// making an instance.
+/// A cell whose unit makes an instance answers the made instance's value
+/// (built by #10651; this once pinned the cell no-kind-supplied, naming
+/// making an instance). The made instance is below the cell at
+/// `/made[chain]`, its parameter given no argument evaluating its own
+/// default, and what it tells a solve is refused (#10656).
 #[test]
-fn a_cell_making_an_instance_is_not_built() {
+fn a_cell_making_an_instance_answers_the_made_value() {
     let answered = answers(
         "structure def Plate { param t : Length = 1mm }\n\
          structure def A { let c = Plate() }\n",
         "A",
         &MemberKinds::built(),
-        &["A.c"],
+        &[
+            "A.c",
+            "A.c/made[0].t",
+            "A.c/made[0]/arguments",
+            "A.c/made[0]/problem",
+        ],
     );
-    assert_eq!(answered, [not_built(Unbuilt::MakingAnInstance)]);
-    if let HostAnswer::Failed(AnswerFailure::Instance(failure)) = &answered[0] {
-        assert_eq!(failure.code(), "no-kind-supplied");
-    }
+    assert!(
+        matches!(
+            answered[0],
+            HostAnswer::Value(reify_ir::Value::StructureInstance(_))
+        ),
+        "`A.c` answers a structure value, not {:?}",
+        answered[0]
+    );
+    assert_value("A.c/made[0].t", &answered[1], "1 mm");
+    assert_eq!(answered[2], HostAnswer::Verdict(VerdictAnswer::Satisfied));
+    assert_eq!(answered[3], not_built(Unbuilt::MadeInstanceProblem));
 }
 
 /// With no row for cells, a cell answers no-kind-supplied.
@@ -440,6 +455,98 @@ fn in_braces_self_is_the_writer_and_a_bare_name_the_instances_own() {
     );
     assert_value("Asm.r.t", &answered[0], "2.5 mm");
     assert_value("Asm.s.a", &answered[1], "6 mm");
+}
+
+/// What an entry of a keyed collection writes in its braces is declared
+/// below that entry's element, as a single sub's braces are below the sub:
+/// two entries writing a `let` of one name and a constraint each have
+/// their own, at `/braces.name` and `/braces/constraint[0]` of their own
+/// element. In them a bare name reads the element and `self` the writer,
+/// an assignment under a guard is read under the element's own braces
+/// guard, and the collection's summary counts the entries' braces
+/// constraints.
+#[test]
+fn a_keyed_entrys_braces_are_declared_below_its_element() {
+    let answered = answers(
+        "structure def Vent { param w : Length = 2mm }\n\
+         structure def Asm { param t : Length = 10mm  param wide : Bool = false\n\
+         sub ducts : Keyed<Vent> {\n\
+         \"a\" => { w = 4mm  let reach = w + self.t  constraint reach > 20mm }\n\
+         \"b\" => { w = 30mm where wide  let reach = w * 2  constraint reach > 1mm }\n\
+         } }\n",
+        "Asm",
+        &MemberKinds::built(),
+        &[
+            "Asm.ducts[\"a\"].w",
+            "Asm.ducts[\"a\"]/braces.reach",
+            "Asm.ducts[\"a\"]/braces/constraint[0]",
+            "Asm.ducts[\"b\"].w",
+            "Asm.ducts[\"b\"]/braces/guard[0]",
+            "Asm.ducts[\"b\"]/braces.reach",
+            "Asm.ducts[\"b\"]/braces/constraint[0]",
+            "Asm.ducts[\"a\"]/braces/guard[0]",
+            "Asm.ducts/braces.reach",
+            "Asm/summary",
+        ],
+    );
+    let verdict = HostAnswer::Verdict;
+    assert_value("Asm.ducts[\"a\"].w", &answered[0], "4 mm");
+    assert_value("Asm.ducts[\"a\"]/braces.reach", &answered[1], "14 mm");
+    assert_eq!(answered[2], verdict(VerdictAnswer::Violated));
+    assert_value("Asm.ducts[\"b\"].w", &answered[3], "2 mm");
+    assert_value("Asm.ducts[\"b\"]/braces/guard[0]", &answered[4], "false");
+    assert_value("Asm.ducts[\"b\"]/braces.reach", &answered[5], "4 mm");
+    assert_eq!(answered[6], verdict(VerdictAnswer::Satisfied));
+    assert_eq!(
+        answered[7..9],
+        [HostAnswer::Absent, HostAnswer::Absent],
+        "an entry with no guard declares no guard cell, and a collection no braces member"
+    );
+    let HostAnswer::Summary(summary) = &answered[9] else {
+        panic!("`Asm/summary` answers a summary, not {:?}", answered[9]);
+    };
+    assert_eq!(
+        summary.totals(),
+        Totals {
+            violated: 1,
+            undetermined: 0,
+            failed: 0
+        }
+    );
+}
+
+/// A sub's braces declare no collection's count: a constraint on a count
+/// written there is a constraint, so the sub's own count constraint still
+/// gives the count once. A `forall` written there is a block over the
+/// collection its path names, keeping its `k` among the braces' constraints.
+#[test]
+fn a_count_written_in_braces_is_a_constraint_and_a_forall_there_is_a_block() {
+    let answered = answers(
+        "structure def Vent { param w : Length = 2mm }\n\
+         structure def Rack { sub vents : List<Vent>  constraint vents.count == 2 }\n\
+         structure def Asm { sub r : Rack {\n\
+         forall v in vents: constraint v.w > 1mm\n\
+         constraint vents.count == 2\n\
+         } }\n",
+        "Asm",
+        &MemberKinds::built(),
+        &[
+            "Asm.r/braces/constraint[0]",
+            "Asm.r/braces/constraint[1]",
+            "Asm.r/count[vents]",
+            "Asm.r.vents[1].w",
+            "Asm.r/braces/constraint[0][0]",
+        ],
+    );
+    assert_eq!(answered[0], HostAnswer::Present);
+    assert_eq!(answered[1], HostAnswer::Verdict(VerdictAnswer::Satisfied));
+    assert_value("Asm.r/count[vents]", &answered[2], "2");
+    assert_value("Asm.r.vents[1].w", &answered[3], "2 mm");
+    assert_eq!(
+        answered[4],
+        HostAnswer::Verdict(VerdictAnswer::Satisfied),
+        "`Rack`'s `vents[0].w` is 2 mm, more than 1 mm"
+    );
 }
 
 /// The braces' table of the sub `sub` of the definition `definition`.
@@ -895,6 +1002,52 @@ fn scenario_h4() {
         undefined_guard,
         [failed(AnswerFailure::PresenceUndetermined(Class::Partial))],
         "a member whose guard is a root's parameter with no value"
+    );
+
+    // The first again through a made instance (κ₂, #10651): `u` is a root's
+    // parameter with no value, made into `Plate`'s `t` inline (`c`) and
+    // through a function (`d`, D10(d): the parameter keeps its argument's
+    // class; `g`, through a function passing it through a `let`, whose local
+    // keeps its binding's origin); and `lit()` makes `Plate(t: undef)` in its body (`e`), whose
+    // literal `undef` the verdict on arguments does not count, as inline.
+    // A parameter bound to the literal is reify-expr's to pin (its making
+    // tests, `mk(undef)` built by hand): the compile refuses `mk(undef)`,
+    // and a call `mk()` of a parameter defaulted to `undef` never enters
+    // `mk`, its filled-in literal typed `Error`, which no overload takes.
+    let through_made_instance = answers(
+        "structure def Plate { param t : Length  constraint t >= 3mm }
+         fn mk(t : Length) -> Plate { Plate(t: t) }
+         fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
+         fn lit() -> Plate { Plate(t: undef) }
+         structure def Top { param u : Length  let c = Plate(t: u)  let d = mk(u)  let e = lit()  let g = mk_let(u) }
+",
+        "Top",
+        &MemberKinds::built(),
+        &[
+            "Top.c/made[0]/constraint[0]",
+            "Top.c/made[0]/arguments",
+            "Top.d/made[0,0]/constraint[0]",
+            "Top.d/made[0,0]/arguments",
+            "Top.e/made[0,0]/arguments",
+            "Top.e/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/constraint[0]",
+            "Top.g/made[0,0]/arguments",
+        ],
+    );
+    assert_eq!(
+        through_made_instance,
+        [
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            HostAnswer::Verdict(VerdictAnswer::Satisfied),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+            undetermined(Class::Partial),
+        ],
+        "a root's parameter with no value, made into an instance's argument inline or \
+         through a function; and the literal `undef` through a function"
     );
 }
 

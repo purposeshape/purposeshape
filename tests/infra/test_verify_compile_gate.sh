@@ -10,11 +10,11 @@
 #       backstop for the heavy --no-run nextest link outside the held slot);
 #       ordering: compile-gate < first --no-run line < @@SEMAPHORE_ACQUIRE@@
 #   W4b (W9): merge-role 'test' plan still contains compile-gate line
-#       (plan-shape is role-invariant; runtime merge-bypass is in compile_gate())
+#       (plan-shape is role-invariant; the runtime bypass is the gate's)
 #   W5: merge-role 'all' plan still contains the compile-gate line
 #       (runtime-bypassed, plan-shape is role-invariant — CAVEAT 1)
-#   W6: structural — verify.sh defines compile_gate() and contains the
-#       DF_VERIFY_ROLE=merge bypass inside it (source grep)
+#   (The runtime merge bypass itself, per role, is pinned by
+#   tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole.)
 #   W7: preservation — clippy, gui-feature cargo check, psi-gate, and nextest
 #       run still present in the 'all' plan; compile-gate carries no
 #       nice/ionice prefix and no 'cargo' token
@@ -35,23 +35,55 @@ VERIFY="$REPO_ROOT/scripts/verify.sh"
 }
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 echo "=== verify.sh compile-gate wiring tests (task 4618) ==="
 
 # ---------------------------------------------------------------------------
 # Capture plans (hermetic: --print-plan, no cargo/npm execution)
 # ---------------------------------------------------------------------------
-PLAN_LINT="$(bash "$VERIFY" lint --scope all --print-plan 2>/dev/null | grep -v '^#')"
-PLAN_TC="$(bash "$VERIFY"   typecheck --scope all --print-plan 2>/dev/null | grep -v '^#')"
-PLAN_ALL="$(bash "$VERIFY"  all --scope all --print-plan 2>/dev/null | grep -v '^#')"
-PLAN_TEST="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null | grep -v '^#')"
+PLAN_LINT_FULL=""
+PLAN_TC_FULL=""
+PLAN_ALL_FULL=""
 # PLAN_TEST_FULL: includes # comment lines so the ACQUIRE marker is visible for
 # index-based ordering assertions (W4 ordering; mirrors capture_plans() in
-# test_verify_semaphore_e2e.sh).
-PLAN_TEST_FULL="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)"
-PLAN_MERGE="$(env DF_VERIFY_ROLE=merge bash "$VERIFY" all --scope all --print-plan 2>/dev/null | grep -v '^#')"
+# test_verify_semaphore_e2e.sh). PLAN_TEST is derived from it.
+PLAN_TEST_FULL=""
+PLAN_MERGE_FULL=""
 # PLAN_MERGE_TEST: merge-role test plan (commands-only) for W4b role-invariance assertion.
-PLAN_MERGE_TEST="$(env DF_VERIFY_ROLE=merge bash "$VERIFY" test --scope all --print-plan 2>/dev/null | grep -v '^#')"
+PLAN_MERGE_TEST_FULL=""
+capture_print_plan PLAN_LINT_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" lint --scope all --print-plan 2>/dev/null || true
+capture_print_plan PLAN_TC_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" typecheck --scope all --print-plan 2>/dev/null || true
+capture_print_plan PLAN_ALL_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" all --scope all --print-plan 2>/dev/null || true
+capture_print_plan PLAN_TEST_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+capture_print_plan PLAN_MERGE_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$VERIFY" all --scope all --print-plan 2>/dev/null || true
+capture_print_plan PLAN_MERGE_TEST_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+PLAN_LINT="$(plan_strip_comments "$PLAN_LINT_FULL")"
+PLAN_TC="$(plan_strip_comments "$PLAN_TC_FULL")"
+PLAN_ALL="$(plan_strip_comments "$PLAN_ALL_FULL")"
+PLAN_TEST="$(plan_strip_comments "$PLAN_TEST_FULL")"
+PLAN_MERGE="$(plan_strip_comments "$PLAN_MERGE_FULL")"
+PLAN_MERGE_TEST="$(plan_strip_comments "$PLAN_MERGE_TEST_FULL")"
+
+# ---------------------------------------------------------------------------
+# W0: the captures are COMPLETE, before any check consumes them
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- W0: the verify.sh plan captures are complete ---"
+
+assert "W0-lint: lint plan capture is complete" plan_capture_complete "$PLAN_LINT_FULL"
+assert "W0-tc: typecheck plan capture is complete" plan_capture_complete "$PLAN_TC_FULL"
+assert "W0-all: all plan capture is complete" plan_capture_complete "$PLAN_ALL_FULL"
+assert "W0-test: test plan capture is complete" plan_capture_complete "$PLAN_TEST_FULL"
+assert "W0-merge: merge-role all plan capture is complete" plan_capture_complete "$PLAN_MERGE_FULL"
+assert "W0-merge-test: merge-role test plan capture is complete" plan_capture_complete "$PLAN_MERGE_TEST_FULL"
 
 # ---------------------------------------------------------------------------
 # W1: compile-gate present in lint / typecheck / all plans
@@ -168,7 +200,8 @@ assert "W4: compile-gate index < ACQUIRE marker index in test plan (block-entry 
 # ---------------------------------------------------------------------------
 # W4b (W9): merge-role test plan still contains compile-gate (role-invariant)
 # Mirror of W5 for the test action: the plan line is emitted regardless of
-# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME inside compile_gate().
+# DF_VERIFY_ROLE; the merge bypass fires at RUNTIME, when the gate runs
+# (tests/infra/test_verify_plan_structure.py TestAdmissionGatesPerRole).
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- W4b (W9): merge-role test plan still contains compile-gate (role-invariant) ---"
@@ -184,19 +217,6 @@ echo "--- W5: merge-role all plan still contains compile-gate (runtime bypass) -
 
 assert "W5: merge-role all plan contains compile-gate line (plan-shape role-invariant)" \
     bash -c 'printf "%s\n" "$1" | grep -q "verify\.sh compile-gate"' _ "$PLAN_MERGE"
-
-# ---------------------------------------------------------------------------
-# W6: structural — verify.sh source contains compile_gate() definition and
-#     DF_VERIFY_ROLE=merge bypass inside compile_gate
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- W6: verify.sh structural checks ---"
-
-assert "W6: verify.sh defines compile_gate()" \
-    grep -q "^compile_gate()" "$VERIFY"
-
-assert "W6: compile_gate() contains DF_VERIFY_ROLE=merge bypass" \
-    bash -c 'awk "/^compile_gate\(\)/,/^\}/" "$1" | grep -q "DF_VERIFY_ROLE.*merge"' _ "$VERIFY"
 
 # ---------------------------------------------------------------------------
 # W7: preservation — all expected plan components still present in 'all' plan,

@@ -1,7 +1,7 @@
 //! Pins the conformance verdict of every acceptance-divergence row at a struct-ctor
-//! site and at a trait-carrying fn-call site, with one expected diagnostic list per
-//! row asserted at both sites. Spec: docs/prds/v0_6/compiler-declaration-passes.md
-//! §6 B11.
+//! site and at a trait-carrying fn-call site, and of the quantity-slot rows at a
+//! param-default site too, with one expected diagnostic list per row asserted at
+//! each site. Spec: docs/prds/v0_6/compiler-declaration-passes.md §6 B11.
 
 use reify_compiler::CompiledModule;
 use reify_core::diagnostics::DiagnosticCode;
@@ -31,8 +31,8 @@ enum FnSlot {
     Value,
 }
 
-/// One divergence fixture, rendered as a struct-ctor site and as a fn-call site
-/// whose param and struct field are both named `m`.
+/// One divergence fixture, rendered as a struct-ctor site, a fn-call site and a
+/// param-default site whose param and struct field are all named `m`.
 #[derive(Clone, Copy)]
 struct Probe {
     name: &'static str,
@@ -96,8 +96,33 @@ impl Probe {
         )
     }
 
+    fn default_src(&self) -> String {
+        let Probe {
+            name,
+            decls,
+            root_members,
+            param,
+            arg,
+            ..
+        } = self;
+        assert!(
+            root_members.is_empty(),
+            "{name}: the default site has no Root to carry root_members"
+        );
+        format!(
+            "module test.{name}_default\n{decls}\n\
+             structure def Holder {{ param m : {param} = {arg} }}\n"
+        )
+    }
+
     fn assert_verdict(&self, expected: &[(DiagnosticCode, &str)]) {
         assert_row(&self.ctor_src(), &self.fn_src(), expected);
+    }
+
+    /// [`Probe::assert_verdict`] plus the param-default site.
+    fn assert_verdict_at_every_site(&self, expected: &[(DiagnosticCode, &str)]) {
+        self.assert_verdict(expected);
+        assert_site("default", &self.default_src(), expected);
     }
 }
 
@@ -155,8 +180,20 @@ fn vector_rejects_other_arity() {
 }
 
 #[test]
-fn vector_quantity_slot_tolerates_dimensionless_arg_and_rejects_other_dimension() {
-    Probe::new("vector_dimensionless", "Vector3<Length>", "vec3(1, 2, 3)").assert_verdict(SILENT);
+fn vector_quantity_slot_rejects_dimensionless_and_other_dimension_args() {
+    Probe::new("vector_int", "Vector3<Length>", "vec3(1, 2, 3)").assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has quantity 'Int' but param 'm' requires quantity 'Scalar[m]' \
+         (the compared shape 'Vector3<Int>' is otherwise accepted at 'Vector3<Scalar[m]>'; \
+         only the quantity slot disagrees)",
+    )]);
+    Probe::new("vector_real", "Vector3<Length>", "vec3(1.0, 2.0, 3.0)")
+        .assert_verdict_at_every_site(&[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Real' but param 'm' requires quantity 'Scalar[m]' \
+             (the compared shape 'Vector3<Real>' is otherwise accepted at \
+             'Vector3<Scalar[m]>'; only the quantity slot disagrees)",
+        )]);
     Probe::new("vector_mass", "Vector3<Length>", "vec3(1kg, 2kg, 3kg)").assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has quantity 'Scalar[kg]' but param 'm' requires quantity 'Scalar[m]' \
@@ -176,9 +213,32 @@ fn point_quantity_slot_rejects_other_dimension() {
 }
 
 #[test]
-fn point_accepts_numeric_placeholder() {
-    Probe::new("point_int", "Point3<Length>", "5").assert_verdict(SILENT);
-    Probe::new("point_scalar", "Point3<Length>", "5kg").assert_verdict(SILENT);
+fn point_quantity_slot_rejects_dimensionless_arg() {
+    Probe::new("point_dimensionless", "Point3<Length>", "point3(0, 0, 1)")
+        .assert_verdict_at_every_site(&[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Int' but param 'm' requires quantity 'Scalar[m]' \
+             (the compared shape 'Point3<Int>' is otherwise accepted at \
+             'Point3<Scalar[m]>'; only the quantity slot disagrees)",
+        )]);
+}
+
+#[test]
+fn point_rejects_scalar_args() {
+    Probe::new("point_int", "Point3<Length>", "5").assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Int' but param 'm' requires type 'Point3<Scalar[m]>'",
+    )]);
+    Probe::new("point_scalar", "Point3<Length>", "5kg").assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Scalar[kg]' but param 'm' requires type 'Point3<Scalar[m]>'",
+    )]);
+    Probe::new("point_scalar_call", "Point3<Length>", "abs(-5kg)").assert_verdict_at_every_site(&[
+        (
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has type 'Scalar[kg]' but param 'm' requires type 'Point3<Scalar[m]>'",
+        ),
+    ]);
 }
 
 #[test]
@@ -191,19 +251,41 @@ fn matrix_quantity_slot_rejects_other_dimension() {
     .assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has quantity 'Scalar[m]' but param 'm' requires quantity \
-         'Scalar[m^2·kg]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise accepted \
-         at 'Matrix3x3<Scalar[m^2·kg]>'; only the quantity slot disagrees)",
+         'Scalar[m^2·kg·rad^-2]' (the compared shape 'Tensor2x3<Scalar[m]>' is otherwise \
+         accepted at 'Matrix3x3<Scalar[m^2·kg·rad^-2]>'; only the quantity slot disagrees)",
     )]);
 }
 
 #[test]
-fn matrix_does_not_judge_numeric_nested_list_and_rejects_string_list() {
+fn matrix_quantity_slot_rejects_dimensionless_arg() {
+    Probe::new(
+        "matrix_real",
+        "Matrix<2, 2, Length>",
+        "matrix([[1.0, 0.0], [0.0, 1.0]])",
+    )
+    .assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has quantity 'Real' but param 'm' requires quantity 'Scalar[m]' \
+         (the compared shape 'Tensor2x2<Real>' is otherwise accepted at \
+         'Matrix2x2<Scalar[m]>'; only the quantity slot disagrees)",
+    )]);
+}
+
+/// A list at a `Matrix` param is rejected at the ctor and fn-call sites alike, and a
+/// nested one is pointed at `matrix(…)`. The default site is not probed: a list literal
+/// at a `Matrix` default is already a `CollectionLiteralKindMismatch` error there.
+#[test]
+fn matrix_rejects_nested_list_and_string_list() {
     Probe::new(
         "matrix_nested_list",
         "Matrix<3, 3, Length>",
         "[[1, 0, 0], [0, 1, 0], [0, 0, 1]]",
     )
-    .assert_verdict(SILENT);
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Int>>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
     Probe::new(
         "matrix_string_list",
         "Matrix<3, 3, Length>",
@@ -216,30 +298,181 @@ fn matrix_does_not_judge_numeric_nested_list_and_rejects_string_list() {
     )]);
 }
 
+/// The `matrix(…)` hint covers a rank-2 `Tensor` slot too, and no other rank: a flat
+/// list at a rank-1 `Tensor` is not a matrix literal.
 #[test]
-fn matrix_accepts_scalar_leg() {
-    Probe::new("matrix_scalar", "Matrix<3, 3, Length>", "5kg").assert_verdict(SILENT);
+fn tensor_list_hint_is_rank2_only() {
+    Probe::new(
+        "tensor2_nested_list",
+        "Tensor<2, 3, Length>",
+        "[[1mm, 0mm, 0mm], [0mm, 1mm, 0mm], [0mm, 0mm, 1mm]]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<List<Scalar[m]>>' but param 'm' requires type \
+         'Tensor2x3<Scalar[m]>'; write matrix([[...], ...])",
+    )]);
+    Probe::new(
+        "tensor1_flat_list",
+        "Tensor<1, 3, Length>",
+        "[1mm, 2mm, 3mm]",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'List<Scalar[m]>' but param 'm' requires type \
+         'Tensor1x3<Scalar[m]>'",
+    )]);
 }
 
 #[test]
-fn field_does_not_judge_lambda_or_field_def_and_rejects_string() {
-    const FIELD: &str = "Field<Point3<Length>, Real>";
+fn matrix_rejects_matrix_arg_of_other_arity() {
     Probe {
-        fn_slot: FnSlot::Value,
-        ..Probe::new("field_lambda", FIELD, "|p| 1.0")
-    }
-    .assert_verdict(SILENT);
-    Probe {
-        fn_slot: FnSlot::Value,
-        decls: "field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }",
-        ..Probe::new("field_def", FIELD, "scalar_field")
-    }
-    .assert_verdict(SILENT);
-    Probe {
-        fn_slot: FnSlot::Value,
-        ..Probe::new("field_string", FIELD, "\"nope\"")
+        root_members: "    param a : Matrix<2, 2, Length> = undef",
+        ..Probe::new("matrix_matrix_arity", "Matrix<3, 3, Length>", "a")
     }
     .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
+fn matrix_rejects_other_column_count() {
+    Probe::new(
+        "matrix_arity",
+        "Matrix<3, 3, Length>",
+        "matrix([[1mm, 0mm], [0mm, 1mm]])",
+    )
+    .assert_verdict_at_every_site(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Tensor2x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix3x3<Scalar[m]>'",
+    )]);
+}
+
+/// `transpose` of a 2×3 value is 3×2, whether it was built by `matrix(…)` or typed
+/// `Matrix<2, 3, …>`, so a 3×2 slot accepts it and a 2×3 slot rejects the Matrix one.
+#[test]
+fn matrix_judges_a_transposed_arg_by_its_true_shape() {
+    Probe::new(
+        "matrix_transposed_tensor",
+        "Matrix<3, 2, Length>",
+        "transpose(matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]]))",
+    )
+    .assert_verdict_at_every_site(SILENT);
+    const TWO_BY_THREE: &str = "    param a : Matrix<2, 3, Length> = undef";
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new(
+            "matrix_transposed_matrix",
+            "Matrix<3, 2, Length>",
+            "transpose(a)",
+        )
+    }
+    .assert_verdict(SILENT);
+    Probe {
+        root_members: TWO_BY_THREE,
+        ..Probe::new(
+            "matrix_transposed_matrix_unswapped",
+            "Matrix<2, 3, Length>",
+            "transpose(a)",
+        )
+    }
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix3x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix2x3<Scalar[m]>'",
+    )]);
+}
+
+#[test]
+fn matrix_rejects_scalar_leg_and_rank0_tensor_compares_its_quantity() {
+    Probe::new("matrix_scalar", "Matrix<3, 3, Length>", "5kg").assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Scalar[kg]' but param 'm' requires type 'Matrix3x3<Scalar[m]>'",
+    )]);
+    Probe::new("tensor0_scalar", "Tensor<0, 3, Length>", "5m").assert_verdict(SILENT);
+}
+
+/// A rank-0 tensor is one scalar slot, so its quantity conflict carries the literal hint
+/// a dimensioned `Scalar` slot's rejection carries, and only at a dimensioned quantity.
+#[test]
+fn rank0_tensor_quantity_conflict_carries_the_scalar_slot_literal_hint() {
+    Probe::new("tensor0_other_dimension", "Tensor<0, 3, Length>", "5kg")
+        .assert_verdict_at_every_site(&[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Scalar[kg]' but param 'm' requires quantity \
+             'Scalar[m]' (the compared shape 'Scalar[kg]' is otherwise accepted at \
+             'Tensor0x3<Scalar[m]>'; only the quantity slot disagrees); pass a dimensioned \
+             Length literal such as `1m`",
+        )]);
+    Probe::new("tensor0_bare_number", "Tensor<0, 3, Length>", "5").assert_verdict_at_every_site(&[
+        (
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Int' but param 'm' requires quantity 'Scalar[m]' \
+             (the compared shape 'Int' is otherwise accepted at 'Tensor0x3<Scalar[m]>'; \
+             only the quantity slot disagrees); pass a dimensioned Length literal such as \
+             `1m`",
+        ),
+    ]);
+    Probe::new("tensor0_dimensionless", "Tensor<0, 3, Real>", "5kg").assert_verdict_at_every_site(
+        &[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Scalar[kg]' but param 'm' requires quantity 'Real' \
+             (the compared shape 'Scalar[kg]' is otherwise accepted at 'Tensor0x3<Real>'; \
+             only the quantity slot disagrees)",
+        )],
+    );
+}
+
+#[test]
+fn field_judges_typed_args_and_skips_real_domain() {
+    const FIELD: &str = "Field<Point3<Length>, Real>";
+    const POINT_FIELD_DEF: &str =
+        "field def pf : Point3<Length> -> Real { source = analytical { |p| 1.0 } }";
+    let field_probe = |name, param, decls, arg| Probe {
+        fn_slot: FnSlot::Value,
+        decls,
+        ..Probe::new(name, param, arg)
+    };
+    field_probe("field_lambda", FIELD, "", "|p| 1.0").assert_verdict(SILENT);
+    field_probe(
+        "field_def",
+        FIELD,
+        "field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }",
+        "scalar_field",
+    )
+    .assert_verdict(SILENT);
+    field_probe("field_point_def", FIELD, POINT_FIELD_DEF, "pf").assert_verdict(SILENT);
+    field_probe("field_typed_lambda", FIELD, "", "|p: Length| 1.0").assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Function(Scalar[m]) -> Real' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Real>'",
+    )]);
+    field_probe(
+        "field_length_def",
+        FIELD,
+        "field def lf : Length -> Real { source = analytical { |x| 1.0 } }",
+        "lf",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Field<Scalar[m], Real>' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Real>'",
+    )]);
+    field_probe(
+        "field_codomain",
+        "Field<Point3<Length>, Vector3<Length>>",
+        POINT_FIELD_DEF,
+        "pf",
+    )
+    .assert_verdict(&[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Field<Point3<Scalar[m]>, Real>' but param 'm' requires type \
+         'Field<Point3<Scalar[m]>, Vector3<Scalar[m]>>'",
+    )]);
+    field_probe("field_string", FIELD, "", "\"nope\"").assert_verdict(&[(
         DiagnosticCode::ArgTypeMismatch,
         "argument 'm' has type 'String' but param 'm' requires type \
          'Field<Point3<Scalar[m]>, Real>'",

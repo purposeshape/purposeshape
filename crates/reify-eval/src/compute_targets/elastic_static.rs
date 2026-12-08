@@ -92,14 +92,13 @@
 //! # Cache-hit contract (§3 + significance_filter.rs)
 //!
 //! `significance_filter::is_opted_in("solver::elastic_static")` returns `true`,
-//! registering this target in the v1 significance-filter allowlist
-//! (see `significance_filter::is_opted_in`).  However, the tolerance-based output
-//! significance filter (`significance_filter::significance_filter`) is **not yet
-//! wired** into the live cache path — it has no production caller.  Wiring it
-//! (the P3.3 freshness-walk hook that would invoke `significance_filter` via
-//! `Engine::active_tolerance_for`) is deferred to task 3382.  Until then the
-//! in-memory cache-hit signal relies solely on the EXACT-hash §8-η Final-gate,
-//! not on tolerance equivalence.
+//! registering this target in the v1 significance-filter allowlist.  Task 3427
+//! wired the filter into `run_compute_dispatch`'s Completed arm
+//! (`Engine::output_significance_outcome`, `engine_compute.rs`): when
+//! `Engine::active_tolerance_for` gives the output's entity a tolerance and the
+//! new result is within it of the cached one, the cached value is written back
+//! unchanged and downstream cells are not invalidated.  With no active
+//! tolerance the filter is a no-op.
 //!
 //! **Cache-hit mechanism (§8-η / §3 Final-gate):** the `evaluate_let_bindings`
 //! loop in `engine_eval.rs` carries a pre-dispatch Final-gate (see the
@@ -113,18 +112,21 @@
 //! The integration test `e2e_cantilever_second_eval_hits_cache` (step-9) verifies
 //! this contract: `DISPATCH_COUNT` must equal 1 after two sequential `engine.eval()`
 //! calls on the same module — the gate is the §8-η Final-gate in `engine_eval.rs`,
-//! not the significance filter (which is not yet wired).
+//! not the significance filter (which runs only after a dispatch completes).
 //!
 //! # Placement rationale
 //!
 //! See `compute_targets/mod.rs` for why this lives in `reify-eval` rather
 //! than `reify-stdlib` (the PRD §8-η preferred location).
 //!
-//! # StructureTypeId sentinel
+//! # Result construction
 //!
-//! The trampoline signature carries no `StructureRegistry` access. The returned
-//! `ElasticResult` StructureInstance uses `StructureTypeId(u32::MAX)` as a
-//! synthetic sentinel.
+//! Both arms build the returned `ElasticResult` through
+//! `compute_targets/elastic_result.rs`'s `build_elastic_result`, which mints it
+//! registry-free (the trampoline signature carries no `StructureRegistry`
+//! access). The persistent cache's bridge (`persisted_elastic_result` /
+//! `elastic_result_parts_from_persisted`) converts its parts to and from the
+//! cache record.
 //! # Field-population contract (task 4084/α)
 //!
 //! The returned `ElasticResult` StructureInstance populates the following fields:
@@ -197,17 +199,18 @@ use std::sync::atomic::AtomicBool;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, SourceSpan};
 use reify_ir::{
     ElementOrderTag, FieldSourceKind, GeometryHandleId, InterpolationKind, OpaqueState,
-    PersistentMap, SampledField, SampledGridKind, StructureInstanceData, StructureTypeId, Value,
+    PersistentMap, SampledField, SampledGridKind, StructureInstanceData, Value,
     VolumeMesh,
 };
 
+use super::elastic_result::{AposterioriParts, ElasticResultParts, build_elastic_result};
 use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
 use reify_solver_elastic::{
-    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, BudgetReason,
-    CgIterationControl, CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus,
-    DORFLER_THETA, DirichletBc, DiscreteCellField, ElementOrder, FaceOrder, GradientElement,
-    GridSpec, IsotropicElastic, OrthotropicMaterial, RefinementBudget, ScalarElement,
-    StressElement, TransverseIsotropicMaterial, apply_body_force, apply_dirichlet_row_elimination,
+    AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, CgIterationControl,
+    CgSolverOptions, CgWarmState, ConstantField, ConvergenceStatus, DORFLER_THETA, DirichletBc,
+    DiscreteCellField, ElementOrder, FaceOrder, GradientElement, GridSpec, IsotropicElastic,
+    OrthotropicMaterial, RefinementBudget, ScalarElement, StressElement,
+    TransverseIsotropicMaterial, apply_body_force, apply_dirichlet_row_elimination,
     apply_patch_resultant, apply_traction_load, assemble_global_stiffness, compute_zz_indicator,
     curl_from_gradient, element_gradient_p1, element_stiffness, element_stiffness_p1_with_field,
     element_stress_p1, free_faces_within, recover_nodal_gradient_p1, recover_nodal_scalar_p1,
@@ -228,13 +231,13 @@ use super::shell_solve::{
 };
 
 // Task 2929: FEA diagnostic mapping glue.
-use super::fea_diagnostics::fea_diagnostic_to_core;
-use super::fea_loads::material_density;
+use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::stdlib_inputs::{
-    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, ElasticOptions,
-    ExecutionParams, GravitySpec, InputDecodeError, LoadSpec, PointLoadSpec, PressureDirection,
-    PressureLoadSpec, ShellRouteParams, SupportSpec, Target, decode_loads, decode_supports,
-    read_component, read_positional, required_field, support_structure_name,
+    AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
+    ExecutionParams, GravitySpec, InputDecodeError, LoadPath, LoadSpec, PointLoadSpec,
+    PressureDirection, PressureLoadSpec, ShellRouteParams, SupportSpec, Target, decode_loads,
+    decode_supports, material_density, read_component, read_positional, required_field,
+    structure_fields, support_structure_name,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -538,8 +541,8 @@ pub fn solve_elastic_static_trampoline(
     // copy-paste mistake.
     //
     // Scope: this gates value_inputs[0..=5] — material, the three lengths,
-    // loads (`decode_loads`: a missing or malformed field, or a TractionLoad /
-    // BodyForce, is a coded Failed) and supports (`decode_supports`: an unknown support kind, a
+    // loads (`decode_loads`: a missing or malformed field, or a load kind the
+    // solve does not honour, is a coded Failed) and supports (`decode_supports`: an unknown support kind, a
     // missing or malformed target is a coded Failed, PRD
     // `trampoline-decode-and-result-build.md` D1; an Undef target is a
     // support the cantilever does not realize, reported by the
@@ -582,15 +585,48 @@ pub fn solve_elastic_static_trampoline(
     //   PressureLoad — magnitude on a box face (x_min … z_max) → a
     //                  PressureSpec, assembled via apply_traction_load into
     //                  the same f vector. A face the box lacks is not applied
-    //                  and carries a FeaPressureFaceUnresolved Warning.
-    //   Gravity      — ρ · magnitude · direction → body_force.
+    //                  and carries a FeaPressureFaceUnresolved Warning. On a
+    //                  realized mesh the decoder refuses a PressureLoad
+    //                  (`LoadPath::ElasticRealized`; its owner is named in
+    //                  `stdlib_inputs::loads`), so that solve never receives one.
+    //   Gravity      — ρ · magnitude · direction → body_force, ρ the
+    //                  material's `density`, required only when a Gravity
+    //                  load needs it (a present one is checked on every
+    //                  solve). A heterogeneous material has no uniform ρ:
+    //                  its Gravity loads apply no body force, and the
+    //                  advisory below says so.
     //
     // All three compose: a scene may mix them in the same LoadCase.
-    let density = gate_or_fail!(
-        material_density(&value_inputs[0])
-            .map_err(|r| InputDecodeError::refused("ElasticMaterial", r))
-    );
-    let loads: &[LoadSpec] = &gate_or_fail!(decode_loads(&value_inputs[4]));
+    // The realized tet mesh, and the handle that carries it, are selected
+    // here so the decode knows which path it reads the loads for (task
+    // 4091/4092): the per-node boundary used for selector-resolved BCs rides
+    // on the SAME handle whose VolumeMesh drives the solve, so its node
+    // indices line up. See (6a) for how the solve consumes them.
+    let (realized_handle, provided_mesh) =
+        match realized_solver_mesh_with_handle(realization_inputs) {
+            Some((h, mesh)) => (Some(h), Some(mesh)),
+            None => (None, None),
+        };
+    let load_path = if provided_mesh.is_some() {
+        LoadPath::ElasticRealized
+    } else {
+        LoadPath::ElasticBox
+    };
+    let loads: &[LoadSpec] = &gate_or_fail!(decode_loads(&value_inputs[4], load_path)).loads;
+    let has_gravity = loads
+        .iter()
+        .any(|load| matches!(load, LoadSpec::Gravity(_)));
+    let heterogeneous = matches!(model, MaterialModel::Heterogeneous(_));
+    let density = if heterogeneous {
+        None
+    } else {
+        let need = if has_gravity {
+            DensityNeed::Required
+        } else {
+            DensityNeed::CheckedIfPresent
+        };
+        gate_or_fail!(homogeneous_density(&value_inputs[0], need))
+    };
     let ExtractedLoads {
         tip_force,
         pressures,
@@ -696,7 +732,7 @@ pub fn solve_elastic_static_trampoline(
     if supports.is_empty() {
         let failure = FeaFailure::UnderConstrained { support_count: 0 };
         route_diagnostics.push(fea_diagnostic_to_core(&failure, None));
-        if let Some(detail) = failure.structured_detail() {
+        if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
     } else if !any_support_targets(supports, SYNTHETIC_CLAMP_FACE) {
@@ -707,21 +743,18 @@ pub fn solve_elastic_static_trampoline(
 
     // Heterogeneous-material + Gravity advisory (task ε/#4757).
     //
-    // `material_density` returns 0.0 for any non-StructureInstance material value,
-    // so a Gravity load combined with an AsPrintedZones field silently produces
-    // zero body-force (ρ=0 ⟹ ρ·g·V=0 for every element).  Emit a visible Warning
-    // so the caller is not surprised by the zero body-force.
-    // Per-zone density averaging is a natural extension deferred to a future task.
-    if matches!(&value_inputs[0], Value::Field { source: FieldSourceKind::AsPrintedZones, .. }) {
-        let has_gravity = loads.iter().any(|load| matches!(load, LoadSpec::Gravity(_)));
-        if has_gravity {
-            route_diagnostics.push(Diagnostic::warning(
-                "Gravity load with heterogeneous AsPrintedZones material: per-zone \
-                 density is not yet supported; body force is computed as zero (gravity \
-                 is silently ignored). Use a point or pressure load instead, or supply \
-                 a representative scalar density via a homogeneous material wrapper."
-            ));
-        }
+    // A heterogeneous material has no uniform density, so step (3) reads none
+    // and its Gravity loads apply no body force. Emit a visible Warning so the
+    // caller is not surprised by the missing body force. Applying Gravity from
+    // the per-zone density is owned by #11171.
+    if heterogeneous && has_gravity {
+        route_diagnostics.push(Diagnostic::warning(format!(
+            "Gravity load with heterogeneous AsPrintedZones material: per-zone \
+             density is not yet supported; body force is computed as zero (gravity \
+             is silently ignored). Use a point or pressure load instead, or supply \
+             a representative scalar density via a homogeneous material wrapper. \
+             Honouring it is owned by #{HETEROGENEOUS_GRAVITY_OWNER}."
+        )));
     }
 
     // Thin-body advisory: aspect ratio > threshold (~10), tet/solid route only.
@@ -872,50 +905,23 @@ pub fn solve_elastic_static_trampoline(
         // helper; the tet path keeps using its `None`→Undef arm untouched.
         let shell_channels = shell_channels_to_value(&Some(channels), &mid_field);
 
-        let fields: PersistentMap<String, Value> = [
-            // Per-element shell displacement resampling is out of scope (task θ);
-            // Undef is the accepted sentinel against the Field-typed DSL param.
-            ("displacement".to_string(), Value::Undef),
-            ("stress".to_string(), mid_field),
-            // Per-element local→global frames are carried inside
-            // `ShellChannels.frame` for the GUI populator (task θ); the top-level
-            // `frame` field stays Undef.
-            ("frame".to_string(), Value::Undef),
-            ("shell_channels".to_string(), shell_channels),
-            // Derivative channels (divergence, gradient, curl) are out of scope
-            // for the shell path (PRD §7). Undef = honest-absence sentinel,
-            // consistent with the tet convention for frame/shell_channels.
-            ("divergence".to_string(), Value::Undef),
-            // task 4565/β: gradient and curl are tet-only derivative channels;
-            // ruling #6164 adds `rotation` (= curl/2) to that tet-only set, and
-            // task #6183 adds `shear_angles` (projected from gradient).
-            ("gradient".to_string(), Value::Undef),
-            ("curl".to_string(), Value::Undef),
-            ("rotation".to_string(), Value::Undef),
-            ("shear_angles".to_string(), Value::Undef),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: max_von_mises,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(converged)),
-            ("iterations".to_string(), Value::Int(iterations as i64)),
-            // Shells run their own cold CG (warm-state caching is tet-only in v0.4).
-            ("warm_started".to_string(), Value::Bool(false)),
-        ]
-        .into_iter()
-        // task 2998: trivial non-adaptive a-posteriori fields (Converged{0.0}, none, none).
-        .chain(aposteriori_nonadaptive_default_fields())
-        .collect();
-
-        let result = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields,
-        }));
+        // A single-shot cold solve (shells run their own cold CG; warm-state
+        // caching is tet-only in v0.4). Per-element shell displacement
+        // resampling is out of scope (task θ), and the derivative channels
+        // (divergence, gradient, curl, rotation, shear_angles) are tet-only
+        // (PRD §7), so those stay the honest Undef. Per-element local→global
+        // frames ride in `ShellChannels.frame` for the GUI populator (task θ);
+        // the top-level `frame` stays Undef.
+        let result = build_elastic_result(&ElasticResultParts {
+            shell_channels,
+            ..ElasticResultParts::single_shot(
+                Value::Undef,
+                mid_field,
+                max_von_mises,
+                converged,
+                iterations,
+            )
+        });
 
         // One-shot shell solve: the shell kernel runs its own cold CG, so no
         // `CgWarmState` is donated back (warm-state caching is tet-only in v0.4).
@@ -999,20 +1005,14 @@ pub fn solve_elastic_static_trampoline(
     // or a P2 / malformed mesh) — honest degradation that falls back to the
     // synthetic box, numerically identical to the pre-4091 solver (the §7a grid
     // bounds equal the scalar dims to within floating-point round-off, not
-    // necessarily bit-for-bit; realization-read-api §3.2-5). Today the `.ri`
-    // `solve_elastic_static` signature has no geometry
-    // arg, so `realization_inputs` is empty in production and `provided_mesh`
-    // is always `None`; the consumption seam composes once a body arg is wired
-    // downstream (2930 / P2=4092). The hand-built-handle contract is pinned by
-    // the in-crate `#[cfg(test)]` tests.
-    // task 4091/4092: select the realized tet mesh AND the handle that carries it
-    // — the per-node boundary used for selector-resolved BCs rides on the SAME
-    // handle whose VolumeMesh drives the solve, so its node indices line up.
-    let (realized_handle, provided_mesh) =
-        match realized_solver_mesh_with_handle(realization_inputs) {
-            Some((h, mesh)) => (Some(h), Some(mesh)),
-            None => (None, None),
-        };
+    // necessarily bit-for-bit; realization-read-api §3.2-5). The `body : Solid`
+    // overload of `solve_elastic_static` (stdlib/solver_elastic.ri, #4870)
+    // delivers the realized body's VolumeMesh here, pinned end to end by
+    // tests/solve_elastic_static_body_e2e.rs; the scalar-dims overloads still
+    // arrive with an empty slice and take the synthetic-box fallback. The
+    // hand-built-handle contract is pinned by the in-crate `#[cfg(test)]`
+    // tests. `realized_handle` / `provided_mesh` were selected at (3), before
+    // the loads were decoded for their path.
 
     // task 4092: map each Load/Support `target` (already-resolved face handles)
     // onto the realized boundary → clamp/load node sets that supersede the
@@ -1077,7 +1077,7 @@ pub fn solve_elastic_static_trampoline(
 
     // ── (7) Build ElasticResult StructureInstance ────────────────────────────
     //
-    // StructureTypeId(u32::MAX) is a synthetic sentinel for this slice.
+    // Built by `build_elastic_result` (compute_targets/elastic_result.rs).
     //   - displacement / stress: Regular3D Sampled Value::Field (task 4084/α).
     //   - frame:         Undef — tet stress is in the global Cartesian frame;
     //                    no per-element local frame exists for solid elements.
@@ -1184,14 +1184,8 @@ pub fn solve_elastic_static_trampoline(
     //     it is what makes the loop's per-iteration output bit-stable.
     //  3. `max_dofs` bounds whether a FURTHER refine happens, not how large a
     //     single remesh may grow the mesh — `run_adaptive_refinement` evaluates
-    //     it only after `solve_and_estimate` returns. A sliver element yields a
-    //     near-zero `(6V)^(1/3)` characteristic size that `dorfler_size_hints`
-    //     halves again, and the resulting mesh is fully solved before the cap
-    //     can fire. Clamping the per-element hints to a floor derived from the
-    //     mesh's own size distribution would fix this, but it changes the
-    //     meaning of the size field handed to gmsh and would need its own RED
-    //     test against a real sliver mesh; deliberately NOT done as a
-    //     drive-by amendment.
+    //     it only after `solve_and_estimate` returns, so whatever mesh one
+    //     remesh produces is fully solved before the cap can fire.
     //  4. Each refine is a FULL remesh from the extracted boundary surface,
     //     not an incremental subdivision — a property of the landed
     //     `reify-solver-elastic` primitive, surfaced to callers in the lane's
@@ -1205,7 +1199,7 @@ pub fn solve_elastic_static_trampoline(
     // solve is interruptible at CG granularity (the gmsh remesh itself is an
     // FFI call and is not).
     let adaptive_request = options.map(|options| options.adaptive);
-    let (aposteriori_fields, refined_solve): ([(String, Value); 3], Option<CantileverFeaSolve>) =
+    let (aposteriori, refined_solve): (AposterioriParts, Option<CantileverFeaSolve>) =
         if let Some(adaptive_params) = adaptive_request
             && adaptive_params.adaptive
             && let MaterialModel::Isotropic(iso) = &model
@@ -1465,7 +1459,11 @@ pub fn solve_elastic_static_trampoline(
                 }
             };
             (
-                aposteriori_adaptive_fields(&status, global_relative_energy_error, error_indicator),
+                AposterioriParts {
+                    convergence_status: status,
+                    error_indicator: Some(error_indicator),
+                    global_relative_energy_error: Some(global_relative_energy_error),
+                },
                 refined_solve,
             )
         } else if adaptive_request.is_some_and(|params| params.adaptive) {
@@ -1493,7 +1491,7 @@ pub fn solve_elastic_static_trampoline(
                 );
             }
             route_diagnostics.push(Diagnostic::warning(material_warning));
-            (aposteriori_nonadaptive_default_fields(), None)
+            (AposterioriParts::single_shot(), None)
         } else {
             // Silent-no-op guard (step-17/18, RATIFIED requirement): a
             // budget knob set to a non-default value without `adaptive:
@@ -1509,7 +1507,7 @@ pub fn solve_elastic_static_trampoline(
                      adaptive: true to enable the a-posteriori refinement loop",
                 ));
             }
-            (aposteriori_nonadaptive_default_fields(), None)
+            (AposterioriParts::single_shot(), None)
         };
 
     // ── (7b) Resample the REPORTED solve onto the seed grid ──────────────────
@@ -1528,58 +1526,30 @@ pub fn solve_elastic_static_trampoline(
         shear_angles,
     } = sampled_result_channels(reported, &grid);
 
-    let fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), displacement),
-        ("stress".to_string(), stress),
-        ("frame".to_string(), Value::Undef),
-        // task #4067 (PRD S1 / DR-3 / I-3): tet/solid results always emit
-        // shell_channels=Undef (through-thickness data is undefined for solid
-        // elements). The shell path emits a real ShellStress via
-        // shell_channels_to_value(Some(_), mid) in the §3b early return (task 3594/δ).
-        ("shell_channels".to_string(), Value::Undef),
-        // task 4564/α: divergence = tr(ε) = volumetric strain, Sampled Field.
-        // Shell path emits Undef (PRD §7: derivative channels out of scope for shells).
-        ("divergence".to_string(), divergence),
-        // task 4565/β: displacement-gradient ∇u and curl ∇×u, both dimensionless.
-        // Shell path emits Undef (PRD §7).
-        ("gradient".to_string(), gradient),
-        ("curl".to_string(), curl),
-        // ruling #6164: rotation = ∇×u / 2, the designated crossing where the
-        // radian enters (Vector3<Angle>). Derived from the curl SampledField at
-        // wrap time and stored nowhere. Shell path emits Undef (PRD §7).
-        ("rotation".to_string(), rotation),
-        // task #6183: Voigt engineering shears (Vector3<Angle>), derived from
-        // the gradient SampledField the same way. Shell path emits Undef.
-        ("shear_angles".to_string(), shear_angles),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: reported.max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(reported.converged)),
-        (
-            "iterations".to_string(),
-            Value::Int(reported.iterations as i64),
-        ),
-        (
-            "warm_started".to_string(),
-            Value::Bool(reported.warm_started),
-        ),
-    ]
-    .into_iter()
-    // task 2998/4902: trivial non-adaptive defaults OR the real adaptive-loop
-    // outcome, selected above.
-    .chain(aposteriori_fields)
-    .collect();
-
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields,
-    }));
+    // Tet/solid results carry no through-thickness data (task #4067, PRD S1 /
+    // DR-3 / I-3) and no per-element frame: stress is already global
+    // Cartesian. `rotation` (ruling #6164) and `shear_angles` (task #6183) are
+    // derived from the curl and gradient SampledFields at wrap time and stored
+    // nowhere.
+    let result = build_elastic_result(&ElasticResultParts {
+        displacement,
+        stress,
+        divergence,
+        gradient,
+        curl,
+        rotation,
+        shear_angles,
+        frame: Value::Undef,
+        shell_channels: Value::Undef,
+        max_von_mises: reported.max_von_mises,
+        converged: reported.converged,
+        iterations: u32::try_from(reported.iterations)
+            .expect("solve_cantilever_fea caps CG at SOLVER_MAX_ITER iterations"),
+        warm_started: reported.warm_started,
+        // task 2998/4902: trivial non-adaptive defaults OR the real
+        // adaptive-loop outcome, selected above.
+        aposteriori,
+    });
 
     // ── (8) Return ComputeOutcome::Completed ─────────────────────────────────
     //
@@ -1720,7 +1690,7 @@ fn sampled_result_channels(solve: &CantileverFeaSolve, grid: &GridSpec) -> Sampl
 
 /// task 4910: `solve`'s Pa-valued Z-Z stress error (one entry per tet, in
 /// `tet_connectivity` order), resampled onto `grid` and wrapped as the
-/// `Option<Field>` the `error_indicator` channel carries. Resampled onto the
+/// `Field` the `error_indicator` channel carries. Resampled onto the
 /// SAME grid as the other channels, so the result bundle stays
 /// grid-consistent (grids_equal invariant).
 fn error_indicator_field(
@@ -1754,9 +1724,7 @@ fn error_indicator_field(
         "error_indicator",
         1e-9,
     );
-    Value::Option(Some(Box::new(super::sampled_error_indicator_field(
-        error_indicator_sf,
-    ))))
+    super::sampled_error_indicator_field(error_indicator_sf)
 }
 
 // ── Realized-VolumeMesh consumption (task 4091) ───────────────────────────────
@@ -2199,12 +2167,10 @@ pub fn shell_channels_to_value(channels: &Option<ShellChannels>, mid_stress: &Va
     .into_iter()
     .collect();
 
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ShellStress".to_string(),
-        version: 1,
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "ShellStress",
         fields,
-    }))
+    )))
 }
 
 /// Build a `Value::Field { source: Sampled }` carrying `data`, cloning the grid
@@ -2277,238 +2243,165 @@ fn build_channel_field(template: &Value, data: Vec<f64>, name: &str) -> Value {
     }
 }
 
-// ── Value <-> ElasticResult bridge ───────────────────────────────────────────
+// ── Persistent-cache bridge ──────────────────────────────────────────────────
 //
-// `elastic_result_from_value` and `value_from_elastic_result` are the read-side
-// and write-side of the persistent-cache bridge for the elastic-static trampoline.
+// `persisted_elastic_result` and `elastic_result_parts_from_persisted` convert
+// between an `ElasticResult`'s parts (compute_targets/elastic_result.rs) and the
+// persistent cache's record. `compute_persist` decodes a trampoline output with
+// `elastic_result_from_value` before persisting it, and rebuilds a replayed one
+// with `build_elastic_result`.
 //
-// **Hash-identity contract**: for any `Value` produced by
-// `solve_elastic_static_trampoline`,
-//   `value_from_elastic_result(&elastic_result_from_value(v).unwrap()).content_hash()
-//    == v.content_hash()`
-// Pinned by `elastic_result_value_bridge_tet_path_round_trips_hash_identically`
-// and `elastic_result_value_bridge_shell_path_round_trips_hash_identically`.
-//
-// Called by `compute_persist::persistent_write` (write-side) and
-// `compute_persist::persistent_lookup` (read-side) after step-6/step-8 wire
-// them into `run_compute_dispatch`.
+// **Hash-identity contract**: for any `Value` `v` produced by
+// `solve_elastic_static_trampoline` whose `warm_started` is false, with
+// `p = elastic_result_from_value(v)`,
+//   `build_elastic_result(&elastic_result_parts_from_persisted(&persisted_elastic_result(&p)))
+//    .content_hash() == v.content_hash()`
+// Pinned by the `elastic_result_value_bridge_{tet,shell,adaptive}_path_round_trips_hash_identically`
+// tests. A warm-started output replays with `warm_started` false (D3), so its
+// replay hashes differently: `elastic_result_parts_from_persisted_reports_a_cold_start`.
 
-/// Extract a persistent-cache [`ElasticResult`] from an `ElasticResult`-typed
-/// `Value::StructureInstance`.
-///
-/// Returns `None` for any `Value` that is not a
-/// `StructureInstance("ElasticResult")`, or for any variant that is not
-/// `Value::StructureInstance`.
+/// The raw `f64` data of a Sampled `Value::Field`; empty for any other value.
+fn sampled_field_data(field: &Value) -> Vec<f64> {
+    sampled_field_of(field).map_or_else(Vec::new, |sf| sf.data.clone())
+}
+
+/// The `SampledField` behind a Sampled `Value::Field`.
+fn sampled_field_of(field: &Value) -> Option<&SampledField> {
+    if let Value::Field {
+        source: FieldSourceKind::Sampled,
+        lambda,
+        ..
+    } = field
+        && let Value::SampledField(sf) = lambda.as_ref()
+    {
+        return Some(sf);
+    }
+    None
+}
+
+/// The persistent-cache [`ElasticResult`] record of `parts`.
 ///
 /// # Extraction rules
 ///
-/// | Value field       | Source in `Value`                              | Default on miss |
+/// | Record field      | Source in `parts`                              | When absent     |
 /// |-------------------|------------------------------------------------|-----------------|
-/// | displacement      | `fields["displacement"]` Sampled `.data`       | `Vec::new()`    |
-/// | stress            | `fields["stress"]`       Sampled `.data`       | `Vec::new()`    |
-/// | divergence        | `fields["divergence"]`   Sampled `.data`       | `Vec::new()`    |
-/// | gradient          | `fields["gradient"]`     Sampled `.data`       | `Vec::new()`    |
-/// | curl              | `fields["curl"]`         Sampled `.data`       | `Vec::new()`    |
-/// | grid spec         | first non-Undef Sampled field's metadata       | zeros           |
-/// | max_von_mises     | `fields["max_von_mises"]` Scalar.si_value      | `0.0`           |
-/// | converged         | `fields["converged"]` Bool                     | `false`         |
-/// | iterations        | `fields["iterations"]` Int (cast to u32)       | `0`             |
-/// | shell_channels    | `fields["shell_channels"]` ShellStress fields  | `None`          |
-/// | solve_time_ms     | (not stored in Value)                          | `0`             |
+/// | displacement      | `displacement` Sampled `.data`                 | `Vec::new()`    |
+/// | stress            | `stress`       Sampled `.data`                 | `Vec::new()`    |
+/// | divergence        | `divergence`   Sampled `.data`                 | `Vec::new()`    |
+/// | gradient          | `gradient`     Sampled `.data`                 | `Vec::new()`    |
+/// | curl              | `curl`         Sampled `.data`                 | `Vec::new()`    |
+/// | grid spec         | first 3D Sampled field's metadata              | zeros           |
+/// | max_von_mises     | `max_von_mises`                                | —               |
+/// | converged         | `converged`                                    | —               |
+/// | iterations        | `iterations`                                   | —               |
+/// | shell_channels    | `shell_channels` ShellStress fields            | `None`          |
+/// | solve_time_ms     | (not in the parts)                             | `0`             |
 /// | aposteriori       | see below (task #4942)                         | `None`          |
 ///
 /// `rotation` and `shear_angles` have no row: they are derived from the `curl`
-/// and `gradient` slabs at wrap time, so this direction needs no arm for them
-/// (see `rotation_sf_from_curl`).
+/// and `gradient` slabs at wrap time (see `rotation_sf_from_curl`). `frame`
+/// (always `Value::Undef` in production) and `warm_started` (solve telemetry,
+/// D3) are not stored. `shell_channels.frame` is not carried by the
+/// `ShellStress` `Value`, so it is stored as `Vec::new()`.
 ///
-/// `frame` (always `Value::Undef` in production) is intentionally ignored.
-/// `shell_channels.frame` is not stored in the `ShellStress` `Value`, so it
-/// is set to `Vec::new()` on extraction; `value_from_elastic_result` does not
-/// read it back.
+/// # A-posteriori compression (task #4942)
 ///
-/// # A-posteriori extraction (task #4942)
-///
-/// `convergence_status` / `error_indicator` / `global_relative_energy_error`
-/// are read via [`value_to_convergence_status`] and the `error_indicator`
-/// stride-1 slab is extracted the same way as the other Sampled fields
-/// (an empty slab is treated as absent). The triple collapses to
-/// `aposteriori: None` iff it is EXACTLY the non-adaptive default
-/// (`Converged { final_indicator: 0.0 }` + `error_indicator: None` +
-/// `global_relative_energy_error: None`) — see
-/// [`aposteriori_nonadaptive_default_fields`] — so non-adaptive Values keep
-/// round-tripping to `aposteriori: None` and reconstruct to the identical
-/// default fields.
-pub(crate) fn elastic_result_from_value(v: &Value) -> Option<ElasticResult> {
-    // Only handle ElasticResult StructureInstances.
-    let data = match v {
-        Value::StructureInstance(data) if data.type_name == "ElasticResult" => data,
-        _ => return None,
-    };
-    let fields = &data.fields;
-
-    // Helper: extract the raw f64 data Vec from a Sampled Value::Field.
-    let extract_field_data = |field_val: &Value| -> Vec<f64> {
-        if let Value::Field {
-            source: FieldSourceKind::Sampled,
-            lambda,
-            ..
-        } = field_val
-            && let Value::SampledField(sf) = lambda.as_ref()
-        {
-            return sf.data.clone();
-        }
-        Vec::new()
-    };
-
-    let disp_val = fields.get("displacement").unwrap_or(&Value::Undef);
-    let stress_val = fields.get("stress").unwrap_or(&Value::Undef);
-    let div_val = fields.get("divergence").unwrap_or(&Value::Undef);
-    let grad_val = fields.get("gradient").unwrap_or(&Value::Undef);
-    let curl_val = fields.get("curl").unwrap_or(&Value::Undef);
-
-    let displacement = extract_field_data(disp_val);
-    let stress = extract_field_data(stress_val);
-    let divergence = extract_field_data(div_val);
-    let gradient = extract_field_data(grad_val);
-    let curl = extract_field_data(curl_val);
-
-    // Extract grid spec from the first non-Undef Sampled field.
+/// The `error_indicator` stride-1 slab is extracted like the other Sampled
+/// fields (an empty slab is treated as absent). The triple collapses to
+/// `aposteriori: None` iff it is EXACTLY [`AposterioriParts::single_shot`], so
+/// non-adaptive results keep persisting as `aposteriori: None` and rehydrate to
+/// the identical default.
+pub(crate) fn persisted_elastic_result(parts: &ElasticResultParts) -> ElasticResult {
     // Tet path: displacement has data; shell path: stress has data.
-    // Inline to avoid closure-returning-reference lifetime issues.
-    let (grid_bounds_min, grid_bounds_max, grid_counts) = {
-        fn sampled_field_from_val(v: &Value) -> Option<&SampledField> {
-            if let Value::Field { source: FieldSourceKind::Sampled, lambda, .. } = v
-                && let Value::SampledField(sf) = lambda.as_ref()
-            {
-                return Some(sf);
-            }
-            None
+    let (grid_bounds_min, grid_bounds_max, grid_counts) = match sampled_field_of(
+        &parts.displacement,
+    )
+    .or_else(|| sampled_field_of(&parts.stress))
+    {
+        Some(sf) if sf.bounds_min.len() >= 3 && sf.bounds_max.len() >= 3 && sf.axis_grids.len() >= 3 => {
+            let bounds_min = [sf.bounds_min[0], sf.bounds_min[1], sf.bounds_min[2]];
+            let bounds_max = [sf.bounds_max[0], sf.bounds_max[1], sf.bounds_max[2]];
+            // axis_grids[i] has counts[i]+1 entries (linspace_inclusive is inclusive).
+            let counts = [
+                sf.axis_grids[0].len().saturating_sub(1) as u64,
+                sf.axis_grids[1].len().saturating_sub(1) as u64,
+                sf.axis_grids[2].len().saturating_sub(1) as u64,
+            ];
+            (bounds_min, bounds_max, counts)
         }
-        let sf_opt = sampled_field_from_val(disp_val)
-            .or_else(|| sampled_field_from_val(stress_val));
-        match sf_opt {
-            Some(sf)
-                if sf.bounds_min.len() >= 3
-                    && sf.bounds_max.len() >= 3
-                    && sf.axis_grids.len() >= 3 =>
-            {
-                let bounds_min = [sf.bounds_min[0], sf.bounds_min[1], sf.bounds_min[2]];
-                let bounds_max = [sf.bounds_max[0], sf.bounds_max[1], sf.bounds_max[2]];
-                // axis_grids[i] has counts[i]+1 entries (linspace_inclusive is inclusive).
-                let counts = [
-                    sf.axis_grids[0].len().saturating_sub(1) as u64,
-                    sf.axis_grids[1].len().saturating_sub(1) as u64,
-                    sf.axis_grids[2].len().saturating_sub(1) as u64,
-                ];
-                (bounds_min, bounds_max, counts)
-            }
-            _ => ([0.0_f64; 3], [0.0_f64; 3], [0_u64; 3]),
-        }
+        _ => ([0.0_f64; 3], [0.0_f64; 3], [0_u64; 3]),
     };
 
-    // Extract scalar/bool/int fields.
-    let max_von_mises = match fields.get("max_von_mises") {
-        Some(Value::Scalar { si_value, .. }) => *si_value,
-        _ => 0.0_f64,
-    };
-    let converged = match fields.get("converged") {
-        Some(Value::Bool(b)) => *b,
-        _ => false,
-    };
-    let iterations: u32 = match fields.get("iterations") {
-        Some(Value::Int(n)) => (*n).try_into().unwrap_or(0_u32),
-        _ => 0_u32,
-    };
-
-    // Extract shell_channels: Undef → None; ShellStress → Some(ShellChannels).
-    // frame is NOT stored in the ShellStress Value — set to Vec::new().
-    let shell_channels = match fields.get("shell_channels") {
-        Some(Value::StructureInstance(sc)) if sc.type_name == "ShellStress" => {
-            let top = extract_field_data(sc.fields.get("top").unwrap_or(&Value::Undef));
-            let bottom = extract_field_data(sc.fields.get("bottom").unwrap_or(&Value::Undef));
-            Some(ShellChannels { top, bottom, frame: Vec::new() })
+    // Undef → None; ShellStress → Some(ShellChannels) without its frame.
+    let shell_channels = match &parts.shell_channels {
+        Value::StructureInstance(sc) if sc.type_name == "ShellStress" => {
+            let layer = |name: &str| sc.fields.get(name).map_or_else(Vec::new, sampled_field_data);
+            Some(ShellChannels {
+                top: layer("top"),
+                bottom: layer("bottom"),
+                frame: Vec::new(),
+            })
         }
         _ => None,
     };
 
-    // Extract the a-posteriori estimate (task #4942): convergence_status,
-    // error_indicator, global_relative_energy_error. See the doc comment
-    // above for the None-collapse rule.
-    let convergence_status = fields
-        .get("convergence_status")
-        .and_then(value_to_convergence_status)
-        .unwrap_or(ConvergenceStatus::Converged { final_indicator: 0.0 });
-    let error_indicator: Option<Vec<f64>> = match fields.get("error_indicator") {
-        Some(Value::Option(inner)) => inner
-            .as_deref()
-            .map(extract_field_data)
-            .filter(|d| !d.is_empty()),
-        _ => None,
-    };
-    let global_relative_energy_error: Option<f64> =
-        match fields.get("global_relative_energy_error") {
-            Some(Value::Option(inner)) => match inner.as_deref() {
-                Some(Value::Real(g)) => Some(*g),
-                _ => None,
-            },
-            _ => None,
-        };
-    let is_nonadaptive_default = matches!(
-        convergence_status,
-        ConvergenceStatus::Converged { final_indicator } if final_indicator == 0.0
-    ) && error_indicator.is_none()
-        && global_relative_energy_error.is_none();
-    let aposteriori = if is_nonadaptive_default {
+    let aposteriori = if parts.aposteriori == AposterioriParts::single_shot() {
         None
     } else {
         Some(AposterioriEstimate {
-            convergence_status,
-            error_indicator,
-            global_relative_energy_error,
+            convergence_status: parts.aposteriori.convergence_status.clone(),
+            error_indicator: parts
+                .aposteriori
+                .error_indicator
+                .as_ref()
+                .map(sampled_field_data)
+                .filter(|slab| !slab.is_empty()),
+            global_relative_energy_error: parts.aposteriori.global_relative_energy_error,
         })
     };
 
-    Some(ElasticResult {
-        displacement,
-        stress,
-        max_von_mises,
-        converged,
-        iterations,
-        // solve_time_ms is not stored in the Value; set to 0.  compute_persist
-        // will overwrite this from the CacheEntryHeader at read time if needed.
+    ElasticResult {
+        displacement: sampled_field_data(&parts.displacement),
+        stress: sampled_field_data(&parts.stress),
+        max_von_mises: parts.max_von_mises,
+        converged: parts.converged,
+        iterations: parts.iterations,
+        // solve_time_ms is not in the parts; compute_persist overwrites it from
+        // the CacheEntryHeader at read time if needed.
         solve_time_ms: 0,
         shell_channels,
         grid_bounds_min,
         grid_bounds_max,
         grid_counts,
-        divergence,
-        gradient,
-        curl,
+        divergence: sampled_field_data(&parts.divergence),
+        gradient: sampled_field_data(&parts.gradient),
+        curl: sampled_field_data(&parts.curl),
         aposteriori,
-    })
+    }
 }
 
-/// Reconstruct an `ElasticResult`-typed `Value::StructureInstance` from a
-/// persistent-cache [`ElasticResult`].
-///
-/// This is the inverse of [`elastic_result_from_value`]: the produced `Value`
-/// must have the **same `content_hash()`** as the original trampoline output
-/// (hash-identity contract).
+/// The parts of the `ElasticResult` a persistent-cache record replays: the
+/// inverse of [`persisted_elastic_result`], so the rebuilt `Value` has the
+/// **same `content_hash()`** as the original trampoline output when that output
+/// was a cold start. A warm-started output replays with `warm_started` false
+/// (D3, last rule below), so its replay hashes differently.
 ///
 /// # Reconstruction rules
 ///
 /// - An empty data `Vec` (e.g. `displacement` on the shell path) produces
-///   `Value::Undef` for that field, matching the original trampoline output.
+///   `Value::Undef` for that channel, matching the original trampoline output.
 /// - Non-empty data produces a `Value::Field { Sampled }` built by
 ///   reconstructing the [`SampledField`] from the stored grid spec
 ///   (`grid_bounds_min/max/counts`) via the same `linspace_inclusive` + spacing
 ///   formula used by `resample_multi_nodal_to_grid`.
 /// - `shell_channels`: `None` → `Value::Undef`; `Some(_)` → `ShellStress`
 ///   `Value::StructureInstance` via [`shell_channels_to_value`].
-/// - `frame` is always emitted as `Value::Undef` (tet: global Cartesian frame
-///   needs no per-element rotation; shell: local-frame data rides in
-///   `ShellChannels.frame` which is not stored in the `ShellStress` Value).
-pub(crate) fn value_from_elastic_result(er: &ElasticResult) -> Value {
+/// - `frame` is always `Value::Undef` (tet: global Cartesian frame needs no
+///   per-element rotation; shell: local-frame data rides in
+///   `ShellChannels.frame`, which is not stored in the `ShellStress` Value).
+/// - `warm_started` is false: the cache does not store it, and a replay has no
+///   warm state to donate (D3).
+pub(crate) fn elastic_result_parts_from_persisted(er: &ElasticResult) -> ElasticResultParts {
     use reify_ir::sampled::linspace_inclusive;
 
     // Reconstruct axis grid for one axis given bounds and element-count.
@@ -2559,7 +2452,7 @@ pub(crate) fn value_from_elastic_result(er: &ElasticResult) -> Value {
     // assertion to fail (ch.top.len() == n_elem*9 ≠ 1).
     //
     // Neutral default for grid_counts == [0,0,0] is documented in
-    // `ElasticResult::from(PartialElasticResult)` and in the `elastic_result_from_value`
+    // `ElasticResult::from(PartialElasticResult)` and in the `persisted_elastic_result`
     // grid-spec extraction arm that falls through when the first non-Undef sampled
     // field is not a 3D grid (bounds_min.len() < 3).
     let is_shell_path = er.grid_counts == [0u64, 0u64, 0u64] && !er.stress.is_empty();
@@ -2615,115 +2508,39 @@ pub(crate) fn value_from_elastic_result(er: &ElasticResult) -> Value {
 
     // A-posteriori triple (task #4942): `None` -> the trivial non-adaptive
     // default (mirrors every pre-4942 cache entry and non-adaptive solve);
-    // `Some(est)` -> reconstruct the REAL triple. `error_indicator` is
-    // rebuilt via the SAME `build_sf` grid-reconstruction used by
-    // displacement/stress/divergence/gradient/curl, so it is bit-identical
-    // to what the live adaptive trampoline would have produced.
-    let aposteriori_fields: [(String, Value); 3] = match &er.aposteriori {
-        None => aposteriori_nonadaptive_default_fields(),
-        Some(est) => {
-            let error_indicator_value = match &est.error_indicator {
-                Some(slab) => match build_sf(slab.clone(), "error_indicator") {
-                    Some(sf) => Value::Option(Some(Box::new(super::sampled_error_indicator_field(sf)))),
-                    None => Value::Option(None),
-                },
-                None => Value::Option(None),
-            };
-            let global_error_value = match est.global_relative_energy_error {
-                Some(g) => Value::Option(Some(Box::new(Value::Real(g)))),
-                None => Value::Option(None),
-            };
-            [
-                (
-                    "convergence_status".to_string(),
-                    convergence_status_to_value(&est.convergence_status),
-                ),
-                ("error_indicator".to_string(), error_indicator_value),
-                ("global_relative_energy_error".to_string(), global_error_value),
-            ]
-        }
+    // `Some(est)` -> the REAL triple. `error_indicator` is rebuilt via the SAME
+    // `build_sf` grid-reconstruction used by displacement/stress/divergence/
+    // gradient/curl, so it is bit-identical to what the live adaptive
+    // trampoline would have produced.
+    let aposteriori = match &er.aposteriori {
+        None => AposterioriParts::single_shot(),
+        Some(est) => AposterioriParts {
+            convergence_status: est.convergence_status.clone(),
+            error_indicator: est
+                .error_indicator
+                .as_ref()
+                .and_then(|slab| build_sf(slab.clone(), "error_indicator"))
+                .map(super::sampled_error_indicator_field),
+            global_relative_energy_error: est.global_relative_energy_error,
+        },
     };
 
-    let fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), disp_field),
-        ("stress".to_string(), stress_field),
-        // frame is always Undef: tet results are in the global Cartesian frame
-        // (no per-element local→global needed); shell-path frame data is NOT
-        // stored in the ShellStress Value, and the shell_channels field below
-        // carries the ShellStress.mid/top/bottom channels instead.
-        ("frame".to_string(), Value::Undef),
-        ("shell_channels".to_string(), shell_channels_val),
-        ("divergence".to_string(), div_field),
-        ("gradient".to_string(), grad_field),
-        ("curl".to_string(), curl_field),
-        ("rotation".to_string(), rotation_field),
-        ("shear_angles".to_string(), shear_angles_field),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: er.max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(er.converged)),
-        ("iterations".to_string(), Value::Int(er.iterations as i64)),
-        // warm_started is NOT stored in reify_compute_contract::ElasticResult (by design — it is
-        // ephemeral metadata about the prior solve's warm-start decision, not part of the
-        // result content). When reconstructing from cache, emit Bool(false): the cache
-        // consumer has no warm-state to donate, so the distinction is moot. This preserves
-        // hash-identity for round-trip tests that call the trampoline with prior_cg=None
-        // (which also produces warm_started=false).
-        ("warm_started".to_string(), Value::Bool(false)),
-    ]
-    .into_iter()
-    // task 2998 / #4942: merge the a-posteriori fields (trivial non-adaptive
-    // default, or the real adaptive triple — see `aposteriori_fields` above)
-    // so the cache-reconstructed Value matches the construction-site Value
-    // field-for-field (round-trip hash-identity).
-    .chain(aposteriori_fields)
-    .collect();
-
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields,
-    }))
-}
-
-/// The three a-posteriori error-estimation fields for a NON-ADAPTIVE solve, as
-/// `(field-name, Value)` entries to merge into an `ElasticResult`
-/// `StructureInstance` fields map (task 2998).
-///
-/// A non-adaptive single-shot solve runs no refinement loop, so it reports the
-/// trivial `Converged { final_indicator: 0.0 }` status and `none` for both
-/// optional estimate fields — mirroring the `.ri` `ElasticResult` defaults
-/// (`stdlib/solver_elastic.ri`).
-///
-/// Merged at the two engine `ElasticResult` construction sites that never run
-/// an adaptive loop — tet and shell one-shot. Cache reconstruction
-/// (`value_from_elastic_result`) merges this same trivial triple ONLY when
-/// `ElasticResult::aposteriori` is `None`; when adaptive refinement did run,
-/// `reify_compute_contract::ElasticResult::aposteriori` carries the real
-/// `AposterioriEstimate` (task #4942) and `value_from_elastic_result`
-/// reconstructs the real triple from it instead. Either way the field set
-/// stays consistent across paths and round-trips hash-identically.
-fn aposteriori_nonadaptive_default_fields() -> [(String, Value); 3] {
-    [
-        (
-            "convergence_status".to_string(),
-            Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "Converged".to_string(),
-                payload: vec![("final_indicator".to_string(), Value::Real(0.0))],
-            },
-        ),
-        ("error_indicator".to_string(), Value::Option(None)),
-        (
-            "global_relative_energy_error".to_string(),
-            Value::Option(None),
-        ),
-    ]
+    ElasticResultParts {
+        displacement: disp_field,
+        stress: stress_field,
+        divergence: div_field,
+        gradient: grad_field,
+        curl: curl_field,
+        rotation: rotation_field,
+        shear_angles: shear_angles_field,
+        frame: Value::Undef,
+        shell_channels: shell_channels_val,
+        max_von_mises: er.max_von_mises,
+        converged: er.converged,
+        iterations: er.iterations,
+        warm_started: false,
+        aposteriori,
+    }
 }
 
 // ── warm_start_beneficial (task #4869) ───────────────────────────────────────
@@ -2865,8 +2682,7 @@ fn degenerate_mesh_outcome(degenerate: DegenerateTet) -> ComputeOutcome {
     let failure = FeaFailure::SingularStiffness(degenerate);
     ComputeOutcome::Failed {
         diagnostics: vec![fea_diagnostic_to_core(&failure, None)],
-        structured_detail: failure
-            .structured_detail()
+        structured_detail: fea_structured_detail(&failure)
             .map(|d| vec![StructuredComputeDetail::Fea(d)])
             .unwrap_or_default(),
     }
@@ -3189,8 +3005,10 @@ pub(crate) fn solve_cantilever_fea(
     // PressureLoad face tractions are accumulated into the same `f` vector.
     // An empty `pressures` slice is a no-op, preserving the existing tip-only
     // path. Box-face pressures resolve face selectors against the synthetic box's
-    // [0,L]×[0,W]×[0,H] extents, so they are SKIPPED on the realized path
-    // (task 4091 design_dec[2]); realized-path pressure assembly is #5313's.
+    // [0,L]×[0,W]×[0,H] extents, so they apply on the box only (task 4091
+    // design_dec[2]). The trampoline's load decode refuses a PressureLoad on
+    // a realized mesh (its owner is named in `stdlib_inputs::loads`), so the
+    // realized solve never receives one.
     if !realized {
         assemble_box_face_pressures(
             &mut f,
@@ -3830,40 +3648,6 @@ fn ambient_cg_cancel_poll() -> Option<impl FnMut(usize, f64) -> CgIterationContr
 
 // ── RealizedAdaptiveProblem (task 4909) ──────────────────────────────────────
 
-/// One characteristic size per element of `(coords, tets)`, in element order:
-/// `(6·V)^(1/3)` of each tet's [`tet_volume_p1`].
-///
-/// `6·V` undoes the canonical tet-volume formula `V = |det J| / 6`, recovering
-/// a length on the same scale as the mesh's actual element sizes.
-/// [`refine_marked_elements`]'s `current_sizes` argument wants a
-/// characteristic *size* per element, not a volume.
-///
-/// Within THIS crate it is the single definition of the convention: it is used
-/// BOTH to seed `current_sizes` at construction and to recompute it after every
-/// remesh (step-14). The same definition must be used both times or
-/// `current_sizes` stops being comparable across a refine, and the size field
-/// handed to gmsh silently changes meaning.
-///
-/// It is NOT, however, the single source workspace-wide — an independent copy of
-/// the same `(6*V)^(1/3)` scalar lives as `characteristic_size_from_volume` /
-/// `current_sizes_from_nodes_conns` in `reify-solver-elastic`'s
-/// `tests/aposteriori_validation.rs` harness (pinned there by its own
-/// `characteristic_size_from_volume_recovers_cube_root_edge_proxy_for_known_tet_volume`
-/// test), and nothing makes the two drift loudly. Hoisting one scalar
-/// `characteristic_size_from_volume` into `reify_solver_elastic::adaptive` next
-/// to `dorfler_size_hints` (which consumes the convention) and calling it from
-/// both sites is the real fix; it is deferred because `adaptive.rs` and that
-/// harness are outside this task's locked scope.
-fn characteristic_sizes_from_solver_mesh(coords: &[[f64; 3]], tets: &[[usize; 4]]) -> Vec<f64> {
-    tets.iter()
-        .map(|conn| {
-            let phys: [[f64; 3]; 4] =
-                [coords[conn[0]], coords[conn[1]], coords[conn[2]], coords[conn[3]]];
-            (6.0 * tet_volume_p1(&phys)).cbrt()
-        })
-        .collect()
-}
-
 /// The **gmsh-realized** [`AdaptiveProblem`]: a-posteriori refinement that
 /// genuinely CONSUMES the Dörfler-marked element set, by remeshing the
 /// realized volume under a mark-driven size field. Its [`IterateRecord`]
@@ -3939,8 +3723,9 @@ impl RealizedAdaptiveProblem {
     /// Seed a problem from an initial realized mesh and its extracted
     /// boundary.
     ///
-    /// `current_sizes` is computed fresh from each element's volume, so it is
-    /// correct from the very first solve — not just after the first `refine`.
+    /// `current_sizes` is computed fresh from each element's mean edge length
+    /// ([`reify_solver_elastic::tet_mean_edge_lengths`]), so it is correct from
+    /// the very first solve — not just after the first `refine`.
     ///
     /// `meshing_options.mesh_size` is deliberately left EXACTLY as the caller
     /// passed it, including `None` (reviewer_comprehensive amendment). An
@@ -3984,7 +3769,7 @@ impl RealizedAdaptiveProblem {
         body_force: [f64; 3],
     ) -> Option<Self> {
         let (coords, tets) = volume_mesh_to_solver_mesh(&volume_mesh)?;
-        let current_sizes = characteristic_sizes_from_solver_mesh(&coords, &tets);
+        let current_sizes = reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets);
         meshing_options.deterministic = true;
         Some(Self {
             material,
@@ -4167,7 +3952,7 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
             ))
         })?;
 
-        self.current_sizes = characteristic_sizes_from_solver_mesh(&coords, &tets);
+        self.current_sizes = reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets);
         self.volume_mesh = refined;
         self.iterates.note_refine();
         Ok(())
@@ -4740,9 +4525,34 @@ fn law_from_value(
 /// `classify_material`'s own guard so the named-law list lives in exactly
 /// one place outside `law_from_value`'s `match` itself (task #7210 review
 /// round 2 suggestion 2) — adding a third named law only touches that
-/// `match` and this predicate, side by side.
+/// `match` and [`named_anisotropic_law`]'s list, side by side.
 fn is_named_anisotropic_law(type_name: &str) -> bool {
-    matches!(type_name, ORTHOTROPIC | TRANSVERSE_ISOTROPIC)
+    named_anisotropic_law(type_name).is_some()
+}
+
+/// The named anisotropic law `type_name` spells, if any: the one list of
+/// them outside `law_from_value`'s `match`.
+fn named_anisotropic_law(type_name: &str) -> Option<&'static str> {
+    [ORTHOTROPIC, TRANSVERSE_ISOTROPIC]
+        .into_iter()
+        .find(|law| *law == type_name)
+}
+
+/// Applying a Gravity load on a heterogeneous material, from its per-zone
+/// density, is owned by #11171.
+const HETEROGENEOUS_GRAVITY_OWNER: u32 = 11171;
+
+/// The `density` of a homogeneous `material`, read at the structure that
+/// declares it: a named anisotropic law declares its own, and every other
+/// conformer `ElasticMaterial`'s. `ConstitutiveLaw`, the solver's declared
+/// material type, declares none.
+fn homogeneous_density(
+    material: &Value,
+    need: DensityNeed,
+) -> Result<Option<f64>, InputDecodeError> {
+    let data = structure_fields(material, "material")?;
+    let declared_by = named_anisotropic_law(&data.type_name).unwrap_or(IsotropicElastic::STRUCTURE);
+    material_density(data, declared_by, need)
 }
 
 const ORTHOTROPIC: &str = "OrthotropicMaterial";
@@ -4806,7 +4616,7 @@ pub(crate) struct ExtractedLoads {
     /// One per pressure load on a box face.
     pub(crate) pressures: Vec<PressureSpec>,
     /// `Σ ρ · magnitude · direction` over the gravity loads (N·m⁻³), `ρ` the
-    /// material density.
+    /// uniform material density; zero when no density applies.
     pub(crate) body_force: [f64; 3],
     /// One `FeaPressureFaceUnresolved` Warning per pressure load whose face
     /// the box does not have.
@@ -4814,7 +4624,9 @@ pub(crate) struct ExtractedLoads {
 }
 
 /// Collect `loads` into what the synthetic-box solve applies, in one pass.
-fn collect_loads(loads: &[LoadSpec], density: f64) -> ExtractedLoads {
+/// `density` is the uniform material density a Gravity load scales; `None`
+/// means none applies, and a Gravity load then adds no body force.
+fn collect_loads(loads: &[LoadSpec], density: Option<f64>) -> ExtractedLoads {
     let mut extracted = ExtractedLoads {
         tip_force: [0.0; 3],
         pressures: Vec::new(),
@@ -4834,7 +4646,11 @@ fn collect_loads(loads: &[LoadSpec], density: f64) -> ExtractedLoads {
             LoadSpec::Gravity(GravitySpec {
                 magnitude,
                 direction,
-            }) => add_along(&mut extracted.body_force, density * magnitude, direction),
+            }) => {
+                if let Some(density) = density {
+                    add_along(&mut extracted.body_force, density * magnitude, direction);
+                }
+            }
         }
     }
     extracted
@@ -5055,125 +4871,15 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
         || params.max_dofs != DEFAULT_MAX_DOFS
 }
 
-/// Map a Rust [`BudgetReason`] to the DSL `enum BudgetReason` bare (empty-
-/// payload) `Value::Enum` (task 4902), 1:1 with the variant names declared in
-/// `solver_elastic.ri`.
-fn budget_reason_to_value(reason: &BudgetReason) -> Value {
-    let variant = match reason {
-        BudgetReason::TargetMissed => "TargetMissed",
-        BudgetReason::MaxIterations => "MaxIterations",
-        BudgetReason::MaxDofs => "MaxDofs",
-        BudgetReason::Stalled => "Stalled",
-    };
-    Value::Enum {
-        type_name: "BudgetReason".to_string(),
-        variant: variant.to_string(),
-        payload: vec![],
-    }
-}
-
-/// Map a Rust [`ConvergenceStatus`] to the DSL `enum ConvergenceStatus`
-/// data-carrying `Value::Enum` (task 4902), 1:1 with `solver_elastic.ri`:
-/// `Converged { final_indicator: Real }` and
-/// `NotConverged { reason: BudgetReason }` (the `reason` payload nests
-/// [`budget_reason_to_value`]).
-fn convergence_status_to_value(status: &ConvergenceStatus) -> Value {
-    match status {
-        ConvergenceStatus::Converged { final_indicator } => Value::Enum {
-            type_name: "ConvergenceStatus".to_string(),
-            variant: "Converged".to_string(),
-            payload: vec![("final_indicator".to_string(), Value::Real(*final_indicator))],
-        },
-        ConvergenceStatus::NotConverged { reason } => Value::Enum {
-            type_name: "ConvergenceStatus".to_string(),
-            variant: "NotConverged".to_string(),
-            payload: vec![("reason".to_string(), budget_reason_to_value(reason))],
-        },
-    }
-}
-
-/// The three a-posteriori error-estimation fields for an ADAPTIVE solve, as
-/// `(field-name, Value)` entries to merge into an `ElasticResult`
-/// `StructureInstance` fields map (task 4902; `error_indicator` threading
-/// added task 4910).
-///
-/// Mirrors [`aposteriori_nonadaptive_default_fields`]'s three-field shape but
-/// threads the REAL outcome of the a-posteriori refinement loop instead of
-/// the trivial non-adaptive constants: `convergence_status` is the actual
-/// [`ConvergenceStatus`] (`Converged` or budget-capped `NotConverged`) mapped
-/// via [`convergence_status_to_value`], and `global_relative_energy_error` is
-/// populated with the loop's recorded global indicator. `error_indicator` is
-/// an opaque caller-supplied `Value` (this function does not construct it) —
-/// the caller passes `Value::Option(None)` when no field is available, or
-/// `Value::Option(Some(Box::new(Value::Field{..})))` (built via
-/// [`error_indicator_field`] from the REPORTED solve's ZZ stress-error
-/// resample) on the isotropic adaptive path.
-fn aposteriori_adaptive_fields(
-    status: &ConvergenceStatus,
-    global_error: f64,
-    error_indicator: Value,
-) -> [(String, Value); 3] {
-    [
-        (
-            "convergence_status".to_string(),
-            convergence_status_to_value(status),
-        ),
-        ("error_indicator".to_string(), error_indicator),
-        (
-            "global_relative_energy_error".to_string(),
-            Value::Option(Some(Box::new(Value::Real(global_error)))),
-        ),
-    ]
-}
-
-/// Inverse of [`budget_reason_to_value`]: map a bare (empty-payload)
-/// `Value::Enum` `BudgetReason` back to a Rust [`BudgetReason`] (task #4942).
-/// Returns `None` for any other `Value` shape or an unrecognised variant name.
-fn value_to_budget_reason(v: &Value) -> Option<BudgetReason> {
-    match v {
-        Value::Enum { variant, .. } => match variant.as_str() {
-            "TargetMissed" => Some(BudgetReason::TargetMissed),
-            "MaxIterations" => Some(BudgetReason::MaxIterations),
-            "MaxDofs" => Some(BudgetReason::MaxDofs),
-            "Stalled" => Some(BudgetReason::Stalled),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Inverse of [`convergence_status_to_value`]: map the DSL `enum
-/// ConvergenceStatus` data-carrying `Value::Enum` back to a Rust
-/// [`ConvergenceStatus`] (task #4942). Returns `None` for any other `Value`
-/// shape, an unrecognised variant name, a missing/malformed
-/// `Converged.final_indicator` payload, or a missing/unrecognised
-/// `NotConverged.reason` payload (via [`value_to_budget_reason`]).
-fn value_to_convergence_status(v: &Value) -> Option<ConvergenceStatus> {
-    let Value::Enum { variant, payload, .. } = v else {
-        return None;
-    };
-    match variant.as_str() {
-        "Converged" => match payload.iter().find(|(k, _)| k == "final_indicator") {
-            Some((_, Value::Real(r))) => Some(ConvergenceStatus::Converged { final_indicator: *r }),
-            _ => None,
-        },
-        "NotConverged" => {
-            let reason_val = payload.iter().find(|(k, _)| k == "reason").map(|(_, v)| v)?;
-            Some(ConvergenceStatus::NotConverged {
-                reason: value_to_budget_reason(reason_val)?,
-            })
-        }
-        _ => None,
-    }
-}
-
 // ── unit tests ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compute_targets::elastic_result::elastic_result_from_value;
+    use reify_ir::StructureTypeId;
     use reify_solver_elastic::{
-        AnisotropicMaterial, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
+        AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
         OrthotropicMaterial, RefinementBudget, run_adaptive_refinement,
     };
 
@@ -5223,15 +4929,23 @@ mod tests {
     }
 
     fn decoded_loads(loads: &Value) -> Vec<LoadSpec> {
-        decode_loads(loads).expect("these loads decode")
+        decode_loads(loads, LoadPath::ElasticBox)
+            .expect("these loads decode")
+            .loads
     }
 
     /// The trampoline's load step on a raw `loads` input: the decode gate,
     /// then the collection pass. What the decode accepts or refuses is
     /// `stdlib_inputs::loads`' contract, pinned there; the tests here pin what
     /// the collection does with the decoded loads.
-    fn decode_and_collect_loads(loads: &Value, density: f64) -> Result<ExtractedLoads, InputDecodeError> {
-        Ok(collect_loads(&decode_loads(loads)?, density))
+    fn decode_and_collect_loads(
+        loads: &Value,
+        density: Option<f64>,
+    ) -> Result<ExtractedLoads, InputDecodeError> {
+        Ok(collect_loads(
+            &decode_loads(loads, LoadPath::ElasticBox)?.loads,
+            density,
+        ))
     }
 
     // ── task 4091: realized-VolumeMesh consumption test scaffolding ───────────
@@ -5963,7 +5677,7 @@ mod tests {
     /// - `per_element.len()` == the solve's tet count.
     /// - `n_dofs` == `3 * n_nodes`.
     /// - the problem records `last_global_indicator` == the returned
-    ///   `relative_error` (threaded into `aposteriori_adaptive_fields` even
+    ///   `relative_error` (threaded into the tet arm's `AposterioriParts` even
     ///   on a budget-capped `NotConverged` outcome — see step-7/8).
     ///
     /// RED: `CantileverAdaptiveProblem` does not exist yet → compile-fail
@@ -6343,7 +6057,7 @@ mod tests {
 
     /// Asserts `outcome` is the degenerate-mesh `Failed` naming `element_id`, and
     /// returns its one Error diagnostic's message.
-    fn expect_singular_stiffness_failure(outcome: ComputeOutcome, element_id: usize) -> String {
+    fn expect_singular_stiffness_failure(outcome: ComputeOutcome, element_id: u32) -> String {
         let (diagnostics, structured_detail) = match outcome {
             ComputeOutcome::Failed {
                 diagnostics,
@@ -6364,8 +6078,8 @@ mod tests {
         assert_eq!(
             structured_detail,
             vec![StructuredComputeDetail::Fea(
-                reify_solver_elastic::FeaDiagnosticDetail::ProblemElements {
-                    ids: vec![reify_solver_elastic::ElementId(element_id)],
+                reify_compute_contract::FeaDetail::ProblemElements {
+                    ids: vec![reify_compute_contract::ElementId(element_id)],
                 }
             )],
         );
@@ -6682,7 +6396,7 @@ mod tests {
         };
         let load_with_target = |face: GeometryHandleId| -> Value {
             let fields: PersistentMap<String, Value> = [
-                ("force".to_string(), Value::Real(1000.0)),
+                ("force".to_string(), scalar(1000.0, DimensionVector::FORCE)),
                 (
                     "direction".to_string(),
                     crate::compute_targets::stdlib_inputs::test_support::down(),
@@ -7057,7 +6771,7 @@ mod tests {
         };
         let load_with_target = |handles: Vec<Value>| -> Value {
             let fields: PersistentMap<String, Value> = [
-                ("force".to_string(), Value::Real(1000.0)),
+                ("force".to_string(), scalar(1000.0, DimensionVector::FORCE)),
                 (
                     "direction".to_string(),
                     crate::compute_targets::stdlib_inputs::test_support::down(),
@@ -7132,7 +6846,10 @@ mod tests {
 
         // Build a PressureLoad StructureInstance
         let pressure_fields: PersistentMap<String, Value> = [
-            ("magnitude".to_string(), Value::Real(1.0e6)),
+            (
+                "magnitude".to_string(),
+                scalar(1.0e6, DimensionVector::PRESSURE),
+            ),
             ("face".to_string(), named_face("x_max")),
             (
                 "direction".to_string(),
@@ -7150,7 +6867,7 @@ mod tests {
 
         // Build a PointLoad StructureInstance (should be ignored)
         let point_fields: PersistentMap<String, Value> = [
-            ("force".to_string(), Value::Real(500.0)),
+            ("force".to_string(), scalar(500.0, DimensionVector::FORCE)),
             (
                 "direction".to_string(),
                 crate::compute_targets::stdlib_inputs::test_support::down(),
@@ -7167,9 +6884,9 @@ mod tests {
 
         let loads = Value::List(vec![pressure_load, point_load]);
 
-        let specs = decode_and_collect_loads(&loads, 0.0)
+        let specs = decode_and_collect_loads(&loads, None)
             .map(|loads| loads.pressures)
-            .expect("a bare magnitude reads");
+            .expect("a dimensioned magnitude reads");
 
         assert_eq!(
             specs.len(),
@@ -7183,7 +6900,7 @@ mod tests {
 
         // Also assert that a bare empty list → empty Vec.
         let empty_specs =
-            decode_and_collect_loads(&Value::List(vec![]), 0.0).map(|loads| loads.pressures).expect("an empty list reads");
+            decode_and_collect_loads(&Value::List(vec![]), None).map(|loads| loads.pressures).expect("an empty list reads");
         assert!(empty_specs.is_empty(), "empty list should return empty Vec");
     }
 
@@ -7218,7 +6935,7 @@ mod tests {
             named_face("nonexistent"),
         ];
         for face in faces {
-            let extracted = decode_and_collect_loads(&one_pressure_on(face.clone()), 0.0)
+            let extracted = decode_and_collect_loads(&one_pressure_on(face.clone()), None)
                 .unwrap_or_else(|err| panic!("{face:?} must not fail the solve, got {err:?}"));
             assert!(
                 extracted.pressures.is_empty(),
@@ -7246,11 +6963,11 @@ mod tests {
     /// nothing and says nothing. A box face applies, and says nothing too.
     #[test]
     fn collect_loads_is_silent_for_a_faceless_pressure_and_applies_a_box_face() {
-        let faceless = decode_and_collect_loads(&one_pressure_on(Value::Option(None)), 0.0).unwrap();
+        let faceless = decode_and_collect_loads(&one_pressure_on(Value::Option(None)), None).unwrap();
         assert!(faceless.pressures.is_empty(), "{:?}", faceless.pressures);
         assert!(faceless.diagnostics.is_empty(), "{:?}", faceless.diagnostics);
 
-        let on_box = decode_and_collect_loads(&one_pressure_on(named_face("x_max")), 0.0).unwrap();
+        let on_box = decode_and_collect_loads(&one_pressure_on(named_face("x_max")), None).unwrap();
         assert!(on_box.diagnostics.is_empty(), "{:?}", on_box.diagnostics);
         assert_eq!(
             on_box.pressures,
@@ -7274,7 +6991,7 @@ mod tests {
             named_face("x_max"),
             fixed_pressure_direction(reify_test_support::values::direction_val(0.0, 0.0, -1.0)),
         )]);
-        let extracted = decode_and_collect_loads(&loads, 0.0).expect("a Fixed pressure reads");
+        let extracted = decode_and_collect_loads(&loads, None).expect("a Fixed pressure reads");
         assert!(
             extracted.diagnostics.is_empty(),
             "{:?}",
@@ -7295,9 +7012,10 @@ mod tests {
 
     /// The heterogeneous-material Gravity advisory keys on a decoded Gravity
     /// load: with an AsPrintedZones material, a Gravity beside a PointLoad
-    /// adds exactly one Warning the PointLoad alone does not carry. (The
-    /// PointLoad keeps the NoLoads advisory out of the comparison: the field
-    /// material has no scalar density, so the Gravity alone loads nothing.)
+    /// adds exactly one Warning the PointLoad alone does not carry, and it
+    /// names the live task that owns honouring that Gravity. (The PointLoad
+    /// keeps the NoLoads advisory out of the comparison: the field material
+    /// has no scalar density, so the Gravity alone loads nothing.)
     #[test]
     fn as_printed_zones_gravity_advisory_fires_off_the_decoded_gravity() {
         use crate::compute_targets::stdlib_inputs::test_support::{down, gravity_load, point_load};
@@ -7359,10 +7077,16 @@ mod tests {
             1,
             "Gravity must add exactly one advisory; gravity: {with_gravity:?}, point: {with_point:?}"
         );
+        assert!(
+            advisory[0].ends_with("owned by #11171."),
+            "the advisory cites its owner: {:?}",
+            advisory[0]
+        );
     }
 
     /// No solver supports a TractionLoad, so the elastic solve refuses it
-    /// coded rather than ignoring it beside a PointLoad it does honour.
+    /// coded, naming its live owner, rather than ignoring it beside a
+    /// PointLoad it does honour.
     #[test]
     fn elastic_fails_a_traction_load_as_an_unsupported_kind() {
         use crate::compute_targets::stdlib_inputs::test_support::{
@@ -7389,208 +7113,22 @@ mod tests {
                 ],
             ),
         ]);
-        assert_one_coded_error(
-            &solve_elastic_static_trampoline(
-                &value_inputs,
-                &[],
-                &Value::Undef,
-                None,
-                &CancellationHandle::new(),
-            ),
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let diagnostic = assert_one_coded_error(
+            &outcome,
             DiagnosticCode::FeaLoadKindUnsupported,
             "TractionLoad",
         );
-    }
-
-    /// step-3 RED (task 4902): `budget_reason_to_value` maps each
-    /// `BudgetReason` variant to a bare (empty-payload) `Value::Enum` whose
-    /// `variant` string matches the DSL `enum BudgetReason`
-    /// (`solver_elastic.ri`) exactly: `TargetMissed` / `MaxIterations` /
-    /// `MaxDofs` / `Stalled`.
-    ///
-    /// RED: `budget_reason_to_value` does not exist yet → compile-fail.
-    #[test]
-    fn budget_reason_to_value_maps_each_variant() {
-        use reify_solver_elastic::BudgetReason;
-
-        let cases = [
-            (BudgetReason::TargetMissed, "TargetMissed"),
-            (BudgetReason::MaxIterations, "MaxIterations"),
-            (BudgetReason::MaxDofs, "MaxDofs"),
-            (BudgetReason::Stalled, "Stalled"),
-        ];
-        for (reason, variant) in cases {
-            assert_eq!(
-                budget_reason_to_value(&reason),
-                Value::Enum {
-                    type_name: "BudgetReason".to_string(),
-                    variant: variant.to_string(),
-                    payload: vec![],
-                },
-                "BudgetReason variant {variant} must map to a bare BudgetReason/{variant} enum value"
-            );
-        }
-    }
-
-    /// step-5 RED (task 4902): `convergence_status_to_value` maps both
-    /// `ConvergenceStatus` variants to the DSL `enum ConvergenceStatus`
-    /// data-carrying `Value::Enum` shape (`solver_elastic.ri`):
-    /// `Converged { final_indicator: Real }` and
-    /// `NotConverged { reason: BudgetReason }` (the `reason` payload nests
-    /// the `budget_reason_to_value` shape from step-4).
-    ///
-    /// RED: `convergence_status_to_value` does not exist yet → compile-fail.
-    #[test]
-    fn convergence_status_to_value_maps_both_variants() {
-        use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
-
-        // Converged { final_indicator } → Enum { variant: "Converged",
-        // payload: [("final_indicator", Real)] }.
-        let converged = ConvergenceStatus::Converged { final_indicator: 0.042 };
-        assert_eq!(
-            convergence_status_to_value(&converged),
-            Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "Converged".to_string(),
-                payload: vec![("final_indicator".to_string(), Value::Real(0.042))],
-            },
-            "Converged must map to Enum{{variant:Converged, payload:[final_indicator]}}"
-        );
-
-        // NotConverged { reason } → Enum { variant: "NotConverged", payload:
-        // [("reason", <nested BudgetReason Value::Enum>)] }.
-        let not_converged = ConvergenceStatus::NotConverged { reason: BudgetReason::MaxDofs };
-        assert_eq!(
-            convergence_status_to_value(&not_converged),
-            Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "NotConverged".to_string(),
-                payload: vec![(
-                    "reason".to_string(),
-                    Value::Enum {
-                        type_name: "BudgetReason".to_string(),
-                        variant: "MaxDofs".to_string(),
-                        payload: vec![],
-                    }
-                )],
-            },
-            "NotConverged must map to Enum{{variant:NotConverged, payload:[reason: nested BudgetReason Enum]}}"
-        );
-    }
-
-    /// step-7 RED (task 4910; supersedes task 4902's version of this test):
-    /// `aposteriori_adaptive_fields` threads the REAL `ConvergenceStatus`
-    /// (via `convergence_status_to_value`), a populated
-    /// `global_relative_energy_error`, AND (as of task 4910) an opaque
-    /// caller-supplied `error_indicator` `Value` — the function is a pure
-    /// 3-argument passthrough/wrapper, not a hardcoder of `error_indicator`.
-    /// The field-NAME set must exactly match
-    /// `aposteriori_nonadaptive_default_fields` (`convergence_status`,
-    /// `error_indicator`, `global_relative_energy_error`) so the tet-site
-    /// `.chain` merge stays field-for-field consistent between the adaptive
-    /// and non-adaptive branches.
-    ///
-    /// RED: `aposteriori_adaptive_fields` is currently 2-arg → compile-fail.
-    #[test]
-    fn aposteriori_adaptive_fields_thread_status_and_global_error() {
-        use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
-
-        // A placeholder `Some`-wrapped `Value::Field` — shaped like the real
-        // `error_indicator` field (Point3<Length> -> Pressure, Sampled) but
-        // with a distinguishing `tag` in its SampledField data so distinct
-        // calls are distinguishable by `assert_eq!`.
-        fn placeholder_error_indicator(tag: f64) -> Value {
-            Value::Option(Some(Box::new(Value::Field {
-                domain_type: reify_core::Type::point3(reify_core::Type::length()),
-                codomain_type: reify_core::Type::Scalar {
-                    dimension: DimensionVector::PRESSURE,
-                },
-                source: FieldSourceKind::Sampled,
-                lambda: Arc::new(Value::SampledField(SampledField {
-                    name: "error_indicator".to_string(),
-                    kind: SampledGridKind::Regular1D,
-                    bounds_min: vec![0.0],
-                    bounds_max: vec![1.0],
-                    spacing: vec![1.0],
-                    axis_grids: vec![vec![0.0, 1.0]],
-                    interpolation: InterpolationKind::Linear,
-                    data: vec![tag],
-                    oob_emitted: AtomicBool::new(false),
-                })),
-            })))
-        }
-
-        // Converged: convergence_status must thread the REAL final_indicator
-        // (not the trivial 0.0 non-adaptive constant), global_relative_energy_error
-        // must carry the same numeric value, and error_indicator must thread
-        // the passed placeholder Value verbatim.
-        let converged = ConvergenceStatus::Converged { final_indicator: 0.083 };
-        let converged_error_indicator = placeholder_error_indicator(100.0);
-        let converged_fields: std::collections::HashMap<String, Value> =
-            aposteriori_adaptive_fields(&converged, 0.083, converged_error_indicator.clone())
-                .into_iter()
-                .collect();
-        assert_eq!(
-            converged_fields.get("convergence_status"),
-            Some(&convergence_status_to_value(&converged)),
-            "convergence_status must thread the real ConvergenceStatus via convergence_status_to_value"
-        );
-        assert_eq!(
-            converged_fields.get("error_indicator"),
-            Some(&converged_error_indicator),
-            "error_indicator must thread the caller-supplied Value verbatim (task 4910)"
-        );
-        assert_eq!(
-            converged_fields.get("global_relative_energy_error"),
-            Some(&Value::Option(Some(Box::new(Value::Real(0.083))))),
-            "global_relative_energy_error must be populated with the real global error"
-        );
-
-        // NotConverged: same three-field shape, with the nested BudgetReason
-        // threaded through convergence_status, and DISTINCT global_error /
-        // error_indicator values (proves the fn threads all three arguments
-        // rather than hardcoding any of them).
-        let not_converged = ConvergenceStatus::NotConverged { reason: BudgetReason::MaxIterations };
-        let not_converged_error_indicator = placeholder_error_indicator(271.0);
-        let not_converged_fields: std::collections::HashMap<String, Value> =
-            aposteriori_adaptive_fields(&not_converged, 0.271, not_converged_error_indicator.clone())
-                .into_iter()
-                .collect();
-        assert_eq!(
-            not_converged_fields.get("convergence_status"),
-            Some(&convergence_status_to_value(&not_converged)),
-            "convergence_status must thread the real ConvergenceStatus via convergence_status_to_value"
-        );
-        assert_eq!(
-            not_converged_fields.get("error_indicator"),
-            Some(&not_converged_error_indicator),
-            "error_indicator must thread the caller-supplied Value verbatim (task 4910)"
-        );
-        assert_ne!(
-            converged_error_indicator, not_converged_error_indicator,
-            "sanity: the two placeholder error_indicator values must be distinct"
-        );
-        assert_eq!(
-            not_converged_fields.get("global_relative_energy_error"),
-            Some(&Value::Option(Some(Box::new(Value::Real(0.271))))),
-            "global_relative_energy_error must be populated with the real global error"
-        );
-
-        // Field-NAME set must exactly match aposteriori_nonadaptive_default_fields
-        // so the tet-site `.chain` merge is field-for-field consistent between
-        // the adaptive and non-adaptive branches.
-        let adaptive_names: std::collections::HashSet<String> =
-            converged_fields.keys().cloned().collect();
-        let nonadaptive_names: std::collections::HashSet<String> =
-            aposteriori_nonadaptive_default_fields()
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-        assert_eq!(
-            adaptive_names, nonadaptive_names,
-            "aposteriori_adaptive_fields must produce exactly the same field-name set as \
-             aposteriori_nonadaptive_default_fields (convergence_status, error_indicator, \
-             global_relative_energy_error)"
+        assert!(
+            diagnostic.message.contains("#5800"),
+            "the message cites the owner: {:?}",
+            diagnostic.message
         );
     }
 
@@ -8415,11 +7953,11 @@ mod tests {
         }
     }
 
-    /// `Value::List` with one `PointLoad { force: Real }` (trampoline sums force).
+    /// `Value::List` with one `PointLoad` of `force_n` newtons along −Z.
     fn shell9_make_point_loads(force_n: f64) -> Value {
         Value::List(vec![
             crate::compute_targets::stdlib_inputs::test_support::point_load(
-                Value::Real(force_n),
+                scalar(force_n, DimensionVector::FORCE),
                 crate::compute_targets::stdlib_inputs::test_support::down(),
             ),
         ])
@@ -8857,7 +8395,7 @@ mod tests {
 
         fn make_point_load_with_dir(force: f64, dir: [f64; 3]) -> Value {
             let fields: PersistentMap<String, Value> = [
-                ("force".to_string(), Value::Real(force)),
+                ("force".to_string(), scalar(force, DimensionVector::FORCE)),
                 (
                     "direction".to_string(),
                     reify_test_support::values::direction_val(dir[0], dir[1], dir[2]),
@@ -8879,7 +8417,7 @@ mod tests {
 
         // (a) explicit direction [0,-1,0] with force 1000 → [0,-1000,0]
         let loads_a = Value::List(vec![make_point_load_with_dir(1000.0, [0.0, -1.0, 0.0])]);
-        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_a, 0.0).unwrap();
+        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_a, None).unwrap();
         assert_eq!(
             bits(tip_force),
             bits([0.0, -1000.0, 0.0]),
@@ -8891,7 +8429,7 @@ mod tests {
             make_point_load_with_dir(1000.0, [0.0, 0.0, -1.0]),
             make_point_load_with_dir(500.0, [0.0, -1.0, 0.0]),
         ]);
-        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_c, 0.0).unwrap();
+        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_c, None).unwrap();
         assert_eq!(
             bits(tip_force),
             bits([0.0, -500.0, -1000.0]),
@@ -8945,7 +8483,7 @@ mod tests {
 
         fn make_point_load(force: f64) -> Value {
             let fields: PersistentMap<String, Value> = [
-                ("force".to_string(), Value::Real(force)),
+                ("force".to_string(), scalar(force, DimensionVector::FORCE)),
                 (
                     "direction".to_string(),
                     crate::compute_targets::stdlib_inputs::test_support::down(),
@@ -8974,7 +8512,7 @@ mod tests {
             pressures: pressures_a,
             body_force: [bfx, bfy, bfz],
             ..
-        } = decode_and_collect_loads(&loads_a, DENSITY).unwrap();
+        } = decode_and_collect_loads(&loads_a, Some(DENSITY)).unwrap();
         assert!(pressures_a.is_empty(), "(a) no pressures expected");
         assert!((tfx).abs() < 1e-9, "(a) tip_force x must be 0, got {tfx}");
         assert!((tfy).abs() < 1e-9, "(a) tip_force y must be 0, got {tfy}");
@@ -8991,7 +8529,7 @@ mod tests {
         let ExtractedLoads {
             body_force: [bfx, bfy, bfz],
             ..
-        } = decode_and_collect_loads(&loads_b, DENSITY).unwrap();
+        } = decode_and_collect_loads(&loads_b, Some(DENSITY)).unwrap();
         assert!((bfx).abs() < 1e-9, "(b) body_force x must be 0, got {bfx}");
         assert!((bfy).abs() < 1e-9, "(b) body_force y must be 0, got {bfy}");
         assert!((bfz).abs() < 1e-9, "(b) body_force z must be 0, got {bfz}");
@@ -9001,7 +8539,7 @@ mod tests {
         let ExtractedLoads {
             body_force: [bfx, bfy, bfz],
             ..
-        } = decode_and_collect_loads(&loads_c, DENSITY).unwrap();
+        } = decode_and_collect_loads(&loads_c, Some(DENSITY)).unwrap();
         assert!(
             (bfx - (DENSITY * GRAV)).abs() < TOL,
             "(c) body_force x must be ≈{:.1}, got {bfx}",
@@ -9019,7 +8557,7 @@ mod tests {
             tip_force: [tfx, tfy, tfz],
             body_force: [bfx, bfy, bfz],
             ..
-        } = decode_and_collect_loads(&loads_d, DENSITY).unwrap();
+        } = decode_and_collect_loads(&loads_d, Some(DENSITY)).unwrap();
         // PointLoad along -Z → tip_force = [0, 0, -500]
         assert!((tfx).abs() < 1e-9, "(d) tip_force x must be 0, got {tfx}");
         assert!((tfy).abs() < 1e-9, "(d) tip_force y must be 0, got {tfy}");
@@ -9043,7 +8581,7 @@ mod tests {
         let ExtractedLoads {
             body_force: [_, _, bfz],
             ..
-        } = decode_and_collect_loads(&loads_e, DENSITY).unwrap();
+        } = decode_and_collect_loads(&loads_e, Some(DENSITY)).unwrap();
         let expected_double = 2.0 * expected_bfz;
         assert!(
             (bfz - expected_double).abs() < TOL,
@@ -9051,14 +8589,8 @@ mod tests {
         );
     }
 
-    /// Pins the density=0 + Gravity-present fallback: when `density` resolves to
-    /// `0.0`, the collection silently returns a zero body-force vector.
-    ///
-    /// Combined with the all-zero guard in `assemble_body_force`, a scene with a
-    /// `Gravity` load whose material density is missing/malformed produces
-    /// zero gravitational displacement — indistinguishable from a gravity-free
-    /// solve.  This behavior is intentional; it is covered here so the
-    /// fallback is documented rather than a hidden side-effect.
+    /// A real zero density (not a default: an absent one is refused before
+    /// collection) scales a Gravity load to a zero body-force vector.
     #[test]
     fn collect_loads_gravity_zero_density_produces_zero_body_force() {
         use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
@@ -9086,59 +8618,45 @@ mod tests {
         }));
         let loads = Value::List(vec![gravity]);
 
-        // density=0.0 → body_force = ρ·magnitude·direction = 0·anything = [0,0,0]
-        let ExtractedLoads { body_force, .. } = decode_and_collect_loads(&loads, 0.0).unwrap();
+        let ExtractedLoads { body_force, .. } =
+            decode_and_collect_loads(&loads, Some(0.0)).unwrap();
         assert_eq!(
             body_force,
             [0.0, 0.0, 0.0],
-            "density=0 + Gravity → body_force must be [0,0,0] (intentional silent fallback)"
+            "density=0 + Gravity → body_force must be [0,0,0]"
         );
     }
 
-    /// Guard (task 5083, PRD compute-fea-hardening D8): an unrecognized
-    /// `type_name` (e.g. typo'd `"PointLaod"`) is silently skipped, not
-    /// treated as a shape error (see PRD for the D8/D9 boundary rationale).
+    /// An unrecognised load `type_name` (a misspelt `"PointLaod"`) fails the
+    /// solve, coded and naming it, so no solve runs without that load.
     #[test]
-    fn extract_loads_unknown_type_name_is_silently_skipped() {
-        use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId};
-
-        let fields: PersistentMap<String, Value> = [("force".to_string(), Value::Real(1000.0))]
-            .into_iter()
-            .collect();
-        let unrecognized = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_name: "PointLaod".to_string(), // typo — not a recognized load type
-            type_id: StructureTypeId(u32::MAX),
-            version: 0,
-            fields,
-        }));
-
-        let ExtractedLoads {
-            tip_force: tip,
-            pressures,
-            body_force: body,
-            ..
-        } = decode_and_collect_loads(&Value::List(vec![unrecognized]), 0.0).unwrap();
-        assert_eq!(
-            tip,
-            [0.0, 0.0, 0.0],
-            "unrecognized type_name must not contribute to tip_force"
+    fn trampoline_refuses_an_unknown_load_kind() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, down, point_load,
+        };
+        let force = || scalar(1000.0, DimensionVector::FORCE);
+        let mut value_inputs = shell9_valid_inputs();
+        value_inputs[4] = Value::List(vec![
+            structure("PointLaod", vec![("force", force()), ("direction", down())]),
+            point_load(force(), down()),
+        ]);
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
         );
-        assert!(
-            pressures.is_empty(),
-            "unrecognized type_name must not produce a PressureSpec"
-        );
-        assert_eq!(
-            body,
-            [0.0, 0.0, 0.0],
-            "unrecognized type_name must not contribute to body_force"
+        assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::FeaLoadKindUnsupported,
+            "PointLaod",
         );
     }
 
     // ── task 6922 γ1: a wrong-dimension input fails the trampoline, coded ─────
 
-    use crate::arg_acceptance::{
-        Acceptance, FieldRejection, accept_arg, density_spec, force_spec, read_field_or_bare,
-    };
+    use crate::arg_acceptance::{FieldRejection, force_spec, read_field};
     use crate::compute_targets::{scalar, structure};
 
     #[test]
@@ -9164,7 +8682,7 @@ mod tests {
         ) else {
             unreachable!("`structure` builds a StructureInstance");
         };
-        let expected = read_field_or_bare(&load, "force", &force_spec())
+        let expected = read_field(&load, "force", &force_spec())
             .unwrap_err()
             .to_error("solve_elastic_static_trampoline")
             .message;
@@ -9175,6 +8693,108 @@ mod tests {
                     && d.message == expected
             }),
             "expected a DimensionedArgRejected Error {expected:?}, got {diagnostics:?}"
+        );
+    }
+
+    /// Row B2 at the reader: a hand-built PointLoad whose force is a bare
+    /// number is refused, so the solve never runs at a force it cannot read.
+    /// An unresolved force is still omitted quietly (decision 2).
+    #[test]
+    fn trampoline_refuses_a_bare_point_load_force_instead_of_solving_at_zero() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, down, point_load,
+        };
+        for bare in [Value::Real(1000.0), Value::Int(1000)] {
+            let mut value_inputs = shell9_valid_inputs();
+            value_inputs[4] = Value::List(vec![point_load(bare.clone(), down())]);
+            let outcome = solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            assert_one_coded_error(
+                &outcome,
+                DiagnosticCode::DimensionedArgRejected,
+                "PointLoad.force",
+            );
+        }
+
+        let mut value_inputs = shell9_valid_inputs();
+        value_inputs[4] = Value::List(vec![
+            point_load(Value::Undef, down()),
+            point_load(scalar(1000.0, DimensionVector::FORCE), down()),
+        ]);
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { diagnostics, .. } = &outcome else {
+            panic!("an Undef force beside a dimensioned one must solve, got {outcome:?}");
+        };
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.severity == reify_core::Severity::Error
+                    || d.code == Some(DiagnosticCode::DimensionedArgRejected)),
+            "an unresolved force is omitted quietly, got {diagnostics:?}"
+        );
+    }
+
+    /// A PressureLoad reaching a realized-mesh solve is refused, naming its
+    /// owner, rather than dropped; on the synthetic box the identical loads
+    /// solve.
+    #[test]
+    fn realized_solve_refuses_a_pressure_load_naming_its_owner() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, down, named_target, normal_pressure_direction, point_load,
+            pressure_load,
+        };
+        let mut value_inputs = shell9_valid_inputs();
+        value_inputs[4] = Value::List(vec![
+            point_load(scalar(1000.0, DimensionVector::FORCE), down()),
+            pressure_load(
+                scalar(1.0e6, DimensionVector::PRESSURE),
+                named_target("x_max"),
+                normal_pressure_direction(),
+            ),
+        ]);
+        let realization_inputs = [vm_read_handle(make_box_tet_volume_mesh(
+            [2.0, 0.5, 0.5],
+            [2, 1, 1],
+        ))];
+        let outcome = solve_elastic_static_trampoline(
+            &value_inputs,
+            &realization_inputs,
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::FeaLoadKindUnsupported,
+            "PressureLoad",
+        );
+        assert!(
+            diagnostic.message.contains("#5313"),
+            "the message cites the owner: {:?}",
+            diagnostic.message
+        );
+
+        let control = solve_elastic_static_trampoline(
+            &value_inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        assert!(
+            matches!(control, ComputeOutcome::Completed { .. }),
+            "the synthetic box applies the pressure, got {control:?}"
         );
     }
 
@@ -9208,58 +8828,119 @@ mod tests {
         }
     }
 
-    /// A refused `density` fails the solve even when no `Gravity` load would
-    /// read it: a present value the reader refuses is never read as absent.
+    /// The density is required only when a Gravity load needs it, and never
+    /// defaults to 0.0; a present density is dimension-checked on every solve,
+    /// so a malformed one is refused even when nothing reads it.
     #[test]
-    fn trampoline_fails_a_wrong_dimension_density_without_a_gravity_load() {
-        let mut value_inputs = shell9_valid_inputs();
-        let Value::StructureInstance(material) = &mut value_inputs[0] else {
-            unreachable!("shell9_valid_inputs builds a StructureInstance material");
+    fn trampoline_requires_density_only_for_gravity_and_always_refuses_a_malformed_one() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, assert_quiet_failure, down, gravity_load, point_load,
+            with_field, without_field,
         };
-        material.fields.insert(
-            "density".to_string(),
+        let solve = |material: Value, loads: Vec<Value>| {
+            let mut value_inputs = shell9_valid_inputs();
+            value_inputs[0] = material;
+            value_inputs[4] = Value::List(loads);
+            solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        };
+        let tip = || point_load(scalar(1000.0, DimensionVector::FORCE), down());
+        let gravity = || gravity_load(scalar(9.81, DimensionVector::ACCELERATION), down());
+        let no_density = without_field(shell9_valid_inputs()[0].clone(), "density");
+        let assert_completed = |outcome: ComputeOutcome, why: &str| {
+            assert!(
+                matches!(outcome, ComputeOutcome::Completed { .. }),
+                "{why}, got {outcome:?}"
+            );
+        };
+
+        assert_completed(
+            solve(no_density.clone(), vec![tip()]),
+            "no Gravity load needs the density",
+        );
+        assert_one_coded_error(
+            &solve(no_density.clone(), vec![tip(), gravity()]),
+            DiagnosticCode::ComputeInputMalformed,
+            "ElasticMaterial.density",
+        );
+
+        let undef_density = with_field(no_density.clone(), "density", Value::Undef);
+        assert_completed(
+            solve(undef_density.clone(), vec![tip()]),
+            "an unresolved density nothing needs does not hold up the solve",
+        );
+        assert_quiet_failure(&solve(undef_density, vec![tip(), gravity()]));
+
+        for density in [
+            Value::Real(7850.0),
             scalar(7850.0, DimensionVector::PRESSURE),
-        );
-        let Value::List(loads) = &value_inputs[4] else {
-            unreachable!("shell9_valid_inputs builds a load list");
+        ] {
+            let material = with_field(no_density.clone(), "density", density.clone());
+            for loads in [vec![tip(), gravity()], vec![tip()]] {
+                let refused = solve(material.clone(), loads);
+                let diagnostic = assert_one_coded_error(
+                    &refused,
+                    DiagnosticCode::DimensionedArgRejected,
+                    "ElasticMaterial.density",
+                );
+                assert!(
+                    diagnostic
+                        .message
+                        .contains(reify_core::units::DENSITY_MIGRATION_HINT),
+                    "{density:?}: the shared wording carries the density migration hint: {:?}",
+                    diagnostic.message
+                );
+            }
+        }
+    }
+
+    /// A named anisotropic law declares its own `density`, so a refused or
+    /// missing one is named at the law, not at `ElasticMaterial`, which the
+    /// law does not conform to.
+    #[test]
+    fn trampoline_names_an_anisotropic_density_at_its_law() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, down, gravity_load, point_load, with_field,
         };
-        assert!(
-            loads.iter().all(|load| !matches!(
-                load,
-                Value::StructureInstance(d) if d.type_name == "Gravity"
-            )),
-            "anti-vacuity: the load list must carry no Gravity load"
+        let pascals = |p| scalar(p, DimensionVector::PRESSURE);
+        let law = crate::compute_targets::structure(
+            "TransverseIsotropicMaterial",
+            vec![
+                ("e_in_plane", pascals(10e9)),
+                ("e_axial", pascals(140e9)),
+                ("nu_in_plane", Value::Real(0.3)),
+                ("nu_axial", Value::Real(0.02)),
+                ("g_axial", pascals(5e9)),
+            ],
         );
-        let outcome = solve_elastic_static_trampoline(
-            &value_inputs,
-            &[],
-            &Value::Undef,
-            None,
-            &CancellationHandle::new(),
-        );
-        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
-            unreachable!("a PRESSURE density must fail the input gate, got {outcome:?}");
+        let solve = |material: Value, loads: Vec<Value>| {
+            let mut value_inputs = shell9_valid_inputs();
+            value_inputs[0] = material;
+            value_inputs[4] = Value::List(loads);
+            solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
         };
-        let Acceptance::Rejected(rejection) =
-            accept_arg(&scalar(7850.0, DimensionVector::PRESSURE), &density_spec())
-        else {
-            unreachable!("the strict density spec refuses a PRESSURE Scalar");
-        };
-        let expected = rejection.message(
-            "solve_elastic_static_trampoline",
-            "IsotropicElastic.density",
+        let tip = || point_load(scalar(1000.0, DimensionVector::FORCE), down());
+        let gravity = gravity_load(scalar(9.81, DimensionVector::ACCELERATION), down());
+        assert_one_coded_error(
+            &solve(law.clone(), vec![tip(), gravity]),
+            DiagnosticCode::ComputeInputMalformed,
+            "TransverseIsotropicMaterial.density",
         );
-        assert!(
-            expected.contains(reify_core::units::DENSITY_MIGRATION_HINT),
-            "anti-vacuity: the shared wording carries the density migration hint"
-        );
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.severity == reify_core::Severity::Error
-                    && d.code == Some(DiagnosticCode::DimensionedArgRejected)
-                    && d.message == expected
-            }),
-            "expected a DimensionedArgRejected Error {expected:?}, got {diagnostics:?}"
+        assert_one_coded_error(
+            &solve(with_field(law, "density", Value::Real(1600.0)), vec![tip()]),
+            DiagnosticCode::DimensionedArgRejected,
+            "TransverseIsotropicMaterial.density",
         );
     }
 
@@ -9429,54 +9110,23 @@ mod tests {
         );
     }
 
-    // ── step-3 RED (task #3428): Value<->ElasticResult bridge round-trip ────────
+    // ── Persistent-cache bridge round trip (tasks #3428, #8690) ────────────────
     //
-    // These tests will fail to compile until step-4 adds:
-    //   - `pub(crate) fn elastic_result_from_value(v: &Value) -> Option<ElasticResult>`
-    //   - `pub(crate) fn value_from_elastic_result(er: &ElasticResult) -> Value`
-    // and extends ElasticResult with grid + divergence/gradient/curl fields.
-    //
-    // Hash-identity requirement: `value_from_elastic_result(elastic_result_from_value(v))` must
-    // produce a Value whose content_hash() == v.content_hash().  This pins that ALL 5
+    // Hash-identity requirement: a trampoline output decoded to parts, persisted,
+    // rehydrated and rebuilt has the output's content_hash(). This pins that ALL 5
     // resampled Regular3D channels (displacement/stress/divergence/gradient/curl) plus the
     // grid spec, scalars, bools, int, frame, and shell_channels are faithfully round-tripped.
 
-    /// step-11 (a-posteriori): the shared `aposteriori_nonadaptive_default_fields`
-    /// helper yields the trivial non-adaptive a-posteriori field set —
-    /// `convergence_status = Converged { final_indicator: 0.0 }` and `none` for
-    /// both optional estimate fields — mirroring the `.ri` ElasticResult defaults
-    /// (stdlib/solver_elastic.ri). RED: the helper does not exist yet
-    /// (compile error until step-12 adds it).
-    #[test]
-    fn aposteriori_nonadaptive_default_fields_are_trivial_converged_and_none() {
-        let fields: std::collections::HashMap<String, Value> =
-            aposteriori_nonadaptive_default_fields().into_iter().collect();
-
-        assert_eq!(
-            fields.get("convergence_status"),
-            Some(&Value::Enum {
-                type_name: "ConvergenceStatus".to_string(),
-                variant: "Converged".to_string(),
-                payload: vec![("final_indicator".to_string(), Value::Real(0.0))],
-            }),
-            "convergence_status must be the trivial Converged {{ final_indicator: 0.0 }}"
-        );
-        assert_eq!(
-            fields.get("error_indicator"),
-            Some(&Value::Option(None)),
-            "error_indicator must be none for a non-adaptive solve"
-        );
-        assert_eq!(
-            fields.get("global_relative_energy_error"),
-            Some(&Value::Option(None)),
-            "global_relative_energy_error must be none for a non-adaptive solve"
-        );
+    /// `parts` through the persistent cache's bridge: persisted, rehydrated and
+    /// rebuilt.
+    fn cache_bridge_round_trip(parts: &ElasticResultParts) -> Value {
+        build_elastic_result(&elastic_result_parts_from_persisted(
+            &persisted_elastic_result(parts),
+        ))
     }
 
-    /// Tet-path round-trip: `value_from_elastic_result(elastic_result_from_value(v))`
-    /// must reconstruct a Value with the SAME content_hash as the trampoline output.
-    ///
-    /// RED: `elastic_result_from_value` and `value_from_elastic_result` do not exist yet.
+    /// Tet-path round-trip: the trampoline output is the builder's own value, and
+    /// the cache bridge reconstructs it with the SAME content_hash.
     #[test]
     fn elastic_result_value_bridge_tet_path_round_trips_hash_identically() {
         // Tet-route fixture: 0.1m cube, shell_force=Off, nx=6 implicit.
@@ -9497,10 +9147,8 @@ mod tests {
             other => panic!("expected Completed, got {other:?}"),
         };
 
-        // step-11 wiring: the engine-built tet ElasticResult must carry the
-        // trivial non-adaptive a-posteriori fields (from the shared
-        // `aposteriori_nonadaptive_default_fields` helper merged at the tet
-        // construction site).
+        // The tet arm's non-adaptive solve writes the trivial a-posteriori
+        // fields (`AposterioriParts::single_shot`).
         let Value::StructureInstance(data) = &result else {
             panic!("trampoline result must be a StructureInstance");
         };
@@ -9524,27 +9172,26 @@ mod tests {
             "tet ElasticResult global_relative_energy_error must be none (non-adaptive solve)"
         );
 
-        // Bridge: Value -> ElasticResult -> Value.
-        // `elastic_result_from_value` and `value_from_elastic_result` are added in step-4.
-        let er = elastic_result_from_value(&result)
-            .expect("elastic_result_from_value must succeed on a valid ElasticResult Value");
-        let reconstructed = value_from_elastic_result(&er);
+        let parts = elastic_result_from_value(&result)
+            .expect("the tet arm writes an ElasticResult the builder's inverse decodes");
+        assert_eq!(
+            build_elastic_result(&parts),
+            result,
+            "the tet arm's ElasticResult is build_elastic_result of its own parts"
+        );
 
         // Hash-identity: the reconstructed Value must produce the same content_hash
         // as the original.  Pins that all 5 channels + grid + scalars are faithfully
         // round-tripped without data loss or shape drift.
         assert_eq!(
             result.content_hash(),
-            reconstructed.content_hash(),
-            "value_from_elastic_result(elastic_result_from_value(v)) must be hash-identical to v \
-             (tet path)"
+            cache_bridge_round_trip(&parts).content_hash(),
+            "the cache bridge must reconstruct the tet arm's ElasticResult hash-identically"
         );
     }
 
     /// Shell-path round-trip: the same hash-identity guarantee must hold on the
     /// shell route where `shell_channels` is a real ShellStress StructureInstance.
-    ///
-    /// RED: same as above — bridge functions do not exist yet.
     #[test]
     fn elastic_result_value_bridge_shell_path_round_trips_hash_identically() {
         // Shell-route fixture: thin 50mm × 10mm × 1mm flexure, shell_force=On.
@@ -9565,36 +9212,28 @@ mod tests {
             other => panic!("expected Completed, got {other:?}"),
         };
 
-        let er = elastic_result_from_value(&result)
-            .expect("elastic_result_from_value must succeed on the shell route too");
-        let reconstructed = value_from_elastic_result(&er);
+        let parts = elastic_result_from_value(&result)
+            .expect("the shell arm writes an ElasticResult the builder's inverse decodes");
 
         assert_eq!(
             result.content_hash(),
-            reconstructed.content_hash(),
-            "value_from_elastic_result(elastic_result_from_value(v)) must be hash-identical to v \
-             (shell path)"
+            cache_bridge_round_trip(&parts).content_hash(),
+            "the cache bridge must reconstruct the shell arm's ElasticResult hash-identically"
         );
     }
 
-    /// step-3 RED (task #4942): adaptive-path Value<->ElasticResult bridge
-    /// round-trip, exercising the FULL cache path (not just the in-memory
-    /// bridge): `elastic_result_from_value(v)` -> `serialize_to_writer` ->
-    /// `deserialize_from_reader` -> `value_from_elastic_result`, asserting the
-    /// reconstructed Value hashes IDENTICALLY to the hand-built input.
+    /// Adaptive-path bridge round-trip (task #4942), exercising the FULL cache
+    /// path (not just the in-memory bridge): decoded parts ->
+    /// `persisted_elastic_result` -> `serialize_to_writer` ->
+    /// `deserialize_from_reader` -> `elastic_result_parts_from_persisted` ->
+    /// `build_elastic_result`, asserting the reconstructed Value hashes
+    /// IDENTICALLY to the input.
     ///
     /// Unlike the tet/shell path tests above (which drive the real
-    /// trampoline), this test hand-builds an `ElasticResult`-typed Value
-    /// carrying the ADAPTIVE a-posteriori triple directly, on the SAME
-    /// Regular3D grid as every other channel — isolating the bridge/serde
-    /// contract from the adaptive solver itself.
-    ///
-    /// RED: `elastic_result_from_value` currently discards the parsed triple
-    /// (`aposteriori: None` per step-2), and `value_from_elastic_result`
-    /// unconditionally emits `aposteriori_nonadaptive_default_fields()` —
-    /// degrading NotConverged/Some(error_indicator)/Some(global_error) to
-    /// Converged{0.0}/None/None, so the reconstructed hash differs from the
-    /// input's until step-4 threads the three fields through both directions.
+    /// trampoline), this test builds an `ElasticResult` carrying the ADAPTIVE
+    /// a-posteriori triple directly, on the SAME Regular3D grid as every other
+    /// channel — isolating the bridge/serde contract from the adaptive solver
+    /// itself.
     #[test]
     fn elastic_result_value_bridge_adaptive_path_round_trips_hash_identically() {
         use reify_core::persistent_cache::PersistentlyCacheable;
@@ -9639,83 +9278,46 @@ mod tests {
         };
         let global_error = 0.031415926_f64;
         let error_indicator_sf = make_sf("error_indicator", 1, 600.0);
-        let aposteriori_fields = aposteriori_adaptive_fields(
-            &status,
-            global_error,
-            Value::Option(Some(Box::new(super::super::sampled_error_indicator_field(
-                error_indicator_sf,
-            )))),
-        );
 
-        let fields: PersistentMap<String, Value> = [
-            (
-                "displacement".to_string(),
-                super::super::sampled_disp_field(make_sf("displacement", 3, 100.0)),
-            ),
-            (
-                "stress".to_string(),
-                super::super::sampled_stress_field(make_sf("stress", 9, 200.0)),
-            ),
-            ("frame".to_string(), Value::Undef),
-            ("shell_channels".to_string(), Value::Undef),
-            (
-                "divergence".to_string(),
-                super::super::sampled_divergence_field(make_sf("divergence", 1, 300.0)),
-            ),
-            (
-                "gradient".to_string(),
-                super::super::sampled_gradient_field(make_sf("gradient", 9, 400.0)),
-            ),
-            (
-                "curl".to_string(),
-                super::super::sampled_curl_field(make_sf("curl", 3, 500.0)),
-            ),
+        let input = build_elastic_result(&ElasticResultParts {
+            displacement: super::super::sampled_disp_field(make_sf("displacement", 3, 100.0)),
+            stress: super::super::sampled_stress_field(make_sf("stress", 9, 200.0)),
+            divergence: super::super::sampled_divergence_field(make_sf("divergence", 1, 300.0)),
+            gradient: super::super::sampled_gradient_field(make_sf("gradient", 9, 400.0)),
+            curl: super::super::sampled_curl_field(make_sf("curl", 3, 500.0)),
             // ruling #6164: the live tet path emits a `rotation` channel derived
             // from the curl SampledField (= curl/2), so the round-trip fixture
             // must carry it too — it models what production actually produces.
             //
             // NOTE this makes the round trip a second, stronger guard on the
-            // derive: `elastic_result_from_value` deliberately does NOT extract
+            // derive: `persisted_elastic_result` deliberately does NOT extract
             // rotation (rotation is never persisted), so hash identity holds
-            // ONLY IF `value_from_elastic_result` re-derives byte-for-byte the
-            // same field from the curl slab. If the derive ever drifted between
-            // the live and cache paths, this test would red.
-            (
-                "rotation".to_string(),
-                super::super::sampled_rotation_field(super::super::rotation_sf_from_curl(
-                    &make_sf("curl", 3, 500.0),
-                )),
-            ),
+            // ONLY IF `elastic_result_parts_from_persisted` re-derives
+            // byte-for-byte the same field from the curl slab. If the derive ever
+            // drifted between the live and cache paths, this test would red.
+            rotation: super::super::sampled_rotation_field(super::super::rotation_sf_from_curl(
+                &make_sf("curl", 3, 500.0),
+            )),
             // task #6183 σ: like rotation, shear_angles is not persisted, so hash
             // identity holds only if the cache path re-derives it byte-for-byte.
-            (
-                "shear_angles".to_string(),
-                super::super::sampled_shear_angles_field(
-                    super::super::shear_angles_sf_from_gradient(&make_sf("gradient", 9, 400.0))
-                        .expect("stride-9 gradient fixture"),
-                ),
+            shear_angles: super::super::sampled_shear_angles_field(
+                super::super::shear_angles_sf_from_gradient(&make_sf("gradient", 9, 400.0))
+                    .expect("stride-9 gradient fixture"),
             ),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 1.23e8,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(false)),
-            ("iterations".to_string(), Value::Int(17)),
-            ("warm_started".to_string(), Value::Bool(false)),
-        ]
-        .into_iter()
-        .chain(aposteriori_fields)
-        .collect();
-
-        let input = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields,
-        }));
+            frame: Value::Undef,
+            shell_channels: Value::Undef,
+            max_von_mises: 1.23e8,
+            converged: false,
+            iterations: 17,
+            warm_started: false,
+            aposteriori: AposterioriParts {
+                convergence_status: status,
+                error_indicator: Some(super::super::sampled_error_indicator_field(
+                    error_indicator_sf,
+                )),
+                global_relative_energy_error: Some(global_error),
+            },
+        });
 
         // Fixture sanity: confirm the triple really is the ADAPTIVE
         // configuration (NotConverged + Some + Some), not the non-adaptive
@@ -9745,42 +9347,37 @@ mod tests {
             "fixture sanity: global_relative_energy_error must be Some(..)"
         );
 
-        // Full cache path: Value -> ElasticResult -> bytes -> ElasticResult -> Value.
-        let er = elastic_result_from_value(&input).expect(
-            "elastic_result_from_value must succeed on a valid adaptive ElasticResult Value",
-        );
+        // Full cache path: Value -> parts -> ElasticResult -> bytes ->
+        // ElasticResult -> parts -> Value.
+        let parts = elastic_result_from_value(&input)
+            .expect("an adaptive ElasticResult the builder wrote decodes");
         let mut buf: Vec<u8> = Vec::new();
-        er.serialize_to_writer(&mut buf)
+        persisted_elastic_result(&parts)
+            .serialize_to_writer(&mut buf)
             .expect("serialize_to_writer must succeed");
         let round_tripped = ElasticResult::deserialize_from_reader(&mut &buf[..])
             .expect("deserialize_from_reader must succeed");
-        let reconstructed = value_from_elastic_result(&round_tripped);
+        let reconstructed =
+            build_elastic_result(&elastic_result_parts_from_persisted(&round_tripped));
 
         assert_eq!(
             input.content_hash(),
             reconstructed.content_hash(),
-            "value_from_elastic_result(deserialize(serialize(elastic_result_from_value(v)))) must \
-             be hash-identical to v (adaptive path: NotConverged + Some(error_indicator) + \
-             Some(global_relative_energy_error))"
+            "the full cache path must reconstruct an adaptive ElasticResult hash-identically \
+             (NotConverged + Some(error_indicator) + Some(global_relative_energy_error))"
         );
     }
 
-    /// elastic_result_from_value returns None for non-ElasticResult Values.
-    ///
-    /// RED: function does not exist yet.
+    /// D3: the persistent cache does not store `warm_started`, so a replayed
+    /// result reports a cold start.
     #[test]
-    fn elastic_result_from_value_returns_none_for_non_elastic_result() {
+    fn elastic_result_parts_from_persisted_reports_a_cold_start() {
+        let warm = ElasticResultParts {
+            warm_started: true,
+            ..ElasticResultParts::single_shot(Value::Undef, Value::Undef, 0.0, true, 3)
+        };
         assert!(
-            elastic_result_from_value(&Value::Undef).is_none(),
-            "Undef must yield None"
-        );
-        assert!(
-            elastic_result_from_value(&Value::Bool(true)).is_none(),
-            "Bool must yield None"
-        );
-        assert!(
-            elastic_result_from_value(&Value::Int(42)).is_none(),
-            "Int must yield None"
+            !elastic_result_parts_from_persisted(&persisted_elastic_result(&warm)).warm_started
         );
     }
 
@@ -12151,7 +11748,7 @@ mod tests {
         let gravity = crate::compute_targets::scalar(9.80665, DimensionVector::ACCELERATION);
         for (load, path) in [
             (
-                point_load(Value::Real(1000.0), vector()),
+                point_load(scalar(1000.0, DimensionVector::FORCE), vector()),
                 "PointLoad.direction",
             ),
             (gravity_load(gravity, vector()), "Gravity.direction"),
@@ -12589,6 +12186,49 @@ mod tests {
         );
     }
 
+    /// Task 7890: a zero-mark refine of the realized lane reproduces its
+    /// seed's density. An empty marked set feeds `current_sizes` back to gmsh
+    /// unchanged, so the tet count only holds if those sizes are the edge
+    /// length gmsh's size field targets — the library-side twin is
+    /// `reify-solver-elastic`'s
+    /// `zero_mark_refine_keeps_the_tet_count_within_band_of_the_input`.
+    ///
+    /// The seed puts four elements across the box's 0.1 m section: measured
+    /// ratio 1.031 (3562 -> 3672 tets), against 1.593 under the retired
+    /// `(6V)^(1/3)` proxy. At two across (`0.05`) the thin section alone reads
+    /// 1.55 under the mean edge, a residual owned by #7702.
+    #[test]
+    fn realized_adaptive_problem_zero_mark_refine_keeps_the_tet_count_within_band_of_the_seed() {
+        if !reify_solver_elastic::GMSH_AVAILABLE {
+            eprintln!("skipping: libgmsh not available in this build");
+            return;
+        }
+        let tet_count = |problem: &RealizedAdaptiveProblem| {
+            volume_mesh_to_solver_mesh(&problem.volume_mesh)
+                .expect("the problem's mesh is widenable")
+                .1
+                .len()
+        };
+
+        let mut problem = gmsh_realized_problem(0.025);
+        let n_seed = tet_count(&problem);
+        problem
+            .refine(&[])
+            .expect("an empty marked set must still remesh cleanly");
+        let n_refined = tet_count(&problem);
+
+        let ratio = n_refined as f64 / n_seed as f64;
+        eprintln!(
+            "CALIBRATION realized zero-mark refine: seed {n_seed} tets -> refined \
+             {n_refined} tets, ratio {ratio:.3}"
+        );
+        assert!(
+            (0.8..=1.2).contains(&ratio),
+            "a zero-mark refine must keep the tet count within 0.8..=1.2 of the \
+             seed: {n_seed} -> {n_refined} (ratio {ratio:.3})",
+        );
+    }
+
     /// Task 7448: on the realized arm's tip set, the tip load keeps its
     /// resultant and line of action (the tip-face centroid) across gmsh
     /// remeshes that grade the tip face one-sidedly, so adaptive iterations
@@ -12625,7 +12265,7 @@ mod tests {
                 &surface,
                 current,
                 &marked,
-                &characteristic_sizes_from_solver_mesh(&coords, &tets),
+                &reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets),
                 &deterministic_meshing_options(SEED_SIZE),
             )
             .expect("a mark-driven gmsh remesh of the box must succeed");
@@ -13341,12 +12981,7 @@ mod tests {
     /// The `(tip_force, pressures, body_force)` the trampoline extracts from
     /// [`run_adaptive_trampoline_outcome_on`]'s load and material inputs.
     fn adaptive_test_loads() -> ExtractedLoads {
-        let material = shell9_make_isotropic_material(
-            ADAPTIVE_STEEL.youngs_modulus,
-            ADAPTIVE_STEEL.poisson_ratio,
-        );
-        let density = material_density(&material).expect("the steel density is dimensioned");
-        decode_and_collect_loads(&shell9_make_point_loads(1000.0), density)
+        decode_and_collect_loads(&shell9_make_point_loads(1000.0), None)
             .expect("a PointLoad list is a well-formed load list")
     }
 
@@ -13448,10 +13083,10 @@ mod tests {
         grid: &GridSpec,
     ) {
         let stress_error = zz_indicator(solve, &ADAPTIVE_STEEL).per_element_stress_error;
-        let expected = match error_indicator_field(solve, &stress_error, grid) {
-            Value::Option(Some(inner)) => expect_sampled_field(&inner, "error_indicator"),
-            other => panic!("error_indicator_field must wrap a Field, got {other:?}"),
-        };
+        let expected = expect_sampled_field(
+            &error_indicator_field(solve, &stress_error, grid),
+            "error_indicator",
+        );
         assert_eq!(
             data_bits(&result_sampled_field(fields, "error_indicator")),
             data_bits(&expected),
@@ -13976,8 +13611,8 @@ mod tests {
 
     /// (c) CACHE-RECONSTRUCTION path — THE LOAD-BEARING ONE.
     ///
-    /// `value_from_elastic_result` rebuilds an `ElasticResult` `Value` from the
-    /// persisted compute-contract record. That record carries a `curl` slab and
+    /// `elastic_result_parts_from_persisted` rebuilds an `ElasticResult`'s parts
+    /// from the persisted compute-contract record. That record carries a `curl` slab and
     /// no rotation slab (rotation is never persisted; see
     /// `rotation_sf_from_curl`).
     ///
@@ -14012,9 +13647,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let curl_sf = expect_sampled_field(
@@ -14148,7 +13783,7 @@ mod tests {
     }
 
     /// (c) CACHE-RECONSTRUCTION path: a persisted record carries a `gradient`
-    /// slab and no shear slab, so `value_from_elastic_result` must derive
+    /// slab and no shear slab, so `elastic_result_parts_from_persisted` must derive
     /// `shear_angles` bit-identically to the live tet path's derive.
     #[test]
     fn shear_angles_channel_cache_reconstruction_derives_from_gradient_slab() {
@@ -14177,9 +13812,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let grad_sf = expect_sampled_field(
@@ -14238,9 +13873,9 @@ mod tests {
             aposteriori: None,
         };
 
-        let value = value_from_elastic_result(&er);
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(&er));
         let Value::StructureInstance(d) = &value else {
-            panic!("value_from_elastic_result must return a StructureInstance")
+            panic!("build_elastic_result must return a StructureInstance")
         };
 
         let grad_sf = expect_sampled_field(

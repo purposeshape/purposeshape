@@ -18,34 +18,42 @@
 //!     `snapshot().graph.realizations` → dispatch REAL openvdb SDF through
 //!     shell_extract → mid-surface reflects real box geometry.
 //!   * Invalidation: param edit → new `content_hash` → new cache key.
+//!   * γ seam through `Engine::build`: build a `.ri` whose `@optimized`
+//!     consumer demands a VolumeMesh of its body arg on hermetic kernels (mock
+//!     BRep kernel as occt, `VolumeMeshProducerKernel` as gmsh), and read the
+//!     realized VolumeMesh — or its honest absence — at the probe.
 //!
 //! ## Honesty note
 //!
-//! The crate-private β→γ projection seam (`build_compute_realization_inputs`,
-//! `project_realization_read_handle`, `realize_solid_sdf` — all `pub(crate)`;
-//! `realization_handles`, `realization_projection_store` — private fields) is
-//! exhaustively **in-crate tested** in `src/realization_read_gamma.rs` and
-//! `src/realization_content.rs`. Full user-level
-//! `Value::GeometryHandle → realization_inputs` routing completes in task 4091.
-//!
-//! η tests only the externally-observable slice of the §8 contract and bridges
-//! the two e2e halves at engine-API level (not the crate-private projection seam).
+//! The per-repr projection arms behind the crate-private β→γ seam
+//! (`project_realization_read_handle`) are unit-tested in
+//! `src/realization_content.rs`. The user-level
+//! `Value::GeometryHandle → realization_inputs` route is driven end to end
+//! through `Engine::build` by this file's γ-seam section on hermetic kernels,
+//! and with real OCCT + gmsh by `tests/volume_mesh_realization_e2e.rs`.
 
 #![allow(clippy::mutable_key_type)]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-use reify_core::{ContentHash, RealizationNodeId};
+use reify_core::{ContentHash, Diagnostic, RealizationNodeId, Severity};
 use reify_eval::{
     CancellationHandle, ComputeFn, ComputeOutcome, Engine, RealizationReadHandle, RealizedContent,
-    shell_extract_compute_fn,
+    SolverPosture, shell_extract_compute_fn,
 };
 use reify_ir::{
-    ElementOrderTag, InterpolationKind, OpaqueState, SampledField, SampledGridKind, Value,
+    CapabilityDescriptor, ElementOrderTag, ExportFormat, GeometryKernel, InterpolationKind,
+    KernelId, OpaqueState, Operation, ReprKind, SampledField, SampledGridKind, Value,
     VolumeConnectivity, VolumeMesh,
 };
+use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::stdlib_defaults::stdlib_default_instance;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::volume_mesh_producer::VolumeMeshProducerKernel;
+use reify_test_support::{
+    MockConstraintChecker, assert_has_diagnostic, assert_no_error_diagnostics, make_simple_engine,
+    parse_and_compile_with_stdlib,
+};
 
 use std::sync::Arc;
 
@@ -117,9 +125,9 @@ fn dispatch_probe(engine: &Engine, handles: &[RealizationReadHandle]) -> Vec<Rea
 
 /// Canonical single-P1-tet [`VolumeMesh`] fixture.
 ///
-/// Matches `src/realization_read_gamma.rs::make_volume_mesh` — 4 vertices, one
-/// tetrahedron with `tet_indices = [0,1,2,3]`, `element_order = P1`,
-/// `normals = None`.
+/// Matches `src/realization_read_test_support.rs::make_volume_mesh` — 4
+/// vertices, one tetrahedron with `tet_indices = [0,1,2,3]`,
+/// `element_order = P1`, `normals = None`.
 fn make_volume_mesh() -> VolumeMesh {
     VolumeMesh {
         vertices: vec![
@@ -906,7 +914,8 @@ fn first_realization_id_and_hash(engine: &Engine) -> (RealizationNodeId, Content
 /// bridge that lets the gate confirm the `has_openvdb` realization arm is
 /// exercised with a REAL mesh→openvdb pipeline, distinct from the hand-crafted
 /// `slab_field()` fallback.  A fully end-to-end path where the box's own SDF
-/// feeds shell-extract is deferred to task 4091 (full user-level routing).
+/// feeds shell-extract is owned by #5119 (the shell route still feeds a
+/// synthetic slab).
 ///
 /// Under `cfg(not(has_openvdb))` honest degradation: slab fallback Completes
 /// (no panic, no fabricated value).
@@ -1113,5 +1122,179 @@ fn param_edit_changes_realization_content_hash() {
          value-cell content_hashes; got {cells1:?} == {cells2:?}. If equal, the \
          compiled default-expr values are not folded into the value-cell hash \
          (invalidation contract violated)."
+    );
+}
+
+// ── γ seam through Engine::build ──────────────────────────────────────────────
+
+/// Target the `vm_probe` @optimized fn in `volume_mesh_box.ri` dispatches to.
+const VM_DEMAND_PROBE_TARGET: &str = "test::vm-demand-probe";
+
+/// A hermetic engine whose `"occt"` slot is the mock BRep kernel and whose
+/// `"gmsh"` slot is `volume_mesher`, with `probe_capture_fn` registered as the
+/// VolumeMesh-demanding consumer of `volume_mesh_box.ri`'s `vm_probe`.
+///
+/// Only occt is in the capability registry: the VolumeMesh call edge looks
+/// `"gmsh"` up in the kernel map directly, so the body is realized as a BRep
+/// on occt and then meshed into a VolumeMesh by whatever sits in the gmsh slot.
+fn hermetic_volume_mesh_engine(volume_mesher: Box<dyn GeometryKernel>) -> Engine {
+    let mut kernels: BTreeMap<String, Box<dyn GeometryKernel>> = BTreeMap::new();
+    kernels.insert(
+        KernelId::Occt.as_registry_name().to_string(),
+        Box::new(MockGeometryKernel::new()),
+    );
+    kernels.insert(KernelId::Gmsh.as_registry_name().to_string(), volume_mesher);
+
+    let mut registry: BTreeMap<String, CapabilityDescriptor> = BTreeMap::new();
+    registry.insert(
+        KernelId::Occt.as_registry_name().to_string(),
+        CapabilityDescriptor {
+            supports: vec![(Operation::PrimitiveBox, ReprKind::BRep)],
+        },
+    );
+
+    let mut engine = Engine::with_test_kernels_and_registry(
+        SolverPosture::SolverFree,
+        Box::new(MockConstraintChecker::new()),
+        kernels,
+        registry,
+        Some(KernelId::Occt.as_registry_name().to_string()),
+    );
+    engine.register_compute_fn(VM_DEMAND_PROBE_TARGET, probe_capture_fn as ComputeFn);
+    engine.register_volume_mesh_demand(VM_DEMAND_PROBE_TARGET);
+    engine
+}
+
+/// Build `volume_mesh_box.ri` (STEP) on `engine` and return the build's
+/// diagnostics plus the handles the probe captured during the build.
+fn build_volume_mesh_box(engine: &mut Engine) -> (Vec<Diagnostic>, Vec<RealizationReadHandle>) {
+    let compiled = parse_and_compile_with_stdlib(include_str!("../fixtures/volume_mesh_box.ri"));
+    PROBE_CAPTURED.with(|slot| slot.borrow_mut().clear());
+    let result = engine.build(&compiled, ExportFormat::Step);
+    let captured = PROBE_CAPTURED.with(|slot| slot.borrow().clone());
+    (result.diagnostics, captured)
+}
+
+/// The production chain — VolumeMesh demand override → VolumeMesh call edge
+/// (gmsh slot meshes and stores) → handle hydration → redispatch → β lowering
+/// → γ projection → trampoline — delivers the gmsh slot's VolumeMesh to the
+/// probe, tagged with the body realization's id and content hash.
+///
+/// The producer double reads back only handles it minted itself, so `Some`
+/// content proves the projection resolved the terminal handle
+/// `store_volume_mesh` returned.
+#[test]
+fn build_delivers_realized_volume_mesh_to_optimized_probe() {
+    let mut engine =
+        hermetic_volume_mesh_engine(Box::new(VolumeMeshProducerKernel::new(make_volume_mesh())));
+
+    let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::VolumeMesh && p.kernel == KernelId::Gmsh),
+        "the body must be realized as a gmsh VolumeMesh; provenance: {provenance:?}"
+    );
+
+    assert_eq!(captured.len(), 1, "probe must capture exactly one handle");
+    let (body_id, body_hash) = first_realization_id_and_hash(&engine);
+    assert_eq!(
+        captured[0].node_id, body_id,
+        "handle must name the body realization"
+    );
+    assert_eq!(
+        captured[0].content_hash, body_hash,
+        "handle must carry the body realization's content hash"
+    );
+
+    let vol = captured[0]
+        .volume_mesh()
+        .expect("the probe's handle must carry the gmsh slot's VolumeMesh");
+    assert_eq!(vol.element_order(), Some(ElementOrderTag::P1));
+    assert_eq!(vol.tet_indices(), Some(&[0, 1, 2, 3][..]));
+    assert_eq!(vol.vertices, make_volume_mesh().vertices);
+}
+
+/// With nothing able to mesh a volume in the gmsh slot, the VolumeMesh demand
+/// degrades to the BRep realization with a warning. The probe still receives
+/// the body's handle, carrying no VolumeMesh but the BRep's SurfaceMesh: the
+/// post-build redispatch pre-tessellates a BRep body consumed by an
+/// `@optimized` node into the projection store (task #4726 step-4, "Part A"),
+/// and a redispatch whose handles all project to nothing is skipped.
+#[test]
+fn build_without_a_volume_mesh_producer_degrades_honestly_at_the_probe() {
+    let mut engine = hermetic_volume_mesh_engine(Box::new(MockGeometryKernel::new()));
+
+    let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    assert_has_diagnostic(&diagnostics, Severity::Warning, "gmsh tet meshing failed");
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        provenance.iter().all(|p| p.repr != ReprKind::VolumeMesh),
+        "no realization may claim VolumeMesh provenance; provenance: {provenance:?}"
+    );
+    assert!(
+        provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::BRep && p.kernel == KernelId::Occt),
+        "the body must fall back to its occt BRep; provenance: {provenance:?}"
+    );
+
+    assert_eq!(
+        captured.len(),
+        1,
+        "probe must still capture the body's handle"
+    );
+    let (body_id, _) = first_realization_id_and_hash(&engine);
+    assert_eq!(
+        captured[0].node_id, body_id,
+        "handle must name the body realization"
+    );
+    assert!(
+        captured[0].volume_mesh().is_none(),
+        "a degraded VolumeMesh demand must not hand the probe a VolumeMesh"
+    );
+    assert!(
+        captured[0].surface_mesh().is_some(),
+        "the redispatch must pre-tessellate the BRep body for its @optimized \
+         consumer (task #4726 step-4 Part A), handing the probe a SurfaceMesh"
+    );
+}
+
+/// A gmsh slot that meshes and stores but cannot read back leaves the body
+/// realized as a gmsh VolumeMesh whose projection fails: `build()` surfaces the
+/// projection Warning that β lowering collects from γ. With every handle
+/// projecting to nothing, the post-build redispatch is skipped (task #5951's
+/// content guard), so the probe keeps its empty first-dispatch inputs.
+#[test]
+fn build_surfaces_the_projection_warning_when_the_volume_mesh_cannot_be_read_back() {
+    let mut engine = hermetic_volume_mesh_engine(Box::new(VolumeMeshProducerKernel::write_only(
+        make_volume_mesh(),
+    )));
+
+    let (diagnostics, captured) = build_volume_mesh_box(&mut engine);
+
+    assert_no_error_diagnostics(&diagnostics, "build");
+    let provenance = engine.realization_kernel_provenance();
+    assert!(
+        provenance
+            .iter()
+            .any(|p| p.repr == ReprKind::VolumeMesh && p.kernel == KernelId::Gmsh),
+        "the stored mesh must still realize the body as a gmsh VolumeMesh; \
+         provenance: {provenance:?}"
+    );
+    assert_has_diagnostic(
+        &diagnostics,
+        Severity::Warning,
+        "VolumeMesh content projection unavailable",
+    );
+    assert!(
+        captured.is_empty(),
+        "a redispatch with no projectable content must be skipped (task #5951 \
+         content guard), so the probe must see no handle; captured: {captured:?}"
     );
 }

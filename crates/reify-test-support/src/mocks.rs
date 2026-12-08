@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,14 +26,13 @@ pub fn empty_problem() -> ResolutionProblem {
 
 /// Standard single-param convenience for constraint-solving tests.
 ///
-/// Returns an `AutoParam` with `param_type = Type::length()`, `bounds = None`,
-/// `free = false`, and `id = cell_id`.  Callers that need a `Vec` can wrap with
+/// Returns an `AutoParam` with `param_type = Type::length()`, `free = false`,
+/// and `id = cell_id`.  Callers that need a `Vec` can wrap with
 /// `vec![single_auto_param(cell_id)]`.
 pub fn single_auto_param(cell_id: ValueCellId) -> AutoParam {
     AutoParam {
         id: cell_id,
         param_type: Type::length(),
-        bounds: None,
         free: false,
     }
 }
@@ -890,7 +889,7 @@ fn primary_handle(query: &GeometryQuery) -> GeometryHandleId {
 ///
 /// These mocks used to return a single triangle, described in-comment as "a
 /// minimal valid mesh". It is not: a lone triangle has three boundary edges,
-/// so `reify_ir::geometry::Mesh::validate` rejects it under
+/// so `reify_ir::geometry::Mesh::check_mesh_contract` rejects it under
 /// `MeshInvariant::Closed` (`open_edges == 3`). That was harmless only while
 /// the kernel-seam mesh contract was warn-only. Once site 1 (the
 /// tessellate→ingest handoff in `reify-eval`) flipped to enforce-by-default,
@@ -992,6 +991,9 @@ pub struct MockGeometryKernel {
     /// can observe the count across the engine ownership boundary after the
     /// mock is moved into `Engine::geometry_kernels`. Read via `reset_count()`.
     reset_calls: Arc<Mutex<usize>>,
+    /// Ids freed by `release`. The mock does not model minting, so every id
+    /// counts as resident until released; `execute` does not check operands.
+    released: HashSet<GeometryHandleId>,
 }
 
 impl MockGeometryKernel {
@@ -1009,7 +1011,15 @@ impl MockGeometryKernel {
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
             reset_calls: Arc::new(Mutex::new(0)),
+            released: HashSet::new(),
         }
+    }
+
+    fn resident(&self, id: GeometryHandleId) -> Result<(), GeometryError> {
+        if self.released.contains(&id) {
+            return Err(GeometryError::InvalidReference(id));
+        }
+        Ok(())
     }
 
     /// Number of `GeometryKernel::reset()` calls this mock has received
@@ -1915,6 +1925,12 @@ impl GeometryKernel for MockGeometryKernel {
         *self.reset_calls.lock().unwrap() += 1;
     }
 
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.resident(handle)?;
+        self.released.insert(handle);
+        Ok(())
+    }
+
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         let id = GeometryHandleId(self.next_id);
         self.next_id += 1;
@@ -1944,6 +1960,7 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        self.resident(primary_handle(query))?;
         // Explicit per-query-type FAILURE seeding (task #6471) takes
         // precedence over everything else — a test that configured this
         // wants the failure enforced, not shadowed by a coincidentally
@@ -2010,6 +2027,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_edges.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2023,6 +2041,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_faces.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2036,6 +2055,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_vertices.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2047,10 +2067,11 @@ impl GeometryKernel for MockGeometryKernel {
 
     fn export(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         _format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        self.resident(handle)?;
         // Write minimal dummy content
         writer
             .write_all(b"MOCK_EXPORT_DATA")
@@ -2074,7 +2095,8 @@ impl GeometryKernel for MockGeometryKernel {
         })
     }
 
-    fn tessellate(&self, _handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+        self.resident(handle)?;
         // Task 2874 step-11: record the tolerance forwarded to each
         // `tessellate` call so integration tests can verify the engine's
         // per-stage tolerance-budget pipeline (step-12) routes the demanded
@@ -2217,9 +2239,9 @@ impl QueryCounts {
 ///   `IsWatertight`, `IsManifold`, `IsOrientable`).
 /// * **Counted via default** — `query_many()` (the trait default forwards
 ///   per-element to `query()`, so each element is counted; see section below).
-/// * **Forwarded uncounted** — `execute`, `export`, `tessellate`,
-///   `extract_edges`, `extract_faces`, and `extract_vertices` are delegated
-///   to the inner kernel without touching any counter.
+/// * **Forwarded uncounted** — `execute`, `reset`, `release`, `export`,
+///   `tessellate`, `extract_edges`, `extract_faces`, and `extract_vertices`
+///   are delegated to the inner kernel without touching any counter.
 ///
 /// ## Arc-sharing contract
 ///
@@ -2270,6 +2292,14 @@ impl CountingMockKernel {
 impl GeometryKernel for CountingMockKernel {
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         self.inner.execute(op)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.inner.release(handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -2504,7 +2534,6 @@ mod tests {
         let param = single_auto_param(cell_id.clone());
         assert_eq!(param.id, cell_id);
         assert_eq!(param.param_type, Type::length());
-        assert_eq!(param.bounds, None);
         assert!(!param.free);
     }
 

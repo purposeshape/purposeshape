@@ -4410,6 +4410,10 @@ pub(crate) fn compile_entity(
         Some(obj_set)
     };
 
+    debug_assert!(
+        parents_precede_nested(&guarded_groups),
+        "guarded_groups of `{entity_name}` must list every group before the groups nested in it"
+    );
     let template = TopologyTemplate {
         name: entity_name.to_string(),
         doc: structure.doc.clone(),
@@ -5073,7 +5077,7 @@ struct MatchArmDiscriminant {
 
 /// Resolve a decl-form `match` discriminant to the enum it dispatches on, or
 /// push a diagnostic and return `None`.  Only simple `Ident` discriminants are
-/// supported in this task; complex expressions are deferred to task 2373.
+/// supported; any other expression is rejected below.
 ///
 /// Enum identity comes from [`base_enum_name`], the crate's single bare-vs-applied
 /// enum oracle (type_compat.rs): an annotated generic-enum param (`Type::Applied`)
@@ -5130,7 +5134,7 @@ fn resolve_match_arm_discriminant(
                 )
                 .with_label(DiagnosticLabel::new(
                     discriminant.span,
-                    "only identifier discriminants are supported (task 2373 extends this)",
+                    "only identifier discriminants are supported",
                 )),
             );
             None

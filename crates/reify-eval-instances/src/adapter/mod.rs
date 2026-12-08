@@ -2,6 +2,7 @@
 //! answers its reads have so far, and driven to its end on the core.
 
 pub(crate) mod drive;
+mod make;
 mod reader;
 mod rounds;
 mod state_tests;

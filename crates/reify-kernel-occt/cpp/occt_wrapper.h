@@ -82,6 +82,8 @@ std::unique_ptr<OcctShape> shape_vec_at(const OcctShapeVec& vec, size_t idx);
 struct Point3;
 struct BBox;
 struct TessResult;
+/// Returned by `tessellate_shape_with_topology`; defined by the cxx bridge (ffi.rs).
+struct TopologyTessResult;
 struct ExportStepResult;
 /// Returned by `export_step_with_injected_fault_for_test` (#6344); defined by
 /// the cxx bridge (ffi.rs).
@@ -97,8 +99,23 @@ enum class StepReadStatus : ::std::uint8_t;
 /// Returned by `body_shape_kind`; defined by the cxx bridge (ffi.rs).
 /// Declared opaquely for the same reason as `StepGuardFault`.
 enum class FfiShapeKind : ::std::uint8_t;
+/// Taken by `raise_fault_for_test`; defined by the cxx bridge (ffi.rs).
+/// Declared opaquely for the same reason as `StepGuardFault`.
+enum class FfiFaultInjection : ::std::uint8_t;
 /// Returned by `step_document_tree`; defined by the cxx bridge (ffi.rs).
 struct StepTreeRecords;
+/// Returned by the four `*_op_history_records` accessors; defined by the cxx bridge
+/// (ffi.rs), which documents each field.
+struct FfiBooleanOpHistoryRecords;
+struct FfiLocalFeatureOpHistoryRecords;
+struct FfiSweepOpHistoryRecords;
+struct FfiLoftOpHistoryRecords;
+/// Element types of the op-history structs' record vectors; defined by the cxx
+/// bridge (ffi.rs). A `std::vector` member of an incomplete type is legal C++17,
+/// and the only TUs that instantiate those structs' special members
+/// (occt_wrapper.cpp and the generated ffi.rs.cc) see the definitions first.
+struct FfiHistoryRecord;
+struct FfiDeletedRecord;
 struct TopologyCacheBuildCounts;
 struct InertiaTensor3x3;
 struct VolumeMeasurement;
@@ -237,10 +254,10 @@ std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape
 // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
 
 /// Records the per-parent face/edge correspondence emitted by a single
-/// `BRepAlgoAPI_*` boolean. Each record is a flat tuple of
-/// `(parent_index, parent_subshape_index, result_subshape_index)` for
-/// Modified/Generated, or `(parent_index, parent_subshape_index)` for
-/// Deleted — all 0-based, packed into `std::vector<uint32_t>`.
+/// `BRepAlgoAPI_*` boolean: an `FfiHistoryRecord` `{parent_index,
+/// parent_subshape_index, result_subshape_index}` per Modified/Generated
+/// correspondence and an `FfiDeletedRecord` `{parent_index,
+/// parent_subshape_index}` per Deleted parent sub-shape, all 0-based.
 ///
 /// We materialize the records EAGERLY at construction time because
 /// `BRepAlgoAPI_*::Modified()/Generated()/IsDeleted()` query maps tied
@@ -265,12 +282,12 @@ struct BooleanOpHistory {
     /// into separate face/edge or left/right counters and update
     /// `emit_history_for_parent`'s signature before adding new call sites.
     uint32_t silent_drop_count = 0;
-    std::vector<uint32_t> face_modified;
-    std::vector<uint32_t> face_generated;
-    std::vector<uint32_t> face_deleted;
-    std::vector<uint32_t> edge_modified;
-    std::vector<uint32_t> edge_generated;
-    std::vector<uint32_t> edge_deleted;
+    std::vector<FfiHistoryRecord> face_modified;
+    std::vector<FfiHistoryRecord> face_generated;
+    std::vector<FfiDeletedRecord> face_deleted;
+    std::vector<FfiHistoryRecord> edge_modified;
+    std::vector<FfiHistoryRecord> edge_generated;
+    std::vector<FfiDeletedRecord> edge_deleted;
 };
 
 /// Run `BRepAlgoAPI_Fuse` on `left` and `right`, materializing the result
@@ -306,20 +323,8 @@ std::unique_ptr<BooleanOpHistory> boolean_common_with_history(const OcctShape& l
 /// observe an empty `unique_ptr`.
 std::unique_ptr<OcctShape> boolean_op_history_take_result_shape(BooleanOpHistory& history);
 
-/// Six accessors returning the flat record buffers as `rust::Vec<uint32_t>`
-/// (deep-copied at the FFI boundary). Each Modified/Generated buffer holds
-/// flat groups of 3 `uint32_t`s `(parent_index, parent_subshape_index,
-/// result_subshape_index)`; Deleted buffers hold groups of 2
-/// `(parent_index, parent_subshape_index)`.
-rust::Vec<uint32_t> boolean_op_history_face_modified(const BooleanOpHistory& history);
-rust::Vec<uint32_t> boolean_op_history_face_generated(const BooleanOpHistory& history);
-rust::Vec<uint32_t> boolean_op_history_face_deleted(const BooleanOpHistory& history);
-rust::Vec<uint32_t> boolean_op_history_edge_modified(const BooleanOpHistory& history);
-rust::Vec<uint32_t> boolean_op_history_edge_generated(const BooleanOpHistory& history);
-rust::Vec<uint32_t> boolean_op_history_edge_deleted(const BooleanOpHistory& history);
-/// Count of Modified/Generated children silently dropped because they could
-/// not be found in the result map. Zero for a well-formed boolean operation.
-uint32_t boolean_op_history_silent_drop_count(const BooleanOpHistory& history);
+/// The history's records and counter, deep-copied at the FFI boundary.
+FfiBooleanOpHistoryRecords boolean_op_history_records(const BooleanOpHistory& history);
 
 // --- BRepPrimAPI sweep history (v0.2 persistent-naming-v2, task 2573) ---
 
@@ -366,12 +371,12 @@ struct SweepOpHistory {
     /// If a future consumer needs finer-grained diagnostics, split this field
     /// into separate face/edge counters before adding new call sites.
     uint32_t silent_drop_count = 0;
-    std::vector<uint32_t> face_modified;
-    std::vector<uint32_t> face_generated;
-    std::vector<uint32_t> face_deleted;
-    std::vector<uint32_t> edge_modified;
-    std::vector<uint32_t> edge_generated;
-    std::vector<uint32_t> edge_deleted;
+    std::vector<FfiHistoryRecord> face_modified;
+    std::vector<FfiHistoryRecord> face_generated;
+    std::vector<FfiDeletedRecord> face_deleted;
+    std::vector<FfiHistoryRecord> edge_modified;
+    std::vector<FfiHistoryRecord> edge_generated;
+    std::vector<FfiDeletedRecord> edge_deleted;
     /// 0-based result `face_map` indices of the FirstShape() cap (start of
     /// sweep). For prism this is the profile-as-placed; for partial revolve
     /// this is the profile in its starting orientation. Empty for full-2π
@@ -531,12 +536,12 @@ std::unique_ptr<OcctShape> sweep_op_history_take_result_shape(SweepOpHistory& hi
 /// hands it off to the kernel via `std::move`.
 struct LoftOpHistory {
     std::unique_ptr<OcctShape> result;
-    std::vector<uint32_t> face_modified;
-    std::vector<uint32_t> face_generated;
-    std::vector<uint32_t> face_deleted;
-    std::vector<uint32_t> edge_modified;
-    std::vector<uint32_t> edge_generated;
-    std::vector<uint32_t> edge_deleted;
+    std::vector<FfiHistoryRecord> face_modified;
+    std::vector<FfiHistoryRecord> face_generated;
+    std::vector<FfiDeletedRecord> face_deleted;
+    std::vector<FfiHistoryRecord> edge_modified;
+    std::vector<FfiHistoryRecord> edge_generated;
+    std::vector<FfiDeletedRecord> edge_deleted;
     /// 0-based result `face_map` indices of the FirstShape() cap (first
     /// profile section under `is_solid=true`). Empty when `is_solid=false`.
     std::vector<uint32_t> start_cap_face_indices;
@@ -581,56 +586,18 @@ std::unique_ptr<LoftOpHistory> make_loft_with_history(
 /// calls observe an empty `unique_ptr`.
 std::unique_ptr<OcctShape> loft_op_history_take_result_shape(LoftOpHistory& history);
 
-/// Eight accessors returning the flat record buffers as `rust::Vec<uint32_t>`
-/// (deep-copied at the FFI boundary). Modified/Generated buffers hold flat
-/// groups of 3 `uint32_t`s `(parent_index, parent_subshape_index,
-/// result_subshape_index)`; Deleted buffers hold groups of 2
-/// `(parent_index, parent_subshape_index)`. Cap-face buffers hold flat
-/// `uint32_t` indices into the result `face_map` (no grouping).
-///
-/// `face_modified` / `face_deleted` / `edge_modified` / `edge_deleted` are
-/// expected to be empty for `BRepOffsetAPI_ThruSections`; the accessors
-/// are provided for layout uniformity with `sweep_op_history_*`.
-rust::Vec<uint32_t> loft_op_history_face_modified(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_face_generated(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_face_deleted(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_edge_modified(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_edge_generated(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_edge_deleted(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_start_cap_face_indices(const LoftOpHistory& history);
-rust::Vec<uint32_t> loft_op_history_end_cap_face_indices(const LoftOpHistory& history);
+/// The history's records and cap lists, deep-copied at the FFI boundary.
+FfiLoftOpHistoryRecords loft_op_history_records(const LoftOpHistory& history);
 
-/// Eight accessors returning the flat record buffers as `rust::Vec<uint32_t>`
-/// (deep-copied at the FFI boundary). Modified/Generated buffers hold flat
-/// groups of 3 `uint32_t`s `(parent_index, parent_subshape_index,
-/// result_subshape_index)`; Deleted buffers hold groups of 2
-/// `(parent_index, parent_subshape_index)`. Cap-face buffers hold flat
-/// `uint32_t` indices into the result `face_map` (no grouping).
-rust::Vec<uint32_t> sweep_op_history_face_modified(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_face_generated(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_face_deleted(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_edge_modified(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_edge_generated(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_edge_deleted(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_start_cap_face_indices(const SweepOpHistory& history);
-rust::Vec<uint32_t> sweep_op_history_end_cap_face_indices(const SweepOpHistory& history);
-/// Count of non-degenerate, untracked profile edges that did not produce a
-/// face_generated record during the full-revolution synthesis post-pass.
-/// Always 0 for prism operations and for partial revolves.
-uint32_t sweep_op_history_unsynthesized_profile_edge_count(const SweepOpHistory& history);
-/// Count of face_generated records dropped by the post-sort dedup pass because
-/// their parent_subshape_index duplicated the preceding record (after stable-sort).
-/// Zero for a well-formed full revolve.
-uint32_t sweep_op_history_duplicate_parent_subshape_index_count(const SweepOpHistory& history);
-/// Count of Modified/Generated children silently dropped because they could not
-/// be found in the result face/edge map. Zero for a well-formed sweep.
-uint32_t sweep_op_history_silent_drop_count(const SweepOpHistory& history);
+/// The history's records, cap lists and counters, deep-copied at the FFI boundary.
+FfiSweepOpHistoryRecords sweep_op_history_records(const SweepOpHistory& history);
 
-/// Test fixture: run `revolve_synthesis_post_sort_and_dedup` on a synthetic flat
-/// `face_generated`-layout input (`parent_index, parent_subshape_index,
-/// result_subshape_index` triples). Returns the deduplicated records and the
-/// count of dropped duplicates. Exposed for unit-testing the dedup logic
-/// without real OCCT geometry.
+/// Test fixture: run `revolve_synthesis_post_sort_and_dedup` on synthetic flat
+/// `(parent_index, parent_subshape_index, result_subshape_index)` triples,
+/// converted to records and back at this boundary (a trailing partial triple is
+/// dropped and `parent_index` narrows to `uint8_t`, as a record carries it).
+/// Returns the deduplicated triples and the count of dropped duplicates. Exposed
+/// for unit-testing the dedup logic without real OCCT geometry.
 RevolveSynthesisPostSortResult revolve_synthesis_post_sort_for_test(
     rust::Slice<const uint32_t> input);
 
@@ -686,12 +653,12 @@ struct LocalFeatureOpHistory {
     /// zero for a well-formed fillet/chamfer; non-zero indicates a kernel
     /// correspondence loss.
     uint32_t silent_drop_count = 0;
-    std::vector<uint32_t> face_modified;
-    std::vector<uint32_t> face_generated;
-    std::vector<uint32_t> face_deleted;
-    std::vector<uint32_t> edge_modified;
-    std::vector<uint32_t> edge_generated;
-    std::vector<uint32_t> edge_deleted;
+    std::vector<FfiHistoryRecord> face_modified;
+    std::vector<FfiHistoryRecord> face_generated;
+    std::vector<FfiDeletedRecord> face_deleted;
+    std::vector<FfiHistoryRecord> edge_modified;
+    std::vector<FfiHistoryRecord> edge_generated;
+    std::vector<FfiDeletedRecord> edge_deleted;
 };
 
 /// Run `BRepFilletAPI_MakeFillet` on `shape` with the given `radius` applied
@@ -762,19 +729,9 @@ std::unique_ptr<LocalFeatureOpHistory> make_chamfer_asymmetric_edges_with_histor
 std::unique_ptr<OcctShape> local_feature_op_history_take_result_shape(
     LocalFeatureOpHistory& history);
 
-/// Six accessors returning the flat record buffers as `rust::Vec<uint32_t>`
-/// (deep-copied at the FFI boundary). Modified/Generated buffers hold flat groups
-/// of 3 `uint32_t`s `(parent_index, parent_subshape_index, result_subshape_index)`;
-/// Deleted buffers hold groups of 2 `(parent_index, parent_subshape_index)`.
-rust::Vec<uint32_t> local_feature_op_history_face_modified(const LocalFeatureOpHistory& history);
-rust::Vec<uint32_t> local_feature_op_history_face_generated(const LocalFeatureOpHistory& history);
-rust::Vec<uint32_t> local_feature_op_history_face_deleted(const LocalFeatureOpHistory& history);
-rust::Vec<uint32_t> local_feature_op_history_edge_modified(const LocalFeatureOpHistory& history);
-rust::Vec<uint32_t> local_feature_op_history_edge_generated(const LocalFeatureOpHistory& history);
-rust::Vec<uint32_t> local_feature_op_history_edge_deleted(const LocalFeatureOpHistory& history);
-/// Count of Modified/Generated children silently dropped because they could
-/// not be found in the result map. Zero for a well-formed fillet/chamfer.
-uint32_t local_feature_op_history_silent_drop_count(const LocalFeatureOpHistory& history);
+/// The history's records and counter, deep-copied at the FFI boundary.
+FfiLocalFeatureOpHistoryRecords local_feature_op_history_records(
+    const LocalFeatureOpHistory& history);
 
 // --- Transforms ---
 
@@ -1070,7 +1027,7 @@ double query_volume(const OcctShape& shape);
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
 /// to the same `compute_volume_arm` helper, so the returned `volume` is
 /// bit-identical to `query_volume(shape)` and the two can never disagree about
-/// which arm ran. Throws std::runtime_error on null/empty topology.
+/// which arm ran. Null/empty topology fails with a Contract fault.
 VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
@@ -1185,7 +1142,7 @@ Point3 vertex_point(const OcctShape& shape);
 /// queries (returns `true` only when `dist.Value()` is exactly 0).
 ///
 /// **Tolerance precondition:** `tolerance` must be a non-negative finite value.
-/// Negative or NaN values cause an immediate `std::runtime_error` rather than
+/// Negative or NaN values fail with a Contract fault rather than
 /// silently returning misleading results (negative → always `false` since
 /// `dist.Value() >= 0`; NaN → always `false` via IEEE 754).
 ///
@@ -1205,7 +1162,7 @@ bool point_on_shape(const OcctShape& shape, double px, double py, double pz, dou
 /// PRD §8.1 (KGQ-β).
 ///
 /// **Tolerance precondition:** `tolerance` must be a non-negative finite `double`.
-/// Negative or NaN values cause the implementation to throw `std::runtime_error`.
+/// Negative or NaN values fail with a Contract fault.
 bool contains_solid(const OcctShape& shape, double px, double py, double pz, double tolerance);
 
 /// Test whether two shapes are geometrically equivalent within `tolerance`
@@ -1223,8 +1180,8 @@ bool contains_solid(const OcctShape& shape, double px, double py, double pz, dou
 ///       require every `|p_a − p_b| < tolerance`.
 ///
 /// **Tolerance precondition:** `tolerance` must be a *strictly positive* finite
-/// `double`.  Zero, negative, or non-finite values cause the implementation to
-/// throw `std::runtime_error`.  (A zero tolerance makes `tol_sq = 0` so the
+/// `double`.  Zero, negative, or non-finite values fail with a Contract fault.
+/// (A zero tolerance makes `tol_sq = 0` so the
 /// `>= tol_sq` comparison is always true — even identical shapes return `false`.)
 ///
 /// Powers the v0.1 stdlib `geo_equiv(a, b, tol) -> Bool` (PRD §9 KGQ-δ).
@@ -1239,7 +1196,8 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 /// Off-diagonal pairs `(i,j)` and `(j,i)` are averaged so the returned
 /// tensor is bit-exactly symmetric (`I_ij == I_ji`).  A relative-tolerance
 /// check (1e-9 relative + 1e-12 absolute floor) guards against gross asymmetry
-/// from a future OCCT regression or a corrupted shape.
+/// from a future OCCT regression or a corrupted shape; a breach fails with a
+/// Contract fault.
 InertiaTensor3x3 query_inertia_tensor(const OcctShape& shape, double density);
 
 /// Return the number of times each topology-map cache slot has been built for
@@ -1253,7 +1211,7 @@ TopologyCacheBuildCounts topology_cache_build_counts(const OcctShape& shape);
 /// `TopExp::MapShapes(..., TopAbs_FACE, ...)` order — a 0-based view of the
 /// 1-based `TopTools_IndexedMapOfShape`, deduplicated by `TopoDS_Shape::IsSame`.
 /// Excludes the queried face itself; deduplicated; returned in ascending order.
-/// Throws std::runtime_error if `face_index` is out of range.
+/// Fails with a Contract fault if `face_index` is out of range.
 rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index);
 
 /// Return the 0-based global indices of edges shared between the faces at
@@ -1262,8 +1220,8 @@ rust::Vec<uint32_t> adjacent_faces(const OcctShape& shape, uint32_t face_index);
 /// `TopExp::MapShapes(..., TopAbs_EDGE, ...)` order — a 0-based view of the
 /// 1-based `TopTools_IndexedMapOfShape`, deduplicated by `TopoDS_Shape::IsSame`.
 /// Returns an empty vector if `face_a_index == face_b_index`. Deduplicated;
-/// returned in ascending order. Throws std::runtime_error if either index is
-/// out of range.
+/// returned in ascending order. Fails with a Contract fault if either index
+/// is out of range.
 rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, uint32_t face_b_index);
 
 /// Return the 0-based global indices of faces that own the edge at `edge_index`
@@ -1275,7 +1233,7 @@ rust::Vec<uint32_t> shared_edges(const OcctShape& shape, uint32_t face_a_index, 
 /// edge has exactly two ancestor faces, but the kernel does not enforce this —
 /// a degenerate or seam edge may surface 1 (e.g. a closed cylinder seam) or
 /// > 2 (non-manifold).
-/// Throws std::runtime_error if `edge_index` is out of range.
+/// Fails with a Contract fault if `edge_index` is out of range.
 rust::Vec<uint32_t> ancestor_faces_of_edge(const OcctShape& shape, uint32_t edge_index);
 
 /// Return the unique edges of `shape` as an OcctShapeVec, in canonical
@@ -1622,6 +1580,10 @@ std::unique_ptr<OcctShape> make_compsolid_for_test();
 /// `OcctShape` is opaque. Default construction cannot throw.
 std::unique_ptr<OcctShape> make_null_shape_for_test();
 
+/// Always throws the fault `injection` names (documented on the enum in
+/// ffi.rs), to drive each arm of the fault envelope from a real C++ throw.
+void raise_fault_for_test(FfiFaultInjection injection);
+
 /// `body_shape_kind`'s TopAbs switch on a raw `TopAbs_ShapeEnum` ordinal, the
 /// only way to reach its `TopAbs_SHAPE` arm; throws on any non-TopAbs value.
 FfiShapeKind shape_kind_of_topabs_for_test(uint8_t topabs);
@@ -1782,6 +1744,13 @@ std::unique_ptr<OcctShape> deserialize_brep(const std::string& data);
 // --- Tessellation ---
 
 TessResult tessellate_shape(const OcctShape& shape, double tolerance);
+
+/// Meshes `shape` once and reads, in `face_map()` / `edge_map()` /
+/// `MapShapes(VERTEX|SOLID)` ordinal order, every face's unwelded
+/// triangulation and every edge occurrence's polygon on that same
+/// triangulation. A null triangulation or polygon is reported in the result,
+/// not skipped; the Rust topological weld types it.
+TopologyTessResult tessellate_shape_with_topology(const OcctShape& shape, double tolerance);
 
 /// Sampled max facet-chord deviation (SI metres) of `mesh` from the exact
 /// BRep `shape` (task 4198, Determinacy β).

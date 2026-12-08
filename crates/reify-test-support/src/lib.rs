@@ -8,19 +8,24 @@ pub mod adoption_ratchet;
 pub mod bare_scalar;
 pub mod bin_run;
 pub mod builders;
+mod compile;
+mod compiled_problem;
 pub mod ctor_conformance;
 pub mod ctor_conformance_debt;
 pub mod declaration_diagnostics;
 pub mod design_files;
+mod diagnostics;
+#[cfg(feature = "eval-helpers")]
+mod eval_helpers;
 pub mod examples_corpus;
 pub mod finite_difference;
 pub mod fixtures;
-pub mod helpers;
 pub mod ignore_hygiene;
 pub mod kernel_assertions;
 pub mod lsp_fixtures;
 pub mod mesh_fixtures;
 pub mod mocks;
+mod module_lookup;
 pub mod orphan_audit;
 pub mod panic_capture;
 pub mod prd_gate_probe_set;
@@ -45,6 +50,7 @@ pub mod tracing_hygiene;
 pub mod tracing_support;
 pub mod value_decompose;
 pub mod values;
+pub mod volume_mesh_producer;
 pub mod workspace_root;
 pub mod workspace_sweep;
 
@@ -58,7 +64,7 @@ pub mod workspace_sweep;
 // - `ctor_conformance_debt`
 // - `design_files`
 // - `examples_corpus`
-// - `mesh_fixtures`
+// - `mesh_fixtures`, all but `mesh_aabb`, which is re-exported by name below
 // - `result_parity`
 // - `rust_fixture_scan`
 // - `selector_fixtures`
@@ -69,12 +75,18 @@ pub mod workspace_sweep;
 // - `test_package`
 // - `workspace_root`
 pub use builders::*;
+pub use compile::*;
+pub use compiled_problem::*;
 pub use ctor_conformance::*;
 pub use declaration_diagnostics::*;
+pub use diagnostics::*;
+#[cfg(feature = "eval-helpers")]
+pub use eval_helpers::*;
 pub use fixtures::*;
-pub use helpers::*;
 pub use lsp_fixtures::*;
+pub use mesh_fixtures::mesh_aabb;
 pub use mocks::*;
+pub use module_lookup::*;
 pub use orphan_audit::*;
 pub use panic_capture::*;
 pub use skip_sets::*;
@@ -83,3 +95,4 @@ pub use tolerance_fixtures::*;
 pub use tracing_support::*;
 pub use value_decompose::*;
 pub use values::*;
+pub use volume_mesh_producer::*;

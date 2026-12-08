@@ -10,7 +10,7 @@ use crate::cancel::Cancel;
 use crate::content::Content;
 use crate::cx::Cx;
 use crate::declaration::Declaration;
-use crate::declared_children::{ChildSteps, DeclaredChildren};
+use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::index::{Declared, Index, NodeKey, Place, StateId};
@@ -27,8 +27,8 @@ pub(crate) struct Finished {
     pub declaration: Arc<Declaration>,
     /// The keys its reads took it through.
     pub chain: Chain,
-    /// The steps of the children its run declared.
-    pub children: ChildSteps,
+    /// The children its run declared, with their declarations.
+    pub children: ChildDeclarations,
     /// The level of the deepest substitution its answer depended on.
     pub dependence: Dependence,
     /// Whether its run opened a view.
@@ -38,8 +38,8 @@ pub(crate) struct Finished {
     /// What its answer read in its own state, in order: its own
     /// declaration, then what its reads named.
     pub reads: Vec<(Place, Content)>,
-    /// Whether its path is a child a running body declared, or under one.
-    pub under_declared_child: bool,
+    /// The ancestors whose runs declared the way down to its path.
+    pub run_declarers: RunDeclarers,
 }
 
 pub(crate) struct Task {
@@ -59,7 +59,7 @@ pub(crate) struct Task {
     /// What it has read in its own state so far, in order, from its own
     /// declaration.
     reads: Vec<(Place, Content)>,
-    under_declared_child: bool,
+    run_declarers: RunDeclarers,
     mailbox: Arc<Mailbox>,
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
@@ -78,7 +78,7 @@ impl Task {
             declaration,
             dependence,
             read,
-            under_declared_child,
+            run_declarers,
         } = declared;
         let mailbox = Arc::new(Mailbox::new());
         let cancel = Cancel::default();
@@ -91,7 +91,7 @@ impl Task {
             children: DeclaredChildren::default(),
             recording: Recording::default(),
             reads: vec![(Place::OwnDeclaration, read)],
-            under_declared_child,
+            run_declarers,
             mailbox,
             cancel,
             section: None,
@@ -107,6 +107,11 @@ impl Task {
     /// The children its answered reads declared.
     pub fn children(&self) -> &DeclaredChildren {
         &self.children
+    }
+
+    /// The ancestors whose runs declared the way down to its path.
+    pub fn run_declarers(&self) -> &RunDeclarers {
+        &self.run_declarers
     }
 
     /// The level of the deepest substitution its answer depends on so far.
@@ -174,13 +179,16 @@ impl Task {
     /// children it declared; its answer depends from then on on each
     /// substitution any answer did. A read through a view it opened is replied to with what
     /// depended on that view's substitution, which its own answer does not
-    /// depend on: its run is in the state that opened the view. What such
-    /// a read rested on, `recorder::replied` notes in its recording before
-    /// the reply. `own` is the index of its own state.
+    /// depend on: its run is in the state that opened the view. Its chain
+    /// records that read with what it is told: each content and whether it
+    /// depended. What such a read rested on, `recorder::replied` notes in
+    /// its recording before the reply. `own` is the index of its own state.
     pub fn answer_read(&mut self, mut answers: Answers, own: &Index) {
         if let Some(substitution) = answers.through_view() {
+            let depended: Vec<_> = answers.depended().collect();
             let (wanted, contents) = (answers.wanted(), answers.contents());
-            self.chain.read_through_view(substitution, wanted, contents);
+            self.chain
+                .read_through_view(substitution, wanted, contents, &depended);
             self.mailbox.reply(Reply::Viewed(answers.into_viewed()));
             return;
         }
@@ -224,8 +232,7 @@ impl Task {
     }
 
     /// Discards the finished body, keeping what it was started with, the
-    /// chain its reads took it through, the steps of the children they
-    /// declared, the level of the deepest substitution its answer depended
+    /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
     /// on, whether its run opened a view and what it read.
     pub fn finish(self) -> Finished {
         let Self {
@@ -235,7 +242,7 @@ impl Task {
             children,
             recording,
             reads,
-            under_declared_child,
+            run_declarers,
             mailbox,
             body,
             ..
@@ -245,12 +252,12 @@ impl Task {
         Finished {
             declaration,
             chain,
-            children: children.into_steps(),
+            children: children.into_record(),
             dependence,
             opened_view,
             recording,
             reads,
-            under_declared_child,
+            run_declarers,
         }
     }
 

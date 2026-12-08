@@ -5,9 +5,9 @@
 # verify.sh's scope decision reads only `git diff --cached` + the declared
 # OCCT-touching crate list (scripts/occt-touching-crates.txt) — it does NOT
 # need a real cargo workspace. So each scenario runs in an isolated throwaway
-# git repo containing just the three scripts, and we drive it with
-# `--print-plan` (which runs nothing). This keeps the test hermetic and, in
-# particular, never mutates the real repository index.
+# git repo holding only a verify sandbox (copy_verify_sandbox), and we drive
+# it with `--print-plan` (which runs nothing). This keeps the test hermetic
+# and, in particular, never mutates the real repository index.
 #
 # Assertions encode the scope contract:
 #   docs/md/yaml only      -> nothing heavy (RUN_RUST=0 RUN_GUI=0)
@@ -85,43 +85,14 @@ _require_fixture() {
     return 1
 }
 
-# make_fixture VARNAME — create an isolated git repo with the three scripts
-# verify.sh needs, writing its path to the named variable.
+# make_fixture VARNAME — create an isolated git repo holding a verify sandbox
+# built by copy_verify_sandbox (nothing staged or committed), writing its path
+# to the named variable.
 make_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)" || return 1
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure has a lib
-    # that was not copied to the fixture. Without this check a new source line
-    # (direct or transitive-under-an-already-copied-lib) would be silently
-    # swallowed by the 2>/dev/null on the --print-plan invocations, surfacing
-    # only as an opaque all-plan-non-empty sanity failure. Shared helper
-    # (task #5154) — see tests/infra/copy_list_preflight_lib.sh for the parser
-    # grammar and the transitive-closure rationale (generalizes the direct-only
-    # grep this block used to run inline).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || return 1
+    copy_verify_sandbox "$dir" || return 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
@@ -162,6 +133,18 @@ plan_for_staged_role() {
     _require_fixture FIX 'make_fixture FIX' || return 1
     local role="$1"; shift
     DF_VERIFY_ROLE="$role" plan_for staged "$@"
+}
+
+# fixture_plan <label> <out_var> <fixture_dir> <argv...> — capture <argv...>'s
+# --print-plan output, run inside <fixture_dir>, into <out_var> and assert the
+# capture is complete. Env assignments lead <argv...>; env(1) applies them.
+fixture_plan() {
+    local _fp_label="$1" _fp_var="$2" _fp_dir="$3"
+    _require_fixture _fp_dir 'make_fixture or make_branch_fixture' || return 1
+    shift 3
+    capture_print_plan "$_fp_var" "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env -C "$_fp_dir" "$@" 2>/dev/null || true
+    assert "$_fp_label: plan capture is complete" plan_capture_complete "${!_fp_var}"
 }
 
 # Convenience predicates over PLAN_OUT.
@@ -205,48 +188,18 @@ _PG_FIX_PAT='tests/prd-gate/fixtures/[A-Za-z0-9_.-]+\.ri'
 # a legitimate outcome rather than a fault.
 _pg_derive() { grep -v 'pg-drift:allow' | grep -o -E "$_PG_FIX_PAT" | sort -u; }
 
-# make_branch_fixture VARNAME — like make_fixture but also commits the
-# scripts on a branch named exactly `main` so `git merge-base main HEAD`
+# make_branch_fixture VARNAME — like make_fixture but also commits the whole
+# sandbox on a branch named exactly `main` so `git merge-base main HEAD`
 # can resolve inside the fixture.
 make_branch_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)" || return 1
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure has a lib
-    # that was not copied to the fixture. Without this check a new source line
-    # (direct or transitive-under-an-already-copied-lib) would be silently
-    # swallowed by the 2>/dev/null on the --print-plan invocations, surfacing
-    # only as an opaque all-plan-non-empty sanity failure. Shared helper
-    # (task #5154) — see tests/infra/copy_list_preflight_lib.sh for the parser
-    # grammar and the transitive-closure rationale (generalizes the direct-only
-    # grep this block used to run inline).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || return 1
+    copy_verify_sandbox "$dir" || return 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
-    git -C "$dir" add scripts
+    git -C "$dir" add -A
     git -C "$dir" commit -q -m "base"
     git -C "$dir" branch -M main
     printf -v "$_var" '%s' "$dir"
@@ -265,7 +218,7 @@ plan_for_branch() {
         git -C "$FIX_B" add "$f"
     done
     git -C "$FIX_B" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_branch" PLAN_OUT "$FIX_B" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_B" checkout -q main
     git -C "$FIX_B" branch -q -D task-branch
     for f in "$@"; do rm -f "$FIX_B/$f"; done
@@ -321,7 +274,7 @@ plan_for_branch_modify() {
     git -C "$FIX_MOD" checkout -q -b task-branch
     for f in "$@"; do printf 'grown\n' >> "$FIX_MOD/$f"; done
     git -C "$FIX_MOD" commit -q -am "grow"          # M, not A, in `git diff <merge-base>`
-    PLAN_OUT="$(cd "$FIX_MOD" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_branch_modify" PLAN_OUT "$FIX_MOD" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_MOD" checkout -q main
     git -C "$FIX_MOD" branch -q -D task-branch
 }
@@ -333,7 +286,7 @@ plan_for_branch_delete() {
     git -C "$FIX_MOD" checkout -q -b task-branch
     for f in "$@"; do git -C "$FIX_MOD" rm -q "$f"; done
     git -C "$FIX_MOD" commit -q -m "delete"
-    PLAN_OUT="$(cd "$FIX_MOD" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_branch_delete" PLAN_OUT "$FIX_MOD" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_MOD" checkout -q main
     git -C "$FIX_MOD" branch -q -D task-branch
 }
@@ -353,7 +306,7 @@ plan_for_branch_rename() {
     git -C "$FIX_MOD" mv "$src" "$dst"
     printf '%s\n' "$mod_line" >> "$FIX_MOD/$root"
     git -C "$FIX_MOD" commit -q -am "rename absorb"
-    PLAN_OUT="$(cd "$FIX_MOD" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_branch_rename" PLAN_OUT "$FIX_MOD" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_MOD" checkout -q main
     git -C "$FIX_MOD" branch -q -D task-branch
 }
@@ -373,8 +326,8 @@ plan_for_branch_narrowed() {
         git -C "$FIX_B" add "$f"
     done
     git -C "$FIX_B" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_B" && REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
-    PLAN_OUT_NARROW_TC="$(cd "$FIX_B" && REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh typecheck --profile debug --scope branch --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_branch_narrowed" PLAN_OUT "$FIX_B" REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+    fixture_plan "plan_for_branch_narrowed PLAN_OUT_NARROW_TC" PLAN_OUT_NARROW_TC "$FIX_B" REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh typecheck --profile debug --scope branch --print-plan
     git -C "$FIX_B" checkout -q main
     git -C "$FIX_B" branch -q -D task-branch
     for f in "$@"; do rm -f "$FIX_B/$f"; done
@@ -392,8 +345,8 @@ plan_for_staged_narrowed() {
         printf 'x\n' > "$FIX/$f"
         git -C "$FIX" add "$f"
     done
-    PLAN_OUT="$(cd "$FIX" && REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh all --profile debug --scope staged --narrow --include-infra --print-plan 2>/dev/null)" || true
-    PLAN_OUT_NARROW_TC="$(cd "$FIX" && REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh typecheck --profile debug --scope staged --narrow --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_staged_narrowed" PLAN_OUT "$FIX" REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh all --profile debug --scope staged --narrow --include-infra --print-plan
+    fixture_plan "plan_for_staged_narrowed PLAN_OUT_NARROW_TC" PLAN_OUT_NARROW_TC "$FIX" REIFY_AFFECTED_CRATES_OVERRIDE="$_override" bash scripts/verify.sh typecheck --profile debug --scope staged --narrow --print-plan
     git -C "$FIX" reset -q -- . 2>/dev/null || true
     for f in "$@"; do rm -f "$FIX/$f"; done
 }
@@ -408,7 +361,7 @@ plan_for_vs_change() {
     echo "# task-4523 verify.sh-change simulation sentinel" >> "$FIX_VS/scripts/verify.sh"
     git -C "$FIX_VS" add scripts/verify.sh
     git -C "$FIX_VS" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_VS" && bash scripts/verify.sh all --profile debug --scope branch --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_vs_change" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --print-plan
     git -C "$FIX_VS" checkout -q main
     git -C "$FIX_VS" branch -q -D task-branch
 }
@@ -421,7 +374,7 @@ plan_for_vs_change_incl() {
     echo "# task-4523 verify.sh-change simulation sentinel (incl)" >> "$FIX_VS/scripts/verify.sh"
     git -C "$FIX_VS" add scripts/verify.sh
     git -C "$FIX_VS" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_VS" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_vs_change_incl" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_VS" checkout -q main
     git -C "$FIX_VS" branch -q -D task-branch
 }
@@ -437,7 +390,7 @@ plan_for_vs_map_append() {
     echo "# task-5125 map-coverage sentinel" >> "$FIX_VS/$_f"
     git -C "$FIX_VS" add "$_f"
     git -C "$FIX_VS" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_VS" && bash scripts/verify.sh all --profile debug --scope branch --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_vs_map_append" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --print-plan
     git -C "$FIX_VS" checkout -q main
     git -C "$FIX_VS" branch -q -D task-branch
 }
@@ -453,7 +406,7 @@ plan_for_vs_map_new() {
     printf 'x\n' > "$FIX_VS/$_f"
     git -C "$FIX_VS" add "$_f"
     git -C "$FIX_VS" commit -q -m "task changes"
-    PLAN_OUT="$(cd "$FIX_VS" && bash scripts/verify.sh all --profile debug --scope branch --print-plan 2>/dev/null)" || true
+    fixture_plan "plan_for_vs_map_new" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --print-plan
     git -C "$FIX_VS" checkout -q main
     git -C "$FIX_VS" branch -q -D task-branch
 }
@@ -827,7 +780,7 @@ assert "PG-DRIFT: marker self-test — the SIBLING 'pg-drift-dir:allow' does NOT
 # which prints `path:count` rather than a bare number.
 _PG_ALLOWED_MENTIONS="$(git -C "$REPO_ROOT" grep -h -E "$_PG_FIX_PAT" -- '*.rs' \
     | grep 'pg-drift:allow' | wc -l || true)"
-assert "PG-DRIFT: exactly twenty-one reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs x1, the uncoupled-probe sentence; harness_ctor_conformance_survey/render.rs x2, the SYNTHETIC one.ri drift-render inputs; overload.rs + result_combinator_resolution_tests.rs x2, the S-4 witness citations of getar_wildcard_headed_arg_silent.ri, task 8014; sweep_pose_guard_e2e.rs x1, the pose-proxy citation of pnrg_envelope_sweep.ri, task 7248; generic_enum_pattern_binder_tests.rs x1, the structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013; direction_form_corpus_compile.rs x1, the inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646; flexure_e2e.rs x1, the inline copy of dcr_material_dimension_correct.ri, task 6941; and task 6431's twelve citations of fixtures no compiled target reads: inert_objective.rs x2 (dic_min_no_autos, dic_min_unread), objective_conflict.rs x3 (comment-stripped mirrors of dic_min_no_autos, dic_min_unread, dic_min_unconstrained), reify-constraints registry.rs x2 (dic_min_unconstrained), solver.rs x1 (discrete_mixed), objective_consumption_e2e.rs x2 (dic_min_unconstrained), gui/src-tauri engine_tests.rs x1 (multi_pane_surface, inline mirror), direction_form_corpus_compile.rs x1 (helix_sweep_dep_5342, inline mirror)); found $_PG_ALLOWED_MENTIONS" \
+assert "PG-DRIFT: exactly twenty-one reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs x1, the uncoupled-probe sentence; harness_ctor_conformance_survey/render.rs x2, the SYNTHETIC one.ri drift-render inputs; overload.rs + result_combinator_resolution_tests.rs x2, the S-4 witness citations of getar_wildcard_headed_arg_silent.ri, task 8014; sweep_pose_guard_e2e.rs x1, the pose-proxy citation of pnrg_envelope_sweep.ri, task 7248; generic_enum_pattern_binder_tests.rs x1, the structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013; direction_form_corpus_compile.rs x1, the inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646; flexure_e2e.rs x1, the inline copy of dcr_material_dimension_correct.ri, task 6941; and task 6431's twelve citations of fixtures no compiled target reads: inert_objective.rs x2 (dic_min_no_autos, dic_min_unread), objective_conflict.rs x3 (comment-stripped mirrors of dic_min_no_autos, dic_min_unread, dic_min_unconstrained), reify-constraints registry.rs x2 (dic_min_unconstrained), solver/derive.rs x1 (discrete_mixed), objective_consumption_e2e.rs x2 (dic_min_unconstrained), gui/src-tauri engine_tests.rs x1 (multi_pane_surface, inline mirror), direction_form_corpus_compile.rs x1 (helix_sweep_dep_5342, inline mirror)); found $_PG_ALLOWED_MENTIONS" \
     test "$_PG_ALLOWED_MENTIONS" -eq 21
 # (B) ABUSE SURFACE. The marker asserts "prose only — nothing compiled reads
 # this", so every marked path must classify RUN_RUST=0 against verify.sh's REAL
@@ -1396,7 +1349,7 @@ echo "--- Scenario 8: MERGE_HEAD present forces --scope all ---"
 printf 'x\n' > "$FIX/docs/note.md" 2>/dev/null || { mkdir -p "$FIX/docs"; printf 'x\n' > "$FIX/docs/note.md"; }
 git -C "$FIX" add docs/note.md
 : > "$FIX/.git/MERGE_HEAD"
-MERGE_OUT="$(cd "$FIX" && bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan)"
+fixture_plan "Scenario 8: MERGE_OUT" MERGE_OUT "$FIX" bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan
 rm -f "$FIX/.git/MERGE_HEAD"
 git -C "$FIX" reset -q -- . 2>/dev/null || true
 rm -f "$FIX/docs/note.md"
@@ -1435,8 +1388,8 @@ make_branch_fixture FIX_B
 # committed at the merge-base but left untouched on a given scenario's
 # task-branch simply never appears in that scenario's `git diff <merge-base>`,
 # so sharing one fixture is behaviourally identical to giving each scenario its
-# own — at a quarter of the setup cost (one mktemp + script-copy +
-# assert_source_closure_copied + git init instead of four). Left dirty;
+# own — at a quarter of the setup cost (one mktemp + copy_verify_sandbox +
+# git init instead of four). Left dirty;
 # reclaimed by the existing EXIT trap via _TMPDIRS (FIX_B5/FIX_C5/
 # FIX_KLOC_MERGE dedicated-inline-fixture idiom).
 FIX_MOD=""
@@ -1539,13 +1492,13 @@ assert "CANON-CTRL-BRANCH: still zero command leaves (--scope branch is untouche
 #
 # A swept .py with an infra-map row, so a selective-infra leaf IS emitted under
 # --scope branch and the pin cannot pass merely because the plan is empty.
-# Rationale for the asymmetry: on a warm-lane task branch, seed-warm-lane.sh
-# stamps target/ mtimes older than the last crates/reify-audit commit and
-# cargo's fingerprint makes the rebuild a no-op, so guard rc 125 with a PRESENT
-# binary is the COMMON state there. Arming the knob on branch scope would turn
-# a routine lane condition into a hard RED on every task; the hook-gated
-# --scope staged path is different in kind, being the last gate before a
-# commit lands on main.
+# Rationale for the asymmetry: on a task branch, guard rc 125 with a PRESENT
+# binary is still reachable, because a FAILED rebuild leaves the older binary
+# executable (since #7691 a successful no-op rebuild of cargo's own artifact
+# returns 0, so a stamped warm-lane target/ alone no longer lands there).
+# Arming the knob on branch scope would turn that failed rebuild into a hard
+# RED on the lane; the hook-gated --scope staged path is different in kind,
+# being the last gate before a commit lands on main.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario PT-RATCHET-BRANCH: staged->branch twin of PT-RATCHET-REQ -> no ratchet-required knob anywhere in the plan (control) ---"
@@ -1553,7 +1506,7 @@ plan_for_branch scripts/prd-capability-check.py
 _PT_BR_LEAF="$(printf '%s\n' "$PLAN_OUT" | grep 'test_prd_capability_check' | head -1)" || true
 assert "PT-RATCHET-BRANCH-vacuity: a selective-infra leaf WAS emitted under --scope branch (the negative pin below is not vacuous)" \
     test -n "$_PT_BR_LEAF"
-assert "PT-RATCHET-BRANCH: NO plan line carries REIFY_PTODO_RATCHET_REQUIRED (a stamped warm-lane target/ makes rc-125-with-present-binary routine on a task branch)" \
+assert "PT-RATCHET-BRANCH: NO plan line carries REIFY_PTODO_RATCHET_REQUIRED (a FAILED rebuild still reaches rc-125-with-present-binary on a task branch, and a hard refusal would red that lane)" \
     plan_lacks 'REIFY_PTODO_RATCHET_REQUIRED'
 
 # ---------------------------------------------------------------------------
@@ -1640,7 +1593,7 @@ printf 'x\n' > "$FIX_B5/crates/reify-doc/src/lib.rs"
 git -C "$FIX_B5" add crates/reify-doc/src/lib.rs
 # Intentionally NOT committed — the staged file is on disk, so
 # `git diff "$_MERGE_BASE"` sees it via the working-tree comparison.
-PLAN_B5="$(cd "$FIX_B5" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B5: PLAN_B5" PLAN_B5 "$FIX_B5" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 # FIX_B5 left dirty; cleaned up by the EXIT trap via _TMPDIRS.
 assert "B5/staged-uncommitted: RUN_RUST=1 (staged file classified by --scope branch)" \
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1"' _ "$PLAN_B5"
@@ -1679,7 +1632,7 @@ printf 'x\n' > "$FIX_B4/crates/reify-doc/src/lib.rs"
 git -C "$FIX_B4" add crates
 git -C "$FIX_B4" commit -q -m "task changes"
 : > "$FIX_B4/.git/MERGE_HEAD"
-PLAN_B4="$(cd "$FIX_B4" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B4: PLAN_B4" PLAN_B4 "$FIX_B4" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 rm -f "$FIX_B4/.git/MERGE_HEAD"
 git -C "$FIX_B4" checkout -q main
 git -C "$FIX_B4" branch -q -D task-branch
@@ -1696,7 +1649,7 @@ echo "--- Scenario C5: no local main ref -> fail-wide to scope=all ---"
 FIX_C5=""
 make_branch_fixture FIX_C5
 git -C "$FIX_C5" branch -m main work  # rename main so no local 'main' ref exists
-PLAN_C5="$(cd "$FIX_C5" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario C5: PLAN_C5" PLAN_C5 "$FIX_C5" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 assert "C5/no-main: scope=all in plan header (fail-wide, contract C5)" \
     bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_C5"
 assert "C5/no-main: full scope forced (RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1)" \
@@ -1857,7 +1810,7 @@ mkdir -p "$FIX_KLOC_MERGE/crates/reify-eval/tests"
 printf 'x\n' > "$FIX_KLOC_MERGE/crates/reify-eval/tests/zz_prd_probe.rs"
 git -C "$FIX_KLOC_MERGE" add crates/reify-eval/tests/zz_prd_probe.rs
 git -C "$FIX_KLOC_MERGE" commit -q -m "task changes"
-PLAN_KLOC_MERGE="$(cd "$FIX_KLOC_MERGE" && DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B-KLOC-merge: PLAN_KLOC_MERGE" PLAN_KLOC_MERGE "$FIX_KLOC_MERGE" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_KLOC_MERGE" checkout -q main
 git -C "$FIX_KLOC_MERGE" branch -q -D task-branch
 # FIX_KLOC_MERGE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
@@ -2009,7 +1962,7 @@ echo "--- Scenario B-PDIAG-del: DELETE-only of a swept file -> NO PDIAG leaf (an
 git -C "$FIX_MOD" checkout -q -b task-branch
 git -C "$FIX_MOD" rm -q crates/reify-eval/src/lib.rs
 git -C "$FIX_MOD" commit -q -m "delete a swept file"
-PLAN_OUT="$(cd "$FIX_MOD" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B-PDIAG-del: PLAN_OUT" PLAN_OUT "$FIX_MOD" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_MOD" checkout -q main
 git -C "$FIX_MOD" branch -q -D task-branch
 assert "B-PDIAG-del-vacuity: the deletion reached decide_scope (RUN_RUST=1), so the absence below is the selector's choice" \
@@ -2055,9 +2008,9 @@ mkdir -p "$FIX_B/crates/reify-eval/src"
 printf 'x\n' > "$FIX_B/crates/reify-eval/src/pdiag_probe.rs"
 git -C "$FIX_B" add crates/reify-eval/src/pdiag_probe.rs
 git -C "$FIX_B" commit -q -m "task changes"
-_PDIAG_PLAN_MERGE="$(cd "$FIX_B" && DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
-_PDIAG_PLAN_ALL="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan 2>/dev/null)" || true
-PLAN_OUT="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B-PDIAG-merge / B-PDIAG-all: _PDIAG_PLAN_MERGE" _PDIAG_PLAN_MERGE "$FIX_B" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+fixture_plan "Scenario B-PDIAG-merge / B-PDIAG-all: _PDIAG_PLAN_ALL" _PDIAG_PLAN_ALL "$FIX_B" bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan
+fixture_plan "Scenario B-PDIAG-merge / B-PDIAG-all: PLAN_OUT" PLAN_OUT "$FIX_B" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_B" checkout -q main
 git -C "$FIX_B" branch -q -D task-branch
 rm -f "$FIX_B/crates/reify-eval/src/pdiag_probe.rs"
@@ -2227,9 +2180,9 @@ mkdir -p "$FIX_B/crates/reify-mcp/src/tools/chunks"
 printf 'x\n' > "$FIX_B/crates/reify-mcp/src/tools/chunks/pdoccover_merge_probe.md"
 git -C "$FIX_B" add crates/reify-mcp/src/tools/chunks/pdoccover_merge_probe.md
 git -C "$FIX_B" commit -q -m "task changes"
-_PDOCCOVER_PLAN_MERGE="$(cd "$FIX_B" && DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
-_PDOCCOVER_PLAN_ALL="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan 2>/dev/null)" || true
-PLAN_OUT="$(cd "$FIX_B" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario B-PDOCCOVER-merge / B-PDOCCOVER-all: _PDOCCOVER_PLAN_MERGE" _PDOCCOVER_PLAN_MERGE "$FIX_B" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+fixture_plan "Scenario B-PDOCCOVER-merge / B-PDOCCOVER-all: _PDOCCOVER_PLAN_ALL" _PDOCCOVER_PLAN_ALL "$FIX_B" bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan
+fixture_plan "Scenario B-PDOCCOVER-merge / B-PDOCCOVER-all: PLAN_OUT" PLAN_OUT "$FIX_B" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_B" checkout -q main
 git -C "$FIX_B" branch -q -D task-branch
 rm -f "$FIX_B/crates/reify-mcp/src/tools/chunks/pdoccover_merge_probe.md"
@@ -2282,7 +2235,7 @@ git -C "$FIX_DEL_CRATE" commit -q -m "seed reify-doc"
 git -C "$FIX_DEL_CRATE" checkout -q -b task-branch
 git -C "$FIX_DEL_CRATE" rm -q crates/reify-doc/src/lib.rs
 git -C "$FIX_DEL_CRATE" commit -q -m "delete reify-doc"
-PLAN_DEL_CRATE="$(cd "$FIX_DEL_CRATE" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario DEL-crate-branch: PLAN_DEL_CRATE" PLAN_DEL_CRATE "$FIX_DEL_CRATE" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 # Companion measurement on the SAME committed deletion, captured before
 # fixture cleanup below: with REIFY_AFFECTED_CRATES_OVERRIDE set, this
 # non-global crate deletion DOES narrow (NARROW_ACTIVE=1, affected=<crate>,
@@ -2298,7 +2251,7 @@ PLAN_DEL_CRATE="$(cd "$FIX_DEL_CRATE" && bash scripts/verify.sh all --profile de
 # companion shows narrowing IS achievable for the identical
 # deleted-non-OCCT-crate input, which is what makes DEL-global-branch's
 # "deleted global defeats narrowing" claim meaningful.
-PLAN_DEL_CRATE_NARROWED="$(cd "$FIX_DEL_CRATE" && REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario DEL-crate-branch: PLAN_DEL_CRATE_NARROWED" PLAN_DEL_CRATE_NARROWED "$FIX_DEL_CRATE" REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_DEL_CRATE" checkout -q main
 git -C "$FIX_DEL_CRATE" branch -q -D task-branch
 # FIX_DEL_CRATE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
@@ -2332,7 +2285,7 @@ git -C "$FIX_DEL_OCCT" commit -q -m "seed reify-eval"
 git -C "$FIX_DEL_OCCT" checkout -q -b task-branch
 git -C "$FIX_DEL_OCCT" rm -q crates/reify-eval/src/lib.rs
 git -C "$FIX_DEL_OCCT" commit -q -m "delete reify-eval"
-PLAN_DEL_OCCT="$(cd "$FIX_DEL_OCCT" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario DEL-occt-branch: PLAN_DEL_OCCT" PLAN_DEL_OCCT "$FIX_DEL_OCCT" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_DEL_OCCT" checkout -q main
 git -C "$FIX_DEL_OCCT" branch -q -D task-branch
 # FIX_DEL_OCCT left dirty; cleaned up by the EXIT trap via _TMPDIRS.
@@ -2354,7 +2307,7 @@ git -C "$FIX_DEL_GLOBAL" commit -q -m "seed Cargo.lock"
 git -C "$FIX_DEL_GLOBAL" checkout -q -b task-branch
 git -C "$FIX_DEL_GLOBAL" rm -q Cargo.lock
 git -C "$FIX_DEL_GLOBAL" commit -q -m "delete Cargo.lock"
-PLAN_DEL_GLOBAL="$(cd "$FIX_DEL_GLOBAL" && bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario DEL-global-branch: PLAN_DEL_GLOBAL" PLAN_DEL_GLOBAL "$FIX_DEL_GLOBAL" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_DEL_GLOBAL" checkout -q main
 git -C "$FIX_DEL_GLOBAL" branch -q -D task-branch
 # FIX_DEL_GLOBAL left dirty; cleaned up by the EXIT trap via _TMPDIRS.
@@ -2377,7 +2330,7 @@ printf 'x\n' > "$FIX_DEL_STAGED/crates/reify-doc/src/lib.rs"
 git -C "$FIX_DEL_STAGED" add crates/reify-doc/src/lib.rs
 git -C "$FIX_DEL_STAGED" commit -q -m "seed reify-doc"
 git -C "$FIX_DEL_STAGED" rm -q crates/reify-doc/src/lib.rs
-PLAN_DEL_STAGED="$(cd "$FIX_DEL_STAGED" && bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario DEL-crate-staged: PLAN_DEL_STAGED" PLAN_DEL_STAGED "$FIX_DEL_STAGED" bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan
 # FIX_DEL_STAGED left dirty (deletion staged, uncommitted); cleaned up by the
 # EXIT trap via _TMPDIRS.
 assert "DEL-crate-staged: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0 (staged deletion of non-OCCT crate classified)" \
@@ -2457,7 +2410,7 @@ mkdir -p "$FIX_C1/crates/reify-doc/src"
 printf 'x\n' > "$FIX_C1/crates/reify-doc/src/lib.rs"
 git -C "$FIX_C1" add crates
 git -C "$FIX_C1" commit -q -m "task changes"
-PLAN_C1="$(cd "$FIX_C1" && REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario C1-guard: PLAN_C1" PLAN_C1 "$FIX_C1" REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile debug --scope all --include-infra --print-plan
 git -C "$FIX_C1" checkout -q main
 git -C "$FIX_C1" branch -q -D task-branch
 assert "C1-guard: PLAN_C1 non-empty (verify.sh exited OK)" \
@@ -2557,7 +2510,7 @@ mkdir -p "$FIX_MG_B6A/crates/reify-doc/src"
 printf 'x\n' > "$FIX_MG_B6A/crates/reify-doc/src/lib.rs"
 git -C "$FIX_MG_B6A" add crates
 git -C "$FIX_MG_B6A" commit -q -m "task changes"
-PLAN_MG_B6A="$(cd "$FIX_MG_B6A" && DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario MG-B6a: PLAN_MG_B6A" PLAN_MG_B6A "$FIX_MG_B6A" DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_MG_B6A" checkout -q main
 git -C "$FIX_MG_B6A" branch -q -D task-branch
 assert "MG-B6a: scope=all in plan header (role=merge forces full scope)" \
@@ -2603,7 +2556,7 @@ mkdir -p "$FIX_MG_B6B/docs"
 printf 'x\n' > "$FIX_MG_B6B/docs/note.md"
 git -C "$FIX_MG_B6B" add docs
 git -C "$FIX_MG_B6B" commit -q -m "task changes"
-PLAN_MG_B6B="$(cd "$FIX_MG_B6B" && DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario MG-B6b: PLAN_MG_B6B" PLAN_MG_B6B "$FIX_MG_B6B" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
 git -C "$FIX_MG_B6B" checkout -q main
 git -C "$FIX_MG_B6B" branch -q -D task-branch
 assert "MG-B6b: scope=all in plan header (docs-only branch forced to full scope)" \
@@ -2672,7 +2625,7 @@ git -C "$FIX_MG_B5" commit -q -m "task changes"
 # (the file-level REIFY_RELEASE_DELTA_SKIP=0 export near the top of this file
 # keeps this capture's release-pass-present assertion below hermetic against
 # the ambient knob)
-PLAN_MG_B5="$(cd "$FIX_MG_B5" && DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope all --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario MG-B5: PLAN_MG_B5" PLAN_MG_B5 "$FIX_MG_B5" DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope all --include-infra --print-plan
 # MG-B5-control (see the scenario below): the SAME fixture and the SAME
 # override, captured here because --scope branch needs task-branch still
 # checked out, and the branch restore immediately below deletes it. Exactly ONE
@@ -2681,7 +2634,7 @@ PLAN_MG_B5="$(cd "$FIX_MG_B5" && DF_VERIFY_ROLE=merge REIFY_AFFECTED_CRATES_OVER
 # engages. --profile both is retained so the release-sensitivity pass is
 # present in the control too — that is what makes its off-axis drift guard
 # meaningful.
-PLAN_MG_B5_CONTROL="$(cd "$FIX_MG_B5" && REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope branch --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario MG-B5: PLAN_MG_B5_CONTROL" PLAN_MG_B5_CONTROL "$FIX_MG_B5" REIFY_AFFECTED_CRATES_OVERRIDE="reify-doc reify-ir" bash scripts/verify.sh all --profile both --scope branch --include-infra --print-plan
 git -C "$FIX_MG_B5" checkout -q main
 git -C "$FIX_MG_B5" branch -q -D task-branch
 assert "MG-B5: scope=all in plan header" \
@@ -2796,7 +2749,7 @@ mkdir -p "$FIX_PT_MERGE/tests/prd-gate/fixtures"
 printf 'x\n' > "$FIX_PT_MERGE/tests/prd-gate/fixtures/new_prd_fixture.ri"
 git -C "$FIX_PT_MERGE" add tests/prd-gate/fixtures/new_prd_fixture.ri
 git -C "$FIX_PT_MERGE" commit -q -m "task changes"
-PLAN_PT_MERGE="$(cd "$FIX_PT_MERGE" && DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario PT-CTRL-MERGE: PLAN_PT_MERGE" PLAN_PT_MERGE "$FIX_PT_MERGE" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope staged --include-infra --print-plan
 git -C "$FIX_PT_MERGE" checkout -q main
 git -C "$FIX_PT_MERGE" branch -q -D task-branch
 assert "PT-CTRL-MERGE: scope=all in plan header (role=merge forces full scope even though --scope staged was requested)" \
@@ -2823,7 +2776,7 @@ mkdir -p "$FIX_BG_B6B/crates/reify-doc/src"
 printf 'x\n' > "$FIX_BG_B6B/crates/reify-doc/src/lib.rs"
 git -C "$FIX_BG_B6B" add crates
 git -C "$FIX_BG_B6B" commit -q -m "task changes"
-PLAN_BG_B6B="$(cd "$FIX_BG_B6B" && DF_VERIFY_ROLE=background bash scripts/verify.sh all --profile both --scope branch --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario BG-B6b: PLAN_BG_B6B" PLAN_BG_B6B "$FIX_BG_B6B" DF_VERIFY_ROLE=background bash scripts/verify.sh all --profile both --scope branch --print-plan
 git -C "$FIX_BG_B6B" checkout -q main
 git -C "$FIX_BG_B6B" branch -q -D task-branch
 assert "BG-B6b: scope=all in plan header (background forces full scope despite --scope branch)" \
@@ -2885,7 +2838,7 @@ mkdir -p "$FIX_VS_NEG/crates/reify-doc/src"
 printf 'x\n' > "$FIX_VS_NEG/crates/reify-doc/src/lib.rs"
 git -C "$FIX_VS_NEG" add crates
 git -C "$FIX_VS_NEG" commit -q -m "task changes"
-PLAN_VS_NEG="$(cd "$FIX_VS_NEG" && bash scripts/verify.sh all --profile debug --scope branch --print-plan 2>/dev/null)" || true
+fixture_plan "Scenario VS-neg: PLAN_VS_NEG" PLAN_VS_NEG "$FIX_VS_NEG" bash scripts/verify.sh all --profile debug --scope branch --print-plan
 git -C "$FIX_VS_NEG" checkout -q main
 git -C "$FIX_VS_NEG" branch -q -D task-branch
 assert "VS-neg: plan lacks test_verify_*.sh glob (reify-doc not in artifact map)" \

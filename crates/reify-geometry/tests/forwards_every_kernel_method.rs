@@ -13,18 +13,19 @@ use std::sync::{Arc, Mutex};
 use reify_core::hash::ContentHash;
 use reify_geometry::SingleKernelHolder;
 use reify_ir::{
-    AttributeHistory, BRepKind, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat,
-    ExportOptions, ExportWarning, FeatureId, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook,
-    KernelAttributeOutcome, Mesh, QueryError, SampledField, TessError, TopologyAttributeTable,
-    Value, VolumeConnectivity, VolumeMesh, VoxelResolution,
+    AttributeHistory, BRepKind, BoundaryTopology, DenseSdfGrid, ElementOrderTag, ExportError,
+    ExportFormat, ExportOptions, ExportWarning, FeatureId, GeometryError, GeometryHandle,
+    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions,
+    KernelAttributeHook, KernelAttributeOutcome, Mesh, QueryError, SampledField, TessError,
+    TessellatedBody, TopologyAttributeTable, Value, VolumeConnectivity, VolumeMesh,
+    VoxelResolution,
 };
 
-const GEOMETRY_KERNEL_SOURCE: &str = include_str!("../../reify-ir/src/geometry.rs");
+const GEOMETRY_KERNEL_SOURCE: &str = include_str!("../../reify-ir/src/geometry/kernel.rs");
 
 fn trait_method_names() -> BTreeSet<String> {
     let file = syn::parse_file(GEOMETRY_KERNEL_SOURCE)
-        .expect("crates/reify-ir/src/geometry.rs must parse as Rust");
+        .expect("crates/reify-ir/src/geometry/kernel.rs must parse as Rust");
     let kernel_trait = file
         .items
         .iter()
@@ -33,7 +34,7 @@ fn trait_method_names() -> BTreeSet<String> {
             _ => None,
         })
         .expect(
-            "trait GeometryKernel is no longer defined in crates/reify-ir/src/geometry.rs; \
+            "trait GeometryKernel is no longer defined in crates/reify-ir/src/geometry/kernel.rs; \
              point GEOMETRY_KERNEL_SOURCE at the file that now defines it",
         );
     let names: BTreeSet<String> = kernel_trait
@@ -128,6 +129,11 @@ impl GeometryKernel for RecordingKernel {
         self.record("reset");
     }
 
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.record("release");
+        Err(Self::echoed("release", &handle))
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         self.record("query");
         Ok(Value::String(format!("query {query:?}")))
@@ -174,6 +180,27 @@ impl GeometryKernel for RecordingKernel {
             vertices: vec![handle.0 as f32, tolerance as f32],
             indices: vec![],
             normals: None,
+        })
+    }
+
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        self.record("tessellate_with_topology");
+        Ok(TessellatedBody {
+            mesh: Mesh {
+                vertices: vec![handle.0 as f32, tolerance as f32],
+                indices: vec![],
+                normals: None,
+            },
+            topology: BoundaryTopology {
+                face_of_triangle: vec![],
+                edges: vec![],
+                vertices: vec![],
+                solids: vec![],
+            },
         })
     }
 
@@ -400,6 +427,7 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
     ));
     k.reset();
     calls.push(("reset", "()".to_string()));
+    calls.push(("release", format!("{:?}", k.release(handle))));
     calls.push(("query", format!("{:?}", k.query(&query))));
     calls.push((
         "query_many",
@@ -420,6 +448,10 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         format!("{exported:?} wrote {written:?}"),
     ));
     calls.push(("tessellate", format!("{:?}", k.tessellate(handle, 0.1))));
+    calls.push((
+        "tessellate_with_topology",
+        format!("{:?}", k.tessellate_with_topology(handle, 0.1)),
+    ));
     calls.push(("extract_edges", format!("{:?}", k.extract_edges(handle))));
     calls.push(("extract_faces", format!("{:?}", k.extract_faces(handle))));
     calls.push((

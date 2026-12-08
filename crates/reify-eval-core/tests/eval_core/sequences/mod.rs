@@ -4,9 +4,14 @@
 
 mod case;
 mod charge;
+mod child_draws;
+mod dependence;
 mod design;
+mod dropped_shapes;
 mod expected;
 mod faulty;
+mod faulty_probe;
+mod flag_shapes;
 mod fresh;
 mod g0;
 mod generator;
@@ -17,6 +22,7 @@ mod nested_shapes;
 mod order;
 mod print;
 mod printed_faulty_cell;
+mod probe_draws;
 mod reach;
 mod reduce;
 mod reference;
@@ -26,3 +32,4 @@ mod session;
 mod shrink;
 mod solve_draws;
 mod trials_rested_on;
+mod unfinished_shapes;

@@ -323,7 +323,7 @@
 //! };
 //! let swept = sweep_2d_mesh_to_3d(
 //!     &base2d,
-//!     &SweepParams::Extrude { axis: [0.0_f64, 0.0, 1.0], length: 1.0_f64 },
+//!     &SweepParams::Extrude { axis: [0.0_f64, 0.0, 1.0], length: 1.0_f64, start_offset: 0.0 },
 //!     1,
 //! ).unwrap();
 //! assert_eq!(swept.layers, 1);
@@ -582,7 +582,7 @@ pub mod adaptive;
 pub use adaptive::{
     AdaptiveEstimate, AdaptiveProblem, BudgetReason, ConvergenceStatus, DORFLER_THETA, QoiEstimate,
     RefinementBudget, STALL_MIN_RELATIVE_DROP, dorfler_size_hints, is_stalled, mark_dorfler,
-    refine_marked_elements, run_adaptive_refinement,
+    refine_marked_elements, run_adaptive_refinement, tet_mean_edge_lengths,
 };
 // Task 3000: per-probe target_accuracy contract + lazy-refinement timing contract.
 pub use adaptive::{

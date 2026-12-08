@@ -46,8 +46,6 @@ mod engine_compute;
 mod compute_persist;
 pub(crate) mod realization_content;
 #[cfg(test)]
-mod realization_read_gamma;
-#[cfg(test)]
 mod realization_read_test_support;
 pub(crate) mod realize_solid_sdf;
 pub use engine_compute::ComputeDispatchRegistry;
@@ -63,8 +61,8 @@ pub(crate) use engine_compute::OptimizedComputeDispatcher;
 // crate-root `reify_eval::{Type}` paths downstream crates depend on
 // (INV-2 / BT-3) keep resolving unchanged.
 pub use reify_compute_contract::{
-    ComputeFn, ComputeOutcome, DispatchError, RealizationReadHandle, RealizedContent,
-    StructuredComputeDetail,
+    ComputeFn, ComputeOutcome, DispatchError, ElementId, FeaDetail, RealizationReadHandle,
+    RealizedContent, RigidBodyMode, StructuredComputeDetail,
 };
 pub use graph::CancellationHandle;
 pub use graph::RealizationKernelProvenance;
@@ -178,7 +176,7 @@ pub use structural_classifier::{
     ParameterClass, classify_cell, realization_graph_shape_hash, stage_a_eligible,
 };
 pub mod sweep_classifier;
-pub use sweep_classifier::{SweptKind, SweptKindTable, classify_swept_body};
+pub use sweep_classifier::{ExtrudeSpan, SweptKind, SweptKindTable, classify_swept_body};
 pub mod selector_vocabulary_v2;
 pub use selector_vocabulary_v2::{
     Axis, ExtremalSense, adjacent_to_face, ancestor_faces_of_edge, complement, created_by_feature,

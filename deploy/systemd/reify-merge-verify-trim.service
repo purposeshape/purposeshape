@@ -1,15 +1,25 @@
 [Unit]
-Description=Reify leo-laptop _merge-verify cargo-target trim: prune deps/ units no build has consulted lately
+Description=Reify verify-host _merge-verify cargo-target trim: prune deps/ units no build has consulted lately
 
 [Service]
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
-# Installed on leo-laptop only, by dark_factory's
+# Installed on a verify host, by dark_factory's
 # scripts/deploy/install_laptop_merge_verify_trim.sh (task 7042), never by a
 # reify installer. Runs the installed copy of scripts/prune-unconsulted-target.sh,
-# never the laptop checkout's; flags, locks and exit codes: that script's header.
-ExecStart=%h/.local/lib/reify-verify-host/prune-unconsulted-target.sh --window-days 3 --free-floor-gib 70 --protect-hours 26 --lock /home/leo/src/reify/.worktrees/_merge-verify.lock --lock /home/leo/src/reify/.worktrees/.merge_verify.lock /home/leo/src/reify/.worktrees/_merge-verify/target/debug /home/leo/src/reify/.worktrees/_merge-verify/target/release
+# never a checkout's; flags, locks and exit codes: that script's header.
+# Installer interface: REIFY_WORKTREE_BASE is the host's reify worktree base,
+# dark_factory's <project_root>/<git.worktree_dir>, which
+# task_verify_lanes_roster.py resolve prints as WORKTREE_BASE. It is shared with
+# gc-worktree-targets.sh, which reads the same variable with the same default.
+# The default matches leo-laptop's and verify-trial's layout. An installer for
+# another layout sets it in a drop-in (reify-merge-verify-trim.service.d/*.conf:
+# Environment=REIFY_WORKTREE_BASE=...) and on the gc cron line.
+# Floor: sized for the disk the target shares with the task-verify lane; see
+# LANE_DISK_FREE_TARGET_GIB in tests/infra/test_merge_verify_trim_units.py.
+Environment=REIFY_WORKTREE_BASE=%h/src/reify/.worktrees
+ExecStart=%h/.local/lib/reify-verify-host/prune-unconsulted-target.sh --window-days 3 --free-floor-gib 250 --protect-hours 26 --lock ${REIFY_WORKTREE_BASE}/_merge-verify.lock --lock ${REIFY_WORKTREE_BASE}/.merge_verify.lock ${REIFY_WORKTREE_BASE}/_merge-verify/target/debug ${REIFY_WORKTREE_BASE}/_merge-verify/target/release
 StandardOutput=journal
 StandardError=journal
 

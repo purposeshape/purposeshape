@@ -1,0 +1,29 @@
+//! Facade over the geometry seam; its strata are laid out in `docs/prds/v0_6/kernel-interface-typed-seam.md` §4.
+
+pub mod boundary_topology;
+mod capability;
+mod error;
+mod export;
+mod handle;
+mod kernel;
+mod mesh;
+mod naming;
+mod op;
+mod query;
+mod volume_mesh;
+
+pub use capability::*;
+pub use error::*;
+pub use export::*;
+pub use handle::*;
+pub use kernel::*;
+pub use mesh::*;
+pub use naming::*;
+pub use op::*;
+pub use query::*;
+pub use volume_mesh::*;
+
+pub use crate::geometry_id::{
+    AxisSign, CapKind, DerivedKind, EdgeCurveKind, FaceSurfaceKind, FeatureId, FeatureIdParseError,
+    GeometryHandleId, KernelHandle, KernelId, ModEntry, Role,
+};

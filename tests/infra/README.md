@@ -660,10 +660,9 @@ sets its own.
 `scripts/lib_slot_acquire.sh` sources `lib_event_log.sh` by a double-quoted
 literal path, so the encoder is in `scripts/verify.sh`'s transitive source
 closure (`verify.sh` → `lib_test_semaphore.sh` → `lib_slot_acquire.sh` →
-`lib_event_log.sh`). Every hand-maintained `--print-plan` fixture copy list
-must include it. When one does not,
-`copy_list_preflight_lib.sh::assert_source_closure_copied` names it with a
-`copy-list drift: missing lib_event_log.sh` line.
+`lib_event_log.sh`). `--print-plan` sandboxes are built by
+`copy_list_preflight_lib.sh::copy_verify_sandbox`, which copies that derived
+closure, so `lib_event_log.sh` arrives without a list edit.
 
 ## Assert behaviour, not source prose
 
@@ -829,6 +828,10 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run-all-classification-lib.sh` | Shared library: the discovery predicate (`classification_discovered_set`) and the manifest bucket accessors |
 | `run-all-member-budget-lib.sh` | Shared library: runs one member under its wall-clock budget in a process group of its own (`member_budget_run`) and attributes a timeout (`member_budget_exceeded`) |
 | `run-all-member-tmpdir-lib.sh` | Shared library: runs one member with a private, flock-leased TMPDIR that is removed when it exits (`member_tmpdir_run`), and removes the unleased ones a killed run left behind (`member_tmpdir_reap`); neither removes a dir a live process was started with as its TMPDIR |
+| `run-all-spawn-order-lib.sh` | Shared library: orders the pool's member spawns by expected duration (`spawn_order`, `spawn_weights`, `spawn_weights_malformed`) |
+| `run-all-spawn-weights.manifest` | Expected durations of the heavy pool members, read by `run-all-spawn-order-lib.sh` |
+| `test_run_all_spawn_order.sh` | Tests the pool's spawn order: the lib, `run_all.sh` starting its pool heaviest-first, and the tracked weights file |
+| `test_run_all_spawn_order.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |

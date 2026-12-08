@@ -7,26 +7,15 @@
 use std::collections::BTreeMap;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Step,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Step,
     Substitution, Turn,
 };
 
-use crate::toy::{self, Calls, Cell, Contented, Members, Scope};
-
-/// `snapshot` with each input of `changed` set.
-fn edited(snapshot: &Snapshot, changed: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
-    snapshot.edit(changed.into_iter().map(|(key, input)| (key, Some(input))))
-}
-
-/// A request for `at` alone on `snapshot`, run to idle and left live for
-/// the caller to end, with the i64 answer it was told.
-fn live_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, Answer<i64>) {
-    let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::Idle);
-    let answer = toy::the_answer(&core.take_events(), &request, at);
-    (request, answer.downcast())
-}
+use crate::toy::{
+    self, Calls, Cell, Contented, Members, SIZES, Scope, Work, after_an_unrelated_edit,
+    assert_same_at_every_size, edited, fresh_i64, live_i64, told_i64, with_changed,
+};
 
 /// Answers the i64 it reads at "of", or whatever else it read: absent where
 /// that is absent.
@@ -506,9 +495,9 @@ fn a_call_declaring_a_call() -> Vec<(InputKey, Input)> {
 /// G0 at seed 101 of REIFY_EVAL_CORE_SEQUENCES=2000, shrunk and restated
 /// with the toy kinds: with m0's child demanded, and so kept, filing m0
 /// raises its kept readers, and the child and its own child read one
-/// another. Neither is inherited by a new snapshot, so neither has a place
-/// in the order a confirmation takes entries in, and the raise passes them
-/// by. The core comes to idle with both answers told.
+/// another. The grandchild's read of its own declaration from the child's
+/// record is a back read, no link of the kept set, so the raise meets no
+/// ring. The core comes to idle with both answers told.
 #[test]
 fn filing_a_call_whose_child_declares_a_child_comes_to_an_end() {
     let mut core = toy::with_calls().build();
@@ -554,43 +543,8 @@ fn a_fresh_evaluation_touches_one_index_entry_per_path_answered() {
     }
 }
 
-/// The counters G1 asserts on (contract 11), at one moment or between
-/// two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Work {
-    cell_runs: u64,
-    scope_runs: u64,
-    lookups: u64,
-    touched: u64,
-    resolved: u64,
-}
-
-impl Work {
-    fn of(core: &Core) -> Self {
-        let counters = core.counters();
-        Self {
-            cell_runs: counters.body_runs(Cell::ID),
-            scope_runs: counters.body_runs(Scope::ID),
-            lookups: counters.store_lookups(),
-            touched: counters.index_entries_touched(),
-            resolved: counters.paths_resolved(),
-        }
-    }
-
-    /// The work done since `before`.
-    fn since(self, before: Work) -> Work {
-        Work {
-            cell_runs: self.cell_runs - before.cell_runs,
-            scope_runs: self.scope_runs - before.scope_runs,
-            lookups: self.lookups - before.lookups,
-            touched: self.touched - before.touched,
-            resolved: self.resolved - before.resolved,
-        }
-    }
-}
-
-/// The sizes of model G1 is asserted at.
-const SIZES: [usize; 3] = [100, 1000, 10_000];
+/// The kinds whose body runs G1's work counts here.
+const COUNTED: [KindId; 2] = [Cell::ID, Scope::ID];
 
 /// The paths of R's members `names`.
 fn members_of_r(names: &[String]) -> Vec<Path> {
@@ -607,23 +561,6 @@ fn r_members(named: &[(String, Declaration)]) -> Members {
     toy::members(named.iter().map(|(name, at)| (name.as_str(), at.clone())))
 }
 
-/// The i64 told to `request` at each of `paths`, in order, each told
-/// once. Found through one map of what was told, so that reading N answers
-/// costs no more than N lookups.
-fn told_i64(events: &[Event], request: &Request, paths: &[Path]) -> Vec<i64> {
-    let mut told: BTreeMap<Path, Vec<Answer<Erased>>> = BTreeMap::new();
-    for (path, answer) in toy::answers(events, request.id()) {
-        told.entry(path).or_default().push(answer);
-    }
-    paths
-        .iter()
-        .map(|path| match told.remove(path).as_deref() {
-            Some([answer]) => toy::value_of::<i64>(answer.clone()),
-            other => panic!("one answer at {path:?}, not {other:?}"),
-        })
-        .collect()
-}
-
 /// A model edited once with a live request on it: S1 is the snapshot of
 /// `inputs` with `first` demanded and left live; S2 is S1 with `changed`,
 /// on which `second` is demanded while S1's request is live. Gives the work
@@ -637,24 +574,18 @@ fn edit_once(
 ) -> (Work, Vec<i64>, Snapshot) {
     let s1 = core.snapshot(inputs);
     let (kept, _) = toy::evaluate_to_idle(core, &s1, &refs(first));
-    let before = Work::of(core);
+    let before = Work::of(core, &COUNTED);
     let s2 = edited(&s1, changed);
     let (request, events) = toy::evaluate_to_idle(core, &s2, &refs(second));
-    let work = Work::of(core).since(before);
+    let work = Work::of(core, &COUNTED).since(&before);
     let told = told_i64(&events, &request, second);
     core.end(kept);
     core.end(request);
     (work, told, s2)
 }
 
-/// Each of `works` but the first, compared with the first by `part`: the
-/// part must not grow with N.
-fn assert_same_at_every_size(works: &[Work], part: fn(&Work) -> u64, what: &str) {
-    let at_each: Vec<_> = works.iter().map(part).collect();
-    assert!(
-        at_each.iter().all(|at| *at == at_each[0]),
-        "{what} grows with N: {at_each:?} at N = {SIZES:?}"
-    );
+fn cell_runs(work: &Work) -> u64 {
+    work.runs_of(Cell::ID)
 }
 
 /// Input g = 30; h = g / 100; R's members h and `parts` cells p_i =
@@ -730,18 +661,37 @@ fn work_after_an_edit_stops_where_content_is_unchanged() {
         })
         .collect();
     for work in &works {
-        assert_eq!(work.cell_runs, 1, "h alone runs: {works:?}");
+        assert_eq!(work.runs_of(Cell::ID), 1, "h alone runs: {works:?}");
     }
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups after g");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched after g");
+    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups after g");
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.touched,
+        "entries touched after g",
+    );
 
     let works: Vec<Work> = SIZES.map(one_argument_edited).into();
     for work in &works {
-        assert_eq!(work.scope_runs, 0, "the root scope does not run: {works:?}");
+        assert_eq!(
+            work.runs_of(Scope::ID),
+            0,
+            "the root scope does not run: {works:?}"
+        );
     }
-    assert_same_at_every_size(&works, |work| work.cell_runs, "cell runs after a_0");
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups after a_0");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched after a_0");
+    assert_same_at_every_size(&SIZES, &works, cell_runs, "cell runs after a_0");
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.lookups,
+        "store lookups after a_0",
+    );
+    assert_same_at_every_size(
+        &SIZES,
+        &works,
+        |work| work.touched,
+        "entries touched after a_0",
+    );
 }
 
 /// The work for S2 when R, with `parts` cells over their own arguments,
@@ -807,7 +757,7 @@ fn scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing
         let works: Vec<Work> = SIZES.map(of_size).into();
         for work in &works {
             assert!(
-                work.cell_runs <= 1,
+                work.runs_of(Cell::ID) <= 1,
                 "{model}: no cell runs but one: {works:?}"
             );
         }
@@ -823,36 +773,13 @@ fn scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing
             "{model}: entries touched beyond one per child, {beyond_one_per_child:?}, is the \
              same constant at N = {SIZES:?}: {works:?}"
         );
-        assert_same_at_every_size(&works, |work| work.lookups, model);
+        assert_same_at_every_size(&SIZES, &works, |work| work.lookups, model);
     }
     let works: Vec<Work> = SIZES.map(one_argument_edited).into();
     assert!(
         works.iter().all(|work| *work == works[0]),
         "one part's argument: {works:?}"
     );
-}
-
-/// The i64 answers a fresh core built by `builder` gives at `paths` on a
-/// snapshot with `snapshot`'s inputs, `inputs` being those inputs.
-fn fresh_i64(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> Vec<i64> {
-    let mut fresh = builder.build();
-    let snapshot = fresh.snapshot(inputs);
-    let (request, events) = toy::evaluate_to_idle(&mut fresh, &snapshot, &refs(paths));
-    told_i64(&events, &request, paths)
-}
-
-/// `inputs` with each of `changed` set, as an edit sets it.
-fn with_changed(
-    inputs: &[(InputKey, Input)],
-    changed: &[(InputKey, Input)],
-) -> Vec<(InputKey, Input)> {
-    let mut merged: Vec<_> = inputs
-        .iter()
-        .filter(|(key, _)| changed.iter().all(|(set, _)| set != key))
-        .cloned()
-        .collect();
-    merged.extend(changed.iter().cloned());
-    merged
 }
 
 /// PRD 13.1 point 2: G1's second case and point 1's model in one design,
@@ -876,10 +803,11 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
             let s1 = core.snapshot(inputs);
             let (kept, events) = toy::evaluate_to_idle(&mut core, &s1, &refs(&paths));
             assert_eq!(told_i64(&events, &kept, &paths)[*parts], 2000, "r is big");
-            let (before, big_before) = (Work::of(&core), core.counters().body_runs(Big::ID));
+            let before = Work::of(&core, &COUNTED);
+            let big_before = core.counters().body_runs(Big::ID);
             let s2 = edited(&s1, changed.clone());
             let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &refs(&paths));
-            let work = Work::of(&core).since(before);
+            let work = Work::of(&core, &COUNTED).since(&before);
             assert_eq!(
                 core.counters().body_runs(Big::ID),
                 big_before,
@@ -893,9 +821,9 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
             work
         })
         .collect();
-    assert_same_at_every_size(&works, |work| work.cell_runs, "cell runs");
-    assert_same_at_every_size(&works, |work| work.lookups, "store lookups");
-    assert_same_at_every_size(&works, |work| work.touched, "entries touched");
+    assert_same_at_every_size(&SIZES, &works, cell_runs, "cell runs");
+    assert_same_at_every_size(&SIZES, &works, |work| work.lookups, "store lookups");
+    assert_same_at_every_size(&SIZES, &works, |work| work.touched, "entries touched");
 }
 
 /// With every part kept, an edit to an input no kept answer read costs no
@@ -911,82 +839,11 @@ fn an_edit_to_an_input_no_kept_answer_read_costs_no_work() {
         let (work, told, _) = edit_once(&mut core, inputs, &paths, changed, &paths);
         assert_eq!(told.len(), parts, "every demanded answer is told");
         assert_eq!(
-            (
-                work.cell_runs + work.scope_runs,
-                work.lookups,
-                work.resolved
-            ),
+            (work.runs(), work.lookups, work.resolved),
             (0, 0, 0),
             "body runs, store lookups and paths resolved at N = {parts}: {work:?}"
         );
     }
-}
-
-/// How many paths a fresh core built by `builder` resolves answering
-/// `paths` on a snapshot of `inputs`.
-fn fresh_resolved(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> u64 {
-    let mut fresh = builder.build();
-    let snapshot = fresh.snapshot(inputs);
-    toy::answers_to(&mut fresh, &snapshot, &refs(paths));
-    fresh.counters().paths_resolved()
-}
-
-/// R's members: box, a shape of side "side"; c, a cell over the input a;
-/// and e, a cell over the input b.
-fn box_and_cells() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![
-        toy::named("side", 2_i64),
-        toy::named("a", 1_i64),
-        toy::named("b", 1_i64),
-    ];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members([
-            ("box", toy::shape("side")),
-            ("c", toy::cell(&["a"])),
-            ("e", toy::cell(&["b"])),
-        ]),
-    ));
-    inputs
-}
-
-fn with_box() -> Builder {
-    toy::with_toys().kind::<Scope>().expect("distinct kinds")
-}
-
-/// PRD 12.2, μ₁: while a request on the snapshot an edit was made from
-/// still wants a node, the new snapshot inherits nothing (leaf ξ₁ builds
-/// that case): S2 resolves every path a fresh evaluation does.
-#[test]
-fn nothing_is_inherited_while_a_request_on_the_source_is_unfinished() {
-    let watch = toy::Watch::default();
-    let (mut core, keeper) = toy::gated(with_box(), &watch);
-    let paths = [
-        toy::below("R", &["box"]),
-        toy::below("R", &["c"]),
-        toy::below("R", &["e"]),
-    ];
-    let s1 = core.snapshot(box_and_cells());
-    let first = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1));
-    keeper.entered();
-
-    let before = core.counters().paths_resolved();
-    let changed = vec![toy::named("a", 2_i64)];
-    let s2 = edited(&s1, changed.clone());
-    let cells = [paths[1].clone(), paths[2].clone()];
-    let second = core.evaluate(&s2, toy::demand(&cells), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1), "S1's box is held");
-    let told = told_i64(&core.take_events(), &second, &cells);
-    let resolved = core.counters().paths_resolved() - before;
-    core.end(first);
-    core.end(second);
-    keeper.open();
-    core.drain();
-
-    let s2_inputs = with_changed(&box_and_cells(), &changed);
-    assert_eq!(told, fresh_i64(with_box(), s2_inputs.clone(), &cells));
-    assert_eq!(resolved, fresh_resolved(with_box(), s2_inputs, &cells));
 }
 
 /// PRD 12.2, μ₁: a snapshot whose limit settings differ from those of the
@@ -1008,7 +865,7 @@ fn nothing_is_inherited_across_a_limit_setting_change() {
     );
     assert_eq!(
         work.resolved,
-        fresh_resolved(toy::with_scope(), s2_inputs, &paths)
+        toy::fresh_resolved(toy::with_scope(), s2_inputs, &paths)
     );
 }
 
@@ -1084,12 +941,13 @@ fn told_typed(
         .collect()
 }
 
-/// PRD 12.2, μ₁: with every node this leaf does not inherit kept (a node
-/// whose run declared children, everything under such a child, a node that
-/// opened a view and a node on a ring), an edit to what each read gives a
-/// fresh core's answers. Each would be answered again here even if it were
-/// inherited, since what it read changed; the two tests after this one
-/// show that each is not inherited.
+/// PRD 12.2: with a node whose run declared children, a node under such a
+/// child, a node that opened a view and a node on a ring kept, an edit to
+/// what each read gives a fresh core's answers. Each would be answered
+/// again here even if it were inherited, since what it read changed. The
+/// test after this one shows that the node on a ring is not inherited;
+/// inherited_children.rs shows that the first two are (leaf μ₂), and
+/// inherited_view_openers.rs that the view-opener is (leaf ν).
 #[test]
 fn nodes_this_leaf_does_not_inherit_are_answered_afresh() {
     let mut core = toy::with_every_kind().build();
@@ -1119,63 +977,36 @@ fn nodes_this_leaf_does_not_inherit_are_answered_afresh() {
     );
 }
 
-/// How many paths the first request on S2 resolves demanding `demand`, on
-/// a core that first answered `demand` on S1. S1 has the inputs of
-/// `not_inherited_here` and an input "unrelated" that nothing reads; S2 is
-/// S1 with only "unrelated" changed. With `keep`, S1's request is still
-/// live when S2's is made, so S2 inherits what is kept; otherwise it was
-/// ended first, and S2 inherits nothing. Both ways the store holds what
-/// S1's request filed.
+/// How many paths the first request on S2 resolves demanding `demand`
+/// (`toy::after_an_unrelated_edit`) on the inputs of `not_inherited_here`.
 fn resolved_after_an_unrelated_edit(demand: &[Path], keep: bool) -> u64 {
-    let mut core = toy::with_every_kind().build();
-    let (mut inputs, _) = not_inherited_here();
-    inputs.push(toy::named("unrelated", 1_i64));
-    let s1 = core.snapshot(inputs);
-    let (first, _) = toy::evaluate_to_idle(&mut core, &s1, &refs(demand));
-    let first = if keep {
-        Some(first)
-    } else {
-        core.end(first);
-        None
-    };
-    let s2 = edited(&s1, [toy::named("unrelated", 2_i64)]);
-    let before = core.counters().paths_resolved();
-    let (second, _) = toy::evaluate_to_idle(&mut core, &s2, &refs(demand));
-    let resolved = core.counters().paths_resolved() - before;
-    core.end(second);
-    if let Some(first) = first {
-        core.end(first);
-    }
-    resolved
+    let (inputs, _) = not_inherited_here();
+    let builder = toy::with_every_kind();
+    after_an_unrelated_edit(builder, inputs, &COUNTED, demand, keep)
+        .0
+        .resolved
 }
 
-/// PRD 12.2, μ₁: each node this leaf does not inherit is resolved again in
-/// S2 although nothing it read changed. Demanded alone, kept, and edited
-/// only where none of them reads, each costs S2 the resolutions it costs a
-/// snapshot that inherited nothing: neither it nor what only it kept, its
-/// scope R among them, comes across. An inherited node would cost none, as
-/// `an_edit_to_an_input_no_kept_answer_read_costs_no_work` shows for nodes
-/// that may be inherited.
+/// PRD 12.2: a node on a ring is resolved again in S2 although nothing it
+/// read changed. Demanded alone, kept, and edited only where it does not
+/// read, it costs S2 the resolutions it costs a snapshot that inherited
+/// nothing: neither it nor what only it kept, its scope R among them,
+/// comes across. An inherited node would cost none, as
+/// `an_edit_to_an_input_no_kept_answer_read_costs_no_work` shows for cells,
+/// `a_kept_call_and_its_child_are_inherited_and_confirmed_without_work`
+/// for a node whose run declared children and
+/// `a_kept_solve_is_inherited_and_confirmed_without_work` for a node that
+/// opened a view.
 #[test]
 fn nodes_this_leaf_does_not_inherit_are_resolved_again_when_nothing_they_read_changed() {
-    let r = |name: &str| toy::below("R", &[name]);
-    let made = toy::call_step(&[2], None);
-    let cases = [
-        ("a run that declared a child, and its child", r("call")),
-        (
-            "everything under a child a run declared",
-            r("maker").child(made).child(Step::named("leaf")),
-        ),
-        ("a view-opener", r("solve")),
-        ("a node on a ring", r("ringa")),
-    ];
-    for (what, demanded) in cases {
-        let demand = [demanded];
-        let inheriting = resolved_after_an_unrelated_edit(&demand, true);
-        let inheriting_nothing = resolved_after_an_unrelated_edit(&demand, false);
-        assert!(inheriting_nothing > 0, "{what}: S2 resolves it");
-        assert_eq!(inheriting, inheriting_nothing, "{what} is not inherited");
-    }
+    let demand = [toy::below("R", &["ringa"])];
+    let inheriting = resolved_after_an_unrelated_edit(&demand, true);
+    let inheriting_nothing = resolved_after_an_unrelated_edit(&demand, false);
+    assert!(inheriting_nothing > 0, "S2 resolves the node on a ring");
+    assert_eq!(
+        inheriting, inheriting_nothing,
+        "the node on a ring is not inherited"
+    );
 }
 
 /// R's members: the ring ringa, ringb, each a cell over the other and the
@@ -1222,4 +1053,66 @@ fn a_kept_ring_broken_by_an_edit_is_answered_afresh() {
     assert_eq!(answer, Answer::Final(Outcome::of(2)), "ringb is one, 1");
     let fresh = fresh_i64(toy::with_scope(), ring(true), std::slice::from_ref(&ringa));
     assert_eq!(fresh, [2], "a fresh core's answer");
+}
+
+/// Root's members a = 1 and c = gate + a, with the input "gate" set to
+/// `gate` or unset: with it set, c reads it and then a.
+fn gate_then_a(gate: Option<i64>) -> Vec<(InputKey, Input)> {
+    let mut inputs: Vec<_> = gate
+        .map(|gate| toy::named("gate", gate))
+        .into_iter()
+        .collect();
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("a", toy::cell_over([toy::constant(1)])),
+            (
+                "c",
+                toy::cell_over([toy::input("gate"), toy::sibling(&["a"])]),
+            ),
+        ]),
+    ));
+    inputs
+}
+
+/// S1, `gate_then_a` with "gate" 0, asks for c and stays live, so it
+/// keeps c and, through c's read, a. S2 removes "gate" and inherits both.
+/// It touches four entries: c, which the walk re-checks as its read of
+/// "gate" changed; root, the scope that declares c, which c's re-check
+/// awaits, re-checked for it and confirmed; c's new answer, its body run
+/// again reading "gate" alone; and a, an inherited entry not yet confirmed
+/// that only c kept, which leaves the index as filing c lets go of what
+/// the kept c read (`Indexes::file`).
+#[test]
+fn filing_a_re_run_that_no_longer_reads_an_inherited_entry_touches_that_entry_as_it_leaves() {
+    let mut core = toy::with_scope().build();
+    let s1 = core.snapshot(gate_then_a(Some(0)));
+    let c = toy::member("c");
+    let (first, answer) = live_i64(&mut core, &s1, &c);
+    assert_eq!(answer, Answer::Final(Outcome::of(1_i64)));
+    let before = Work::of(&core, &COUNTED);
+
+    let s2 = s1.edit([(InputKey::named("gate"), None)]);
+    let (second, answer) = live_i64(&mut core, &s2, &c);
+    let work = Work::of(&core, &COUNTED).since(&before);
+    core.end(first);
+    core.end(second);
+
+    let fresh = fresh_i64(
+        toy::with_scope(),
+        gate_then_a(None),
+        std::slice::from_ref(&c),
+    );
+    assert_eq!(fresh, [0], "c sums nothing");
+    assert_eq!(
+        answer,
+        Answer::Final(Outcome::of(fresh[0])),
+        "c is a fresh core's"
+    );
+    assert_eq!(work.runs_of(Cell::ID), 1, "c runs again");
+    assert_eq!(
+        work.touched, 4,
+        "c re-checked by the walk, root re-checked for c's re-check, c's new answer, \
+         and a, which leaves as filing c lets it go"
+    );
 }

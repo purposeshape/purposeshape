@@ -1,6 +1,6 @@
 //! The live requests, which nodes in progress each wants (one relation,
 //! seen from both ends, with one owner), and what each demands, kept until
-//! it ends (contract 4.4).
+//! it ends or its demand is replaced (contract 4.4).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,7 @@ pub(crate) struct Requests {
     wants: BTreeMap<RequestId, BTreeSet<NodeKey>>,
     wanted_by: BTreeMap<NodeKey, BTreeSet<RequestId>>,
     /// The nodes each live request demands, answered or not, until it
-    /// ends: what it keeps.
+    /// ends or its demand is replaced: what it keeps.
     demands: BTreeMap<RequestId, BTreeSet<NodeKey>>,
     /// What each live request has spent of its budget.
     allowances: BTreeMap<RequestId, Allowance>,
@@ -79,6 +79,11 @@ impl Requests {
         self.on.contains_key(&id)
     }
 
+    /// The snapshot the request `id` is on; none if it is not live.
+    pub fn snapshot_of(&self, id: RequestId) -> Option<SnapshotId> {
+        self.on.get(&id).copied()
+    }
+
     /// Whether a live request on `snapshot` has a bounded budget.
     pub fn any_bounded_on(&self, snapshot: SnapshotId) -> bool {
         self.bounded_on.any(snapshot)
@@ -100,8 +105,8 @@ impl Requests {
         exhausted
     }
 
-    /// Notes that the live request `request` demands `key` until it ends;
-    /// whether it did not already.
+    /// Notes that the live request `request` demands `key` until it ends
+    /// or its demand is replaced; whether it did not already.
     pub fn demand(&mut self, request: RequestId, key: NodeKey) -> bool {
         self.demands
             .get_mut(&request)
@@ -125,12 +130,18 @@ impl Requests {
         })
     }
 
-    /// Whether a live request on `snapshot` still wants a node: it has not
-    /// been answered in full.
-    pub fn unfinished_on(&self, snapshot: SnapshotId) -> bool {
-        self.wants
-            .iter()
-            .any(|(request, wanted)| !wanted.is_empty() && self.on[request] == snapshot)
+    /// Replaces what the live request `id` demands with `demand`; it no
+    /// longer wants a node it no longer demands. What that dropped and
+    /// added; none if the request is not live.
+    pub fn replace_demand(&mut self, id: RequestId, demand: BTreeSet<NodeKey>) -> Option<Replaced> {
+        let demanded = self.demands.get_mut(&id)?;
+        let dropped: BTreeSet<_> = demanded.difference(&demand).copied().collect();
+        let added = demand.difference(demanded).copied().collect();
+        *demanded = demand;
+        for key in &dropped {
+            self.unwant(id, *key);
+        }
+        Some(Replaced { dropped, added })
     }
 
     pub fn want(&mut self, request: RequestId, key: NodeKey) {
@@ -200,15 +211,30 @@ impl Requests {
             self.bounded_on.remove(snapshot);
         }
         for key in self.wants.remove(&id).unwrap_or_default() {
-            if let Some(wanting) = self.wanted_by.get_mut(&key) {
-                wanting.remove(&id);
-                if wanting.is_empty() {
-                    self.wanted_by.remove(&key);
-                }
-            }
+            self.unwant(id, key);
         }
         self.demands.remove(&id).unwrap_or_default()
     }
+
+    /// The request `id` no longer wants `key`, seen from either end.
+    fn unwant(&mut self, id: RequestId, key: NodeKey) {
+        if let Some(wanted) = self.wants.get_mut(&id) {
+            wanted.remove(&key);
+        }
+        if let Some(wanting) = self.wanted_by.get_mut(&key) {
+            wanting.remove(&id);
+            if wanting.is_empty() {
+                self.wanted_by.remove(&key);
+            }
+        }
+    }
+}
+
+/// What replacing a request's demand changed: the nodes it no longer
+/// demands, and those it newly demands.
+pub(crate) struct Replaced {
+    pub dropped: BTreeSet<NodeKey>,
+    pub added: BTreeSet<NodeKey>,
 }
 
 /// A count of live requests on each snapshot that has one.

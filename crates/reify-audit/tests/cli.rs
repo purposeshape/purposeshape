@@ -109,7 +109,7 @@ fn insert_completed_event(db_path: &Path, task_id: &str) {
 
 /// Extract the JSON findings array from binary stderr.
 ///
-/// The binary writes git diagnostic messages (from `RealGitOps::run_or_warn`)
+/// The binary writes git diagnostic messages (from `RealGitOps::run_warned`)
 /// to stderr BEFORE writing the JSON array. Those messages start with
 /// "reify-audit: " and appear on lines before the `[` that opens the JSON.
 ///
@@ -163,6 +163,25 @@ fn stderr_has_parseable_findings_array(stderr: &str) -> bool {
         }
         None => false,
     }
+}
+
+const CANNED_UNTESTED_FILE: &str = "src/lib.rs";
+const CANNED_UNTESTED_NAME: &str = "seed";
+
+/// A `get_untested_symbols` payload in the plain-JSON shape
+/// `decode_tool_result` passes through from `structuredContent`: one
+/// unreached, non-test symbol that PUNTESTED reports as one Low finding.
+fn canned_untested_symbol() -> serde_json::Value {
+    serde_json::json!({
+        "symbols": [{
+            "symbol_id": format!("{CANNED_UNTESTED_FILE}::{CANNED_UNTESTED_NAME}#function"),
+            "name": CANNED_UNTESTED_NAME,
+            "file": CANNED_UNTESTED_FILE,
+            "line": 1,
+            "confidence": 1.0,
+            "reason": "unreached"
+        }]
+    })
 }
 
 /// Recursively copy the directory tree at `src` into `dst` (creating `dst`).
@@ -504,6 +523,10 @@ mod cli {
         let tasks = vec![task_fixture("3242", "done", Some("merged"), Some("deadbeef"))];
         let tasks_file = write_tasks_json(dir, &tasks);
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
@@ -539,7 +562,7 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_high.is_some(),
@@ -635,7 +658,7 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("63451")
+                && f["subject_key"].as_str() == Some("63451")
         });
         assert!(
             p5_high.is_some(),
@@ -711,6 +734,10 @@ mod cli {
         let tasks = vec![task_fixture("3242", "done", Some("merged"), Some("deadbeef"))];
         let tasks_file = write_tasks_json(dir, &tasks);
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
@@ -736,7 +763,7 @@ mod cli {
         let high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             high.is_some(),
@@ -812,7 +839,7 @@ mod cli {
         let findings = parse_findings_from_stderr(&stderr);
         let low = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
-                && f["task_id"].as_str() == Some("63451")
+                && f["subject_key"].as_str() == Some("63451")
         });
         let low = low.unwrap_or_else(|| {
             panic!(
@@ -842,7 +869,7 @@ mod cli {
         let high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("63451")
+                && f["subject_key"].as_str() == Some("63451")
         });
         assert!(
             high.is_some(),
@@ -971,6 +998,9 @@ mod cli {
     fn task_spot_check_finds_phantom_done_when_running_all_detectors() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
+        // A tree PTODO and PDSSENTINEL can enumerate, so the all-detector run
+        // reports on the task rather than on an unenumerable root.
+        common::index_fixture::init_git_repo_with_one_commit(dir);
 
         let tasks = vec![
             task_fixture("3242", "done", Some("merged"), Some("deadbeef")),
@@ -1006,7 +1036,7 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_high.is_some(),
@@ -1101,7 +1131,7 @@ mod cli {
         // 3242 must appear with P5 High
         let p5_3242 = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_3242.is_some(),
@@ -1112,7 +1142,7 @@ mod cli {
         // 9999 must NOT appear
         let p5_9999 = findings
             .iter()
-            .find(|f| f["task_id"].as_str() == Some("9999"));
+            .find(|f| f["subject_key"].as_str() == Some("9999"));
         assert!(
             p5_9999.is_none(),
             "corroborated task 9999 must not appear; findings:\n{:#}",
@@ -1142,6 +1172,8 @@ mod cli {
     fn default_sweep_over_more_than_fifty_tasks_does_not_panic() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
+        // A tree the sweep's PTODO and PDSSENTINEL can enumerate.
+        common::index_fixture::init_git_repo_with_one_commit(dir);
         let tasks: Vec<serde_json::Value> = (0..51)
             .map(|i| task_fixture_with_files(&format!("3000{i:02}"), "pending", None, None, &[]))
             .collect();
@@ -1418,7 +1450,7 @@ mod cli {
     }
 
     /// End-to-end regression for the same defect
-    /// `real_git_ops::try_is_gitignored_answers_for_a_leading_dash_path` pins
+    /// `real_git_ops::is_gitignored_answers_for_a_leading_dash_path` pins
     /// at the seam: a `metadata.files` entry beginning with `-` must not
     /// silence the gitignore filter for the rest of the run.
     ///
@@ -1479,7 +1511,7 @@ mod cli {
         let findings = parse_findings_from_stderr(&stderr);
         let gitignored = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5MetadataFilesGitignored")
-                && f["task_id"].as_str() == Some("7113")
+                && f["subject_key"].as_str() == Some("7113")
         });
         assert!(
             gitignored.is_some(),
@@ -1606,6 +1638,10 @@ mod cli {
         let tasks = vec![task_fixture("3242", "done", Some("merged"), Some("deadbeef"))];
         let tasks_file = write_tasks_json(dir, &tasks);
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let unreachable_url = common::net::unreachable_mcp_url();
 
@@ -1639,7 +1675,7 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_high.is_some(),
@@ -1688,6 +1724,10 @@ mod cli {
         let tasks = vec![task_fixture("3242", "done", Some("merged"), Some("deadbeef"))];
         let tasks_file = write_tasks_json(dir, &tasks);
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
@@ -1726,7 +1766,7 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_high.is_some(),
@@ -1961,17 +2001,9 @@ mod cli {
         );
     }
 
-    /// `--pattern PLAYER --no-jcodemunch` exits 0 with an empty findings array.
-    ///
-    /// Confirms PLAYER is an accepted pattern (parser does not exit 125) and that
-    /// with `NoopJCodemunchOps` the tool exits cleanly with zero findings.
-    ///
-    /// Note: this cannot verify that the `if run_player { ... }` dispatch arm is
-    /// present in main() — `NoopJCodemunchOps` returns `vec![]` regardless, so a
-    /// dropped arm would still pass. `player_dispatch_forwards_canned_layer_violation`
-    /// (S2) covers end-to-end dispatch through the live jcodemunch seam.
+    /// PLAYER was retired by task 6116 (docs/notes/jcodemunch-player-determination.md).
     #[test]
-    fn player_no_jcodemunch_exits_0_with_empty_findings() {
+    fn player_token_is_retired_and_rejected() {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
 
@@ -1994,49 +2026,40 @@ mod cli {
             .output()
             .expect("invoke reify-audit --pattern PLAYER --no-jcodemunch");
 
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             out.status.code(),
-            Some(0),
-            "--pattern PLAYER --no-jcodemunch must exit 0; got {:?}\nstderr: {}",
+            Some(125),
+            "--pattern PLAYER must exit 125 (retired, unknown token); got {:?}\nstderr: {stderr}",
             out.status.code(),
-            String::from_utf8_lossy(&out.stderr)
         );
-
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let findings = parse_findings_from_stderr(&stderr);
         assert!(
-            findings.is_empty(),
-            "--pattern PLAYER --no-jcodemunch must yield zero findings; got:\n{:#}",
-            serde_json::Value::Array(findings)
+            stderr.contains("'PLAYER'"),
+            "stderr must name the offending token 'PLAYER' (with surrounding quotes); stderr: {stderr}"
+        );
+        assert!(
+            !stderr_has_parseable_findings_array(&stderr),
+            "a rejected --pattern must emit no findings array; stderr: {stderr}"
         );
     }
 
-    /// `--pattern PLAYER` with a live mock jcodemunch that returns one layer
-    /// violation produces exactly one `PLayerViolation/Low` finding.
-    ///
-    /// This is the first end-to-end test proving the `if run_player { player::check }`
-    /// dispatch arm (the `run_player` predicate in the binary) forwards through the
-    /// real jcodemunch seam. The noop smoke test above cannot cover this gap (see
-    /// `player_no_jcodemunch_exits_0_with_empty_findings` above): with `--no-jcodemunch`,
-    /// a dropped dispatch arm also yields zero findings and exit 0. Here the decisive
-    /// assertion is that exactly one `PLayerViolation/Low` finding surfaces with the
-    /// from/to files threaded through `player::check`'s summary and evidence.
-    ///
-    /// Canned violation flow: mock → `RealJCodemunchOps::get_layer_violations` →
-    /// `layer_violations_from_wire` → `player::check` → `Finding{pattern:PLayerViolation, ...}`.
+    /// `--pattern PUNTESTED` against a mock jcodemunch answering with bare
+    /// `application/json` bodies (the default transport) surfaces the canned
+    /// untested symbol as exactly one `PUntested/Low` finding: a canned
+    /// `tools/call` row travels through the real binary and out as a finding.
     #[test]
-    fn player_dispatch_forwards_canned_layer_violation() {
-        assert_one_canned_layer_violation(&run_player_with_canned_violation(Framing::Json));
+    fn puntested_dispatch_forwards_canned_untested_symbol() {
+        assert_one_canned_untested_symbol(&run_puntested_with_canned_symbol(Framing::Json));
     }
 
-    /// SSE sibling of `player_dispatch_forwards_canned_layer_violation`: the
-    /// same canned violation and the same assertions, with the mock answering
-    /// `initialize` and `tools/call` as `text/event-stream` frames. Proves the
+    /// `--pattern PUNTESTED` against a mock jcodemunch answering `initialize`
+    /// and `tools/call` as `text/event-stream` frames surfaces the canned
+    /// untested symbol as exactly one `PUntested/Low` finding. Proves the
     /// jcodemunch client decodes SSE-framed replies end-to-end, not just the
     /// fused-memory client the `http_loader` SSE tests cover.
     #[test]
-    fn player_dispatch_via_sse_forwards_canned_layer_violation() {
-        assert_one_canned_layer_violation(&run_player_with_canned_violation(Framing::Sse));
+    fn puntested_dispatch_via_sse_forwards_canned_untested_symbol() {
+        assert_one_canned_untested_symbol(&run_puntested_with_canned_symbol(Framing::Sse));
     }
 
     /// A jcodemunch `initialize` reply whose SSE `data:` payload is not JSON
@@ -2047,10 +2070,10 @@ mod cli {
     /// reply prints the same prefix. "SSE data parse" is what proves the
     /// malformed payload was refused rather than skipped. The empty findings
     /// array doubles as the never-reached-`tools/call` guard: had the canned
-    /// responder been reached, its violation would surface as a finding.
+    /// responder been reached, its symbol would surface as a finding.
     #[test]
-    fn player_via_sse_malformed_data_fails_soft_with_the_data_parse_breadcrumb() {
-        let out = run_player_with_canned_violation(Framing::SseMalformedData);
+    fn puntested_via_sse_malformed_data_fails_soft_with_the_data_parse_breadcrumb() {
+        let out = run_puntested_with_canned_symbol(Framing::SseMalformedData);
         let stderr = String::from_utf8_lossy(&out.stderr);
 
         assert_eq!(
@@ -2076,19 +2099,17 @@ mod cli {
         );
     }
 
-    /// Run `--pattern PLAYER` against a mock jcodemunch speaking `framing`,
-    /// whose `get_layer_violations` answers one canned
-    /// `crates/reify-cli` → `crates/reify-kernel` violation.
-    fn run_player_with_canned_violation(framing: Framing) -> std::process::Output {
+    /// Run `--pattern PUNTESTED` against a mock jcodemunch speaking `framing`,
+    /// whose `get_untested_symbols` answers [`canned_untested_symbol`].
+    fn run_puntested_with_canned_symbol(framing: Framing) -> std::process::Output {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
 
-        // PLAYER is jcodemunch-backed, so this run now passes through the §4.3
+        // PUNTESTED is jcodemunch-backed, so this run passes through the §4.3
         // freshness gate. Give it a real one-commit repo and a fresh index so
         // the precondition holds and the dispatch path under test is actually
         // reached — a bare non-git tempdir leaves `live_head` unverifiable,
-        // which the gate refuses. Making the project root real is a strict
-        // improvement to this test rather than an accommodation.
+        // which the gate refuses.
         let live_head = common::index_fixture::init_git_repo_with_one_commit(dir);
         let index_dir = tmp.path().join("code-index");
         common::index_fixture::write_index_db(
@@ -2102,23 +2123,14 @@ mod cli {
         let runs_db = write_empty_runs_db(dir);
 
         let mock = spawn_mock_mcp_shaped(framing, ResultShape::StructuredContent, |_args| {
-            Some(serde_json::json!({
-                "violations": [{
-                    "from": "crates/reify-cli",
-                    "to": "crates/reify-kernel",
-                    "from_symbol": "reify_cli::main",
-                    "to_symbol": "reify_kernel::solver::Solver::solve",
-                    "allowed": false,
-                    "rule_index": 0
-                }]
-            }))
+            Some(canned_untested_symbol())
         });
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
             .args([
                 "--pattern",
-                "PLAYER",
+                "PUNTESTED",
                 "--jcodemunch-url",
                 mock.url(),
                 "--tasks-file",
@@ -2131,54 +2143,43 @@ mod cli {
                 index_dir.to_str().unwrap(),
             ])
             .output()
-            .expect("invoke reify-audit --pattern PLAYER with mock jcodemunch");
+            .expect("invoke reify-audit --pattern PUNTESTED with mock jcodemunch");
 
         mock.stop();
         out
     }
 
-    /// Exactly one `PLayerViolation/Low` finding, carrying the canned
-    /// violation of [`run_player_with_canned_violation`] directionally.
-    fn assert_one_canned_layer_violation(out: &std::process::Output) {
-        // PLayerViolation is Severity::Low → high_severity_exit_code == 0.
+    /// Exactly one `PUntested/Low` finding, carrying the canned symbol of
+    /// [`run_puntested_with_canned_symbol`].
+    fn assert_one_canned_untested_symbol(out: &std::process::Output) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             out.status.code(),
             Some(0),
-            "--pattern PLAYER with one Low finding must exit 0; got {:?}\nstderr: {}",
+            "--pattern PUNTESTED with one Low finding must exit 0; got {:?}\nstderr: {stderr}",
             out.status.code(),
-            String::from_utf8_lossy(&out.stderr)
         );
 
-        let stderr = String::from_utf8_lossy(&out.stderr);
         let findings = parse_findings_from_stderr(&stderr);
         assert_eq!(
             findings.len(),
             1,
-            "expected exactly one PLayerViolation finding; got:\n{:#}",
+            "expected exactly one PUntested finding; got:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
         let f = &findings[0];
+        assert_eq!(f["pattern"].as_str(), Some("PUntested"), "got:\n{f:#}");
+        assert_eq!(f["severity"].as_str(), Some("Low"), "got:\n{f:#}");
         assert_eq!(
-            f["pattern"].as_str(),
-            Some("PLayerViolation"),
-            "finding pattern must be PLayerViolation; got:\n{f:#}"
-        );
-        assert_eq!(
-            f["severity"].as_str(),
-            Some("Low"),
-            "finding severity must be Low; got:\n{f:#}"
+            f["subject_key"].as_str(),
+            Some(CANNED_UNTESTED_FILE),
+            "the finding must sit on the canned symbol's file; got:\n{f:#}"
         );
         let summary = f["summary"].as_str().unwrap_or("");
         assert!(
-            summary.starts_with("crates/reify-cli imports crates/reify-kernel"),
-            "finding summary must begin 'crates/reify-cli imports crates/reify-kernel' \
-             (directional from→to); got: {summary:?}"
-        );
-        assert_eq!(
-            f["evidence"][0]["File"]["path"].as_str(),
-            Some("crates/reify-cli"),
-            "finding evidence[0] must point at from_file; got:\n{:#}",
-            f["evidence"]
+            summary.contains(&format!("`{CANNED_UNTESTED_NAME}`")),
+            "the summary must name the canned symbol, or the row did not reach \
+             the detector; got: {summary:?}"
         );
     }
 
@@ -2197,6 +2198,10 @@ mod cli {
         let tasks = vec![task_fixture("3242", "done", Some("merged"), Some("deadbeef"))];
         let tasks_file = write_tasks_json(dir, &tasks);
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
@@ -2239,12 +2244,94 @@ mod cli {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("3242")
+                && f["subject_key"].as_str() == Some("3242")
         });
         assert!(
             p5_high.is_some(),
             "--pattern P1,P2,P5 must dispatch P5 and find P5PhantomDone/High/3242; findings:\n{:#}",
             serde_json::Value::Array(findings)
+        );
+    }
+
+    /// How the operator spells a `--pattern` list (order, padding, repeats)
+    /// does not change which detectors run: two spellings of one run set give
+    /// the same findings from the real binary. Each detector in the list fires
+    /// on the fixture (P5 on the phantom-done task, PTODO on the untracked
+    /// marker), so a spelling that drops or repeats either one shows.
+    #[test]
+    fn pattern_spelling_does_not_change_the_run_set() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let aux = tempfile::tempdir().expect("create aux tempdir");
+
+        std::fs::write(repo.path().join("untracked.rs"), "// TODO: wire this\n")
+            .expect("write untracked.rs");
+        git_init_commit_all(repo.path());
+
+        let tasks = vec![task_fixture(
+            "3242",
+            "done",
+            Some("merged"),
+            Some("deadbeef"),
+        )];
+        let tasks_file = write_tasks_json(aux.path(), &tasks);
+        let runs_db = write_empty_runs_db(aux.path());
+
+        let bin = test_package::bin_exe("reify-audit");
+        let run = |pattern: &str| {
+            let out = Command::new(&bin)
+                .args([
+                    "--no-jcodemunch",
+                    "--pattern",
+                    pattern,
+                    "--tasks-file",
+                    tasks_file.to_str().unwrap(),
+                    "--runs-db",
+                    runs_db.to_str().unwrap(),
+                    "--project-root",
+                    repo.path().to_str().unwrap(),
+                ])
+                .output()
+                .unwrap_or_else(|e| panic!("invoke reify-audit --pattern {pattern:?}: {e}"));
+            assert_ne!(
+                out.status.code(),
+                Some(125),
+                "--pattern {pattern:?} must be accepted; stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let findings = parse_findings_from_stderr(&String::from_utf8_lossy(&out.stderr));
+            // A sorted Vec, not a set, so a detector dispatched twice shows.
+            let mut triples: Vec<(String, String, String)> = findings
+                .iter()
+                .map(|f| {
+                    let field = |name: &str| f[name].as_str().unwrap_or_default().to_string();
+                    (field("pattern"), field("severity"), field("subject_key"))
+                })
+                .collect();
+            triples.sort();
+            (out.status.code(), triples)
+        };
+
+        let (canonical_code, canonical) = run("PTODO,P5");
+        let (respelled_code, respelled) = run(" P5 , PTODO,P5,PTODO");
+
+        for (pattern, subject_key) in [("P5PhantomDone", "3242"), ("PTodo", "untracked.rs")] {
+            assert!(
+                canonical
+                    .iter()
+                    .any(|(found_pattern, severity, found_key)| {
+                        found_pattern == pattern && severity == "High" && found_key == subject_key
+                    }),
+                "the canonical run must find {pattern}/High/{subject_key}, or the \
+                 comparison does not pin that detector; got: {canonical:?}"
+            );
+        }
+        assert_eq!(
+            respelled_code, canonical_code,
+            "respelling the run set must not change the exit code"
+        );
+        assert_eq!(
+            respelled, canonical,
+            "respelling the run set must not change the findings"
         );
     }
 
@@ -2289,7 +2376,7 @@ mod cli {
         );
         // Per-token containment (not the exact connecting prose) so the test
         // survives future token additions / reordering.
-        for tok in ["P1", "P2", "P5", "PDEAD", "PUNTESTED", "PLAYER", "PTODO"] {
+        for tok in ["P1", "P2", "P5", "PDEAD", "PUNTESTED", "PTODO"] {
             assert!(
                 stderr.contains(tok),
                 "stderr must list known token {tok}; stderr: {stderr}"
@@ -2376,7 +2463,7 @@ mod cli {
         // Per-kind severity (task η, #4559): untracked→High; malformed-cite/phantom-tracking→Medium.
         let severity_of = |path: &str, kind_prefix: &str| -> Option<&str> {
             findings.iter().find_map(|f| {
-                if f["task_id"].as_str() == Some(path)
+                if f["subject_key"].as_str() == Some(path)
                     && f["summary"].as_str().is_some_and(|s| s.starts_with(kind_prefix))
                 {
                     f["severity"].as_str()
@@ -2407,33 +2494,35 @@ mod cli {
         );
 
         // Each expected scenario: task_id = root-relative path, summary begins
-        // with the §8.3 kind token, evidence[0] is a File ref at the same path.
-        let has = |path: &str, kind_prefix: &str| -> bool {
+        // with the §8.3 kind token, evidence[0] is a FileLine ref at the same
+        // path and the marker's line.
+        let has = |path: &str, kind_prefix: &str, line: u64| -> bool {
             findings.iter().any(|f| {
-                f["task_id"].as_str() == Some(path)
+                f["subject_key"].as_str() == Some(path)
                     && f["summary"].as_str().is_some_and(|s| s.starts_with(kind_prefix))
-                    && f["evidence"][0]["File"]["path"].as_str() == Some(path)
+                    && f["evidence"][0]["FileLine"]["path"].as_str() == Some(path)
+                    && f["evidence"][0]["FileLine"]["line"].as_u64() == Some(line)
             })
         };
         assert!(
-            has("scenario01_untracked.rs", "untracked:"),
+            has("scenario01_untracked.rs", "untracked:", 2),
             "scenario01 must yield an 'untracked' PTodo finding; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
         assert!(
-            has("scenario04_malformed_cite.rs", "malformed-cite:"),
+            has("scenario04_malformed_cite.rs", "malformed-cite:", 2),
             "scenario04 must yield a 'malformed-cite' PTodo finding; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
         assert!(
-            has("scenario05_phantom_tracking.rs", "phantom-tracking:"),
+            has("scenario05_phantom_tracking.rs", "phantom-tracking:", 8),
             "scenario05 must yield a 'phantom-tracking' PTodo finding; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
 
         // Scenario 7: blocker-prose ignore → untracked finding.
         assert!(
-            has("scenario07_ignore_blocker_prose.rs", "untracked:"),
+            has("scenario07_ignore_blocker_prose.rs", "untracked:", 2),
             "scenario07 must yield an 'untracked' PTodo finding; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
@@ -2444,7 +2533,7 @@ mod cli {
         let none_mentions = |needle: &str| -> bool {
             !findings
                 .iter()
-                .any(|f| f["task_id"].as_str().is_some_and(|t| t.contains(needle)))
+                .any(|f| f["subject_key"].as_str().is_some_and(|t| t.contains(needle)))
         };
 
         // Scenario 8: operational ignore → no finding.
@@ -2548,7 +2637,7 @@ mod cli {
 
         let severity_of = |path: &str, kind_prefix: &str| -> Option<&str> {
             findings.iter().find_map(|f| {
-                if f["task_id"].as_str() == Some(path)
+                if f["subject_key"].as_str() == Some(path)
                     && f["summary"].as_str().is_some_and(|s| s.starts_with(kind_prefix))
                 {
                     f["severity"].as_str()
@@ -2694,7 +2783,7 @@ mod cli {
         let findings = parse_findings_from_stderr(&stderr);
         assert!(
             findings.iter().any(|f| {
-                f["task_id"].as_str() == Some("untracked.rs")
+                f["subject_key"].as_str() == Some("untracked.rs")
                     && f["summary"].as_str().is_some_and(|s| s.starts_with("untracked:"))
             }),
             "untracked structural finding must survive degradation; findings:\n{:#}",
@@ -2703,10 +2792,50 @@ mod cli {
 
         // The cited marker yields no finding (β skipped, α suppresses cited lines).
         assert!(
-            !findings.iter().any(|f| f["task_id"].as_str() == Some("cited.rs")),
+            !findings.iter().any(|f| f["subject_key"].as_str() == Some("cited.rs")),
             "cited file must yield no finding when the DB is absent; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
+    }
+
+    /// The real binary's findings carry the typed wire fields, and the legacy
+    /// `task_id` mirrors `subject_key` (the one in-crate reader of `task_id`
+    /// left for its removal to delete).
+    #[test]
+    fn ptodo_findings_carry_the_typed_wire_fields() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let aux = tempfile::tempdir().expect("create aux tempdir");
+        std::fs::write(repo.path().join("untracked.rs"), "// TODO: wire this\n")
+            .expect("write untracked.rs");
+        git_init_commit_all(repo.path());
+        let tasks_file = write_tasks_json(aux.path(), &[]);
+        let runs_db = write_empty_runs_db(aux.path());
+
+        let out = Command::new(test_package::bin_exe("reify-audit"))
+            .args([
+                "--pattern",
+                "PTODO",
+                "--no-jcodemunch",
+                "--project-root",
+                repo.path().to_str().unwrap(),
+                "--tasks-file",
+                tasks_file.to_str().unwrap(),
+                "--runs-db",
+                runs_db.to_str().unwrap(),
+            ])
+            .output()
+            .expect("invoke reify-audit --pattern PTODO");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let findings = parse_findings_from_stderr(&stderr);
+
+        let [untracked] = findings.as_slice() else {
+            panic!("expected exactly the untracked finding; stderr:\n{stderr}");
+        };
+        assert_eq!(untracked["kind"], "untracked", "{untracked:#}");
+        assert_eq!(untracked["subject"], serde_json::json!({"path": "untracked.rs"}), "{untracked:#}");
+        assert_eq!(untracked["subject_key"], "untracked.rs", "{untracked:#}");
+        assert_eq!(untracked["detail"], "// TODO: wire this", "{untracked:#}");
+        assert_eq!(untracked["task_id"], untracked["subject_key"], "{untracked:#}");
     }
 
     /// §8.3 orphaned end-to-end: `--pattern PTODO` over a repo with a cited
@@ -2771,7 +2900,7 @@ mod cli {
         // names the id and the terminal status (task η: orphaned → High).
         let orphaned = findings
             .iter()
-            .find(|f| f["task_id"].as_str() == Some("cited.rs"))
+            .find(|f| f["subject_key"].as_str() == Some("cited.rs"))
             .unwrap_or_else(|| {
                 panic!(
                     "expected orphaned finding for cited.rs; findings:\n{:#}",
@@ -2788,7 +2917,7 @@ mod cli {
         // The structural untracked finding coexists.
         assert!(
             findings.iter().any(|f| {
-                f["task_id"].as_str() == Some("untracked.rs")
+                f["subject_key"].as_str() == Some("untracked.rs")
                     && f["summary"].as_str().is_some_and(|s| s.starts_with("untracked:"))
             }),
             "untracked structural finding must coexist; findings:\n{:#}",
@@ -2856,7 +2985,7 @@ mod cli {
         let findings = parse_findings_from_stderr(&stderr);
         let orphaned = findings
             .iter()
-            .find(|f| f["task_id"].as_str() == Some("cited.rs"))
+            .find(|f| f["subject_key"].as_str() == Some("cited.rs"))
             .unwrap_or_else(|| {
                 panic!(
                     "env override must resolve the cite → orphaned finding; findings:\n{:#}",
@@ -2999,7 +3128,7 @@ mod cli {
         // asserted as a set, so the coded / escaped / `tests`-segment fixtures
         // being absent is the same assertion as these being present.
         let mut keyed: Vec<&str> =
-            findings.iter().filter_map(|f| f["task_id"].as_str()).collect();
+            findings.iter().filter_map(|f| f["subject_key"].as_str()).collect();
         keyed.sort_unstable();
         assert_eq!(
             keyed,
@@ -3023,7 +3152,7 @@ mod cli {
         let absorption = findings
             .iter()
             .find(|f| {
-                f["task_id"].as_str() == Some("crates/reify-eval/src/scenario07_code_absorption.rs")
+                f["subject_key"].as_str() == Some("crates/reify-eval/src/scenario07_code_absorption.rs")
             })
             .expect("scenario07 must be keyed");
         let summary = absorption["summary"].as_str().unwrap_or_default();
@@ -3054,7 +3183,7 @@ mod cli {
     /// the /audit skill, `test_reify_audit_predone_wrapper.sh`, anything else
     /// that omits `--pattern` — start exiting nonzero the moment this
     /// ratchet drifted, coupling unrelated infra to it. So the predicate is
-    /// `is_some_and`, mirroring PDEAD/PUNTESTED/PLAYER.
+    /// `is_some_and`, mirroring PDEAD/PUNTESTED.
     #[test]
     fn pdiag_does_not_join_the_default_all_detector_sweep() {
         let repo = tempfile::tempdir().expect("create repo tempdir");
@@ -3241,7 +3370,7 @@ mod cli {
             "the overrun finding must be PDiag; got:\n{high:#}"
         );
         assert_eq!(
-            high["task_id"].as_str(),
+            high["subject_key"].as_str(),
             Some(path.as_str()),
             "the overrun finding must be keyed by the offending path; got:\n{high:#}"
         );
@@ -3257,6 +3386,43 @@ mod cli {
             summary.contains("docs/notes/diagnostic-severity-policy.md"),
             "the Exceeded summary must cite the remediation doc; got: {summary:?}"
         );
+    }
+
+    /// A root `git ls-files` cannot enumerate is not a clean PCITE run: the
+    /// dispatcher records PCITE as unexamined, High, so the exit code says the
+    /// run checked nothing.
+    #[test]
+    fn pcite_on_a_non_repo_root_reports_one_high_unexamined_finding() {
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let dir = tmp.path();
+        let tasks_file = write_tasks_json(dir, &[]);
+        let runs_db = write_empty_runs_db(dir);
+
+        let bin = test_package::bin_exe("reify-audit");
+        let out = Command::new(&bin)
+            .args([
+                "--pattern",
+                "PCITE",
+                "--no-jcodemunch",
+                "--tasks-file",
+                tasks_file.to_str().unwrap(),
+                "--runs-db",
+                runs_db.to_str().unwrap(),
+                "--project-root",
+                dir.to_str().unwrap(),
+            ])
+            .output()
+            .expect("invoke reify-audit --pattern PCITE");
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "stderr:\n{stderr}");
+        let findings = parse_findings_from_stderr(&stderr);
+        assert_eq!(findings.len(), 1, "stderr:\n{stderr}");
+        let finding = &findings[0];
+        assert_eq!(finding["pattern"], "PManifestCite", "{finding:#}");
+        assert_eq!(finding["kind"], "unexamined", "{finding:#}");
+        assert_eq!(finding["severity"], "High", "{finding:#}");
+        assert_eq!(finding["subject"], "run", "{finding:#}");
     }
 }
 
@@ -3535,6 +3701,10 @@ mod http_loader {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
+        // A git repo whose main holds none of the task's work, so every
+        // P5 rescue question is ANSWERED "no": a git that cannot answer
+        // would only make the phantom-done verdict uncorroborated.
+        git_init_commit_all(dir);
 
         let mock = spawn_mock_mcp(|_args| {
             Some(serde_json::json!({
@@ -3571,7 +3741,7 @@ mod http_loader {
         let p5_high = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
                 && f["severity"].as_str() == Some("High")
-                && f["task_id"].as_str() == Some("4242")
+                && f["subject_key"].as_str() == Some("4242")
         });
         assert!(
             p5_high.is_some(),
@@ -3913,7 +4083,7 @@ mod http_loader {
         // The subtask must surface — proves the flattener walks `subtasks[]`.
         let subtask_finding = findings.iter().find(|f| {
             f["pattern"].as_str() == Some("P5PhantomDone")
-                && f["task_id"].as_str() == Some("5000.1")
+                && f["subject_key"].as_str() == Some("5000.1")
         });
         assert!(
             subtask_finding.is_some(),
@@ -3927,7 +4097,7 @@ mod http_loader {
         // subtask would not — that's the actual regression risk).
         let parent_finding = findings
             .iter()
-            .find(|f| f["task_id"].as_str() == Some("5000"));
+            .find(|f| f["subject_key"].as_str() == Some("5000"));
         assert!(
             parent_finding.is_none(),
             "corroborated parent 5000 must not appear; got:\n{:#}",
@@ -4684,7 +4854,7 @@ mod freshness_gate {
         };
         let mock = spawn_mock_mcp_configured(listener, config, |_args| None);
         let mock_url = mock.url().to_string();
-        let out = s.run("PLAYER", &["--jcodemunch-url", &mock_url]);
+        let out = s.run("PUNTESTED", &["--jcodemunch-url", &mock_url]);
         mock.stop();
         let stderr = String::from_utf8_lossy(&out.stderr);
 
@@ -4720,7 +4890,7 @@ mod freshness_gate {
         let findings = parse_findings_from_stderr(&stderr);
         assert!(
             findings.is_empty(),
-            "the degraded seam answers nothing, so PLAYER has nothing to \
+            "the degraded seam answers nothing, so PUNTESTED has nothing to \
              report; got {findings:?}\nstderr:\n{stderr}"
         );
     }
@@ -4822,8 +4992,7 @@ mod freshness_gate {
     /// pins the CONSTRUCTION layer; this pins the PER-CALL layer. They are
     /// independent: a per-call failure happens AFTER a successful handshake.
     /// The contract itself — one Low `PDeadCodeUnexamined` in place of the
-    /// sweep — is `assert_per_call_fail_soft`'s, shared with PUNTESTED and
-    /// PLAYER.
+    /// sweep — is `assert_per_call_fail_soft`'s, shared with PUNTESTED.
     ///
     /// HERMETIC and gate-resident, like the rest of this module: no serve, no
     /// network, no `uvx`, no `#[ignore]`.
@@ -4884,7 +5053,7 @@ mod freshness_gate {
             "Low keeps the exit code neutral; got {finding:?}"
         );
         assert_eq!(
-            finding["task_id"], "synthetic-per-call-p1",
+            finding["subject_key"], "synthetic-per-call-p1",
             "got {finding:?}"
         );
         assert!(
@@ -4998,7 +5167,7 @@ mod freshness_gate {
             "Low keeps the exit code neutral; got {finding:?}"
         );
         assert_eq!(
-            finding["task_id"], "synthetic-per-call-p1",
+            finding["subject_key"], "synthetic-per-call-p1",
             "got {finding:?}"
         );
         let summary = finding["summary"].as_str().unwrap_or_default();
@@ -5022,14 +5191,13 @@ mod freshness_gate {
         );
     }
 
-    /// The `Err`-arm breadcrumbs of `RealJCodemunchOps::get_untested_symbols`
-    /// and `::get_layer_violations`. Each has one consumer, the lock below it,
-    /// so they live here rather than in `breadcrumbs.rs`, which holds only
-    /// literals the live capstone also reads (its `P1_CALL` doc excludes these).
+    /// The `Err`-arm breadcrumb of `RealJCodemunchOps::get_untested_symbols`.
+    /// Its one consumer is the lock below it, so it lives here rather than in
+    /// `breadcrumbs.rs`, which holds only literals the live capstone also reads
+    /// (its `P1_CALL` doc excludes this one).
     const PUNTESTED_GET_UNTESTED_SYMBOLS: &str = "jcodemunch get_untested_symbols:";
-    const PLAYER_GET_LAYER_VIOLATIONS: &str = "jcodemunch get_layer_violations:";
 
-    /// The corpus-level PER-CALL contract PDEAD, PUNTESTED and PLAYER share,
+    /// The corpus-level PER-CALL contract PDEAD and PUNTESTED share,
     /// stated once. Runs one jcodemunch-only `pattern` after a successful
     /// handshake against a responder that errors every `tools/call`, and
     /// asserts: admitted; a findings array holding exactly one Low,
@@ -5079,7 +5247,7 @@ mod freshness_gate {
             "Low keeps the exit code neutral; got {finding:?}"
         );
         assert_eq!(
-            finding["task_id"], "",
+            finding["subject_key"], "",
             "{pattern} is repo-wide; got {finding:?}"
         );
         assert!(
@@ -5108,20 +5276,6 @@ mod freshness_gate {
             "PUntestedUnexamined",
             "get_untested_symbols",
             PUNTESTED_GET_UNTESTED_SYMBOLS,
-        );
-    }
-
-    /// PER-CALL FAIL-SOFT, PLAYER — locks the breadcrumb
-    /// `RealJCodemunchOps::call_or_fail` renders for `get_layer_violations`
-    /// against the real binary.
-    /// HERMETIC and gate-resident.
-    #[test]
-    fn per_call_fail_soft_on_player() {
-        assert_per_call_fail_soft(
-            "PLAYER",
-            "PLayerViolationUnexamined",
-            "get_layer_violations",
-            PLAYER_GET_LAYER_VIOLATIONS,
         );
     }
 
@@ -5198,7 +5352,7 @@ mod freshness_gate {
             "exactly one run-level P1TaskUnexamined; findings:\n{:#}",
             serde_json::Value::Array(findings.clone())
         );
-        assert_eq!(p1_unexamined[0]["task_id"].as_str(), Some(""));
+        assert_eq!(p1_unexamined[0]["subject_key"].as_str(), Some(""));
         assert!(
             p1_unexamined[0]["summary"]
                 .as_str()
@@ -5359,18 +5513,9 @@ mod wire_identity {
         let sink = Arc::clone(&calls);
         let mock = spawn_mock_mcp(move |args| {
             sink.lock().expect("record call args").push(args.clone());
-            // A canned layer violation keeps PLAYER's dispatch path alive, so
-            // the wire call this test observes is a real detector query.
-            Some(serde_json::json!({
-                "violations": [{
-                    "from": "crates/reify-cli",
-                    "to": "crates/reify-kernel",
-                    "from_symbol": "reify_cli::main",
-                    "to_symbol": "reify_kernel::solver::Solver::solve",
-                    "allowed": false,
-                    "rule_index": 0
-                }]
-            }))
+            // A canned untested symbol keeps PUNTESTED's dispatch path alive,
+            // so the wire call this test observes is a real detector query.
+            Some(canned_untested_symbol())
         });
         (mock, calls)
     }
@@ -5411,7 +5556,7 @@ mod wire_identity {
             let bin = test_package::bin_exe("reify-audit");
             let mut cmd = Command::new(&bin);
             cmd.args([
-                "--pattern", "PLAYER",
+                "--pattern", "PUNTESTED",
                 "--jcodemunch-url", url,
                 "--tasks-file", self.tasks_file.to_str().unwrap(),
                 "--runs-db", self.runs_db.to_str().unwrap(),

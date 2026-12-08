@@ -30,13 +30,13 @@
 //! mirrored-bodies-vanish defect does not reproduce** — `MANIFOLD_SOLID_BREP`
 //! count is >=1 in every reflected export measured.
 //!
-//! **4. Why the outward-winding check is load-bearing, not `mesh.validate`
-//! alone.** `Mesh::validate`'s Closed + ConsistentWinding obligations are a
+//! **4. Why the outward-winding check is load-bearing, not `mesh.check_mesh_contract`
+//! alone.** `Mesh::check_mesh_contract`'s Closed + ConsistentWinding obligations are a
 //! directed-edge invariant on the position-welded quotient topology, which a
 //! CONSISTENTLY INWARD mesh satisfies exactly as well as an outward one. If
 //! OCCT ever stopped reversing face orientation flags under a `det<0`
 //! transform, every triangle of the reflected solid would flip to inward
-//! winding and `validate()` would still pass silently — exactly the defect
+//! winding and `check_mesh_contract()` would still pass silently — exactly the defect
 //! T17 exists to catch. Only the per-triangle dot product of the winding
 //! normal against the AABB-centre reference direction
 //! ([`assert_outward_wound_closed_manifold`]) actually observes it.
@@ -509,14 +509,14 @@ fn flag_of(kernel: &OcctKernel, query: GeometryQuery) -> bool {
 ///
 /// **Why the outward-winding check (obligation (b) on
 /// [`assert_outward_wound_closed_manifold`]) is load-bearing, and
-/// `mesh.validate(0.0)` (obligation (a)) is NOT sufficient on its own:**
-/// `Mesh::validate`'s Closed + ConsistentWinding obligations are a directed-
+/// `mesh.check_mesh_contract(0.0)` (obligation (a)) is NOT sufficient on its own:**
+/// `Mesh::check_mesh_contract`'s Closed + ConsistentWinding obligations are a directed-
 /// edge invariant on the position-welded quotient topology, which a
 /// CONSISTENTLY INWARD mesh satisfies exactly as well as an outward one. If
 /// OCCT ever stopped reversing face orientation flags under a det<0
 /// transform (measured today: a 3 FORWARD/5 REVERSED box flips to 5
 /// FORWARD/3 REVERSED under reflection), every triangle of the reflected
-/// solid would flip to inward winding and `validate()` would still pass —
+/// solid would flip to inward winding and `check_mesh_contract()` would still pass —
 /// exactly the defect T17 exists to catch would slip through silently. Only
 /// the per-triangle dot product against the AABB-centre reference direction
 /// actually observes it, which is exactly what would fail loudly if that
@@ -569,7 +569,7 @@ fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
 ///
 /// Obligations:
 ///
-///   (a) `mesh.validate(0.0)` is `Ok` — the INV-GEO-1 mesh contract (Closed +
+///   (a) `mesh.check_mesh_contract(0.0)` is `Ok` — the INV-GEO-1 mesh contract (Closed +
 ///       ConsistentWinding + NonDegenerate on the position-welded quotient
 ///       topology). `tol = 0.0`: this asserts real OCCT tessellation output,
 ///       not a distance-tolerant approximation.
@@ -578,8 +578,10 @@ fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
 ///       ([`common::assert_supplied_normals_agree_with_winding`]).
 #[track_caller]
 fn assert_outward_wound_closed_manifold(mesh: &reify_ir::Mesh, what: &str) {
-    mesh.validate(0.0).unwrap_or_else(|e| {
-        panic!("{what}: mesh.validate(0.0) should succeed (INV-GEO-1 contract), got {e:?}")
+    mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
+        panic!(
+            "{what}: mesh.check_mesh_contract(0.0) should succeed (INV-GEO-1 contract), got {e:?}"
+        )
     });
     common::assert_outward_wound(mesh, what);
     common::assert_supplied_normals_agree_with_winding(mesh, what);

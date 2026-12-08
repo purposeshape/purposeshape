@@ -30,7 +30,7 @@
 | `guard` | leaf θ₁ | 60 |
 | `one-name` | leaf θ₂ | 10 |
 | `collection` | leaf ι | 23 |
-| `value` | leaf κ₁ | 33 |
+| `value` | leaf κ₁ | 34 |
 | `made` | leaf κ₂ | 43 |
 | `open` | leaf κ₃ | 32 |
 | `braces` | leaf λ | 25 |
@@ -1916,7 +1916,7 @@ structure def Rack {
 - Tests: A `forall` block that declares constraints gives one verdict per element, also when the count is an expression, while a quantifier inside an expression gives one verdict.
 - Rule: Part 5; decision 12 (`forall`, ruled "Your rec LGTM")
 - Provenance: design Part 5; Part 14 decision 12. examples/keyed_forall.ri (keyed form). language-1 L21.
-- Needs: instance, collection, constraint, summary
+- Needs: instance, collection, constraint, summary, value
 - Answer basis: traced. Count 2 * 2 = 4 elements, each w = 2 mm. The count constraint is not a verdict and takes no position (decisions A), so the block is `constraint[0]` and the expression form `constraint[1]`. The block gives four verdicts `2mm > 5mm`, `constraint[0][0]` to `[0][3]`, all violated; the expression form gives one, violated. Five in all.
 - Today: `count == n*2` gives no per-element verdicts (design Part 5).
 
@@ -4043,6 +4043,39 @@ structure def Asm { let u = auto   constraint u >= 1mm }
 | Path | Expect |
 |---|---|
 | (compile) | error: `let u = auto` needs a type, as in `let u : Length = auto` |
+
+### argument-made-instance-does-not-bear-on-receivers-auto
+
+Added after the freeze, by Leo's ruling of 2026-12-01; the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/unknowns/`.
+
+- Tests: an instance an argument's expression makes belongs to the instance that wrote the argument, so its constraints do not bear on the receiving instance's own unknowns; giving the argument a name first changes nothing.
+- Rule: Leo's ruling of 2026-12-01 (Q-I3, "the writer's"); Part 6.1 ("It makes no difference how the instance holding the constraint came to exist"); contract section 8 ("What counts as inside an instance").
+- Provenance: sheet 5 of the model-checking catalogue, question Q-I3, put to Leo on 2026-12-01; the model is the one the ruling was given on.
+- Needs: instance, value, made, constraint, summary, roots, braces, unknown, solve-forced
+- Answer basis: stated: Leo's ruling of 2026-12-01 (Q-I3). In `RigA` the bare `shaft_d` is the motor's own. No constraint of `Motor` reads `mount`, and the flange the argument makes is the writer's, not inside the motor, so `Motor` decides `shaft_d` alone: 4 mm. The flange's constraint is a verdict against the result: violated. `RigB` names the argument first, which changes nothing. Summary of each rig: violated 1.
+- Candidates: RigA.m.shaft_d: 5mm, 4mm. RigB.m.shaft_d: 5mm, 4mm. 5 mm meets the flange's bound and breaks Motor's `shaft_d <= 4mm`. A reading in which the made flange is inside the motor rejects 4 mm as well and takes nothing.
+
+```ri
+structure def Flange { param d : Length   constraint d >= 5mm }
+structure def Motor {
+    param shaft_d : Length = auto
+    constraint shaft_d >= 4mm
+    constraint shaft_d <= 4mm
+    param mount : Flange
+}
+structure def RigA { sub m : Motor { mount = Flange(d: shaft_d) } }
+structure def RigB { let f = Flange(d: self.m.shaft_d)   sub m : Motor { mount = f } }
+```
+
+| Path | Expect |
+|---|---|
+| (file) | roots RigA, RigB |
+| RigA.m.shaft_d | value 4 mm |
+| RigA.m.mount/made[0]/constraint[0] | verdict violated |
+| RigA/summary | summary violated 1 undetermined 0 failed 0 |
+| RigB.m.shaft_d | value 4 mm |
+| RigB.f/made[0]/constraint[0] | verdict violated |
+| RigB/summary | summary violated 1 undetermined 0 failed 0 |
 
 ---
 

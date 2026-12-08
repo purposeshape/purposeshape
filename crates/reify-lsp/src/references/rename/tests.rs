@@ -1,7 +1,8 @@
 use super::*;
-use crate::decl_oracle::test_fixtures::{find_sub, occurrences, span_of};
 use crate::convert::offset_to_position;
+use crate::references::derived_fixture::parse_derived_fixture;
 use crate::references::test_support::apply_edits;
+use crate::test_fixtures::{find_sub, occurrences, span_of};
 use reify_core::ModulePath;
 use tower_lsp::lsp_types::Range;
 
@@ -640,15 +641,16 @@ structure S {
 #[test]
 fn member_access_field_segment_refusal_descends_into_port_body() {
     // Complements `member_access_field_segment_refusal_descends_into_nested_scopes`,
-    // which only exercises the GuardedGroup (`where`) descent arm.  This fixture
-    // places `h.diameter` inside a Port body, exercising the `Port` arm of
-    // `for_each_child_scope` in `cursor_on_member_segment`.  A regression that
-    // dropped the Port arm while keeping GuardedGroup would pass the existing
-    // nested-scope test but fail here.
+    // which only exercises the GuardedGroup (`where`) descent.  This fixture
+    // places `h.diameter` inside a Port body, the child scope
+    // `MemberDecl::child_scopes` yields for a port to `cursor_on_member_segment`.
+    // A regression that dropped port bodies while keeping guarded branches
+    // would pass the existing nested-scope test but fail here.
     //
     // Note: Sub specialization bodies (`body: Some(...)` on `SubDecl`) are not
-    // producible by the current parser (grammar update pending), so the Port arm
-    // is the closest parser-reachable sibling to cover the child-scope descent.
+    // producible by the current parser (grammar update pending), so the port
+    // body is the closest parser-reachable sibling to cover the child-scope
+    // descent.
     let source = "\
 structure S {
     param diameter: Length = 5mm
@@ -922,5 +924,156 @@ structure S {
         cfg_set.kind,
         RefSymbolKind::Sub,
         "base `cfg` resolves as Sub binding"
+    );
+}
+
+// --- task #9324 step-1: the `.member`-segment refusal scans a port's `where`
+// guard and a derived sub's override values, the expressions `collect_uses`
+// reaches through `MemberDecl::for_each_direct_expr` ---
+
+#[test]
+fn member_access_field_segment_refuses_in_port_guard() {
+    let source = "\
+trait T {}
+structure Hole { param diameter: Length = 10mm }
+structure S {
+    param diameter: Length = 5mm
+    sub h = Hole(diameter: 6mm)
+    port a : in T where h.diameter > 1mm
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("portguard"));
+    assert!(
+        parsed.errors.is_empty(),
+        "port-guard fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    let port_has_guard = parsed.declarations.iter().any(|decl| match decl {
+        reify_ast::Declaration::Structure(s) => s.members.iter().any(|m| match m {
+            reify_ast::MemberDecl::Port(p) => p.where_clause.is_some(),
+            _ => false,
+        }),
+        _ => false,
+    });
+    assert!(
+        port_has_guard,
+        "fixture must lower the port's `where` guard"
+    );
+
+    let segment_off = source.find("h.diameter").expect("h.diameter present") + 2;
+    let segment_pos = offset_to_position(source, segment_off as u32);
+    assert_all_producers_refuse(source, &parsed, segment_pos, "inside a port guard");
+}
+
+#[test]
+fn member_access_field_segment_refuses_in_derived_sub_override() {
+    let source = "\
+structure Hole { param diameter: Length = 10mm }
+structure S {
+    param diameter: Length = 5mm
+    sub unit_a = Hole(diameter: 6mm)
+    sub unit_b = mirror of unit_a across plane_yz {
+        z = unit_a.diameter
+    }
+}";
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let derivation = find_sub(&parsed, "unit_b").derivation.as_ref().unwrap();
+    assert_eq!(
+        derivation.param_overrides.len(),
+        1,
+        "fixture must lower the derived override the refusal scans"
+    );
+
+    let segment_off = source
+        .find("unit_a.diameter")
+        .expect("unit_a.diameter present")
+        + "unit_a.".len();
+    let segment_pos = offset_to_position(source, segment_off as u32);
+    assert_all_producers_refuse(
+        source,
+        &parsed,
+        segment_pos,
+        "inside a derived sub's override value",
+    );
+}
+
+// --- task #9324 step-3: rename and references reach a derived sub's prototype
+// and its transform operand ---
+
+const DERIVED_SUB_SOURCE: &str = "\
+structure Bracket { param w: Length = 1mm }
+structure S {
+    let fold_plane = plane_yz
+    sub unit_a = Bracket(w: 2mm)
+    sub unit_b = mirror of unit_a across fold_plane { }
+}";
+
+/// Rename the binding whose token starts at byte `at` to `new_name`, apply the
+/// edits, and assert the edited buffer re-parses clean (Invariant 5).
+fn renamed_buffer(source: &str, parsed: &ParsedModule, at: usize, new_name: &str) -> String {
+    let uri = Url::parse("file:///derived.ri").unwrap();
+    let edits = compute_rename(
+        source,
+        parsed,
+        &uri,
+        offset_to_position(source, at as u32),
+        new_name,
+    )
+    .expect("rename yields a WorkspaceEdit")
+    .changes
+    .expect("changes present")
+    .remove(&uri)
+    .expect("edits for uri");
+    let buffer = apply_edits(source, &edits);
+    let reparsed = reify_syntax::parse(&buffer, ModulePath::single("derived"));
+    assert!(
+        reparsed.errors.is_empty(),
+        "renamed buffer must re-parse with no errors: {:?}\n--- buffer ---\n{buffer}",
+        reparsed.errors
+    );
+    buffer
+}
+
+#[test]
+fn compute_rename_of_a_prototype_sub_edits_the_derivation_prototype() {
+    let source = DERIVED_SUB_SOURCE;
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let decl_at = source.find("sub unit_a").expect("sub unit_a present") + "sub ".len();
+
+    assert_eq!(
+        renamed_buffer(source, &parsed, decl_at, "unit_a2"),
+        source.replace("unit_a", "unit_a2"),
+        "renaming `sub unit_a` must also rename the `mirror of unit_a` prototype"
+    );
+
+    let prototype_at = source.find("of unit_a").expect("prototype present") + "of ".len();
+    let refset = collect_references(
+        source,
+        &parsed,
+        offset_to_position(source, prototype_at as u32),
+        false,
+    )
+    .expect("a cursor on the prototype resolves");
+    assert_eq!(refset.kind, RefSymbolKind::Sub);
+    assert_eq!(refset.declaration, span_of(decl_at, "unit_a"));
+    assert!(
+        refset.references.contains(&span_of(prototype_at, "unit_a")),
+        "the prototype is a use of `sub unit_a`: {:?}",
+        refset.references
+    );
+}
+
+#[test]
+fn compute_rename_of_a_mirror_plane_let_edits_the_derivation_operand() {
+    let source = DERIVED_SUB_SOURCE;
+    let parsed = parse_derived_fixture(source, "unit_b");
+    let decl_at = source
+        .find("let fold_plane")
+        .expect("let fold_plane present")
+        + "let ".len();
+
+    assert_eq!(
+        renamed_buffer(source, &parsed, decl_at, "hinge_plane"),
+        source.replace("fold_plane", "hinge_plane"),
+        "renaming `let fold_plane` must also rename the mirror plane operand"
     );
 }

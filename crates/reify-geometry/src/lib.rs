@@ -1,5 +1,5 @@
 use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, QueryError, SampledField, TessError, Value, VolumeMesh, VoxelResolution};
+use reify_ir::{AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, QueryError, SampledField, TessError, TessellatedBody, Value, VolumeMesh, VoxelResolution};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -94,6 +94,14 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
+    /// The `None` arm answers as the trait default does, per this impl's INVARIANT.
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.release(handle),
+            None => Err(reify_ir::unsupported_release::<Self>()),
+        }
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         match self.kernel.as_ref() {
             Some(k) => k.query(query),
@@ -123,6 +131,19 @@ impl GeometryKernel for SingleKernelHolder {
             None => Err(TessError::TessellationFailed(
                 "no geometry kernel registered".to_string(),
             )),
+        }
+    }
+
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        match self.kernel.as_ref() {
+            Some(k) => k.tessellate_with_topology(handle, tolerance),
+            None => Err(GeometryError::OperationFailed(Self::type_named_message(
+                "does not tessellate with topology",
+            ))),
         }
     }
 
@@ -575,7 +596,7 @@ mod tests {
 
         // MockGeometryKernel returns `mocks::minimal_valid_mesh(true)`: a
         // closed unit tetrahedron. It used to be a single open triangle, which
-        // `Mesh::validate` rejects under `MeshInvariant::Closed` — see task
+        // `Mesh::check_mesh_contract` rejects under `MeshInvariant::Closed` — see task
         // #5105 (INV-GEO-1) for why the fixture had to become contract-valid.
         // This test only asserts the delegation reaches the registered kernel,
         // so the counts are re-grounded on the tetra rather than pinned to the

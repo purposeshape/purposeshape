@@ -7,7 +7,7 @@ use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 use super::case::{Case, HostEvent, Then};
 use super::design::{
     Bind, Decl, Key, ModelPath, PartType, Site, ToyKind, Val, call, cell, collection, constraint,
-    guard, measure, picker, scope, shape, solve, solved_flag, solved_int, unknown,
+    guard, measure, picker, probe, scope, shape, solve, solved_flag, solved_int, unknown,
 };
 use crate::toy;
 
@@ -237,18 +237,27 @@ fn decl_text(decl: &Decl) -> String {
     format!("decl({}, [{}])", kind_text(decl.kind), list(bindings))
 }
 
-/// A declaration of a solve or a solved part as the constructor that
-/// makes it, where one does.
+/// A declaration of a solve, a probe or a solved part as the constructor
+/// that makes it, where one does.
 fn solve_text(decl: &Decl) -> Option<String> {
     let bound = |name: &str| decl.bindings.get(name).cloned();
     if let Some(problem) = bound("problem") {
         let unknowns: Vec<_> = (0..).map_while(|at| bound(&unknown(at))).collect();
         let constraints: Vec<_> = (0..).map_while(|at| bound(&constraint(at))).collect();
-        let made = solve(problem.clone(), unknowns.clone(), constraints.clone());
+        let (made, name) = match decl.kind {
+            ToyKind::Probe => (
+                probe(problem.clone(), unknowns.clone(), constraints.clone()),
+                "probe",
+            ),
+            _ => (
+                solve(problem.clone(), unknowns.clone(), constraints.clone()),
+                "solve",
+            ),
+        };
         return (*decl == made).then(|| {
             let (unknowns, constraints) = (unknowns.iter(), constraints.iter());
             format!(
-                "solve({}, [{}], [{}])",
+                "{name}({}, [{}], [{}])",
                 bind_text(&problem),
                 list(unknowns.map(bind_text)),
                 list(constraints.map(bind_text))
@@ -363,6 +372,10 @@ fn event_text(event: &HostEvent) -> String {
             paths_text(paths),
             then_text(*then)
         ),
+        HostEvent::Replace { of, paths } => format!(
+            "HostEvent::Replace {{ of: {of}, paths: {} }}",
+            paths_text(paths)
+        ),
     }
 }
 
@@ -411,6 +424,14 @@ mod tests {
                         ),
                         (step("m8"), solved_int(declarer([step("m7")]), 0)),
                         (step("m9"), solved_flag(declarer([step("m7")]), 1)),
+                        (
+                            step("m10"),
+                            probe(
+                                input("problem"),
+                                [declarer([step("m0")])],
+                                [declarer([step("m0")])],
+                            ),
+                        ),
                     ]),
                 ),
                 (
@@ -478,6 +499,10 @@ mod tests {
                     turns: 2,
                     then: Then::End,
                 },
+                HostEvent::Replace {
+                    of: 1,
+                    paths: vec![path("g", []), path("r", [step("m1")])],
+                },
             ],
         }
     }
@@ -504,12 +529,13 @@ fn printed_case() {
             (named("f"), flag(true)),
             (named("i"), int(-3)),
             (named("problem"), problem([vec![Part::Int(-1), Part::Flag(true)], vec![]], 2)),
-            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
+            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m10"), probe(input("problem"), [declarer([step("m0")])], [declarer([step("m0")])])), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
         ]),
         events: vec![
             HostEvent::Edit { from: 0, changes: vec![(named("i"), Some(int(4))), (named("f"), None)] },
             HostEvent::Evaluate { on: 1, paths: vec![path("r", [step("m0")]), path("g", []), path("k", [call_step(&[1, 7], Some(0))]), path("k", [call_step(&[2], None)])], budget: Some(5), then: Then::Leave },
             HostEvent::Drive { on: 0, paths: vec![path("r", [step("m1"), index(3)]), path("r", [reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Index(0))])], turns: 2, then: Then::End },
+            HostEvent::Replace { of: 1, paths: vec![path("g", []), path("r", [step("m1")])] },
         ],
     };
 "##;

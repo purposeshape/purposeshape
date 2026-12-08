@@ -5,6 +5,8 @@
 //! request still waiting waits on a ring; each ring is broken by the rule of
 //! `cycle` (contract 7.7), and the work goes on.
 
+mod openers;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,13 +15,14 @@ use std::task::Poll;
 
 use crate::answer::Answer;
 use crate::budget::Budget;
-use crate::confirm::{Change, Check, Confirmer, Decision, Walk};
+use crate::confirm::Change;
+use crate::confirming::{Confirming, Stepped, WalkOn};
 use crate::content::Content;
 use crate::core_id::CoreId;
 use crate::counters::Counters;
 use crate::cycle;
 use crate::declaration::Declaration;
-use crate::declared_children::Conflict;
+use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
 use crate::event::{Event, RequestError, RequestId};
@@ -39,11 +42,14 @@ use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Produced;
 use crate::ready::ReadyQueue;
+use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
-use crate::resolve::{DeclaredBelow, Target, declared_below, declared_content, root_declaration};
+use crate::resolve::{
+    self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
+};
 use crate::resource::Resources;
 use crate::rested_on::{Read, RestedOn};
 use crate::serve;
@@ -55,6 +61,7 @@ use crate::substitution::Substitution;
 use crate::task::Task;
 use crate::waits::Waits;
 use crate::wanted::Wanted;
+use openers::Openers;
 
 /// What is left after a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,11 +104,8 @@ pub(crate) struct Executor {
     debug_mode: bool,
     /// The nodes following the store for a result filed for them.
     lookups: BTreeMap<NodeKey, Lookup>,
-    /// The inherited entries being re-checked (contract 4.4).
-    confirmers: BTreeMap<NodeKey, Confirmer>,
-    /// The confirmation of each new snapshot's inherited entries, while it
-    /// goes on.
-    walks: BTreeMap<SnapshotId, Walk>,
+    /// The confirmations going on (contract 4.4).
+    confirming: Confirming,
     tasks: BTreeMap<NodeKey, Task>,
     /// The paths waiting to be worked out: each on its parent's answer,
     /// or, at a view's opener's own path under that view or a view inside
@@ -143,8 +147,7 @@ impl Executor {
             rested_on_alternatives,
             debug_mode,
             lookups: BTreeMap::new(),
-            confirmers: BTreeMap::new(),
-            walks: BTreeMap::new(),
+            confirming: Confirming::default(),
             tasks: BTreeMap::new(),
             resolving: BTreeSet::new(),
             deferring: BTreeMap::new(),
@@ -182,26 +185,38 @@ impl Executor {
             None => self.indexes.open(snapshot),
         }
         let request = self.requests.open(snapshot.id(), budget);
-        let paths = &mut self.paths;
-        let demanded: Vec<_> = demand
-            .into_paths()
-            .map(|path| NodeKey {
-                state,
-                path: paths.intern(&path),
-            })
-            .collect();
+        let demanded = self.node_keys(state, demand);
         for key in &demanded {
             if self.requests.demand(request.id(), *key) {
                 self.indexes.keep_demand(*key, &self.paths);
             }
         }
         if let Some(edited) = inheriting {
-            self.start_walk(state, &edited);
+            self.confirming.start(
+                state,
+                &edited,
+                &self.requests,
+                &mut self.indexes,
+                &self.paths,
+                &mut self.counters,
+            );
         }
         for key in demanded {
             self.demand(request.id(), key);
         }
         request
+    }
+
+    /// The node at each path `demand` names, in `state`.
+    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<NodeKey> {
+        let paths = &mut self.paths;
+        demand
+            .into_paths()
+            .map(|path| NodeKey {
+                state,
+                path: paths.intern(&path),
+            })
+            .collect()
     }
 
     /// What `snapshot`, which has no index yet, inherits from: the snapshot
@@ -215,26 +230,9 @@ impl Executor {
         let source = Source {
             index: self.indexes.is_open(from).then(|| self.indexes.of(from)),
             live: self.requests.any_on(edited.from),
-            unfinished: self.requests.unfinished_on(edited.from),
         };
         let limits = Limits::of(snapshot.inputs());
         kept::inherits(&source, &limits).then(|| edited.clone())
-    }
-
-    /// Starts confirming what the index of `state` inherited from the
-    /// snapshot `edited` names, the new snapshot's demand being kept: what
-    /// the source's live requests kept is taken over, and the kept readers
-    /// of each place that changed are dirty.
-    fn start_walk(&mut self, state: StateId, edited: &Edited) {
-        let source_demand = self.requests.demands_on(edited.from);
-        let taken = kept::take_over(&mut self.indexes, state, edited, source_demand, &self.paths);
-        self.counters.count_index_entries_touched(taken.removed);
-        let walk = Walk::start(
-            Arc::clone(&edited.changed),
-            &taken.changed,
-            self.indexes.of(state),
-        );
-        self.walks.insert(state.snapshot, walk);
     }
 
     /// Ends `request`, letting go of what only its demand kept, then drops
@@ -249,8 +247,39 @@ impl Executor {
         self.prune();
     }
 
-    /// Takes the keeper an ended request's demand was from each node it
-    /// demanded (contract 4.4).
+    /// Replaces what `request` demands with `demand` (contract 2.4). Each
+    /// node newly demanded gains a keeper before each node no longer
+    /// demanded loses the keeper the request's demand was, so what both
+    /// demands keep stays kept throughout, and what only the dropped nodes
+    /// kept is no longer inherited by a later snapshot (contract 4.4, sixth
+    /// bullet). Each node newly demanded is then told or wanted as
+    /// `evaluate` does; one still demanded is not told again. Last, the
+    /// work no live request still waits on is dropped, as `end` drops it
+    /// (contract 4.1). A request the core has ended is left as it is.
+    pub fn replace_demand(&mut self, request: &Request, demand: Demand) {
+        self.core.refuse_foreign(request.id().core, "a request");
+        let id = request.id();
+        let Some(snapshot) = self.requests.snapshot_of(id) else {
+            return;
+        };
+        let demanded = self.node_keys(StateId::of(snapshot), demand);
+        let replaced = self
+            .requests
+            .replace_demand(id, demanded.into_iter().collect())
+            .expect("the request is live");
+        for key in &replaced.added {
+            self.indexes.keep_demand(*key, &self.paths);
+        }
+        self.release(replaced.dropped);
+        for key in replaced.added {
+            self.demand(id, key);
+        }
+        self.drop_unwanted_work();
+        self.prune();
+    }
+
+    /// Takes the keeper a request's demand was from each node in
+    /// `demanded`, which it no longer demands (contract 4.4).
     fn release(&mut self, demanded: BTreeSet<NodeKey>) {
         for key in demanded {
             let removed = self.indexes.release_keeper(key, &self.paths);
@@ -336,8 +365,8 @@ impl Executor {
 
     /// Drops the index of each snapshot that is no longer live: the host
     /// holds it in no value and no live request is on it (contract 4.4).
-    /// A confirmation of such a snapshot's entries, abandoned, goes with
-    /// its index, so that it never outlives the index it confirms.
+    /// A confirmation of such a snapshot's entries, paused, goes with its
+    /// index, so that it never outlives the index it confirms.
     ///
     /// # Panics
     ///
@@ -355,7 +384,7 @@ impl Executor {
         {
             index::lost(key.state);
         }
-        self.walks.retain(|snapshot, _| !dropped.contains(snapshot));
+        self.confirming.forget(&dropped);
     }
 
     /// Tells the request the answer at `key`, which it demands, at once
@@ -373,40 +402,16 @@ impl Executor {
             return self.tell(request, key, answer);
         }
         self.requests.want(request, key);
-        if !self.is_unconfirmed(key) {
+        if !self.confirming.is_unconfirmed(key, &self.indexes) {
             self.ensure(key);
         }
-    }
-
-    /// Whether the node at `key` is an inherited entry whose confirmation
-    /// goes on and has not reached it.
-    fn is_unconfirmed(&self, key: NodeKey) -> bool {
-        key.state.view.is_none()
-            && self.walks.contains_key(&key.state.snapshot)
-            && self.indexes.of(key.state).unconfirmed(key.path).is_some()
-    }
-
-    /// Whether the node at `key` is the dirty entry its snapshot's
-    /// confirmation is working on.
-    fn is_walk_current(&self, key: NodeKey) -> bool {
-        key.state.view.is_none()
-            && self
-                .walks
-                .get(&key.state.snapshot)
-                .is_some_and(|walk| walk.current() == Some(key.path))
     }
 
     /// The nodes the core works for: each node a live request wants, and
     /// the entry each confirmation is working on, while a live request is
     /// on its snapshot.
     fn needed(&self) -> Vec<NodeKey> {
-        let current = self.walks.iter().filter_map(|(snapshot, walk)| {
-            let path = walk.current()?;
-            let state = StateId::of(*snapshot);
-            self.requests
-                .any_on(*snapshot)
-                .then_some(NodeKey { state, path })
-        });
+        let current = self.confirming.current(&self.requests);
         self.requests.wanted().chain(current).collect()
     }
 
@@ -415,7 +420,7 @@ impl Executor {
     fn nodes_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
         self.lookups
             .keys()
-            .chain(self.confirmers.keys())
+            .chain(self.confirming.rechecks())
             .chain(self.tasks.keys())
             .chain(&self.resolving)
             .chain(self.deferring.keys())
@@ -431,7 +436,7 @@ impl Executor {
     /// body: a node in progress that reads.
     fn is_reader(&self, key: NodeKey) -> bool {
         self.lookups.contains_key(&key)
-            || self.confirmers.contains_key(&key)
+            || self.confirming.is_rechecking(key)
             || self.tasks.contains_key(&key)
     }
 
@@ -448,7 +453,7 @@ impl Executor {
         if self.answered(key) || self.in_progress(key) {
             return;
         }
-        if self.is_unconfirmed(key) {
+        if self.confirming.is_unconfirmed(key, &self.indexes) {
             return self.recheck(key, false);
         }
         let mut at = key;
@@ -465,7 +470,7 @@ impl Executor {
             if self.in_progress(parent) {
                 return;
             }
-            if self.is_unconfirmed(parent) {
+            if self.confirming.is_unconfirmed(parent, &self.indexes) {
                 return self.recheck(parent, false);
             }
             at = parent;
@@ -485,14 +490,12 @@ impl Executor {
                 Work::Answered(key, entry) => {
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
-                    recorder::answered(key, &entry, &self.indexes, &self.paths, &mut self.tasks);
+                    let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
+                    let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+                    recorder::answered(key, &entry, kinds, indexes, paths, openers);
                     let answer = Answer::Final(entry.outcome.clone());
                     self.counters.count_index_entry_touched();
-                    let inherited = self.is_unconfirmed(key).then(|| {
-                        let index = self.indexes.of(key.state);
-                        index.unconfirmed(key.path).cloned()
-                    });
-                    let change = Change::between(inherited.flatten().as_ref(), &entry);
+                    let change = self.confirming.change(key, &entry, &self.indexes);
                     let waiting = finish::Waiting {
                         resolving: &mut self.resolving,
                         deferring: &mut self.deferring,
@@ -507,7 +510,8 @@ impl Executor {
                         waiting,
                     );
                     self.counters.count_index_entries_touched(answered.touched);
-                    self.walk_settled(key, change);
+                    self.confirming
+                        .settled(key, &change, &self.indexes, &mut self.paths);
                     self.pass_on(key, answer, answered, &mut queue);
                 }
                 Work::Confirmed(key, entry) => {
@@ -521,7 +525,8 @@ impl Executor {
                     };
                     let answered =
                         finish::released(key, &mut self.waits, &mut self.requests, waiting);
-                    self.walk_settled(key, Change::NONE);
+                    self.confirming
+                        .settled(key, &Change::NONE, &self.indexes, &mut self.paths);
                     self.pass_on(key, answer, answered, &mut queue);
                 }
                 Work::Resolve(key) if self.unwanted(key) => {}
@@ -547,8 +552,12 @@ impl Executor {
         queue.extend(answered.resolve.into_iter().map(Work::Resolve));
         for follower in answered.follow {
             let entry = self.indexes.of(key.state).entry(key.path);
-            let entry = entry.expect("an answer is filed before it is followed");
-            queue.push_back(Work::Answered(follower, entry.clone()));
+            let entry = entry
+                .expect("an answer is filed before it is followed")
+                .clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(follower, entry.content, &self.indexes, openers);
+            queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
             self.resume_reader(reader);
@@ -562,7 +571,7 @@ impl Executor {
     fn unwanted(&self, key: NodeKey) -> bool {
         self.requests.wanting(&key).next().is_none()
             && !self.waits.is_awaited(key)
-            && !self.is_walk_current(key)
+            && !self.confirming.is_current(key)
     }
 
     /// Works out what the path at `key` is: a root from its snapshot input,
@@ -582,7 +591,7 @@ impl Executor {
                     read: declared_content(&declaration),
                     declaration,
                     dependence: Dependence::NONE,
-                    under_declared_child: false,
+                    run_declarers: RunDeclarers::default(),
                 }
             }
             Some((parent, step)) => {
@@ -597,7 +606,8 @@ impl Executor {
                 }
             }
         };
-        recorder::resolved(key, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::resolved(key, &self.indexes, &self.paths, openers);
         self.work_out(key, declared)
     }
 
@@ -609,7 +619,8 @@ impl Executor {
             .dependence
             .is_own(self.indexes.of(key.state).level())
         {
-            recorder::declared_by_independent_run(key, &self.indexes, &mut self.tasks);
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::declared_by_independent_run(key, &self.indexes, openers);
         }
         self.work_out(key, declared.map_declaration(Outcome::Value))
     }
@@ -657,7 +668,7 @@ impl Executor {
         };
         let entry = Entry {
             reads: index::own_declaration(declared.read),
-            under_declared_child: declared.under_declared_child,
+            run_declarers: declared.run_declarers,
             ..Entry::settled(outcome, content, declared.dependence)
         };
         Some(Work::Answered(key, entry))
@@ -696,11 +707,13 @@ impl Executor {
     /// child is declared as, so that `resolve` works it out so if it is
     /// asked for once the reader's run has ended (contract 7.1). A path
     /// already answered, or already a lookup, a body or deferring, is left
-    /// as it is; a path waiting on its parent is taken over, its wait on
-    /// the parent ended, since the parent's run is what declares it. Taking
-    /// it over can leave the reader with nothing waiting on it: the reader
-    /// is then dropped with whatever only it kept (contract 10), before the
-    /// child is worked out for whoever needs it.
+    /// as it is; an inherited entry not yet confirmed is re-checked against
+    /// it (`recheck_as_declared`); a path waiting on its parent is taken
+    /// over, its wait on the parent ended, since the parent's run is what
+    /// declares it. Taking it over can leave the reader with nothing
+    /// waiting on it: the reader is then dropped with whatever only it
+    /// kept (contract 10), before the child is worked out for whoever needs
+    /// it.
     fn declare(
         &mut self,
         reader: NodeKey,
@@ -718,15 +731,42 @@ impl Executor {
             read: Content::of_declaration(&declaration),
             declaration,
             dependence: self.dependence_so_far(reader),
-            under_declared_child: true,
+            run_declarers: self.run_declarers_of(reader).with_declarer(reader.path),
         };
         self.indexes
             .file_declared_by_run(key.state, key.path, &declared);
+        self.take_up_declared(reader, key, declared);
+    }
+
+    /// Declares the child at `child` again as the inherited entry of its
+    /// declarer at `declarer`, not yet confirmed, records it (O2), filing
+    /// as `declare` does; what it was declared as.
+    fn redeclare(&mut self, declarer: NodeKey, child: PathId) -> Declared {
+        let entry = self.indexes.of(declarer.state).unconfirmed(declarer.path);
+        let entry = entry.expect("a child is declared again from its declarer's inherited entry");
+        let (_, step) = self.paths.parent(child).expect("a child has a parent");
+        let declared = resolve::recorded(declarer.path, step, entry);
+        let declared = declared.expect("a child declared again is one its declarer records");
+        let declaration = entry.declaration.clone();
+        let declaration = declaration.expect("a node whose run declared a child has a declaration");
+        let state = declarer.state;
+        self.indexes
+            .file_declarer(state, declarer.path, &declaration);
+        self.indexes.file_declared_by_run(state, child, &declared);
+        declared
+    }
+
+    /// Takes up the child at `key`, which the reader at `reader` has just
+    /// declared `declared`, as `declare` says.
+    fn take_up_declared(&mut self, reader: NodeKey, key: NodeKey, declared: Declared) {
         let running = self.lookups.contains_key(&key) || self.tasks.contains_key(&key);
         if self.answered(key) || running || self.deferring.contains_key(&key) {
             return;
         }
-        let rechecking = self.confirmers.remove(&key).is_some();
+        if self.confirming.is_unconfirmed(key, &self.indexes) && !self.resolving.contains(&key) {
+            return self.recheck_as_declared(key, reader);
+        }
+        let rechecking = self.confirming.end_recheck(key);
         let took_over = self.resolving.remove(&key) || rechecking;
         if took_over {
             self.waits.forget(key);
@@ -752,6 +792,47 @@ impl Executor {
                 .get(&key)
                 .copied()
                 .unwrap_or(Dependence::NONE),
+        }
+    }
+
+    /// The recipe of the kind of the lookup or body working out the node in
+    /// progress at `key`; a deferring node, or a path waiting on its
+    /// parent, has none.
+    fn recipe_so_far(&self, key: NodeKey) -> Option<Recipe> {
+        let declaration = match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.declaration(),
+            (None, Some(task)) => task.declaration(),
+            (None, None) => return None,
+        };
+        self.kinds.recipe_of(declaration)
+    }
+
+    /// Re-checks the inherited entry at `key`, not yet confirmed, against
+    /// the declaration its declarer at `declarer` has just filed, rather
+    /// than looking it up afresh: a re-check of it that waits on the
+    /// declarer stops waiting and is queued again, which can leave the
+    /// declarer with nothing waiting on it (contract 10); otherwise one
+    /// starts.
+    fn recheck_as_declared(&mut self, key: NodeKey, declarer: NodeKey) {
+        if !self.confirming.is_rechecking(key) {
+            return self.recheck(key, false);
+        }
+        if self.waits.awaits(key).any(|awaited| awaited == declarer) {
+            self.waits.forget(key);
+            self.queue(key);
+            if self.unwanted(declarer) {
+                self.drop_unwanted_work();
+            }
+        }
+    }
+
+    /// The ancestors whose runs declared the way down to the path of the
+    /// lookup or body at `key`; none for any other node.
+    fn run_declarers_of(&self, key: NodeKey) -> RunDeclarers {
+        match (self.lookups.get(&key), self.tasks.get(&key)) {
+            (Some(lookup), _) => lookup.run_declarers().clone(),
+            (None, Some(task)) => task.run_declarers().clone(),
+            (None, None) => RunDeclarers::default(),
         }
     }
 
@@ -794,7 +875,7 @@ impl Executor {
     /// the views the body's run opened and still holds, close.
     fn remove_reader(&mut self, key: NodeKey) -> Option<Task> {
         self.readings.remove(&key);
-        self.confirmers.remove(&key);
+        self.confirming.end_recheck(key);
         if let Some(view) = self
             .lookups
             .remove(&key)
@@ -850,13 +931,15 @@ impl Executor {
     /// (contract 6). Returns the body, for the caller to discard or
     /// abandon.
     fn withdraw(&mut self, key: NodeKey) -> Option<Task> {
-        let dependence = self.dependence_so_far(key);
-        recorder::dropped(key, dependence, &self.indexes, &self.paths, &mut self.tasks);
+        let (dependence, recipe) = (self.dependence_so_far(key), self.recipe_so_far(key));
+        let (indexes, paths) = (&self.indexes, &self.paths);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::dropped(key, dependence, recipe, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
         let task = self.remove_reader(key);
-        self.walk_dropped(key);
+        self.confirming.dropped(key, &self.indexes);
         task
     }
 
@@ -904,19 +987,10 @@ impl Executor {
         self.queue(key);
     }
 
-    /// Starts re-checking the entry inherited at `key`, not yet confirmed:
-    /// for the confirmation of its snapshot, as the entry it works on, if
-    /// `current`, otherwise for whoever needs it. The entry is touched.
+    /// Starts the re-check at `key` (`Confirming::recheck`) and queues it.
     fn recheck(&mut self, key: NodeKey, current: bool) {
-        let index = self.indexes.of(key.state);
-        let entry = index
-            .unconfirmed(key.path)
-            .expect("a re-check is of an inherited entry");
-        self.counters.count_index_entry_touched();
-        if let Some(walk) = self.walks.get_mut(&key.state.snapshot) {
-            walk.begin(key.path, current);
-        }
-        self.confirmers.insert(key, Confirmer::new(entry.clone()));
+        self.confirming
+            .recheck(key, current, &self.indexes, &mut self.counters);
         self.queue(key);
     }
 
@@ -924,23 +998,23 @@ impl Executor {
     /// node waits on it, as a lookup's does; every read as it was confirms
     /// the entry; a read that differs answers the node again.
     fn step_confirmer(&mut self, key: NodeKey) {
-        let Some(confirmer) = self.confirmers.get_mut(&key) else {
+        let (indexes, paths, kinds) = (&self.indexes, &self.paths, &self.kinds);
+        let Some(stepped) = self.confirming.step(key, indexes, paths, kinds) else {
             return;
         };
-        if !confirmer.take_queued() {
-            return;
-        }
-        let index = self.indexes.of(key.state);
-        match confirmer.check(key.path, index, &self.paths, &self.kinds) {
-            Check::Same => {
-                let confirmer = self
-                    .confirmers
-                    .remove(&key)
-                    .expect("a re-check stepped is held");
-                self.work(Work::Confirmed(key, confirmer.into_entry()));
+        match stepped {
+            Stepped::Confirmed(entry) => self.work(Work::Confirmed(key, *entry)),
+            Stepped::Differs => self.answer_again(key),
+            Stepped::Declares(child) => {
+                let declared = self.redeclare(key, child);
+                let child = NodeKey {
+                    state: key.state,
+                    path: child,
+                };
+                self.take_up_declared(key, child, declared);
+                self.queue(key);
             }
-            Check::Differs => self.answer_again(key),
-            Check::Awaits(path) => {
+            Stepped::Awaits(path) => {
                 let node = NodeKey {
                     state: key.state,
                     path,
@@ -952,17 +1026,21 @@ impl Executor {
     }
 
     /// Ends the re-check at `key`, and answers its node again by the
-    /// routine (contract 4.2): once its parent is answered, if it is not.
-    /// A re-check on a ring of waits ends so too, as a lookup there misses.
+    /// routine (contract 4.2): once its parent is answered, if it is not
+    /// and no run or lookup in this state declared the path, whose run
+    /// may be the one waiting on it. A re-check on a ring of waits ends so
+    /// too, as a lookup there misses.
     fn answer_again(&mut self, key: NodeKey) {
-        self.confirmers.remove(&key);
+        self.confirming.end_recheck(key);
         self.waits.forget(key);
         let parent = self.paths.parent(key.path).map(|(parent, _)| NodeKey {
             state: key.state,
             path: parent,
         });
+        let index = self.indexes.of(key.state);
+        let declared_by_run = index.declared_by_run(key.path).is_some();
         match parent {
-            Some(parent) if !self.answered(parent) => {
+            Some(parent) if !self.answered(parent) && !declared_by_run => {
                 self.resolving.insert(key);
                 self.waits.add(key, parent);
                 self.ensure(parent);
@@ -971,115 +1049,59 @@ impl Executor {
         }
     }
 
-    /// Notes in its snapshot's confirmation, if one goes on, that the
-    /// entry at `key` counts as answered, as `change` says it differs from
-    /// the one inherited there.
-    fn walk_settled(&mut self, key: NodeKey, change: Change) {
-        if key.state.view.is_some() {
-            return;
-        }
-        if let Some(walk) = self.walks.get_mut(&key.state.snapshot) {
-            walk.settled(key.path, change, self.indexes.of(key.state));
-        }
-    }
-
-    /// Defers the inherited entry at `key`, whose re-check or new answer
-    /// was dropped: its readers re-check it on their own behalf, if they
-    /// still read it, and it is passed over otherwise.
-    fn walk_dropped(&mut self, key: NodeKey) {
-        if key.state.view.is_some() {
-            return;
-        }
-        let Some(walk) = self.walks.get_mut(&key.state.snapshot) else {
-            return;
-        };
-        if walk.is_working_on(key.path) {
-            walk.defer(key.path, self.indexes.of(key.state));
-        }
-    }
-
     /// Takes each confirmation on as far as it goes now; whether any moved.
     fn walk_on(&mut self) -> bool {
-        let snapshots: Vec<_> = self.walks.keys().copied().collect();
         let mut moved = false;
-        for snapshot in snapshots {
+        for snapshot in self.confirming.snapshots() {
             moved |= self.walk_on_snapshot(snapshot);
         }
         moved
     }
 
-    /// Takes the confirmation of `snapshot`'s inherited entries on, while
-    /// it works on no entry: decides on the next dirty entry, deferring
-    /// each it can until it starts a re-check, and ends once none is left
-    /// and nothing is being worked on. An entry it was working on that is
-    /// no longer in progress, its new answer not worked out, is deferred.
-    /// Once no live request is on the snapshot it is abandoned, and the
-    /// entries it did not reach stay unconfirmed: any later answer at one
-    /// of them is the routine's. Whether it moved.
+    /// Takes the confirmation of `snapshot`'s inherited entries on as far
+    /// as it goes now (`Confirming::walk_on`), each entry it was working on
+    /// that is no longer in progress being stalled; whether it moved. A
+    /// paused walk does not move. Once it ends, the requests on the
+    /// snapshot are served.
     fn walk_on_snapshot(&mut self, snapshot: SnapshotId) -> bool {
-        if !self.requests.any_on(snapshot) {
-            self.walks.remove(&snapshot);
+        if self.confirming.is_paused(snapshot, &self.requests) {
             return false;
         }
-        let state = StateId::of(snapshot);
-        let walk = &self.walks[&snapshot];
-        let stalled: Vec<_> = walk
-            .working()
-            .filter(|path| !self.in_progress(NodeKey { state, path: *path }))
+        let stalled: Vec<_> = self
+            .confirming
+            .working(snapshot)
+            .filter(|key| !self.in_progress(*key))
             .collect();
-        let mut moved = !stalled.is_empty();
-        for path in stalled {
-            self.walk_dropped(NodeKey { state, path });
-        }
-        loop {
-            let walk = self
-                .walks
-                .get_mut(&snapshot)
-                .expect("a confirmation going on");
-            if walk.current().is_some() {
-                return moved;
+        let walked = self.confirming.walk_on(
+            snapshot,
+            &stalled,
+            &self.requests,
+            &mut self.indexes,
+            &self.paths,
+            &mut self.counters,
+        );
+        match walked {
+            WalkOn::Waiting { moved } => moved,
+            WalkOn::Rechecking(key) => {
+                self.queue(key);
+                true
             }
-            let index = self.indexes.of(state);
-            let Some(path) = walk.next(index) else {
-                if walk.is_working() {
-                    return moved;
-                }
-                self.end_walk(snapshot);
-                return true;
-            };
-            let key = NodeKey { state, path };
-            let demanded = self.requests.demands(key);
-            let (decision, looked) = walk.decide(path, demanded, index, &self.paths);
-            self.counters.count_index_entries_touched(looked);
-            moved = true;
-            match decision {
-                Decision::Recheck => {
-                    self.recheck(key, true);
-                    return true;
-                }
-                Decision::Defer => walk.defer(path, index),
+            WalkOn::RecheckingDeclared { declarer, key } => {
+                self.redeclare(declarer, key.path);
+                self.recheck(key, true);
+                true
+            }
+            WalkOn::Ended => {
+                self.walk_ended(StateId::of(snapshot));
+                true
             }
         }
     }
 
-    /// Ends the confirmation of `snapshot`'s inherited entries: each
-    /// deferred entry no reader re-checked is passed over and removed, and
-    /// every other entry it did not reach counts as answered, nothing it
-    /// read having changed. Each node a live request on the snapshot wants
-    /// is then told, where it is answered, or worked out.
-    fn end_walk(&mut self, snapshot: SnapshotId) {
-        let state = StateId::of(snapshot);
-        let walk = self
-            .walks
-            .remove(&snapshot)
-            .expect("a confirmation going on");
-        for path in walk.passed_over(self.indexes.of(state)) {
-            let removed = self
-                .indexes
-                .remove_unconfirmed(NodeKey { state, path }, &self.paths);
-            self.counters.count_index_entries_touched(removed);
-        }
-        self.indexes.end_confirming(state);
+    /// Serves the requests on `state`, whose confirmation has ended: each
+    /// node a live request on it wants is told, where it is answered, or
+    /// worked out.
+    fn walk_ended(&mut self, state: StateId) {
         let wanted: Vec<_> = self
             .requests
             .wanted()
@@ -1103,7 +1125,7 @@ impl Executor {
         let owed = match (self.lookups.get_mut(&key), self.tasks.get_mut(&key)) {
             (Some(lookup), _) => lookup.queue(),
             (None, Some(task)) => task.owe_poll(),
-            (None, None) => self.confirmers.get_mut(&key).is_some_and(Confirmer::queue),
+            (None, None) => self.confirming.queue(key),
         };
         if owed {
             self.ready.push(key);
@@ -1146,9 +1168,9 @@ impl Executor {
     /// node on the ring had read an answer that depended on, as deep as
     /// their own state sees; in a snapshot on none.
     fn break_rings(&mut self) -> bool {
-        let (lookups, confirmers) = (&self.lookups, &self.confirmers);
+        let (lookups, confirming) = (&self.lookups, &self.confirming);
         let broken = cycle::broken(&self.waits, self.needed(), |key| {
-            lookups.contains_key(key) || confirmers.contains_key(key)
+            lookups.contains_key(key) || confirming.is_rechecking(*key)
         });
         if broken.is_empty() {
             return false;
@@ -1156,7 +1178,7 @@ impl Executor {
         for key in broken.missed {
             if self.lookups.contains_key(&key) {
                 self.miss(key);
-            } else if self.confirmers.contains_key(&key) {
+            } else if self.confirming.is_rechecking(key) {
                 self.answer_again(key);
             }
         }
@@ -1211,7 +1233,7 @@ impl Executor {
         if self.lookups.contains_key(&key) {
             return self.step_lookup(key);
         }
-        if self.confirmers.contains_key(&key) {
+        if self.confirming.is_rechecking(key) {
             return self.step_confirmer(key);
         }
         let Some(task) = self.tasks.get_mut(&key) else {
@@ -1364,7 +1386,8 @@ impl Executor {
         task.recording().supposes(substitution);
         let index = self.indexes.of(key.state);
         recorder::walked(task.recording(), &opened.through, index);
-        recorder::opened_inside(key.state, &self.indexes, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::opened_inside(key.state, &self.indexes, openers);
         Some(view)
     }
 
@@ -1380,6 +1403,8 @@ impl Executor {
         task.discard();
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
+            let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+            recorder::deferred(key, entry.content, &self.indexes, openers);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {
@@ -1429,7 +1454,8 @@ impl Executor {
     /// record of the opener of its view, if any, then moves it past the
     /// request it read.
     fn advance_lookup(&mut self, key: NodeKey, answers: Answers) {
-        recorder::reads(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::reads(key, &answers, &self.indexes, &self.paths, openers);
         self.lookups
             .get_mut(&key)
             .expect("a lookup advanced is held")
@@ -1491,7 +1517,7 @@ impl Executor {
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(outcome, content);
+        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1593,7 +1619,7 @@ impl Executor {
         let index = self.indexes.of(key.state);
         let declaration = lookup.declaration();
         let depth = self.paths.depth(key.path);
-        if !record.frames(declaration.content(), index.limits(), depth) {
+        if !record.frames(declaration.content(), index.limits(), depth, &self.kinds) {
             return false;
         }
         let opener = Opener {
@@ -1677,7 +1703,7 @@ impl Executor {
     /// move on when it is next stepped; or replies to the body there and
     /// queues it.
     fn resume_reader(&mut self, key: NodeKey) {
-        if self.lookups.contains_key(&key) || self.confirmers.contains_key(&key) {
+        if self.lookups.contains_key(&key) || self.confirming.is_rechecking(key) {
             return self.queue(key);
         }
         if !self.tasks.contains_key(&key) {
@@ -1694,7 +1720,8 @@ impl Executor {
     /// record of the opener of its view, if any, or in its own record where
     /// it read through a view it opened, and queues it.
     fn reply_to_body(&mut self, key: NodeKey, answers: Answers) {
-        recorder::replied(key, &answers, &self.indexes, &self.paths, &mut self.tasks);
+        let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
+        recorder::replied(key, &answers, &self.indexes, &self.paths, openers);
         let task = self.tasks.get_mut(&key).expect("a body replied to is held");
         task.answer_read(answers, self.indexes.of(key.state));
         self.queue(key);
@@ -1880,7 +1907,7 @@ impl Drop for Executor {
             task.discard();
         }
         self.lookups.clear();
-        self.confirmers.clear();
+        self.confirming = Confirming::default();
         self.readings.clear();
         self.indexes.clear();
         self.store.clear();

@@ -364,7 +364,8 @@ echo "--- Test 17b: release nextest pass uses cold-aware 90m release inner timeo
 # The merge OUTER wall that must not preempt these two inner budgets is
 # merge_verify_cold_command_timeout_secs (sibling task 5383) — its comment block in
 # dark-factory-orchestrator.yaml is the SINGLE SOURCE for what that relationship does and
-# does NOT model, and T10 below mechanises it. Deliberately no arithmetic restated here:
+# does NOT model, and tests/infra/test_verify_role_policy.py mechanises it (formerly T10
+# below, task 9103). Deliberately no arithmetic restated here:
 # the duplicated copy drifted once already (esc-5382-1 amendment review). The --release
 # token in the regex discriminates this assertion from Test 17's --workspace assertion.
 assert "Test 17b: release nextest pass uses cold-aware 90m release inner timeout (task 5382; not 60m)" \
@@ -379,12 +380,12 @@ assert "Test 17b: release nextest pass uses cold-aware 90m release inner timeout
 # T4–T5: REIFY_VERIFY_CLIPPY_TIMEOUT (clippy+gui-feature check budget, default 45m)
 # T6–T7: REIFY_VERIFY_CHECK_TIMEOUT (cargo check budget, default 30m)
 # T8–T9: REIFY_VERIFY_TEST_TIMEOUT_RELEASE (release-pass inner budget, default 90m; task 5382)
-# T10:   merge OUTER wall ≥ debug_inner + release_inner relationship guard (task 5382)
+# (The merge OUTER wall ≥ debug_inner + release_inner relationship guard, formerly T10, is
+# in tests/infra/test_verify_role_policy.py since task 9103.)
 #
 # Task 4621 knobs: RED (T1, T4, T6) until step-6 impl; GREEN guards (T2, T3, T5, T7).
 # Task 5382: T1 (now decoupling), Test 17b, T2 (release token), T8, T9 are RED until the
-# release knob lands; T10 is a GREEN relationship guard (sibling 5383 already sized the
-# outer wall to 10800 ≥ 9000).
+# release knob lands.
 echo ""
 echo "--- Tests T1–T7 (task 4621): host-relative compile timeout knobs ---"
 
@@ -513,15 +514,14 @@ assert "T7: REIFY_VERIFY_CHECK_TIMEOUT unset: cargo check --workspace --tests us
     occt_plan_grep_or_dump 'timeout --kill-after=60 30m .*cargo check --workspace' "$_T7_PLAN" "$_T7_ERR"
 rm -f "$_T7_ERR"
 
-# -- Tests T8–T10 (task 5382): release-pass cold-aware inner timeout knob --------
+# -- Tests T8–T9 (task 5382): release-pass cold-aware inner timeout knob ---------
 # The release nextest pass carries its OWN inner budget REIFY_VERIFY_TEST_TIMEOUT_RELEASE
 # (default 90m), decoupled from the debug/base REIFY_VERIFY_TEST_TIMEOUT (60m). The 60m
 # unified budget was measured cold-TARGET / WARM-sccache and SIGTERM'd the release pass on
 # a cold-SCCACHE native-kernel relink (esc-5370-2). T8/T9 exercise the new knob via the
-# same --print-plan oracle as T1–T7; T10 is a GREEN relationship guard tying the two inner
-# budgets to sibling task 5383's merge OUTER wall.
+# same --print-plan oracle as T1–T7.
 echo ""
-echo "--- Tests T8–T10 (task 5382): release-pass cold-aware inner timeout knob ---"
+echo "--- Tests T8–T9 (task 5382): release-pass cold-aware inner timeout knob ---"
 
 # T8: REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m drives ONLY the RELEASE (--release) nextest
 #     pass → `timeout --kill-after=60 100m`, while the DEBUG (--workspace) pass keeps its
@@ -566,61 +566,7 @@ assert "T9: REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana (malformed): release pass f
     occt_plan_grep_or_dump 'timeout --kill-after=60 90m .*cargo nextest run .*--release' "$_T9_PLAN" "$_T9_ERR"
 rm -f "$_T9_ERR"
 
-# T10: GREEN relationship guard — the merge OUTER wall (merge_verify_cold_command_timeout_secs,
-#      sibling task 5383) must be ≥ the sum of the two TERMINAL nextest inner budgets (debug
-#      60m=3600s + release 90m=5400s = 9000s), so the outer merge wall can never SIGTERM the
-#      release native-kernel pass before its own inner budget is reached.
-#      THIS IS NOT A WORST-CASE SUM. The wall bounds EXPECTED cold merge-verify duration; the
-#      full set of inner ceilings for the command it bounds sums to ~2x the wall and always has
-#      (clippy 45m x2, check 30m, the release pre-builds, ...). What is asserted here is a
-#      NECESSARY-CONDITION lower bound over a deliberately chosen SUBSET — the two passes that
-#      run back-to-back at the END of the plan, where a wall below their sum would make the
-#      release inner budget unreachable BY CONSTRUCTION. The release PRE-BUILD is deliberately
-#      excluded: its cost is transferred FROM the release nextest pass (which then runs against
-#      a warm release cone), so folding it in would double-count the same cold native-kernel
-#      compile — and an earlier revision that did fold it in produced a bogus "300s margin"
-#      that read as a binding cap on REIFY_VERIFY_PREBUILD_TIMEOUT (esc-5382-1 amendment
-#      review). The pre-build's own budget is asserted by T11–T13 instead.
-#      The authoritative prose for this model lives in the merge_verify_cold_command_timeout_secs
-#      comment block in dark-factory-orchestrator.yaml — keep this comment a summary of it.
-#      DISTINCT from 5383's test_merge_verify_cold_outer_timeout.sh (which pins the outer value
-#      ≥ 10800 as an absolute floor), so it is not lockstep duplication.
-#      WALLCLOCK-GUARD SAFETY: the comparison uses the lower-bound `-ge` (never -le/-lt) and the
-#      operand vars carry NO ELAPSED/_S/_MS/_NS/SECONDS suffix, so
-#      tests/infra/test_no_new_wallclock_upper_bounds.sh does not fire.
-echo ""
-echo "--- Test T10 (task 5382): merge outer wall >= debug_inner + release_inner (relationship guard) ---"
-
-_T10_VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
-_T10_ORCH_YAML="$REPO_ROOT/dark-factory-orchestrator.yaml"
-
-# Extract the debug inner default (minutes) from the base-knob resolution line. The trailing
-# space after REIFY_VERIFY_TEST_TIMEOUT ensures this does NOT match the _RELEASE line.
-# `|| true` keeps a NO-MATCH extraction from tripping `set -o pipefail`/`set -e` (the release
-# knob is absent until step-2 lands); emptiness is caught by the `test -n` asserts below.
-_debug_inner_min="$(grep -oE '_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT [0-9]+m' "$_T10_VERIFY_SH" | grep -oE '[0-9]+' | head -n1 || true)"
-# Extract the release inner default (minutes) from the release-knob resolution line.
-_release_inner_min="$(grep -oE '_resolve_timeout_knob REIFY_VERIFY_TEST_TIMEOUT_RELEASE [0-9]+m' "$_T10_VERIFY_SH" | grep -oE '[0-9]+' | head -n1 || true)"
-# NB the merge-path RELEASE pre-build budget (REIFY_VERIFY_PREBUILD_TIMEOUT) is intentionally
-# NOT extracted or summed here — see the subset rationale in this test's header comment.
-# Extract the merge outer wall (seconds) from the yaml key.
-_outer_budget="$(grep -oE '^merge_verify_cold_command_timeout_secs:[[:space:]]*[0-9]+' "$_T10_ORCH_YAML" | grep -oE '[0-9]+' | head -n1 || true)"
-
-assert "T10: debug inner default extracted from verify.sh (non-empty minutes)" \
-    test -n "$_debug_inner_min"
-assert "T10: release inner default extracted from verify.sh (non-empty minutes)" \
-    test -n "$_release_inner_min"
-assert "T10: merge outer wall extracted from dark-factory-orchestrator.yaml (non-empty seconds)" \
-    test -n "$_outer_budget"
-
-# Default any absent extraction to 0 so the arithmetic below cannot abort the suite under
-# set -e during the RED window (the release knob is absent until the step-2 impl lands).
-# Non-emptiness is asserted above; this is purely an anti-abort backstop.
-_inner_budget_total=$(( ${_debug_inner_min:-0} * 60 + ${_release_inner_min:-0} * 60 ))
-_outer_budget="${_outer_budget:-0}"
-
-assert "T10: merge outer wall (${_outer_budget}s) >= debug_inner + release_inner (${_inner_budget_total}s from ${_debug_inner_min:-?}m + ${_release_inner_min:-?}m) so the wall cannot preempt either terminal nextest pass before its own inner budget is reached" \
-    test "$_outer_budget" -ge "$_inner_budget_total"
+# T10 (merge outer wall >= debug + release inner walls) moved to tests/infra/test_verify_role_policy.py (task 9103).
 
 # -- Tests T11–T13 (task 5382, esc-5382-1): merge-path RELEASE pre-build budget -----
 # The two `cargo build --release -p {reify-audit,reify-cli}` pre-builds render ONLY on the
@@ -639,7 +585,7 @@ assert "T10: merge outer wall (${_outer_budget}s) >= debug_inner + release_inner
 # here is a live concern. THE RULE (#7580, replacing a now-stale enumeration that predated
 # T14-T17): every capture in this file that sets DF_VERIFY_ROLE=merge pins
 # REIFY_RELEASE_DELTA_SKIP — T11, T12, T13, T17 and T17-AMB today. Captures that set no role
-# (T1-T10) or role=offline (T14-T16) need no pin, because verify.sh:2237 consults the knob
+# (T1-T9) or role=offline (T14-T16) need no pin, because verify.sh:2237 consults the knob
 # only under role=merge.
 echo ""
 echo "--- Tests T11–T13 (task 5382): merge-path release pre-build cold-aware timeout ---"
@@ -801,7 +747,8 @@ rm -f "$_T16_ERR"
 #      DF_VERIFY_ROLE=merge the release pass still renders 90m and the debug pass
 #      still renders 60m. T2/Test 17b already cover the unset-role case; merge is
 #      pinned explicitly here because it is the role whose release budget feeds
-#      T10's outer-wall relationship guard, so a leak would silently invalidate T10.
+#      the merge outer-wall check in tests/infra/test_verify_role_policy.py, which
+#      reads the merge role's walls from --print-role-policy.
 # _MERGE_PLAN_ENV is the merge-role capture env, shared verbatim with T17-AMB
 # and T17-AMB-CTRL below (#7580) so those captures cannot silently drift from
 # this one: removing this array's `-u REIFY_RELEASE_DELTA_SKIP` reds T17-AMB

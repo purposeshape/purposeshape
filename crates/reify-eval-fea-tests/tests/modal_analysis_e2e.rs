@@ -693,7 +693,7 @@ fn modes_freq_participation(result: &Value) -> Vec<(f64, f64)> {
 /// antisymmetry but whose shape energy is unambiguously Z-aligned).
 ///
 /// `Mode.shape` is `List<Vector([Real;3])>` (one per-node displacement;
-/// modal_ops::mode_shape_value). Modes are producer-ordered ascending by
+/// compute_targets::modal_result::build_mode). Modes are producer-ordered ascending by
 /// frequency, so the returned vector is ascending.
 fn z_dominant_frequencies(result: &Value) -> Vec<f64> {
     let modes = match result {

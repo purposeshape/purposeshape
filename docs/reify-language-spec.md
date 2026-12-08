@@ -979,6 +979,8 @@ Semantics:
 - **Pure** -- no side effects, no state.
 - **Block body** -- `{ }` block containing `let` bindings, each terminated by `;`, and a final expression (the return value). No `return` keyword. A body with no bindings may instead be written `= expr` (as `as_percent` shows).
 - **Type annotations mandatory** on parameters and return type.
+- **Parameter defaults** -- a parameter may declare a default, `name : Type = expr`. A call may leave off trailing arguments when every parameter left off has a default, and each takes its default (subject to **Declaration order** below). A default sees module-level names (other functions, and structures as **Declaration order** below allows) but no parameter of the same `fn`, so `fn f(a : Real, b : Real = a)` is an unresolved-name error. The default's type must equal the parameter's declared type exactly: `x : Real = 1` is `FnParamDefaultTypeMismatch` (`E_FN_PARAM_DEFAULT_TYPE_MISMATCH`).
+- **Declaration order** -- a free `fn`'s body and its parameter defaults compile in source order, interleaved with the module's `structure def`s, so they may construct a same-module structure only if its `structure def` is declared above the `fn`. A body likewise may not read a member of any value (a parameter, a `let` binding or a call result) typed as a structure declared below. Either use is `StructureDeclaredAfterFunction`, and the fix is to move the `structure def` above the `fn`. A default that uses a same-module structure, directly or by leaving off another `fn`'s such default, exists only from its `fn`'s place in that order, so only a free function or a structure declared below the `fn` may leave that argument off; a structure declared above the `fn` must pass it explicitly (`FnDefaultNotYetAvailable`). A default that uses a same-module structure in neither way is not affected and may be left off from any site. **Known limitation (#9942).** A `field def`, a trait-static `fn` and an ambient `default` declaration must pass such an argument too, wherever they sit.
 - **Can be `pub`** for cross-module reuse.
 - **Supports type parameters:** `fn gap<Q: Dimension>(a : Point3<Q>, b : Point3<Q>) -> Scalar<Q> { ... }`
 - **`@optimized` hook available** for built-in fast paths.
@@ -1264,11 +1266,16 @@ structure def Fixture {
 | `Real` (dimensionless scalar) | `Int` | legal |
 | dimensioned scalar, e.g. `Length` | a quantity of the same dimension (`5mm`) | legal |
 | dimensioned scalar | a bare `Int`/`Real`, or a quantity of another dimension | illegal; the message adds a hint such as "pass a dimensioned Length literal such as `1m`" |
-| `VectorN<Q>` | a vector of arity `N`, or a rank-1 tensor | legal. A dimensionless vector is accepted at any `Q` (`vec3(1, 2, 3)` at `Vector3<Length>`); a dimensioned vector must match `Q` (`vec3(1kg, 2kg, 3kg)` at `Vector3<Length>` is illegal) |
+| `VectorN<Q>` | a vector of arity `N`, or a rank-1 tensor | legal when its quantity matches `Q`: `vec3(1kg, 2kg, 3kg)` at `Vector3<Length>` is illegal. A dimensionless vector (`vec3(0, 1, 0)`, `vec3(0.0, 1.0, 0.0)`) is legal only at `Q = Dimensionless` / `Real`; at `Vector3<Length>` it is illegal: write dimensioned components (`vec3(0mm, 1mm, 0mm)`) for a position or displacement, or declare a `Direction` field and pass `dir(x, y, z)` |
 | `VectorN<Q>` | another arity, or a non-vector | illegal |
 | `PointN<Q>` | a point | same arity and quantity rule as `VectorN<Q>`: a `point2(...)` at `Point3<Length>` is illegal |
-| `Matrix<M, N, Q>` / `Tensor<R, N, Q>` | a matrix, a tensor, a vector, a scalar, or a numeric nested list literal (`[[1, 0], [0, 1]]`) | legal; element counts are not checked |
-| `Field<D, C>` | a field value or a lambda | legal; anything else is illegal |
+| `PointN<Q>` | another arity, a scalar (a bare number, a quantity of any dimension, or a dimension-generic `Scalar<Q>`, including a scalar-returning call), or any other non-point | illegal: `5`, `3mm` and `5kg` at `Point3<Length>` are illegal |
+| `Matrix<M, N, Q>` / `Tensor<R, N, Q>` | a matrix, a tensor or a vector | legal when, for a rank-2 pair, the rows and columns agree. A `Matrix<M, N, Q>` argument keeps M rows and N columns, and `transpose` of it is `Matrix<N, M, Q>`. A rank-2 tensor argument records only one dimension N, and not its orientation: `matrix(…)` records its column count, and `transpose` keeps it as the row count. So N must equal the parameter's row count or its column count (`Tensor<2, N, Q>` is N×N), and the other dimension is not checked (see Known limitations). The argument's quantity must then match `Q` as for `VectorN<Q>`: `matrix([[1mm, 0mm], [0mm, 1mm]])` at `Matrix<3, 3, Length>` is illegal (2 columns), and `matrix([[1.0, 0.0], [0.0, 1.0]])` at `Matrix<2, 2, Length>` is illegal (quantity) |
+| `Matrix<M, N, Q>` / `Tensor<R, N, Q>` | a list: a nested list literal (`[[1, 0], [0, 1]]`) or any other `List`-typed value | illegal. Write `matrix([[…]])`, or `diag([…])` for a diagonal, with entries in the parameter's quantity: `diag([1kg*m^2/rad^2, 1kg*m^2/rad^2, 1kg*m^2/rad^2])` at `Matrix<3, 3, MomentOfInertia>` |
+| `Matrix<M, N, Q>`, or `Tensor<R, N, Q>` with `R ≥ 1` | a scalar: a bare number, a quantity of any dimension, or a dimension-generic `Scalar<Q>` | illegal: a scalar is a rank-0 value. `5kg` at `Matrix<3, 3, MomentOfInertia>` and `5Pa` at `Tensor<2, 3, Pressure>` are illegal |
+| `Tensor<0, N, Q>` | a scalar | legal when its quantity matches `Q`, since a rank-0 tensor is a single scalar value (§3.3.1 "Tensor conversion"): `5m` at `Tensor<0, 3, Length>` is legal and `5kg` is illegal; a bare number is legal only at a dimensionless `Q`; a dimension-generic `Scalar<Q>` is legal, since its dimension is decided only at instantiation |
+| `Field<D, C>` | a field value or a one-parameter lambda | legal when its domain is legal at `D` and its codomain at `C`: a field declared `Length -> Real` at `Field<Point3<Length>, Real>` is illegal (see Known limitations) |
+| `Field<D, C>` | a value that is neither a field nor a lambda | illegal |
 | enum `E` | a value of `E` (generic arguments are not compared) | legal |
 | enum `E` | a value of another enum, or a non-enum | illegal |
 | `Selector` (kind-agnostic, §8.12) | a `FaceSelector`, `EdgeSelector`, `VertexSelector` or `BodySelector` | legal (one-way) |
@@ -1308,7 +1315,7 @@ structure def Assembly {
 
 | LSP code | Mnemonic | Raised when | Message shape |
 |---|---|---|---|
-| `ArgTypeMismatch` | `E_ARG_TYPE_MISMATCH` | a concrete type mismatch | `argument 'f' has type 'A' but param 'f' requires type 'B'`. A selector field reads `requires selector type 'B'`; a pose adds `; a coordinate pose is not a region target; select a face/edge/vertex instead`; a dimensioned scalar adds the literal hint; a `Vector3` at a `Direction` field adds `; write dir(x, y, z)`; a vector whose quantity alone disagrees reads `argument 'f' has quantity 'A' but param 'f' requires quantity 'B' (...)` |
+| `ArgTypeMismatch` | `E_ARG_TYPE_MISMATCH` | a concrete type mismatch | `argument 'f' has type 'A' but param 'f' requires type 'B'`. A selector field reads `requires selector type 'B'`; a pose adds `; a coordinate pose is not a region target; select a face/edge/vertex instead`; a dimensioned scalar adds the literal hint; a `Vector3` at a `Direction` field adds `; write dir(x, y, z)`; a nested list at a `Matrix` or rank-2 `Tensor` field adds `; write matrix([[...], ...])`; a vector whose quantity alone disagrees, or a scalar at a `Tensor<0, N, Q>` field whose quantity disagrees, reads `argument 'f' has quantity 'A' but param 'f' requires quantity 'B' (...)`; at a `Tensor<0, N, Q>` field with a dimensioned `Q` it adds the literal hint |
 | `SelectorKindMismatch` | `E_SELECTOR_KIND_MISMATCH` | a wrong-kind selector | `argument 'f' has selector kind 'EdgeSelector' but param 'f' requires selector kind 'FaceSelector'` |
 | `TypeNotConformingToTrait` | — | trait non-conformance, or a collection-shape mismatch | `type 'X' does not conform to trait 'Tr' required by param 'f'`, or `type 'X' does not match wrapper shape required by param 'f' (expected 'List<T>')` |
 | `TypeNotConformingToStructureRef` | — | a structure-typed field given another type | `argument 'f' has type 'A' but param 'f' requires structure type 'S'` |
@@ -1323,7 +1330,9 @@ structure def Assembly {
 - **Known limitation (#7956).** A single selector given to a `List<Geometry>` field is rejected at construction sites, though the same argument to a `fn` parameter is accepted. At a `fn` parameter the selector resolves to the geometry it selects wherever the call is evaluated against realized geometry (§3.3.3); with no realization the parameter holds the selector itself.
 - **Known limitation (#7958).** These field types are not yet checked and accept any argument: `Transform3`, `Orientation`, `Complex`, `Range`, `BoundingBox`, function types, and generic structure types.
 - **Known limitation (#8101).** A `Geometry`-typed field accepts any argument, though a `Geometry` parameter default is checked.
-- **Known limitation (#8121).** A scalar argument at a `Point` field (a bare number, a quantity of any dimension, or a scalar-returning call) is not rejected.
+- **Known limitation (#11326).** A lambda's unannotated parameter is typed `Real` whatever field it fills, so at a `Field<D, C>` field a field value or lambda whose domain is `Real` is not checked.
+- **Known limitation (#11369).** At a `Matrix` or `Tensor` field, `matrix(…)` records only its column count, so a `matrix(…)` argument's row count is not checked: a 2×3 `matrix(…)` at `Matrix<3, 3, Q>` is accepted. Nor is its orientation: a 2×3 `matrix(…)` at `Matrix<3, 2, Q>` is accepted. Nor is rank: a vector or a rank-1 tensor is accepted at a `Matrix` field, and a matrix at a `Tensor` field of another rank, when the quantity matches.
+- **Known limitation (#11341).** At a `Field<D, C>` field, a lambda with no parameters or with more than one is not checked. Nor is a domain or codomain that is a trait type or an `Option`, or a `List`, `Set` or `Map` given the same kind of collection: a field value of type `Field<Point3<Length>, List<Mass>>` at `Field<Point3<Length>, List<Length>>` is accepted.
 - **Known limitation (#8100).** Constructors inside associated-function bodies (structure-body and trait default `fn`s) are not checked.
 - **Known limitation (#7874).** Omitting a field that has no default is not diagnosed; the field is simply absent.
 - **Known limitation (#6946).** In the `sub x = T(...)` form, neither an unknown named field nor a named argument supplied twice is diagnosed. The block form `sub x : T { ... }` reports the unknown field and warns on the repeated assignment.
@@ -2001,7 +2010,7 @@ All name resolution is lexical. A name reference resolves to the lexically enclo
 
 ### 8.2 Order-Independence
 
-All declarations within a body are mutually visible regardless of textual order. A constraint may reference a parameter declared below it. The language is declarative. Import statements are conventionally placed at the top but need not precede the declarations that use them.
+All declarations within a body are mutually visible regardless of textual order. A constraint may reference a parameter declared below it. The language is declarative. Import statements are conventionally placed at the top but need not precede the declarations that use them. Two source-order rules apply to a free `fn`, and §4.3 **Declaration order** states both: its body and parameter defaults may not construct, or read a member of, a same-module `structure def` declared below the `fn` (`StructureDeclaredAfterFunction`), and a structure declared above the `fn` must pass any of the `fn`'s defaults that use a same-module structure (`FnDefaultNotYetAvailable`).
 
 ### 8.3 Downward Visibility
 
@@ -2996,7 +3005,7 @@ fn_decl         ::= 'pub'? 'fn' IDENT type_params? '(' fn_params? ')' '->' type_
                      fn_body
 
 fn_params       ::= fn_param (',' fn_param)*
-fn_param        ::= IDENT ':' type_expr
+fn_param        ::= IDENT ':' type_expr ('=' expr)?
 
 fn_body         ::= '{' fn_let_decl* expr '}' | '=' expr
 fn_let_decl     ::= 'let' IDENT (':' type_expr)? '=' expr ';'
@@ -3038,13 +3047,14 @@ unit_decl       ::= 'unit' IDENT ':' type_expr ('=' expr)? ('offset' expr)? ('sc
 (* === Type expressions === *)
 type_params     ::= '<' type_param (',' type_param)* '>'
 type_param      ::= TYPE_IDENT (':' trait_bound)? ('=' type_expr)?
-                   | IDENT ':' kind ('=' expr)?
+                   (* A kind bound (§3.9) is an ordinary bound, written `N: Nat`
+                      or `Q: Dimension`; there is no separate kind production. The
+                      compiler gives `Dimension` its kind meaning on function type
+                      parameters (§3.9.1). *)
 
 trait_bound     ::= trait_ref ('+' trait_ref)*
 trait_list      ::= ':' trait_ref ('+' trait_ref)*
 trait_ref       ::= type_expr
-
-kind            ::= 'Nat' | 'Dimension'
 
 type_expr       ::= TYPE_IDENT type_args?
                    | type_expr '*' type_expr
@@ -3079,7 +3089,15 @@ where_guard     ::= 'where' expr                         (* per-declaration guar
 param_decl      ::= 'param' IDENT ':' type_expr ('=' expr)? where_guard?
 port_decl       ::= 'port' IDENT ':' dir? type_expr ('{' member* '}')? where_guard?
 sub_decl        ::= 'aux'? 'sub' IDENT ':' type_expr where_guard? ('{' member* '}')? ('at' expr)?
+                  | 'aux'? 'sub' IDENT '=' sub_constructor where_guard? ('at' expr)?   (* constructor form, §4.9 *)
                   | 'aux'? 'sub' IDENT '=' sub_derivation derived_body ('at' expr)?   (* v0.6 derived sub *)
+
+(* The constructor form takes named arguments only (`T(field: v)`, §4.9):
+   positional arguments are a parse error here, unlike the general call
+   'args' below. *)
+sub_constructor ::= (IDENT '.')? TYPE_IDENT type_args? '(' named_args? ')'
+named_args      ::= named_arg (',' named_arg)* ','?
+named_arg       ::= IDENT ':' expr
 
 (* The derived alternative's 'at' tail is deliberate: an explicit 'at' on a
    derived sub PARSES, and is rejected at COMPILE time as

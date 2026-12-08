@@ -203,11 +203,11 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
+    use reify_compute_contract::{ElementId, FeaDetail};
     use reify_core::{Diagnostic, Severity};
     use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     use super::{LoadCaseParts, LoadCaseSweep, run_load_cases};
-    use crate::compute_targets::fea_diagnostics::{ElementId, FeaDiagnosticDetail};
     use crate::{
         CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
     };
@@ -227,7 +227,9 @@ mod tests {
                 new_warm_state: None,
                 cost_per_byte: None,
                 diagnostics: vec![Diagnostic::warning(format!("case {n}"))],
-                structured_detail: vec![problem(*n as usize)],
+                structured_detail: vec![problem(
+                    u32::try_from(*n).expect("stub load cases are small non-negative ints"),
+                )],
             },
             _ => ComputeOutcome::Failed {
                 diagnostics: vec![Diagnostic::error("stub failure")],
@@ -242,8 +244,8 @@ mod tests {
         solve_case: stub_solve_case,
     };
 
-    fn problem(id: usize) -> StructuredComputeDetail {
-        StructuredComputeDetail::Fea(FeaDiagnosticDetail::ProblemElements {
+    fn problem(id: u32) -> StructuredComputeDetail {
+        StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
             ids: vec![ElementId(id)],
         })
     }

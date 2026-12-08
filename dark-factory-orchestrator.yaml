@@ -231,7 +231,8 @@ verify_command_timeout_secs: 7200
 # by 10800 minus the others — an earlier revision of this comment claimed a
 # 300s margin and was wrong on both the model and the arithmetic.
 #
-# What tests/infra/test_occt_flock_gate.sh T10 guards is accordingly NOT a
+# What the merge outer-wall check in tests/infra/test_verify_role_policy.py
+# (formerly test_occt_flock_gate.sh T10) guards is accordingly NOT a
 # worst case but a NECESSARY-CONDITION lower bound over a deliberately chosen
 # SUBSET: the two terminal nextest passes, debug(3600s) + release(5400s) =
 # 9000s <= 10800s. Rationale for that subset: those two passes run back-to-back
@@ -968,14 +969,14 @@ psi_admission:            # PRD dark_factory plans/load-throttle-harmonisation-p
   # cpu_some_avg10 and own_cpu_some_avg10 deliberately absent: off (D1, D2)
 
 # ── Lever C (multi-host post-merge verify) — ENABLED 2026-06-10 ───────────────
-# leo-laptop is a second verify host. Parity-proven 5/5 (dark-factory
+# A second (laptop) verify host is in use. Parity-proven 5/5 (dark-factory
 # docs/verdict-parity-report.md, 2026-06-10); the operator enable path landed via
-# df task 1716 (merge 26894cceec). Schema RECONCILED to the landed
-# VerifyRunnerConfig + verify_drift_check_every_n_lands — the staged proposal's
-# `drift_check_every_n_lands` key would have been silently dropped (extra='ignore').
-# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation +
-# leo-laptop). Fail-safe: an unreachable laptop falls back to local, never stalls.
-# Remote verify hosts come from the private roster file (dark-factory SETUP.md §12), not from this file.
+# df task 1716 (merge 26894cceec).
+# Since 2026-11-28 (dark_factory gate 11738) this file declares no `verify_runners`
+# block: the remote verify host comes from a private roster file outside the repo
+# (dark-factory SETUP.md §12), and only the policy keys below live here.
+# K = 1 + enabled runners = 2 (LocalRunner trust-anchor on the workstation + the
+# remote host). Fail-safe: an unreachable remote host falls back to local, never stalls.
 # verify_host_policy: prefer_remote — 2026-09-30 (task 7269; dark_factory 5097).
 # Take the laptop first when it is free, fall back to local otherwise (the queue never
 # stalls). Measured 2026-09-03: the laptop runs verifies ~2.5x faster (p50 17.4 vs 43.4
@@ -1058,26 +1059,20 @@ merge_verify_breadth: "full"
 # Restart-only (not in RELOADABLE_FIELDS); live from the next orchestrator restart.
 main_tip_sweep_cold_interval_secs: 315360000
 
-# Requeue cap: 10, up from dark-factory's default of 3 (Leo, 2026-12-02, reify
-# esc-10648-7). The cap of 3 is not remembered catching anything useful; it blocked
-# θ₂ #10648 after three plan lock-conflict requeues. Dark-factory task 12412 makes 10
-# the shipped default. Remove this override once that task lands.
-requeue_cap: 10
-
-# Pre-merge rebase-and-reverify: run it ONCE and never repeat it (Leo, 2026-09-06,
-# applied to reify after the same ruling on dark-factory). workflow.py's merge
-# phase rebases the task branch onto main and runs a full task-role scoped
-# verify (admission-gated) BEFORE submitting to the merge queue; the stock loop
-# repeats that whole cycle up to max_pre_merge_retries times whenever main moved
-# during the verify. MEASURED on the shared workstation 2026-09-06: the
-# "main moved during pre-merge rebase, retrying" line fired 29 times in one day
-# for dark-factory alone, each retry a 40-90 min verify under load. With 1 the
-# loop runs one rebase+verify; if main moved meanwhile the task submits anyway
-# with pre_rebased=False and the merge queue's own rebase + post-merge verify
-# (which happens regardless) is the one that lands it. NOT in RELOADABLE_FIELDS
-# -- takes effect at the next orchestrator restart. Follow-up lever (dark_factory
-# task 5098, the dispatch/speculation policy PRD): whether the pre-merge verify
-# should run at all when the queue re-verifies on landing.
+# Pre-merge rebase: attempt it ONCE and never repeat it (Leo, 2026-09-06, applied to
+# reify after the same ruling on dark-factory). workflow.py's _rebase_before_enqueue
+# rebases the task branch onto main (rebase_onto_main) BEFORE submitting to the merge
+# queue, and no task-role verify runs there: dark_factory:6580 (Leo, 2026-10-09) retired
+# the advisory post-rebase verify, whose verdict had had no reader since dark_factory:1724. It
+# survives only as the pre_merge_reverify rollback switch (default false, left unset
+# here). The merge queue's own rebase + post-merge verify is the sole verify that lands
+# a task. max_pre_merge_retries still bounds the rebase attempts: the stock loop repeats
+# the rebase whenever main moved while it ran. MEASURED on the shared workstation
+# 2026-09-06, when each attempt also carried a 40-90 min verify under load, the "main
+# moved during pre-merge rebase, retrying" line fired 29 times in one day for
+# dark-factory alone. With 1 the loop makes one attempt; if main moved meanwhile the task
+# submits anyway with pre_rebased=False and the merge queue rebases it. NOT in
+# RELOADABLE_FIELDS -- takes effect at the next orchestrator restart.
 max_pre_merge_retries: 1
 #
 # No `sccache:` shared-backend block: each verify host's own sccache.service serves a
@@ -1549,3 +1544,27 @@ ptodo_liveness_sweep_enabled: true
 
 merge_deep:
   chain_cap: 6
+
+# SHADOW EVAL CONCURRENCY (Leo, 2026-11-01, reify task 9676; dark-factory PRD
+# plans/live-shadow-eval-prd.md decision 7; twin of dark_factory task 8120). Two cells at
+# once. Only max_concurrent is set here: `enabled` stays at its default (off) because
+# enabling is dark-factory gate 5393's ruling.
+# Why 2: a shadow cell's config is a model_copy of the project config, so
+# verify_admission_enabled and verify_admission_slots_dir are inherited unchanged and
+# cells verify with role='task' on the same admission semaphore as production task
+# verifies. Reify's task legs now run remote (verify_task_host_policy: remote_all, above),
+# so the workstation semaphore frees more often and can absorb more verifies.
+# FINDING (dark_factory 8120, 2026-11-19): shadow cell verifies are local-only, so every
+# extra cell lands on the workstation's task slots. Do not raise above 2 without remote
+# cell verifies. The code-level evidence and whether a shadow runner is wired yet live in
+# the `shadow_eval:` block of dark-factory's own dark-factory-orchestrator.yaml; do not
+# restate them here.
+# verify_admission_task_slots is deliberately untouched by this task.
+# Rollback: one reload_config with max_concurrent back at 1 (or delete this block).
+# Green tier; apply with reload_config and read the shadow_eval.max_concurrent disposition.
+shadow_eval:
+  max_concurrent: 2
+
+# Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
+# for all projects. Restart-tier: takes effect at this orchestrator's next restart.
+main_tip_sweep_enabled: false

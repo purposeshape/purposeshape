@@ -1,5 +1,19 @@
-use super::*;
 use std::collections::{HashMap, HashSet};
+
+use reify_core::{
+    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type,
+    ValueCellId,
+};
+use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
+
+use crate::entity::trait_satisfies;
+use crate::expr::{compile_expr, extract_auto_free};
+use crate::port_path::PortPath;
+use crate::scope::CompilationScope;
+use crate::types::{
+    CompiledConnection, CompiledConstraint, CompiledPort, CompiledTrait, GuardState,
+    SubComponentDecl, ValueCellDecl, ValueCellKind, Visibility,
+};
 
 /// The flat port name of a connect endpoint outside any `forall` binding.
 pub(crate) fn resolve_port_name(expr: &reify_ast::Expr) -> Option<String> {
@@ -104,9 +118,11 @@ pub(crate) fn is_forward_compatible(
 /// **connector type is forward-declared** (parent structure compiled before
 /// the connector's structure).
 ///
-/// During `compile_connection`, `ctx.scope.template_registry` only contains
-/// structures compiled so far — `phase_entities` walks declarations in source
-/// order and populates the registry incrementally. When the connector type is
+/// During `compile_connection`, `ctx.scope.template_registry` holds the
+/// prelude ctor view overlaid with only the local templates declared above (via
+/// `name_env::overlay_local_templates`): the local templates of every kind
+/// compiled so far. `phase_entities` walks declarations in source order, so a connector
+/// type declared later is not there yet. When the connector type is
 /// forward-declared, the lookup returns `None` — but this is NOT a "no such
 /// param" error: the connector structure may well have that param once
 /// compiled. Deferring via this struct lets the post-pass
@@ -142,8 +158,14 @@ pub(crate) struct ConnectAccumulator<'a> {
     pub(crate) connections: &'a mut Vec<CompiledConnection>,
     pub(crate) sub_components: &'a mut Vec<SubComponentDecl>,
     pub(crate) connector_index: &'a mut u32,
-    /// Sink for scoped `Auto` value cells emitted when a connect param is `auto`/`auto(free)`.
-    /// Unused by `compile_connection` until task ε wires the connect-param producer (step-6).
+    /// The parent structure's value cells. For each connect param bound to
+    /// `auto`/`auto(free)` whose connector type is already in the template
+    /// registry and declares that param, `compile_connection` pushes one scoped
+    /// `ValueCellKind::Auto { free }` cell with id
+    /// `ValueCellId("<entity>.__connector_N", "<param>")` (a duplicate param warns
+    /// and the first assignment wins; a param the connector type does not declare
+    /// is an error and pushes nothing). A forward-declared connector type goes to
+    /// `pending_connect_auto_params` instead.
     pub(crate) value_cells: &'a mut Vec<ValueCellDecl>,
     /// Sink for deferred connect-param `auto` registrations raised when the
     /// connector type is forward-declared. Drained by the post-pass
@@ -768,19 +790,23 @@ pub(crate) fn compile_connection(
         // look up the param's declared type from the connector template's value_cells
         // and push a scoped ValueCellDecl into the parent's value_cells under
         // `ValueCellId("<entity>.__connector_N", "<param>")`.
-        // The 3806/γ generic eval precedence guards (graph.rs ~429, unfold.rs ~308)
+        // The 3806/γ generic eval precedence guards (reify-eval's
+        // `InsertPolicy::KeepExisting` in `graph/cell_contributions.rs`, and the
+        // `DeterminacyState::Auto` skip in `unfold::elaborate_child_params_only`)
         // fire for ANY parent-owned scoped Auto cell, so no eval changes are needed.
         //
-        // Duplicate-id guard (amend, task 3810): mirrors the sub paren-form Case-3
-        // guard at entity.rs (~2145) and the body-form spec_param_overrides guard
-        // (entity.rs ~2249): if the same param appears twice in the connect block
+        // Duplicate-id guard (amend, task 3810): mirrors the duplicate-auto guards
+        // of the sub paren-form auto-args loop and the body-form
+        // `spec_param_overrides` loop in `entity::compile_entity`: if the same
+        // param appears twice in the connect block
         // (e.g. `gain = auto\n gain = auto`), emit a warning and first-wins.
         for (param_name, param_expr) in params {
             let Some(free) = extract_auto_free(param_expr) else {
                 continue;
             };
-            // Three-case lookup (task 4903), mirroring the sub paren-form auto
-            // args lookup in entity.rs (~2726-2790):
+            // Three-case lookup (task 4903), mirroring the sub paren-form
+            // auto-args lookup in `entity::compile_entity`, which defers its
+            // Case 1 through `PendingSubOverrideAuto`:
             //
             // Case 1 — connector type not yet in the (incremental)
             //   template_registry: forward-declared. Defer to the post-pass
@@ -903,42 +929,9 @@ pub(crate) fn compile_connection(
         port_mappings.to_vec()
     };
 
-    // Generate frame constraint when both sides use ad-hoc selectors.
-    // Each side's ad-hoc expression compiles to a Frame(3); the constraint
-    // records the pair so the evaluator can align them.
     let frame_constraint =
         if is_ad_hoc_selector(input.left_expr) && is_ad_hoc_selector(input.right_expr) {
-            let left_frame = compile_expr(
-                input.left_expr,
-                ctx.scope,
-                ctx.enum_defs,
-                ctx.functions,
-                diagnostics,
-            );
-            let right_frame = compile_expr(
-                input.right_expr,
-                ctx.scope,
-                ctx.enum_defs,
-                ctx.functions,
-                diagnostics,
-            );
-
-            // Frame alignment constraint: the two frames should coincide.
-            let frame_eq =
-                CompiledExpr::binop(reify_ir::BinOp::Eq, left_frame, right_frame, Type::Bool);
-
-            let fc_id = ConstraintNodeId::new(ctx.entity_name, *acc.constraint_index);
-            acc.constraints.push(CompiledConstraint {
-                id: fc_id.clone(),
-                label: Some(format!("frame_align_{}_{}", left_port, right_port)),
-                expr: frame_eq,
-                domain: None,
-                optimized_target: None,
-                span,
-                arg_bindings: Vec::new(),
-            });
-            *acc.constraint_index += 1;
-            Some(fc_id)
+            compile_frame_alignment(ctx, input, &left_port, &right_port, diagnostics, acc)
         } else {
             None
         };
@@ -953,4 +946,63 @@ pub(crate) fn compile_connection(
         frame_constraint,
         span,
     });
+}
+
+/// The frame alignment of a connect with ad-hoc selectors on both sides: each
+/// selector compiles to a Frame(3), and the constraint asks that they coincide.
+/// An alignment [`StructuralReason::prove`] shows can never be verified is
+/// refused with `E_CONSTRAINT_INERT` instead of generated.
+fn compile_frame_alignment(
+    ctx: &ConnectContext,
+    input: &ConnectInput,
+    left_port: &str,
+    right_port: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    acc: &mut ConnectAccumulator,
+) -> Option<ConstraintNodeId> {
+    let left_frame = compile_expr(
+        input.left_expr,
+        ctx.scope,
+        ctx.enum_defs,
+        ctx.functions,
+        diagnostics,
+    );
+    let right_frame = compile_expr(
+        input.right_expr,
+        ctx.scope,
+        ctx.enum_defs,
+        ctx.functions,
+        diagnostics,
+    );
+    let frame_eq = CompiledExpr::binop(reify_ir::BinOp::Eq, left_frame, right_frame, Type::Bool);
+    let label = format!("frame_align_{left_port}_{right_port}");
+
+    if let Some(reason) = StructuralReason::prove(&frame_eq) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "E_CONSTRAINT_INERT: the frame alignment `{label}` this connect would generate \
+                 can never be verified, so it is not generated: {reason}; write the connect \
+                 without its @face/@edge selectors"
+            ))
+            .with_code(DiagnosticCode::ConstraintInert)
+            .with_label(DiagnosticLabel::new(
+                input.span,
+                "this frame alignment can never be verified",
+            )),
+        );
+        return None;
+    }
+
+    let fc_id = ConstraintNodeId::new(ctx.entity_name, *acc.constraint_index);
+    acc.constraints.push(CompiledConstraint {
+        id: fc_id.clone(),
+        label: Some(label),
+        expr: frame_eq,
+        domain: None,
+        optimized_target: None,
+        span: input.span,
+        arg_bindings: Vec::new(),
+    });
+    *acc.constraint_index += 1;
+    Some(fc_id)
 }

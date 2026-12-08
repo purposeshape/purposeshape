@@ -2,7 +2,7 @@
 //! the family split out of `harness_cli` by task #7365.
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline ratchet): see
-//! `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1/C2 — kept there, not restated here.
 //! `harness_cli` measured 17954 lines (190 root + 17452 across 83 module files + 312
 //! external) against CAP_LINES = 20000, i.e. 46 lines under the 90% warn line and crossing

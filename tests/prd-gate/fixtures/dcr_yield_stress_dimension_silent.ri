@@ -28,9 +28,8 @@ import std.materials.fea
 //     where Scalar[kg·m^-1·s^-2] is declared (the walk sees through the
 //     Option).
 //   CHOKEPOINT: compile-time struct-ctor field conformance. This exit 1 is NOT
-//   β's signal. Machine pin: the gate-resident
-//   `ctor_conformance_corpus_residual_entries_are_all_live` (reify-compiler,
-//   harness_ctor_conformance_survey/disposition.rs).
+//   β's signal. Machine pin: the per-site `check`
+//   probes named in PERMANENT COMPILE-TIME REJECTION FIXTURE below.
 //   The whole file fails to compile, so the positive half (`correct` / `j_ok`)
 //   is no longer evaluated here either.
 //   How β (#6941) reads B5 instead: docs/notes/ctor-conformance-flip-leaf-signals.md.
@@ -42,6 +41,22 @@ import std.materials.fea
 // WITHOUT adding Option-unwrapping would regress every `yield_stress` read to a
 // rejection, because `scalar_si`/`material_field_si` deliberately recurse into
 // `Option(Some(_))` (documented at common.rs:117-125).
+//
+// PERMANENT COMPILE-TIME REJECTION FIXTURE (reclassified by #8008, 2026-12):
+//   This file is now a permanent negative test. The `wrong` binding's ctor
+//   ArgTypeMismatch (yield_stress)
+//   is an IntendedRejection entry in CTOR_CONFORMANCE_REJECTION_FIXTURES
+//   (crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs),
+//   asserted per site by a `check` probe in
+//   tests/prd-gate/struct-ctor-conformance-probe-set.json, run by
+//   tests/infra/test_prd_gate_struct_ctor_conformance.sh.
+//   Do NOT dimension `wrong`: that turns the file into its positive twin
+//   and erases the defect it pins (rule 2 of
+//   docs/notes/ctor-conformance-flip-leaf-signals.md).
+//   The leaf's silent-unit RED is carried below the compiler by:
+//   * β, row B5:
+//       crates/reify-eval-fea-tests/tests/flexure_e2e.rs
+//         ::dimension_checked_readers::b5_a_length_yield_stress_is_refused_and_named
 
 structure def DcrYieldStressDimensionSilent {
     let wrong   = Steel_AISI_1045(yield_stress: some(310mm))

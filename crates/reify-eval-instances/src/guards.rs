@@ -43,13 +43,13 @@ pub(crate) enum GuardReading {
 /// guard's unit `Bool`. Each is an earlier stage's fault.
 pub(crate) fn reading(at: &Ref, k: u64, answered: Answered) -> GuardReading {
     match answered {
-        Answered::Value(reify_ir::Value::Bool(true)) => GuardReading::Holds,
-        Answered::Value(reify_ir::Value::Bool(false)) => GuardReading::DoesNotHold,
+        Answered::Value(reify_ir::Value::Bool(true), _) => GuardReading::Holds,
+        Answered::Value(reify_ir::Value::Bool(false), _) => GuardReading::DoesNotHold,
         Answered::Failed => GuardReading::Failed,
         Answered::Undefined(undefined) => GuardReading::Undetermined(undefined.class()),
         Answered::PresenceUndetermined(class) => GuardReading::Undetermined(class),
-        Answered::Value(reify_ir::Value::Undef) => GuardReading::Undetermined(Class::Other),
-        Answered::Value(other) => {
+        Answered::Value(reify_ir::Value::Undef, _) => GuardReading::Undetermined(Class::Other),
+        Answered::Value(other, _) => {
             panic!("the guard {k} at {at:?} is typed Bool, but it evaluated to {other:?}")
         }
         Answered::Absent => {
@@ -89,7 +89,10 @@ pub(crate) async fn hold<T: Value>(cx: &Cx, kind: KindId) -> Result<(), Produced
             GuardReading::Failed => return Err(core_seam::blocked_by(at)),
             GuardReading::Undetermined(class) => class,
         };
-        let undetermined = PresenceUndetermined { guard: at, class };
+        let undetermined = PresenceUndetermined {
+            undefined_at: at,
+            class,
+        };
         return Err(core_seam::presence_undetermined(kind, &undetermined));
     }
     Ok(())

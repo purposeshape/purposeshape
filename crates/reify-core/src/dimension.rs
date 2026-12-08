@@ -210,15 +210,35 @@ impl DimensionVector {
     pub const ABSORBED_DOSE: DimensionVector = DimensionVector::from_exps(&[(0, 2), (2, -2)]);
     /// Angular velocity: rad·s⁻¹
     pub const ANGULAR_VELOCITY: DimensionVector = DimensionVector::from_exps(&[(2, -1), (7, 1)]);
+    /// Angular acceleration: rad·s⁻²
+    ///
+    /// The rate of [`ANGULAR_VELOCITY`](Self::ANGULAR_VELOCITY): the vector
+    /// stdlib `Rate<AngularVelocity>` already composes, named here. Under the
+    /// rad⁻² [`MOMENT_OF_INERTIA`](Self::MOMENT_OF_INERTIA) it is τ/I, so
+    /// τ = I·α closes on [`TORQUE`](Self::TORQUE) (pinned by the identity tests
+    /// below). Angular momentum L = I·ω is deliberately left unnamed
+    /// (docs/prds/v0_6/angle-dimension-completion.md D3/§11, task #6182).
+    pub const ANGULAR_ACCELERATION: DimensionVector =
+        DimensionVector::from_exps(&[(2, -2), (7, 1)]);
     /// Dynamic viscosity: kg·m⁻¹·s⁻¹
     pub const DYNAMIC_VISCOSITY: DimensionVector =
         DimensionVector::from_exps(&[(0, -1), (1, 1), (2, -1)]);
-    /// Moment of inertia (mass-distribution): kg·m²
+    /// Moment of inertia (rotational inertia): kg·m²/rad² = kg·m²·rad⁻²
     ///
-    /// Dimensionally distinct from `ENERGY` (kg·m²·s⁻²) — pin the s-slot
-    /// distinction in tests to prevent silent collisions if either constant
-    /// is edited.
-    pub const MOMENT_OF_INERTIA: DimensionVector = DimensionVector::from_exps(&[(0, 2), (1, 1)]);
+    /// Two readings share the name. The mass second moment ∫ρr²dV, which a
+    /// geometry kernel integrates, is kg·m² and is deliberately NOT a named
+    /// dimension. The rotational inertia Reify names carries rad⁻²: Reify's
+    /// [`TORQUE`](Self::TORQUE) is N·m/rad and
+    /// [`ANGULAR_VELOCITY`](Self::ANGULAR_VELOCITY) is rad·s⁻¹, so ½·I·ω² =
+    /// Energy and τ = I·α = Torque close only at rad⁻² (pinned by the identity
+    /// tests below).
+    ///
+    /// Ruled by Leo 2026-07-30 (#5825), the same argument as
+    /// [`ROTATIONAL_STIFFNESS`](Self::ROTATIONAL_STIFFNESS) (#5799). The kernel
+    /// crossing from kg·m², and every site that applies it, is the "MOI kernel
+    /// seam" row of the crossing catalogue in docs/legibility/design-invariants.md.
+    pub const MOMENT_OF_INERTIA: DimensionVector =
+        DimensionVector::from_exps(&[(0, 2), (1, 1), (7, -2)]);
     /// Mass density: kg·m⁻³
     ///
     /// Named at the Rust level as `MASS_DENSITY` to disambiguate from the
@@ -745,6 +765,9 @@ pub static NAMED_DIMENSIONS: &[(DimensionVector, &str)] = &[
     // Stiffness alias precedent (task 3603 / GHR-α convention).
     (DimensionVector::IMPULSE, "Impulse"),
     (DimensionVector::IMPULSE, "Momentum"),
+    // Task #6182 / angle-dimension-completion δ. Sole holder of rad·s⁻², so the
+    // position is not load-bearing.
+    (DimensionVector::ANGULAR_ACCELERATION, "AngularAcceleration"),
 ];
 
 /// SI base-unit symbol for each slot of a [`DimensionVector`], in slot order.
@@ -1548,10 +1571,118 @@ mod tests {
     }
 
     #[test]
-    fn moment_of_inertia_has_kg_m_squared_exponents() {
+    fn moment_of_inertia_has_kg_m_squared_per_rad_squared_exponents() {
         let mi = DimensionVector::MOMENT_OF_INERTIA;
-        assert_eq!(mi, DimensionVector::from_exps(&[(0, 2), (1, 1)]));
+        assert_eq!(mi, DimensionVector::from_exps(&[(0, 2), (1, 1), (7, -2)]));
         assert_eq!(mi.canonical_name(), Some("MomentOfInertia"));
+    }
+
+    // ─── Task #5825 (ruled by Leo 2026-07-30): the moment-of-inertia
+    //     ARITHMETIC IDENTITIES ────────────────────────────────────────────────
+    //
+    // The #5799 argument applied to rotational inertia. The exponent test above
+    // echoes the constant; these identities close ONLY at rad⁻², so they are
+    // the executable statement of why rad⁻² is the correct answer.
+
+    /// E = ½·I·ω² — moment of inertia times an angular velocity SQUARED must be
+    /// ENERGY. The ½ is a pure number. Task #5825, ruled by Leo 2026-07-30.
+    #[test]
+    fn moment_of_inertia_closes_the_rotational_energy_identity() {
+        assert_eq!(
+            DimensionVector::MOMENT_OF_INERTIA.mul(&DimensionVector::ANGULAR_VELOCITY.pow(2)),
+            DimensionVector::ENERGY,
+            "E = ½·I·ω² must close: MomentOfInertia · AngularVelocity² should be Energy \
+             (kg·m²/rad² · rad²·s⁻² = J). Task #5825, ruled 2026-07-30."
+        );
+    }
+
+    /// τ = I·α — moment of inertia times an angular acceleration must be a
+    /// TORQUE (N·m/rad). Task #5825, ruled by Leo 2026-07-30.
+    #[test]
+    fn moment_of_inertia_closes_the_torque_identity() {
+        assert_eq!(
+            DimensionVector::MOMENT_OF_INERTIA.mul(&DimensionVector::ANGULAR_ACCELERATION),
+            DimensionVector::TORQUE,
+            "τ = I·α must close: MomentOfInertia · AngularAcceleration should be Torque \
+             (kg·m²/rad² · rad·s⁻² = N·m/rad). Task #5825, ruled 2026-07-30."
+        );
+    }
+
+    /// Both readings of "moment of inertia": the mass second moment ∫ρr²dV a
+    /// geometry kernel integrates is kg·m² (deliberately unnamed), and the
+    /// rotational inertia Reify names is that per rad². Task #5825, ruled by
+    /// Leo 2026-07-30.
+    #[test]
+    fn moment_of_inertia_is_the_mass_second_moment_per_radian_squared() {
+        let mass_second_moment = DimensionVector::MASS.mul(&DimensionVector::AREA);
+        assert_eq!(
+            DimensionVector::MOMENT_OF_INERTIA.mul(&DimensionVector::ANGLE.pow(2)),
+            mass_second_moment,
+            "I·rad² must be the mass second moment kg·m². Task #5825, ruled 2026-07-30."
+        );
+        assert_ne!(
+            DimensionVector::MOMENT_OF_INERTIA,
+            mass_second_moment,
+            "the named rotational inertia carries rad⁻² and must not collapse onto \
+             the kernel's kg·m². Task #5825, ruled 2026-07-30."
+        );
+    }
+
+    // ─── Task #6182 (angle-dimension-completion δ): ANGULAR_ACCELERATION ───────
+
+    #[test]
+    fn angular_acceleration_has_rad_per_s_squared_exponents() {
+        let alpha = DimensionVector::ANGULAR_ACCELERATION;
+        assert_eq!(alpha, DimensionVector::from_exps(&[(2, -2), (7, 1)]));
+        assert_eq!(alpha.canonical_name(), Some("AngularAcceleration"));
+    }
+
+    /// α = dω/dt — the vector stdlib `Rate<AngularVelocity>` composes, so such
+    /// values carry the name.
+    #[test]
+    fn angular_acceleration_is_the_rate_of_angular_velocity() {
+        assert_eq!(
+            DimensionVector::ANGULAR_ACCELERATION,
+            DimensionVector::ANGULAR_VELOCITY.div(&DimensionVector::TIME),
+            "α = dω/dt: AngularVelocity / Time should be AngularAcceleration (rad·s⁻²)"
+        );
+    }
+
+    /// α = τ/I — closes only under the rad⁻² MOMENT_OF_INERTIA (#5844).
+    #[test]
+    fn angular_acceleration_is_torque_per_moment_of_inertia() {
+        assert_eq!(
+            DimensionVector::TORQUE.div(&DimensionVector::MOMENT_OF_INERTIA),
+            DimensionVector::ANGULAR_ACCELERATION,
+            "α = τ/I: Torque / MomentOfInertia should be AngularAcceleration \
+             (N·m/rad ÷ kg·m²/rad² = rad·s⁻²)"
+        );
+    }
+
+    #[test]
+    fn angular_acceleration_is_distinct_from_linear_acceleration() {
+        // ACCELERATION is m·s⁻²; ANGULAR_ACCELERATION is rad·s⁻².
+        assert_ne!(
+            DimensionVector::ANGULAR_ACCELERATION,
+            DimensionVector::ACCELERATION
+        );
+    }
+
+    /// The name→dim direction `resolve_dimension_type` scans. Row position is
+    /// not asserted: no other named row shares rad·s⁻².
+    #[test]
+    fn angular_acceleration_name_resolves_via_forward_lookup() {
+        let rows: Vec<&DimensionVector> = super::NAMED_DIMENSIONS
+            .iter()
+            .filter(|(_, name)| *name == "AngularAcceleration")
+            .map(|(dim, _)| dim)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![&DimensionVector::ANGULAR_ACCELERATION],
+            "NAMED_DIMENSIONS should contain exactly one \"AngularAcceleration\" row, \
+             mapping to ANGULAR_ACCELERATION"
+        );
     }
 
     #[test]
@@ -1575,15 +1706,16 @@ mod tests {
 
     #[test]
     fn moment_of_inertia_is_distinct_from_energy() {
-        // ENERGY is kg·m²·s⁻²; MOMENT_OF_INERTIA is kg·m². The s-slot distinction
-        // is the whole reason MOMENT_OF_INERTIA needs its own constant.
+        // ENERGY is kg·m²·s⁻²; MOMENT_OF_INERTIA is kg·m²·rad⁻². The vectors
+        // differ in both the s and rad slots.
         assert_ne!(DimensionVector::MOMENT_OF_INERTIA, DimensionVector::ENERGY);
     }
 
     #[test]
     fn impulse_has_kg_m_per_s_exponents() {
         // Impulse = N·s = momentum = kg·m·s⁻¹. Mirrors the
-        // moment_of_inertia_has_kg_m_squared_exponents / mass_density_* shape.
+        // moment_of_inertia_has_kg_m_squared_per_rad_squared_exponents /
+        // mass_density_* shape.
         let imp = DimensionVector::IMPULSE;
         assert_eq!(imp, DimensionVector::from_exps(&[(0, 1), (1, 1), (2, -1)]));
         assert_eq!(imp.canonical_name(), Some("Impulse"));

@@ -12,6 +12,10 @@ pub enum MemberKind {
     /// A `param` or `let` whose value is geometry, which only a kernel makes.
     GeometryMember,
     Constraint,
+    /// `xs.count == n`: the source of the list collection `xs`'s count cell,
+    /// which gives no verdict. The lowering tells it from a constraint, since
+    /// that takes the definition's collections.
+    CountConstraint,
     /// `constraint Name(..)`, applying a `constraint def`.
     AppliedConstraintDefinition,
     /// `purpose Name(..)`, applying a purpose.
@@ -41,6 +45,20 @@ pub enum MemberKind {
     AssociatedFunction,
     /// A trait's `type` member.
     AssociatedType,
+}
+
+impl MemberKind {
+    /// Whether a member of this kind gives a verdict, and so is numbered
+    /// among an instance's constraints, `/constraint[k]`; a count constraint
+    /// gives its collection's count instead.
+    pub fn gives_verdict(self) -> bool {
+        matches!(
+            self,
+            MemberKind::Constraint
+                | MemberKind::AppliedConstraintDefinition
+                | MemberKind::ForallConstraint
+        )
+    }
 }
 
 /// The kind of the member `decl` writes. For a `param` or `let`,

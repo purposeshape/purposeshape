@@ -3,7 +3,7 @@
 //! Task #5278 (leaf EVAL-1).
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline ratchet):
-//! see `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! see `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1 — kept there, not restated here.
 //!
 //! Test ids change with the layout, though no `#[test]` fn is added or removed: the binary
@@ -21,8 +21,8 @@
 //! contract of the `EulerConvention` enum and the two orientation builtins it selects
 //! for. It is deliberately NOT folded into `harness_fea_solver_e2e` alongside the other
 //! eval-side consumer of those builtins (`kinematic_stdlib_smoke.rs`): that unit is
-//! within ~700 lines of the 20 kLOC C1 cap (tests/infra/test_harness_kloc_cap.sh), while
-//! this one has ample headroom.
+//! within ~700 lines of the 20 kLOC C1 cap (rule (a) of
+//! docs/contributor/harness-layout-contract.md), while this one has ample headroom.
 #[path = "harness_geometry/box_positional_axes_e2e.rs"]
 mod box_positional_axes_e2e;
 #[path = "harness_geometry/dimensionless_sub_pose_diagnostic_e2e.rs"]
@@ -31,6 +31,12 @@ mod dimensionless_sub_pose_diagnostic_e2e;
 mod direction_pattern_primitive_forms_e2e;
 #[path = "harness_geometry/direction_typing_boundary_e2e.rs"]
 mod direction_typing_boundary_e2e;
+#[path = "harness_geometry/edge_class_selector_eval.rs"]
+mod edge_class_selector_eval;
+#[path = "harness_geometry/edge_class_selectors.rs"]
+mod edge_class_selectors;
+#[path = "harness_geometry/edge_class_selectors_e2e.rs"]
+mod edge_class_selectors_e2e;
 #[path = "harness_geometry/empty_boolean_result_diagnostic_e2e.rs"]
 mod empty_boolean_result_diagnostic_e2e;
 #[path = "harness_geometry/euler_convention_surface.rs"]

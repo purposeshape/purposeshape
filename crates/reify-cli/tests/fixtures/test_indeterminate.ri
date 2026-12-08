@@ -1,5 +1,5 @@
 // CLI test fixture: one @test structure, Indeterminate via a run-dependent Undef.
-// Used by test_command_on_indeterminate_file_exits_success and
+// Used by test_command_on_indeterminate_file_exits_failure and
 // test_command_prints_the_reason_behind_an_indeterminate.
 
 @test structure TestUndefTolerance {

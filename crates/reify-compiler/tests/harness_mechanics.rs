@@ -12,13 +12,15 @@
 //! Layout contract C1 — stem-named modules, why the `#[path]` on every declaration
 //! below is mandatory rather than stylistic, the kLOC cap, the baseline ratchet, and
 //! the by-design test-id change (no `#[test]` fn added or removed, invariant I3):
-//! see `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, kept there, not
+//! see `docs/contributor/harness-layout-contract.md` (C1/C2), kept there, not
 //! restated here.
 //!
 //! Crate-local: this harness declares the shared `common` helper ONCE, because a
 //! per-member `mod common;` would load the same source repeatedly in one compile unit
-//! (`clippy::duplicate_mod`). Its one consumer, `flexure_dimension_types`, reaches it
-//! as `use crate::common[::…]` — so this unit's `external_lines` charge is that one
+//! (`clippy::duplicate_mod`). Its consumers, `flexure_dimension_types`,
+//! `moment_of_inertia_dimension_types` and `rotational_closure_dimension_types`,
+//! reach it as `use crate::common[::…]` — so this
+//! unit's `external_lines` charge is that one
 //! shared `tests/common/mod.rs`, expected rather than stray. The line count itself is
 //! computed by `harness_layout_unit_lines` (tests/infra/harness-layout-lib.sh) and
 //! deliberately not pinned here, where nothing would recompute it.
@@ -64,11 +66,17 @@ mod modal_direction_conformance;
 mod modal_mechanism_compile;
 #[path = "harness_mechanics/modal_options_validation_tests.rs"]
 mod modal_options_validation_tests;
+#[path = "harness_mechanics/moment_of_inertia_dimension_types.rs"]
+mod moment_of_inertia_dimension_types;
+#[path = "harness_mechanics/rotational_closure_dimension_types.rs"]
+mod rotational_closure_dimension_types;
 #[path = "harness_mechanics/tensegrity_stdlib_tests.rs"]
 mod tensegrity_stdlib_tests;
 #[path = "harness_mechanics/tots_optimal_ptp_example_tests.rs"]
 mod tots_optimal_ptp_example_tests;
 #[path = "harness_mechanics/trajectory_stdlib_compile.rs"]
 mod trajectory_stdlib_compile;
+#[path = "harness_mechanics/world_sentinel_typing_tests.rs"]
+mod world_sentinel_typing_tests;
 #[path = "harness_mechanics/zv_shaped_ramp_example_tests.rs"]
 mod zv_shaped_ramp_example_tests;

@@ -76,16 +76,17 @@ impl DependentCellReads {
 ///
 /// # Why this exists (task #5720)
 ///
-/// [`crate::decompose_into_components`] unions the auto params an objective
-/// references SYNTACTICALLY. The canonical joint-drive shape (task #5189 β) is
-/// an objective that reads a bare DERIVED cell and no auto at all, so that
-/// union step sees an empty set and two autos coupled only through the derived
-/// cell land in SEPARATE components. `SolverRegistry`'s decomposition prelude
-/// expands the objective's refs through this map before decomposing, so
-/// decomposition follows `dependent_cells` and the coupled autos are solved
-/// jointly. It also uses the map as the per-component fold filter: a component
-/// folds a cell only when it OWNS every auto that cell transitively reads,
-/// which is what makes a cross-component `Undef` fold structurally impossible.
+/// [`crate::decompose::decompose_into_components`] unions the auto params
+/// among the objective refs it is given. The canonical joint-drive shape (task
+/// #5189 β) is an objective that reads a bare DERIVED cell and no auto at all,
+/// so its SYNTACTIC refs give that union step an empty set, and two autos
+/// coupled only through the derived cell would land in SEPARATE components.
+/// `SolverRegistry`'s decomposition prelude expands the objective's refs
+/// through this map before decomposing, so decomposition follows
+/// `dependent_cells` and the coupled autos are solved jointly. It also uses the
+/// map as the per-component fold filter: a component folds a cell only when it
+/// OWNS every auto that cell transitively reads, which is what makes a
+/// cross-component `Undef` fold structurally impossible.
 ///
 /// # Why a reachability DFS, not a single forward pass
 ///
@@ -249,13 +250,21 @@ pub(crate) fn dependent_cell_auto_reads(
             autos: HashSet::new(),
             foldable: true,
         });
+        let reach = memo[i].take().unwrap_or_else(|| unfilled_memo_slot(i));
         // UNION across every occurrence of a duplicated id, matching the
         // all-occurrences child edges above; ANY unfoldable occurrence makes
         // the id unfoldable.
-        entry.autos.extend(memo[i].take().unwrap_or_default());
+        entry.autos.extend(reach);
         entry.foldable &= !incomplete[i];
     }
     DependentCellReads { cells }
+}
+
+/// Every memo slot is `Some` once the DFS outer loop has finished. A missing
+/// slot must stay noisy rather than degrade to "reads no autos": the fold
+/// filter would keep the cell and the bound guard would treat it as constant.
+fn unfilled_memo_slot(cell: usize) -> ! {
+    unreachable!("memo slot filled by the DFS: dependent cell {cell} has no memoised reach")
 }
 
 /// The exact transitive auto set of `start`, a cell the DFS left `incomplete`:
@@ -275,7 +284,10 @@ fn exact_reach(
     let mut stack = vec![start];
     while let Some(node) = stack.pop() {
         if !incomplete[node] {
-            reach.extend(memo[node].iter().flatten().cloned());
+            let memoised = memo[node]
+                .as_ref()
+                .unwrap_or_else(|| unfilled_memo_slot(node));
+            reach.extend(memoised.iter().cloned());
             continue;
         }
         reach.extend(direct_autos[node].iter().cloned());
@@ -375,7 +387,6 @@ mod tests {
         AutoParam {
             id: ValueCellId::new("P", name),
             param_type: Type::length(),
-            bounds: Some((0.0, 1.0)),
             free: true,
         }
     }

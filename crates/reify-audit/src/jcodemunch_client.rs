@@ -39,9 +39,9 @@
 //! by column name, letting each adapter read fields by name (mirroring
 //! `task_metadata_from_wire`'s `.get(field)` style).
 //!
-//! The two `get_layer_violations` variants return plain JSON payloads (not
-//! MUNCH). [`decode_tool_result`] routes between the two formats by inspecting
-//! the `#MUNCH/` prefix.
+//! A tool result whose text is not MUNCH is read as plain JSON, from
+//! `structuredContent` or `content[0].text`. [`decode_tool_result`] routes
+//! between the two formats by inspecting the `#MUNCH/` prefix.
 
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use crate::mcp_handshake::check_initialize_response;
 use crate::{
     ChangedSymbol, DeadSymbol, DeclSuppression, JCodemunchCallFailed, JCodemunchOps,
-    LayerViolation, SymbolReference, UntestedSymbol,
+    SymbolReference, UntestedSymbol,
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -537,9 +537,6 @@ fn u64_from_integral_f64(f: f64) -> Option<u64> {
 /// spec delivers it as a `Value::String`.
 ///
 /// The pair covers every numeric column the adapters treat as MANDATORY.
-/// `layer_violations_from_wire`'s `rule_index` keeps a bare `as_u64()`
-/// deliberately: it is OPTIONAL, so a string there degrades the synthesized
-/// `rule[..]` label instead of dropping the violation.
 fn row_f64(row: &Value, key: &str) -> Option<f64> {
     let v = row.get(key)?;
     v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
@@ -676,8 +673,11 @@ fn dead_symbols_from_wire(decoded: &Value) -> Vec<DeadSymbol> {
 
 /// Adapter: MUNCH-decoded value → `Vec<UntestedSymbol>`.
 ///
-/// Reads the `symbols` table; maps `symbol_id/name/file/confidence` by column
-/// name; derives `reached = (wire reason != "unreached")`.
+/// Reads the `symbols` table; maps `symbol_id/name/file/line/confidence` by
+/// column name; derives `reached = (wire reason != "unreached")`.
+///
+/// `line` is OPTIONAL and defaults to the `0` "not reported" sentinel, by the
+/// same rule and for the same reason as [`dead_symbols_from_wire`].
 fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
     let rows = match decoded.get("symbols").and_then(|v| v.as_array()) {
         Some(a) => a,
@@ -688,6 +688,7 @@ fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
             let symbol_id = row.get("symbol_id")?.as_str()?.to_string();
             let name = row.get("name")?.as_str()?.to_string();
             let file = row.get("file")?.as_str()?.to_string();
+            let line = row_u64(row, "line").unwrap_or(0) as usize;
             let confidence = row_f64(row, "confidence")?;
             let reason = row.get("reason").and_then(|r| r.as_str()).unwrap_or("");
             let reached = reason != "unreached";
@@ -695,6 +696,7 @@ fn untested_symbols_from_wire(decoded: &Value) -> Vec<UntestedSymbol> {
                 symbol_id,
                 name,
                 file,
+                line,
                 reached,
                 confidence,
             })
@@ -736,48 +738,6 @@ fn changed_symbols_from_wire(decoded: &Value) -> Vec<ChangedSymbol> {
                 file,
                 line,
                 suppression: None,
-            })
-        })
-        .collect()
-}
-
-/// Adapter: plain-JSON decoded value → `Vec<LayerViolation>`.
-///
-/// Reads the `violations` array; maps `from_file=from`, `to_file=to`;
-/// synthesizes `rule` from `rule_index + from_symbol + to_symbol`.
-/// Skips records where `allowed == true`.
-fn layer_violations_from_wire(decoded: &Value) -> Vec<LayerViolation> {
-    let violations = match decoded.get("violations").and_then(|v| v.as_array()) {
-        Some(a) => a,
-        None => return Vec::new(),
-    };
-    violations
-        .iter()
-        .filter_map(|v| {
-            let allowed = v.get("allowed").and_then(|a| a.as_bool()).unwrap_or(false);
-            if allowed {
-                return None;
-            }
-            let from_file = v.get("from")?.as_str()?.to_string();
-            let to_file = v.get("to")?.as_str()?.to_string();
-            let rule_index = v
-                .get("rule_index")
-                .and_then(|r| r.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default();
-            let from_symbol = v
-                .get("from_symbol")
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            let to_symbol = v
-                .get("to_symbol")
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            let rule = format!("rule[{rule_index}]: {from_symbol} → {to_symbol}");
-            Some(LayerViolation {
-                from_file,
-                to_file,
-                rule,
             })
         })
         .collect()
@@ -1645,17 +1605,6 @@ impl JCodemunchOps for RealJCodemunchOps {
         }
         Ok(symbols)
     }
-
-    fn get_layer_violations(&self) -> Result<Vec<LayerViolation>, JCodemunchCallFailed> {
-        let decoded = self.call_or_fail(
-            "get_layer_violations",
-            None,
-            json!({
-                "repo": self.repo,
-            }),
-        )?;
-        Ok(layer_violations_from_wire(&decoded))
-    }
 }
 
 // -----------------------------------------------------------------------
@@ -1879,8 +1828,10 @@ mod tests {
         assert_eq!(row0.symbol_id, "analysis/phase_a_match.py::blob#function");
         assert_eq!(row0.name, "blob");
         assert_eq!(row0.file, "analysis/phase_a_match.py");
+        assert_eq!(row0.line, 7, "the `line` column is decoded, not dropped");
         assert!((row0.confidence - 1.0).abs() < 1e-9);
         assert!(!row0.reached, "reached should be false (reason=unreached)");
+        assert_eq!(symbols[1].line, 149);
     }
 
     // ------------------------------------------------------------------
@@ -2114,6 +2065,34 @@ mod tests {
         );
     }
 
+    /// PUNTESTED's half of
+    /// [`dead_symbols_from_wire_keeps_a_symbol_whose_line_column_is_absent`]:
+    /// a wire without the `line` column costs the symbol its location, never
+    /// the symbol.
+    #[test]
+    fn untested_symbols_from_wire_keeps_a_symbol_whose_line_column_is_absent() {
+        let munch = concat!(
+            "#MUNCH/1 tool=get_untested_symbols enc=gen1\n",
+            "\n",
+            "x=1 __stypes= __tables=t:symbols:symbol_id|name|kind|file|confidence|reason:\
+             str|str|str|str|float|str\n",
+            "t,a.rs::widget#function,widget,function,a.rs,0.93,unreached\n",
+        );
+        let v = munch_decode(munch).expect("decode line-less symbols munch");
+        let symbols = untested_symbols_from_wire(&v);
+        assert_eq!(
+            symbols.len(),
+            1,
+            "an absent `line` column must not delete the untested symbol; got {symbols:?}"
+        );
+        assert_eq!(symbols[0].name, "widget");
+        assert_eq!(symbols[0].file, "a.rs");
+        assert_eq!(
+            symbols[0].line, 0,
+            "an unreported line decodes to the same 0 sentinel `DeadSymbol` uses"
+        );
+    }
+
     /// Companion to
     /// [`changed_symbols_from_wire_tolerates_a_string_encoded_line_under_a_typeless_spec`]
     /// for the FLOAT half of the same second-order defect. Both captured
@@ -2173,6 +2152,7 @@ mod tests {
         assert_eq!(symbols[0].symbol_id, "a.rs::widget#function");
         assert_eq!(symbols[0].name, "widget");
         assert_eq!(symbols[0].file, "a.rs");
+        assert_eq!(symbols[0].line, 99, "the int column must stay intact too");
         assert!(
             !symbols[0].reached,
             "reason \"unreached\" must derive reached == false"
@@ -2338,37 +2318,6 @@ mod tests {
             1,
             "diagnostic must stay one line regardless of the dropped count; got: {msg:?}"
         );
-    }
-
-    // ------------------------------------------------------------------
-    // step-11 / step-12: layer_violations_from_wire (both fixtures)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn layer_violations_from_wire_empty_fixture() {
-        let fixture = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/jcodemunch/get_layer_violations.json"
-        ));
-        // This fixture is plain JSON (not MUNCH), returned directly
-        let payload: Value = serde_json::from_str(fixture).expect("fixture is valid JSON");
-        let violations = layer_violations_from_wire(&payload);
-        assert_eq!(violations.len(), 0, "expected 0 violations");
-    }
-
-    #[test]
-    fn layer_violations_from_wire_populated_fixture() {
-        let fixture = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/jcodemunch/get_layer_violations_populated.json"
-        ));
-        let payload: Value = serde_json::from_str(fixture).expect("fixture is valid JSON");
-        let violations = layer_violations_from_wire(&payload);
-        assert_eq!(violations.len(), 1, "expected 1 violation");
-        let v = &violations[0];
-        assert_eq!(v.from_file, "crates/reify-cli");
-        assert_eq!(v.to_file, "crates/reify-kernel");
-        assert!(v.rule.contains('0'), "rule should contain rule_index 0");
     }
 
     // ------------------------------------------------------------------
@@ -3343,7 +3292,7 @@ mod tests {
     mod session_contract {
         use super::*;
 
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{self, BufRead, BufReader, Write};
         use std::net::{SocketAddr, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -3405,7 +3354,7 @@ mod tests {
                     Self::ToolsNotAnArray => json!({"tools": {"name": "not-an-array"}}),
                     Self::EntryWithoutName => json!({
                         "tools": [
-                            {"name": "get_layer_violations"},
+                            {"name": "get_dead_code_v2"},
                             {"description": "an entry with no name at all"},
                             {"name": "find_references"},
                         ],
@@ -3455,11 +3404,48 @@ mod tests {
             }
         }
 
+        /// How often a read blocked on a silent client wakes to re-check
+        /// the stop flag: a liveness tick, not a deadline.
+        const READ_POLL: Duration = Duration::from_millis(50);
+
+        /// The two error kinds std documents for an expired
+        /// `set_read_timeout`: `WouldBlock` on Unix, `TimedOut` on Windows.
+        const READ_TIMEOUT_TICKS: [io::ErrorKind; 2] =
+            [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+
+        fn is_read_timeout_tick(kind: io::ErrorKind) -> bool {
+            READ_TIMEOUT_TICKS.contains(&kind)
+        }
+
+        /// A read bounded by the stub's lifetime rather than a deadline:
+        /// each read-timeout tick is retried until `stop` is raised, so
+        /// teardown, never host load, ends a pending read.
+        struct StopBoundedRead<'a, R> {
+            inner: R,
+            stop: &'a AtomicBool,
+        }
+
+        impl<R: Read> Read for StopBoundedRead<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                loop {
+                    match self.inner.read(buf) {
+                        Err(e)
+                            if is_read_timeout_tick(e.kind())
+                                && !self.stop.load(Ordering::Relaxed) => {}
+                        other => return other,
+                    }
+                }
+            }
+        }
+
         /// Read one complete HTTP/1.1 request, returning its lowercased
         /// headers and parsed JSON body. Assumes `Content-Length` is
         /// present, which `ureq`'s `send_json` always sets.
-        fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
-            let mut reader = BufReader::new(stream.try_clone().ok()?);
+        fn read_request(stream: &TcpStream, stop: &AtomicBool) -> Option<Recorded> {
+            let mut reader = BufReader::new(StopBoundedRead {
+                inner: stream.try_clone().ok()?,
+                stop,
+            });
             // Request line: read and discard. The stub serves every path.
             let mut request_line = String::new();
             if reader.read_line(&mut request_line).ok()? == 0 {
@@ -3599,11 +3585,12 @@ mod tests {
                             continue;
                         }
                     };
-                    // Restore blocking semantics for BufReader, but bound
-                    // the read so a stalled peer can't wedge the join.
+                    // Blocking reads that poll `stop` every `READ_POLL` tick:
+                    // a slow client is waited for, and a stalled one cannot
+                    // wedge the join.
                     let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let recorded = match read_request(&mut stream) {
+                    let _ = stream.set_read_timeout(Some(READ_POLL));
+                    let recorded = match read_request(&stream, &stop_thread) {
                         Some(r) => r,
                         None => continue,
                     };
@@ -3755,6 +3742,140 @@ mod tests {
             }
         }
 
+        /// A reader that stays silent for its first `ticks` reads, each
+        /// reported as a `tick` error (what an expired read timeout looks
+        /// like), then yields `data`, then EOF.
+        struct SilentForTicks {
+            tick: io::ErrorKind,
+            ticks: usize,
+            data: &'static [u8],
+        }
+
+        impl Read for SilentForTicks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.ticks > 0 {
+                    self.ticks -= 1;
+                    return Err(self.tick.into());
+                }
+                let n = self.data.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+
+        /// A client that is slow to speak is waited for: while the stub
+        /// runs, a read-timeout tick is not the end of a pending read.
+        #[test]
+        fn a_pending_read_waits_out_silent_ticks_while_the_stub_runs() {
+            let stop = AtomicBool::new(false);
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 3,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
+
+                let mut received = Vec::new();
+                reader.read_to_end(&mut received).unwrap_or_else(|e| {
+                    panic!("{tick:?} ticks must be waited out while the stub runs: {e}")
+                });
+
+                assert_eq!(received, b"late request", "after {tick:?} ticks");
+            }
+        }
+
+        /// Teardown still ends a pending read: once the stub is stopped,
+        /// the first silent tick surfaces instead of being retried, so a
+        /// stalled peer cannot wedge `RecordingStub`'s `Drop`/join.
+        #[test]
+        fn a_pending_read_ends_at_the_first_silent_tick_once_the_stub_is_stopped() {
+            let stop = AtomicBool::new(true);
+            for tick in READ_TIMEOUT_TICKS {
+                let mut reader = StopBoundedRead {
+                    inner: SilentForTicks {
+                        tick,
+                        ticks: 1,
+                        data: b"late request",
+                    },
+                    stop: &stop,
+                };
+
+                let err = reader
+                    .read(&mut [0u8; 32])
+                    .expect_err("a stopped stub must not keep waiting, nor deliver data");
+
+                assert_eq!(err.kind(), tick);
+            }
+        }
+
+        /// How long the raw client below stays silent after connecting. It
+        /// spans many of the stub's read ticks, so a stub whose read is
+        /// bounded by a deadline shorter than this hangs up on the client.
+        const CLIENT_STALL: Duration = Duration::from_secs(1);
+
+        /// esc-8620-1: under heavy host load the client thread can be
+        /// descheduled between `connect()` and its first write. The stub
+        /// must wait for such a client and answer it; hanging up reaches
+        /// `ureq` as `Network Error: Unexpected EOF` where the status line
+        /// should be.
+        ///
+        /// A raw `TcpStream` stages the stall; `JcodemunchClient` cannot be
+        /// made to stall.
+        #[test]
+        fn a_client_that_stalls_between_connect_and_send_is_still_answered() {
+            let stub = RecordingStub::start();
+            let mut conn = TcpStream::connect(stub.addr).expect("connect to the recording stub");
+
+            conn.set_read_timeout(Some(CLIENT_STALL))
+                .expect("set the stall timeout");
+            let stalled = conn.read(&mut [0u8; 1]);
+            assert!(
+                matches!(&stalled, Err(e) if is_read_timeout_tick(e.kind())),
+                "the stub hung up (or sent unprompted) on a connected client \
+                 that had not yet sent its request; got {stalled:?}. `ureq` \
+                 reports this as `Network Error: Unexpected EOF` (esc-8620-1)",
+            );
+
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {},
+            })
+            .to_string();
+            let request = format!(
+                "POST /mcp HTTP/1.1\r\n\
+                 Host: {}\r\n\
+                 Content-Type: application/json\r\n\
+                 Content-Length: {}\r\n\
+                 \r\n\
+                 {body}",
+                stub.addr,
+                body.len(),
+            );
+            let written = conn.write_all(request.as_bytes());
+
+            // A hang guard at the production client's own patience, not a
+            // timing assertion. The stub replies `Connection: close`, so
+            // EOF ends the read.
+            conn.set_read_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+                .expect("set the hang guard");
+            let mut reply = String::new();
+            let read = conn.read_to_string(&mut reply);
+
+            assert!(
+                reply.starts_with("HTTP/1.1 200")
+                    && reply.contains(&format!("Mcp-Session-Id: {ASSIGNED_SESSION}")),
+                "the late `initialize` must be answered with a session; \
+                 write: {written:?}, read: {read:?}, reply: {reply:?}",
+            );
+            stub.request_for("initialize");
+        }
+
         /// Contract item 1: the `initialize` POST carries NO
         /// `mcp-session-id` request header.
         ///
@@ -3803,7 +3924,7 @@ mod tests {
             // The stub's fallback arm answers `200 {}`, so the decoded
             // result is irrelevant here — the claim is about the request
             // headers this call puts on the wire.
-            let _ = client.call_tool("get_layer_violations", json!({}));
+            let _ = client.call_tool("get_dead_code_v2", json!({}));
 
             assert_eq!(
                 stub.request_for("notifications/initialized").session_header(),

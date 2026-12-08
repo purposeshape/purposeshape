@@ -30,7 +30,7 @@
 //! carries no `crates/reify-eval/tests/*.rs` entry: neither `dynamics_body_mass_props.rs`
 //! nor `trajectory_gcode_dialect_eval.rs` is in scope for it, and relocating them
 //! afterwards would be CROSS-CRATE test motion, which the C1 contract puts explicitly out
-//! of contract (invariant I2, `tests/infra/test_harness_kloc_cap.sh`). So #4935 makes a
+//! of contract (invariant I2, `docs/contributor/harness-layout-contract.md`). So #4935 makes a
 //! future `reify-eval-fea` integration-test crate PLAUSIBLE — a natural home for these
 //! two modules once the solver source lives there — it does not plan one, and it will
 //! not move these files itself. This root is a convenient landing zone, not a promised
@@ -38,15 +38,15 @@
 //!
 //! RETIRE CONDITION — that plausibility is the only standing justification for a root
 //! this far below the PRD §7 10-20 kLOC band, and nothing in CI will notice if it dies:
-//! `test_harness_kloc_cap.sh` rule (a) only fails units that are too LARGE, so an
-//! orphaned small root is not self-correcting. If #4935 is cancelled or reshaped so that
-//! no `reify-eval-fea` landing zone is coming — or lands without one — fold these
-//! modules into `harness_mechanism` and delete this root rather than leaving it stranded.
-//! EVAL-3 could not perform that fold itself: `harness_mechanism.rs` is outside this
-//! task's module locks, so it is left as a follow-up rather than done here.
+//! rule (a) of `docs/contributor/harness-layout-contract.md` only fails units that are
+//! too LARGE, so an orphaned small root is not self-correcting. If #4935 is cancelled or
+//! reshaped so that no `reify-eval-fea` landing zone is coming — or lands without one —
+//! fold these modules into `harness_mechanism` and delete this root rather than leaving
+//! it stranded. EVAL-3 could not perform that fold itself: `harness_mechanism.rs` is
+//! outside this task's module locks, so it is left as a follow-up rather than done here.
 //!
 //! Whole-unit size (this root plus every `harness_dynamics/*.rs` module below) is
-//! measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a).
+//! measured and capped by rule (a) of `docs/contributor/harness-layout-contract.md`.
 #[path = "harness_dynamics/dynamics_body_mass_props.rs"]
 mod dynamics_body_mass_props;
 #[path = "harness_dynamics/dynamics_reader_dimensions.rs"]

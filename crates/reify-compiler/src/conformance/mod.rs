@@ -1,5 +1,11 @@
 pub(super) mod checker;
-use checker::*;
+use checker::{
+    check_phase_build_available_defaults_map, check_phase_check_members_against_requirements,
+    check_phase_collect_trait_bounds, check_phase_inject_defaults,
+    check_phase_pre_register_default_types, check_phase_resolve_assoc_fns,
+    check_phase_resolve_assoc_types, check_phase_resolve_structure_members,
+    collect_structure_assoc_fn_sigs, collect_structure_assoc_type_bindings,
+};
 
 mod realization_let_env;
 use realization_let_env::RealizationLetEnv;
@@ -7,12 +13,26 @@ use realization_let_env::RealizationLetEnv;
 pub(super) mod sub_component_validation;
 pub(crate) use sub_component_validation::check_sub_structure_existence;
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity, SourceSpan, Type,
+};
+use reify_ir::{CompiledExpr, CompiledExprKind};
+
 use crate::ambient_defaults::AmbientDefaults;
+use crate::entity::{EntityDefRef, satisfies_trait_bound, trait_satisfies};
 use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
 use crate::rejected_param_defaults::RejectedParamDefaults;
+use crate::scope::CompilationScope;
 use crate::type_acceptance::{ArgVerdict, ParamFamily, conformance_accepts};
-use reify_core::direction::DIRECTION_MIGRATION_HINT;
+use crate::type_resolution::TypeAliasRegistry;
+use crate::types::{
+    CompiledAssocFn, CompiledAssocType, CompiledConstraint, CompiledTrait, DefaultKind,
+    RequirementKind, TopologyTemplate, ValueCellDecl, ValueCellKind,
+};
+use crate::units::is_geometry_function;
 
 /// Severity of struct-constructor field-conformance diagnostics: **`Error`**.
 ///
@@ -1150,9 +1170,8 @@ fn emit_selector_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut WalkCtx<
 /// mismatch, a datum slot given another type, …). No new diagnostic code is
 /// minted — `ArgTypeMismatch` already exists.
 ///
-/// Two rejections append a fix hint after `"; "` (see [`arg_type_mismatch_hint`]):
-/// one at a DIMENSIONED `Scalar` param, and a `Vector3` at a `Direction` param.
-/// The label never carries a hint.
+/// Some rejections append a fix hint after `"; "`; [`arg_type_mismatch_hint`]
+/// lists which. The label never carries a hint.
 fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_>) {
     let mut message = format!(
         "argument '{}' has type '{}' but param '{}' requires type '{}'",
@@ -1172,7 +1191,12 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
     );
 }
 
+/// The one spelling of a matrix value: a nested list carries no shape or quantity
+/// in its type, so it is rejected at a `Matrix` or rank-2 `Tensor` slot.
+const MATRIX_LIST_MIGRATION_HINT: &str = "write matrix([[...], ...])";
+
 /// The fix hint an [`emit_arg_type_mismatch`] rejection appends, if any.
+/// [`emit_quantity_conflict`] asks it too, for a rank-0 `Tensor`'s quantity slot.
 ///
 /// Gated per family, never appended unconditionally: the emitter is shared with
 /// the `Bool` / `Int` / `String` / dimensionless `Real` families task 5465
@@ -1181,13 +1205,20 @@ fn emit_arg_type_mismatch(param_type: &Type, arg_ty: &Type, ctx: &mut WalkCtx<'_
 /// - a `Direction` param given a `Vector3` of any quantity: `dir(...)`
 ///   (docs/prds/v0_6/direction-typing.md C7). The builtin-slot gate,
 ///   `builtin_signatures::direction_mismatch_hint`, must agree; the test
-///   `ctor_and_builtin_direction_slots_agree_on_the_dir_hint` holds them together.
+///   `ctor_and_builtin_direction_slots_agree_on_the_dir_hint` holds them together;
+/// - a `Matrix` or rank-2 `Tensor` param given a nested list `List<List<_>>`:
+///   `matrix([[...], ...])`. A flat list gets no hint: it is not a matrix literal.
 fn arg_type_mismatch_hint(param_type: &Type, arg_ty: &Type) -> Option<String> {
     match (param_type, arg_ty) {
         (Type::Scalar { dimension }, _) if !dimension.is_dimensionless() => {
             Some(dimensioned_scalar_migration_hint(dimension))
         }
         (Type::Direction, Type::Vector { n: 3, .. }) => Some(DIRECTION_MIGRATION_HINT.to_owned()),
+        (Type::Matrix { .. } | Type::Tensor { rank: 2, .. }, Type::List(inner))
+            if matches!(**inner, Type::List(_)) =>
+        {
+            Some(MATRIX_LIST_MIGRATION_HINT.to_owned())
+        }
         _ => None,
     }
 }
@@ -1368,6 +1399,9 @@ fn emit_wrapper_shape_mismatch(param_type: &Type, arg_type: &Type, ctx: &mut Wal
 
 /// Emit [`DiagnosticCode::ArgTypeMismatch`] for an [`ArgVerdict::QuantityConflict`]. The
 /// message names "the compared shape": under wrapper recursion that is the inner type.
+///
+/// A rank-0 `Tensor` is a single scalar slot, so there the message appends the hint
+/// [`arg_type_mismatch_hint`] gives that scalar slot.
 fn emit_quantity_conflict(
     param_type: &Type,
     arg_ty: &Type,
@@ -1375,21 +1409,27 @@ fn emit_quantity_conflict(
     arg_quantity: &Type,
     ctx: &mut WalkCtx<'_>,
 ) {
+    let mut message = format!(
+        "argument '{}' has quantity '{}' but param '{}' requires quantity '{}' \
+         (the compared shape '{}' is otherwise accepted at '{}'; only the quantity \
+         slot disagrees)",
+        ctx.arg_name, arg_quantity, ctx.arg_name, param_quantity, arg_ty, param_type,
+    );
+    let hint = match param_type {
+        Type::Tensor { rank: 0, .. } => arg_type_mismatch_hint(param_quantity, arg_ty),
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        message.push_str("; ");
+        message.push_str(&hint);
+    }
     ctx.diagnostics.push(
-        diag_at(
-            ctx.severity,
-            format!(
-                "argument '{}' has quantity '{}' but param '{}' requires quantity '{}' \
-                 (the compared shape '{}' is otherwise accepted at '{}'; only the quantity \
-                 slot disagrees)",
-                ctx.arg_name, arg_quantity, ctx.arg_name, param_quantity, arg_ty, param_type,
-            ),
-        )
-        .with_code(DiagnosticCode::ArgTypeMismatch)
-        .with_label(DiagnosticLabel::new(
-            ctx.span,
-            format!("quantity mismatch: expected '{param_quantity}', got '{arg_quantity}'"),
-        )),
+        diag_at(ctx.severity, message)
+            .with_code(DiagnosticCode::ArgTypeMismatch)
+            .with_label(DiagnosticLabel::new(
+                ctx.span,
+                format!("quantity mismatch: expected '{param_quantity}', got '{arg_quantity}'"),
+            )),
     );
 }
 
@@ -1732,6 +1772,12 @@ mod tests {
     use crate::compile_builder::names_phase::build_resolution_names;
     use crate::compile_builder::pre_pass::collect_decl_refs;
     use crate::compile_builder::traits_phase::phase_traits;
+
+    use reify_core::{ContentHash, ValueCellId};
+    use reify_ir::{CompiledFunction, ResolvedFunction, Value};
+
+    use super::checker::resolve_let_advertised_type;
+    use crate::types::{CompiledPort, EntityKind, Visibility};
 
     /// Everything one `check_trait_conformance` call produced for its conformer.
     ///
@@ -3797,17 +3843,13 @@ mod tests {
         );
     }
 
-    /// (b) A dimensionless `Vector{n:3}` arg against `Vector3<Length>` param →
-    /// ZERO diagnostics (locks the loose-quantity positive leg: a dimensionless
-    /// vec3 is accepted for a Length-quantity param).
-    ///
-    /// RED until S4 adds the arm (before S4 the `_` arm silently produces 0;
-    /// after S4 the arm explicitly accepts vector-shaped args → still 0, but now
-    /// for the right structural reason). The positive-leg stays green before AND
-    /// after S4; what changes is the REJECTION leg in test (a).
+    /// (b) A dimensionless `Vector{n:3}` arg at a `Vector3<Length>` param is one
+    /// `ArgTypeMismatch`: V2 (task 9568, Leo, esc-8739-2). Rule and rationale:
+    /// the "Point / Vector quantity-slot convention" section of
+    /// `crates/reify-core/src/ty.rs`.
     #[test]
-    fn vector_param_accepts_dimensionless_vector_arg() {
-        assert_quantity_slot_clean(
+    fn vector_param_rejects_dimensionless_vector_arg() {
+        assert_quantity_slot_conflict(
             Type::vec3(Type::Scalar {
                 dimension: DimensionVector::LENGTH,
             }),
@@ -3817,9 +3859,10 @@ mod tests {
                 quantity: Box::new(Type::dimensionless_scalar()),
             },
             "axis",
-            "a dimensionless Vector3 arg must be accepted for a Vector3<Length> param — the \
-             ARG side of the rule is TOLERANT, so a dimensionless slot names no dimension \
-             (loose-quantity convention).",
+            "Scalar[m]",
+            "Real",
+            "a dimensionless Vector3 arg at a Vector3<Length> param must be REJECTED: a \
+             dimensionless slot names DIMENSIONLESS on the arg side too (task 9568, V2).",
         );
     }
 
@@ -3883,17 +3926,13 @@ mod tests {
         );
     }
 
-    /// Loose-quantity positive leg of the `Type::Point` arm (task 5465,
-    /// family 1): a DIMENSIONLESS `Point{n:3}` arg is accepted for a
-    /// `Point3<Length>` param.
-    ///
-    /// Pins the ty.rs "Point / Vector quantity-slot convention" — the resolver
-    /// always wraps `Q` in `Type::Scalar` while `Value::Point::infer_type` may
-    /// yield a dimensionless or `Int` quantity, and the looseness is
-    /// intentional. Sibling of `vector_param_accepts_dimensionless_vector_arg`.
+    /// The `Type::Point` arm's sibling of
+    /// `vector_param_rejects_dimensionless_vector_arg`: a DIMENSIONLESS
+    /// `Point{n:3}` arg at a `Point3<Length>` param is one `ArgTypeMismatch`
+    /// (task 9568, V2).
     #[test]
-    fn point_param_accepts_dimensionless_point_arg() {
-        assert_quantity_slot_clean(
+    fn point_param_rejects_dimensionless_point_arg() {
+        assert_quantity_slot_conflict(
             Type::point3(Type::Scalar {
                 dimension: DimensionVector::LENGTH,
             }),
@@ -3902,9 +3941,10 @@ mod tests {
                 quantity: Box::new(Type::dimensionless_scalar()),
             },
             "origin",
-            "a dimensionless Point3 arg must be accepted for a Point3<Length> param — the \
-             ARG side of the rule is TOLERANT, so a dimensionless slot names no dimension \
-             (loose-quantity convention).",
+            "Scalar[m]",
+            "Real",
+            "a dimensionless Point3 arg at a Point3<Length> param must be REJECTED: a \
+             dimensionless slot names DIMENSIONLESS on the arg side too (task 9568, V2).",
         );
     }
 
@@ -3936,10 +3976,8 @@ mod tests {
     /// `CompiledExpr` at all. It is pinned by its own fixture,
     /// `point3_cross_dimension_via_let_at_dimensioned_point_param_errors_arg_type_mismatch`.
     ///
-    /// The complement of `point_param_accepts_dimensionless_point_arg` directly
-    /// above: that one pins the TOLERANT half (either side declines to name a
-    /// concrete dimension ⇒ silent), this one pins the STRICT half (both name one
-    /// and they differ ⇒ reject).
+    /// `point_param_rejects_dimensionless_point_arg` directly above pins the
+    /// dimensionless arg; this one pins two concrete dimensions that differ.
     #[test]
     fn point_param_rejects_cross_dimension_point_arg() {
         assert_quantity_slot_conflict(
@@ -4156,10 +4194,9 @@ mod tests {
             },
             "axis",
             "a Vector3<Length> arg at a dimension-GENERIC Vector3<Scalar<Q>> param must stay \
-             CLEAN — a ScalarParam slot names no concrete dimension, so \
-             param_quantity_slot_dimension yields None and there is nothing to conflict with \
-             (task 5766; task 6159's param-side tightening covers a dimensionless Scalar only, \
-             not a ScalarParam).",
+             CLEAN — a ScalarParam slot names no dimension on either side (D4-5), so there is \
+             nothing to conflict with (task 5766; task 9568's V2 covers Scalar and Int, not a \
+             ScalarParam).",
         );
     }
 
@@ -4169,7 +4206,7 @@ mod tests {
     /// Pinned separately from (a-i) because a rule that compared only one side
     /// against `None` would pass (a-i) and fail here. Together they pin that
     /// [`crate::type_acceptance::quantity_verdict`] requires BOTH sides to name a dimension —
-    /// which is also how the `is_numeric_placeholder_leaf` unknown-ness fence
+    /// which is also how the `is_numeric_scalar_leaf` unknown-ness fence
     /// (D4-5) survives at these arms.
     #[test]
     fn dimensioned_quantity_param_accepts_generic_vector_arg() {
@@ -4191,12 +4228,9 @@ mod tests {
     /// THE PARAM-SIDE RULING (task 6159): a DIMENSIONLESS param slot REJECTS a
     /// concretely-dimensioned arg.
     ///
-    /// This is where the ruling's asymmetry is pinned from the strict side.
-    /// (a-i)/(a-ii) hold the rule tolerant when either side declines to name a
-    /// dimension via `ScalarParam`, and
-    /// `vector_param_accepts_dimensionless_vector_arg` holds the ARG side
-    /// tolerant when it is a dimensionless `Scalar`. The PARAM side is not the
-    /// same kind of thing: `.ri` REQUIRES the quantity type-arg
+    /// The mirror of `vector_param_rejects_dimensionless_vector_arg` (task 9568,
+    /// V2); (a-i)/(a-ii) keep the rule silent when either side names a
+    /// `ScalarParam`. On the param side `.ri` REQUIRES the quantity type-arg
     /// (`type_resolution.rs`'s `Vector3`/`Matrix`/`Tensor` arities), so a param's
     /// slot is always a WRITTEN DECLARATION and never `infer_type()` output —
     /// there is no absent spelling that could silently default to dimensionless.
@@ -4224,8 +4258,8 @@ mod tests {
             "Scalar[m]",
             "a Vector3<Length> arg at a DIMENSIONLESS Vector3<Dimensionless> param must be \
              REJECTED (task 6159) — a param's quantity slot is a written declaration, never an \
-             erasure, so `Dimensionless` there asserts unit-lessness. The ARG-side tolerance \
-             leg is deliberately untouched (`vector_param_accepts_dimensionless_vector_arg`).",
+             erasure, so `Dimensionless` there asserts unit-lessness. Its arg-side mirror is \
+             `vector_param_rejects_dimensionless_vector_arg` (task 9568).",
         );
         // The ONE whole-message pin for `emit_quantity_conflict`'s rendering
         // — see `assert_quantity_slot_conflict`'s doc for why it is here and only
@@ -4258,13 +4292,12 @@ mod tests {
     /// `crates/reify-core/src/ty.rs` asserts a consequence specific to THIS arm:
     /// a dimensioned `matrix(…)` at a `Matrix<M, N, Dimensionless>` param is
     /// rejected, where before only a dimensioned param slot could trip it. That
-    /// claim is only true if this arm actually reaches the STRICT param-side
-    /// predicate — the arm's one other quantity fixture
+    /// claim is only true if this arm actually compares a dimensionless PARAM
+    /// slot — the arm's one other quantity fixture
     /// (`matrix_builtin_cross_dimension_at_inertia_param_errors_…` in
-    /// `struct_ctor_field_conformance_tests.rs`) is concrete×concrete and was
-    /// already green under task 5766's symmetric rule, so it cannot tell the two
-    /// predicates apart. Without this probe, routing the arm through the
-    /// TOLERANT predicate on both sides would leave every other test green.
+    /// `struct_ctor_field_conformance_tests.rs`) is concrete×concrete, so it
+    /// cannot tell a dimensionless slot that names DIMENSIONLESS from one that
+    /// names nothing.
     #[test]
     fn dimensionless_quantity_matrix_param_rejects_dimensioned_tensor_arg() {
         assert_quantity_slot_conflict(
@@ -4284,7 +4317,7 @@ mod tests {
             "Real",
             "Scalar[m]",
             "a Tensor2x3<Length> arg at a DIMENSIONLESS Matrix3x3<Dimensionless> param must be \
-             REJECTED (task 6159): this arm applies no arity check, so the quantity slot is the \
+             REJECTED (task 6159): the arity check passes, so the quantity slot is the \
              only separator — and the ty.rs ruling's Matrix/Tensor consequence is stated in terms \
              of exactly this cell.",
         );
@@ -4331,15 +4364,13 @@ mod tests {
         );
     }
 
-    /// FENCE (b), task 5766: an `Int` quantity slot stays CLEAN.
+    /// FENCE (b): an `Int` quantity slot names DIMENSIONLESS (task 9568, V2).
     ///
-    /// Pins the ty.rs convention's statement that `Value::Vector::infer_type()`
-    /// may yield a `Type::Int` quantity for a unit-less component vector — the
-    /// shape `vec3(0, 1, 0)` takes. `Type::Int` names no dimension, so the rule
-    /// is silent for the same structural reason as the dimensionless leg.
+    /// `vec3(0, 1, 0)` types as `Vector3<Int>`, so an `Int` slot that named
+    /// nothing would leave the headline cell of V2 silent at the `Vector` arm.
     #[test]
-    fn int_quantity_vector_arg_at_dimensioned_param_stays_clean() {
-        assert_quantity_slot_clean(
+    fn int_quantity_vector_arg_at_dimensioned_param_rejects() {
+        assert_quantity_slot_conflict(
             Type::vec3(Type::Scalar {
                 dimension: DimensionVector::LENGTH,
             }),
@@ -4348,48 +4379,27 @@ mod tests {
                 quantity: Box::new(Type::Int),
             },
             "axis",
-            "a Vector3<Int> arg at a Vector3<Length> param must stay CLEAN — the ty.rs \
-             quantity-slot convention records that Value::Vector::infer_type() may yield an \
-             Int quantity, and Int names no dimension (task 5766).",
+            "Scalar[m]",
+            "Int",
+            "a Vector3<Int> arg at a Vector3<Length> param must be REJECTED: an Int quantity \
+             slot names DIMENSIONLESS (task 9568, V2).",
         );
     }
 
-    /// FENCE (b-param), task 6159: an `Int` PARAM quantity slot stays CLEAN.
+    /// FENCE (b-param): the PARAM-side mirror of fence (b) directly above. It pins
+    /// that ONE predicate names a quantity slot's dimension on both sides
+    /// (task 9568), so an `Int` param slot names DIMENSIONLESS too.
     ///
-    /// The PARAM-side half of fence (b) directly above, which puts `Type::Int` in
-    /// the ARG slot and so constrains [`crate::type_acceptance::arg_quantity_slot_dimension`] only.
-    /// `crates/reify-core/src/ty.rs` rules that on the param side "`Type::Int`
-    /// and `Type::ScalarParam` still name nothing", and only the `ScalarParam`
-    /// half of that was pinned param-side (fence (a-i),
-    /// `dimensioned_quantity_param_accepts_generic_vector_arg`). Without this
-    /// probe, adding `Type::Int => Some(DimensionVector::DIMENSIONLESS)` to
-    /// [`crate::type_acceptance::param_quantity_slot_dimension`] leaves every other test in both files
-    /// green.
-    ///
-    /// This is a fence on the PREDICATE's shape, not on a reachable source cell:
-    /// `Vector3<Int>` is NOT writable in `.ri`. `resolve_parameterized_builtin_type`'s
-    /// `"Vector3" if type_args.len() == 1` arm routes a concrete type-arg through
-    /// `resolve_type_alias_expr_to_dimension` → `resolve_dimension_type`, which
-    /// accepts `NAMED_DIMENSIONS` plus `"Dimensionless"` / `"Real"` only — `Int`
-    /// is in neither, so `param v : Vector3<Int>` is a resolution error and never
-    /// yields a `Type::Int` param quantity. (The `resolve_type_name` `"Int"` →
-    /// `Type::Int` mapping applies to a BARE type position, `param n : Int`, not
-    /// to a dimension slot.) `Type::Int` quantity slots arise on the ARG side
-    /// only, via `math_fn_result_type`'s `vec3`/`point3` arm — which is what
-    /// fence (b) directly above covers. That survives task 5889's narrowing of
-    /// that arm because its heterogeneity check compares DIMENSIONS, not
-    /// `Type`s: `Int` and `Real` are both dimensionless, so they agree and the
-    /// `Type::Int` slot is kept rather than degraded away. Pinned by
-    /// `vec_result_type_int_and_real_elements_agree_and_keep_int_quantity`
-    /// (`math_signatures.rs`).
-    ///
-    /// Note what this does NOT say: the param-side strictness ruling is about a
-    /// dimensionless `Type::Scalar` ONLY. `Int` is a different type, not a
-    /// dimensionless spelling of `Scalar`, so it stays outside the tightening on
-    /// BOTH sides.
+    /// A fence on the predicate's shape, not on a reachable source cell:
+    /// `param v : Vector3<Int>` is a resolution error (`resolve_dimension_type`
+    /// accepts named dimensions plus `Dimensionless` / `Real` only), so a
+    /// `Type::Int` quantity slot arises on the ARG side only, via
+    /// `math_fn_result_type`'s `vec3`/`point3` arm. Task 5889's narrowing keeps it
+    /// there because `Int` and `Real` agree on dimension
+    /// (`vec_result_type_int_and_real_elements_agree_and_keep_int_quantity`).
     #[test]
-    fn int_quantity_vector_param_accepts_dimensioned_vector_arg() {
-        assert_quantity_slot_clean(
+    fn int_quantity_vector_param_rejects_dimensioned_vector_arg() {
+        assert_quantity_slot_conflict(
             Type::Vector {
                 n: 3,
                 quantity: Box::new(Type::Int),
@@ -4398,17 +4408,18 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             }),
             "axis",
-            "a Vector3<Length> arg at a Vector3<Int> PARAM must stay CLEAN — a Type::Int param \
-             quantity slot names no dimension (task 6159), because the STRICT param-side \
-             predicate is strict about a dimensionless Scalar ONLY. Widening it to Int would \
-             make this cell reject.",
+            "Int",
+            "Scalar[m]",
+            "a Vector3<Length> arg at a Vector3<Int> PARAM must be REJECTED: the one quantity \
+             predicate names DIMENSIONLESS for an Int slot on the param side as on the arg side \
+             (task 9568).",
         );
     }
 
-    // FENCE (c) — the `Type::Field` HOLD — is pinned by
-    // `field_param_given_erased_analytical_field_stays_clean`
-    // (`struct_ctor_field_conformance_tests.rs`) and ruled in
-    // `crates/reify-core/src/ty.rs`; not re-fixtured here.
+    // FENCE (c) — the `Type::Field` arm's domain/codomain verdicts — is pinned by
+    // the relation's `field_judges_domain_and_codomain_except_where_erased`
+    // (`type_acceptance.rs`) and by `field_judges_typed_args_and_skips_real_domain`
+    // (`acceptance_divergence_parity_tests.rs`); not re-fixtured here.
 
     /// FENCE (d), task 5766: the `Vector` arm's rank-1 `Type::Tensor` arg leg
     /// REJECTS a conflicting dimension.
@@ -4461,7 +4472,7 @@ mod tests {
                 dimension: DimensionVector::LENGTH,
             }),
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Vector3<Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
              Rules 1a/1b make Vector conforming at this arm, so the quantity slots are then \
@@ -4472,15 +4483,13 @@ mod tests {
     /// FENCE (f), task 5766: the `Matrix`/`Tensor` arm's `Type::Matrix` arg leg
     /// REJECTS a conflicting dimension.
     ///
-    /// `matrix_param_accepts_matrix_arg_without_arity_check` below builds a
-    /// DIMENSIONLESS `Matrix` arg, so it exercises only
-    /// [`crate::type_acceptance::arg_quantity_slot_dimension`]'s `None` return; the family's one `.ri`-level
-    /// tightening fixture routes through a `Type::Tensor` arg. This is the
-    /// `Type::Matrix`-arg reject leg.
+    /// `matrix_param_rejects_matrix_arg_of_other_arity` below builds a
+    /// same-dimension `Matrix` arg, so it exercises only the arity leg. This is
+    /// the `Type::Matrix`-arg quantity reject leg.
     ///
     /// Note the deliberate arity AGREEMENT here (`Matrix<3,3>` at `Matrix<3,3>`):
-    /// the arm applies no arity check, so the quantity slot is the only thing
-    /// that can separate these two types.
+    /// the arity check passes, so the quantity slot is the only thing that can
+    /// separate these two types.
     #[test]
     fn matrix_param_rejects_cross_dimension_matrix_arg() {
         assert_quantity_slot_conflict(
@@ -4499,10 +4508,10 @@ mod tests {
                 }),
             },
             "inertia",
-            "Scalar[m^2·kg]",
+            "Scalar[m^2·kg·rad^-2]",
             "Scalar[m]",
             "a Matrix<3,3,Length> arg at a Matrix<3,3,MomentOfInertia> param must be REJECTED: \
-             the families agree and the arm applies no arity check, so the quantity slot is the \
+             the families agree and the arity check passes, so the quantity slot is the \
              only separator and both sides name a concrete — and different — dimension \
              (task 5766).",
         );
@@ -4626,20 +4635,17 @@ mod tests {
         );
     }
 
-    /// Self-accept leg of the `Matrix`/`Tensor` arm (task 5465, family 2): a
-    /// genuinely `Type::Matrix`-typed value cell at a `Matrix` param.
+    /// Arity leg of the `Matrix`/`Tensor` arm: a genuinely `Type::Matrix`-typed
+    /// value cell whose rows and columns differ from the `Matrix` param's.
     ///
-    /// The family's integration probes all exercise the LOOSE accepts — the
-    /// nested-list-literal spelling and the `Vector` → `Tensor<1,…>` conversion —
-    /// so nothing pinned that the nominal family accepts ITSELF. Note the
-    /// deliberate m/n difference (`Matrix<2,2>` arg at a `Matrix<3,3>` param):
-    /// the arm applies NO arity check, because `List<List<Real>>` — the
-    /// idiomatic spelling — carries no element counts, so an arity rule would be
-    /// unenforceable for exactly the shape that matters. This test is what makes
-    /// that asymmetry with the `Point`/`Vector` arms a pinned fact rather than
-    /// an unstated consequence.
+    /// Since task 9570 a nested list is no longer a matrix spelling, so every
+    /// matrix arg carries its shape in its type and the arm checks rows/cols
+    /// before the quantity slot, as the `Point`/`Vector` arms check arity. The
+    /// `.ri`-level twin, which takes its `Type::Matrix` arg from a
+    /// `Matrix`-typed param, is the parity probe
+    /// `matrix_rejects_matrix_arg_of_other_arity`.
     #[test]
-    fn matrix_param_accepts_matrix_arg_without_arity_check() {
+    fn matrix_param_rejects_matrix_arg_of_other_arity() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
         let trait_registry: HashMap<String, &CompiledTrait> = HashMap::new();
         let compiled_arg = CompiledExpr::value_ref(
@@ -4647,7 +4653,9 @@ mod tests {
             Type::Matrix {
                 m: 2,
                 n: 2,
-                quantity: Box::new(Type::dimensionless_scalar()),
+                quantity: Box::new(Type::Scalar {
+                    dimension: DimensionVector::LENGTH,
+                }),
             },
         );
         let param_type = Type::Matrix {
@@ -4672,24 +4680,26 @@ mod tests {
         );
         assert_eq!(
             diagnostics.len(),
-            0,
-            "a Matrix-typed arg must be accepted at a Matrix param (nominal family self-accept, \
-             loose quantity, NO arity check), got {}: {:?}",
+            1,
+            "a Matrix2x2 arg at a Matrix3x3 param must be rejected once, got {}: {:?}",
             diagnostics.len(),
             diagnostics,
+        );
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert_eq!(diagnostics[0].code, Some(DiagnosticCode::ArgTypeMismatch));
+        assert_eq!(
+            diagnostics[0].message,
+            "argument 'inertia' has type 'Matrix2x2<Scalar[m]>' but param 'inertia' requires \
+             type 'Matrix3x3<Scalar[m]>'",
         );
     }
 
     /// Lambda leg of the `Type::Field` arm (task 5465, family 3): a
     /// `Type::Function` arg is a legitimate spelling of a field-shaped arg at a
-    /// `Field` slot.
-    ///
-    /// That accept is an explicit, deliberate branch in the arm and had zero
-    /// coverage — nothing would have noticed it being dropped, or the arm being
-    /// rewritten to reject lambdas. The integration probes for this family cover
-    /// only the erased-`field def` accept and the `String` value floor.
+    /// `Field` slot, and one whose param is Real is not judged, because an
+    /// unannotated lambda param is typed Real whatever slot it targets.
     #[test]
-    fn field_param_accepts_function_arg() {
+    fn field_param_does_not_judge_real_domain_function_arg() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
         let trait_registry: HashMap<String, &CompiledTrait> = HashMap::new();
         let compiled_arg = CompiledExpr::value_ref(
@@ -4723,7 +4733,7 @@ mod tests {
         assert_eq!(
             diagnostics.len(),
             0,
-            "a lambda (Type::Function) arg must be accepted at a Field param, got {}: {:?}",
+            "a Real-param lambda arg must not be judged at a Field param, got {}: {:?}",
             diagnostics.len(),
             diagnostics,
         );
@@ -4731,9 +4741,10 @@ mod tests {
 
     /// A minimal declared-enum table for the two erasure-symmetry probes below.
     ///
-    /// Only `EnumDef::name` is load-bearing here — [`base_enum_name`]'s
-    /// membership test is what distinguishes an applied ENUM from an applied
-    /// generic STRUCTURE (`Coupling<T>`), and it reads nothing else.
+    /// Only `EnumDef::name` is load-bearing here —
+    /// [`crate::type_compat::base_enum_name`]'s membership test is what
+    /// distinguishes an applied ENUM from an applied generic STRUCTURE
+    /// (`Coupling<T>`), and it reads nothing else.
     fn enum_table(names: &[&str]) -> Vec<reify_ir::EnumDef> {
         names
             .iter()
@@ -4766,9 +4777,10 @@ mod tests {
     /// before `Type::Enum(_)` was promoted, and the first cut of family 4 made
     /// it a spurious `ArgTypeMismatch` because `enum_payload_compatible` matches
     /// only a bare `Type::Enum` on the supplied side. Routing both sides through
-    /// [`base_enum_name`] restored the acceptance symmetrically. `Severity` here
-    /// is `Error` (this entry point is the fn-call path), which is exactly why
-    /// the false positive mattered: it failed the compile rather than warning.
+    /// [`crate::type_compat::base_enum_name`] restored the acceptance
+    /// symmetrically. `Severity` here is `Error` (this entry point is the
+    /// fn-call path), which is exactly why the false positive mattered: it
+    /// failed the compile rather than warning.
     #[test]
     fn enum_param_accepts_applied_enum_arg_of_same_base() {
         let template_registry: HashMap<String, &TopologyTemplate> = HashMap::new();
@@ -4859,9 +4871,9 @@ mod tests {
         );
     }
 
-    /// Fence on [`base_enum_name`]'s `enum_defs` membership test at THIS arm: an
-    /// applied generic STRUCTURE (`Coupling<T>`) is spelled `Type::Applied` too,
-    /// and must NOT be treated as an enum.
+    /// Fence on [`crate::type_compat::base_enum_name`]'s `enum_defs` membership
+    /// test at THIS arm: an applied generic STRUCTURE (`Coupling<T>`) is spelled
+    /// `Type::Applied` too, and must NOT be treated as an enum.
     ///
     /// With "Coupling" absent from the enum table both sides resolve to `None`,
     /// so the leaf falls through to `general_leaf_param_family_is_validated`,

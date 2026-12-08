@@ -62,6 +62,9 @@ impl<'a> ScopeChain<'a> {
         let mut next = self.innermost;
         while let Some(frame) = next {
             if let Some(value) = frame.bindings.get(id) {
+                if let Some(round) = self.reader.round() {
+                    round.origins.binder_read(id);
+                }
                 return value.clone();
             }
             match frame.beyond {

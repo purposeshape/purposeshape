@@ -136,7 +136,7 @@ fn mass_properties_origin_argument_is_an_unknown_field() {
         format!(
             r#"
 structure def MassPropsOriginProbe {{
-    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]]{origin_arg})
+    let mp = MassProperties(mass: 1kg, com: point3(0mm, 0mm, 0mm), inertia: diag([0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2]){origin_arg})
 }}
 "#
         )
@@ -871,7 +871,7 @@ fn inverse_dynamics_signature_uses_mechanism_and_motion_trajectory() {
 fn inverse_dynamics_at_snapshot_signature_uses_mechanism_and_snapshot() {
     // NOTE: the q_dot/q_ddot arm just below intentionally pins `List<dimensionless
     // scalar>`, not a `JointValue`-named type — `JointValue` is `pub type JointValue
-    // = Real` (trajectory.ri, "no live owner" TODO), a placeholder the kinematic-
+    // = Real` (kinematic.ri :: JointValue, "no live owner" TODO), a placeholder the kinematic-
     // completion PRD is expected to retarget (see the `joint-value-type` notes
     // above `TrajectorySample` in dynamics.ri). If that retarget lands, this exact-
     // equality arm fails for that unrelated reason, not because Mechanism/Snapshot

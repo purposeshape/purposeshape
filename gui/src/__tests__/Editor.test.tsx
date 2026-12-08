@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { deferred } from './test-utils';
 import { render, screen } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
@@ -11,6 +11,15 @@ import { createEditorStore } from '../stores/editorStore';
 import * as bridge from '../bridge';
 import type { FileData, SourceLocation } from '../types';
 import { EXTERNALLY_CHANGED_SAVE_BLOCKED_MSG } from '../editor/messages';
+import {
+  captureLspVersionCalls,
+  documentsLeftOpen,
+  holdAnswersTo,
+  lastCallFor,
+  rejectAnswersTo,
+  serverDocuments,
+  type LspWireCall,
+} from './test_utils/lspWire';
 
 // Mock Tauri API modules before importing Editor
 vi.mock('@tauri-apps/api/core', () => ({
@@ -189,6 +198,37 @@ describe('Editor doc change handling', () => {
     // When closeFile sets activeFile to null, the createEffect (Editor.tsx:218) fires and clears the debounce timer, preventing the updateSource call.
     vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  // The backend refuses an edit for a file that is not the session's entry
+  // (task 10939). Typing in such a tab must stay quiet: one toast per keystroke
+  // would bury the editor. Re-evaluate is where the refusal is shown.
+  it('a typing sync the backend refuses for a non-entry tab raises no toast', async () => {
+    const store = setupStore();
+    const onError = vi.fn();
+    const refusal = 'backend refused the edit';
+    // A clean LSP start, so the only thing that could reach onError is the sync.
+    mockInvoke.mockImplementation(async (_cmd: string, args: any) =>
+      args?.method === 'initialize' ? JSON.stringify({ capabilities: {} }) : (undefined as any),
+    );
+    const updateSpy = vi.spyOn(bridge, 'updateSource').mockRejectedValue(refusal);
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => {
+      mockInvoke.mockReset();
+      consoleSpy.mockRestore();
+    });
+    render(() => <Editor store={store} onError={onError} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+
+    view.dispatch({ changes: { from: 0, insert: 'x' } });
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(file1.path, expect.any(String));
+    await vi.waitFor(() => {
+      expect(consoleSpy).toHaveBeenCalledWith(expect.any(String), refusal);
+    });
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 
@@ -792,6 +832,26 @@ describe('Editor LSP init error callback', () => {
       );
     });
   });
+
+  it('a failed initialize sends no document notification, even on a switch or unmount', async () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+    rejectAnswersTo('initialize');
+    const onError = vi.fn();
+
+    const { unmount } = render(() => <Editor store={store} onError={onError} />);
+    await vi.waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(expect.stringContaining('LSP initialization failed'));
+    });
+
+    // LSP 3.17: nothing but initialize may reach a server that never answered it.
+    store.setActiveFile(file2.path);
+    unmount();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    expect(calls.filter((c) => c.method.startsWith('textDocument/'))).toEqual([]);
+  });
 });
 
 describe('Editor diagnostics URI filtering', () => {
@@ -1185,7 +1245,7 @@ describe('Editor cross-file goto-definition cleanup (B1)', () => {
       expect(bridge.openFile).toHaveBeenCalled();
     });
 
-    // Unmount component — sets destroyed=true, calls view.destroy()
+    // Unmount component — destroys the view and clears Editor's handle to it
     unmount();
 
     // Now resolve the in-flight bridgeOpenFile
@@ -1193,7 +1253,7 @@ describe('Editor cross-file goto-definition cleanup (B1)', () => {
     await vi.advanceTimersByTimeAsync(10);
 
     // view.dispatch should NOT have been called after unmount
-    // (the destroyed guard prevents dispatch to the destroyed view)
+    // (the cleared-view guard prevents dispatch to the destroyed view)
     expect(dispatchSpy).not.toHaveBeenCalled();
   });
 });
@@ -1242,7 +1302,7 @@ describe('Editor extensions', () => {
 });
 
 describe('Editor cleanup race condition (RC-05)', () => {
-  it('cleanup during in-flight file switch prevents phantom didOpen', async () => {
+  it('cleanup during an in-flight file switch sends nothing after the in-flight close', async () => {
     const store = setupStore([file1, file2]);
     store.setActiveFile(file1.path);
 
@@ -1299,24 +1359,8 @@ describe('Editor cleanup race condition (RC-05)', () => {
     // Flush all microtasks to let pending promise chains settle
     for (let i = 0; i < 20; i++) await Promise.resolve();
 
-    // With the fix (destroyed flag + chained cleanup):
-    //   The chain's didOpen is SKIPPED (destroyed=true), then cleanup's
-    //   chained didClose(mount) fires.
-    //   Result: [didClose(bracket), didClose(mount)]
-    //
-    // BUG (no destroyed flag):
-    //   Cleanup fires didClose(mount) directly, then the chain's didOpen(mount)
-    //   fires afterward — leaving a phantom open document in the LSP server.
-    //   Result: [didClose(bracket), didClose(mount), didOpen(mount)]
-
-    // No phantom didOpen should be present
-    const didOpenCalls = lspCalls.filter((c) => c.includes('didOpen'));
-    expect(didOpenCalls).toHaveLength(0);
-
-    // Last call should be didClose for the file active at cleanup time
-    const lastCall = lspCalls[lspCalls.length - 1];
-    expect(lastCall).toContain('textDocument/didClose');
-    expect(lastCall).toContain('mount.ri');
+    // mount.ri was never opened: no phantom didOpen, and no didClose for it either.
+    expect(lspCalls).toEqual(['textDocument/didClose|file:///project/src/bracket.ri']);
   });
 
   it('cleanup fires didClose for current URI when no file switch is in flight', async () => {
@@ -2101,6 +2145,17 @@ describe('Editor F2 inline rename', () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   }
 
+  /** F2 waits until the server holds the document, so let the mount's didOpen be answered first. */
+  async function awaitMountDidOpen() {
+    await vi.waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'lsp_request',
+        expect.objectContaining({ method: 'textDocument/didOpen' }),
+      );
+    });
+    await flushRenameChain();
+  }
+
   it('renameable position: F2 opens the inline rename field pre-filled with the placeholder', async () => {
     const store = setupStore([file1]);
     store.setActiveFile(file1.path);
@@ -2121,6 +2176,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
 
     // Place the cursor on the `width` token before pressing F2.
     const line2 = view.state.doc.line(2);
@@ -2171,6 +2227,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
     const docBefore = view.state.doc.toString();
     expect(docBefore).toContain('param width');
 
@@ -2217,6 +2274,7 @@ describe('Editor F2 inline rename', () => {
     render(() => <Editor store={store} />);
     const container = screen.getByTestId('editor-container');
     const view = getEditorView(container);
+    await awaitMountDidOpen();
     const docBefore = view.state.doc.toString();
 
     // Cursor at offset 0 (on the `structure` keyword) — refused.
@@ -2303,64 +2361,6 @@ describe('PRIMARY-selection guard integration (task #5361)', () => {
 
 const FILE1_URI = 'file:///project/src/bracket.ri';
 const FILE2_URI = 'file:///project/src/mount.ri';
-
-type LspVersionCall = { method: string; uri?: string; version?: number; text?: string };
-
-/**
- * Record every LSP notification's method/uri/version/text off the invoke mock.
- * `responses` supplies canned JSON payloads for request methods (initialize is
- * always answered, since Editor parses its result).
- */
-function captureLspVersionCalls(responses: Record<string, unknown> = {}): LspVersionCall[] {
-  const calls: LspVersionCall[] = [];
-  mockInvoke.mockImplementation(async (_cmd: string, args: any) => {
-    const method = (args as any)?.method as string;
-    if (!method) return undefined as any;
-    const params = JSON.parse((args as any)?.params ?? '{}');
-    calls.push({
-      method,
-      uri: params?.textDocument?.uri,
-      version: params?.textDocument?.version,
-      text: params?.textDocument?.text,
-    });
-    if (method === 'initialize') return JSON.stringify({ capabilities: {} });
-    if (method in responses) return JSON.stringify(responses[method]);
-    return undefined as any;
-  });
-  return calls;
-}
-
-/** The most recent call of `method` for `uri` (versions are per document). */
-function lastCallFor(calls: LspVersionCall[], method: string, uri: string): LspVersionCall | undefined {
-  return [...calls].reverse().find((c) => c.method === method && c.uri === uri);
-}
-
-/**
- * Hold every answer to `method` until the returned release is called. Each call
- * is still recorded the moment it is made. Wraps the recorder installed by
- * captureLspVersionCalls, so call it AFTER that.
- */
-function holdAnswersTo(method: string): () => void {
-  const recordAndAnswer = mockInvoke.getMockImplementation()!;
-  const held = deferred<void>();
-  mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-    const answer = recordAndAnswer(cmd, args);
-    if ((args as any)?.method === method) await held.promise;
-    return answer;
-  });
-  return held.resolve;
-}
-
-/** Replay didOpen/didClose in wire order: the documents the server is left holding. */
-function documentsLeftOpen(calls: LspVersionCall[]): string[] {
-  const open = new Set<string>();
-  for (const { method, uri } of calls) {
-    if (uri === undefined) continue;
-    if (method === 'textDocument/didOpen') open.add(uri);
-    if (method === 'textDocument/didClose') open.delete(uri);
-  }
-  return [...open];
-}
 
 describe('Editor LSP per-document versions (task 7118)', () => {
   it('each document carries its own version sequence across didOpen/didChange', async () => {
@@ -2798,14 +2798,14 @@ describe('Editor LSP per-document versions (task 7118)', () => {
 // the user acts inside the bootstrap window.
 
 describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () => {
-  const docCalls = (calls: LspVersionCall[]) =>
+  const docCalls = (calls: LspWireCall[]) =>
     calls.filter((c) => c.method === 'textDocument/didOpen' || c.method === 'textDocument/didClose');
 
   /** The LSP lifecycle: `initialized` goes out before any document notification. */
-  const expectInitializedBeforeDocuments = (calls: LspVersionCall[]) => {
+  const expectInitializedBeforeDocuments = (calls: LspWireCall[]) => {
     const initializedAt = calls.findIndex((c) => c.method === 'initialized');
     expect(initializedAt).toBeGreaterThan(-1);
-    const early = calls.slice(0, initializedAt).filter((c) => c.method.startsWith('textDocument/'));
+    const early = calls.slice(0, initializedAt).filter((c) => c.method.startsWith('textDocument/did'));
     expect(early).toEqual([]);
   };
 
@@ -2841,7 +2841,7 @@ describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () 
     });
   });
 
-  it('unmount before initialize resolves leaves no document open on the server', async () => {
+  it('unmount before initialize resolves sends no document notification at all', async () => {
     const store = setupStore([file1]);
     store.setActiveFile(file1.path);
     const calls = captureLspVersionCalls();
@@ -2851,11 +2851,37 @@ describe('Editor LSP bootstrap racing a file switch or unmount (task 7512)', () 
     const { unmount } = render(() => <Editor store={store} />);
     unmount();
     answerInitialize();
-    // Cleanup's close is the queue's tail, so once it is out every earlier notification is too.
-    await vi.waitFor(() => expect(lastCallFor(calls, 'textDocument/didClose', FILE1_URI)).toBeDefined());
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'initialized')).toBe(true));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
 
-    // Whatever the bootstrap sent, the server is left holding nothing.
+    // The document was never opened, so there is nothing to close either.
+    expect(calls.filter((c) => c.method.startsWith('textDocument/'))).toEqual([]);
     expect(documentsLeftOpen(calls)).toEqual([]);
+    expectInitializedBeforeDocuments(calls);
+  });
+
+  it('typing before initialize resolves reaches the server after the initial didOpen', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+    const answerInitialize = holdAnswersTo('initialize');
+
+    // The user types, and the debounce fires, while initialize is unanswered.
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    answerInitialize();
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+      expect(lastCallFor(calls, 'textDocument/didChange', FILE1_URI)).toBeDefined();
+    });
+
+    // The server ends holding the text on screen, not the mount-time snapshot.
+    expect(serverDocuments(calls).get(FILE1_URI)).toEqual({
+      text: view.state.doc.toString(),
+      version: 2,
+    });
     expectInitializedBeforeDocuments(calls);
   });
 });

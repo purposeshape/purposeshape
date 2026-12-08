@@ -1446,7 +1446,7 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-stdlib/src/mechanism.rs` (task 2528 — `mechanism().body(...)`
     /// builder). Emitted when a `body()` call attaches a solid that is already recorded
     /// in the same Mechanism (detected by structural `Value::Eq`; the docs spec says
-    /// referential identity — gap documented in mechanism.rs and tracked in task 2538).
+    /// referential identity — a gap documented in mechanism.rs and owned by #11080).
     ///
     /// Canonical message form (sourced verbatim from the Map's `error_message` field,
     /// as produced by `make_duplicate_solid_error` in `mechanism.rs`):
@@ -4825,6 +4825,23 @@ pub enum DiagnosticCode {
     /// (severity convention: `E_*` → Error). Registered in task #3556
     /// (annotation-args ε, PRD §4 Phase 2 LEAF).
     AnnotationEvalFailed,
+    /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
+    /// (task #6793, driver-contract λ).
+    ///
+    /// Emitted when `@allow_indeterminate`, a bare marker, is written with
+    /// arguments. The arguments are ignored and the marker still applies, so
+    /// an argument such as `(false)` cannot opt out silently.
+    ///
+    /// Not yet uniform: `@solid`'s equivalent "takes no arguments" warning
+    /// (`check_solid_args`) and the `@shell` / `@display` "extra arguments will
+    /// be ignored" warnings are still uncoded, so a filter on this code misses
+    /// them.
+    ///
+    /// Canonical message: `"@allow_indeterminate takes no arguments; the
+    /// arguments are ignored and the Indeterminate tolerance applies"`.
+    ///
+    /// Severity: Warning.
+    AnnotationArgsIgnored,
     /// Origin: `crates/reify-compiler/src/variant_construct.rs` — generic-variant
     ///          construction type-argument inference (task γ #4031).
     /// Severity: `Error` (set at the construction site in the variant checker).
@@ -5122,15 +5139,14 @@ pub enum DiagnosticCode {
     /// the workspace, so adding one variant is purely additive and round-trips
     /// through the feature-gated serde derives automatically.
     NoRegisteredComputeTrampoline,
-    /// Origin: the FEA load-kind read surface,
-    /// `crates/reify-eval/src/compute_targets/elastic_static.rs::extract_loads`
-    /// (:4111-4152), whose `PointLoad` / `PressureLoad` / `Gravity`
-    /// if/else-if chain has NO `else` arm and therefore silently DISCARDS every
-    /// other `type_name`. The two kinds this code exists for are stdlib-declared
-    /// but solver-unreachable: `TractionLoad`
-    /// (`crates/reify-compiler/stdlib/fea_multi_case.ri:447`) and `BodyForce`
-    /// (:477). An author who writes either one today gets a silently
-    /// zero-contribution solve rather than a fault.
+    /// Origin: the FEA load decode,
+    /// `reify_eval::compute_targets::stdlib_inputs::loads::decode_loads`,
+    /// surfaced through `InputDecodeError::into_failed`. It refuses a load
+    /// whose kind no stdlib load declares, and a declared kind the solver path
+    /// it decodes for (`LoadPath`) does not honour yet, naming the live task
+    /// that owns honouring it there. The two kinds this code was minted for
+    /// are stdlib-declared but honoured by no solver path yet: `TractionLoad`
+    /// and `BodyForce` (`crates/reify-compiler/stdlib/fea_multi_case.ri`).
     ///
     /// Emitted at `Severity::Error`. Per PRD
     /// `docs/prds/v0_6/dimension-checked-readers.md` §6 decision 6, BOTH kinds
@@ -5148,21 +5164,13 @@ pub enum DiagnosticCode {
     /// (`crates/reify-eval/src/modal_ops.rs`), on a `ForcingFunction`
     /// conformer it has no sampler for.
     ///
-    /// Canonical message forms:
-    /// `"{solver}: unsupported FEA load kind '{type_name}'"` (the load-kind
-    /// surface) and `"{target}: {input}: unsupported kind '{kind}'"` (the
-    /// stdlib-input decode, e.g.
-    /// `"transient_response: ForcingFunction: unsupported kind 'MyForce'"`).
+    /// Canonical message form: `"{target}: {input}: unsupported kind '{kind}'"`
+    /// (e.g. `"transient_response: ForcingFunction: unsupported kind
+    /// 'MyForce'"`), followed, for a kind a solver path refuses, by
+    /// `" on {path}; honouring it there is owned by #{task}"`.
     ///
     /// PRD-prose mnemonic: `E_FeaLoadKindUnsupported` (severity convention:
     /// `E_*` → Error).
-    ///
-    /// The load-kind surface's EMITTING call site is leaf γ3's, NOT task
-    /// 5791's — α mints the vocabulary only. Note that the existing guard
-    /// `extract_loads_unknown_type_name_is_silently_skipped`
-    /// (`elastic_static.rs:8493-8524`) asserts ZERO NUMERIC CONTRIBUTION and
-    /// NOT the absence of a diagnostic, so γ3 can start emitting without
-    /// retargeting it.
     ///
     /// Minting rationale: `DiagnosticCode` is `#[non_exhaustive]` with no
     /// `impl` block anywhere in the workspace (no `as_str`/`Display`/`FromStr`/
@@ -5246,6 +5254,19 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
+    /// (introduced by #5419, DIC ε; INV-SF-4).
+    ///
+    /// A connect's frame alignment is refused, and not generated, only when
+    /// `reify_ir::StructuralReason::prove` proves it undefined on every run;
+    /// the proven class is stated there.
+    ///
+    /// Canonical message prefix: `"E_CONSTRAINT_INERT: the frame alignment
+    /// <label> this connect would generate can never be verified"`.
+    ///
+    /// PRD-prose mnemonic: `E_CONSTRAINT_INERT` (severity convention:
+    /// `E_*` → Error).
+    ConstraintInert,
     /// Origin: `crates/reify-compiler/src/geometry_list.rs::push_element_cap_error`
     /// (task #5385, geometry-list lets). One code for both emitters of the cap:
     /// the declaring geometry-list let, and an inline list passed straight to
@@ -5339,6 +5360,54 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     GeometryListFoldMixedArgs,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
+    /// both geometry-position consumers: boolean operands
+    /// (`geometry_boolean.rs`) and the geometry slots of every other geometry
+    /// op (`geometry.rs`).
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position is
+    /// statically NOT `Geometry`. When the operand is a structure instance the
+    /// diagnostic's `candidates` list that structure's Geometry-typed members.
+    ///
+    /// Canonical message: `"<op>() argument <n> must be a geometry
+    /// expression, found <Type>"`; a role-labelled slot names its role,
+    /// `"<op>() <role> (argument <n>) must be a geometry expression, found
+    /// <Type>"`. An operand whose type is not statically known is
+    /// `GeometryOperandUntyped` instead.
+    ///
+    /// Severity: Error.
+    GeometryOperandNotGeometry,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2), rendered for
+    /// both geometry-position consumers, like `GeometryOperandNotGeometry`.
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position has no
+    /// static type verdict (an unknown callee, a trait-typed value, a path the
+    /// member resolver cannot type), did not lower as geometry, and no other
+    /// reporter said why. A poisoned operand never draws it: its poisoner
+    /// already reported the defect. Distinct from `GeometryOperandNotGeometry`: no type
+    /// was found, so none is named; a `Geometry`-typed operand never draws it.
+    ///
+    /// Canonical message: `"<op>() argument <n> must be a geometry
+    /// expression"`; a role-labelled slot names its role, as above.
+    ///
+    /// Severity: Error.
+    GeometryOperandUntyped,
+    /// Origin: `crates/reify-compiler/src/geometry_operand.rs` (task #5425,
+    /// PRD `docs/prds/v0_6/uniform-member-access.md` §5 C2).
+    ///
+    /// Emitted at COMPILE time when an operand in a geometry position IS
+    /// `Geometry`-typed but has no geometry-position lowering yet: a geometry
+    /// member reached through nested subs, a call to a user function returning
+    /// `Geometry`, or a `Geometry`-typed value with no realization behind it.
+    /// Distinct from `GeometryOperandNotGeometry`: the operand's type is right.
+    ///
+    /// Canonical message: `"<op>() argument <n>: <what> cannot be used in a
+    /// geometry position yet"`.
+    ///
+    /// Severity: Error.
+    GeometryOperandUnsupported,
     /// Origin: `crates/reify-compiler/src/module_dag.rs::ModuleDag::compile_module`
     /// (task #5516, PRD resolution-unification I2).
     ///
@@ -5803,6 +5872,15 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     ConstraintExpressionNotBool,
+    /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
+    /// lowering reported with no more specific kind.
+    ParseSyntaxError,
+    /// Origin: `reify_ast::ParseErrorKind::MemberContinuationAmbiguity` (task #8742). A
+    /// member-list line the grammar joined onto the previous member's expression.
+    MemberContinuationAmbiguity,
+    /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
+    /// lowering error touched, reported by the module-level backstop.
+    UnattributedParseFault,
 }
 
 /// A diagnostic message with location and optional labels.

@@ -1,5 +1,6 @@
 built = [
     "braces",
+    "collection",
     "compile-error",
     "constraint",
     "edits",
@@ -7,8 +8,10 @@ built = [
     "grammar-purpose",
     "guard",
     "instance",
+    "made",
     "paths",
     "roots",
     "summary",
     "two-files",
+    "value",
 ]

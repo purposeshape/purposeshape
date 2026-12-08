@@ -362,6 +362,39 @@ fn kleene_records_left_type_error_when_the_left_operand_is_not_boolean() {
     }
 }
 
+#[test]
+fn kleene_connectives_branch_over_the_full_kleene_domain() {
+    // Every (op, left, right) over the Kleene domain: `run` checks the dual
+    // value against `eval_expr`, and the record must name the left operand as
+    // absorbing in exactly the three short-circuit rows. Undef never absorbs.
+    let absorbing = [
+        (BinOp::And, Value::Bool(false)),
+        (BinOp::Or, Value::Bool(true)),
+        (BinOp::Implies, Value::Bool(false)),
+    ];
+    let domain = [Value::Bool(true), Value::Bool(false), Value::Undef];
+    for op in [BinOp::And, BinOp::Or, BinOp::Implies] {
+        for left in &domain {
+            for right in &domain {
+                let label = format!("{op:?}({left:?},{right:?})");
+                let expr = binop(op, vref("f"), vref("g"));
+                let cells = [
+                    ("f", left.clone()),
+                    ("g", right.clone()),
+                    ("x", Value::Real(2.0)),
+                ];
+                let (_, _, rec) = run(&expr, &cells, &["x"]);
+                let expected = if absorbing.contains(&(op, left.clone())) {
+                    BranchChoice::LeftAbsorbing
+                } else {
+                    BranchChoice::BothEvaluated
+                };
+                assert_single_entry(&rec, &[], KinkKind::Kleene(op), expected, &label);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // min / max
 // ---------------------------------------------------------------------------
@@ -1242,25 +1275,27 @@ fn a_kink_builtin_with_an_undef_operand_refuses_before_kink_dispatch_and_records
 //
 // `eval_binop` evaluates both operands and then, FIRST, short-circuits:
 //
-//     if lv.is_undef() || rv.is_undef() { return Value::Undef }   // lib.rs:3852
+//     if lv.is_undef() || rv.is_undef() { return Value::Undef }
 //
-// `eval_dual_comparison` and `eval_dual_binop` call `crate::eval_eq` /
-// `eval_ne` / `eval_cmp` / the arithmetic helpers DIRECTLY, so neither ever
-// reaches that precheck.  For arithmetic the omission is benign only by
-// accident of the helpers' `_ => Undef` fall-through arms.  For EQUALITY it was
-// a live wrong value, because `eval_eq` had two arms that answered
-// `Bool(false)` without ever consulting the other operand: an `Enum` against
-// anything, and a dimensioned `Scalar` against anything.  Since task 10027 the
-// second answers `Undef` (`dimensions_incomparable`); the `Enum` arm remains:
+// `eval_dual_binop` calls the arithmetic helpers DIRECTLY, so it never
+// reaches that precheck; the omission is benign only by accident of the
+// helpers' `_ => Undef` fall-through arms.  `eval_dual_comparison` calls
+// `crate::eval_comparison`, the one comparison table, which since task 11309
+// carries the strict-`Undef` guard itself.  Before that, the dual path called
+// `crate::eval_eq` directly, and for EQUALITY the omission was a live wrong
+// value: `eval_eq` had two arms that answered `Bool(false)` without ever
+// consulting the other operand, an `Enum` against anything and a dimensioned
+// `Scalar` against anything.  Since task 10027 the second answers `Undef`
+// (`dimensions_incomparable`); the `Enum` arm remains, behind the table's
+// guard:
 //
 //     (Value::Enum { .. }, _) | (_, Value::Enum { .. }) => Value::Bool(false)
 //
-// `eval_binop` never reaches it for an `Undef` operand.  The dual path
-// does, and the damage lands in three places at once: a WRONG PRIMAL, a
-// RESOLVED `BranchChoice` where the evaluator had none (λ #6679 counts a
-// phantom alternation the moment the cell becomes determined), and a finite
-// gradient row for a residual whose actual cost is `Undef` (η #6675 steps
-// along it).
+// Reaching it with an `Undef` operand damaged three places at once: a WRONG
+// PRIMAL, a RESOLVED `BranchChoice` where the evaluator had none (λ #6679
+// counts a phantom alternation the moment the cell becomes determined), and a
+// finite gradient row for a residual whose actual cost is `Undef` (η #6675
+// steps along it).
 
 fn mm5() -> Value {
     Value::Scalar { si_value: 0.005, dimension: DimensionVector::LENGTH }
@@ -1278,9 +1313,10 @@ fn a_dimensioned_scalar_compared_to_undef_is_undef_on_both_paths() {
 
 #[test]
 fn an_enum_compared_to_undef_is_undef_on_both_paths() {
-    // The sibling `Enum` arm (lib.rs:5007).  Asserted separately because the
-    // two arms are INDEPENDENT short-circuits: one test cannot discriminate
-    // both, and a fix that reached only one would leave the other live.
+    // The sibling arm, `eval_eq`'s Enum-vs-non-Enum arm.  Asserted separately
+    // because the two arms are INDEPENDENT short-circuits: one test cannot
+    // discriminate both, and a fix that reached only one would leave the
+    // other live.
     let expr = binop(BinOp::Eq, vref("e"), vref("u"));
     let (value, _t, _rec) = run(
         &expr,

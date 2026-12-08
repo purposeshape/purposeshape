@@ -91,3 +91,26 @@ curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_AR
 value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
 # shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
 shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 11 | α #10154
+# raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
+# capture_print_plan and certified by plan_capture_complete; a piped
+# '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
+# The ERE counts only a capture piped to grep on the same line;
+# unpiped-print-plan-capture counts the unpiped form.
+raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
+# unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
+# raw capture -- a line whose "$(" opener shares the line with --print-plan, or
+# whose `bash ... --print-plan` line also carries the closing )". Held at 0
+# since #11047. A capture through a helper function, or one whose opener and
+# closer sit on lines without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 0 | #11047
+# kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
+# by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
+# module_pragmas.rs quotes no kernel registry name outside a // comment.
+kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/reify-compiler/src/module_pragmas.rs | 0 | ι₁ #8987
+# jobserver-heredoc-import: the balancer's in-process unit oracle is
+# tests/infra/test_jobserver_balancer_units.py, which loads
+# scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
+# in no heredoc.
+jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox; the one remaining hand copy is test_verify_pipeline_guard.sh's _SYNTH_VERIFY clause-3 fixture, and ζ #9112 lowers the ceiling to 0.
+verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 1 | ι #9108

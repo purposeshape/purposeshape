@@ -555,7 +555,7 @@ runs against P1's landed net)
   qualifies through a re-export, which is left to the stdlib-namespace PRD's
   qualified-reference work (consumer #5505). An entity-form `pub import a.Helper`
   re-exports a's whole pub surface until ν #5527's narrowing lands. Pinned by
-  `crates/reify-compiler/tests/harness_modules_ports/pub_import_reexport_tests.rs` and
+  `crates/reify-compiler/tests/harness_modules_ports_name_resolution/pub_import_reexport_tests.rs` and
   `crates/reify-cli/tests/harness_cli/cli_pub_import_reexport.rs`.
   Limits at landing, measured with `reify check`: (1) For an import unit, re-export
   visibility is compile-time only. If app does `import lib` (a facade over parts) and

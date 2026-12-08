@@ -98,8 +98,8 @@ service_env=$(systemctl --user show "$SERVICE" --property=Environment 2>/dev/nul
 if ! echo "$service_env" | grep -qE "\b${ENV_VAR}="; then
     echo "FAIL: expected ${ENV_VAR} in $SERVICE service Environment= directives." >&2
     echo "      Run: systemctl --user show $SERVICE --property=Environment" >&2
-    echo "      Then add: Environment=${ENV_VAR}=<path-to-binary> --task {id} --pre-done" >&2
-    echo "      to /home/leo/.config/systemd/user/$SERVICE.service and reload." >&2
+    echo "      Then re-deploy with: bash scripts/deploy-reify-audit-predone-hook.sh" >&2
+    echo "      (writes /home/leo/.config/systemd/user/$SERVICE.service.d/predone-hook-reify.conf)." >&2
     exit 1
 fi
 
@@ -184,8 +184,9 @@ if [[ "$(basename "$binary")" != "$WRAPPER_BASENAME" ]]; then
     echo "      REFUSE-mode freshness guard in scripts/reify-audit-freshness.sh," >&2
     echo "      so a stale detector runs silently on every done-flip." >&2
     echo "      Re-deploy with: bash scripts/deploy-reify-audit-predone-hook.sh" >&2
-    echo "      (idempotent; backs up the unit and re-probes end-to-end)." >&2
-    echo "      Do NOT hand-edit /home/leo/.config/systemd/user/$SERVICE.service." >&2
+    echo "      (idempotent; backs up the drop-in and re-probes end-to-end)." >&2
+    echo "      Do NOT hand-edit /home/leo/.config/systemd/user/$SERVICE.service.d/predone-hook-reify.conf" >&2
+    echo "      or /home/leo/.config/systemd/user/$SERVICE.service." >&2
     exit 1
 fi
 
@@ -340,6 +341,22 @@ cat > "$SMOKE_TMPDIR/tasks.json" <<'TASKS_EOF'
 ]
 TASKS_EOF
 
+# Make the project root a one-commit git repo whose main holds none of the
+# known-fail task's files, so P5's rescue questions (log --grep, ls-tree) are
+# ANSWERED "no". In a root git cannot answer in, P5 reports the phantom-done
+# only as an uncorroborated Low, which exits 0 and would fail 4b for the wrong
+# reason. The repository-redirect variables are scrubbed so a hook environment
+# cannot point these commands at another repository.
+# shellcheck source=scripts/lib_git_env_scrub.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib_git_env_scrub.sh"
+if ! { reify_git_env_scrub git -C "$SMOKE_TMPDIR" init -q --initial-branch=main \
+        && reify_git_env_scrub git -C "$SMOKE_TMPDIR" \
+            -c user.name=smoke-predone -c user.email=smoke-predone@automation.reify.invalid \
+            -c commit.gpgsign=false commit -q --allow-empty -m "smoke fixture"; }; then
+    echo "FAIL (4-setup): could not make $SMOKE_TMPDIR a one-commit git repo." >&2
+    exit 1
+fi
+
 # Create a minimal runs.db with just the events table.
 if ! sqlite3 "$SMOKE_TMPDIR/runs.db" "CREATE TABLE events (task_id TEXT, event_type TEXT);" 2>/dev/null; then
     echo "FAIL (4-setup): could not create seeded runs.db via sqlite3." >&2
@@ -371,8 +388,8 @@ fi
 # Extract the trailing JSON block from stderr. The binary may emit git
 # diagnostic warnings before the JSON array (find_findings_array_start in
 # crates/reify-audit/tests/cli.rs skips them with rfind("\n[") for the same
-# reason). $SMOKE_TMPDIR is not a git repo today, so the warning path is
-# dormant — but skipping them here too keeps 4a robust to future changes.
+# reason). A healthy git in $SMOKE_TMPDIR prints none today, but skipping them
+# here too keeps 4a robust to future changes.
 if ! awk 'BEGIN{p=0} /^\[/{p=1} p{print}' "$SMOKE_TMPDIR/pass.stderr" \
         | jq -e 'type == "array"' >/dev/null 2>&1; then
     echo "FAIL (4a): known-pass stderr trailing block is not a JSON array (output-format regression)." >&2

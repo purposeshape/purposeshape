@@ -36,7 +36,7 @@ use reify_gui::launch_mode::{Mode, ModeState, SetModeError};
 use reify_gui::lsp_bridge::LspBridge;
 use reify_gui::recent_files::RecentEntry;
 use reify_gui::types::{EvalGeneration, EvaluationStatus};
-use reify_gui::watcher::{FileEvent, FileWatcher};
+use reify_gui::watcher::FileEvent;
 use reify_lsp::server::{LogLine, NotificationSink};
 use tower_lsp::lsp_types::{Diagnostic, Url};
 
@@ -70,11 +70,7 @@ struct TauriEvalObserver {
 
 impl EvalObserver for TauriEvalObserver {
     fn activity(&self, activity: EvalActivity) {
-        let phase = match activity {
-            EvalActivity::Evaluating => "evaluating",
-            EvalActivity::Idle => "idle",
-        };
-        emit_status(&self.app, phase);
+        emit_status(&self.app, activity.phase());
     }
 
     fn started(&self, generation: u64) {
@@ -273,17 +269,12 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
     }
 }
 
-/// Create a FileWatcher for the given file: a change queues a reload of it and
+/// The file watcher's event handler: a change queues a reload of the file and
 /// hands the editor the new content; a removal tells the editor.
-fn create_watcher(
-    app_handle: &tauri::AppHandle,
-    file_path: &std::path::Path,
-) -> Option<FileWatcher> {
-    let parent = file_path.parent()?;
-    let target = Some(PathBuf::from(file_path.file_name()?));
+fn file_event_handler(app_handle: &tauri::AppHandle) -> impl Fn(FileEvent) + Send + 'static {
     let handle = app_handle.clone();
 
-    match FileWatcher::new(parent, target, move |file_event| {
+    move |file_event| {
         match file_event {
             FileEvent::Changed(changed_path) => {
                 if let Ok(content) = std::fs::read_to_string(&changed_path) {
@@ -322,23 +313,14 @@ fn create_watcher(
                     .ok();
             }
         }
-    }) {
-        Ok(watcher) => {
-            eprintln!("Watching {} for changes", file_path.display());
-            Some(watcher)
-        }
-        Err(e) => {
-            eprintln!("Warning: failed to start file watcher: {}", e);
-            None
-        }
     }
 }
 
 /// Point the file watcher at `file`, replacing the previous one.
 fn watch_file(app: &tauri::AppHandle, state: &AppState, file: &Path) {
-    let watcher = create_watcher(app, file);
-    if let Ok(mut watcher_guard) = state.watcher.lock() {
-        *watcher_guard = watcher;
+    match reify_gui::watcher::repoint_watcher(&state.watcher, file, file_event_handler(app)) {
+        Ok(()) => eprintln!("Watching {} for changes", file.display()),
+        Err(e) => eprintln!("Warning: failed to start file watcher: {}", e),
     }
 }
 
@@ -529,13 +511,9 @@ async fn open_file_engine(
     path: String,
 ) -> Result<PublishedState, String> {
     let engine = Arc::clone(&state.engine);
-    let opened = evals
-        .submit(reify_gui::commands::open_file_evaluation(
-            engine,
-            path.clone(),
-        ))
-        .await?;
-    watch_file(&app, &state, Path::new(&path));
+    let (canonical, open) = reify_gui::commands::open_file_evaluation(engine, path);
+    let opened = evals.submit(open).await?;
+    watch_file(&app, &state, &canonical);
     Ok(opened)
 }
 
@@ -668,18 +646,13 @@ async fn mcp_tool_call(
     name: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let engine = Arc::clone(&state.engine);
-    let ctx = reify_gui::mcp_context::TauriToolContext::builder(Arc::clone(&engine))
+    let ctx = reify_gui::mcp_context::TauriToolContext::builder(Arc::clone(&state.engine))
         .with_event_emitter(move |event_name, payload| {
             app.emit(event_name, payload).ok();
         })
         .with_selection(Arc::clone(&state.selection))
         .build();
-    evals
-        .submit(reify_gui::mcp_context::mcp_tool_call_evaluation(
-            ctx, engine, name, params,
-        ))
-        .await
+    reify_gui::mcp_context::submit_mcp_tool_call(evals.inner(), ctx, name, params).await
 }
 
 /// Task 5772: dispatched on a persistent large-stack LSP lane rather than on the
@@ -740,10 +713,10 @@ fn debug_response(
 /// The chat store's turn id is forwarded to the sidecar, which echoes it on every
 /// claude-* event of the turn.
 ///
-/// All outbound messages from the sidecar are emitted as Tauri events:
-/// - `claude-ready`, `claude-text-delta`, `claude-thinking-delta`
-/// - `claude-tool-call`, `claude-tool-result`
-/// - `claude-done`, `claude-error`
+/// Every outbound sidecar message reaches the frontend as a `claude-*` Tauri
+/// event; `reify_gui::claude_bridge::outbound_to_event` is the single mapping
+/// from message to event name. An unexpected sidecar exit emits
+/// `claude-sidecar-crashed` (`claude_bridge::on_sidecar_exit`).
 ///
 /// Tool calls (including any `reify_` prefixed names) are forwarded to the
 /// frontend as `claude-tool-call` events only; there is no in-process engine-
@@ -849,7 +822,6 @@ async fn claude_permission_decision(
     reify_gui::claude_bridge::claude_permission_decision_impl(&state.sidecar, decision).await
 }
 
-/// Return the current kernel availability status.
 #[tauri::command]
 fn read_view_sidecar(
     ri_path: String,
@@ -865,6 +837,8 @@ fn write_view_sidecar(
     reify_gui::commands::write_view_sidecar_impl(&ri_path, &state)
 }
 
+/// Return whether the geometry kernel (OCCT) is linked into this build, with
+/// the user-facing message when it is not.
 #[tauri::command]
 fn get_kernel_status() -> reify_gui::kernel_status::KernelStatus {
     reify_gui::kernel_status::current_kernel_status()
@@ -882,8 +856,7 @@ fn get_unit_ladders() -> Vec<reify_gui::display_units::DimensionLadder> {
 ///
 /// Reads `AppState::pending_solve_cancel`, calls `.cancel()` on the handle if
 /// present, and clears the slot.  Returns `Ok(())` in both the "cancelled" and
-/// "no-op" cases.  The engine-side wiring that publishes the handle is a
-/// follow-on task.
+/// "no-op" cases.
 #[tauri::command]
 fn cancel_solve(state: tauri::State<'_, AppState>) -> Result<(), String> {
     reify_gui::commands::cancel_solve_impl(&state)
@@ -1035,8 +1008,8 @@ fn main() {
             });
 
             // Install the fea-case-changed emitter so the frontend FeaCasePickerDropdown
-            // receives the active case set whenever a MultiCaseResult is observed at commit
-            // time. The emitter is a no-op until task 3026 lands solve_load_cases.
+            // receives the active case set whenever a MultiCaseResult (from
+            // `solve_load_cases`) is observed at commit time.
             let fea_case_emitter = Arc::new(TauriFeaCaseEmitter {
                 app: app.handle().clone(),
             });
@@ -1152,6 +1125,15 @@ fn main() {
             let debug_bridge = Arc::new(reify_gui::debug::DebugBridge::new(app.handle().clone()));
             app.manage(debug_bridge.clone());
 
+            // A design the debug server opens is the one the file watcher follows.
+            let debug_watch_file: reify_gui::debug_server::WatchFile = {
+                let handle = app.handle().clone();
+                Arc::new(move |file: &Path| {
+                    let state: tauri::State<'_, AppState> = handle.state();
+                    watch_file(&handle, &state, file)
+                })
+            };
+
             // The one debug server: started here under REIFY_DEBUG=1, or later by
             // set_mode("debug"). Bound in setup() because its deps only exist here;
             // no command dispatches before setup() returns, so nothing sees the gap.
@@ -1168,6 +1150,7 @@ fn main() {
                         Arc::clone(&debug_bridge),
                         Arc::clone(&last_state),
                         Arc::clone(&evals),
+                        Arc::clone(&debug_watch_file),
                     );
                     tauri::async_runtime::spawn(async move {
                         if let Err(e) = serve.await {

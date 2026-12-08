@@ -784,7 +784,7 @@ echo "--- Section 9 (task δ): REIFY_RUN_ALL_SKIP_STATE durable verify_env wirin
 
 # verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
 # form of the parse contract stated in the docstring of
-# test_verify_env_ambient_isolation.py::verify_env_exports. Identical copies
+# orchestrator_verify_env.py::verify_env_exports. Identical copies
 # live in other members (`git grep -n '^verify_env_exports() {' -- tests/infra`);
 # change every copy and that function together.
 verify_env_exports() {

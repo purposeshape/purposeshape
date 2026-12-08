@@ -45,10 +45,5 @@ pub fn new_file_template(stem: &str) -> String {
 /// errors and its module line matches the path a `<stem>.ri` file resolves to.
 fn declares_cleanly(source: &str, stem: &str) -> bool {
     let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(stem));
-    parsed.errors.is_empty()
-        && reify_compiler::check_module_path_decl(
-            parsed.declared_module_path.as_ref(),
-            &parsed.path,
-        )
-        .is_none()
+    parsed.errors.is_empty() && reify_compiler::check_module_path_decl(&parsed).is_none()
 }

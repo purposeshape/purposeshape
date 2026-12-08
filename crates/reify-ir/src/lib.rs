@@ -50,6 +50,7 @@ pub mod structure_type_id;
 #[cfg(test)]
 mod test_rng;
 pub mod traits;
+pub mod unsupported_variant;
 pub mod value;
 mod value_deep;
 pub mod warm;
@@ -68,6 +69,9 @@ pub use direction_decode::{
     DecodeDirectionError, NotARotation, basis_quaternion, decode_direction, frame_basis,
 };
 pub use boundary_attachment::{BoundaryAssociation, NodeAttachment};
+pub use geometry::boundary_topology::{
+    BoundaryTopology, EdgeKind, EdgePath, TessellatedBody, TopologyBuildError, TopologyInvariant,
+};
 pub use constraint::{
     AutoParam, ComputeDispatch, ComputeDispatchFailure, ComputeDispatchOutcome,
     ConstraintChecker, ConstraintDiagnostics, ConstraintDomain,
@@ -97,15 +101,16 @@ pub use geometry::{
     DeletedRecord, EdgeCurveKind, ElementOrderTag, ExportError, ExportFormat, ExportOptions,
     ExportWarning, FaceSurfaceKind,
     FeatureId, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook,
+    GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook, KernelFault,
     KernelAttributeOutcome, KernelHandle, KernelId, KernelRegistration, LocalFeatureOpHistoryRecords,
     LoftOpHistoryRecords, Mesh, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,
-    unsupported_dense_sdf_ingest,
+    unsupported_dense_sdf_ingest, unsupported_release,
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
+    UnresolvableSelectors,
 };
 pub use kernel_validation::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
@@ -124,7 +129,8 @@ pub use kernel_validation::{
 pub use node_traits::{HasNodeKind, NodeKind, NodeTraits, NodeTraitsMap};
 pub use persistent::PersistentMap;
 pub use product_tree::{
-    Component, Placement, ProductKind, ProductNode, ProductRef, ProductTree, ProductTreeError,
+    Component, Placement, ProductAddressError, ProductAddressFault, ProductKind, ProductNode,
+    ProductRef, ProductTree, ProductTreeError,
 };
 pub use provenance::{FieldImportProvenance, SnapshotProvenance};
 pub use completeness::{Completeness, PartialReason, SolutionSet};
@@ -132,7 +138,11 @@ pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolve
 pub use structure_registry::{StructureMeta, StructureRegistry};
 pub use structure_type_id::StructureTypeId;
 pub use traits::{EnumDef, EnumVariantDef, VariantPayload, TraitBound, TraitDef, TraitMember, TraitRef, TypeParam};
-pub use ri_literal::{RiLiteralError, value_to_ri_literal, value_to_ri_literal_with_unit};
+pub use unsupported_variant::{unsupported_export_format, unsupported_op, unsupported_query};
+pub use ri_literal::{
+    RiLiteralError, first_unrepresentable_char, string_literal_carries, value_to_ri_literal,
+    value_to_ri_literal_with_unit,
+};
 pub use value::{
     DeterminacyState, ErrorRef, EvalError, FieldSourceKind, Freshness, InterpolationKind,
     KeyedMember, MATERIALIZED_ANNOTATIONS_KEY, MaterializedAnnotation, MemberKey, RegionRef,

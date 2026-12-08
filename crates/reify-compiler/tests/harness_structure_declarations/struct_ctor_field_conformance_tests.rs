@@ -43,7 +43,9 @@ use reify_core::{
     BASE_UNIT_SYMBOLS, Diagnostic, DimensionVector, NAMED_DIMENSIONS, Severity, SourceSpan,
 };
 use reify_ir::{CompiledExprKind, Value};
-use reify_test_support::{compile_source_with_stdlib, errors_only, is_ctor_conformance_code};
+use reify_test_support::{
+    compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only, is_ctor_conformance_code,
+};
 
 /// All ctor-conformance diagnostics in `module`, of any severity.
 ///
@@ -1432,15 +1434,14 @@ fn migrated_hydro_conformer_port_body_stays_clean() {
 // `point3(0m, 0m, 0m)` types as a real `Type::Point { n: 3, quantity: Scalar[m] }`
 // whose quantity slot MATCHES the param's `Length`, so the quantity rule is
 // consulted here and agrees. The two fixtures below are the CLEAN LEG of that
-// rule at the ctor seam, not a carve-out from it.
+// rule at the ctor seam, not a carve-out from it. (Premise changed at task 5344
+// `3c4ee5e9ac`; narrative in the *Point / Vector quantity-slot convention*
+// section of `crates/reify-core/src/ty.rs`.)
 //
-// This is NOT the placeholder tolerance. That still exists
-// (`is_numeric_placeholder_leaf`, in `type_acceptance.rs`) and covers `Int`, ANY
-// `Type::Scalar { .. }` (dimension-blind) and `Type::ScalarParam(_)` — see
-// `bare_numeric_literal_at_point_param_stays_clean` and
-// `dimensioned_scalar_at_point_param_stays_clean` further down this file.
-// (Premise changed at task 5344 `3c4ee5e9ac`; narrative in the *Point / Vector
-// quantity-slot convention* section of `crates/reify-core/src/ty.rs`.)
+// A scalar at a Point slot is a different cell: it is rejected by the family
+// check whatever its dimension — see `point_rejects_scalar_args` in
+// acceptance_divergence_parity_tests.rs and the "Point ← a scalar of any kind"
+// section further down this file.
 //
 // Shape taken from examples/anisotropic_bar.ri and the five
 // examples/tensegrity_*.ri files.
@@ -1463,14 +1464,14 @@ structure def Root {
 /// Its counterparts at the same arm are
 /// [`point3_cross_dimension_at_dimensioned_point_param_warns_arg_type_mismatch`]
 /// (dimensions disagree ⇒ reject) and
-/// [`point3_dimensionless_at_dimensioned_point_param_stays_clean`] (arg names no
-/// dimension at all ⇒ the surviving tolerance).
+/// [`point3_dimensionless_at_dimensioned_point_param_errors_arg_type_mismatch`]
+/// (a dimensionless arg ⇒ reject).
 ///
 /// Shape from `examples/dynamics/pendulum_idyn.ri:29` (`com:`).
 #[test]
 fn point_param_given_matching_dimensioned_point3_call_stays_clean() {
     let module = compile_source_with_stdlib(SRC_FAMILY_POINT);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // LOAD-BEARING under the new premise, in a way it was not under the old one:
     // this fixture no longer claims "nothing is compared", it claims "the
     // quantity rule IS consulted and agrees". Were `point3` or `Point3<Length>`
@@ -1545,158 +1546,70 @@ fn list_of_point_param_given_matching_dimensioned_point3_calls_stays_clean() {
     );
 }
 
-const SRC_BARE_NUMERIC_AT_POINT_PARAM: &str = r#"module test.bare_numeric_at_point
+// ── (b) Point ← a scalar of any kind: rejected ─────────────────────────────
+//
+// A scalar is not a point, whatever its dimension: an `Int`, a `Scalar` of any
+// dimension (the point's own included), a scalar-returning call, and a
+// dimension-generic `Scalar<Q>` all fail the `Point` arm's family check before
+// any quantity is compared. The `let`-form legs (`5`, `5kg`, `abs(-5kg)`) are
+// pinned at every site by `point_rejects_scalar_args` in
+// acceptance_divergence_parity_tests.rs. The probes below add the two legs that
+// test does not reach, and pin the WHOLE-TYPE message ("has type"), which is
+// what separates the family rejection from the quantity-slot one ("has
+// quantity").
+
+const SRC_MATCHING_DIMENSION_SCALAR_SUB_AT_POINT_PARAM: &str = r#"module test.matching_scalar_sub_at_point
 structure def Anchor { param origin : Point3<Length> }
 structure def Root {
-    let a = Anchor(origin: 5)
+    sub a = Anchor(origin: 3mm)
 }
 "#;
 
-/// THE RESIDUAL that survived task 5344 — the only remaining justification for
-/// `is_numeric_placeholder_leaf`'s `Point` branch, and until now pinned by
-/// nothing at all.
-///
-/// Spec §4.9 lists this cell as Known limitation #8121, and
-/// `crates/reify-core/src/ty.rs` files it under the same bounded-cost class as
-/// the `Vector` arm's dimensionless-direction tolerance — but both said it in
-/// prose only. This fixture makes it a measured, held fact.
-///
-/// **Why it is needed.** The branch's most VISIBLE input — every corpus
-/// `point3(…)` arg — went away at 5344, leaving the `Point` case looking dead.
-/// Without THIS fixture a reader could reasonably conclude 5344 killed it
-/// entirely, delete it, and watch every other test in both files stay green
-/// while `Anchor(origin: 5)` silently became a rejection against the whole corpus.
-/// This is the regression fence that makes that deletion visible.
-///
-/// It pins the `Int` leg ALONE. The branch's membership is wider — any
-/// `Type::Scalar { .. }`, dimensioned or not, plus `Type::ScalarParam(_)` — so
-/// do not read this fixture as the branch's whole surviving input set;
-/// `dimensioned_scalar_at_point_param_stays_clean` and
-/// `scalar_returning_call_at_point_param_stays_clean` pin the rest.
-///
-/// That "every other test stays green" is MEASURED, not assumed. Killing the
-/// `is_numeric_placeholder_leaf(arg)` branch of `point_verdict` in
-/// `type_acceptance.rs` (replacing its `Accept` with `Reject`) fails exactly this
-/// fixture and the two siblings named above —
-/// `dimensioned_scalar_at_point_param_stays_clean` and
-/// `scalar_returning_call_at_point_param_stays_clean`, one per surviving leg —
-/// while every other test in this file, every in-module `conformance` probe, and
-/// the `no_example_emits_ctor_field_conformance_diagnostics` corpus gate all
-/// stay green, because no `.ri` example passes a scalar to a `Point` param
-/// today. That is precisely why the branch needs these fixtures rather than a
-/// comment.
-///
-/// **It is a RULING, not an oversight.** The tolerance is the deliberate
-/// `Type::Geometry`-class placeholder exclusion (GHR-γ): geometry constructors
-/// compile to a dimensionless-scalar placeholder and are excluded in the same
-/// way. Anyone tightening this arm must therefore treat this cell as a decision
-/// to be re-opened rather than a bug to be fixed — and must also account for
-/// the branch's other legs: any `Type::Scalar { .. }`, and `Type::ScalarParam(_)`,
-/// which stands for a dimension that is not yet resolved rather than one that is
-/// absent.
-///
-/// MEASURED at HEAD `2c449f5d6e`: CLEAN, zero compile errors.
-#[test]
-fn bare_numeric_literal_at_point_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_BARE_NUMERIC_AT_POINT_PARAM);
-    // Non-vacuity guard — ESSENTIAL for a CLEAN fixture, which is otherwise
-    // indistinguishable from one that never compiled. The `Point3<Length>` param
-    // spelling is shown to resolve-and-reject by the cross-dimension fixture
-    // further down this file, which uses the identical `Anchor` declaration.
-    assert!(
-        non_ctor_conformance_errors(&module).is_empty(),
-        "fixture must compile cleanly apart from the ctor-conformance fault under \
-         test, got: {:?}",
-        non_ctor_conformance_errors(&module)
-    );
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a bare numeric literal at a Point3<Length> param must stay SILENT — this is the \
-         `is_numeric_placeholder_leaf` Point branch's `Int` leg, and it is a deliberate \
-         GHR-γ placeholder exclusion, not an oversight. If this now fires, that branch has \
-         been narrowed or deleted: re-read the ruling in crates/reify-core/src/ty.rs and the \
-         arm's own comment in conformance/mod.rs before retargeting, and check the branch's \
-         other legs (any Type::Scalar {{ .. }}, Type::ScalarParam(_)) at the same time. \
-         Got: {diags:#?}"
-    );
-}
-
-const SRC_DIMENSIONED_SCALAR_AT_POINT_PARAM: &str = r#"module test.dim_scalar_at_point
-structure def Anchor { param origin : Point3<Length> }
-structure def Root {
-    let a = Anchor(origin: 5kg)
-}
+const SRC_SCALAR_PARAM_AT_POINT_PARAM: &str = r#"module test.scalar_param_at_point
+structure def W { param origin : Point3<Length> }
+fn fwd<Q: Dimension>(x: Scalar<Q>) -> W { W(origin: x) }
 "#;
 
-const SRC_SCALAR_CALL_AT_POINT_PARAM: &str = r#"module test.scalar_call_at_point
-structure def Anchor { param origin : Point3<Length> }
-structure def Root {
-    let a = Anchor(origin: abs(-5kg))
-}
-"#;
-
-/// THE FULL SIZE of the `Point` arm's placeholder tolerance — the sibling of
-/// `bare_numeric_literal_at_point_param_stays_clean`, and the reason that test's
-/// cell must not be read as the branch's whole membership.
-///
-/// [`is_numeric_placeholder_leaf`] matches `Int | Scalar { .. } | ScalarParam(_)`,
-/// and `Type::Scalar { .. }` is dimension-BLIND. So a scalar of the WRONG
-/// dimension at a `Point` slot — `Anchor(origin: 5kg)` against
-/// `Point3<Length>` — is silent too, even though the very same `5kg` at a
-/// `Scalar<Length>` slot is rejected (`g_i2_cross_dimension_arg_at_dimensioned_slot_errors`).
-/// That asymmetry is the actual bounded cost, and it is strictly larger than a
-/// bare literal.
-///
-/// Pinned so the membership claim in `is_numeric_placeholder_leaf`'s doc cannot
-/// drift back to "a bare numeric literal and `ScalarParam` only": narrowing the
-/// shared predicate to `Int | ScalarParam` to make that claim true would fail
-/// THIS test — and would also break the `Matrix`/`Tensor` arm's rank-0 scalar
-/// accept, which wants a real dimensioned `Scalar` (Rules 2a/2b).
-#[test]
-fn dimensioned_scalar_at_point_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_DIMENSIONED_SCALAR_AT_POINT_PARAM);
+/// Asserts `source` compiles cleanly apart from exactly one whole-type
+/// `ArgTypeMismatch` Error on `origin`, naming the arg as `arg_type` and the
+/// param as `Point3<Scalar[m]>`.
+fn assert_scalar_rejected_at_point_param(source: &str, arg_type: &str, label: &str) {
+    let module = compile_source_with_stdlib(source);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
-        "fixture must compile cleanly apart from the ctor-conformance fault under \
+        "{label}: fixture must compile cleanly apart from the ctor-conformance fault under \
          test, got: {:?}",
         non_ctor_conformance_errors(&module)
     );
-    let diags = ctor_conformance_diags(&module);
+    let diags = assert_single_arg_type_mismatch_error_in(&module, "origin", label);
+    let message = &diags[0].message;
     assert!(
-        diags.is_empty(),
-        "a DIMENSIONED scalar at a Point3<Length> param is silent today — \
-         `is_numeric_placeholder_leaf` matches any `Type::Scalar {{ .. }}` regardless of \
-         dimension. If this now fires, the Point arm's tolerance has been narrowed: that is a \
-         legitimate tightening, but re-read the ruling in crates/reify-core/src/ty.rs and \
-         check the Matrix/Tensor rank-0 accept, which shares the predicate. Got: {diags:#?}"
+        message.contains(&format!("has type '{arg_type}'"))
+            && message.contains("requires type 'Point3<Scalar[m]>'"),
+        "{label}: expected the whole-type form naming '{arg_type}' and \
+         'Point3<Scalar[m]>', got: {message:?}"
     );
 }
 
-/// A scalar-returning FUNCTION CALL reaches the same branch and is likewise
-/// silent — the measurement that keeps the `FunctionCall`-shaped narrowing an
-/// OPEN option rather than a closed one.
-///
-/// `abs(-5kg)` types as `Scalar[kg]`, so it lands on the placeholder leg exactly
-/// as the bare literal does, with a dimension that disagrees with the param's
-/// `Length`. Task 5344 moved `point3(…)` off this branch, but it did NOT empty
-/// the branch of `FunctionCall`-shaped inputs, so the standing follow-up
-/// ("tighten to a `FunctionCall`-shaped check") remains available and motivated.
+/// A scalar of the point's OWN dimension is still not a point, and the
+/// `sub =` binding form is judged like `let`.
 #[test]
-fn scalar_returning_call_at_point_param_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_SCALAR_CALL_AT_POINT_PARAM);
-    assert!(
-        non_ctor_conformance_errors(&module).is_empty(),
-        "fixture must compile cleanly apart from the ctor-conformance fault under \
-         test, got: {:?}",
-        non_ctor_conformance_errors(&module)
+fn matching_dimension_scalar_in_sub_form_at_point_param_errors_arg_type_mismatch() {
+    assert_scalar_rejected_at_point_param(
+        SRC_MATCHING_DIMENSION_SCALAR_SUB_AT_POINT_PARAM,
+        "Scalar[m]",
+        "sub = Point3<Length> ← 3mm",
     );
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a scalar-returning FunctionCall at a Point3<Length> param is silent today. If this \
-         now fires, the FunctionCall-shaped narrowing has been taken — update the residual \
-         note on the Point arm in conformance/mod.rs. Got: {diags:#?}"
+}
+
+/// A dimension-generic `Scalar<Q>` is rejected before instantiation: unlike at
+/// a `Scalar` slot (D4-5), no binding of `Q` makes a scalar a point.
+#[test]
+fn scalar_param_arg_at_point_param_errors_arg_type_mismatch() {
+    assert_scalar_rejected_at_point_param(
+        SRC_SCALAR_PARAM_AT_POINT_PARAM,
+        "Scalar<Q>",
+        "Point3<Length> ← Scalar<Q>",
     );
 }
 
@@ -1707,12 +1620,8 @@ structure def Root {
 }
 "#;
 
-/// Value floor for the promoted `Point` family: a `String` is not point-shaped
-/// and is not the numeric placeholder, so it must be rejected.
-///
-/// This is the probe that fences the placeholder tolerance: it is narrow
-/// (`Int | Scalar` only), NOT `type_compat.rs::is_scalar_like_leaf`, which also
-/// admits `Bool`/`String`/`Enum`/`StructureRef`/`TraitObject`/`Geometry`.
+/// Value floor for the promoted `Point` family: a `String` is not point-shaped,
+/// so it is rejected like every other non-point arg.
 #[test]
 fn point_param_given_string_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -1735,8 +1644,8 @@ fn point_param_given_string_errors_arg_type_mismatch() {
 //
 // The rule is ALSO pinned at the direct-`Type` seam by
 // `point_param_rejects_wrong_arity_point_arg` in `conformance/mod.rs`'s own
-// `mod tests`, alongside `point_param_accepts_dimensionless_point_arg` for the
-// loose-quantity leg. Both seams are kept: that probe constructs the `Type`
+// `mod tests`, alongside `point_param_rejects_dimensionless_point_arg` for the
+// dimensionless leg. Both seams are kept: that probe constructs the `Type`
 // directly and so does not depend on the name-suffix `n` inference, while the
 // `.ri` fixture is the only one that would notice the inference breaking.
 // `vector_param_rejects_wrong_arity_vector_arg` sits there as the `Vector` arm's
@@ -1760,14 +1669,14 @@ fn option_wrapped_point_param_given_string_errors() {
     );
 }
 
-// ── (b) excluded family: Matrix ← nested list literal ────────────────────────
+// ── Matrix ← nested list literal: rejected, with a `matrix(…)` hint ─────────
 //
-// A nested list literal is the idiomatic spelling of a Matrix3x3, but it
-// compiles to `List<List<Real>>` and `type_compatible` has no
-// `List<List<Real>>` → Matrix arm. Unlike the Point family this is NOT a
-// placeholder artifact — it is a genuinely missing coercion rule, so it cannot
-// be fixed by placeholder detection alone. Shape from the MassProperties ctor
-// in every examples/dynamics/*_idyn.ri.
+// A nested list literal compiles to `List<List<_>>`, which carries neither a
+// row/column count nor a quantity slot. Since task 9570 the `Matrix`/`Tensor`
+// arm rejects every `List` arg, as the `Vector` arm always has: the one spelling
+// of a matrix value is the typed rank-2 constructor `matrix([[…]])` (or `diag([…])`
+// for a diagonal), whose compiled `Tensor` type carries both. Shape from the
+// `MassProperties` ctor the dynamics examples used to write.
 const SRC_FAMILY_MATRIX: &str = r#"module test.family_matrix
 structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
 structure def Root {
@@ -1775,24 +1684,91 @@ structure def Root {
 }
 "#;
 
-/// Clean fixture for the promoted `Matrix` family.
-///
-/// A nested list literal is the IDIOMATIC spelling of a `Matrix3x3` — it is what
-/// the `MassProperties` ctor in `examples/dynamics/pendulum_idyn.ri:29` writes —
-/// and it compiles to `List<List<Real>>`. `List<List<Real>>` carries no element
-/// counts in its type, so the declared m/n arity is structurally unverifiable at
-/// this leaf; the dedicated `Matrix`/`Tensor` arm therefore accepts `Type::List`
-/// and deliberately applies NO arity check (spec §4.9 Matrix/Tensor row:
-/// "element counts are not checked").
+/// A bare nested list at a `Matrix` param is an `ArgTypeMismatch` whose message
+/// ends with the fix: the typed `matrix([[…]])` constructor.
 #[test]
-fn matrix_param_given_nested_list_literal_stays_clean() {
+fn matrix_param_given_nested_list_literal_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_FAMILY_MATRIX);
-    let diags = ctor_conformance_diags(&module);
+    let diags = assert_single_arg_type_mismatch_error_in(
+        &module,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← [[Real]]",
+    );
     assert!(
-        diags.is_empty(),
-        "a Matrix<3,3,_> param given a nested list literal must emit ZERO ctor-conformance \
-         diagnostics — the literal compiles to List<List<Real>> and no List→Matrix coercion \
-         rule exists in type_compat.rs. Got: {diags:#?}"
+        diags[0].message.ends_with("; write matrix([[...], ...])"),
+        "the nested-list rejection must name the one matrix spelling, got: {:?}",
+        diags[0].message
+    );
+}
+
+const SRC_MATRIX_GIVEN_2X2_LIST: &str = r#"module test.matrix_2x2_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]])
+}
+"#;
+
+/// A 2×2 nested list at a 3×3 param: the wrong arity, written as a list.
+#[test]
+fn matrix_param_given_2x2_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_2X2_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 [[MomentOfInertia]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_LENGTH_LIST: &str = r#"module test.matrix_length_list
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: [[1m, 0m, 0m], [0m, 1m, 0m], [0m, 0m, 1m]])
+}
+"#;
+
+/// A 3×3 nested list of the wrong quantity (Length) at a MomentOfInertia param.
+#[test]
+fn matrix_param_given_length_list_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_GIVEN_LENGTH_LIST,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 3×3 [[Length]]",
+    );
+}
+
+const SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS: &str = r#"module test.matrix_typed_constructors
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let d = Body(inertia: diag([1kg*m^2/rad^2, 2kg*m^2/rad^2, 3kg*m^2/rad^2]))
+    let m = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 2kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 0kg*m^2/rad^2, 3kg*m^2/rad^2]]))
+}
+"#;
+
+/// The clean twin: `diag([…])` and a 3×3 `matrix([[…]])` of MomentOfInertia
+/// entries are the accepted spellings at the same param.
+#[test]
+fn matrix_param_given_diag_or_matrix_of_its_quantity_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_MATRIX_GIVEN_TYPED_CONSTRUCTORS,
+        "Matrix<3,3,MomentOfInertia> ← diag([…]) / matrix([[…]]) of MomentOfInertia",
+    );
+}
+
+const SRC_MATRIX_BUILTIN_OF_OTHER_ARITY: &str = r#"module test.matrix_builtin_other_arity
+structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
+structure def Root {
+    let b = Body(inertia: matrix([[1kg*m^2/rad^2, 0kg*m^2/rad^2], [0kg*m^2/rad^2, 1kg*m^2/rad^2]]))
+}
+"#;
+
+/// The task signal on the canonical spelling: a 2×2 `matrix([[…]])` of the
+/// param's own quantity at a 3×3 param. The arm checks rows/cols before the
+/// quantity slot.
+#[test]
+fn matrix_builtin_of_other_arity_at_moment_of_inertia_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATRIX_BUILTIN_OF_OTHER_ARITY,
+        "inertia",
+        "Matrix<3,3,MomentOfInertia> ← 2×2 matrix([[MomentOfInertia]])",
     );
 }
 
@@ -1820,19 +1796,12 @@ structure def Root {
 }
 "#;
 
-/// Value floor on the `Matrix`/`Tensor` arm's `Type::List` ACCEPT itself.
+/// A flat `List<String>` at a `Matrix` param is rejected like any other list.
 ///
-/// The arm accepts `Type::List` because a nested list literal is the idiomatic
-/// `Matrix3x3` spelling — but "is a list" is a weaker claim than "is a matrix
-/// literal". A `Matrix`-typed param never pairs with the literal walker's
+/// A `Matrix`-typed param never pairs with the literal walker's
 /// `(Type::List(param), ListLiteral)` arm (the param is `Matrix`, not `List`),
-/// so `["a", "b"]` reaches this leaf as a bare `List<String>` type. An
-/// unconstrained `Type::List(_)` accept therefore left the just-promoted family
-/// silent on exactly the shape the accept was written to admit.
-///
-/// `list_bottoms_out_numeric` closes it by peeling `List` recursively and
-/// requiring a numeric/tensor bottom — the same narrowness the `Point` arm's
-/// placeholder tolerance already had.
+/// so `["a", "b"]` reaches the `Matrix`/`Tensor` arm as a bare `List<String>`
+/// type. It is not a nested list, so its message carries no `matrix(…)` hint.
 #[test]
 fn matrix_param_given_string_list_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -1909,18 +1878,17 @@ fn tensor_param_given_vector_stays_clean() {
     );
 }
 
-// ── (b) Matrix/Tensor ← a scalar-family arg (`is_numeric_placeholder_leaf` branch) ──
+// ── (b) Matrix/Tensor ← a scalar-family arg ─────────────────────────────────
 //
-// That branch takes `Int`, ANY `Scalar { .. }` and `ScalarParam(_)`. The math
-// builtins (`matrix(…)`, `diag(…)`, `vec(…)`, …) are NOT among its inputs: they
+// A scalar-family arg (`Int`, any `Scalar`, `ScalarParam`) is ILLEGAL at a
+// `Matrix` or rank≥1 `Tensor` param. A scalar is legal only at a rank-0 `Tensor`
+// whose quantity it matches (ruling esc-8739-2, #8317; type_compat Rules 2a/2b).
+// The judging arm is `matrix_tensor_verdict` in `type_acceptance.rs`.
+//
+// The math builtins (`matrix(…)`, `diag(…)`, `vec(…)`, …) are not scalars: they
 // carry a real `Tensor` / `Vector` type and take the arm's nominal branch, where
 // the quantity rule compares them — pinned by
 // `matrix_builtin_cross_dimension_at_inertia_param_errors_arg_type_mismatch`.
-//
-// One stays-clean fixture per leg below, so deleting or narrowing any leg fails a
-// test by name instead of passing unnoticed. A failure names its leg in the
-// label; the legs share ONE predicate, so re-read `matrix_tensor_verdict` in
-// `type_acceptance.rs` and spec §4.9 and check the others in the same pass.
 
 const SRC_BARE_NUMERIC_AT_MATRIX_PARAM: &str = r#"module test.bare_numeric_at_matrix
 structure def Body { param inertia : Matrix<3, 3, MomentOfInertia> }
@@ -1929,17 +1897,12 @@ structure def Root {
 }
 "#;
 
-/// The `Int` leg: a bare numeric literal at a rank-2 `Matrix` param is silent.
-///
-/// No `type_compat.rs` rule backs this at rank 2 — it is the shared predicate's
-/// rank-blind tolerance. It is nonetheless documented behaviour: the spec's §4.9
-/// `Matrix<M, N, Q>` / `Tensor<R, N, Q>` row lists "a scalar" as legal. The `Body`
-/// declaration is `SRC_MATRIX_GIVEN_STRING`'s, whose rejecting test shows that
-/// this param spelling resolves and reaches the arm.
+/// A bare number is a rank-0 value, so it is illegal at a rank-2 `Matrix` param.
 #[test]
-fn bare_numeric_literal_at_matrix_param_stays_clean() {
-    assert_well_formed_and_no_ctor_conformance_diags(
+fn bare_numeric_literal_at_matrix_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
         SRC_BARE_NUMERIC_AT_MATRIX_PARAM,
+        "inertia",
         "Int leg: Matrix<3,3,MomentOfInertia> ← 5",
     );
 }
@@ -1951,21 +1914,31 @@ structure def Root {
 }
 "#;
 
-/// The `Scalar { .. }` leg at its TRUE size — the `Matrix` twin of
-/// `dimensioned_scalar_at_point_param_stays_clean`.
-///
-/// The predicate is dimension-BLIND and, at a `Matrix` param, rank-BLIND: a
-/// `Scalar[kg]` at `Matrix<3,3,MomentOfInertia>` is silent, though the same
-/// scalar at a dimensioned `Scalar` slot is rejected
-/// (`g_i2_cross_dimension_arg_at_dimensioned_slot_errors`). Narrowing this leg
-/// inline in the `Matrix` arm is a legitimate future ruling and would flip this
-/// pin deliberately. Narrowing the SHARED predicate would also move the rank-0
-/// accept pinned by `matching_scalar_at_rank0_tensor_param_stays_clean`.
+/// A dimensioned scalar (`Scalar[kg]`) at `Matrix<3,3,MomentOfInertia>` is illegal.
 #[test]
-fn dimensioned_scalar_at_matrix_param_stays_clean() {
-    assert_well_formed_and_no_ctor_conformance_diags(
+fn dimensioned_scalar_at_matrix_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
         SRC_DIMENSIONED_SCALAR_AT_MATRIX_PARAM,
-        "Scalar leg, dimension- and rank-blind: Matrix<3,3,MomentOfInertia> ← 5kg",
+        "inertia",
+        "Scalar leg: Matrix<3,3,MomentOfInertia> ← 5kg",
+    );
+}
+
+const SRC_MATCHING_SCALAR_AT_RANK2_TENSOR_PARAM: &str = r#"module test.matching_scalar_at_rank2_tensor
+structure def Body { param stress : Tensor<2, 3, Pressure> }
+structure def Root {
+    let b = Body(stress: 5Pa)
+}
+"#;
+
+/// A scalar of the slot's own dimension is still illegal at a rank-2 `Tensor`:
+/// the reject is decided by RANK, not dimension.
+#[test]
+fn matching_dimension_scalar_at_rank2_tensor_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
+        SRC_MATCHING_SCALAR_AT_RANK2_TENSOR_PARAM,
+        "stress",
+        "Scalar leg, matching dimension: Tensor<2,3,Pressure> ← 5Pa",
     );
 }
 
@@ -1979,16 +1952,43 @@ structure def Root {
 /// The ONE leg that a `type_compat.rs` rule justifies: a matching scalar at a
 /// rank-0 `Tensor` param.
 ///
-/// Rule 2a (`Q → Tensor<0,_,Q>`) makes `Holder(t: 5m)` a LEGAL conversion, so
-/// the arm must not reject it — this is the fixture that answers "why does the
-/// `Matrix`/`Tensor` arm accept scalars at all". Deleting the
-/// `is_numeric_placeholder_leaf` branch turns it into a FALSE `ArgTypeMismatch`
-/// ("requires type 'Tensor0x3<Scalar[m]>'").
+/// Rule 2a (`Q → Tensor<0,_,Q>`) makes `Holder(t: 5m)` a LEGAL conversion. The
+/// rank-0 leg of `matrix_tensor_verdict` is what keeps it legal: without it the
+/// arm would emit a FALSE `ArgTypeMismatch` ("requires type
+/// 'Tensor0x3<Scalar[m]>'").
 #[test]
 fn matching_scalar_at_rank0_tensor_param_stays_clean() {
     assert_well_formed_and_no_ctor_conformance_diags(
         SRC_SCALAR_AT_RANK0_TENSOR_PARAM,
         "Scalar leg, a LEGAL conversion (type_compat Rules 2a/2b): Tensor<0,3,Length> ← 5m",
+    );
+}
+
+const SRC_OTHER_DIMENSION_SCALAR_AT_RANK0_TENSOR_PARAM: &str = r#"module test.other_dim_scalar_at_rank0_tensor
+structure def Holder { param t : Tensor<0, 3, Length> }
+structure def Root {
+    let h = Holder(t: 5kg)
+}
+"#;
+
+/// A scalar of another dimension at a rank-0 `Tensor` is compared as the
+/// tensor's quantity slot, so the QUANTITY rule rejects it, naming both slots.
+#[test]
+fn other_dimension_scalar_at_rank0_tensor_param_errors_arg_type_mismatch() {
+    let module = compile_source_with_stdlib(SRC_OTHER_DIMENSION_SCALAR_AT_RANK0_TENSOR_PARAM);
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
+    assert!(
+        non_ctor_conformance_errors(&module).is_empty(),
+        "fixture must compile cleanly apart from the ctor-conformance fault under \
+         test, got: {:?}",
+        non_ctor_conformance_errors(&module)
+    );
+    assert_single_quantity_conflict_error_in(
+        &module,
+        "t",
+        "Scalar[m]",
+        "Scalar[kg]",
+        "Scalar leg, other dimension: Tensor<0,3,Length> ← 5kg",
     );
 }
 
@@ -2000,32 +2000,52 @@ fn fwd<Q: Dimension>(x: Scalar<Q>) -> W { W(m: x) }
 /// The `ScalarParam(_)` leg, in the γ D4-5 fn-forwarding shape (cf.
 /// `g_i5_scalarparam_arg_at_dimensioned_slot_is_silent`).
 ///
-/// The arg is a scalar whose DIMENSION is unresolved and decided at
-/// instantiation; `scalar_param_arg_defers_at_scalar_slot` in
-/// `type_acceptance.rs` carries the concept.
+/// Only the arg's DIMENSION is decided at instantiation; it is rank 0 whatever
+/// `Q` becomes, so no instantiation makes it legal at a `Matrix`.
 #[test]
-fn scalar_param_at_matrix_param_stays_clean() {
-    assert_well_formed_and_no_ctor_conformance_diags(
+fn scalar_param_at_matrix_param_errors_arg_type_mismatch() {
+    assert_single_arg_type_mismatch_error(
         SRC_SCALAR_PARAM_AT_MATRIX_PARAM,
+        "m",
         "ScalarParam leg: Matrix<3,3,Length> ← ScalarParam(Q)",
     );
 }
 
-// The `Matrix`/`Tensor` arm's NOMINAL SELF-ACCEPT (a genuinely `Type::Matrix`-
-// typed arg at a `Matrix` param, and with it the deliberate ABSENCE of an m/n
-// arity check) is pinned by `matrix_param_accepts_matrix_arg_without_arity_check`
-// in `conformance/mod.rs`'s own `mod tests`, alongside the Point-arity probes
-// and for the same reason: no inline `.ri` fixture reliably yields a
-// `Type::Matrix`-typed arg, so the `Type` is constructed directly. The probes
-// above cover only the LOOSE accepts (nested list literal, `Vector` →
-// `Tensor<1,…>`, scalar-family args).
+const SRC_SCALAR_PARAM_AT_RANK0_TENSOR_PARAM: &str = r#"module test.scalar_param_at_rank0_tensor
+structure def Holder { param t : Tensor<0, 3, Length> }
+fn fwd<Q: Dimension>(x: Scalar<Q>) -> Holder { Holder(t: x) }
+"#;
 
-// ── (b) excluded family: Field ← erased Field<Real, Real> ────────────────────
+/// The `ScalarParam(_)` leg at a rank-0 `Tensor`: legal, and silent.
+///
+/// A rank-0 tensor is a single scalar, so the only question is the dimension, and
+/// a dimension-generic `Scalar<Q>` names none until instantiation (the D4-5 rule
+/// `g_i5_scalarparam_arg_at_dimensioned_slot_is_silent` pins at a `Scalar`
+/// slot). `scalar_param_at_matrix_param_errors_arg_type_mismatch` uses the same
+/// fn-forwarding shape and errors, so this ctor is reached by the walker.
+#[test]
+fn scalar_param_at_rank0_tensor_param_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_SCALAR_PARAM_AT_RANK0_TENSOR_PARAM,
+        "ScalarParam leg: Tensor<0,3,Length> ← ScalarParam(Q)",
+    );
+}
+
+// The `Matrix`/`Tensor` arm's rows/cols check on a genuinely `Type::Matrix`-
+// typed arg at a `Matrix` param is pinned by the parity probes in
+// `acceptance_divergence_parity_tests.rs` (`matrix_rejects_matrix_arg_of_other_arity`,
+// `matrix_judges_a_transposed_arg_by_its_true_shape`), which take that arg from a
+// `Matrix`-typed param. The probes above cover only the LOOSE accepts
+// (`Vector` → `Tensor<1,…>`, a matching or dimension-generic scalar at a rank-0
+// `Tensor`).
+
+// ── (b) excluded family: Field ← Real-domain Field<Real, Real> ───────────────
 //
-// An analytical `field def` erases both slots to the numeric fallback, so its
-// result_type is `Field<Real, Real>` whatever the declared domain/codomain.
-// Shape from examples/fea_shell_channels.ri, which alone emitted six such
-// warnings (top / mid / bottom / displacement / stress / frame).
+// A `field def` carries its declared domain/codomain, and this one declares
+// `Real -> Real`. A Real arg domain is not judged, because an unannotated
+// lambda param is also typed Real. Shape from examples/fea_shell_channels.ri,
+// which alone emitted six such warnings (top / mid / bottom / displacement /
+// stress / frame).
 const SRC_FAMILY_FIELD: &str = r#"module test.family_field
 field def scalar_field : Real -> Real { source = analytical { |x| 100.0 } }
 structure def Holder { param mode_shape : Field<Point3<Length>, Vector3<Length>> }
@@ -2036,27 +2056,19 @@ structure def Root {
 
 /// Clean fixture for the promoted `Field` family.
 ///
-/// BOTH slots of a `Field` erase to the expression compiler's numeric fallback:
-/// an analytical `field def` carries `result_type = Field<Real, Real>` however
-/// its domain/codomain were declared. Comparing the declaration against that
-/// placeholder would be comparing a declaration against a hole, which is exactly
-/// why the dedicated arm added for this family is SHAPE-based and is not routed
-/// through `type_compatible` (same posture as the adjacent `Type::Vector` arm).
-///
-/// Before task 5465 this passed via blanket family exclusion; it now passes
-/// because the `Type::Field` arm accepts any `Type::Field { .. }` regardless of
-/// domain/codomain. This is the same 6-warning shape
+/// The field def carries its declared `Field<Real, Real>`. The `Type::Field`
+/// arm leaves a Real arg domain Unverifiable, because the relation cannot tell
+/// a declared Real domain from an unannotated lambda param, which is typed
+/// Real whatever slot it targets. The judged cases (a non-Real domain, a
+/// mismatched codomain) are pinned by `field_judges_typed_args_and_skips_real_domain`
+/// in `acceptance_divergence_parity_tests.rs`. This is the same 6-warning shape
 /// `examples/fea_shell_channels.ri` exhibited (top / mid / bottom /
 /// displacement / stress / frame).
 #[test]
-fn field_param_given_erased_analytical_field_stays_clean() {
-    let module = compile_source_with_stdlib(SRC_FAMILY_FIELD);
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a Field<Point3<Length>, Vector3<Length>> param given an analytical field whose \
-         result_type erases to Field<Real, Real> must emit ZERO ctor-conformance diagnostics. \
-         Got: {diags:#?}"
+fn field_param_given_real_domain_field_def_stays_clean() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_FAMILY_FIELD,
+        "a Field<Point3<Length>, Vector3<Length>> param given a Real -> Real field def",
     );
 }
 
@@ -2070,8 +2082,9 @@ structure def Root {
 /// Value floor for the promoted `Field` family: a `String` at a `Field` slot is
 /// not field-shaped by any reading and must be rejected.
 ///
-/// The arm's OTHER accept — a lambda, i.e. a `Type::Function` arg — is pinned by
-/// `field_param_accepts_function_arg` in `conformance/mod.rs`'s own `mod tests`.
+/// The arm's lambda leg — a `Type::Function` arg — is pinned by
+/// `field_param_does_not_judge_real_domain_function_arg` in `conformance/mod.rs`'s
+/// own `mod tests`.
 #[test]
 fn field_param_given_string_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(
@@ -2287,7 +2300,7 @@ fn assert_single_arg_type_mismatch_error(source: &str, param_name: &str, label: 
 
 /// `&CompiledModule`-taking half of [`assert_single_arg_type_mismatch_error`],
 /// for a probe that has ALREADY compiled its fixture — e.g. to run the
-/// non-vacuity guard `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`
+/// non-vacuity guard `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`
 /// documents — so the guard and the assertion share ONE compile of the source
 /// plus the whole stdlib instead of doing it twice.
 ///
@@ -2297,6 +2310,23 @@ fn assert_single_arg_type_mismatch_error(source: &str, param_name: &str, label: 
 /// its fn-call twin, which returns its `Vec<Diagnostic>` for the same reason.
 fn assert_single_arg_type_mismatch_error_in<'a>(
     module: &'a CompiledModule,
+    param_name: &str,
+    label: &str,
+) -> Vec<&'a Diagnostic> {
+    assert_single_ctor_conformance_error_in(
+        module,
+        DiagnosticCode::ArgTypeMismatch,
+        param_name,
+        label,
+    )
+}
+
+/// Code-parameterized core of [`assert_single_arg_type_mismatch_error_in`]:
+/// exactly one ctor-conformance diagnostic, `Error`-severity, carrying `code`
+/// and naming `param_name`.
+fn assert_single_ctor_conformance_error_in<'a>(
+    module: &'a CompiledModule,
+    code: DiagnosticCode,
     param_name: &str,
     label: &str,
 ) -> Vec<&'a Diagnostic> {
@@ -2314,13 +2344,13 @@ fn assert_single_arg_type_mismatch_error_in<'a>(
     );
     assert_eq!(
         diags[0].code,
-        Some(DiagnosticCode::ArgTypeMismatch),
-        "{label}: expected ArgTypeMismatch, got: {:?}",
+        Some(code),
+        "{label}: expected {code:?}, got: {:?}",
         diags[0].code
     );
     assert!(
-        diags[0].message.contains(param_name),
-        "{label}: message must name the offending param {param_name:?}, got: {:?}",
+        ctor_diagnostic_names_arg(&diags[0].message, param_name),
+        "{label}: message must name the offending param as `argument '{param_name}'`, got: {:?}",
         diags[0].message
     );
     diags
@@ -2544,7 +2574,7 @@ fn g_i3_bare_real_arg_at_dimensioned_slot_errors() {
 
 /// I3 — the `Int` spelling of the same bare arg is rejected too.
 ///
-/// Also the fence on the D4-5 `ScalarParam` accept: `is_numeric_placeholder_leaf`
+/// Also the fence on the D4-5 `ScalarParam` accept: `is_numeric_scalar_leaf`
 /// matches `Int`, so an over-wide fence would make THIS case silent. It must
 /// keep failing-then-passing, never become silent.
 #[test]
@@ -2851,7 +2881,16 @@ const SPELLABLE_BASE_UNITS: [&str; 10] =
 /// Assert `source`'s sole rejection carries the hint AND names the dimension
 /// `type_name` resolves to, using that dimension's own `canonical_name()`.
 fn assert_hint_names_dimension(source: &str, type_name: &str, label: &str) {
-    let message = sole_ctor_conformance_message(source, label);
+    assert_message_hint_names_dimension(
+        &sole_ctor_conformance_message(source, label),
+        type_name,
+        label,
+    );
+}
+
+/// Message-level half of [`assert_hint_names_dimension`], for a probe that has
+/// already compiled its fixture and holds the rejection.
+fn assert_message_hint_names_dimension(message: &str, type_name: &str, label: &str) {
     assert!(
         message.contains(HINT_CLAUSE_PREFIX),
         "{label}: rejection at a dimensioned slot must carry the migration hint \
@@ -2985,6 +3024,99 @@ fn g_migration_hint_example_round_trips_for_every_named_dimension() {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// task 6240: wrong-kind actuator-limit pairing (stdlib trajectory)
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// A limit or shaper of the wrong joint kind is rejected at the ctor call site
+// by two existing mechanisms, neither of which reads a trait: #5627's strict
+// DimensionVector equality at the limit's `max_force` slot, and the nominal
+// StructureRef check at each shaper's concrete `actuator_limits` element type.
+
+const SRC_REVOLUTE_LIMIT_GIVEN_FORCE: &str = r#"module test.revolute_limit_given_force
+structure def Root { let l = RevoluteJointLimit(joint: 0.0, max_force: 2.0N) }
+"#;
+
+const SRC_PRISMATIC_LIMIT_GIVEN_TORQUE: &str = r#"module test.prismatic_limit_given_torque
+structure def Root { let l = JointLimit(joint: 0.0, max_force: 2.0Nm) }
+"#;
+
+const SRC_PRISMATIC_SHAPER_GIVEN_REVOLUTE_LIMITS: &str = r#"module test.prismatic_shaper_given_revolute_limits
+structure def Root {
+    let s = TOTSShaper(modes: [], actuator_limits: [RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)], velocity_limit: 300mm/s, acceleration_limit: 5000mm/s/s, vibration_tolerance: 0.05)
+}
+"#;
+
+const SRC_REVOLUTE_SHAPER_GIVEN_PRISMATIC_LIMITS: &str = r#"module test.revolute_shaper_given_prismatic_limits
+structure def Root {
+    let s = RevoluteTOTSShaper(modes: [], actuator_limits: [JointLimit(joint: 0.0, max_force: 2.0N)], velocity_limit: 1.0rad/1.0s, acceleration_limit: 1.0rad/1.0s/1.0s, vibration_tolerance: 0.05)
+}
+"#;
+
+const SRC_MATCHED_ACTUATOR_LIMIT_KINDS: &str = r#"module test.matched_actuator_limit_kinds
+structure def Root {
+    let prismatic_limit = JointLimit(joint: 0.0, max_force: 2.0N)
+    let revolute_limit = RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)
+    let prismatic_shaper = TOTSShaper(modes: [], actuator_limits: [JointLimit(joint: 0.0, max_force: 2.0N)], velocity_limit: 300mm/s, acceleration_limit: 5000mm/s/s, vibration_tolerance: 0.05)
+    let revolute_shaper = RevoluteTOTSShaper(modes: [], actuator_limits: [RevoluteJointLimit(joint: 0.0, max_force: 2.0Nm)], velocity_limit: 1.0rad/1.0s, acceleration_limit: 1.0rad/1.0s/1.0s, vibration_tolerance: 0.05)
+}
+"#;
+
+/// A limit given the other kind's `max_force` dimension: one `ArgTypeMismatch`
+/// naming `max_force`, whose hint names the dimension the slot wanted.
+fn assert_wrong_kind_limit_rejected(source: &str, expected_dimension: &str, label: &str) {
+    let module = compile_source_with_stdlib(source);
+    let diags = assert_single_arg_type_mismatch_error_in(&module, "max_force", label);
+    assert_message_hint_names_dimension(&diags[0].message, expected_dimension, label);
+}
+
+/// A shaper given the other kind's limits: one `TypeNotConformingToStructureRef`
+/// naming `actuator_limits`.
+fn assert_wrong_kind_shaper_limits_rejected(source: &str, label: &str) {
+    assert_single_ctor_conformance_error_in(
+        &compile_source_with_stdlib(source),
+        DiagnosticCode::TypeNotConformingToStructureRef,
+        "actuator_limits",
+        label,
+    );
+}
+
+#[test]
+fn revolute_wrong_kind_actuator_limits_are_rejected() {
+    assert_wrong_kind_limit_rejected(
+        SRC_REVOLUTE_LIMIT_GIVEN_FORCE,
+        "Torque",
+        "RevoluteJointLimit.max_force ← Force",
+    );
+    assert_wrong_kind_shaper_limits_rejected(
+        SRC_REVOLUTE_SHAPER_GIVEN_PRISMATIC_LIMITS,
+        "RevoluteTOTSShaper.actuator_limits ← [JointLimit]",
+    );
+}
+
+#[test]
+fn prismatic_wrong_kind_actuator_limits_are_rejected() {
+    assert_wrong_kind_limit_rejected(
+        SRC_PRISMATIC_LIMIT_GIVEN_TORQUE,
+        "Force",
+        "JointLimit.max_force ← Torque",
+    );
+    assert_wrong_kind_shaper_limits_rejected(
+        SRC_PRISMATIC_SHAPER_GIVEN_REVOLUTE_LIMITS,
+        "TOTSShaper.actuator_limits ← [RevoluteJointLimit]",
+    );
+}
+
+/// Non-vacuity floor for the two tests above: the same four ctors with MATCHED
+/// kinds are clean, so each rejection there is caused by the kind mismatch alone.
+#[test]
+fn matched_kind_actuator_limits_are_accepted() {
+    assert_well_formed_and_no_ctor_conformance_diags(
+        SRC_MATCHED_ACTUATOR_LIMIT_KINDS,
+        "matched actuator-limit kinds",
+    );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // γ (task 5627): the D4-5 `ScalarParam` fence
 // ═════════════════════════════════════════════════════════════════════════════
 //
@@ -2999,7 +3131,7 @@ fn g_migration_hint_example_round_trips_for_every_named_dimension() {
 // Every fixture below is the SAME shape modulo the forwarded arg's declared
 // type, so the only thing that can vary the outcome is the arg type itself.
 // That is what makes the narrowness fences bite: an over-wide fence reached for
-// via `is_numeric_placeholder_leaf` (which also matches `Int` and any concrete
+// via `is_numeric_scalar_leaf` (which also matches `Int` and any concrete
 // `Scalar { .. }`) leaves the RED pair green while breaking these by name.
 
 const SRC_G_I5_DIMENSIONED_GIVEN_SCALARPARAM: &str = r#"module test.g_i5_scalarparam
@@ -3104,7 +3236,7 @@ fn g_i5_bool_slot_given_scalarparam_still_errors() {
 ///
 /// Deliberately restated here, adjacent to the fence and in the fence's own
 /// fn-forwarding shape, even though `g_i2_cross_dimension_arg_at_dimensioned_slot_errors`
-/// covers the invariant: `is_numeric_placeholder_leaf` matches any concrete
+/// covers the invariant: `is_numeric_scalar_leaf` matches any concrete
 /// `Scalar { .. }`, so reaching for it as the arg-side accept would make THIS
 /// case silent. Failing by a name that says `i5` points at the fence rather than
 /// at the promotion.
@@ -3119,7 +3251,7 @@ fn g_i5_dimensioned_slot_given_concrete_cross_dimension_still_errors() {
 
 /// NARROWNESS FENCE vs I3 — `Scalar<Length> ← Int` STILL fires.
 ///
-/// The other half of `is_numeric_placeholder_leaf`'s membership set, and the
+/// The other half of `is_numeric_scalar_leaf`'s membership set, and the
 /// other rejection γ exists to produce. Same restatement rationale as above.
 #[test]
 fn g_i5_dimensioned_slot_given_int_still_errors() {
@@ -3134,15 +3266,16 @@ fn g_i5_dimensioned_slot_given_int_still_errors() {
 // Quantity-slot dimension semantics (task 5766) — `Vector` family, `.ri` level
 // ===========================================================================
 //
-// Task 5766 rules the quantity slot of `Vector`/`Point`/`Matrix`/`Tensor` to be
-// dimension-checked under **dimensionless-tolerant strict equality**: reject iff
-// BOTH sides name a concrete dimension and they disagree. `Field` is HELD LOOSE
-// by decision (it has no quantity slot — see `field_hold_*` below and the
-// normative block in `crates/reify-core/src/ty.rs`).
+// The quantity slot of `Vector`/`Point`/`Matrix`/`Tensor` is dimension-checked
+// under strict equality: reject iff BOTH sides name a dimension and they
+// disagree, where a dimensionless `Scalar` and `Int` name DIMENSIONLESS (task
+// 5766, V2 since task 9568). `Field` has no quantity slot of its own: its arm
+// judges the domain / codomain slots through the same relation (see
+// `field_judges_typed_args_and_skips_real_domain` in
+// `acceptance_divergence_parity_tests.rs` and the provenance block in
+// `crates/reify-core/src/ty.rs`).
 //
-// The four tests below pin the whole boundary of the `Vector` half in one place:
-// one REJECT leg (the tightening) and three legs that must stay GREEN both
-// before and after it.
+// The four tests below pin the whole boundary of the `Vector` half in one place.
 
 const SRC_VEC3_CROSS_DIMENSION: &str = r#"module test.vec3_cross_dimension
 structure def Joint { param axis : Vector3<Length> }
@@ -3179,34 +3312,28 @@ structure def Root {
 }
 "#;
 
-/// FENCE (a) — the DIMENSIONLESS leg the ruling deliberately keeps loose.
-///
-/// This is the reason the rule is dimensionless-TOLERANT rather than strict
-/// `DimensionVector` equality: `examples/dynamics/pendulum_idyn.ri:32` spells a
-/// joint axis `vec3(0, 1, 0)` into `Revolute.axis : Vec3<Length>`, and the ty.rs
-/// "Point / Vector quantity-slot convention" records that
-/// `Value::Vector::infer_type()` may yield a dimensionless (or `Int`) quantity.
-/// Green BEFORE and AFTER the tightening; its unit-level sibling is
-/// `vector_param_accepts_dimensionless_vector_arg` in `conformance/mod.rs`.
+/// FENCE (a) — a dimensionless `vec3(0, 0, 1)` at a `Vector3<Length>` param is
+/// REJECTED: V2 (task 9568, Leo, esc-8739-2). Its unit-level sibling is
+/// `vector_param_rejects_dimensionless_vector_arg` in `conformance/mod.rs`; rule
+/// and rationale: the ty.rs "Point / Vector quantity-slot convention".
 #[test]
-fn vec3_dimensionless_at_dimensioned_vector_param_stays_clean() {
+fn vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONLESS);
     // Non-vacuity guard: `ctor_conformance_diags` filters to the five
-    // ctor-conformance codes, so a compile-layer error in the fixture would leave
-    // it empty and pass this fence for the wrong reason.
+    // ctor-conformance codes, so a compile-layer error in a fixture would leave
+    // it empty and let a SILENT fence pass for the wrong reason.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
          test, got: {:?}",
         non_ctor_conformance_errors(&module)
     );
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a dimensionless vec3(0, 0, 1) at a Vector3<Length> param must stay SILENT — the \
-         quantity rule is dimensionless-tolerant by decision (task 5766), because the arg \
-         side is systematically erased at this arm and pendulum_idyn.ri:32 relies on this \
-         spelling. Got: {diags:#?}"
+    assert_single_quantity_conflict_error_in(
+        &module,
+        "axis",
+        "Scalar[m]",
+        "Int",
+        "Vector3<Length> ← vec3(0, 0, 1)",
     );
 }
 
@@ -3226,7 +3353,7 @@ structure def Root {
 #[test]
 fn vec3_matching_dimension_at_dimensioned_vector_param_stays_clean() {
     let module = compile_source_with_stdlib(SRC_VEC3_MATCHING_DIMENSION);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3260,16 +3387,16 @@ structure def Root {
 /// fragments, without which none of the other four checks could tell this
 /// emitter from the whole-type `emit_arg_type_mismatch`.
 ///
-/// This INVERTS task 5766's symmetric tolerance on the param side only. Its
-/// enabling premise is task 5848's landed ruling that direction/axis fields are
+/// This inverted task 5766's tolerance on the param side; task 9568 inverted it
+/// on the arg side. Its enabling premise is task 5848's landed ruling that direction/axis fields are
 /// `Vec3<Dimensionless>` — `stdlib/constitutive.ri`'s `x_axis`/`y_axis`/`z_axis`,
 /// `stdlib/kinematic.ri`'s `axis`, `stdlib/fea_multi_case.ri`'s `direction` —
 /// which makes that spelling an assertion of unit-lessness rather than the
-/// grammar workaround `constitutive.ri` once called it. Basis and asymmetry:
+/// grammar workaround `constitutive.ri` once called it. Basis:
 /// `crates/reify-core/src/ty.rs`.
 #[test]
 fn vec3_dimensioned_at_dimensionless_vector_param_warns_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Without it a fixture that failed to resolve `Vector3<Dimensionless>` would
     // emit zero ctor-conformance diagnostics and read as a RULE failure.
     let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_AT_DIMENSIONLESS);
@@ -3300,9 +3427,9 @@ structure def Root {
 /// SILENT BY CONSTRUCTION (task 5889): the components disagree on dimension, so
 /// `math_fn_result_type`'s collapsed `"vec3" | "vec2" | "point3" | "point2"` arm
 /// (`crates/reify-compiler/src/math_signatures.rs`) infers
-/// `Type::dimensionless_scalar()` for the whole vector, `arg_quantity_slot_dimension`
-/// reads no dimension off it, and the rule declines. There is nothing here for
-/// the rule to compare — not a case it was taught to skip.
+/// `Type::dimensionless_scalar()` for the whole vector. That degraded quantity
+/// names DIMENSIONLESS (task 9568), which the `Dimensionless` param agrees with —
+/// not a case the rule was taught to skip.
 ///
 /// The one-token-different twin of
 /// [`vec3_dimensioned_at_dimensionless_vector_param_warns_arg_type_mismatch`]
@@ -3331,9 +3458,9 @@ fn vec3_dimensioned_off_first_component_at_dimensionless_vector_param_stays_clea
     assert!(
         diags.is_empty(),
         "vec3(0, 1m, 0) at a Vector3<Dimensionless> param must stay SILENT — its \
-         components disagree on dimension, so the call names none and the rule has \
-         nothing to compare. Its homogeneous twin vec3(1m, 0m, 0m) directly above still \
-         rejects, and vec3(1m, 0, 0) is silent alongside this one: the outcome does not \
+         components disagree on dimension, so the call's quantity degrades to \
+         dimensionless and agrees with the param. Its homogeneous twin vec3(1m, 0m, 0m) \
+         directly above still rejects, and vec3(1m, 0, 0) is silent alongside this one: the outcome does not \
          depend on component ORDER. Got: {diags:#?}"
     );
 }
@@ -3355,9 +3482,9 @@ structure def Root {
 /// `vec3(1m, 0, 0)` was REJECTED and `vec3(0, 1m, 0)` was SILENT, on nothing but
 /// component ORDER. Both are silent now, and the pair is what pins that.
 ///
-/// Silence here is not a loss of the rule: the components disagree, so the call
-/// names no dimension and there is nothing to compare. Its one-token-different
-/// twin
+/// Silence here is not a loss of the rule: the components disagree, so the
+/// call's quantity degrades to dimensionless and agrees with the `Dimensionless`
+/// param. Its one-token-different twin
 /// [`vec3_dimensioned_at_dimensionless_vector_param_warns_arg_type_mismatch`]
 /// feeds the same param a HOMOGENEOUS `vec3(1m, 0m, 0m)` and still rejects,
 /// which is both this fixture's non-vacuity proof and the demonstration that
@@ -3365,7 +3492,7 @@ structure def Root {
 #[test]
 fn vec3_dimensioned_first_component_at_dimensionless_vector_param_stays_clean() {
     let module = compile_source_with_stdlib(SRC_VEC3_DIMENSIONED_FIRST_COMPONENT_AT_DIMENSIONLESS);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3376,8 +3503,9 @@ fn vec3_dimensioned_first_component_at_dimensionless_vector_param_stays_clean() 
     assert!(
         diags.is_empty(),
         "vec3(1m, 0, 0) at a Vector3<Dimensionless> param must stay SILENT — its \
-         components disagree on dimension, so the call names none. Accept/reject at \
-         this arm no longer depends on component ORDER. Got: {diags:#?}"
+         components disagree on dimension, so the call's quantity degrades to \
+         dimensionless and agrees with the param. Accept/reject at this arm does not \
+         depend on component ORDER. Got: {diags:#?}"
     );
 }
 
@@ -3392,9 +3520,9 @@ structure def Root {
 /// (`crates/reify-compiler/src/math_signatures.rs`) rather than the inline
 /// `vec3` arm — fed a literal whose elements DISAGREE on dimension.
 ///
-/// The whole literal therefore names no dimension, `arg_quantity_slot_dimension`
-/// returns `None`, and the task-5766/6159 quantity rule declines: SILENT by
-/// construction, not by a case in the conformance walker.
+/// The whole literal's quantity therefore degrades to dimensionless, which
+/// agrees with the `Dimensionless` param: SILENT by construction, not by a case
+/// in the conformance walker.
 ///
 /// Non-vacuity: its homogeneous twin
 /// [`vec_builtin_homogeneous_list_at_dimensionless_vector_param_errors_arg_type_mismatch`]
@@ -3407,7 +3535,7 @@ structure def Root {
 #[test]
 fn vec_builtin_heterogeneous_list_at_dimensionless_vector_param_stays_clean() {
     let module = compile_source_with_stdlib(SRC_VEC_HETEROGENEOUS_LIST_AT_DIMENSIONLESS);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3419,7 +3547,7 @@ fn vec_builtin_heterogeneous_list_at_dimensionless_vector_param_stays_clean() {
         diags.is_empty(),
         "vec([1m, 0, 0]) at a Vector3<Dimensionless> param must stay SILENT — the \
          elements disagree on dimension, so `list_shape` infers a dimensionless \
-         quantity and the rule has nothing to compare. Got: {diags:#?}"
+         quantity, which agrees with the param. Got: {diags:#?}"
     );
 }
 
@@ -3437,7 +3565,7 @@ structure def Root {
 #[test]
 fn vec_builtin_homogeneous_list_at_dimensionless_vector_param_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_VEC_HOMOGENEOUS_LIST_AT_DIMENSIONLESS);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -3487,7 +3615,7 @@ structure def Root {
 /// AGREE and this cell cannot be reached through the quantity rule.
 #[test]
 fn vec2_arg_at_vector3_param_errors_arity_type_not_conforming() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     let module = compile_source_with_stdlib(SRC_VEC2_AT_VECTOR3_PARAM);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3557,7 +3685,7 @@ structure def Root {
 /// `crates/reify-core/src/ty.rs` for why, ruled there and not restated here.
 #[test]
 fn point3_dimensioned_at_dimensionless_point_param_errors_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing twice over: a `Point3<Dimensionless>` that failed to resolve,
     // or a `point3(…)` call that failed to compile, would emit zero
     // ctor-conformance diagnostics and read as a RULE failure.
@@ -3657,7 +3785,7 @@ structure def Root {
 /// diagnostic on top of the element's quantity conflict.
 #[test]
 fn list_of_point3_dimensioned_at_real_point_param_errors_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     let module = compile_source_with_stdlib(SRC_LIST_OF_POINT3_DIMENSIONED_AT_REAL);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3710,7 +3838,7 @@ structure def Root {
 /// from prose alone.
 #[test]
 fn point3_cross_dimension_at_dimensioned_point_param_warns_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // LOAD-BEARING twice over here: a `Point3<Length>` param that failed to
     // resolve, or a `point3(…)` call that failed to compile, would emit zero
     // ctor-conformance diagnostics and read as a RULE failure rather than a
@@ -3745,8 +3873,9 @@ structure def Root {
 /// the fixture directly above, but reached through a `let` binding rather than a
 /// direct call at the arg position.
 ///
-/// This route is the reason the `Point` tolerance lives INSIDE `point_verdict`
-/// (`type_acceptance.rs`) rather than as an arg-side `CompiledExpr` skip: an arg-side skip sees a `FunctionCall`, so it
+/// This route is the reason the `Point` arm's type-level rule (the quantity
+/// check) lives INSIDE `point_verdict` (`type_acceptance.rs`) rather than as an
+/// arg-side `CompiledExpr` check: an arg-side check sees a `FunctionCall`, so it
 /// would MISS the resulting `ValueRef`, and only the type-level walker reaches
 /// it. That is a behavioural claim about a second entry point, and this fixture
 /// is what holds it — neither the direct-call fixture above nor the hand-built
@@ -3767,7 +3896,7 @@ structure def Root {
 /// value cell does not erase.
 #[test]
 fn point3_cross_dimension_via_let_at_dimensioned_point_param_errors_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing as on the direct-call twin, and once more here: a `let` whose
     // initialiser failed to compile emits zero ctor-conformance diagnostics.
     let module = compile_source_with_stdlib(SRC_POINT3_CROSS_DIMENSION_VIA_LET);
@@ -3793,55 +3922,28 @@ structure def Root {
 }
 "#;
 
-/// THE TOLERANT LEG of the quantity rule at the `Point` arm, `.ri`/ctor seam —
-/// the third cell of this arm's `.ri` seam, completing the set the `Vector` arm
-/// has had since task 5766.
-///
+/// The `Point` arm's twin of
+/// [`vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`]:
+/// `point3(0, 0, 1)` types as `Point3<Int>`, and an `Int` quantity slot names
+/// DIMENSIONLESS, so it is REJECTED at a `Point3<Length>` param (task 9568, V2).
 /// The `.ri` twin of `conformance/mod.rs`'s
-/// `point_param_accepts_dimensionless_point_arg`, exactly as
-/// [`vec3_dimensionless_at_dimensioned_vector_param_stays_clean`] twins the
-/// `Vector` arm's equivalent. (That probe's doc carries no erasure premise and
-/// is therefore NOT rewritten by task 6436 — only cross-referenced from here.)
-///
-/// `point3(0, 0, 1)` types with a quantity slot that names no dimension, so the
-/// dimensionless-tolerant half of the rule applies and the cell is silent even
-/// though the param declares `Length`. This is the ARG-side tolerance
-/// `crates/reify-core/src/ty.rs` rules on, and it is what a future tightening at
-/// this arm would break first.
-///
-/// MEASURED at HEAD `2c449f5d6e`: CLEAN, zero compile errors.
-///
-/// **Non-vacuity, structurally.** A CLEAN fixture is otherwise indistinguishable
-/// from one that never compiled, so beyond the `errors_only` guard below this
-/// cell has a stronger proof available and uses it:
-/// [`point3_cross_dimension_at_dimensioned_point_param_warns_arg_type_mismatch`]
-/// above is the same `Anchor`, the same `Point3<Length>` param and the same
-/// `point3(…)` call shape, differing ONLY in whether the components carry a
-/// dimension — and it demonstrably RESOLVES and REJECTS. Silence here can
-/// therefore come only from the arg-side tolerance rule, never from a param
-/// spelling that failed to resolve or a call that failed to compile. This is the
-/// same argument
-/// [`vec3_dimensioned_off_first_component_at_dimensionless_vector_param_stays_clean`]
-/// makes from its own one-token-different twin.
+/// `point_param_rejects_dimensionless_point_arg`.
 #[test]
-fn point3_dimensionless_at_dimensioned_point_param_stays_clean() {
+fn point3_dimensionless_at_dimensioned_point_param_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_POINT3_DIMENSIONLESS_AT_DIMENSIONED);
-    // Non-vacuity guard — ESSENTIAL for a CLEAN fixture; see the doc above for
-    // the stronger structural proof the cross-dimension twin supplies.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
          test, got: {:?}",
         non_ctor_conformance_errors(&module)
     );
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a dimensionless point3(0, 0, 1) at a Point3<Length> param must stay SILENT — the \
-         quantity rule is dimensionless-tolerant on the ARG side by decision, and the \
-         cross-dimension twin directly above proves the param resolves and rejects. If this \
-         now fires, the arg-side tolerance at the Point arm has been tightened; re-read the \
-         ruling in crates/reify-core/src/ty.rs before retargeting. Got: {diags:#?}"
+    assert_single_quantity_conflict_error_in(
+        &module,
+        "origin",
+        "Scalar[m]",
+        "Int",
+        "Point3<Length> ← point3(0, 0, 1)",
     );
 }
 
@@ -3883,7 +3985,7 @@ structure def Root {
 /// would go silent rather than change its message.
 #[test]
 fn point2_arg_at_point3_param_errors_arity_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     let module = compile_source_with_stdlib(SRC_POINT2_AT_POINT3_PARAM);
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -3965,13 +4067,13 @@ structure def Root {
 ///
 /// `math_fn_result_type("matrix", …)` takes the quantity from the first element,
 /// so `matrix([[1mm, …], …])` compiles to `Tensor2x3<Scalar[m]>` while the param
-/// declares `Matrix3x3<Scalar[m^2·kg]>`. Both sides name a concrete — and
+/// declares `Matrix3x3<Scalar[m^2·kg·rad^-2]>`. Both sides name a concrete — and
 /// different — dimension, so the conflict is decidable from the type alone.
 ///
 /// Also the empirical proof that `MomentOfInertia` in a `Matrix<3,3,…>` slot
 /// resolves through `resolve_type_expr_with_aliases` all the way to
 /// `Type::Scalar { dimension }` and not to an alias or `Applied` form — if it
-/// did not, [`param_quantity_slot_dimension`] would need an alias-resolution step and
+/// did not, [`quantity_slot_dimension`] would need an alias-resolution step and
 /// this fixture would be silent.
 ///
 /// Note the arg is a `Type::Tensor` and the param a `Type::Matrix`: Rule 3
@@ -3986,17 +4088,14 @@ fn matrix_builtin_cross_dimension_at_inertia_param_errors_arg_type_mismatch() {
     );
 }
 
-// FENCES (a) and (b) for this family are ALREADY PINNED above and must stay
-// green through the tightening; they are cited here rather than cloned, because
-// re-asserting an identical fixture in two places is the lockstep duplication
-// that rots (house rule G7):
+// FENCES (a) and (b) for this family are ALREADY PINNED above; they are cited
+// here rather than cloned, because re-asserting an identical fixture in two
+// places is the lockstep duplication that rots (house rule G7):
 //
-//   (a) `matrix_param_given_nested_list_literal_stays_clean` — a
+//   (a) `matrix_param_given_nested_list_literal_errors_arg_type_mismatch` — a
 //       `Matrix<3,3,MomentOfInertia>` param fed `[[0.0, …], …]`. `Type::List`
-//       carries NO quantity slot, so there is nothing to compare and the arm
-//       must stay silent. This is the spelling all 12 corpus
-//       `MassProperties.inertia` sites use (`examples/dynamics/*_idyn.ri`), and
-//       it is the reason strict equality is unavailable for this family.
+//       carries no quantity slot, so since task 9570 the arm rejects the list
+//       itself and points at `matrix([[…]])`, whose type does carry one.
 //   (b) `tensor_param_given_vector_stays_clean` — a `Tensor<1,3,Length>` param
 //       fed `vec3(0m, 0m, 1m)`: dimensions AGREE, so silent.
 
@@ -4039,7 +4138,7 @@ structure def Root {
 /// `matrix(…)` → `matrix_shape` → rule chain end to end.
 #[test]
 fn matrix_builtin_dimensioned_at_dimensionless_matrix_param_errors_arg_type_mismatch() {
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing twice over here: a `Matrix<3, 3, Dimensionless>` that failed
     // to resolve, or a `matrix(…)` literal that failed to compile, would emit
     // zero ctor-conformance diagnostics and read as a RULE failure.
@@ -4068,36 +4167,23 @@ structure def Root {
 }
 "#;
 
-/// THE FALSE-REJECT the rule used to produce (task 5889): a correctly-declared
-/// BLOCK-STRUCTURED engineering matrix, rejected on cell `[0][0]` alone.
+/// A BLOCK-STRUCTURED engineering matrix — `N/m` in one row block, `N·m/rad²`
+/// in the next — at a dimensioned param is REJECTED (task 9568).
 ///
-/// A stiffness/compliance matrix — equivalently a screw-theory spatial Jacobian
-/// — mixes translational and rotational blocks: uniform `N/m` within one row
-/// block, `N·m/rad²` within the next. Cell `[0][0]` is representative of
-/// nothing, so a param declared at either block's dimension used to be rejected
-/// for the other block's. The 2×2 form here exercises the identical arm as the
-/// 6×6 the report named — this arm applies NO arity check — at one ninth the
-/// size.
-///
-/// After the fix `matrix_shape` inspects every cell of every row, finds no
-/// agreement, and infers `Type::dimensionless_scalar()`. `arg_quantity_slot_dimension`
-/// then returns `None` and the rule declines.
-///
-/// What this does NOT claim: the dual FALSE-ACCEPT — a genuinely wrong
-/// heterogeneous matrix — is not detected either. It is converted from
-/// accidental silence (cell `[0][0]` happening to agree) into principled
-/// silence: a heterogeneous aggregate names no dimension, so there is nothing
-/// to compare. Per-cell dimension checking is a separate, larger ruling.
-///
-/// Non-vacuity beyond the compile guard: its homogeneous twin
+/// `matrix_shape` inspects every cell, finds no agreement, and degrades the
+/// quantity to `Type::dimensionless_scalar()` (task 5889), whatever the cell
+/// order. That quantity names DIMENSIONLESS, so it conflicts with
+/// `RotationalStiffness` exactly as the fn-call site's overload match rejects
+/// it. The rejection reports a real fault: such a literal is Undef at eval,
+/// where mixed dimensions are refused. A heterogeneous aggregate is not
+/// representable, since `Type::Matrix` carries one quantity slot. Its
+/// homogeneous twin
 /// [`matrix_builtin_homogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch`]
-/// directly below feeds the same param an all-`N/m` matrix and REJECTS, so
-/// silence here is a property of the literal's heterogeneity and not of the
-/// arm being unreachable.
+/// directly below rejects on the agreed `N/m` instead.
 #[test]
-fn matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_stays_clean() {
+fn matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_MATRIX_BLOCK_HETEROGENEOUS_AT_ROTATIONAL_STIFFNESS);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     // Load-bearing twice over: an unresolvable `Matrix<2, 2, RotationalStiffness>`,
     // or an `N*m/rad^2` literal that failed to parse, would emit zero
     // ctor-conformance diagnostics and read as a RULE success.
@@ -4107,13 +4193,12 @@ fn matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_stays_clean(
          test, got: {:?}",
         non_ctor_conformance_errors(&module)
     );
-    let diags = ctor_conformance_diags(&module);
-    assert!(
-        diags.is_empty(),
-        "a block-structured stiffness matrix at a Matrix<2,2,RotationalStiffness> param \
-         must stay SILENT — its cells disagree across row blocks, so the inferred \
-         quantity names no dimension. Rejecting it on cell [0][0]'s `N/m` is the \
-         false-reject task 5889 closes. Got: {diags:#?}"
+    assert_single_quantity_conflict_error_in(
+        &module,
+        "k",
+        "Scalar[m^2·kg·s^-2·rad^-2]",
+        "Real",
+        "Matrix<2,2,RotationalStiffness> ← block-heterogeneous matrix(…)",
     );
 }
 
@@ -4125,13 +4210,13 @@ structure def Root {
 "#;
 
 /// The homogeneous twin of
-/// [`matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_stays_clean`]:
+/// [`matrix_builtin_block_heterogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch`]:
 /// the same param, with every cell carrying the translational block's `N/m`.
 /// The cells agree, and `N/m` is not `RotationalStiffness`, so the rule REJECTS.
 #[test]
 fn matrix_builtin_homogeneous_at_rotational_stiffness_param_errors_arg_type_mismatch() {
     let module = compile_source_with_stdlib(SRC_MATRIX_HOMOGENEOUS_AT_ROTATIONAL_STIFFNESS);
-    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_stays_clean`.
+    // Non-vacuity guard — see `vec3_dimensionless_at_dimensioned_vector_param_errors_arg_type_mismatch`.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
         "fixture must compile cleanly apart from the ctor-conformance fault under \
@@ -4153,9 +4238,9 @@ structure def Surface {
 }
 structure def Root {
     let s = Surface(moi: matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ]))
 }
 "#;
@@ -4173,7 +4258,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     // Non-vacuity guard, load-bearing HERE above all: this is the only new fixture
     // with no rejecting sibling to prove its param/arg spelling still reaches the
     // walker, so an unresolvable `MomentOfInertia`, a `Tensor<2,3,Q>` resolution
-    // regression, or a change in how `1.0 * 1kg * 1m * 1m` types would otherwise
+    // regression, or a change in how `1kg*m^2/rad^2` types would otherwise
     // leave the fence passing vacuously.
     assert!(
         non_ctor_conformance_errors(&module).is_empty(),
@@ -4185,7 +4270,7 @@ fn tensor_matching_dimension_at_moi_param_stays_clean() {
     assert!(
         diags.is_empty(),
         "a Tensor<2,3,MomentOfInertia> param fed a matrix(…) whose elements carry the SAME \
-         dimension (kg·m²) must stay SILENT — the quantity rule compares DimensionVectors, \
+         dimension (kg·m²/rad²) must stay SILENT — the quantity rule compares DimensionVectors, \
          it does not reject dimensioned args. Got: {diags:#?}"
     );
 }

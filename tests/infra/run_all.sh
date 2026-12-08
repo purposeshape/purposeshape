@@ -48,7 +48,8 @@
 # members it reports); <s> is whole seconds, or `unknown` when the clock gave
 # none. A TERM that lands while a phase is open adds "=== INTERRUPTED in
 # phase <id> (<name>): members=<n> elapsed_s=<s> ===" to stdout, directly
-# after the interrupted Summary line.
+# after the interrupted Summary line, and a member that was still running adds
+# "=== IN-FLIGHT/HUNG: <names> ===" before the FAILED lines.
 #
 # Exits 0 if all discovered tests pass (or none are found), 1 if any fail.
 #
@@ -76,7 +77,11 @@
 # the concurrent pool within a single run_all.sh invocation. Per-test output
 # is buffered and replayed in discovered (sorted) order so the exact output
 # contract above (headers/RESULT/Summary/FAILED) is unaffected by which tests
-# finish first. The pool activates only when its substrate (slot-acquire lib,
+# finish first. The pool starts its members heaviest first, by the expected
+# durations in INFRA_DIR/run-all-spawn-weights.manifest
+# (run-all-spawn-order-lib.sh); unweighted members start after them, in
+# discovered order. Start order never changes a verdict or the replay order.
+# The pool activates only when its substrate (slot-acquire lib,
 # cpu-admit lib, load-tolerance lib, flock) is present; otherwise run_all.sh
 # falls back to the legacy fully-serial loop over the same members.
 #
@@ -799,6 +804,13 @@ _ra_times_file() {
     printf '%s\n' "$1.times"
 }
 
+# _ra_started_file <rc-file> -- the path of a run's start record: the member's name,
+# written before the spawn. The run is in flight while this exists and the rc
+# file does not. Never ends in .rc, so no `*.rc` glob sees it.
+_ra_started_file() {
+    printf '%s\n' "$1.started"
+}
+
 # _ra_read_times <out-file> <queued-var> <started-var> <ended-var> -- loads the
 # times sidecar's three instants; a `-`, a missing token or a missing sidecar
 # loads empty (the record encodes that as null).
@@ -927,7 +939,9 @@ _ra_note_timeout() {
 #   waiting for its slot. A run that hit its budget is recorded by
 #   _ra_note_timeout first. Then writes the fail-detail sidecar (rc != 0),
 #   the times sidecar (queued, started, ended on the event clock) and, LAST,
-#   the rc file, so a reader that sees the rc also sees every sidecar.
+#   the rc file, so a reader that sees the rc also sees every sidecar. Before
+#   the spawn it writes the start record (_ra_started_file), which names the
+#   run to _ra_inflight_names for as long as the rc file is absent.
 #   Returns 0 whatever the member did; the verdict is the rc file's.
 _ra_run_member() {
     if [ "$#" -lt 5 ] || [ "$#" -gt 6 ]; then
@@ -937,6 +951,7 @@ _ra_run_member() {
     local _name="$1" _out_file="$2" _rc_file="$3" _mode="$4" _attempt="$5" _queued="${6:-}" _rc=0 _ps=()
     local _t0 _t1 _ms
     event_log_emit_member_start "$_name" "$_attempt" "$_mode"
+    printf '%s\n' "$_name" > "$(_ra_started_file "$_rc_file")" || true
     event_log_clock_ns _t0
     case "$_mode" in
         capture)
@@ -1335,6 +1350,38 @@ _ra_partial_failed_names() {
 }
 
 # ---------------------------------------------------------------------------
+# _ra_inflight_names  (task 9414)
+#
+# Prints, one per line, the name of every run that has started but has no rc
+# file yet: the start record (_ra_started_file) exists and its rc file does
+# not. _ra_on_term uses it to name the member a TERM cut short, which the
+# `.rc` scan above cannot see because a running member has no rc file. It
+# reads both live workdirs, the pool branch's (_H2_WORKDIR) and the serial
+# branches' (_RA_SERIAL_WORKDIR: legacy, subset, host-infra). The record
+# carries the name, so the index-keyed pool files and the name-keyed serial
+# files are read alike. A pool worker still queued for its slot has written
+# no start record, so it is not named.
+#
+# Fail-open for the same reason as _ra_partial_failed_names: it runs from
+# inside the TERM handler, so a missing workdir or an unreadable record just
+# yields whatever was gathered so far, and it always returns 0.
+# ---------------------------------------------------------------------------
+_ra_inflight_names() {
+    local _wd _f _name
+    for _wd in "${_H2_WORKDIR:-}" "${_RA_SERIAL_WORKDIR:-}"; do
+        [ -n "$_wd" ] && [ -d "$_wd" ] || continue
+        for _f in "$_wd"/*.started; do
+            [ -f "$_f" ] || continue
+            [ -e "${_f%.started}" ] && continue
+            _name=""
+            IFS= read -r _name < "$_f" 2>/dev/null || true
+            [ -n "$_name" ] && printf '%s\n' "$_name"
+        done
+    done
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # _ra_on_term  (task #5147)
 #
 # TERM-signal handler: installed immediately below (before ANY phase work),
@@ -1356,6 +1403,9 @@ _ra_partial_failed_names() {
 #   - only while a phase is open, `=== INTERRUPTED in phase <id> (<name>):
 #     members=<n> elapsed_s=<s> ===` (header, "Phase log"), naming the phase
 #     the signal cut short.
+#   - only while a member is still running, `=== IN-FLIGHT/HUNG: <names> ===`:
+#     the members that started but have no rc file (_ra_inflight_names),
+#     before the FAILED lines. It is printed only when there is one.
 #   - `=== FAILED: <names> (partial) ===` (human-readable) and the bare
 #     `FAILED <names> (partial)` classifier line (matches DF's `^FAILED\s`
 #     reclassifier -- pattern #7b, checked before the tree-sitter mislabel).
@@ -1390,7 +1440,7 @@ _ra_partial_failed_names() {
 # ---------------------------------------------------------------------------
 _ra_on_term() {
     set +e
-    local -a _names=()
+    local -a _names=() _inflight=()
     local _rot_now _rot_elapsed_s
 
     {
@@ -1400,6 +1450,11 @@ _ra_on_term() {
             event_log_clock_ns _rot_now
             _ra_phase_elapsed_s _rot_elapsed_s "$_rot_now"
             echo "=== INTERRUPTED in $(_ra_phase_tag "$_RA_PHASE"): members=$_RA_PHASE_MEMBERS elapsed_s=$_rot_elapsed_s ==="
+        fi
+
+        mapfile -t _inflight < <(_ra_inflight_names 2>/dev/null | sed '/^$/d' | sort -u)
+        if [ "${#_inflight[@]}" -gt 0 ]; then
+            echo "=== IN-FLIGHT/HUNG: ${_inflight[*]} ==="
         fi
 
         # One array feeds both the text lines and the run_finish record, so the
@@ -1791,6 +1846,10 @@ _H2_CLASSIFICATION_LIB="$SCRIPT_DIR/run-all-classification-lib.sh"
 [ -f "$_H2_CLASSIFICATION_LIB" ] || { echo "ERROR: run_all.sh: discovery requires the classification lib at $_H2_CLASSIFICATION_LIB" >&2; exit 1; }
 # shellcheck source=tests/infra/run-all-classification-lib.sh
 source "$_H2_CLASSIFICATION_LIB"
+_H2_SPAWN_ORDER_LIB="$SCRIPT_DIR/run-all-spawn-order-lib.sh"
+[ -f "$_H2_SPAWN_ORDER_LIB" ] || { echo "ERROR: run_all.sh: the pool's start order requires the spawn-order lib at $_H2_SPAWN_ORDER_LIB" >&2; exit 1; }
+# shellcheck source=tests/infra/run-all-spawn-order-lib.sh
+source "$_H2_SPAWN_ORDER_LIB"
 _H2_SLOT_ACQUIRE_LIB="$_H2_REPO_ROOT/scripts/lib_slot_acquire.sh"
 _H2_CPU_ADMIT_LIB="$_H2_REPO_ROOT/scripts/cpu-admit.sh"
 _H2_LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
@@ -2252,6 +2311,15 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
             _h2_serial_members+=("$_h2_name")
         fi
     done
+    # Only Phase 1's start order follows this; every other phase keeps discovered order.
+    mapfile -t _h2_spawn_order < <(spawn_order "$INFRA_DIR" "${_h2_pool_members[@]+"${_h2_pool_members[@]}"}")
+    # An order that does not hold each pool member exactly once would drop or
+    # double a member, changing a verdict: start in discovered order instead.
+    if [ "$(printf '%s\n' "${_h2_spawn_order[@]+"${_h2_spawn_order[@]}"}" | LC_ALL=C sort)" \
+        != "$(printf '%s\n' "${_h2_pool_members[@]+"${_h2_pool_members[@]}"}" | LC_ALL=C sort)" ]; then
+        echo "WARNING: run_all.sh: spawn_order printed ${#_h2_spawn_order[@]} names that are not the ${#_h2_pool_members[@]} pool members, each once; the pool starts them in discovered order" >&2
+        _h2_spawn_order=("${_h2_pool_members[@]+"${_h2_pool_members[@]}"}")
+    fi
 
     discovered="${#_h2_discovered_list[@]}"
 
@@ -2409,7 +2477,7 @@ elif [ "$_H2_POOL_ACTIVE" -eq 1 ]; then
     fi
 
     _ra_phase_begin pool "${#_h2_pool_members[@]}"
-    for _h2_name in "${_h2_pool_members[@]}"; do
+    for _h2_name in "${_h2_spawn_order[@]+"${_h2_spawn_order[@]}"}"; do
         _h2_i="${_h2_index_of[$_h2_name]}"
 
         # Fault-injection seam (test-only, esc-3848 class): degrade this ONE

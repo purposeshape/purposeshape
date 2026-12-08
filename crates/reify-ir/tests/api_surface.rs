@@ -41,6 +41,18 @@ use reify_ir::boundary_attachment::{
     BoundaryAssociation as BoundaryAssociationMod, NodeAttachment as NodeAttachmentMod,
 };
 
+// ── boundary_topology (flat form) ────────────────────────────────────────────
+use reify_ir::{
+    BoundaryTopology, EdgeKind, EdgePath, TessellatedBody, TopologyBuildError, TopologyInvariant,
+};
+
+// ── boundary_topology (module-path form, under geometry) ─────────────────────
+use reify_ir::geometry::boundary_topology::{
+    BoundaryTopology as BoundaryTopologyMod, EdgeKind as EdgeKindMod, EdgePath as EdgePathMod,
+    TessellatedBody as TessellatedBodyMod, TopologyBuildError as TopologyBuildErrorMod,
+    TopologyInvariant as TopologyInvariantMod,
+};
+
 // ── constraint (flat form) ───────────────────────────────────────────────────
 use reify_ir::{
     AutoParam, ConstraintChecker, ConstraintDiagnostics, ConstraintDomain, ConstraintInput,
@@ -139,12 +151,15 @@ use reify_ir::geometry::{
 };
 
 // ── indeterminate (flat form) ────────────────────────────────────────────────
-use reify_ir::{IndeterminateReason, RefusedOperation, StructuralReason, TransientReason};
+use reify_ir::{
+    IndeterminateReason, RefusedOperation, StructuralReason, TransientReason, UnresolvableSelectors,
+};
 
 // ── indeterminate (module-path form) ─────────────────────────────────────────
 use reify_ir::indeterminate::{
     IndeterminateReason as IndeterminateReasonMod, RefusedOperation as RefusedOperationMod,
     StructuralReason as StructuralReasonMod, TransientReason as TransientReasonMod,
+    UnresolvableSelectors as UnresolvableSelectorsMod,
 };
 
 // ── kernel_validation (flat form) ────────────────────────────────────────────
@@ -342,6 +357,22 @@ fn boundary_attachment_types_in_scope() {
     let _: fn() -> Option<NodeAttachment> = || None;
     let _: fn() -> Option<BoundaryAssociationMod> = || None;
     let _: fn() -> Option<NodeAttachmentMod> = || None;
+}
+
+#[test]
+fn boundary_topology_types_in_scope() {
+    let _: fn() -> Option<BoundaryTopology> = || None;
+    let _: fn() -> Option<EdgeKind> = || None;
+    let _: fn() -> Option<EdgePath> = || None;
+    let _: fn() -> Option<TessellatedBody> = || None;
+    let _: fn() -> Option<TopologyInvariant> = || None;
+    let _: fn() -> Option<TopologyBuildError> = || None;
+    let _: fn() -> Option<BoundaryTopologyMod> = || None;
+    let _: fn() -> Option<EdgeKindMod> = || None;
+    let _: fn() -> Option<EdgePathMod> = || None;
+    let _: fn() -> Option<TessellatedBodyMod> = || None;
+    let _: fn() -> Option<TopologyInvariantMod> = || None;
+    let _: fn() -> Option<TopologyBuildErrorMod> = || None;
 }
 
 #[test]
@@ -586,10 +617,12 @@ fn indeterminate_types_in_scope() {
     let _: fn() -> Option<TransientReason> = || None;
     let _: fn() -> Option<StructuralReason> = || None;
     let _: fn() -> Option<RefusedOperation> = || None;
+    let _: fn() -> Option<UnresolvableSelectors> = || None;
     let _: fn() -> Option<IndeterminateReasonMod> = || None;
     let _: fn() -> Option<TransientReasonMod> = || None;
     let _: fn() -> Option<StructuralReasonMod> = || None;
     let _: fn() -> Option<RefusedOperationMod> = || None;
+    let _: fn() -> Option<UnresolvableSelectorsMod> = || None;
 }
 
 #[test]

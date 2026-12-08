@@ -170,27 +170,14 @@ pub struct UntestedSymbol {
     pub name: String,
     /// Workspace-relative path of the file declaring the symbol.
     pub file: String,
+    /// 1-based line of the declaration WHEN the wire reports one; `0` is the
+    /// "not reported" sentinel, as in [`DeadSymbol::line`].
+    pub line: usize,
     /// `false` when no test path reaches the symbol.
     pub reached: bool,
     /// Confidence score (0.0–1.0) that the symbol is genuinely untested.
     /// Filtered by `min_confidence` in [`JCodemunchOps::get_untested_symbols`].
     pub confidence: f64,
-}
-
-/// A layer-violation: an import that is forbidden by the project's layering
-/// rules, as reported by `mcp__jcodemunch__get_layer_violations`. Mirrors the
-/// jcodemunch tool's response shape for use by the L-PLAYER detector leaf.
-///
-/// Per `docs/prds/reify-audit-p1-jcodemunch-substrate.md` §3.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayerViolation {
-    /// Workspace-relative path of the file containing the violating import.
-    pub from_file: String,
-    /// Workspace-relative path of the file (or crate root) being imported.
-    pub to_file: String,
-    /// Human-readable name of the layer rule that was violated
-    /// (e.g. `"gui-must-not-depend-on-kernel"`).
-    pub rule: String,
 }
 
 /// A [`JCodemunchOps`] query that failed outright, as distinct from one that
@@ -282,11 +269,6 @@ pub trait JCodemunchOps {
         min_confidence: f64,
     ) -> Result<Vec<UntestedSymbol>, JCodemunchCallFailed>;
 
-    /// Equivalent of `mcp__jcodemunch__get_layer_violations()`: all detected
-    /// imports that violate the project's layering rules. Returns an empty vec
-    /// when none found. Per PRD §4-b.
-    fn get_layer_violations(&self) -> Result<Vec<LayerViolation>, JCodemunchCallFailed>;
-
     /// True iff every query answers nothing without asking anything, so a
     /// caller may skip its query loop outright. An inert seam's empty answers
     /// are not statements about the code, and a caller that skips them must
@@ -339,9 +321,6 @@ impl JCodemunchOps for NoopJCodemunchOps {
     ) -> Result<Vec<UntestedSymbol>, JCodemunchCallFailed> {
         Ok(vec![])
     }
-    fn get_layer_violations(&self) -> Result<Vec<LayerViolation>, JCodemunchCallFailed> {
-        Ok(vec![])
-    }
     fn is_inert(&self) -> bool {
         true
     }
@@ -371,7 +350,6 @@ pub struct MockJCodemunchOps {
     find_references: HashMap<(String, String), Result<Vec<SymbolReference>, JCodemunchCallFailed>>,
     dead_code: Result<Vec<DeadSymbol>, JCodemunchCallFailed>,
     untested: Result<Vec<UntestedSymbol>, JCodemunchCallFailed>,
-    layer_violations: Result<Vec<LayerViolation>, JCodemunchCallFailed>,
     // Records the min_confidence last passed to get_dead_code() so tests can
     // assert the detector passes the intended threshold to the seam.
     last_dead_code_min_confidence: std::cell::Cell<Option<f64>>,
@@ -385,7 +363,6 @@ impl Default for MockJCodemunchOps {
             find_references: HashMap::new(),
             dead_code: Ok(vec![]),
             untested: Ok(vec![]),
-            layer_violations: Ok(vec![]),
             last_dead_code_min_confidence: std::cell::Cell::new(None),
         }
     }
@@ -456,16 +433,6 @@ impl MockJCodemunchOps {
         self.untested = Err(Self::canned_failure("get_untested_symbols", detail));
     }
 
-    // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub fn set_layer_violations(&mut self, violations: Vec<LayerViolation>) {
-        self.layer_violations = Ok(violations);
-    }
-
-    // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub fn fail_layer_violations(&mut self, detail: &str) {
-        self.layer_violations = Err(Self::canned_failure("get_layer_violations", detail));
-    }
-
     /// The canned failure a `fail_*` setter stores: `tool` is the wire tool
     /// name `RealJCodemunchOps` reports for the same op.
     fn canned_failure(tool: &'static str, detail: &str) -> JCodemunchCallFailed {
@@ -519,10 +486,6 @@ impl JCodemunchOps for MockJCodemunchOps {
             .filter(|s| s.confidence >= min_confidence)
             .cloned()
             .collect())
-    }
-
-    fn get_layer_violations(&self) -> Result<Vec<LayerViolation>, JCodemunchCallFailed> {
-        self.layer_violations.clone()
     }
 }
 

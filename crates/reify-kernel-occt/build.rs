@@ -63,6 +63,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
+    println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
 
     // Build the cxx bridge + C++ wrapper
@@ -70,6 +72,7 @@ fn main() {
     let mut build = cxx_build::bridge("src/ffi.rs");
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/boolean_safe_frame.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)
@@ -155,6 +158,8 @@ fn main() {
         );
         "7.8".to_string()
     });
+    // The one record of the linked SONAME for Rust code: `occt_soname()`.
+    println!("cargo:rustc-env=REIFY_OCCT_SONAME={so_version}");
     let xde_toolkits = NativeDep::Occt.xde_toolkits().iter().map(String::as_str);
     for lib in occt_libs.into_iter().chain(xde_toolkits) {
         // `dylib:+verbatim` passes the literal name to the linker without the

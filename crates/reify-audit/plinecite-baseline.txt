@@ -30,7 +30,6 @@ crates/reify-ast/src/decl.rs :: examples/auto/bearing_computed_default_unevaluat
 crates/reify-ast/src/decl.rs :: examples/m5_connect_chain.ri:6
 crates/reify-ast/src/decl.rs :: examples/m5_guarded_enum.ri:7
 crates/reify-ast/src/decl.rs :: examples/m5_guarded_enum.ri:9
-crates/reify-ast/src/decl.rs :: shadow_lint.rs:39
 crates/reify-builtins/src/macros.rs :: crates/reify-eval/tests/snapshot_cache_divergence_gate.rs:375
 crates/reify-builtins/src/macros.rs :: snapshot_cache_divergence_gate.rs:375
 crates/reify-builtins/src/registry.rs :: crates/reify-compiler/src/analysis_signatures.rs:145
@@ -59,7 +58,6 @@ crates/reify-compiler/src/annotations/schema.rs :: annotations.rs:236
 crates/reify-compiler/src/auto_type_param.rs :: crates/reify-compiler/src/expr.rs:1629
 crates/reify-compiler/src/auto_type_param.rs :: crates/reify-syntax/src/ts_parser.rs:679
 crates/reify-compiler/src/auto_type_param.rs :: diagnostics.rs:510
-crates/reify-compiler/src/auto_type_param.rs :: expr.rs:1654
 crates/reify-compiler/src/auto_type_param.rs :: expr.rs:1659
 crates/reify-compiler/src/builtin_signatures.rs :: expr.rs:2037
 crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
@@ -80,11 +78,6 @@ crates/reify-compiler/src/conformance/checker.rs :: type_compat.rs:81
 crates/reify-compiler/src/conformance/mod.rs :: examples/m6_result_recovery.ri:30
 crates/reify-compiler/src/conformance/mod.rs :: expr.rs:782
 crates/reify-compiler/src/conformance/mod.rs :: stdlib/trajectory.ri:103
-crates/reify-compiler/src/connect.rs :: entity.rs (~2145
-crates/reify-compiler/src/connect.rs :: entity.rs (~2726
-crates/reify-compiler/src/connect.rs :: entity.rs ~2249
-crates/reify-compiler/src/connect.rs :: graph.rs ~429
-crates/reify-compiler/src/connect.rs :: unfold.rs ~308
 crates/reify-compiler/src/entity.rs :: checker.rs:908
 crates/reify-compiler/src/entity.rs :: compile_builder/hash.rs:69
 crates/reify-compiler/src/entity.rs :: conformance/checker.rs:1813
@@ -108,9 +101,6 @@ crates/reify-compiler/src/entity.rs :: guards.rs ~469
 crates/reify-compiler/src/entity.rs :: guards.rs:128
 crates/reify-compiler/src/entity.rs :: unfold.rs:336
 crates/reify-compiler/src/expr.rs :: engine_eval.rs:122
-crates/reify-compiler/src/expr.rs :: engine_eval.rs:262
-crates/reify-compiler/src/expr.rs :: entity.rs:1482
-crates/reify-compiler/src/expr.rs :: entity.rs:1483
 crates/reify-compiler/src/expr.rs :: entity.rs:247
 crates/reify-compiler/src/expr.rs :: entity.rs:778
 crates/reify-compiler/src/expr.rs :: entity.rs:813
@@ -137,16 +127,12 @@ crates/reify-compiler/src/functions.rs :: reify-types/src/expr.rs:298
 crates/reify-compiler/src/geometry.rs :: entity.rs:~531
 crates/reify-compiler/src/geometry.rs :: geometry.rs:552
 crates/reify-compiler/src/geometry.rs :: guards.rs:~183
-crates/reify-compiler/src/geometry_boolean.rs :: expr.rs:1307
-crates/reify-compiler/src/geometry_boolean.rs :: expr.rs:1562
 crates/reify-compiler/src/geometry_modify.rs :: crates/reify-kernel-occt/src/lib.rs:36
 crates/reify-compiler/src/guards.rs :: entity.rs:1731
 crates/reify-compiler/src/guards.rs :: entity.rs:1757
 crates/reify-compiler/src/joint_signatures.rs :: engine_eval.rs:144
 crates/reify-compiler/src/joint_signatures.rs :: expr.rs:1718
 crates/reify-compiler/src/joint_signatures.rs :: lib.rs:215
-crates/reify-compiler/src/lib.rs :: lib.rs:270
-crates/reify-compiler/src/lib.rs :: stdlib/tolerancing.ri:268
 crates/reify-compiler/src/list_helpers.rs :: expr.rs:~1741
 crates/reify-compiler/src/list_helpers.rs :: expr.rs:~4374
 crates/reify-compiler/src/math_signatures.rs :: lib.rs:420
@@ -203,7 +189,6 @@ crates/reify-constraints/src/cpsat.rs :: constraint.rs:349
 crates/reify-constraints/src/cpsat.rs :: constraint.rs:564
 crates/reify-constraints/src/cpsat.rs :: ranked.rs:83
 crates/reify-constraints/src/dual_jacobian.rs :: reify-ir/src/expr.rs:209
-crates/reify-constraints/src/solver.rs :: registry.rs:453
 crates/reify-core/src/diagnostics.rs :: annotations.rs:321
 crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/annotations.rs:321
 crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/conformance/checker.rs:132
@@ -221,11 +206,9 @@ crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/guards.rs:155
 crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:34
 crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/traits.rs:87
 crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/src/type_resolution.rs:1015
-crates/reify-core/src/diagnostics.rs :: crates/reify-compiler/stdlib/fea_multi_case.ri:447
 crates/reify-core/src/diagnostics.rs :: crates/reify-lsp/src/convert.rs:435
 crates/reify-core/src/diagnostics.rs :: crates/reify-stdlib/src/geometry.rs:1670
 crates/reify-core/src/diagnostics.rs :: dispatcher.rs:1010
-crates/reify-core/src/diagnostics.rs :: elastic_static.rs:8493
 crates/reify-core/src/diagnostics.rs :: engine_eval.rs:~2832
 crates/reify-core/src/diagnostics.rs :: entity.rs ~1916
 crates/reify-core/src/diagnostics.rs :: entity.rs ~2810
@@ -238,7 +221,6 @@ crates/reify-core/src/field_calculus.rs :: calculus.rs:1542
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
 crates/reify-core/src/ty.rs :: conformance.rs:521
-crates/reify-core/src/ty.rs :: crates/reify-ir/src/geometry.rs:567
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:337
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:610
 crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:1101
@@ -246,17 +228,9 @@ crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:543
 crates/reify-eval/src/cache.rs :: cache.rs:1080
 crates/reify-eval/src/compute_cache_key.rs :: hash.rs:32
 crates/reify-eval/src/compute_cache_key.rs :: identity.rs:119
-crates/reify-eval/src/compute_targets/buckling.rs :: modal_ops.rs:1838
 crates/reify-eval/src/compute_targets/elastic_static.rs :: elastic_static.rs:~570
-crates/reify-eval/src/compute_targets/elastic_static.rs :: engine_build.rs:10328
 crates/reify-eval/src/compute_targets/elastic_static.rs :: reify-solver-elastic/src/shell_boundary.rs:133
 crates/reify-eval/src/compute_targets/elastic_static.rs :: solve_elastic_static_e2e.rs:231
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:173
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:193
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:301
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:302
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:303
-crates/reify-eval/src/compute_targets/elastic_static.rs :: solver_elastic.ri:325
 crates/reify-eval/src/compute_targets/mod.rs :: solver_elastic.ri:326
 crates/reify-eval/src/compute_targets/mod.rs :: solver_elastic.ri:327
 crates/reify-eval/src/compute_targets/multi_case.rs :: elastic_static.rs:404
@@ -345,7 +319,6 @@ crates/reify-eval/src/engine_edit.rs :: graph.rs:406
 crates/reify-eval/src/engine_edit.rs :: graph.rs:592
 crates/reify-eval/src/engine_eval.rs :: concurrent.rs:463
 crates/reify-eval/src/engine_eval.rs :: connect.rs:374
-crates/reify-eval/src/engine_eval.rs :: engine_constraints.rs:1504
 crates/reify-eval/src/engine_eval.rs :: engine_edit.rs:1207
 crates/reify-eval/src/engine_eval.rs :: engine_edit.rs:1360
 crates/reify-eval/src/engine_eval.rs :: engine_edit.rs:1423
@@ -378,7 +351,6 @@ crates/reify-eval/src/geometry_ops.rs :: geometry_ops.rs:5314
 crates/reify-eval/src/geometry_ops.rs :: orientation.rs:440
 crates/reify-eval/src/geometry_ops.rs :: reify-kernel-occt/src/lib.rs:2519
 crates/reify-eval/src/geometry_ops/tests.rs :: engine_build.rs:3165
-crates/reify-eval/src/geometry_ops/tests.rs :: examples/half_space.ri:18
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_modify.rs:1005
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1399
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1909
@@ -484,17 +456,10 @@ crates/reify-expr/src/lib.rs :: units.rs:680
 crates/reify-expr/src/lib.rs :: value.rs:885
 crates/reify-expr/src/sampled_fd.rs :: medial.rs:991
 crates/reify-ir/src/arg_acceptance.rs :: crates/reify-compiler/stdlib/materials_fea.ri:132
-crates/reify-ir/src/arg_acceptance.rs :: dimension.rs:283
-crates/reify-ir/src/arg_acceptance.rs :: dimension.rs:302
 crates/reify-ir/src/arg_acceptance.rs :: materials_fea.ri:179
-crates/reify-ir/src/arg_acceptance.rs :: reify-core/src/dimension.rs:302
-crates/reify-ir/src/arg_acceptance.rs :: reify-eval/src/geometry_ops.rs:10300
-crates/reify-ir/src/arg_acceptance.rs :: reify-stdlib/src/fea/loads.rs:161
 crates/reify-ir/src/expr.rs :: entity.rs:1140
 crates/reify-ir/src/expr.rs :: expr.rs:456
 crates/reify-ir/src/expr.rs :: expr.rs:513
-crates/reify-ir/src/geometry.rs :: kernel.rs:353
-crates/reify-ir/src/geometry.rs :: register.rs:58
 crates/reify-ir/src/kernel_validation.rs :: arg_acceptance.rs:152
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:126
@@ -532,16 +497,13 @@ crates/reify-kernel-manifold/src/queries.rs :: kernel.rs:135
 crates/reify-kernel-manifold/src/queries.rs :: kernel.rs:478
 crates/reify-kernel-manifold/src/queries.rs :: kernel.rs:507
 crates/reify-kernel-manifold/src/register.rs :: crates/reify-kernel-occt/src/register.rs:27
-crates/reify-kernel-occt/src/lib.rs :: lib.rs:2742
 crates/reify-kernel-occt/src/op_args.rs :: crates/reify-eval/src/geometry_ops.rs:482
 crates/reify-kernel-occt/src/register.rs :: gui/src-tauri/src/kernel_status.rs:48
 crates/reify-kernel-occt/src/tessellate_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-occt/src/tessellate_options.rs :: crates/reify-types/src/hash.rs:27
-crates/reify-kernel-openvdb/src/ffi.rs :: src/kernel_real.rs:220
 crates/reify-kernel-openvdb/src/ingest.rs :: engine_eval.rs:858
 crates/reify-kernel-openvdb/src/kernel.rs :: crates/reify-kernel-occt/src/stubs.rs:25
 crates/reify-kernel-openvdb/src/kernel_real.rs :: crates/reify-kernel-occt/src/lib.rs:2783
-crates/reify-kernel-openvdb/src/kernel_real.rs :: geometry.rs:121
 crates/reify-kernel-openvdb/src/marching_cubes_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-openvdb/src/mesh_to_voxel_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-openvdb/src/mesh_to_voxel_options.rs :: crates/reify-eval/tests/harness_kernel_realization/realization_read_api.rs:505
@@ -552,7 +514,6 @@ crates/reify-kernel-openvdb/src/mesh_to_voxel_options.rs :: reify-ir/src/value.r
 crates/reify-kernel-openvdb/src/register.rs :: crates/reify-kernel-manifold/src/register.rs:106
 crates/reify-lsp/src/analysis.rs :: crates/reify-eval/src/engine_eval.rs:210
 crates/reify-lsp/src/diagnostics.rs :: cache.rs:482
-crates/reify-lsp/src/diagnostics.rs :: crates/reify-eval/src/engine_eval.rs:210
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-cli/src/main.rs:200
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eval/src/engine_eval.rs:206
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eval/src/engine_eval.rs:210
@@ -648,30 +609,21 @@ crates/reify-stdlib/src/snapshot.rs :: joints.rs:172
 crates/reify-stdlib/src/snapshot.rs :: lib.rs:475
 crates/reify-stdlib/src/snapshot.rs :: snapshot.rs:726
 crates/reify-stdlib/src/sweep.rs :: snapshot.rs:597
-crates/reify-stdlib/src/trajectory/impulse_shaper.rs :: gcode_import.rs:35
-crates/reify-stdlib/src/trajectory/impulse_shaper.rs :: spline.rs:14
 crates/reify-stdlib/src/trajectory/tots.rs :: kinematic.ri:145
 crates/reify-stdlib/src/trajectory/tots.rs :: kinematic.ri:214
 crates/reify-stdlib/src/trajectory/tots.rs :: solver_elastic.ri:660
-crates/reify-stdlib/src/trajectory/trampoline.rs :: spline.rs:1187
 crates/reify-syntax/src/member_continuation.rs :: designs/litter_tray/bottom_deck.ri:65
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:1582
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:2174
 crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:305
-crates/reify-syntax/src/ts_parser.rs :: ts_parser.rs:84
 crates/reify-test-support/src/builders/field.rs :: lib.rs:5448
+crates/reify-test-support/src/compile.rs :: compile_builder/functions_phase.rs:79
+crates/reify-test-support/src/compile.rs :: ctx.rs:201
+crates/reify-test-support/src/compile.rs :: functions_phase.rs:101
+crates/reify-test-support/src/compile.rs :: reify-expr/src/lib.rs:1625
+crates/reify-test-support/src/compile.rs :: traits_phase.rs:194
 crates/reify-test-support/src/ctor_conformance_debt.rs :: trajectory/printer_print_envelope.ri:154
 crates/reify-test-support/src/fixtures.rs :: crates/reify-compiler/tests/port_compile_tests.rs:101
-crates/reify-test-support/src/helpers.rs :: compile_builder/functions_phase.rs:79
-crates/reify-test-support/src/helpers.rs :: ctx.rs:201
-crates/reify-test-support/src/helpers.rs :: functions_phase.rs:101
-crates/reify-test-support/src/helpers.rs :: lib.rs:1412
-crates/reify-test-support/src/helpers.rs :: reify-compiler/src/lib.rs:332
-crates/reify-test-support/src/helpers.rs :: reify-eval/src/engine_admin.rs:255
-crates/reify-test-support/src/helpers.rs :: reify-eval/src/lib.rs:1425
-crates/reify-test-support/src/helpers.rs :: reify-eval/src/lib.rs:1429
-crates/reify-test-support/src/helpers.rs :: reify-expr/src/lib.rs:1625
-crates/reify-test-support/src/helpers.rs :: traits_phase.rs:194
 crates/reify-test-support/src/kernel_assertions.rs :: mocks.rs:830
 crates/reify-test-support/src/rust_fixture_scan.rs :: crates/reify-builtins/tests/common/seed_name_scan.rs:112
 crates/reify-test-support/src/rust_fixture_scan.rs :: crates/reify-builtins/tests/common/seed_name_scan.rs:137

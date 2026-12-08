@@ -13,8 +13,8 @@
 //! - a node that is traversed obtains its own primal from the crate-private
 //!   value-semantics helpers ([`crate::eval_add`], [`crate::eval_sub`],
 //!   [`crate::eval_mul`], [`crate::eval_div`], [`crate::eval_pow`],
-//!   [`crate::eval_mod`], [`crate::negate_value`], [`crate::eval_eq`],
-//!   [`crate::eval_ne`], [`crate::eval_cmp`]), from [`crate::kleene`], from
+//!   [`crate::eval_mod`], [`crate::negate_value`]), from the one comparison
+//!   table [`crate::eval_comparison`], from [`crate::kleene`], from
 //!   `reify_stdlib::eval_builtin`, or from `crate::field_reductions`.
 //!
 //! The corollary, and the one maintenance rule this module has: wherever
@@ -70,7 +70,7 @@ use crate::dual_builtin_rules::{
 };
 use crate::dual_env::DualEnv;
 use crate::dual_seeds::Seeds;
-use crate::kleene::{self, KBool};
+use crate::kleene::{KBool, KleeneOp};
 use crate::non_differentiable::NonDifferentiable;
 
 /// Forward-mode dual evaluation of `expr` at the point held in `ctx`.
@@ -543,8 +543,8 @@ fn eval_dual_binop(
         note(record, path, KinkKind::Mod, mod_quotient_choice(&ld.value, &rd.value));
     }
 
-    // `eval_binop`'s strict-`Undef` precheck (lib.rs:3852-3855), which the dual
-    // path would otherwise skip by calling the helpers directly.  On this arm
+    // `eval_binop`'s strict-`Undef` precheck, which the dual path would
+    // otherwise skip by calling the helpers directly.  On this arm
     // the helpers happen to fall through to `Undef` anyway — but only by
     // accident of their `_ =>` arms, so stating the rule here makes the
     // arithmetic path's correctness explicit instead of contingent on every
@@ -641,13 +641,13 @@ fn eval_dual_comparison(
     let ld = descend(left, 0, ctx, seeds, env, record, path);
     let rd = descend(right, 1, ctx, seeds, env, record, path);
 
-    // `eval_binop`'s strict-`Undef` precheck.  Here it is load-bearing rather
-    // than belt-and-braces: `eval_eq`'s `Enum` arm answers `Bool(false)` for
-    // an `Enum` against anything WITHOUT consulting the other operand, so
-    // calling it directly turns "this cell is not known" into "these are
-    // definitely different".
+    // `eval_binop`'s strict-`Undef` precheck.  Without it the comparison
+    // table would still answer `Undef` and the arm below would note the same
+    // `Unresolved` kink, so the precheck is load-bearing only for the
+    // `UndefPrimal` refusal, which names THIS comparison's site; without it
+    // `jacobian_row` would blame the root.
     //
-    // The kink is still NOTED: one was genuinely traversed, and `Unresolved`
+    // The kink is NOTED: one was genuinely traversed, and `Unresolved`
     // is the honest choice because the evaluator resolved nothing.  Recording
     // `Unsatisfied` instead would show λ (#6679) a settled branch and buy a
     // phantom alternation the moment the cell becomes determined, and would
@@ -661,15 +661,8 @@ fn eval_dual_comparison(
         return DualValue::opaque(Value::Undef);
     }
 
-    let value = match op {
-        BinOp::Eq => crate::eval_eq(&ld.value, &rd.value),
-        BinOp::Ne => crate::eval_ne(&ld.value, &rd.value),
-        BinOp::Lt => crate::eval_cmp(&ld.value, &rd.value, |a, b| a < b),
-        BinOp::Le => crate::eval_cmp(&ld.value, &rd.value, |a, b| a <= b),
-        BinOp::Gt => crate::eval_cmp(&ld.value, &rd.value, |a, b| a > b),
-        BinOp::Ge => crate::eval_cmp(&ld.value, &rd.value, |a, b| a >= b),
-        _ => unreachable!("guarded by the caller"),
-    };
+    let value = crate::eval_comparison(op, &ld.value, &rd.value)
+        .expect("guarded by the caller: a comparison op");
     let choice = match value {
         Value::Bool(true) => BranchChoice::Satisfied,
         Value::Bool(false) => BranchChoice::Unsatisfied,
@@ -692,24 +685,20 @@ fn eval_dual_kleene(
     record: &mut BranchRecord,
     path: &mut Vec<u16>,
 ) -> DualValue {
+    let Ok(kop) = KleeneOp::try_from(op) else {
+        unreachable!("guarded by the caller")
+    };
     let ld = descend(left, 0, ctx, seeds, env, record, path);
     let Ok(lk) = KBool::try_from(&ld.value) else {
         // Short-circuit on type error: the right operand is never evaluated.
         note(record, path, KinkKind::Kleene(op), BranchChoice::LeftTypeError);
         return DualValue::opaque(Value::Undef);
     };
-    // Short-circuit on the absorbing element, matching `eval_and`/`eval_or`/
-    // `eval_implies` exactly.
-    let absorbed = match op {
-        BinOp::And => matches!(lk, KBool::False).then_some(Value::Bool(false)),
-        BinOp::Or => matches!(lk, KBool::True).then_some(Value::Bool(true)),
-        // `False ⇒ anything = True`, vacuously.
-        BinOp::Implies => matches!(lk, KBool::False).then_some(Value::Bool(true)),
-        _ => unreachable!("guarded by the caller"),
-    };
-    if let Some(value) = absorbed {
+    // Short-circuit when the left operand decides alone. The rule comes from
+    // `KleeneOp::left_absorbs`, the same call `eval_kleene` makes.
+    if let Some(decided) = kop.left_absorbs(lk) {
         note(record, path, KinkKind::Kleene(op), BranchChoice::LeftAbsorbing);
-        return DualValue::opaque(value);
+        return DualValue::opaque(decided.into());
     }
 
     // Pushed before descending into the right operand, so a flip between
@@ -720,13 +709,7 @@ fn eval_dual_kleene(
     let Ok(rk) = KBool::try_from(&rd.value) else {
         return DualValue::opaque(Value::Undef);
     };
-    let folded = match op {
-        BinOp::And => kleene::kleene_and(lk, rk),
-        BinOp::Or => kleene::kleene_or(lk, rk),
-        BinOp::Implies => kleene::kleene_implies(lk, rk),
-        _ => unreachable!("guarded by the caller"),
-    };
-    DualValue::opaque(folded.into())
+    DualValue::opaque(kop.apply(lk, rk).into())
 }
 
 /// One column of `d(a^b)`.

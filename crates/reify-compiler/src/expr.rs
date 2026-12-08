@@ -6,7 +6,7 @@
 //! producer site that emits a `Severity::Error` diagnostic for a truly
 //! unrecoverable type-inference failure must pair it with a `Type::Error`
 //! result so consumer guards (`type_compat::implicitly_converts_to`,
-//! `type_compat::type_compatible`, `type_compat::infer_binop_type`) can
+//! `type_compat::type_compatible`, `operator_typing::infer_binop_type`) can
 //! short-circuit and suppress cascading diagnostics.
 //!
 //! ## Canonical producer helpers
@@ -55,10 +55,21 @@ use crate::datum_projection::{
     datum_projection_result_type, datum_projection_unavailable_hint, DatumProjectionResolution,
     DATUM_PROJECTION_MEMBERS,
 };
+use crate::operator_typing::{
+    MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
+    is_comparison_op, is_equatable_kind, is_mul_div_gradualism_skip, is_orderable_scalar,
+    is_syntactic_zero_literal, modulo_operands_are_int, mul_div_result_or_placeholder,
+    resolve_binop, resolve_unop,
+};
+use crate::overload_resolution::{
+    OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
+    resolve_function_overload, try_default_padding,
+};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_compat::MulDivRefusal;
+use crate::type_unification::unify;
 use crate::source_unit_paths::{self, NotAPath};
-use reify_core::overload::slot_matches_wildcard_tier;
+use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -67,7 +78,8 @@ use reify_core::overload::slot_matches_wildcard_tier;
 ///
 /// `Type::Error` is the poison-value sentinel: once a sub-expression is typed
 /// as `Type::Error`, consumer guards in `type_compat.rs`
-/// (`implicitly_converts_to`, `type_compatible`, `infer_binop_type`) and in
+/// (`implicitly_converts_to`, `type_compatible`), in `operator_typing.rs`
+/// (`infer_binop_type`) and in
 /// `expr.rs` (aggregation, index-access, quantifier) short-circuit and avoid
 /// emitting cascading type-mismatch diagnostics on top of the root-cause error.
 ///
@@ -291,8 +303,8 @@ fn propagate_poison() -> CompiledExpr {
 /// documented for ports/subs at the `member_known` note below. Trading today's
 /// loud `StructureMemberNotFound` for a silent undef is what PRD decision D9
 /// forbids, so the widening waits on the constructor/eval materialization half
-/// (#5935). #5425 (β) and #5430 (η) convert this site to the resolver; neither
-/// may widen acceptance before #5935 lands.
+/// (#5935). #5430 (η) converts this site to the resolver; it may not widen
+/// acceptance before #5935 lands.
 ///
 /// Used at both the purpose-subject concrete-subject validation path (task-2200)
 /// and the SIR-α entity-scope StructureRef member-access path (task-3540 /
@@ -434,7 +446,7 @@ fn is_fallback_combinator(name: &str) -> bool {
 /// adopts its sibling's type.
 ///
 /// An operand is a zero when it is a syntactic literal zero (see
-/// [`type_compat::is_syntactic_zero_literal`]) or a constant expression that
+/// [`crate::operator_typing::is_syntactic_zero_literal`]) or a constant expression that
 /// folds to exactly zero ([`const_folds_to_zero`]), AND its compiled type is
 /// dimensionless (`Type::Int` or `Type::Scalar{DIMENSIONLESS}`).  When one
 /// operand is a zero, [`zero_adopting_sibling`] replaces it according to the
@@ -459,7 +471,7 @@ fn is_fallback_combinator(name: &str) -> bool {
 /// covered (owned by #7837).  The value layer is untouched: both forms are
 /// compile-time rewrites.
 ///
-/// Placed here (not `type_compat`) because it constructs `CompiledExpr` /
+/// Placed here (not `operator_typing`) because it constructs `CompiledExpr` /
 /// `Value::Scalar` objects — it is not a pure type predicate.  Called from
 /// `compile_binop`, for a single binary operator and for each pair of a
 /// chained comparison, BEFORE `infer_binop_type` so that the result type and
@@ -477,7 +489,7 @@ fn coerce_zero_operand(
             _ => false,
         };
         dimensionless
-            && (type_compat::is_syntactic_zero_literal(ast) || const_folds_to_zero(compiled))
+            && (is_syntactic_zero_literal(ast) || const_folds_to_zero(compiled))
     }
 
     if is_dimensionless_zero(left_ast, &left) {
@@ -608,7 +620,6 @@ fn emit_comparison_operand_diagnostics(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     use reify_ir::BinOp;
-    use type_compat::{format_dimension_mismatch_diagnostic, is_equatable_kind, is_orderable_scalar};
 
     // Gradualism: Error (poison) or TypeParam (unresolved) → no secondary diagnostic.
     // Emitting a secondary kind error on a poisoned or not-yet-resolved operand would
@@ -943,7 +954,7 @@ pub(crate) fn try_emit_cross_sub_geometry(
 ///   `ValueCellDecl` into the parent template once all entities are compiled, and
 ///   the M3 solver resolves it against the parent's constraints.
 ///
-/// Note: `geometry.rs::try_resolve_cross_sub_geom_ref` still uses the combined
+/// Note: `geometry_operand.rs::try_resolve_cross_sub_geom_ref` still uses the combined
 /// `sub_member_is_cross_sub_geometry_or_forward_declared` predicate for GeomRef::Sub
 /// resolution; only the value-ref path (this function) distinguishes the two cases.
 fn try_resolve_cross_sub_geometry_value_ref(
@@ -1446,7 +1457,7 @@ fn instantiate_return_type<'p>(
     }
     let mut subst: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
     for (declared, arg_ty) in declared_params.into_iter().zip(arg_types.iter()) {
-        if let Err(conflict) = type_compat::unify(declared, arg_ty, &mut subst) {
+        if let Err(conflict) = unify(declared, arg_ty, &mut subst) {
             let (code, prefix) = if is_fallback_combinator(call_name) {
                 (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE: ")
             } else {
@@ -1959,7 +1970,7 @@ fn compile_expr_guarded_with_expected_inner(
 
                     // Mul/Div (task compiler-type-hygiene β2 amendment round 3): compute
                     // `infer_mul_div_result` exactly ONCE here and reuse the `Result` both
-                    // for `result_type` (via `type_compat::mul_div_result_or_placeholder`,
+                    // for `result_type` (via `operator_typing::mul_div_result_or_placeholder`,
                     // the same fallback `infer_binop_type`'s own Mul/Div arm delegates to)
                     // and for the guards' poison decisions further below. Previously each
                     // site called `infer_mul_div_result` independently, so the guard's
@@ -1968,7 +1979,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // exactly when `bin_op` is `Mul`/`Div`; the guards' `Some(Err(..))`
                     // matches below rely on that to stay a no-op for every other operator.
                     let mul_div_inferred = matches!(bin_op, BinOp::Mul | BinOp::Div).then(|| {
-                        type_compat::infer_mul_div_result(
+                        infer_mul_div_result(
                             bin_op,
                             &compiled_left.result_type,
                             &compiled_right.result_type,
@@ -1976,7 +1987,7 @@ fn compile_expr_guarded_with_expected_inner(
                     });
 
                     let mut result_type = match &mul_div_inferred {
-                        Some(inferred) => type_compat::mul_div_result_or_placeholder(
+                        Some(inferred) => mul_div_result_or_placeholder(
                             inferred.clone(),
                             &compiled_left.result_type,
                             &compiled_right.result_type,
@@ -2097,12 +2108,12 @@ fn compile_expr_guarded_with_expected_inner(
                     //
                     // Poison to Type::Error (anti-cascade), matching the Pow guard precedent
                     // (task-3805).  The pure predicate `modulo_operands_are_int` lives in
-                    // type_compat.rs (co-located with resolve_binop/infer_binop_type) so it can
+                    // operator_typing.rs (co-located with resolve_binop/infer_binop_type) so it can
                     // be unit-tested independently of the compiler pipeline.
                     if bin_op == BinOp::Mod
                         && !compiled_left.result_type.is_error()
                         && !compiled_right.result_type.is_error()
-                        && !type_compat::modulo_operands_are_int(
+                        && !modulo_operands_are_int(
                             &compiled_left.result_type,
                             &compiled_right.result_type,
                         )
@@ -2170,7 +2181,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // 5219, reusing `E_ArithOperandKind` — shares its
                     // diagnostic emission, via `poison_arith_operand_kind`,
                     // with the β2 Mul/Div guard further below). See
-                    // `type_compat::add_sub_dimensioned_complex_reject`'s doc
+                    // `operator_typing::add_sub_dimensioned_complex_reject`'s doc
                     // for the full rationale (all three guarded rows, runtime
                     // Undef pairing, both operand orders, structural
                     // gradualism).
@@ -2181,7 +2192,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // Mul/Div guard overrides its own placeholder below.
                     // A `Direction` operand is the same reject (direction C6).
                     if matches!(bin_op, BinOp::Add | BinOp::Sub)
-                        && (type_compat::add_sub_dimensioned_complex_reject(
+                        && (add_sub_dimensioned_complex_reject(
                             &compiled_left.result_type,
                             &compiled_right.result_type,
                         ) || direction_operators::add_sub_direction_reject(
@@ -2284,7 +2295,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `infer_mul_div_result` a second time.
                     //
                     // Gradualism: skip (no poison, no diagnostic) when either operand
-                    // matches `type_compat::is_mul_div_gradualism_skip` — mirrors the
+                    // matches `operator_typing::is_mul_div_gradualism_skip` — mirrors the
                     // Cmp/logical guards' Error/TypeParam skip (PRD decision 3 / §8 row 8),
                     // extended to also defer on `Projection`/`ScalarParam` operands. See
                     // that predicate's doc for the full per-variant rationale, including
@@ -2305,8 +2316,8 @@ fn compile_expr_guarded_with_expected_inner(
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
                     if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !type_compat::is_mul_div_gradualism_skip(&compiled_left.result_type)
-                        && !type_compat::is_mul_div_gradualism_skip(&compiled_right.result_type)
+                        && !is_mul_div_gradualism_skip(&compiled_left.result_type)
+                        && !is_mul_div_gradualism_skip(&compiled_right.result_type)
                     {
                         result_type = poison_arith_operand_kind(
                             diagnostics,
@@ -2863,12 +2874,7 @@ fn compile_expr_guarded_with_expected_inner(
                                 let compiled_type =
                                     &compiled[i].as_ref().unwrap().result_type;
                                 let mut tmp = std::collections::HashMap::new();
-                                type_compat::unify(
-                                    &f.params[i].1,
-                                    compiled_type,
-                                    &mut tmp,
-                                )
-                                .is_ok()
+                                unify(&f.params[i].1, compiled_type, &mut tmp).is_ok()
                             })
                     })
                     .copied()
@@ -2918,7 +2924,7 @@ fn compile_expr_guarded_with_expected_inner(
                     .enumerate()
                     .filter(|(_, arg)| !is_empty_coll_literal(arg))
                 {
-                    let _ = type_compat::unify(
+                    let _ = unify(
                         &candidate.params[i].1,
                         &compiled[i].as_ref().unwrap().result_type,
                         &mut subst,
@@ -3931,7 +3937,7 @@ fn compile_expr_guarded_with_expected_inner(
                         //     Typing `point3(..)` as a real `Type::Point` is
                         //     also what makes `t * origin` well-typed once the
                         //     orientation family (below) gives `transform3(..)`
-                        //     a real `Type::Transform(3)`: `type_compat`'s
+                        //     a real `Type::Transform(3)`: `operator_typing`'s
                         //     `(Transform(n), Point{n})` Mul rule was
                         //     previously unreachable because `point3(..)` fell
                         //     through to its first argument's `Scalar[m]`.
@@ -4014,7 +4020,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // up-front to the nominal StructureRef("FlexureJoint") so
                         // `flexure_compliance(joint: FlexureJoint)` matches a real
                         // ctor result and REJECTS every bare literal through the
-                        // exact-equality overload filter (type_compat.rs).
+                        // exact-equality overload filter (overload_resolution.rs).
                         //
                         // Falling through to the first-arg fallback instead
                         // mis-types a flexure joint as its first geometric
@@ -4341,7 +4347,7 @@ fn compile_expr_guarded_with_expected_inner(
                             .unwrap_or_else(|| {
                                 // Zero-arg. The legacy warning is TRUE only for
                                 // a name the compiler actually knows (e.g.
-                                // `world`, a real zero-arg builtin still
+                                // `gravity`, a real zero-arg builtin still
                                 // awaiting its registry row). For an unknown
                                 // name, or for a mis-shaped call to a known one,
                                 // it is noise stacked on the stronger claim
@@ -4775,7 +4781,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // downstream BinOp consumers see `Real + Real = Real` and swallow the
                         // error, defeating the Type::Error anti-cascade policy described in
                         // the `make_poison_literal` doc-block in this module and the
-                        // `infer_binop_type` Type::Error short-circuit in type_compat.rs.
+                        // `infer_binop_type` Type::Error short-circuit in operator_typing.rs.
                         // `unwrap_or(Type::Error)` ensures the literal carries the poison
                         // sentinel so `infer_binop_type` short-circuits correctly.
                         let fallback_type = match member.as_str() {
@@ -4820,7 +4826,7 @@ fn compile_expr_guarded_with_expected_inner(
                             // (engine_build.rs) populates the matching
                             // compound-key `named_steps["<sub>.<member>"]`
                             // entry, and the parallel `GeomRef::Sub` produced
-                            // by `geometry.rs::try_resolve_cross_sub_geom_ref`
+                            // by `geometry_operand.rs::try_resolve_cross_sub_geom_ref`
                             // resolves through it.
                             if let Some(e) =
                                 try_resolve_cross_sub_geometry_value_ref(scope, sub_name, member)
@@ -5916,7 +5922,7 @@ fn compile_expr_guarded_with_expected_inner(
                         reify_ast::TypeExprKind::DimensionalOp { .. } => None,
                         reify_ast::TypeExprKind::IntegerLiteral(_) => None,
                         // Auto type-args cannot be used as lambda param types;
-                        // resolution semantics are deferred to task 3477/3558.
+                        // they are resolved only at sub-component call-sites (auto_type_param_phase.rs).
                         reify_ast::TypeExprKind::Auto { .. } => None,
                         // Qualified assoc-type refs cannot be used as lambda param types here;
                         // resolution deferred to task ιₑ.
@@ -7207,7 +7213,7 @@ fn later_declared_structure_error(
 }
 
 /// `FnDefaultNotYetAvailable` for a call to `name` that would pad (by the
-/// shared [`crate::type_compat::provided_prefix_admits_padding`]) if only a
+/// shared [`crate::overload_resolution::provided_prefix_admits_padding`]) if only a
 /// candidate's pending defaults were compiled: the candidate IS a pending
 /// overload's stub ([`CompilationScope::fns_with_pending_defaults`]), and every
 /// param the call omits is one of that overload's pending defaulted params.
@@ -7225,7 +7231,7 @@ fn pending_default_error(
     let param = named_candidates
         .iter()
         .filter(|cand| cand.params.len() == cand.param_defaults.len())
-        .filter(|cand| crate::type_compat::provided_prefix_admits_padding(cand, arg_types))
+        .filter(|cand| provided_prefix_admits_padding(cand, arg_types))
         .find_map(|cand| {
             let pending_params = pending.defaulted_params_of(cand)?;
             let omitted: Vec<&String> = cand.params[provided..]
@@ -10202,7 +10208,7 @@ pub structure Rack {
     /// regression") — must actually reach the guard through the full
     /// `compile_source` pipeline (parse → resolve → `compile_binop`), not
     /// just the unit-level `infer_mul_div_result` partition exercised in
-    /// `type_compat.rs`'s test module. Mirrors
+    /// `operator_typing.rs`'s test module. Mirrors
     /// `undef_literal_compile_tests.rs`'s `get_let_expr`-based pattern for
     /// inspecting a compiled `let` binding's `result_type` directly, via
     /// `get_let_expr_in` (this module declares two structure defs, so the
@@ -10260,7 +10266,7 @@ structure S {
     /// the COMBINED dimension `infer_mul_div_result`'s Scalar⊗Scalar arm
     /// computes (pinned at the unit level by
     /// `infer_mul_div_result_scalar_times_scalar_multiplies_dimensions` in
-    /// `type_compat.rs`) actually reaches `result_type` unchanged. The
+    /// `operator_typing.rs`) actually reaches `result_type` unchanged. The
     /// supported partition was previously exercised only at the
     /// `infer_mul_div_result` unit level (never through the real guard's `if
     /// let Some(None)` branch in `compile_binop`) — a diagnostics-only

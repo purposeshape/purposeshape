@@ -473,28 +473,28 @@ impl From<&reify_eval::WouldPruneByKind> for WouldPruneByKindDto {
 // ---------------------------------------------------------------------------
 // FEA structured-diagnostic mirror types (R3b-2, task #4818).
 //
-// These are serde-serializable GUI mirrors of the kernel-side FEA diagnostic
-// types (`FeaDiagnosticDetail`, `DofDirection`, `ElementId`) from
-// `reify_solver_elastic`, accessed via the consumer seam
-// `reify_eval::compute_targets::fea_diagnostics::*`.
+// These are serde-serializable GUI mirrors of the contract-owned FEA overlay
+// types (`FeaDetail`, `RigidBodyMode`, `ElementId`) from
+// `reify_compute_contract`, read through reify-eval's crate-root re-exports
+// (`reify_eval::{FeaDetail, RigidBodyMode, ElementId}`).
 //
 // Design:
 //   - `DofDirectionInfo` and `FeaDiagnosticInfo` are externally-tagged
 //     (default serde derive), matching sibling DTOs in this file.
-//   - `ElementId(pub usize)` is flattened to bare `usize` at the IPC boundary
+//   - `ElementId(pub u32)` is widened to bare `usize` at the IPC boundary
 //     (FeaDiagnosticInfo::ProblemElements uses `Vec<usize>`).
-//   - The kernel enums are NOT given `Serialize` (§4.6 boundary); serde lives
-//     here, on the consumer side.
+//   - The contract types are NOT given `Serialize` (§4.6 boundary); serde
+//     lives here, on the consumer side.
 //
 // The `fea_diagnostics_from_structured` helper converts a slice of
-// `reify_eval::StructuredComputeDetail` (which wraps the kernel variant
-// `Fea(FeaDiagnosticDetail)`) into `Vec<FeaDiagnosticInfo>` for GuiState.
+// `reify_eval::StructuredComputeDetail` (whose `Fea` variant carries a
+// `FeaDetail`) into `Vec<FeaDiagnosticInfo>` for GuiState.
 // ---------------------------------------------------------------------------
 
-/// GUI-facing mirror of `reify_solver_elastic::DofDirection` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::RigidBodyMode` (R3b-2, #4818).
 ///
 /// Six rigid-body degree-of-freedom directions used in `FeaDiagnosticInfo::Unconstrained`.
-/// Canonical order (matches `DofDirection::all_rigid_body_modes()` from the kernel):
+/// Canonical order (matches `RigidBodyMode::ALL`):
 /// TranslationX, TranslationY, TranslationZ, RotationX, RotationY, RotationZ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DofDirectionInfo {
@@ -506,14 +506,14 @@ pub enum DofDirectionInfo {
     RotationZ,
 }
 
-/// GUI-facing mirror of `reify_solver_elastic::FeaDiagnosticDetail` (R3b-2, #4818).
+/// GUI-facing mirror of `reify_eval::FeaDetail` (R3b-2, #4818).
 ///
 /// Three variants covering the FEA diagnostic cases:
 /// - `Unconstrained` — rigid-body null-space modes that prevent a unique solution.
 /// - `ProblemElements` — element indices flagged by a degenerate stiffness matrix.
 /// - `UnresolvedSelector` — a selector reference that did not match any mesh entity.
 ///
-/// `ElementId(pub usize)` is flattened to bare `usize` in `ProblemElements.ids`
+/// `ElementId(pub u32)` is widened to bare `usize` in `ProblemElements.ids`
 /// at the IPC boundary (decision-3: drop the newtype on the wire).
 ///
 /// `#[serde(default)]` on `GuiState.fea_diagnostics` ensures older payloads
@@ -532,42 +532,34 @@ pub enum FeaDiagnosticInfo {
     },
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::DofDirection> for DofDirectionInfo {
-    fn from(d: &reify_eval::compute_targets::fea_diagnostics::DofDirection) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::DofDirection;
-        match d {
-            DofDirection::TranslationX => DofDirectionInfo::TranslationX,
-            DofDirection::TranslationY => DofDirectionInfo::TranslationY,
-            DofDirection::TranslationZ => DofDirectionInfo::TranslationZ,
-            DofDirection::RotationX => DofDirectionInfo::RotationX,
-            DofDirection::RotationY => DofDirectionInfo::RotationY,
-            DofDirection::RotationZ => DofDirectionInfo::RotationZ,
+impl From<&reify_eval::RigidBodyMode> for DofDirectionInfo {
+    fn from(m: &reify_eval::RigidBodyMode) -> Self {
+        use reify_eval::RigidBodyMode;
+        match m {
+            RigidBodyMode::TranslationX => DofDirectionInfo::TranslationX,
+            RigidBodyMode::TranslationY => DofDirectionInfo::TranslationY,
+            RigidBodyMode::TranslationZ => DofDirectionInfo::TranslationZ,
+            RigidBodyMode::RotationX => DofDirectionInfo::RotationX,
+            RigidBodyMode::RotationY => DofDirectionInfo::RotationY,
+            RigidBodyMode::RotationZ => DofDirectionInfo::RotationZ,
         }
     }
 }
 
-impl From<&reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail>
-    for FeaDiagnosticInfo
-{
-    fn from(
-        d: &reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail,
-    ) -> Self {
-        use reify_eval::compute_targets::fea_diagnostics::FeaDiagnosticDetail;
+impl From<&reify_eval::FeaDetail> for FeaDiagnosticInfo {
+    fn from(d: &reify_eval::FeaDetail) -> Self {
+        use reify_eval::FeaDetail;
         match d {
-            FeaDiagnosticDetail::Unconstrained { rigid_body_modes } => {
-                FeaDiagnosticInfo::Unconstrained {
-                    rigid_body_modes: rigid_body_modes
-                        .iter()
-                        .map(DofDirectionInfo::from)
-                        .collect(),
-                }
-            }
-            FeaDiagnosticDetail::ProblemElements { ids } => {
-                FeaDiagnosticInfo::ProblemElements {
-                    ids: ids.iter().map(|e| e.0).collect(),
-                }
-            }
-            FeaDiagnosticDetail::UnresolvedSelector { selector_path } => {
+            FeaDetail::Unconstrained { rigid_body_modes } => FeaDiagnosticInfo::Unconstrained {
+                rigid_body_modes: rigid_body_modes
+                    .iter()
+                    .map(DofDirectionInfo::from)
+                    .collect(),
+            },
+            FeaDetail::ProblemElements { ids } => FeaDiagnosticInfo::ProblemElements {
+                ids: ids.iter().map(|e| e.0 as usize).collect(),
+            },
+            FeaDetail::UnresolvedSelector { selector_path } => {
                 FeaDiagnosticInfo::UnresolvedSelector {
                     selector_path: selector_path.clone(),
                 }

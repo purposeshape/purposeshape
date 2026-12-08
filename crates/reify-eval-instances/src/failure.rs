@@ -9,6 +9,18 @@
 //! names it (PRD 5.5); or something a sub's declarer wrote for it with no
 //! unit. A member whose presence is undetermined answers the code of
 //! [`crate::presence`], a description of its own.
+//!
+//! A list collection's count answers a code of its own where the collection
+//! is present but its count is not given (`count-not-given`), is given by
+//! more than one count constraint (`count-given-more-than-once`), or is
+//! negative (`count-negative`): D13 item 2.
+//!
+//! A unit whose evaluation makes an instance in an iteration over a set
+//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
+//! unobservable, and a made instance is named by the indices of the
+//! iterations it is made in (contract 7.1), so no name is free of that
+//! order. It is a failure of its own, not unbuilt: no leaf is planned to
+//! build it.
 
 use reify_eval_core::Hash128;
 use reify_eval_source::MemberKind;
@@ -24,6 +36,9 @@ pub enum InstanceFailure {
         under_guard: bool,
     },
     NotBuilt(Unbuilt),
+    Count(CountFailure),
+    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
+    MadeInSetIteration,
 }
 
 impl InstanceFailure {
@@ -32,6 +47,10 @@ impl InstanceFailure {
             InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_) => {
                 "no-kind-supplied"
             }
+            InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
+            InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
+            InstanceFailure::Count(CountFailure::Negative) => "count-negative",
+            InstanceFailure::MadeInSetIteration => "made-in-set-iteration",
         }
     }
 
@@ -40,42 +59,79 @@ impl InstanceFailure {
     }
 }
 
+/// Why a present list collection has no count of its elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CountFailure {
+    /// Its one count constraint is absent: the guard it is under is false.
+    NotGiven,
+    /// More than one count constraint is written for it.
+    GivenMoreThanOnce,
+    /// Its count is negative.
+    Negative,
+}
+
 /// What a cell's unit may ask that no kind of this crate evaluates yet,
 /// each with the leaf that builds it; and what a sub's declarer wrote that
 /// the second output built no unit for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// A constructor call, which makes an instance (#10651).
-    MakingAnInstance,
-    /// A call of a function written in source, the standard library's
-    /// included (#10651).
-    UserFunction,
-    /// `undetermined`, `constrained` or `partially_determined` (#10661).
+    /// `undetermined`, `constrained` or `partially_determined` (#10661);
+    /// or any state test, `determined` included, in the body of a function
+    /// written in source, where no determinacy map is.
     StateTest,
-    /// A selector, or a node typed geometry, feature or selector (#10611).
+    /// A selector, or a node typed geometry, feature or selector, a
+    /// parameter read into its instance's value included (#10611).
     SelectorOrGeometry,
-    /// A purpose's reflective query on its subject (#10657).
+    /// A purpose's reflective query on its subject, or the reflective list
+    /// of cells the old engine expands one to (#10657).
     PurposeReflection,
-    /// A reflective list of cells (#10650).
-    ReflectiveList,
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
-    /// `children`, `members` or `descendants` (#10650).
-    StructuralQuery,
-    /// An instance read as a value (#10650).
+    /// An instance read as a value where no `as-value` is read: a read the
+    /// second output's walk did not type as an instance, such as one of a
+    /// match arm's cluster (#10648); or an argument the arguments verdict
+    /// judges whose member is an instance.
     InstanceAsValue,
     /// A read through a binder (#10652).
     ReadThroughBinder,
-    /// A step that opens a cell's value as an instance (#10652).
+    /// A step that opens a cell's value as an instance, or a member read on
+    /// a structure value that the second output's walk did not type
+    /// (#10652).
     OpeningAValue,
-    /// A step to an element of a collection (#10649).
-    ElementStep,
-    /// The unknown an `auto` argument stands for (#10655, #10656).
-    ArgumentUnknown,
+    /// An `auto`: a value the source leaves for a solve to choose, named
+    /// (a `param` default or typed `let`), a sub's or keyed entry's
+    /// argument, or a constructor's argument. Its node is #10655's, and for
+    /// a constructor's argument #10656's.
+    Unknown,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
+    /// What an instance made by an expression tells a solve: its arguments
+    /// are evaluated values, not written ones, and which of them a solve
+    /// reads across owners is #10656's.
+    MadeInstanceProblem,
+    /// A constructor call the walk reaches through an evaluation that no
+    /// call site numbers, so its instance would have no name (contract
+    /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
+    /// field's call, by a calculus operator or by a bounded reduction; or
+    /// in a function body a built-in evaluates itself, as `solve_load_cases`
+    /// does (#11382).
+    UnnumberedMake,
+    /// A call of a function written in source that the unit's function
+    /// table does not hold: the body of a lambda another cell made calls a
+    /// function only that cell's unit reaches (#11399).
+    UnreachedFunction,
+    /// A call of a function written in source whose name the unit's
+    /// function table holds, but no function of which takes the call's
+    /// compiled argument types: a call relying on a parameter default of
+    /// `undef`, whose filled-in literal the compile types `Error` (#11358).
+    NoMatchingOverload,
+    /// A call the existing compile left a built-in's call although it names
+    /// a function written in source, not a built-in: in a function's body, a
+    /// call of the function itself or of one declared after it, which the
+    /// compile does not resolve and the evaluator answers undefined (#7686).
+    UnresolvedCall,
 }

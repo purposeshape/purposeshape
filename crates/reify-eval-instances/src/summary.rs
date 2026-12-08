@@ -1,24 +1,36 @@
 //! The summary kind (PRD 5.4): what its instance's verdicts, members and
-//! child instances come to, in four groups. It reads, in three batches:
+//! child instances come to, in four groups. It reads, in four batches:
 //! the verdict of each constraint its declaration names, into the
 //! constraints group, with the verdict on arguments, a fixed child of
 //! every instance, into the arguments group; the summary of each member
-//! that is an instance, merged below that member's step, or that member
-//! failed; and every other member, counted failed where it failed, whether
-//! or not a verdict reads it (D13 item 1), with each guard cell, counted
-//! only where it failed. It never reads `defs`, `as-value`, `problem` or
-//! `solves`.
+//! that is an instance or a collection, merged below that member's step,
+//! or that member failed; the summary of each forall block, merged below
+//! the block's step, or the block failed, in the constraints group; and
+//! every other member, counted failed where it failed, whether or not a
+//! verdict reads it (D13 item 1), with each cell that is no member, a guard
+//! cell or a count cell, counted only where it failed. It never reads
+//! `defs`, `as-value`, `problem` or `solves`.
 //!
 //! A node whose presence is undetermined is counted once, as undetermined
 //! of its class, in the group its failure would be counted in, and nothing
 //! inside it is (PRD 5.4, appendix B item 4); it is never counted failed. A
-//! guard cell of undetermined presence is not counted: the member it guards
-//! is.
+//! guard or count cell of undetermined presence is not counted: the member
+//! that reads it is.
+//!
+//! Then, in two more batches, what the instance's nodes made (design 15.1,
+//! rule B): the list `made` of each constraint, forall block, other member
+//! and cell that is no member that answered, and the summary of each
+//! instance on those lists, merged below its maker's step and its own,
+//! group for group, or that instance failed, in the members group. A
+//! maker that failed, or whose presence is undetermined, is counted where
+//! it already is, and its list is skipped. Only the instance a node
+//! belongs to reads that node's list, so each made instance is counted
+//! once.
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref, Step};
 
 use crate::core_seam::{self, Fate, Read};
-use crate::declarations::{INSTANCE, READS, SummaryReads};
+use crate::declarations::{INSTANCE, MadeList, READS, SummaryReads};
 use crate::kind_ids;
 use crate::step_map;
 use crate::summary_result::{Below, Group, SummaryResult};
@@ -29,7 +41,7 @@ pub(crate) struct SummaryKind;
 impl Kind for SummaryKind {
     type Out = SummaryResult;
     const ID: KindId = kind_ids::SUMMARY;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<SummaryResult> {
         let reads = match core_seam::need::<SummaryReads, _>(cx, &Ref::binding(READS)).await {
@@ -37,9 +49,19 @@ impl Kind for SummaryKind {
             Err(answered) => return answered,
         };
         let mut summary = SummaryResult::default();
-        count_verdicts(cx, &reads.constraints, &mut summary).await;
+        let mut makers = count_verdicts(cx, &reads.constraints, &mut summary).await;
         count_instances(cx, &reads.instances, &mut summary).await;
-        count_others(cx, &reads.others, &reads.guards, &mut summary.members).await;
+        makers.extend(count_blocks(cx, &reads.blocks, &mut summary).await);
+        makers.extend(
+            count_others(
+                cx,
+                &reads.others,
+                &reads.non_member_cells,
+                &mut summary.members,
+            )
+            .await,
+        );
+        count_made(cx, &makers, &mut summary).await;
         core_seam::value(summary)
     }
 
@@ -60,8 +82,9 @@ fn of_instance(steps: &[Step], below: &[Step]) -> Vec<Ref> {
 }
 
 /// Reads the verdict of each of `constraints` and the verdict on
-/// arguments in one batch, each into its group.
-async fn count_verdicts(cx: &Cx, constraints: &[Step], summary: &mut SummaryResult) {
+/// arguments in one batch, each into its group; gives the step of each
+/// constraint that answered a verdict.
+async fn count_verdicts(cx: &Cx, constraints: &[Step], summary: &mut SummaryResult) -> Vec<Step> {
     let arguments = step_map::arguments();
     let steps: Vec<Step> = constraints.iter().chain([&arguments]).cloned().collect();
     let mut read = core_seam::read_each::<Verdict>(cx, &of_instance(&steps, &[])).await;
@@ -69,26 +92,34 @@ async fn count_verdicts(cx: &Cx, constraints: &[Step], summary: &mut SummaryResu
         .pop()
         .expect("the batch ends with the verdict on arguments");
     count_verdict(arguments, of_arguments, &mut summary.arguments);
+    let mut answered = Vec::new();
     for (step, read) in constraints.iter().zip(read) {
-        count_verdict(step.clone(), read, &mut summary.constraints);
+        if count_verdict(step.clone(), read, &mut summary.constraints) {
+            answered.push(step.clone());
+        }
     }
+    answered
 }
 
-/// Counts the verdict read at `step` into `group`.
-fn count_verdict(step: Step, read: Read<Verdict>, group: &mut Group) {
+/// Counts the verdict read at `step` into `group`; whether there was one.
+fn count_verdict(step: Step, read: Read<Verdict>, group: &mut Group) -> bool {
     let below = Below::at(step);
     match read {
-        Read::Value(verdict) => match &verdict.state {
-            VerdictState::Satisfied => {}
-            VerdictState::Violated => group.violated.push(below),
-            VerdictState::Undetermined(undefined) => {
-                group.undetermined.push((below, undefined.class()));
+        Read::Value(verdict) => {
+            match &verdict.state {
+                VerdictState::Satisfied => {}
+                VerdictState::Violated => group.violated.push(below),
+                VerdictState::Undetermined(undefined) => {
+                    group.undetermined.push((below, undefined.class()));
+                }
             }
-        },
+            return true;
+        }
         Read::PresenceUndetermined(class) => group.undetermined.push((below, class)),
         Read::Failed => group.failed.push(below),
         Read::Absent => {}
     }
+    false
 }
 
 async fn count_instances(cx: &Cx, instances: &[Step], summary: &mut SummaryResult) {
@@ -107,21 +138,93 @@ async fn count_instances(cx: &Cx, instances: &[Step], summary: &mut SummaryResul
     }
 }
 
-/// Reads `others` and `guards` in one batch. Counts each of `others` that
-/// failed or whose presence is undetermined, and each of `guards` that
-/// failed; a guard of undetermined presence is not counted, since the
-/// member it guards is.
-async fn count_others(cx: &Cx, others: &[Step], guards: &[Step], members: &mut Group) {
-    let steps: Vec<Step> = others.iter().chain(guards).cloned().collect();
+/// Reads the summary of each of `blocks`, the instance's forall blocks, in
+/// one batch, into the constraints group: a block's summary is merged
+/// below its step; a block that failed, or whose presence is
+/// undetermined, is counted once. Gives the step of each block that
+/// answered.
+async fn count_blocks(cx: &Cx, blocks: &[Step], summary: &mut SummaryResult) -> Vec<Step> {
+    let at = of_instance(blocks, &[step_map::summary()]);
+    let read = core_seam::read_each::<SummaryResult>(cx, &at).await;
+    let mut answered = Vec::new();
+    for (step, read) in blocks.iter().zip(read) {
+        match read {
+            Read::Value(block) => {
+                summary.with_child(step, &block);
+                answered.push(step.clone());
+            }
+            Read::PresenceUndetermined(class) => summary
+                .constraints
+                .undetermined
+                .push((Below::at(step.clone()), class)),
+            Read::Failed => summary.constraints.failed.push(Below::at(step.clone())),
+            Read::Absent => {}
+        }
+    }
+    answered
+}
+
+/// Reads `others` and `cells` in one batch. Counts each of `others` that
+/// failed or whose presence is undetermined, and each of `cells`, the
+/// cells that are no member, that failed; such a cell of undetermined
+/// presence is not counted, since the member that reads it is. Gives the
+/// step of each that answered.
+async fn count_others(cx: &Cx, others: &[Step], cells: &[Step], members: &mut Group) -> Vec<Step> {
+    let steps: Vec<Step> = others.iter().chain(cells).cloned().collect();
     let fates = core_seam::failures_at(cx, &of_instance(&steps, &[])).await;
+    let mut answered = Vec::new();
     for (at, (step, fate)) in steps.into_iter().zip(fates).enumerate() {
-        let is_guard = at >= others.len();
+        let is_member = at < others.len();
         match fate {
             Fate::Failed => members.failed.push(Below::at(step)),
-            Fate::PresenceUndetermined(class) if !is_guard => {
+            Fate::PresenceUndetermined(class) if is_member => {
                 members.undetermined.push((Below::at(step), class));
             }
-            Fate::PresenceUndetermined(_) | Fate::Answered => {}
+            Fate::PresenceUndetermined(_) => {}
+            Fate::Answered => answered.push(step),
         }
+    }
+    answered
+}
+
+/// Reads the list of what each of `makers` made in one batch, then the
+/// summary of each instance listed in another, merged below its maker's
+/// step and its own; one that failed, or whose presence is undetermined,
+/// is counted once, in the members group.
+async fn count_made(cx: &Cx, makers: &[Step], summary: &mut SummaryResult) {
+    let lists =
+        core_seam::read_each::<MadeList>(cx, &of_instance(makers, &[step_map::made_list()])).await;
+    let made: Vec<(&Step, Step)> = makers
+        .iter()
+        .zip(lists)
+        .flat_map(|(maker, list)| match list {
+            Read::Value(list) => list.0.iter().map(|step| (maker, step.clone())).collect(),
+            Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Vec::new(),
+        })
+        .collect();
+    if made.is_empty() {
+        return;
+    }
+    let at: Vec<Ref> = made
+        .iter()
+        .map(|(maker, step)| {
+            Ref::binding(INSTANCE)
+                .step((*maker).clone())
+                .step(step.clone())
+                .step(step_map::summary())
+        })
+        .collect();
+    let read = core_seam::read_each::<SummaryResult>(cx, &at).await;
+    for ((maker, step), read) in made.into_iter().zip(read) {
+        let mut at_maker = SummaryResult::default();
+        match read {
+            Read::Value(child) => at_maker.with_child(&step, &child),
+            Read::PresenceUndetermined(class) => {
+                at_maker.members.undetermined.push((Below::at(step), class));
+            }
+            Read::Failed => at_maker.members.failed.push(Below::at(step)),
+            Read::Absent => continue,
+        }
+        summary.with_child(maker, &at_maker);
     }
 }

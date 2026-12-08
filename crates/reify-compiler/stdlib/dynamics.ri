@@ -22,8 +22,8 @@
 //   - structure def TrajectorySample      (t, values, vels, accels)
 //   - structure def MotionTrajectory      (mechanism, samples)
 //
-// Dependencies: the `import` lines below — `std.kinematic` (Mechanism /
-// Snapshot) and `std.trajectory` (JointValue).
+// Dependencies: the `import` line below — `std.kinematic` (Mechanism /
+// Snapshot / JointValue).
 //
 // Encoding notes:
 //   1. `JointForceValue` is a marker trait + refining structures. This is
@@ -52,7 +52,6 @@
 module std.dynamics
 
 import std.kinematic
-import std.trajectory
 
 // ── MassProperties ────────────────────────────────────────────────────────
 
@@ -61,9 +60,14 @@ import std.trajectory
 //   mass    : Mass                  — total body mass; must be non-negative.
 //   com     : Point3<Length>        — centre of mass in the body frame.
 //   inertia : Matrix<3,3,MomentOfInertia> — 3×3 inertia tensor (body frame, about CoM).
-//                                    Each cell is a moment/product of inertia in
-//                                    SI units (kg·m²). Must be PSD — validated
-//                                    at ctor time by the reify-eval PSD hook
+//                                    Each cell is a MomentOfInertia, kg·m²/rad²
+//                                    (#5825). Write `diag([…])` or `matrix([[…]])`
+//                                    of MomentOfInertia entries, e.g.
+//                                    `diag([0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2, 0.1kg*m^2/rad^2])`;
+//                                    a bare nested list, or bare-number entries,
+//                                    are compile errors here. Must be
+//                                    PSD — validated at ctor time by the
+//                                    reify-eval PSD hook
 //                                    (dynamics_psd.rs); non-PSD inertia replaces
 //                                    the instance with Value::Undef and emits
 //                                    E_DynamicsInertiaNotPSD.
@@ -234,8 +238,8 @@ structure def JointForce {
 // the β/η evaluator once it sees all samples together.
 //
 // TODO(joint-value-type): `List<JointValue>` retargets to the kinematic- // ptodo:allow type-placeholder awaiting future type-system PRD
-// completion PRD's proper `JointValue` type when that PRD lands (see the
-// type alias note at the top of this file).
+// completion PRD's proper `JointValue` type when that PRD lands (see
+// `kinematic.ri :: JointValue`).
 structure def TrajectorySample {
     param t : Time
     param values : List<JointValue>

@@ -11,9 +11,10 @@
 #   (c) gate roles, knob!=1 -> unchanged (no -E heavy filter at all).
 #   (d) heavy (+) smoke partition -- no overlap, no orphan.
 #   (e) resolve-to-disk -- every atom parsed from the ACTUAL emitted offline
-#       -E expression maps to a real crates/<pkg>/tests/<bin>.rs file, and
-#       the parsed count is exactly 8 (task 6368 added the 7th and task 2930
-#       the 8th, both test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
+#       -E expression maps to a real binary root (crates/<pkg>/tests/<bin>.rs,
+#       or <bin>/main.rs for a directory binary), and the parsed count is
+#       exactly 9 (task 6368 added the 7th, task 2930 the 8th, and the wider
+#       store-validity walk the 9th, all test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
 #       sub-clause the lib carries survives VERBATIM into that emitted
 #       expression.
 #
@@ -60,6 +61,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # For nextest_available_ambient (the plan-header availability probe below).
 # Sourcing the lib installs no trap and builds no environment — only
@@ -241,7 +245,7 @@ _lacks() { case "$1" in *"$2"*) return 1 ;; *) return 0 ;; esac; }
 _gate_has() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _has "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -251,7 +255,7 @@ _gate_has() {
 _gate_lacks() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _lacks "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -267,14 +271,22 @@ _OFFLINE_PLAN_CACHE=""
 _OFFLINE_PLAN_CACHED=0
 offline_plan() {
     if [ "$_OFFLINE_PLAN_CACHED" -eq 0 ]; then
-        _OFFLINE_PLAN_CACHE="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
-            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)" || return 1
+        capture_print_plan _OFFLINE_PLAN_CACHE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+            env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
+            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || return 1
         _OFFLINE_PLAN_CACHED=1
     fi
     printf '%s' "$_OFFLINE_PLAN_CACHE"
 }
 
-# heavy_atoms — the 8 `package(X) & binary(Y)` atoms parsed directly out of
+# offline_plan_cmds — offline_plan's command lines; fails when offline_plan does.
+offline_plan_cmds() {
+    local raw
+    raw="$(offline_plan)" || return 1
+    plan_strip_comments "$raw"
+}
+
+# heavy_atoms — the 9 `package(X) & binary(Y)` atoms parsed directly out of
 # REIFY_HEAVY_NEXTEST_FILTER (the lib source-of-truth, A1), one per line.
 # PREFIX-ONLY by design: a test-scoped atom's trailing ` & test(...)` clause
 # is not captured here, so this (and everything built on it) is a
@@ -282,12 +294,12 @@ offline_plan() {
 # is covered by heavy_test_scope_clauses() below plus
 # tests/infra/test_heavy_filter_atoms.sh Assertions C/F.
 #
-# 8 counts FILTER ATOMS, not distinct package+binary pairs. Since task 2930
+# 9 counts FILTER ATOMS, not distinct package+binary pairs. Since task 2930
 # added the 8th atom, TWO atoms (task 6368's and task 2930's) share the same
 # `package(reify-eval) & binary(harness_fea_solver_e2e)` prefix and differ
 # only in the ` & test(...)` clause this parser deliberately does not
-# capture -- so 8 atoms resolve to 7 DISTINCT binaries. That is exactly the
-# semantics of tests/infra/test_heavy_filter_atoms.sh's parser too, so 8 is
+# capture -- so 9 atoms resolve to 8 DISTINCT binaries. That is exactly the
+# semantics of tests/infra/test_heavy_filter_atoms.sh's parser too, so 9 is
 # the correct number for BOTH guards. Do not "fix" either parser to dedupe:
 # the two are deliberately independent drift guards, and deduping one would
 # desynchronise them.
@@ -316,7 +328,7 @@ heavy_test_scope_clauses() {
 parse_atoms_from_plan() {
     local cmds
     if [ "$#" -eq 0 ]; then
-        cmds="$(offline_plan | grep -v '^#')" || return 1
+        cmds="$(offline_plan_cmds)" || return 1
     else
         cmds="$1"
     fi
@@ -413,7 +425,7 @@ _no_overlap_ok() {
 _no_orphan_ok() {
     local expr
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || return 1
+        expr="$(offline_plan_cmds)" || return 1
     else
         expr="$1"
     fi
@@ -432,7 +444,7 @@ _no_orphan_ok() {
 # emitted offline -E expression. Two distinct defects, one check:
 #   - clause DELETED from the lib -> the >=1 non-vacuity guard fires. This is
 #     the hole the header's coverage note names: every prefix-only parser in
-#     this file (count-8 / no-orphan / resolve-to-disk) stays green through
+#     this file (count-9 / no-orphan / resolve-to-disk) stays green through
 #     that deletion, because the atom keeps its package()/binary() prefix and
 #     its binary keeps resolving -- it has merely widened from one test to all
 #     247 in harness_fea_solver_e2e.
@@ -455,7 +467,7 @@ _test_scope_clauses_survive_ok() {
     clauses="$(heavy_test_scope_clauses)" || return 1
     [ -n "$clauses" ] || return 1
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || rc=$?
+        expr="$(offline_plan_cmds)" || rc=$?
         if [ "$rc" -ne 0 ]; then
             _dump_plan_evidence "_test_scope_clauses_survive_ok (driver failed)" "$expr" "$rc"
             return 1
@@ -477,17 +489,19 @@ _test_scope_clauses_survive_ok() {
     return 0
 }
 
-_atom_count_is_8() {
+_atom_count_is_9() {
     local atoms n
     atoms="$(parse_atoms_from_plan)" || return 1
     n=0
     [ -n "$atoms" ] && n="$(printf '%s\n' "$atoms" | wc -l | tr -d '[:space:]')"
-    [ "$n" -eq 8 ]
+    [ "$n" -eq 9 ]
 }
 
 # _resolve_atoms_ok [atom-list] — 0 iff <atom-list> (default:
 # parse_atoms_from_plan) is non-empty AND every atom resolves to a real
-# crates/<pkg>/tests/<bin>.rs file on disk. Accepts an explicit override so
+# binary root on disk: crates/<pkg>/tests/<bin>.rs, or <bin>/main.rs for a
+# binary Cargo discovers as a directory (eval_core is one; Cargo refuses a
+# binary that has both). Accepts an explicit override so
 # the non-vacuity self-check can feed a synthetic dangling atom through the
 # SAME check. Assumes package name == crates/ directory name (see the
 # caveat note in tests/infra/test_heavy_filter_atoms.sh Assertion E).
@@ -504,7 +518,8 @@ _resolve_atoms_ok() {
         [ -n "$_atom" ] || continue
         if [[ "$_atom" =~ $_atom_re ]]; then
             local _pkg="${BASH_REMATCH[1]}" _bin="${BASH_REMATCH[2]}"
-            [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin.rs" ] || return 1
+            [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin.rs" ] \
+                || [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin/main.rs" ] || return 1
         else
             return 1
         fi
@@ -551,9 +566,9 @@ assert_guard_rejects() {
     # wire. _test_scope_clauses_survive_ok must REJECT it. This is the break
     # that motivated the check: checks (1)-(3) above, and every prefix-only
     # parser in this file, ACCEPT this same input unchanged -- the atoms still
-    # count 8, still resolve to disk, still show no orphan and no overlap.
+    # count 9, still resolve to disk, still show no orphan and no overlap.
     local stripped_expr
-    stripped_expr="$(offline_plan | grep -v '^#' | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
+    stripped_expr="$(offline_plan_cmds | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
     [ -n "$stripped_expr" ] || return 1
     # Self-check the fixture itself: the strip must actually have removed
     # something, or (4) would prove nothing.
@@ -627,6 +642,9 @@ done
 echo ""
 echo "--- Assertion (a): offline plan shape ---"
 
+# Run in this shell, so the certified capture also fills offline_plan's cache.
+assert "offline plan: plan capture is complete" offline_plan
+
 assert "offline plan: header shows role=offline" \
     _offline_header_has "role=offline"
 
@@ -685,8 +703,9 @@ assert "crates/reify-solver-elastic/tests/solver_gate_smoke.rs exists on disk (r
 # ---------------------------------------------------------------------------
 # Assertion (e): resolve-to-disk -- every atom parsed from the ACTUAL
 # emitted offline -E expression maps to a real test file, and the parsed
-# count is exactly 8 (task 6368 added the 7th atom, task 2930 the 8th; both
-# are test-scoped, and both scope the same binary). Both are
+# count is exactly 9 (task 6368 added the 7th atom, task 2930 the 8th, both
+# test-scoped on the same binary; the 9th, the wider store-validity walk, is
+# test-scoped on eval_core, a directory binary). Both are
 # BINARY-MEMBERSHIP checks (prefix-only parsers, see the header note), so a
 # third check covers the part they structurally cannot: that the lib's
 # ` & test(...)` clauses survive verbatim into the emitted expression.
@@ -697,10 +716,10 @@ echo "--- Assertion (e): resolve-to-disk -- ACTUAL emitted offline plan atoms --
 # All three parse the ACTUAL emitted offline -E expression -- nextest-only,
 # same reasoning as assertion (d)'s orphan check above (task 5599).
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "offline plan atoms: exactly 8 parsed (no silent membership drift)" \
-        _atom_count_is_8
+    assert "offline plan atoms: exactly 9 parsed (no silent membership drift)" \
+        _atom_count_is_9
 
-    assert "offline plan atoms: every parsed atom resolves to a real crates/<pkg>/tests/<bin>.rs file" \
+    assert "offline plan atoms: every parsed atom resolves to a real crates/<pkg>/tests/<bin>.rs or <bin>/main.rs file" \
         _resolve_atoms_ok
 
     assert "offline plan: >=1 test-scope clause in the lib, and every one survives verbatim into the emitted -E expression (a dropped clause widens its atom to the whole binary; the prefix-only parsers above cannot see that)" \

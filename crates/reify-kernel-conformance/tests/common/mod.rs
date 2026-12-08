@@ -14,15 +14,15 @@ use reify_kernel_occt::OcctKernel;
 //
 // Every fixture is a REAL OCCT-tessellated `reify_ir::Mesh` (dimensions in SI
 // metres — mirrors `tessellation_winding_integration.rs`'s scale, which
-// proves real OCCT box tessellation satisfies `validate(0.0)` post-#4336).
+// proves real OCCT box tessellation satisfies `check_mesh_contract(0.0)` post-#4336).
 //
 // `OCCT_TESS_TOL` is the `BRepMesh_IncrementalMesh` linear-deflection
 // parameter passed to `OcctKernel::tessellate` — NOT the same tolerance as
-// `Mesh::validate(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
+// `Mesh::check_mesh_contract(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
 // rejects a deflection of exactly `0.0` outright
 // (`BRepMesh_IncrementalMesh::initParameters: invalid parameter value`), so
 // the producer step needs a small positive deflection (0.1 mm, well under
-// the 2 mm fillet radius); the *separate* `validate(0.0)` call each test
+// the 2 mm fillet radius); the *separate* `check_mesh_contract(0.0)` call each test
 // makes afterward is the real, non-tolerant mesh-contract check (§5).
 #[cfg(has_occt)]
 const OCCT_TESS_TOL: f64 = 1.0e-4;
@@ -47,7 +47,7 @@ pub fn occt_box() -> reify_ir::Mesh {
 /// (`crates/reify-kernel-occt/cpp/occt_wrapper.cpp`): the per-face
 /// index-emission loop now drops any triangle whose corners are coincident
 /// (exactly zero `(b-a) × (c-a)` cross product), so real OCCT sphere
-/// tessellation now satisfies `Mesh::validate`'s `NonDegenerate` producer
+/// tessellation now satisfies `Mesh::check_mesh_contract`'s `NonDegenerate` producer
 /// obligation. Exercised on its own by the dedicated arm in
 /// `occt_manifold_ingest_conformance.rs`
 /// (`occt_sphere_ingests_and_revalidates_through_manifold`, no longer
@@ -153,12 +153,11 @@ pub fn occt_fillet() -> reify_ir::Mesh {
 #[cfg(has_occt)]
 pub type FixtureFn = fn() -> reify_ir::Mesh;
 
-/// Enumerate the four validate(0.0)-clean real fixtures for the
-/// producer×fixture matrix — every non-sphere arm in this crate iterates
-/// this same set. `sphere` is deliberately excluded (see `occt_sphere`'s
-/// doc comment: real OCCT sphere tessellation fails `NonDegenerate`,
-/// tracked by #5164) and is instead exercised only by its own dedicated
-/// `#[ignore]`d arm.
+/// Enumerate the four real fixtures for the producer×fixture matrix — every
+/// non-sphere arm in this crate iterates this same set. `sphere` is not in
+/// it: it is exercised only by its own dedicated arm,
+/// `occt_sphere_ingests_and_revalidates_through_manifold` (see `occt_sphere`'s
+/// doc comment).
 #[cfg(has_occt)]
 pub fn fixtures() -> Vec<(&'static str, FixtureFn)> {
     vec![
@@ -249,7 +248,8 @@ pub fn assert_valid_volume_mesh(vm: &reify_ir::VolumeMesh) {
 /// `GeometryQuery::Centroid` and parse the kernel's `{"x":..,"y":..,"z":..}`
 /// JSON payload into `[f64; 3]`. Mirrors the realization edge's own
 /// `build_face_anchors` (`reify-eval/src/compute_targets/bc_resolve.rs:97-127`,
-/// referenced from `reify-ir/src/geometry.rs:4389-4393`), simplified for test
+/// referenced from the `GeometryKernel::mesh_surface_to_volume_attributed`
+/// doc in `reify-ir/src/geometry/kernel.rs`), simplified for test
 /// use: panics instead of collecting diagnostics (there is no honest-
 /// degradation contract to exercise here — a query failure means the fixture
 /// itself is broken).
