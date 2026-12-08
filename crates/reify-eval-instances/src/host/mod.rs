@@ -88,7 +88,7 @@ impl Host {
     }
 
     /// How many bodies each kind has run on this host so far.
-    // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
+    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
     pub fn body_runs(&self) -> BodyRuns {
         self.on_core.body_runs()
     }
