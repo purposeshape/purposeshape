@@ -6,6 +6,8 @@ mod body_runs;
 mod core_calls;
 mod demand;
 mod load;
+#[cfg(test)]
+mod scenario_g3;
 
 use reify_core::{DefinitionName, InstancePath};
 use reify_eval_core::Snapshot;
