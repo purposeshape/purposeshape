@@ -9796,10 +9796,8 @@ impl Engine {
         let extract_args = vec![arg_values[6].clone(), build_slab_sdf(height)];
 
         let extract_cancel = crate::graph::CancellationHandle::new();
-        // task #3428 step-2: populate cache_key via compute_cache_key before
-        // insertion. Even though this node has no graph-tracked value/realization
-        // inputs (its args are synthetic, not ValueCellId-addressed), the key
-        // still encodes the target string — making it non-zero and deterministic.
+        // The persistent key folds the dispatched options and slab, so a
+        // different thickness or option re-keys the extraction.
         let mut extract_node = crate::graph::ComputeNodeData {
             computation_id: extract_c_id.clone(),
             target: "shell-extract::extract".to_string(),
@@ -9807,7 +9805,7 @@ impl Engine {
             // passed directly to dispatch; it has no value-cell inputs.
             value_inputs: vec![],
             realization_inputs: vec![],
-            options_hash: reify_core::ContentHash(0),
+            options_hash: crate::compute_options_hash::options_hash(&extract_args),
             cache_key: reify_core::ContentHash(0),
             cached_result: None,
             result_content_hash: None,
@@ -9815,7 +9813,11 @@ impl Engine {
             running: Some(extract_cancel.clone()),
             output_value_cells: vec![extract_output_cell.clone()],
         };
-        let ck = crate::compute_cache_key::compute_cache_key(&extract_node, &snapshot.graph);
+        let ck = crate::compute_cache_key::persistent_cache_key(
+            &extract_node,
+            &snapshot.graph,
+            &extract_args,
+        );
         extract_node.cache_key = ck;
         snapshot.graph.insert_compute_node(extract_node);
 
