@@ -22,6 +22,7 @@ pub mod finite_difference;
 pub mod fixtures;
 pub mod ignore_hygiene;
 pub mod kernel_assertions;
+pub mod kernel_capabilities;
 pub mod lsp_fixtures;
 pub mod mesh_fixtures;
 pub mod mocks;
