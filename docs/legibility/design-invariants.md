@@ -68,8 +68,8 @@ requires a census row in the same change.**
 |---|---|---|
 | trampoline-consumed `structure_def` params | PDROP (`trampoline-param-drop-closure.md`) | chartered |
 | result fields + engine-attached undeclared fields | PVAC (`result-field-vacuity-closure.md`) | chartered |
-| Rust-written result key sets of the C3 builders (ElasticResult, ModalResult/Mode, MassProperties: the fields each builder writes into its `.ri`-declared result structure; one parity test per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
-| Rust-written result key sets of every other Rust-minted result structure (BucklingResult, BucklingMode, ShellStress, FormFindResult, MembraneLoadResult, DisplacementTimeHistory; TensegrityLoadResult, which has no `.ri` declaration; MultiCaseResult / MultiCaseBucklingResult join the C3 builders with τ #9291) | convention | unenforced |
+| Rust-written result key sets of the C3 builders (ElasticResult, ModalResult/Mode, MassProperties: the fields each builder writes into its `.ri`-declared result structure; parity tests per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
+| Rust-written result key sets of every Rust-minted result structure outside the C3 builders (the PVAC producer family; census handle and owner: `docs/prds/v0_6/result-field-vacuity-closure.md` §2.5; MultiCaseResult / MultiCaseBucklingResult join the C3 builders with τ #9291) | convention | unenforced |
 | placeholder-typed public signatures | PTYPE (`placeholder-type-eradication-ratchet.md`) | chartered |
 | TODO/stub/ignore owners | PTODO | shipped |
 | dead public symbols | PDEAD | shipped |
@@ -629,8 +629,10 @@ the channel exists, INV-SF-1) — never a plausible well-formed fake.
 **Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; planned:#7100
 
 The static half is PVAC (#7102, chartered; not yet a `reify-audit`
-pattern), which will also red on dead or absent owners; per OQ1, PVAC,
-not the parity tests, is INV-PD-2's static gate. The runtime half
+pattern), which will also red on dead or absent owners; per the S15 OQ1
+ruling (`plans/review-all-program-reify-20261012.md`, §Resolved
+decisions — pass 1 open questions), PVAC, not the parity tests, is
+INV-PD-2's static gate. The runtime half
 covers the C3 builders only: each test above asserts, through
 `key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
 that the fields its Rust builder writes equal the fields the Engine's
