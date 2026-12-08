@@ -4983,6 +4983,8 @@ dependencies = [
  "reify-ir",
  "reify-syntax",
  "serde_json",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "tempfile",
  "tracing",
  "workspace-feature-union",
