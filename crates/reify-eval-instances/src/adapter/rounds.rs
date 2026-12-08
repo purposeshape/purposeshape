@@ -30,10 +30,12 @@
 //! instance opened from the value at the read's chain, read below the
 //! unit's node. A member with a value, or undefined, is the read's answer,
 //! an undefined one of its class with its ref recorded as an undefined
-//! read; nothing there reads undefined, other; a member whose presence is
-//! undetermined reads undefined of the guard's class; a failed one blocks
-//! the unit there; a member that is no cell (an instance or a collection)
-//! ends the rounds unsupplied, naming `Unbuilt::InstanceAsValue`. An open
+//! read, and a value its cell made with arguments that had no value with
+//! its ref recorded as a reference's read of one is (D10(h)); nothing there
+//! reads undefined, other; a member whose presence is undetermined reads
+//! undefined of the guard's class; a failed one blocks the unit there; a
+//! member that is no cell (an instance or a collection) ends the rounds
+//! unsupplied, naming `Unbuilt::InstanceAsValue`. An open
 //! through an iteration over a set, or an evaluation no call site numbers,
 //! ends the rounds as such a make does.
 //!
@@ -336,6 +338,9 @@ impl<'u> Rounds<'u> {
             }
         }
         for (open, answered) in std::mem::take(&mut self.opens).into_iter().zip(opened) {
+            if let Answered::Value(_, Some(class)) = answered {
+                self.made_reads.push((open.value_at(), class));
+            }
             match value_read(&answered) {
                 Ok((value, undefined)) => {
                     if let Some(class) = undefined {
@@ -973,6 +978,33 @@ mod tests {
         let (end, opens) = opened_with(field, &plate, &Answered::Failed);
         assert!(opens.is_empty(), "a field opens nothing: {opens:?}");
         assert_eq!(finished(end), length(1.0));
+    }
+
+    /// An opened member that is a value its cell made with arguments that
+    /// had no value is read as a reference to such a value is (D10(h)): a
+    /// field undefined in it gives the unit that class, as an argument's.
+    #[test]
+    fn an_opened_member_made_with_undefined_arguments_gives_their_class() {
+        let definitions = compiled(
+            "structure def Inner { param t : Length }\n\
+             structure def Plate { param t : Length  pub let inner = Inner(t: t) }\n\
+             structure def A { let i = Plate(t: 1mm).inner.t }\n",
+        );
+        let t = || PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t(), length(1.0))
+            .into_value();
+        let inner = StructureValue::new(in_entry("Inner"))
+            .with_field(t(), Value::Undef)
+            .into_value();
+        let unit = member_unit(&definitions, "A", "i");
+        let opened = Answered::Value(inner, Some(Class::Partial));
+        match opened_with(unit, &plate, &opened).0 {
+            Next::Finished(end) if end.value == Value::Undef => {
+                assert_eq!(end.undefined, Some(Undefined::argument(Class::Partial)));
+            }
+            other => panic!("the unit finishes undefined, not {other:?}"),
+        }
     }
 
     #[test]
