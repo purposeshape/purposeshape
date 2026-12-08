@@ -15,8 +15,11 @@
 //! its guards before anything else ([`guards::hold`]). A parameter given a
 //! braces argument under a guard binds no unit: which unit it evaluates is
 //! the guard's to say. It binds the guard's `k`, and reads that guard's
-//! cell: true, it evaluates the argument; false, its own default, or it
-//! has no value given; undefined, it is undefined of the guard's class;
+//! cell: true, it evaluates the argument; false, its own default, which for
+//! a parameter whose default is `auto` is the decision its instance's solve
+//! made for it, read as an unknown's cell reads one
+//! ([`crate::decision::Decision::cell_result`]), or it has no value given;
+//! undefined, it is undefined of the guard's class;
 //! failed, it is blocked by the guard. A cell with a unit reads no guard
 //! `k`, so only a cell with none pays that read.
 //!
@@ -51,9 +54,10 @@ use crate::adapter::open;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
+use crate::decision::Decision;
 use crate::declarations::{
-    ARGUMENT_GUARD, AT_ROOT, AtRoot, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, UNIT,
-    WRITER, WRITERS_UNKNOWN,
+    ARGUMENT_GUARD, AT_ROOT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT,
+    UNIT, WRITER, WRITERS_UNKNOWN,
 };
 use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
@@ -66,7 +70,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 9;
+    const VERSION: u32 = 10;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -172,13 +176,28 @@ async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
             Ok(None) => from_unit(cx, GUARDED_ARGUMENT).await,
             Err(answered) => answered,
         },
-        GuardReading::DoesNotHold => from_unit(cx, DEFAULT).await,
+        GuardReading::DoesNotHold => own_default(cx).await,
         GuardReading::Failed => core_seam::blocked_by(at),
         GuardReading::Undetermined(class) => core_seam::value(CellResult::new(
             Value::Undef,
             Undefined::read(vec![(at, class)]),
             &[],
         )),
+    }
+}
+
+/// The cell given an argument under a guard that is false: its default
+/// unit; else the decision its solve made for it, where it is bound one;
+/// else with no value given.
+async fn own_default(cx: &Cx) -> Produced<CellResult> {
+    match core_seam::optional::<Unit, _>(cx, &Ref::binding(DEFAULT)).await {
+        Ok(Some(unit)) => evaluated(cx, &unit).await,
+        Ok(None) => match core_seam::optional::<Decision, _>(cx, &Ref::binding(DECISION)).await {
+            Ok(Some(decision)) => core_seam::value(decision.cell_result()),
+            Ok(None) => no_value_given(cx).await,
+            Err(answered) => answered,
+        },
+        Err(answered) => answered,
     }
 }
 

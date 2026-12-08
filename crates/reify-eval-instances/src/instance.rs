@@ -247,7 +247,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -1127,13 +1127,15 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
 }
 
 /// The cell `member` given `argument` under the braces guard `k`, in
-/// `scope`: its own default where the guard is false.
+/// `scope`: its own default where the guard is false, which for an `auto`
+/// parameter is its solve's decision (scenario S8).
 fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument) -> Evaluation {
     Evaluation::Cell(CellSource::GuardedBraces {
         argument,
         guard: k,
         default: match member.unit {
             Some(unit) => GuardedDefault::Unit(scope.site.unit(unit)),
+            None if member.unknown => GuardedDefault::Decision,
             None => GuardedDefault::Nothing,
         },
     })

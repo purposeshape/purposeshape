@@ -11,10 +11,10 @@
 //! instance. A cell given an `auto` argument binds the site of the unknown
 //! of its writer it reads, and its writer. A cell given a braces argument
 //! under a guard binds that guard's `k` and what is on either side of it,
-//! a unit, its writer's unknown or nothing, in place of a unit. A
-//! constraint binds its unit and its own instance, as a cell of its own
-//! unit does; one written in a sub's braces also binds the writer passed
-//! on, as a braces cell does. The verdict on an instance's arguments binds
+//! a unit, its writer's unknown, its own decision or nothing, in place of
+//! a unit. A constraint binds its unit and its own instance, as a cell of
+//! its own unit does; one written in a sub's braces also binds the writer
+//! passed on, as a braces cell does. The verdict on an instance's arguments binds
 //! that instance and the parameters given an argument; the summary binds it
 //! and the steps it reads, which the instance hands it, so neither reads
 //! the instance's own result. An instance's value binds it and, handed as a
@@ -301,6 +301,9 @@ pub(crate) enum GuardedArgument {
 pub(crate) enum GuardedDefault {
     /// Its own default, the unit at this key.
     Unit(InputKey),
+    /// Its own default `auto`: the decision its instance's solve made for
+    /// it, at its own step below that solve.
+    Decision,
     /// Nothing: no value is given.
     Nothing,
 }
@@ -437,6 +440,10 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
                 GuardedDefault::Unit(default) => {
                     guarded.bind(DEFAULT, Binding::Input(default.clone()))
                 }
+                GuardedDefault::Decision => guarded.bind(
+                    DECISION,
+                    Binding::Declarer(vec![step_map::solves(), place.step.clone()]),
+                ),
                 GuardedDefault::Nothing => guarded,
             }
         }
