@@ -10,9 +10,10 @@
 //! an unknown, constraint, objective or child at or below an alternative,
 //! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
 //!
-//! An instance made by an expression answers `no-kind-supplied` naming
-//! `Unbuilt::MadeInstanceProblem` (#10656): its arguments are evaluated
-//! values, and a list of none given would be an approximation.
+//! An instance made by an expression lists its problem as any instance
+//! does: each parameter it was made with is given, under no guard, so it is
+//! no unknown, and its constraints read it from outside. An instance a cell
+//! opens from a value is declared as a made one, and follows.
 //!
 //! The kind is every instance's fixed child `problem`, bound to its
 //! instance's table, definition, arguments and braces, or the arguments it
@@ -27,6 +28,7 @@ use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
+use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
@@ -44,7 +46,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -62,30 +64,26 @@ impl Kind for ProblemKind {
 /// The problem of the instance whose bindings `cx` reads, or what the body
 /// answers where a binding failed.
 async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Problem>> {
-    let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
-    if made.is_some() {
-        return Ok(Err(InstanceFailure::NotBuilt(Unbuilt::MadeInstanceProblem)));
-    }
     let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
     let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
-    let arguments =
-        core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
+    let written = core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
+    let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
     let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
     Ok(problem_of(
         &definition,
         &table,
-        arguments.as_deref(),
+        GivenArguments::of(written.as_deref(), made.as_deref()),
         braces.as_deref(),
     ))
 }
 
 /// The problem of an instance of `definition`, whose member table is
-/// `table`, given `arguments` and `braces` by its declarer; a root is given
-/// neither.
+/// `table`, given `arguments`, written by its declarer or made with, and
+/// `braces` by its declarer; a root is given neither.
 fn problem_of(
     definition: &DefinitionName,
     table: &MemberTable,
-    arguments: Option<&WrittenArguments>,
+    arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Result<Problem, InstanceFailure> {
     let braces_table = braces.map(|braces| &braces.table);
@@ -119,8 +117,8 @@ fn problem_of(
 /// A problem as its tables are walked.
 struct Listing<'a> {
     problem: Problem,
-    /// What the declarer wrote for the instance's parameters.
-    arguments: Option<&'a WrittenArguments>,
+    /// The arguments the instance's parameters were given.
+    arguments: Option<GivenArguments<'a>>,
 }
 
 impl Listing<'_> {
@@ -204,19 +202,24 @@ impl Listing<'_> {
     }
 
     /// The named unknown `member`, called `name`: a typed `let`'s always,
-    /// and a parameter's unless its declarer gives it unguarded. A
-    /// parameter given under a guard is listed with that guard: while the
-    /// guard is false it keeps its own default `auto`.
+    /// and a parameter's unless its declarer gives it unguarded or it was
+    /// made with an argument. A parameter given under a guard is listed
+    /// with that guard: while the guard is false it keeps its own default
+    /// `auto`.
     fn named_unknown(
         &mut self,
         member: &Member,
         name: &PathName,
         guards: Vec<GuardAt>,
     ) -> Result<(), InstanceFailure> {
-        let given = self
-            .arguments
-            .filter(|_| member.parameter)
-            .and_then(|arguments| arguments.for_parameter(name));
+        let given = match self.arguments.filter(|_| member.parameter) {
+            None => None,
+            Some(GivenArguments::Made(made)) if made.for_parameter(name).is_some() => {
+                return Ok(());
+            }
+            Some(GivenArguments::Made(_)) => None,
+            Some(GivenArguments::Written(written)) => written.for_parameter(name),
+        };
         let given_under = match given {
             None => None,
             Some(
@@ -310,11 +313,11 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
 }
 
 /// What the constraints of an instance with `table` and `braces` can read
-/// from outside: each parameter its declarer's `arguments` give that they
-/// read, and the names of the braces' writer they read.
+/// from outside: each parameter `arguments` give that they read, and the
+/// names of the braces' writer they read.
 fn outside(
     table: &MemberTable,
-    arguments: Option<&WrittenArguments>,
+    arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> OutsideReads {
     let read = |parameter: &PathName| {
@@ -341,6 +344,8 @@ mod tests {
 
     use super::problem_of;
     use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::given_arguments::GivenArguments;
+    use crate::made_arguments::{MadeArgument, MadeArguments};
     use crate::problem::{ChildInstances, GuardAt, Problem, ProblemUnknown, UnknownAt};
     use crate::step_map;
     use crate::test_support::{
@@ -390,7 +395,7 @@ mod tests {
         problem_of(
             &in_entry(definition),
             table,
-            arguments.as_ref(),
+            arguments.as_ref().map(GivenArguments::Written),
             braces.as_ref(),
         )
     }
@@ -499,7 +504,13 @@ mod tests {
         for change in no_unit {
             let arguments = arguments_changed(&definitions, "Top", "asm", "gap", change);
             assert_eq!(
-                problem_of(&in_entry("Asm"), table, Some(&arguments), braces.as_ref()).err(),
+                problem_of(
+                    &in_entry("Asm"),
+                    table,
+                    Some(GivenArguments::Written(&arguments)),
+                    braces.as_ref()
+                )
+                .err(),
                 Some(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
             );
         }
@@ -641,5 +652,49 @@ mod tests {
                 "{definition}"
             );
         }
+    }
+
+    /// An instance made by an expression lists its problem: a parameter it
+    /// was made with is given, unguarded, so it is no unknown, and its
+    /// constraints read it from outside; one it was not made with keeps
+    /// its own default.
+    #[test]
+    fn a_made_instance_lists_its_problem_with_its_made_parameters_given() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length = auto   param w : Length = auto   param \
+             note : Length = 1mm   constraint t + w >= 3mm }\n",
+        );
+        let table = &definitions
+            .get(&in_entry("Plate"))
+            .expect("the source defines Plate")
+            .members;
+        let made = MadeArguments::new(
+            ["t", "note"]
+                .map(|name| MadeArgument {
+                    parameter: PathName::new(name).expect("an identifier"),
+                    value: reify_ir::Value::Int(1),
+                    undefined: None,
+                })
+                .to_vec(),
+        );
+        let problem = problem_of(
+            &in_entry("Plate"),
+            table,
+            Some(GivenArguments::Made(&made)),
+            None,
+        )
+        .expect("a made instance lists its problem");
+        assert_eq!(
+            problem.unknowns,
+            [ProblemUnknown {
+                at: UnknownAt::Member(member_step("w")),
+                guards: Vec::new(),
+                given_under: None,
+            }]
+        );
+        assert_eq!(
+            problem.outside.arguments,
+            [PathName::new("t").expect("an identifier")]
+        );
     }
 }

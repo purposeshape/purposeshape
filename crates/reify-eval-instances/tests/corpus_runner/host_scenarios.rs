@@ -7,8 +7,8 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, InstancePath, PathName, Severity, Type,
 };
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings, Totals,
-    Unbuilt, VerdictAnswer,
+    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
 };
 use reify_eval_source::{
     DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
@@ -263,10 +263,6 @@ fn failed(failure: AnswerFailure) -> HostAnswer {
     HostAnswer::Failed(failure)
 }
 
-fn not_built(unbuilt: Unbuilt) -> HostAnswer {
-    HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NotBuilt(unbuilt)))
-}
-
 /// A cell evaluates its own unit over the cells of its instance.
 #[test]
 fn cells_evaluate_over_their_own_instance() {
@@ -383,7 +379,8 @@ fn a_root_parameter_with_no_default_is_undefined() {
 /// (built by #10651; this once pinned the cell no-kind-supplied, naming
 /// making an instance). The made instance is below the cell at
 /// `/made[chain]`, its parameter given no argument evaluating its own
-/// default, and what it tells a solve is refused (#10656).
+/// default, and it tells a solve its problem as any instance does (this
+/// once pinned that refused, until μ₁, #10655, lifted it).
 #[test]
 fn a_cell_making_an_instance_answers_the_made_value() {
     let answered = answers(
@@ -408,7 +405,19 @@ fn a_cell_making_an_instance_answers_the_made_value() {
     );
     assert_value("A.c/made[0].t", &answered[1], "1 mm");
     assert_eq!(answered[2], HostAnswer::Verdict(VerdictAnswer::Satisfied));
-    assert_eq!(answered[3], not_built(Unbuilt::MadeInstanceProblem));
+    assert_eq!(
+        answered[3],
+        HostAnswer::Problem(ProblemAnswer {
+            unknowns: Vec::new(),
+            constraints: Vec::new(),
+            objectives: Vec::new(),
+            outside: OutsideReadsAnswer {
+                arguments: Vec::new(),
+                writer: Vec::new(),
+            },
+            children: Vec::new(),
+        })
+    );
 }
 
 /// With no row for cells, a cell answers no-kind-supplied.

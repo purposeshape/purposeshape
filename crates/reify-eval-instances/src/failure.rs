@@ -124,10 +124,6 @@ pub enum Unbuilt {
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
-    /// What an instance made by an expression tells a solve: its arguments
-    /// are evaluated values, not written ones, and which of them a solve
-    /// reads across owners is #10656's.
-    MadeInstanceProblem,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
