@@ -7,6 +7,7 @@ use crate::erased_kind::ErasedKind;
 use crate::failure::Failure;
 use crate::hash::{Encoder, Hash128};
 use crate::input::Input;
+use crate::nonce::Unique;
 use crate::outcome::{Erased, Outcome, tagged_content};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,17 +21,35 @@ impl Content {
     }
 
     /// What a body of `kind` produced, whose chain of reads ended at the
-    /// key hashed as `key`. A value the kind does not hash by value has
-    /// the content of that key: every result is treated as deterministic
-    /// until leaf ο.
-    pub fn of_produced(outcome: &Outcome<Erased>, kind: &dyn ErasedKind, key: Hash128) -> Self {
+    /// key hashed as `key`. A value the kind does not hash by value has a
+    /// content made of that key and of what else it is `unique` to: the
+    /// key alone where the result was claimed deterministic, and the nonce
+    /// of its run too where it was not (contract 5.2).
+    pub fn of_produced(
+        outcome: &Outcome<Erased>,
+        kind: &dyn ErasedKind,
+        key: Hash128,
+        unique: Unique,
+    ) -> Self {
         match outcome {
             Outcome::Value(value) => match kind.content(&**value) {
                 Some(leaf) => Self(tagged_content(&**value, leaf)),
-                None => Self(Encoder::new("content.keyed").hash(key).finish()),
+                None => Self::keyed(key, unique),
             },
             Outcome::Failure(failure) => Self::of_failure(failure),
             Outcome::Absent => Self::absent(),
+        }
+    }
+
+    fn keyed(key: Hash128, unique: Unique) -> Self {
+        match unique {
+            Unique::ToKey => Self(Encoder::new("content.keyed").hash(key).finish()),
+            Unique::ToRun(nonce) => {
+                let mut encoder = Encoder::new("content.keyed.once");
+                encoder.hash(key);
+                nonce.encode(&mut encoder);
+                Self(encoder.finish())
+            }
         }
     }
 

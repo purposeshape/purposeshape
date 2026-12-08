@@ -10,6 +10,7 @@ use crate::event::RequestId;
 use crate::index::{Entry, Indexes, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
+use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
@@ -35,7 +36,8 @@ pub(crate) struct Place<'a> {
 /// declared with their declarations, the level of the deepest substitution it depended
 /// on, what it read and, where the record of what its trials rested on was
 /// made, what its views read outside them. The content of a value not hashed by value is that of the chain's
-/// key, which covers what the run read through its views. A run that read
+/// key, which covers what the run read through its views, and, where the
+/// result was not claimed deterministic, of a nonce `nonces` mints for it. A run that read
 /// through a view is filed after the record of what its trials rested on,
 /// at the key of its first such read, and not at all where that cannot be
 /// recorded; a run that opened a view and never read through one is not
@@ -47,6 +49,7 @@ pub(crate) fn filed(
     finished: Finished,
     outcome: Outcome<Erased>,
     claim: Claim,
+    nonces: &mut Nonces,
     kinds: &Kinds,
     store: &mut Store,
     place: Place<'_>,
@@ -64,7 +67,8 @@ pub(crate) fn filed(
     let kind = kinds
         .get(declaration.kind())
         .expect("a body runs only for a kind the core was built with");
-    let content = Content::of_produced(&outcome, kind, chain.key().hash());
+    let unique = nonces.unique(claim);
+    let content = Content::of_produced(&outcome, kind, chain.key().hash(), unique);
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),

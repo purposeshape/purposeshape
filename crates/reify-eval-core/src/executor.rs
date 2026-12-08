@@ -38,6 +38,7 @@ use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
+use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
@@ -97,6 +98,9 @@ pub(crate) struct Executor {
     snapshots: Arc<SnapshotTokens>,
     indexes: Indexes,
     store: Store,
+    /// The nonces of the results this core files that were not claimed
+    /// deterministic.
+    nonces: Nonces,
     /// How many records of what a view-opener's trials rested on the store
     /// keeps for the same earlier reads; unset, every one.
     rested_on_alternatives: Option<usize>,
@@ -152,6 +156,7 @@ impl Executor {
             snapshots: Arc::default(),
             indexes: Indexes::default(),
             store,
+            nonces: Nonces::of(core),
             rested_on_alternatives,
             debug_mode,
             lookups: BTreeMap::new(),
@@ -1871,6 +1876,7 @@ impl Executor {
             finished,
             outcome,
             claim,
+            &mut self.nonces,
             &self.kinds,
             &mut self.store,
             place,
