@@ -95,16 +95,22 @@ impl_all_error_kernel!(WrongLengthQueryManyKernel, STUB_MSG, extra {
 });
 
 #[test]
-fn query_many_length_helper_passes_conforming_and_catches_wrong_length() {
+fn core_passes_query_many_on_conforming_kernel() {
     // TestStubKernel inherits the trait default `query_many`, which
     // trivially preserves the length invariant — must not panic.
-    super::core::assert_query_many_length_invariant(&TestStubKernel::new(), GeometryHandleId(1));
+    super::core::assert_query_many_length_invariant(
+        &TestStubKernel::new(),
+        &GeometryQuery::Volume(GeometryHandleId(1)),
+    );
+}
 
+#[test]
+fn core_catches_query_many_wrong_length() {
     // WrongLengthQueryManyKernel always returns an empty Vec — must panic.
     assert_panic_contains("query_many on", || {
         super::core::assert_query_many_length_invariant(
             &WrongLengthQueryManyKernel,
-            GeometryHandleId(1),
+            &GeometryQuery::Volume(GeometryHandleId(1)),
         );
     });
 }
@@ -130,14 +136,14 @@ impl_all_error_kernel!(DivergentSingleQueryManyKernel, STUB_MSG, extra {
 });
 
 #[test]
-fn query_many_length_helper_catches_single_batch_content_divergence() {
+fn core_catches_query_many_single_batch_divergence() {
     // DivergentSingleQueryManyKernel's query_many(&[q]) returns
     // Ok(42.0) while query(&q) returns Err(_) — same length, wrong
     // content — must panic on the agreement check specifically.
     assert_panic_contains("query_many(&[q]) must agree with query(&q)", || {
         super::core::assert_query_many_length_invariant(
             &DivergentSingleQueryManyKernel,
-            GeometryHandleId(1),
+            &GeometryQuery::Volume(GeometryHandleId(1)),
         );
     });
 }
@@ -191,15 +197,90 @@ impl GeometryKernel for ErroringQueryManyWithValidProbeKernel {
 }
 
 #[test]
-fn query_many_length_helper_catches_erroring_query_many_with_valid_probe() {
+fn core_catches_query_many_err_with_a_valid_probe() {
     // query(probe) succeeds, but query_many on a 2-element batch of
     // the same query wrongly returns Err — the guard must not
     // tolerate this, since the probe is valid.
     assert_panic_contains("query_many on 2 queries must return", || {
         super::core::assert_query_many_length_invariant(
             &ErroringQueryManyWithValidProbeKernel,
-            GeometryHandleId(1),
+            &GeometryQuery::Volume(GeometryHandleId(1)),
         );
+    });
+}
+
+/// Kernel that answers `SurfaceArea` but not `Volume`, and whose
+/// `query_many` errors on every non-empty batch. Under a probe of
+/// `SurfaceArea` the batch error must be caught; were the helper to probe
+/// a hard-coded `Volume` instead, `query` would err too, the batch error
+/// would be tolerated, and this kernel would pass.
+struct AnswersOnlySurfaceAreaKernel;
+
+impl GeometryKernel for AnswersOnlySurfaceAreaKernel {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        Err(GeometryError::OperationFailed(STUB_MSG.into()))
+    }
+
+    fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        match query {
+            GeometryQuery::SurfaceArea(_) => Ok(Value::Real(1.0)),
+            _ => Err(QueryError::QueryFailed(STUB_MSG.into())),
+        }
+    }
+
+    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
+        if queries.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(QueryError::QueryFailed(STUB_MSG.into()))
+        }
+    }
+
+    fn export(
+        &self,
+        _handle: GeometryHandleId,
+        _format: ExportFormat,
+        _writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        Err(ExportError::FormatError(STUB_MSG.into()))
+    }
+
+    fn tessellate(
+        &self,
+        _handle: GeometryHandleId,
+        _tolerance: f64,
+    ) -> Result<Mesh, TessError> {
+        Err(TessError::TessellationFailed(STUB_MSG.into()))
+    }
+}
+
+#[test]
+fn core_catches_query_many_err_on_the_declared_probe() {
+    assert_panic_contains("query_many on 2 queries must return", || {
+        super::core::assert_query_many_length_invariant(
+            &AnswersOnlySurfaceAreaKernel,
+            &GeometryQuery::SurfaceArea(GeometryHandleId(1)),
+        );
+    });
+}
+
+#[test]
+fn core_catches_fixture_mint_failure() {
+    assert_panic_contains("fixture must mint a live handle on a fresh kernel", || {
+        super::core::mint_fixture_handle(&mut TestRealKernel::new(), |_| {
+            Err(GeometryError::OperationFailed("fixture refused".into()))
+        });
+    });
+}
+
+#[test]
+fn core_catches_probe_unanswered_on_fixture_handle() {
+    let mut kernel = TestRealKernel::new();
+    let handle = super::core::mint_fixture_handle(&mut kernel, |k| k.execute(&ten_unit_box()));
+    // TestRealKernel models only Volume and SurfaceArea, so a Centroid
+    // probe errs on a handle it did mint.
+    assert_panic_contains("must answer Ok on the fixture handle", || {
+        super::core::assert_fixture_answers_probe(&kernel, &GeometryQuery::Centroid(handle));
     });
 }
 
@@ -246,11 +327,14 @@ impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
 });
 
 #[test]
-fn extract_determinism_helper_passes_conforming_and_catches_unstable() {
+fn core_passes_extract_determinism_on_conforming_kernel() {
     // TestStubKernel inherits the trait default extract_*, which always
     // returns the same Err — must not panic.
     super::core::assert_extract_determinism(&mut TestStubKernel::new(), GeometryHandleId(1));
+}
 
+#[test]
+fn core_catches_unstable_extract() {
     // UnstableExtractKernel mints a fresh id every call — must panic.
     assert_panic_contains("extract_edges must be idempotent", || {
         super::core::assert_extract_determinism(
@@ -300,11 +384,14 @@ impl GeometryKernel for AcceptsDanglingKernel {
 }
 
 #[test]
-fn dangling_is_err_helper_passes_stub_and_catches_accepting_kernel() {
+fn core_passes_dangling_is_err_on_all_error_kernel() {
     // TestStubKernel errors unconditionally, including for a dangling
     // handle — must not panic.
     super::core::assert_dangling_handle_is_err(&mut TestStubKernel::new(), GeometryHandleId(999));
+}
 
+#[test]
+fn core_catches_dangling_accepted_on_execute() {
     // AcceptsDanglingKernel returns Ok for a handle it never created — must panic.
     assert_panic_contains("execute on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(&mut AcceptsDanglingKernel, GeometryHandleId(999));
@@ -376,7 +463,7 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
 }
 
 #[test]
-fn dangling_is_err_helper_catches_accepting_kernel_on_query_export_tessellate() {
+fn core_catches_dangling_accepted_on_query() {
     // Isolate the `query` branch: execute errors, query wrongly accepts.
     assert_panic_contains("query on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(
@@ -384,7 +471,10 @@ fn dangling_is_err_helper_catches_accepting_kernel_on_query_export_tessellate() 
             GeometryHandleId(999),
         );
     });
+}
 
+#[test]
+fn core_catches_dangling_accepted_on_export() {
     // Isolate the `export` branch: execute/query error, export wrongly accepts.
     assert_panic_contains("export on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(
@@ -392,7 +482,10 @@ fn dangling_is_err_helper_catches_accepting_kernel_on_query_export_tessellate() 
             GeometryHandleId(999),
         );
     });
+}
 
+#[test]
+fn core_catches_dangling_accepted_on_tessellate() {
     // Isolate the `tessellate` branch: execute/query/export error,
     // tessellate wrongly accepts.
     assert_panic_contains("tessellate on a dangling handle", || {
@@ -463,6 +556,15 @@ fn all_error_taxonomy_helper_passes_stub_and_catches_wrong_variant() {
     assert_panic_contains("OperationFailed", || {
         super::modes::assert_all_error_taxonomy(&mut WrongTaxonomyStub::new(), "WrongTaxonomy");
     });
+}
+
+/// A `Box` every real-like fixture kernel can execute.
+fn ten_unit_box() -> GeometryOp {
+    GeometryOp::Box {
+        size_x: Value::Real(10.0),
+        size_y: Value::Real(10.0),
+        size_z: Value::Real(10.0),
+    }
 }
 
 /// Real-like kernel fixture that models the verified OCCT dangling-handle
@@ -634,3 +736,21 @@ crate::assert_kernel_contract!(real; TestRealKernel::new, valid_op = GeometryOp:
     size_y: Value::Real(10.0),
     size_z: Value::Real(10.0),
 });
+
+mod core_with_fixture {
+    crate::assert_kernel_contract!(
+        core;
+        super::TestRealKernel::new,
+        fixture = |k| ::reify_ir::GeometryKernel::execute(k, &super::ten_unit_box()),
+        probe = ::reify_ir::GeometryQuery::SurfaceArea,
+    );
+}
+
+mod core_without_fixture {
+    crate::assert_kernel_contract!(
+        core;
+        super::TestStubKernel::new,
+        fixture = none,
+        probe = ::reify_ir::GeometryQuery::Volume,
+    );
+}
