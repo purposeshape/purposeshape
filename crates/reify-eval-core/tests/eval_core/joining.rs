@@ -5,8 +5,8 @@
 //! asked for one after another or together (G2).
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
-    Path, Produced, Ref, Step, Turn, Wanted,
+    Answer, Binding, Budget, Builder, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn, Wanted,
 };
 
 use crate::toy::{self, BoxShape, Cell, Collection, Contented, Scope, Solve, Watch};
@@ -511,6 +511,111 @@ fn ending_the_only_request_for_a_run_a_live_request_s_lookup_joined_drops_neithe
     assert_eq!(core.counters().sections(), 1);
     core.end(second);
     drop(snapshot);
+    drop(events);
+    drop(core);
+    assert_eq!(watch.live_boxes(), 0);
+}
+
+/// A resource that counts the sections it has served.
+#[derive(Default)]
+struct Served(u64);
+
+/// Runs a section on `Served` that tells whether it is the first served,
+/// panics if it is, and otherwise answers the i64 at "x".
+struct PanicsTheFirstTime;
+
+impl Kind for PanicsTheFirstTime {
+    type Out = i64;
+    const ID: KindId = KindId("joining.panics_the_first_time");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let first = cx
+            .exclusive(|served: &mut Served, _| {
+                served.0 += 1;
+                served.0 == 1
+            })
+            .await;
+        assert!(!first, "the first section served makes its body panic");
+        match cx.read::<i64>(&Ref::binding("x")).await {
+            Outcome::Value(x) => Produced::Outcome(Outcome::of(*x)),
+            other => Produced::Outcome(other),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// Question Q-C23 (task #10570, step-6; not ruled): a lookup joined to a
+/// run that fails outside the inputs. Roots a and b are equal, so b's
+/// lookup joins a's run, whose body panics. What the contract settles: a
+/// is pending with that panic, b is told, and nothing hangs. Whether b is
+/// told pending with a's failure or runs its own body is Leo's to rule.
+#[test]
+fn a_lookup_joined_to_a_run_whose_body_panics_is_told_and_nothing_hangs() {
+    let mut core = Builder::new()
+        .kind::<PanicsTheFirstTime>()
+        .expect("one kind")
+        .build();
+    core.add_resource(Served::default);
+    let declaration = Declaration::new(PanicsTheFirstTime::ID).bind("x", toy::input("x"));
+    let snapshot = core.snapshot([
+        toy::named("x", 7_i64),
+        toy::root("a", declaration.clone()),
+        toy::root("b", declaration),
+    ]);
+    let (a, b) = (toy::at("a"), toy::at("b"));
+    let request = core.evaluate(&snapshot, toy::demand([&a, &b]), Budget::unlimited());
+    core.run();
+
+    let events = core.take_events();
+    let failure = toy::pending(toy::answer_at(&events, &request, &a));
+    assert!(
+        matches!(failure, OutsideFailure::BodyPanicked { .. }),
+        "{failure:?}"
+    );
+    toy::answer_at(&events, &request, &b);
+    core.end(request);
+    core.drain();
+}
+
+/// Question Q-C9 (task #10570, step-6; not ruled): a run on a snapshot the
+/// host lets go of, while a live request on another snapshot wants a node
+/// equal to it. p is a toy shape, its section held on S1; S2 is S1 with
+/// an input p does not read edited. What the contract settles: R2 is told
+/// p's box, nothing hangs, and the kernel holds nothing once everything
+/// is ended and dropped. Whether R2's lookup joins the run on S1, and
+/// what then keeps S1's index, is Leo's to rule.
+#[test]
+fn a_run_on_a_snapshot_let_go_of_while_an_equal_node_is_wanted_on_another_ends_and_nothing_hangs() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_toys(), &watch);
+    let first = core.snapshot([
+        toy::named("side", 2_i64),
+        toy::named("unrelated", 0_i64),
+        toy::root("p", toy::shape("side")),
+    ]);
+    let earlier = core.evaluate(&first, toy::roots(&["p"]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.entered();
+    let second = toy::edited(&first, [toy::named("unrelated", 1_i64)]);
+    let later = core.evaluate(&second, toy::roots(&["p"]), Budget::unlimited());
+    core.turn();
+
+    core.end(earlier);
+    drop(first);
+    drop(keeper);
+    core.drain();
+
+    let events = core.take_events();
+    assert_eq!(
+        toy::the_value::<BoxShape>(&events, &later, &toy::at("p")).volume,
+        8
+    );
+    core.end(later);
+    drop(second);
     drop(events);
     drop(core);
     assert_eq!(watch.live_boxes(), 0);
