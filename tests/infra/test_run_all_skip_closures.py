@@ -24,7 +24,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from skip_closures_guard import Finding, audit, main  # noqa: E402
+from skip_closures_guard import Finding, FindingKind, audit, main, read_rows  # noqa: E402
 from tree_under_test import scratch_git  # noqa: E402
 
 
@@ -49,10 +49,7 @@ def write_manifest(root: Path, rows: str, name="_closures.manifest") -> Path:
 
 
 def describe(findings) -> str:
-    return "\n".join(
-        f"{f.member} {f.token} [{f.kind}]" + (f" via={f.via}" if f.via else "")
-        for f in findings
-    )
+    return "\n".join(f.line() for f in findings)
 
 
 class GuardCase(unittest.TestCase):
@@ -75,7 +72,7 @@ class DirectScan(GuardCase):
         )
         manifest = write_manifest(self.root, "test_under.sh docs/unrelated.md\n")
         self.assertIn(
-            Finding("test_under.sh", "scripts/under_dep.sh", "uncovered", None),
+            Finding("test_under.sh", "scripts/under_dep.sh", FindingKind.UNCOVERED, None),
             audit(self.root, manifest),
         )
 
@@ -89,7 +86,7 @@ class DirectScan(GuardCase):
         )
         manifest = write_manifest(self.root, "test_root_art.sh docs/unrelated.md\n")
         self.assertIn(
-            Finding("test_root_art.sh", "dark-factory-orchestrator.yaml", "uncovered", None),
+            Finding("test_root_art.sh", "dark-factory-orchestrator.yaml", FindingKind.UNCOVERED, None),
             audit(self.root, manifest),
         )
 
@@ -123,11 +120,11 @@ class DirectScan(GuardCase):
         )
         findings = audit(self.root, manifest)
         self.assertEqual(
-            {f for f in findings if f.kind == "glob-in-row"},
+            {f for f in findings if f.kind is FindingKind.GLOB_IN_ROW},
             {
-                Finding("test_g.sh", "scripts/*", "glob-in-row"),
-                Finding("test_g.sh", "docs/[ab].md", "glob-in-row"),
-                Finding("test_g.sh", "tests/te?t_x.sh", "glob-in-row"),
+                Finding("test_g.sh", "scripts/*", FindingKind.GLOB_IN_ROW),
+                Finding("test_g.sh", "docs/[ab].md", FindingKind.GLOB_IN_ROW),
+                Finding("test_g.sh", "tests/te?t_x.sh", FindingKind.GLOB_IN_ROW),
             },
             describe(findings),
         )
@@ -140,6 +137,28 @@ class DirectScan(GuardCase):
             rc = main(["--infra-dir", str(self.root), "--manifest", str(manifest)])
         self.assertEqual(rc, 1, out.getvalue())
         self.assertIn("test_g.sh scripts/* glob-in-row", out.getvalue().splitlines())
+
+    def test_dir_token_not_covered_by_a_file_beneath_it(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_d.sh": "#!/usr/bin/env bash\n"
+                'cat "$REPO_ROOT/docs/prds/$name.md"\n'
+                'for f in "$REPO_ROOT"/crates/*; do :; done\n',
+                "docs/prds/one.md": "doc\n",
+                "crates/foo/bar.rs": "fn f() {}\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_d.sh docs/prds/one.md crates/foo/bar.rs\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [
+                Finding("test_d.sh", "crates/*", FindingKind.UNCOVERED),
+                Finding("test_d.sh", "docs/prds", FindingKind.UNCOVERED),
+            ],
+            describe(findings),
+        )
 
     def test_member_without_file_is_not_guarded(self):
         fixture_repo(self.root, {"README": "fixture\n"})
@@ -161,7 +180,7 @@ class CodeWalk(GuardCase):
         findings = audit(self.root, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "scripts/b.sh", "uncovered", "scripts/a.sh")],
+            [Finding("test_m.sh", "scripts/b.sh", FindingKind.UNCOVERED, "scripts/a.sh")],
             describe(findings),
         )
 
@@ -176,7 +195,7 @@ class CodeWalk(GuardCase):
         manifest = write_manifest(self.root, "test_w.sh test_w.py\n")
         findings = audit(self.root, manifest)
         self.assertEqual(
-            findings, [Finding("test_w.sh", "docs/x.md", "uncovered", None)], describe(findings)
+            findings, [Finding("test_w.sh", "docs/x.md", FindingKind.UNCOVERED, None)], describe(findings)
         )
 
     def test_python_helper_import_is_walked(self):
@@ -193,7 +212,43 @@ class CodeWalk(GuardCase):
         findings = audit(self.root, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_w.sh", "scripts/tool.sh", "uncovered", "helper_mod.py")],
+            [Finding("test_w.sh", "scripts/tool.sh", FindingKind.UNCOVERED, "helper_mod.py")],
+            describe(findings),
+        )
+
+    def test_plain_import_is_walked(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_w.sh": 'python3 "$SCRIPT_DIR/test_w.py"\n',
+                "test_w.py": "import json, helper_mod as h\nh.f()\n",
+                "helper_mod.py": 'TOOL = "scripts/tool.sh"\n\ndef f():\n    return TOOL\n',
+                "scripts/tool.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_w.sh test_w.py helper_mod.py\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_w.sh", "scripts/tool.sh", FindingKind.UNCOVERED, "helper_mod.py")],
+            describe(findings),
+        )
+
+    def test_package_import_resolves_to_init(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_w.sh": 'python3 "$SCRIPT_DIR/test_w.py"\n',
+                "test_w.py": "from pkg import f\nf()\n",
+                "pkg/__init__.py": 'TOOL = "scripts/tool.sh"\n\ndef f():\n    return TOOL\n',
+                "scripts/tool.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_w.sh test_w.py pkg\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_w.sh", "scripts/tool.sh", FindingKind.UNCOVERED, "pkg/__init__.py")],
             describe(findings),
         )
 
@@ -212,8 +267,8 @@ class CodeWalk(GuardCase):
         self.assertEqual(
             findings,
             [
-                Finding("test_a.sh", "scripts/runner_lib.sh", "uncovered", "run_all.sh"),
-                Finding("test_b.sh", "scripts/runner_lib.sh", "uncovered", "run_all.sh"),
+                Finding("test_a.sh", "scripts/runner_lib.sh", FindingKind.UNCOVERED, "run_all.sh"),
+                Finding("test_b.sh", "scripts/runner_lib.sh", FindingKind.UNCOVERED, "run_all.sh"),
             ],
             describe(findings),
         )
@@ -231,7 +286,7 @@ class CodeWalk(GuardCase):
         findings = audit(infra, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "lib/x.sh", "uncovered", "tests/infra/test_m.sh")],
+            [Finding("test_m.sh", "lib/x.sh", FindingKind.UNCOVERED, "tests/infra/test_m.sh")],
             describe(findings),
         )
 
@@ -267,7 +322,7 @@ class CodeWalk(GuardCase):
         findings = audit(self.root, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "hooks/h", "uncovered", "scripts/w.sh")],
+            [Finding("test_m.sh", "hooks/h", FindingKind.UNCOVERED, "scripts/w.sh")],
             describe(findings),
         )
 
@@ -281,6 +336,31 @@ class CodeWalk(GuardCase):
             },
         )
         manifest = write_manifest(self.root, "test_m.sh scripts/a.sh scripts/b.sh\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(findings, [], describe(findings))
+
+
+class RowParsing(GuardCase):
+    """read_rows parses the closures manifest as run_all.sh _ra_skip_read_closures does."""
+
+    ROWS = (
+        "test_m.sh docs/u.md\n"
+        "    # test_m.sh scripts, an indented comment\n"
+        "\t# a tab-indented comment\n"
+        "\n"
+        "test_m.sh scripts\n"
+    )
+
+    def test_indented_comments_skipped_and_last_row_wins(self):
+        manifest = write_manifest(self.root, self.ROWS)
+        self.assertEqual(read_rows(manifest), {"test_m.sh": ("scripts",)})
+
+    def test_audit_reads_the_last_duplicate_row(self):
+        fixture_repo(
+            self.root,
+            {"test_m.sh": "bash scripts/a.sh\n", "scripts/a.sh": "true\n"},
+        )
+        manifest = write_manifest(self.root, self.ROWS)
         findings = audit(self.root, manifest)
         self.assertEqual(findings, [], describe(findings))
 
@@ -309,7 +389,7 @@ class LiteralExemptions(GuardCase):
         literals = self.literals("test_m.sh crates/reify-eval/*\n")
         findings = audit(self.root, manifest, literals)
         self.assertEqual(
-            findings, [Finding("test_m.sh", "docs/real.md", "uncovered", None)], describe(findings)
+            findings, [Finding("test_m.sh", "docs/real.md", FindingKind.UNCOVERED, None)], describe(findings)
         )
 
     def test_stale_literal_reported(self):
@@ -318,7 +398,7 @@ class LiteralExemptions(GuardCase):
         literals = self.literals("test_m.sh crates/reify-eval/* gui/old/*\n")
         findings = audit(self.root, manifest, literals)
         self.assertEqual(
-            findings, [Finding("test_m.sh", "gui/old/*", "stale-literal", None)], describe(findings)
+            findings, [Finding("test_m.sh", "gui/old/*", FindingKind.STALE_LITERAL, None)], describe(findings)
         )
 
     def test_orphan_literal_reported(self):
@@ -333,8 +413,8 @@ class LiteralExemptions(GuardCase):
         self.assertEqual(
             findings,
             [
-                Finding("test_unrowed.sh", "crates/a/*", "orphan-literal", None),
-                Finding("test_gone.sh", "crates/b/*", "orphan-literal", None),
+                Finding("test_unrowed.sh", "crates/a/*", FindingKind.ORPHAN_LITERAL, None),
+                Finding("test_gone.sh", "crates/b/*", FindingKind.ORPHAN_LITERAL, None),
             ],
             describe(findings),
         )
@@ -351,9 +431,9 @@ class LiteralExemptions(GuardCase):
         literals = self.literals("test_m.sh scripts/real.sh\n")
         findings = audit(self.root, manifest, literals)
         self.assertIn(
-            Finding("test_m.sh", "scripts/real.sh", "literal-shadows-code", None), findings
+            Finding("test_m.sh", "scripts/real.sh", FindingKind.LITERAL_SHADOWS_CODE, None), findings
         )
-        self.assertIn(Finding("test_m.sh", "scripts/real.sh", "uncovered", None), findings)
+        self.assertIn(Finding("test_m.sh", "scripts/real.sh", FindingKind.UNCOVERED, None), findings)
 
     def test_literals_do_not_apply_to_walked_code(self):
         fixture_repo(
@@ -369,7 +449,7 @@ class LiteralExemptions(GuardCase):
         findings = audit(self.root, manifest, literals)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "crates/reify-eval/gen.sh", "uncovered", "scripts/a.sh")],
+            [Finding("test_m.sh", "crates/reify-eval/gen.sh", FindingKind.UNCOVERED, "scripts/a.sh")],
             describe(findings),
         )
 
@@ -378,11 +458,7 @@ class RealManifest(unittest.TestCase):
     CLOSURES = INFRA_DIR / "run-all-skip-closures.manifest"
     LITERALS = INFRA_DIR / "run-all-skip-literals.manifest"
 
-    def test_real_manifest_has_no_findings(self):
-        findings = audit(INFRA_DIR, self.CLOSURES)
-        self.assertEqual(findings, [], "UNDER-DECLARED:\n" + describe(findings))
-
-    def test_real_literals_manifest_clean(self):
+    def test_real_manifests_have_no_findings(self):
         self.assertTrue(self.LITERALS.is_file(), f"{self.LITERALS} is missing")
         findings = audit(INFRA_DIR, self.CLOSURES, self.LITERALS)
         self.assertEqual(findings, [], "UNDER-DECLARED:\n" + describe(findings))

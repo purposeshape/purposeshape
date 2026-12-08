@@ -51,6 +51,7 @@ import re
 import sys
 from collections import deque
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 
@@ -86,11 +87,19 @@ _FROM_IMPORT = re.compile(r"^\s*from\s+([A-Za-z_]\w*)[\w.]*\s+import\b")
 _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
 
 
+class FindingKind(StrEnum):
+    UNCOVERED = "uncovered"
+    GLOB_IN_ROW = "glob-in-row"
+    STALE_LITERAL = "stale-literal"
+    ORPHAN_LITERAL = "orphan-literal"
+    LITERAL_SHADOWS_CODE = "literal-shadows-code"
+
+
 @dataclass(frozen=True)
 class Finding:
     member: str
     token: str
-    kind: str
+    kind: FindingKind
     via: str | None = None
 
     def line(self) -> str:
@@ -119,17 +128,14 @@ def _is_glob(path: str) -> bool:
 
 
 def covered(token: str, patterns) -> bool:
-    """True iff a pattern matches token (`*` spans `/`), token lies under it, or it lies under token."""
+    """True iff a pattern matches token (`*` spans `/`) or token lies under it.
+
+    Never the reverse: a directory or glob token is not covered by an entry beneath it.
+    """
     t = token.removesuffix("/")
     for pattern in patterns:
         p = pattern.removesuffix("/")
-        if not p:
-            continue
-        if (
-            fnmatch.fnmatchcase(t, p)
-            or fnmatch.fnmatchcase(t, p + "/*")
-            or fnmatch.fnmatchcase(p, t + "/*")
-        ):
+        if p and (fnmatch.fnmatchcase(t, p) or fnmatch.fnmatchcase(t, p + "/*")):
             return True
     return False
 
@@ -240,16 +246,16 @@ class RowAuditor:
         missed = [t for t in tokens if t not in exempt and not covered(t, closure)]
         reached = {**self.runner_reach, **{path: own for path in direct[1:]}, **self.graph.reach(direct)}
         return [
-            *(Finding(member, entry, "glob-in-row") for entry in declared if _is_glob(entry)),
-            *(Finding(member, token, "uncovered") for token in missed),
+            *(Finding(member, entry, FindingKind.GLOB_IN_ROW) for entry in declared if _is_glob(entry)),
+            *(Finding(member, token, FindingKind.UNCOVERED) for token in missed),
             *(
-                Finding(member, path, "uncovered", via)
+                Finding(member, path, FindingKind.UNCOVERED, via)
                 for path, via in sorted(reached.items())
                 if path not in missed and not covered(path, closure)
             ),
-            *(Finding(member, t, "literal-shadows-code") for t in code_tokens if covered(t, literals)),
+            *(Finding(member, t, FindingKind.LITERAL_SHADOWS_CODE) for t in code_tokens if covered(t, literals)),
             *(
-                Finding(member, pattern, "stale-literal")
+                Finding(member, pattern, FindingKind.STALE_LITERAL)
                 for pattern in literals
                 if not any(covered(token, (pattern,)) for token in tokens)
             ),
@@ -275,7 +281,7 @@ def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
     return [
         *(f for m, d in guarded.items() for f in auditor.findings(m, d, literals.get(m, ()))),
         *(
-            Finding(member, pattern, "orphan-literal")
+            Finding(member, pattern, FindingKind.ORPHAN_LITERAL)
             for member, patterns in literals.items()
             if member not in guarded
             for pattern in patterns
