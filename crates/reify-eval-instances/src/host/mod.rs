@@ -4,6 +4,7 @@
 mod answer;
 mod body_runs;
 mod core_calls;
+mod core_counts;
 mod demand;
 mod load;
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use answer::{
     UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
+pub use core_counts::CoreCounts;
 pub use demand::DemandError;
 
 use crate::member_kinds::MemberKinds;
@@ -87,6 +89,12 @@ impl Host {
     // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
     pub fn body_runs(&self) -> BodyRuns {
         self.on_core.body_runs()
+    }
+
+    /// Every counter the host's core has counted so far.
+    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    pub fn counts(&self) -> CoreCounts {
+        self.on_core.counts()
     }
 
     /// The answer at `path` of the program `loaded`.

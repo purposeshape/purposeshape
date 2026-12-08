@@ -17,7 +17,9 @@
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
-//!   `.and_then(Registered::kind::<NewKind>)`.
+//!   `.and_then(Registered::kind::<NewKind>)`;
+//! - `counts`: every counter of the core's `Counters`, read at one moment;
+//!   `body_runs` as `body_runs` promises.
 //!
 //! The claim of determinism: the same snapshot answers the same path alike,
 //! whatever was asked before.
@@ -38,6 +40,7 @@ use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
+use crate::host::core_counts::CoreCounts;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
@@ -121,6 +124,18 @@ impl OnCore {
                 .iter()
                 .map(|kind| (kind.0, counters.body_runs(*kind))),
         )
+    }
+
+    pub(crate) fn counts(&self) -> CoreCounts {
+        let counters = self.core.counters();
+        CoreCounts {
+            body_runs: self.body_runs(),
+            sections: counters.sections(),
+            paths_resolved: counters.paths_resolved(),
+            store_lookups: counters.store_lookups(),
+            index_entries_touched: counters.index_entries_touched(),
+            answers_rederived: counters.answers_rederived(),
+        }
     }
 
     /// # Panics
