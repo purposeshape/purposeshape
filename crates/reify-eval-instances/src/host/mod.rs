@@ -7,6 +7,7 @@ mod core_calls;
 mod core_counts;
 mod demand;
 mod load;
+mod per_kind;
 #[cfg(test)]
 mod scenario_g3;
 mod stored_results;
