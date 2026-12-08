@@ -159,7 +159,7 @@ No module exceeds ~800 lines. Each module is understandable alone (heuristic 13)
 ```text
 StepKind = CARGO | TOOL | BUILTIN | MAIN_SHELL | SENTINEL
 Step(kind, phase, command: <typed command record>, gate_path: str|None,
-     guard_file: str|None, annotation: tuple[str, ...])
+     guard_file: str|None, annotation: tuple[str, ...], defers_failure: bool)
 ```
 
 - **The kinds.**
@@ -178,6 +178,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
   - The confirm path runs exactly the test-region steps it selects from the `Plan`. No re-invocation, no awk, no marker parsing (the C24 self-consumer disappears).
 - **Executor dispatch is by `kind`.** No substring of step text routes anything.
 - **`MAIN_SHELL` steps are executed structurally** (D10) and rendered byte-identically for the projection. They are the only steps whose text is not what runs, and the JSON record says so (`"executes": "structural"`).
+- **`defers_failure`** (task 10837) marks a test pass whose red does not end the run (D10). `nextest.emit_pass` sets it from the runner's `no_fail_fast`, so only a `CARGO` step of a role that does not fail fast carries it, and `Step` refuses it on any other kind. The text plan prints one fixed note line, `render.DEFERRED_FAILURE_NOTE`, before each such step.
 
 ### D3 — One role table
 
@@ -185,14 +186,15 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 
 | field | task | merge | offline | background |
 |---|---|---|---|---|
-| `default_profile` | debug | both | release | both |
+| `default_profile` | debug | both | both (release before task 10837) | both |
 | `prio_class` (CARGO_PRIO incl. degraded-tool warnings) | `nice -n 15 ionice -c 2 -n 7 ` | `nice -n 5 ` | `nice -n 19 ionice -c3 ` | `nice -n 19 ionice -c3 ` |
 | `force_scope_all` | no | yes | no | yes |
 | `jobserver` | task FIFO | merge FIFO | none | task FIFO |
-| `heavy` | exclude-eligible (knob) | exclude-eligible (knob) | only (+`--run-ignored all`) | none (runs all) |
-| `fail_fast` | yes | yes | no (`--no-fail-fast`) | yes |
+| `heavy` | exclude-eligible (knob) | exclude-eligible (knob) | only | none (runs all) |
+| `runs_ignored_in` (`--run-ignored all`) | — | — | release | — |
+| `fail_fast` | yes | yes | no (`--no-fail-fast`, and a red test pass is deferred, D10) | yes |
 | `records_confirm_manifest` | no | no | yes | no |
-| `release_wall_default` | 90m | 90m | 13h | 90m |
+| `test_wall_default` | — | — | 13h | — |
 | `release_selector` | release-sensitive set | release-sensitive set | `--workspace` | release-sensitive set |
 | `infra_tier` | selective | wholesale (run_all pool + pre-builds) | selective | wholesale |
 | `attempt_sidecar` | no | yes (unless `failed_only` retry) | no | no |
@@ -202,6 +204,7 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 | `admission_exempt` | no | yes | no | no |
 
 - The values are today's, read from the code (scout A1 §3.2, A2 §2).
+- Task 10837 changed the offline `default_profile`, `heavy` and `fail_fast` cells, added `runs_ignored_in` and replaced one field. `test_wall_default` replaced `release_wall_default` (90m / 90m / 13h / 90m): it is the role's default for every profile's test wall, and `—` keeps each profile knob's own default. `runs_ignored_in` names the profiles whose heavy pass adds `--run-ignored all`; it may be non-empty only for a heavy-only role, so the convergence studies stay release-only while the offline debug pass runs the heavy filter alone.
 - `records_confirm_manifest` is a property of its own. Today the build-time gate for the confirm wrapper is `_OFFLINE_NO_FAIL_FAST` being non-empty, which couples two properties (heuristic 3).
 - **`admission_exempt` is passed, never exported (Leo Q3).**
   - `admission` invokes `cpu_admit` with an explicit `_ca_exempt=0|1` parameter beside the other `_ca_*` parameters it already passes. The parameters become explicit assignments in the one `bash -c` that sources `cpu-admit.sh`, instead of bash dynamic scope.
@@ -215,10 +218,11 @@ Step(kind, phase, command: <typed command record>, gate_path: str|None,
 
 `policy.PROFILE_TABLE: dict[Profile, ProfilePolicy]` with fields:
 - `cargo_release_flag`;
-- `wall_knob` and default (the role's `release_wall_default` overrides the release default);
+- `wall_knob` and default (a role's non-empty `test_wall_default` replaces the default of every profile's knob; an explicit or malformed knob still resolves per profile);
 - `narrowable` (debug yes, release never);
 - `confirm_manifest` / `confirm_sidecar` (default path plus env override name);
-- `retry_filter_env` (per-profile name, falling back to the base name).
+- `retry_filter_env` (per-profile name, falling back to the base name);
+- `confirm_id_suffix` (task 10837: debug ` (debug profile)`, release empty), appended only to each id `--confirm-failed` prints. Manifests and the retry subset keep bare ids, and release ids stay bare so dark-factory's existing episode keys do not change.
 
 `nextest.emit_pass(profile: ProfilePolicy, …)` receives the record. No consumer re-derives the profile from a flag string. `PROFILES` comes from `--profile` (or the role default) as a tuple of `Profile`, debug before release.
 
@@ -275,7 +279,7 @@ ScopeDecision(run_rust, run_gui, run_occt_gate, run_gui_vitest, gui_path_signal,
 - `narrowing` (narrow_active, affected[], closure[], from_diff);
 - `heavy_partition`;
 - `env` (the ENV_LINES, structured: name, value, or a reason when left unset);
-- one `step` per step: index, kind, phase, gate_path, guard_file, scrub, executes, typed fields, `render` = the exact text line;
+- one `step` per step: index, kind, phase, gate_path, guard_file, scrub, executes, `defers_failure`, typed fields, `render` = the exact text line;
 - `retry_scope` when the `failed_only` marker would print.
 
 Tests and dark-factory read fields. `render` lets a consumer migrate one field at a time. Readers use stdlib `json`, never bash.
@@ -288,7 +292,7 @@ Byte-identical to today, except the one plan divergence recorded in §12 and the
 - The retry marker on stdout.
 - `target/reify-verify-attempt.json` (keys `tree_oid`, `profiles` as a space-joined string, `timestamp`).
 - The background ledger line format.
-- **`--confirm-failed`**: stdout is the bare id list; the single refusal line `verify.sh: ERROR — confirm refused: …` goes to real stderr; everything else goes to the private log. DF's `_VERIFY_USAGE_MARKER_RE` rejects any `Usage:`/`Options:` line, so the usage text keeps those two header lines.
+- **`--confirm-failed`**: stdout is the id list, one per line, bare except that a debug id carries its profile's `confirm_id_suffix` (D4, task 10837); the single refusal line `verify.sh: ERROR — confirm refused: …` goes to real stderr; everything else goes to the private log. DF's `_VERIFY_USAGE_MARKER_RE` rejects any `Usage:`/`Options:` line, so the usage text keeps those two header lines.
 - **Unchanged by construction**, because the bash libs still emit them: `@@REIFY_CLOCK_*@@`, `@@REIFY_SLOT_TIMEOUT@@`, `lib_test_semaphore.sh: …` and the `cpu_admit` lines.
 
 **Listed divergences** (critic K16, K17). Each is asserted positively in B1, B2 or `test_verify_plan_model.py`, and none is read by a consumer:
@@ -323,6 +327,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
   - FDs above 2 closed, so the `9<&-` suffix in the text is a harmless no-op.
 
   Before spawning, the executor writes `verify.sh: + <render>` with one `os.write` to fd 2. A non-zero status prints `verify.sh: FAILED (exit N): <render>` and exits **N** (defect 1 fixed; the documented contract; `jobserver-acceptance.py`'s assumption).
+- **The one exception to stop-at-first-failure: a deferred failure** (task 10837). A step with `defers_failure` (D2) prints its FAILED line but does not end the run. The executor holds the first such status and goes on; at the next step that does not defer, once that step has run, the run exits with the held status. In the test region that step is the semaphore release, so every pass runs and the slot is let go before the run fails. A held failure prints no `all checks passed`. This keeps a debug red from skipping the offline release pass and its manifest write.
 - **Stream order** (critic K13; fold-verifier V10). The contract is the flush rule: every stdout write is flushed before any fd-2 write or spawn. Its mechanism is the first statement of `cli.main`, `sys.stdout.reconfigure(write_through=True)`, so the rule holds for every invocation, including the pre-cutover `python3 -I -B scripts/verify.py` runs. The shim's `-u` is belt and braces, because `-I` discards `PYTHONUNBUFFERED`. B6 asserts, on one merged capture, that the retry marker precedes the first `verify.sh: +` line.
 - **MAIN_SHELL.** The node-lane start launches the lane's command (scrub included) in a session the executor owns. The join waits for it and reports a failure with the join step's render, as today. `$_VERIFY_NODE_BG_PID` and the trap text exist only in the projection.
 - **SENTINEL.** Acquire spawns a **semaphore holder**: `bash scripts/lib_test_semaphore.sh --hold --admission-exempt 0|1`.
