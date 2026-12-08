@@ -809,6 +809,30 @@ fn a_parameter_read_through_a_braces_let_is_a_field_read_as_through_a_definition
     assert_eq!(through_braces_let, through_definition_let);
 }
 
+/// A quantifier's binder reads a `let` of each element through that
+/// element's own value, so `exists` over the list answers as the unrolled
+/// reads of each element do, in both orders of request. Were every element
+/// given the first element's answer, `via_binder` would be false (the
+/// task's NOTE of 2026-11-30, claim B8).
+#[test]
+fn a_read_through_a_binder_opens_each_element_its_own() {
+    let source = "structure def Plate { param t : Length  pub let area = t * 40mm }\n\
+         structure def Asm { let ps = [Plate(t: 1mm), Plate(t: 2mm), Plate(t: 3mm)]  \
+         let via_binder = exists p in ps: p.area == 80mm^2  \
+         let unrolled = ps[0].area == 80mm^2 or ps[1].area == 80mm^2 \
+         or ps[2].area == 80mm^2 }\n";
+    let truth = HostAnswer::Value(reify_ir::Value::Bool(true));
+    for order in [
+        ["Asm.via_binder", "Asm.unrolled"],
+        ["Asm.unrolled", "Asm.via_binder"],
+    ] {
+        let answered = answers(source, "Asm", &MemberKinds::built(), &order);
+        for (at, answer) in order.iter().zip(&answered) {
+            assert_eq!(answer, &truth, "`{at}`, asked in the order {order:?}");
+        }
+    }
+}
+
 /// An argument read at a sub of a sub is read at its own writer.
 #[test]
 fn an_argument_below_a_sub_is_read_at_its_writer() {
