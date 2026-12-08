@@ -174,7 +174,7 @@ impl DiagnosticsResult {
 /// single-file compile plus the module-header check) for a file-backed one
 /// that follows none, and `program::compile_detached_entry` for a document
 /// with no file, with the same real `SimpleConstraintChecker` every way. That
-/// matches `reify check`'s compile path (`parse_and_compile` /
+/// checker matches `reify check`'s compile path (`parse_and_compile` /
 /// `program::compile_program_with_parsed_entry` in
 /// `crates/reify-cli/src/main.rs`) and the GUI (`compile_buffer` in
 /// `gui/src-tauri/src/engine.rs`) instead of the compile-time

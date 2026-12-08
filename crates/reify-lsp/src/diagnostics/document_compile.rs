@@ -1,8 +1,9 @@
 //! Compile one LSP document under strict stdlib visibility (stdlib-namespace
 //! NS-V1, κ #5503), as the CLI and the GUI compile it: a file-backed entry
 //! that follows an import as a program, a file-backed one that follows none
-//! single-file with the module-header check, and a document with no file as
-//! a detached entry, which follows its `std.*` imports and no user import.
+//! single-file, with the module-header check `reify check` applies, and a
+//! document with no file as a detached entry, which follows its `std.*`
+//! imports and no user import.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -178,20 +179,10 @@ mod tests {
         reify_compiler::parse_with_stdlib(source, ModulePath::single(stem))
     }
 
-    /// The compiler's I1 reference for a file entry that follows no import:
-    /// the single-file compile plus the module-header diagnostic a driver
-    /// pushes afterwards.
-    fn single_file_reference(parsed: &ParsedModule, cfg: &CfgSet) -> CompiledModule {
-        let mut compiled = program::compile_single_file(parsed, cfg, &SimpleConstraintChecker);
-        if let Some(diag) = reify_compiler::check_module_path_decl(parsed) {
-            compiled.diagnostics.push(diag);
-        }
-        compiled
-    }
-
-    /// A file-backed document that follows no import compiles exactly as the
-    /// strict single-file compile does: the single-file compile plus the
-    /// module-header diagnostic a file entry carries, the same content hash.
+    /// A file-backed document that follows no import compiles single-file to
+    /// what the canonical program compile reports for its entry (I1): the
+    /// same diagnostics, the module-header one included, and the same
+    /// content hash.
     #[test]
     fn a_document_that_follows_no_import_compiles_single_file() {
         let body = "structure def Plate {\n    param w : Length = 10mm\n}\n";
@@ -202,31 +193,43 @@ mod tests {
                 format!("#cfg(target = \"wasm\")\nimport ghost\n{body}"),
             ),
         ];
-        let uri = Url::parse("file:///reify-lsp-routing/solo.ri").expect("uri");
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-doc-compile-");
+        let entry_path = guard.path().join("solo.ri");
+        let uri = Url::from_file_path(&entry_path).expect("uri");
         let cfg = CfgSet::host_default();
         for (label, source) in cases {
             let parsed = parse("solo", &source);
 
             let document = compile_document(&parsed, &source, &uri, &cfg);
-            let single_file = single_file_reference(&parsed, &cfg);
+            let program_entry = program::compile_program_with_parsed_entry(
+                &entry_path,
+                &source,
+                &parsed,
+                &entry_dir_resolver(&entry_path),
+                &cfg,
+                &SimpleConstraintChecker,
+            )
+            .into_entry();
 
-            if label == "headerless" {
-                assert!(
-                    diag_shapes(&single_file)
-                        .iter()
-                        .any(|(_, code, _, _)| *code == Some(DiagnosticCode::ModuleDeclMissing)),
-                    "{label}: the reference must carry the header Warning, \
-                     or it is bare compile_single_file"
-                );
-            }
+            assert!(
+                document.program.is_none(),
+                "{label}: the document must take the single-file route"
+            );
+            assert!(
+                diag_shapes(&program_entry)
+                    .iter()
+                    .any(|(_, code, _, _)| *code == Some(DiagnosticCode::ModuleDeclMissing)),
+                "{label}: the headerless entry must carry the header Warning, \
+                 or this cannot tell the route from bare compile_single_file"
+            );
             assert_eq!(
                 diag_shapes(document.module()),
-                diag_shapes(&single_file),
+                diag_shapes(&program_entry),
                 "{label}: diagnostics"
             );
             assert_eq!(
                 document.module().content_hash,
-                single_file.content_hash,
+                program_entry.content_hash,
                 "{label}: content hash"
             );
         }

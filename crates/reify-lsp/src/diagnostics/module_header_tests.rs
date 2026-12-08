@@ -131,6 +131,14 @@ fn a_correct_header_or_an_untitled_buffer_shows_no_header_diagnostic() {
             "{label}: the pipeline must run to the end, got {:#?}",
             result.diagnostics
         );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Some(DiagnosticSeverity::ERROR)),
+            "{label}: the document must be free of any Error, got {:#?}",
+            result.diagnostics
+        );
         for code in [MISMATCH, MISSING] {
             assert!(
                 coded(&result, code).is_empty(),
