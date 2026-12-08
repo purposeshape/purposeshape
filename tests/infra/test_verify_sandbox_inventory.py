@@ -64,6 +64,10 @@ PLAN_ARGV = (
     "--print-plan",
 )
 
+# The merge role plans the run_all.sh leaf; a task-role plan carries only the
+# selective infra subset, which a --scope all run leaves empty.
+PLAN_ROLE = "merge"
+
 PROBE_LIB = "zzz_sandbox_probe.sh"
 PROBE_SOURCE_LINE = (
     'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/' + PROBE_LIB + '"\n'
@@ -196,7 +200,7 @@ class TestPlanParity(SandboxTestCase):
         init = run(["git", "init", "-q", str(sandbox)], cwd=sandbox)
         self.assertEqual(init.returncode, 0, describe(init))
 
-        env = sandbox_env(DF_VERIFY_ROLE="task", REIFY_RELEASE_DELTA_SKIP="0")
+        env = sandbox_env(DF_VERIFY_ROLE=PLAN_ROLE, REIFY_RELEASE_DELTA_SKIP="0")
         repo = run(PLAN_ARGV, cwd=REPO_ROOT, env=env)
         copy = run(PLAN_ARGV, cwd=sandbox, env=env)
 
