@@ -3520,16 +3520,37 @@ impl RedispatchPassState {
     }
 }
 
-/// Key compute node `c_id` by the args it is about to be dispatched with:
-/// store its `options_hash` and persistent `cache_key`, and return the key.
-/// `None` when the graph holds no such node.
+/// Key compute node `c_id` (dispatching `target`) by the args it is about to
+/// be dispatched with: store its `options_hash` and persistent `cache_key`,
+/// and return the key.
+///
+/// `None` when the graph no longer holds the node. A redispatch pass collects
+/// its candidates from this same graph, so that is a broken invariant: it is
+/// reported here, and the caller skips the node, which keeps its earlier
+/// result.
 fn rekey_for_dispatch(
     graph: &mut crate::graph::EvaluationGraph,
     c_id: &reify_core::ComputeNodeId,
+    target: &str,
     arg_values: &[reify_ir::Value],
 ) -> Option<reify_core::ContentHash> {
-    graph.get_compute_node_mut(c_id)?.options_hash =
-        crate::compute_options_hash::options_hash(arg_values);
+    let Some(node) = graph.get_compute_node_mut(c_id) else {
+        tracing::warn!(
+            target: "reify_eval::engine_build",
+            reason = "redispatch_candidate_missing",
+            entity = %c_id.entity,
+            index = c_id.index,
+            compute_target = target,
+            "a redispatch candidate left the graph before its dispatch; \
+             the node keeps its earlier result",
+        );
+        debug_assert!(
+            false,
+            "redispatch candidate {c_id:?} (`{target}`) left the graph before its dispatch",
+        );
+        return None;
+    };
+    node.options_hash = crate::compute_options_hash::options_hash(arg_values);
     let key = crate::compute_cache_key::persistent_cache_key(
         graph.get_compute_node(c_id)?,
         graph,
@@ -10646,7 +10667,12 @@ impl Engine {
             // so the realization bucket carries the hydrated body. The RAW
             // `arg_values` are what the key folds, as the trampoline sees them.
             let Some(cache_key) = self.eval_state.as_mut().and_then(|state| {
-                rekey_for_dispatch(&mut state.snapshot.graph, &cand.c_id, &arg_values)
+                rekey_for_dispatch(
+                    &mut state.snapshot.graph,
+                    &cand.c_id,
+                    &cand.target,
+                    &arg_values,
+                )
             }) else {
                 continue;
             };
@@ -10849,7 +10875,12 @@ impl Engine {
             }
 
             let Some(cache_key) = self.eval_state.as_mut().and_then(|state| {
-                rekey_for_dispatch(&mut state.snapshot.graph, &cand.c_id, &arg_values)
+                rekey_for_dispatch(
+                    &mut state.snapshot.graph,
+                    &cand.c_id,
+                    &cand.target,
+                    &arg_values,
+                )
             }) else {
                 continue;
             };
