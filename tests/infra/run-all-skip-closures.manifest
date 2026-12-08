@@ -7,7 +7,7 @@
 #
 # ---------------------------------------------------------------------------
 # ROW FORMAT
-#   <test_basename> <path-or-glob> [<path-or-glob> ...]
+#   <test_basename> <path> [<path> ...]
 #
 # The listed paths are REPO-RELATIVE (scripts/foo.sh, tests/infra/bar.sh,
 # gui/dist, .gitignore, ...). A DIRECTORY path covers everything under it,
@@ -22,6 +22,7 @@
 # disk at HEAD, so a file DELETED since the green sha (and any dotfile) drops
 # out of the pathspec and its change cannot invalidate the skip — a wrong
 # skip. A directory path has no glob character and reaches git unexpanded.
+# The drift-guard reports a glob entry as `glob-in-row`.
 #
 # ---------------------------------------------------------------------------
 # THE COMPLETE closure (soundness INVERSION vs verify-pipeline-infra-tests.txt)

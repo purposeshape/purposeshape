@@ -22,6 +22,9 @@ what that closure must cover:
   X/__init__.py beside it. Full-line comments are skipped, and data or
   nonexistent paths in walked files are not required: a walked production
   script's pattern strings and doc citations are not reads.
+A closures-row entry containing `*`, `?` or `[` is reported as glob-in-row:
+run_all.sh word-splits rows unquoted, so bash expands the glob before git
+sees it (the closures manifest header has the full reason).
 
 LITERAL EXEMPTIONS (tests/infra/run-all-skip-literals.manifest, read only
 here) excuse direct tokens a member writes into its own fixtures or uses as
@@ -76,6 +79,7 @@ _TOKEN = re.compile(
     r"|[A-Za-z0-9_.-]+\.toml"
     r"|\.gitignore"
 )
+GLOB_CHARS = frozenset("*?[")
 _TRAILING = re.compile(r"[./,:;)]+$")
 _SCRIPT_DIR_REF = re.compile(r"\$\{?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
 _FROM_IMPORT = re.compile(r"^\s*from\s+([A-Za-z_]\w*)[\w.]*\s+import\b")
@@ -108,6 +112,10 @@ def path_tokens(text: str) -> list[str]:
     """The anchored repo path tokens in text, trailing punctuation stripped, sorted and unique."""
     stripped = (_TRAILING.sub("", m.group(0)) for m in _TOKEN.finditer(text))
     return sorted({t for t in stripped if t})
+
+
+def _is_glob(path: str) -> bool:
+    return not GLOB_CHARS.isdisjoint(path)
 
 
 def covered(token: str, patterns) -> bool:
@@ -232,6 +240,7 @@ class RowAuditor:
         missed = [t for t in tokens if t not in exempt and not covered(t, closure)]
         reached = {**self.runner_reach, **{path: own for path in direct[1:]}, **self.graph.reach(direct)}
         return [
+            *(Finding(member, entry, "glob-in-row") for entry in declared if _is_glob(entry)),
             *(Finding(member, token, "uncovered") for token in missed),
             *(
                 Finding(member, path, "uncovered", via)
