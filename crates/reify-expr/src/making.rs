@@ -175,9 +175,8 @@ pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
     round.function_not_called(function, why)
 }
 
-/// Enter the iterating site `site` over `iterated`: a quantifier over its
-/// collection, or a built-in over its arguments. A no-op under the old
-/// engine's reader.
+/// Enter the iterating site `site` of a quantifier over its collection,
+/// `iterated`. A no-op under the old engine's reader.
 pub(crate) fn enter_iteration(site: &CompiledExpr, iterated: &[Value], ctx: &EvalContext) {
     if let Some(round) = round(ctx) {
         round
@@ -201,7 +200,8 @@ pub(crate) fn leave(ctx: &EvalContext) {
 }
 
 /// `dispatch(args, ctx)` for the built-in called at `call`, given `args`,
-/// inside its site: each lambda it applies is one application of it.
+/// inside its site: each lambda it applies is one application of it, and
+/// the body of each lambda among `args` is numbered once for all of them.
 #[inline(never)]
 pub(crate) fn at_built_in_site(
     call: &CompiledExpr,
@@ -209,10 +209,12 @@ pub(crate) fn at_built_in_site(
     ctx: &EvalContext,
     dispatch: fn(&[Value], &EvalContext) -> Value,
 ) -> Value {
-    enter_iteration(call, args, ctx);
-    let value = dispatch(args, ctx);
-    leave(ctx);
-    value
+    let Some(round) = round(ctx) else {
+        return dispatch(args, ctx);
+    };
+    round
+        .chain
+        .within_iterating_site(call, args, || dispatch(args, ctx))
 }
 
 /// `lambda` applied to `args` once, at the site of the call `call` of a
@@ -242,11 +244,9 @@ pub(crate) fn apply_at_site(
 #[inline(never)]
 pub(crate) fn in_lambda_body(body: &CompiledExpr, ctx: &EvalContext) -> Value {
     let round = round(ctx).expect("a lambda body is entered so under the new engine's reader only");
-    round.chain.enter_index(round.chain.next_application());
-    round.chain.enter_tree(body);
+    round.chain.enter_application(body);
     let value = eval_expr(body, ctx);
-    round.chain.leave_tree();
-    round.chain.leave_link();
+    round.chain.leave_application();
     value
 }
 
