@@ -33,8 +33,8 @@
 use std::f64::consts::PI;
 
 use reify_solver_elastic::{
-    Mesh2d, Mesh2dOptions, ProfileBoundary, SweepElementTarget, SweepError,
-    SweepParams, SweptConnectivity, SweptMesh3d, check_sweep_through_thickness, derive_layer_count,
+    Mesh2d, Mesh2dOptions, ProfileBoundary, SweepElementTarget, SweepError, SweepParams,
+    SweptConnectivity, SweptMesh3d, check_sweep_through_thickness, derive_layer_count,
     mesh_swept_profile_2d, sweep_2d_mesh_to_3d,
 };
 
