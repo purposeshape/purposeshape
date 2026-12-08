@@ -1,229 +1,25 @@
-//! Shared test assertions for all-error stub `GeometryKernel` implementations.
+//! Shared contract-test assertions for `GeometryKernel` implementations.
 //!
 //! # Purpose
 //!
-//! Every stub kernel adapter (`FidgetKernel`, `ManifoldKernel`, …) must satisfy
-//! an identical contract: the kernel is `Send + Sync`, implements
-//! `GeometryKernel` as a trait object, and every method returns a descriptive
-//! `Err(...)` variant whose message contains a kernel-identifying substring.
+//! [`assert_kernel_contract!`] generates a kernel's shared contract suite —
+//! the dangling-reference error taxonomy, the `query_many` length invariant,
+//! and `extract_*` stability and success — as independently-named `#[test]`
+//! functions, so each concern is reported separately by the test runner.
+//! Its single suite source is this file's public `assert_*` helper fns,
+//! which a test may also call directly.
 //!
-//! The [`assert_stub_kernel_errors!`] macro encapsulates that contract as three
-//! independent `#[test]` functions so each concern is reported separately by the
-//! test runner.
-//!
-//! # Usage
-//!
-//! ```ignore
-//! // Inside a #[cfg(test)] mod tests block:
-//! reify_test_support::assert_stub_kernel_errors!(FidgetKernel::new, "Fidget");
-//! reify_test_support::assert_stub_kernel_errors!(ManifoldKernel::new, "Manifold");
-//! ```
-//!
-//! `$factory` must be an expression that produces a value implementing
-//! [`::reify_ir::GeometryKernel`] when called as `$factory()`.
-//! `$substr` is a string literal; the generated tests assert that every error
-//! message returned by the kernel contains this substring.
-//!
-//! # Generated tests
-//!
-//! Invoking the macro expands to three `#[test]` functions:
-//!
-//! 1. `stub_kernel_implements_geometry_kernel_trait` — compile-time `Send + Sync`
-//!    pin via a local `fn assert_send_sync<T: Send + Sync>(_: &T) {}` call, plus
-//!    a `Box<dyn GeometryKernel>` upcast.
-//! 2. `stub_kernel_execute_returns_descriptive_error` — iterates over
-//!    `Union/Difference/Intersection` ops and asserts each returns
-//!    `Err(GeometryError::OperationFailed(msg))` with `msg.contains($substr)`.
-//! 3. `stub_kernel_query_export_tessellate_all_error` — asserts that `query`,
-//!    `export`, and `tessellate` return their respective error variants with
-//!    messages containing `$substr`.
-//!
-//! # Superseded by `assert_kernel_contract!`
-//!
-//! [`assert_kernel_contract!`] is the shared, cross-cfg successor to this
-//! macro: one suite source (this file's `pub fn assert_*` helpers) that a
-//! consumer instantiates for either a `stub` kernel (`not(has_occt)`) or a
-//! `real` kernel (`has_occt`). It covers this macro's all-error taxonomy
-//! plus the `query_many` length invariant and `extract_*` stability, and
-//! adds the `real` arm this macro has no equivalent for.
-//!
-//! `assert_stub_kernel_errors!` is retained byte-for-byte for its existing
-//! `reify-kernel-openvdb`/`reify-kernel-gmsh` consumers; migrating them to
-//! `assert_kernel_contract!(stub; ..)` is a follow-up. New consumers
-//! (starting with the OCCT kernel, task ι) should use
-//! [`assert_kernel_contract!`] instead of this macro.
+//! [`assert_all_error_taxonomy`] pins the all-error taxonomy of a kernel that
+//! refuses every operation; no macro arm instantiates it today.
 
 // Used by the public `assert_*` helper fns below. The exported macros
-// (`assert_stub_kernel_errors!`, `assert_kernel_contract!` and friends) use
+// (`assert_kernel_contract!` and its helpers) use
 // fully-qualified `::reify_ir::` paths instead, since macro-generated code
 // expands in the caller's scope.
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
     GeometryQuery, QueryError, TessError,
 };
-
-/// Assert the all-error stub-kernel contract for a [`::reify_ir::GeometryKernel`]
-/// implementation by generating three independent `#[test]` functions.
-///
-/// Superseded by [`assert_kernel_contract!`] for new consumers; retained
-/// unchanged for its existing `reify-kernel-openvdb`/`reify-kernel-gmsh`
-/// call sites (see the module-level docs).
-///
-/// # Signature
-///
-/// ```ignore
-/// assert_stub_kernel_errors!($factory:expr, $substr:literal);
-/// ```
-///
-/// - `$factory` — a callable expression (function path or closure) that returns a
-///   fresh kernel instance each time it is invoked, e.g. `FidgetKernel::new` or
-///   `|| FidgetKernel::new()`.
-/// - `$substr` — a string literal that must appear in every error message returned
-///   by the kernel, e.g. `"Fidget"` or `"Manifold"`.
-///
-/// # Generated test functions
-///
-/// | Name | What it verifies |
-/// |------|-----------------|
-/// | `stub_kernel_implements_geometry_kernel_trait` | `Send + Sync` pin + `Box<dyn GeometryKernel>` upcast |
-/// | `stub_kernel_execute_returns_descriptive_error` | `execute` returns `Err(GeometryError::OperationFailed(msg))` with `msg.contains($substr)` for Union/Difference/Intersection |
-/// | `stub_kernel_query_export_tessellate_all_error` | `query`/`export`/`tessellate` return matching error variants with `msg.contains($substr)` |
-///
-/// # Example
-///
-/// ```ignore
-/// #[cfg(test)]
-/// mod tests {
-///     use super::*;
-///     reify_test_support::assert_stub_kernel_errors!(FidgetKernel::new, "Fidget");
-/// }
-/// ```
-///
-/// The three generated functions live in the enclosing `mod tests` scope alongside
-/// any kernel-specific tests you add. Their fixed names (`stub_kernel_*`) don't
-/// collide with kernel-specific names (`fidget_kernel_*`, `manifold_kernel_*`).
-#[macro_export]
-macro_rules! assert_stub_kernel_errors {
-    ($factory:expr, $substr:literal $(,)?) => {
-        /// Compile-time `Send + Sync` pin and `Box<dyn GeometryKernel>` upcast.
-        ///
-        /// The inner `assert_send_sync` function takes `_: &T` so type inference
-        /// eliminates the need for turbofish at the call site. The `Box<dyn …>`
-        /// upcast fails to compile if the kernel is missing `Send` or `Sync`.
-        #[test]
-        fn stub_kernel_implements_geometry_kernel_trait() {
-            fn assert_send_sync<T: ::core::marker::Send + ::core::marker::Sync>(_: &T) {}
-            let kernel = ($factory)();
-            assert_send_sync(&kernel);
-            // Move `kernel` into the Box rather than constructing a second instance.
-            let _boxed: ::std::boxed::Box<dyn ::reify_ir::GeometryKernel> =
-                ::std::boxed::Box::new(kernel);
-        }
-
-        /// `execute` returns `Err(GeometryError::OperationFailed(msg))` for
-        /// Union, Difference, and Intersection, and `msg` contains `$substr`.
-        #[test]
-        fn stub_kernel_execute_returns_descriptive_error() {
-            let mut kernel = ($factory)();
-            let ops = [
-                ::reify_ir::GeometryOp::Union {
-                    left: ::reify_ir::GeometryHandleId(1),
-                    right: ::reify_ir::GeometryHandleId(2),
-                },
-                ::reify_ir::GeometryOp::Difference {
-                    left: ::reify_ir::GeometryHandleId(1),
-                    right: ::reify_ir::GeometryHandleId(2),
-                },
-                ::reify_ir::GeometryOp::Intersection {
-                    left: ::reify_ir::GeometryHandleId(1),
-                    right: ::reify_ir::GeometryHandleId(2),
-                },
-            ];
-            for op in &ops {
-                let result = ::reify_ir::GeometryKernel::execute(&mut kernel, op);
-                match result {
-                    Err(::reify_ir::GeometryError::OperationFailed(msg)) => {
-                        assert!(
-                            msg.contains($substr),
-                            "execute error message must contain {:?} for op {:?}, got: {:?}",
-                            $substr,
-                            op,
-                            msg,
-                        );
-                    }
-                    other => panic!(
-                        "expected Err(GeometryError::OperationFailed(_)) for op {:?}, got {:?}",
-                        op, other
-                    ),
-                }
-            }
-        }
-
-        /// `query`, `export`, and `tessellate` all return their respective error
-        /// variants and the message contains `$substr`.
-        #[test]
-        fn stub_kernel_query_export_tessellate_all_error() {
-            let kernel = ($factory)();
-
-            match ::reify_ir::GeometryKernel::query(
-                &kernel,
-                &::reify_ir::GeometryQuery::Volume(::reify_ir::GeometryHandleId(1)),
-            ) {
-                Err(::reify_ir::QueryError::QueryFailed(msg)) => {
-                    assert!(
-                        msg.contains($substr),
-                        "query error message must contain {:?}, got: {:?}",
-                        $substr,
-                        msg,
-                    );
-                }
-                other => panic!(
-                    "expected Err(QueryError::QueryFailed(_)) from query, got {:?}",
-                    other
-                ),
-            }
-
-            match ::reify_ir::GeometryKernel::export(
-                &kernel,
-                ::reify_ir::GeometryHandleId(1),
-                ::reify_ir::ExportFormat::Step,
-                &mut ::std::vec::Vec::<u8>::new(),
-            ) {
-                Err(::reify_ir::ExportError::FormatError(msg)) => {
-                    assert!(
-                        msg.contains($substr),
-                        "export error message must contain {:?}, got: {:?}",
-                        $substr,
-                        msg,
-                    );
-                }
-                other => panic!(
-                    "expected Err(ExportError::FormatError(_)) from export, got {:?}",
-                    other
-                ),
-            }
-
-            match ::reify_ir::GeometryKernel::tessellate(
-                &kernel,
-                ::reify_ir::GeometryHandleId(1),
-                0.1,
-            ) {
-                Err(::reify_ir::TessError::TessellationFailed(msg)) => {
-                    assert!(
-                        msg.contains($substr),
-                        "tessellate error message must contain {:?}, got: {:?}",
-                        $substr,
-                        msg,
-                    );
-                }
-                other => panic!(
-                    "expected Err(TessError::TessellationFailed(_)) from tessellate, got {:?}",
-                    other
-                ),
-            }
-        }
-    };
-}
 
 /// Assert the `query_many` length invariant documented on
 /// [`::reify_ir::GeometryKernel::query_many`]: the output length must
@@ -441,11 +237,9 @@ pub fn assert_dangling_handle_is_err<K: GeometryKernel + ?Sized>(
     }
 }
 
-/// Assert the STUB-arm error taxonomy (the mode-dependent axis for an
-/// all-error kernel): every method returns a specific, kernel-identifying
-/// error variant. This is the superset of the retired
-/// [`assert_stub_kernel_errors!`] coverage plus `extract_edges`/
-/// `extract_faces`/`extract_vertices`.
+/// Assert the error taxonomy of an all-error kernel: every method returns a
+/// specific, kernel-identifying error variant, `extract_edges`/
+/// `extract_faces`/`extract_vertices` included.
 ///
 /// | Method | Required variant | `substr` check |
 /// |--------|-------------------|----------------|
@@ -590,11 +384,10 @@ pub fn assert_dangling_reference_taxonomy<K: GeometryKernel + ?Sized>(
     }
 }
 
-/// Shared body for [`assert_kernel_contract!`]'s `Send + Sync` +
-/// `Box<dyn GeometryKernel>` upcast test, factored out so the `stub` and
-/// `real` arms — otherwise byte-identical here except for the generated
-/// fn's name — can't drift out of sync. Not part of the public API; use
-/// [`assert_kernel_contract!`] instead.
+/// Body of [`assert_kernel_contract!`]'s `Send + Sync` +
+/// `Box<dyn GeometryKernel>` upcast test, parameterised by the generated
+/// fn's name. Not part of the public API; use [`assert_kernel_contract!`]
+/// instead.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __kernel_contract_send_sync_and_box_upcast_test {
@@ -611,10 +404,8 @@ macro_rules! __kernel_contract_send_sync_and_box_upcast_test {
     };
 }
 
-/// Shared body for [`assert_kernel_contract!`]'s
-/// [`assert_dangling_handle_is_err`] wiring, factored out so the `stub`
-/// and `real` arms — otherwise byte-identical here except for the
-/// generated fn's name — can't drift out of sync. Not part of the public
+/// Body of [`assert_kernel_contract!`]'s [`assert_dangling_handle_is_err`]
+/// wiring, parameterised by the generated fn's name. Not part of the public
 /// API; use [`assert_kernel_contract!`] instead.
 #[doc(hidden)]
 #[macro_export]
@@ -632,27 +423,16 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
     };
 }
 
-/// Assert the shared, cross-cfg `GeometryKernel` contract — error
-/// taxonomy, the `query_many` length invariant, and `extract_*`
-/// stability — by generating a set of independently-named `#[test]`
-/// functions from a single suite source. A consumer instantiates this
-/// once per kernel, in whichever cfg (`has_occt` / `not(has_occt)`) that
-/// kernel builds under; a stub/real taxonomy divergence fails whichever
-/// generated test observes it.
-///
-/// See the module-level docs for how this relates to
-/// [`assert_stub_kernel_errors!`].
+/// Assert the shared `GeometryKernel` contract — error taxonomy, the
+/// `query_many` length invariant, and `extract_*` stability — by
+/// generating a set of independently-named `#[test]` functions from a
+/// single suite source. A consumer instantiates this once per kernel.
 ///
 /// # Arms
 ///
-/// - `assert_kernel_contract!(stub; $factory, $substr);` — for an
-///   all-error stub kernel. `$factory` is a callable expression producing
-///   a fresh kernel (e.g. `FidgetKernel::new`); `$substr` is a string
-///   literal every error message must contain. Runs
-///   [`assert_all_error_taxonomy`], [`assert_query_many_length_invariant`],
-///   [`assert_extract_determinism`], and [`assert_dangling_handle_is_err`].
 /// - `assert_kernel_contract!(real; $factory, valid_op = $op);` — for a
-///   kernel that only fails on invalid input. `$op` is a
+///   kernel that only fails on invalid input. `$factory` is a callable
+///   expression producing a fresh kernel (e.g. `OcctKernel::new`). `$op` is a
 ///   [`::reify_ir::GeometryOp`] expression that `$factory()` can execute
 ///   successfully; used to obtain a valid handle for the
 ///   `query_many`/`extract_*` checks. Runs
@@ -663,8 +443,8 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
 ///   handle, since determinism alone passes trivially for a kernel that
 ///   always errors).
 ///
-/// Both arms also generate a `Send + Sync` + `Box<dyn GeometryKernel>`
-/// upcast test, mirroring [`assert_stub_kernel_errors!`]'s first test.
+/// The arm also generates a `Send + Sync` + `Box<dyn GeometryKernel>`
+/// upcast test.
 ///
 /// # Instantiation pattern (task ι, the OCCT-adoption leaf this suite
 /// exists for)
@@ -682,52 +462,10 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
 ///             depth: Value::Real(10.0),
 ///         },
 ///     );
-///
-///     #[cfg(not(has_occt))]
-///     reify_test_support::assert_kernel_contract!(stub; OcctKernel::new, "OCCT");
 /// }
 /// ```
 #[macro_export]
 macro_rules! assert_kernel_contract {
-    (stub; $factory:expr, $substr:literal $(,)?) => {
-        $crate::__kernel_contract_send_sync_and_box_upcast_test!(
-            kernel_contract_stub_send_sync_and_box_upcast,
-            $factory
-        );
-
-        /// See [`$crate::kernel_assertions::assert_all_error_taxonomy`].
-        #[test]
-        fn kernel_contract_stub_all_error_taxonomy() {
-            let mut kernel = ($factory)();
-            $crate::kernel_assertions::assert_all_error_taxonomy(&mut kernel, $substr);
-        }
-
-        /// See [`$crate::kernel_assertions::assert_query_many_length_invariant`].
-        #[test]
-        fn kernel_contract_stub_query_many_length_invariant() {
-            let kernel = ($factory)();
-            $crate::kernel_assertions::assert_query_many_length_invariant(
-                &kernel,
-                ::reify_ir::GeometryHandleId(1),
-            );
-        }
-
-        /// See [`$crate::kernel_assertions::assert_extract_determinism`].
-        #[test]
-        fn kernel_contract_stub_extract_determinism() {
-            let mut kernel = ($factory)();
-            $crate::kernel_assertions::assert_extract_determinism(
-                &mut kernel,
-                ::reify_ir::GeometryHandleId(1),
-            );
-        }
-
-        $crate::__kernel_contract_dangling_handle_is_err_test!(
-            kernel_contract_stub_dangling_handle_is_err,
-            $factory
-        );
-    };
-
     (real; $factory:expr, valid_op = $op:expr $(,)?) => {
         $crate::__kernel_contract_send_sync_and_box_upcast_test!(
             kernel_contract_real_send_sync_and_box_upcast,
@@ -861,9 +599,7 @@ mod tests {
         };
     }
 
-    /// Minimal all-error stub kernel for testing [`crate::assert_stub_kernel_errors!`].
-    ///
-    /// Mirrors the `_private: ()` pattern from `reify-kernel-occt/src/stubs.rs`.
+    /// Minimal all-error kernel driving the helper self-tests below.
     struct TestStubKernel {
         _private: (),
     }
@@ -875,9 +611,6 @@ mod tests {
     }
 
     impl_all_error_kernel!(TestStubKernel, STUB_MSG);
-
-    // Invoke the macro to generate three #[test] fns against the fixture stub.
-    crate::assert_stub_kernel_errors!(TestStubKernel::new, "TestStub");
 
     /// All-error kernel whose `query_many` override violates the length
     /// invariant by always returning an empty `Vec`, regardless of how
@@ -1422,12 +1155,9 @@ mod tests {
         });
     }
 
-    // The both-arms-from-one-source suite self-test: instantiate
-    // `assert_kernel_contract!` for a conforming stub and a conforming
-    // real-like kernel. Once the macro exists, each instantiation expands
-    // to separately-named `#[test]` fns that must pass under whatever cfg
-    // this crate is built with.
-    crate::assert_kernel_contract!(stub; TestStubKernel::new, "TestStub");
+    // The suite self-test: instantiate `assert_kernel_contract!` for a
+    // conforming real-like kernel; the instantiation expands to
+    // separately-named `#[test]` fns that must pass.
     crate::assert_kernel_contract!(real; TestRealKernel::new, valid_op = GeometryOp::Box {
         size_x: Value::Real(10.0),
         size_y: Value::Real(10.0),
