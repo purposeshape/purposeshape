@@ -19,10 +19,16 @@
 //!   later kind leaf adds its kind with one more
 //!   `.and_then(Registered::kind::<NewKind>)`;
 //! - `counts`: every counter of the core's `Counters`, read at one moment;
-//!   `body_runs` as `body_runs` promises.
+//!   `body_runs` as `body_runs` promises;
+//! - `stored_results`: how many results the core's store holds of each kind
+//!   `new` registers, counted by walking the store with
+//!   `Core::selected_store`, keeping none, since `Counters` has no count of
+//!   them; the core is left as it was.
 //!
 //! The claim of determinism: the same snapshot answers the same path alike,
 //! whatever was asked before.
+
+use std::collections::BTreeMap;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
@@ -41,6 +47,7 @@ use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
+use crate::host::stored_results::StoredResults;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
@@ -136,6 +143,16 @@ impl OnCore {
             index_entries_touched: counters.index_entries_touched(),
             answers_rederived: counters.answers_rederived(),
         }
+    }
+
+    pub(crate) fn stored_results(&self) -> StoredResults {
+        let mut by_kind: BTreeMap<&'static str, u64> =
+            self.kinds.iter().map(|kind| (kind.0, 0)).collect();
+        let _kept_none = self.core.selected_store(|result| {
+            *by_kind.entry(result.kind().0).or_insert(0) += 1;
+            false
+        });
+        StoredResults::of(by_kind)
     }
 
     /// # Panics

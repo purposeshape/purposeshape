@@ -50,8 +50,8 @@ pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     DemandError, GroupCounts, Host, HostAnswer, KeyedChildAnswer, Loaded, ObjectiveAnswer,
-    OutsideReadsAnswer, ProblemAnswer, Settings, SummaryAnswer, Totals, UnknownAnswer,
-    VerdictAnswer,
+    OutsideReadsAnswer, ProblemAnswer, Settings, StoredResults, SummaryAnswer, Totals,
+    UnknownAnswer, VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
 pub use structure_value::DECIDED_VALUES_FIELD;
