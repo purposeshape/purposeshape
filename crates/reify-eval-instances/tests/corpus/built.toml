@@ -9,6 +9,7 @@ built = [
     "guard",
     "instance",
     "made",
+    "open",
     "paths",
     "roots",
     "summary",
