@@ -23,11 +23,12 @@
 //! member, which counts that instance's definition's text alone. A
 //! constraint is present when every guard it is under holds; an absent
 //! instance has none present. A failed read blocks the node at once. A
-//! constraint at or below an alternative is θ₂'s (#10648), which builds no
-//! unit for it, so what it can read is unknown; and a unit of the holder's
-//! text that may make instances and can read the member is not built
-//! (#11501). Either is refused, unless a present constraint answers
-//! first. Otherwise a constraint whose presence is undetermined leaves the
+//! member at or below an alternative is θ₂'s (#10648), which builds no
+//! unit for it, so what a constraint there can read, and what an instance
+//! written there or made by a unit there is given, is unknown; and a unit
+//! of the holder's text that may make instances and can read the member
+//! is not built (#11501). Either is refused, unless a present constraint
+//! answers first. Otherwise a constraint whose presence is undetermined leaves the
 //! node undefined, of that guard's class, and with none it is false.
 //!
 //! The constraints a holder's declarer writes in its braces, and a
@@ -146,8 +147,10 @@ fn counted(table: &MemberTable, definition: &DefinitionName, subject: &PathName)
 
 /// The constraints of `table`, written at `site` and declared by the
 /// instance at `base`, whose reads, in the table's numbering, `reads` gives,
-/// that can read `subject`, and every one at or below an alternative, for
-/// which the second output builds no unit, so what it can read is unknown.
+/// that can read `subject`, and every member at or below an alternative,
+/// for which the second output builds no unit: what a constraint there can
+/// read is unknown, and so is what an instance written there, or one a
+/// unit there may make, is given.
 ///
 /// # Panics
 ///
@@ -167,14 +170,15 @@ fn reading(
         site,
         &Placement::default(),
         &mut |member, placement| {
-            if !member.kind.gives_verdict() {
-                return;
-            }
-            let read = reads.get(k).expect("each constraint's reads are recorded");
-            k += 1;
+            let read = member.kind.gives_verdict().then(|| {
+                k += 1;
+                reads
+                    .get(k - 1)
+                    .expect("each constraint's reads are recorded")
+            });
             if placement.in_alternative {
                 found.push(Constraint::InAlternative(member.kind));
-            } else if read.cells.contains(subject.as_str()) {
+            } else if read.is_some_and(|read| read.cells.contains(subject.as_str())) {
                 let guards = guards::below(base, &placement.under(site, member.guard));
                 found.push(Constraint::Under(guards));
             }

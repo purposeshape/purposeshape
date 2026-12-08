@@ -92,19 +92,37 @@ fn a_member_of_an_absent_holder_is_not_constrained() {
     assert_eq!(k(&source), boolean(false));
 }
 
-/// A constraint at or below an alternative is θ₂'s (#10648): refused, and
-/// so blocking, unless another counting constraint is present.
+/// A member at or below an alternative is θ₂'s (#10648): a constraint, an
+/// instance written there and a unit that may make one are each refused,
+/// and so blocking, unless another counting constraint is present.
 #[test]
-fn a_constraint_below_an_alternative_is_refused_unless_another_counts() {
-    let source = |more: &str| {
+fn a_member_below_an_alternative_is_refused_unless_another_counts() {
+    let source = |member: &str, more: &str| {
         format!(
-            "structure def A {{ param t : Length = 1mm  param c : Bool = true  \
-             where c {{ let w = 1mm }} else {{ constraint t >= 1mm }}  {more}  \
+            "{P}structure def Q {{ param x : Length = 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  param c : Bool = false  \
+             where c {{ let w = 1mm }} else {{ {member} }}  {more}  \
              let k = constrained(t) }}\n"
         )
     };
-    assert_eq!(k(&source("")), failed(AnswerFailure::Blocked));
-    assert_eq!(k(&source("constraint t >= 0mm")), boolean(true));
+    for member in [
+        "constraint t >= 1mm",
+        "sub a = P(x: t)",
+        "sub b : Q { constraint self.t >= 1mm }",
+        "sub ks : Keyed<P> { \"k\" => { x = self.t } }",
+        "let m = P(x: t)",
+    ] {
+        assert_eq!(
+            k(&source(member, "")),
+            failed(AnswerFailure::Blocked),
+            "{member}"
+        );
+        assert_eq!(
+            k(&source(member, "constraint t >= 0mm")),
+            boolean(true),
+            "{member}"
+        );
+    }
 }
 
 /// Whether an instance a unit makes counts is not built: refused, and so
