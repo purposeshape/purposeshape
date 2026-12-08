@@ -660,10 +660,9 @@ sets its own.
 `scripts/lib_slot_acquire.sh` sources `lib_event_log.sh` by a double-quoted
 literal path, so the encoder is in `scripts/verify.sh`'s transitive source
 closure (`verify.sh` → `lib_test_semaphore.sh` → `lib_slot_acquire.sh` →
-`lib_event_log.sh`). Every hand-maintained `--print-plan` fixture copy list
-must include it. When one does not,
-`copy_list_preflight_lib.sh::assert_source_closure_copied` names it with a
-`copy-list drift: missing lib_event_log.sh` line.
+`lib_event_log.sh`). `--print-plan` sandboxes are built by
+`copy_list_preflight_lib.sh::copy_verify_sandbox`, which copies that derived
+closure, so `lib_event_log.sh` arrives without a list edit.
 
 ## Assert behaviour, not source prose
 
