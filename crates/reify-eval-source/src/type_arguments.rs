@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use reify_ast::{SubDecl, TypeExpr, TypeExprKind};
 use reify_compiler::TopologyTemplate;
-use reify_core::{DefinitionName, SourceSpan, Type};
+use reify_core::{DefinitionName, InstancePath, SourceSpan, Type};
 use reify_ir::TypeParam;
 
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget};
@@ -36,10 +36,13 @@ pub enum TypeArgumentProblem {
 }
 
 /// What each sub of one definition's body resolves to, and the specialised
-/// templates of the specialisations they name, which it owns.
+/// templates of the specialisations they name, which it owns; and the type
+/// arguments a scope over the body registers, those of the owner's
+/// substitution and of each specialisation a sub names, each once.
 pub(crate) struct ResolvedSubs<'m> {
     specialised: Vec<(DefinitionName, TopologyTemplate)>,
     by_sub: HashMap<(SourceSpan, String), Resolution<'m>>,
+    arguments: Vec<SubTarget<'m>>,
 }
 
 enum Resolution<'m> {
@@ -68,7 +71,11 @@ impl<'m> ResolvedSubs<'m> {
         let mut resolved = Self {
             specialised: Vec::new(),
             by_sub: HashMap::new(),
+            arguments: Vec::new(),
         };
+        for argument in substitution.arguments() {
+            resolved.record_argument(argument, modules);
+        }
         for (sub, module) in subs {
             let Some(target) = module.sub_target(element_written(sub)) else {
                 continue;
@@ -113,10 +120,47 @@ impl<'m> ResolvedSubs<'m> {
         {
             return at;
         }
-        let template =
-            Substitution::of(&name, generic.template, modules).template(generic.template);
+        let template = Substitution::of(&name, generic.template).template(generic.template);
+        for argument in name.type_arguments() {
+            self.record_argument(argument, modules);
+        }
         self.specialised.push((name, template));
         self.specialised.len() - 1
+    }
+
+    /// Record the type argument `argument`, with its template, the first
+    /// time it is met. A type argument was resolved as a sub's target, so its
+    /// declaring module has its template.
+    fn record_argument(&mut self, argument: &DefinitionName, modules: &ModuleSet<'_, 'm>) {
+        if self
+            .arguments
+            .iter()
+            .any(|recorded| recorded.name == *argument)
+        {
+            return;
+        }
+        let template = modules
+            .module(argument.module())
+            .and_then(|module| module.own_template(argument.name().as_str()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the type argument `{}` has a template in its declaring module",
+                    InstancePath::new(argument.clone())
+                )
+            });
+        self.arguments.push(SubTarget {
+            name: argument.clone(),
+            template,
+        });
+    }
+
+    /// The type arguments a scope over the body registers, each with its
+    /// template, in the order first met.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = SubTarget<'_>> {
+        self.arguments.iter().map(|argument| SubTarget {
+            name: argument.name.clone(),
+            template: argument.template,
+        })
     }
 
     /// What the sub `name` written at `span` resolves to: the definition it

@@ -54,7 +54,9 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// trait calls, in `module`, the conformer's module. The functions and
     /// enums it names bind in its text's module, the trait's.
     ///
-    /// Each of `own`'s subs binds to its target as `subs` resolves it.
+    /// Each of `own`'s subs binds to its target as `subs` resolves it, and
+    /// every type argument `own` or its subs' targets are substituted with
+    /// binds under its registered name.
     pub(crate) fn own(
         own: &'t TopologyTemplate,
         module: &'t ModuleContext<'m>,
@@ -81,7 +83,9 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// both.
     ///
     /// The writer's subs bind as `writer_subs` resolves them, and the
-    /// target's as `target_subs` does.
+    /// target's as `target_subs` does. Every type argument the writer, the
+    /// target or their subs' targets are substituted with binds under its
+    /// registered name.
     pub(crate) fn braces(
         target: &SubTarget<'m>,
         target_module: &'t ModuleContext<'m>,
@@ -100,6 +104,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             }
             bound.insert(written, definition);
         }
+        bound.extend(type_argument_bindings(target_subs));
         Some(Self::over(
             target.template,
             text,
@@ -160,7 +165,8 @@ type Bindings<'m> = (
 
 /// The names of `own`'s text in `module`: the module's constructor view,
 /// with the target each of `own`'s subs, as `subs` resolves it, and match
-/// arms binds to in place of its name's entry.
+/// arms binds to in place of its name's entry, and each type argument `subs`
+/// records.
 fn own_bindings<'m>(
     own: &TopologyTemplate,
     module: &ModuleContext<'m>,
@@ -172,7 +178,17 @@ fn own_bindings<'m>(
         .collect();
     let (own_bound, sub_keys) = sub_bindings(own, module, subs);
     bound.extend(own_bound);
+    bound.extend(type_argument_bindings(subs));
     (bound, sub_keys)
+}
+
+/// Each type argument `subs` records, under its registered name, which binds
+/// it in every scope.
+fn type_argument_bindings<'m>(
+    subs: &'m ResolvedSubs<'m>,
+) -> impl Iterator<Item = (String, SubTarget<'m>)> {
+    subs.arguments()
+        .map(|argument| (structure_names::registered_name(&argument.name), argument))
 }
 
 /// The target each of `own`'s subs binds to, as `subs` resolves it, under

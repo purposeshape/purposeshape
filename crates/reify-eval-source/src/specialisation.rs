@@ -1,18 +1,17 @@
 //! A specialisation of a generic definition: each of the generic's type
 //! parameters with the definition its name gives as the argument, and the
-//! generic's template with them substituted, as the existing compile
-//! substitutes a monomorph's.
+//! generic's template with each substituted by its argument's registered
+//! name.
 
 use std::collections::HashMap;
 
 use reify_compiler::{TopologyTemplate, substituted_template, substituted_type};
 use reify_core::{DefinitionName, Type};
 
-use crate::module_context::ModuleSet;
+use crate::structure_names;
 
-/// Each type parameter of a definition, with its argument and the name of
-/// the argument's existing-compile template; none for a definition that is
-/// not specialised.
+/// Each type parameter of a definition, with its argument; none for a
+/// definition that is not specialised.
 pub(crate) struct Substitution {
     arguments: Vec<SubstitutedParameter>,
 }
@@ -20,7 +19,6 @@ pub(crate) struct Substitution {
 struct SubstitutedParameter {
     parameter: String,
     argument: DefinitionName,
-    template: String,
 }
 
 impl Substitution {
@@ -34,25 +32,14 @@ impl Substitution {
     /// The substitution `specialisation` names over its generic, whose
     /// existing-compile template is `generic`: each type parameter, in
     /// order, with the type argument at its position.
-    pub(crate) fn of(
-        specialisation: &DefinitionName,
-        generic: &TopologyTemplate,
-        modules: &ModuleSet<'_, '_>,
-    ) -> Self {
+    pub(crate) fn of(specialisation: &DefinitionName, generic: &TopologyTemplate) -> Self {
         let arguments = generic
             .type_params
             .iter()
             .zip(specialisation.type_arguments())
-            .map(|(param, argument)| {
-                let template = modules
-                    .module(argument.module())
-                    .and_then(|module| module.own_template(argument.name().as_str()))
-                    .map_or_else(|| argument.name().as_str().to_string(), |t| t.name.clone());
-                SubstitutedParameter {
-                    parameter: param.name.clone(),
-                    argument: argument.clone(),
-                    template,
-                }
+            .map(|(param, argument)| SubstitutedParameter {
+                parameter: param.name.clone(),
+                argument: argument.clone(),
             })
             .collect();
         Self { arguments }
@@ -66,6 +53,13 @@ impl Substitution {
             .map(|substituted| &substituted.argument)
     }
 
+    /// Each type parameter's argument, in order.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = &DefinitionName> {
+        self.arguments
+            .iter()
+            .map(|substituted| &substituted.argument)
+    }
+
     /// The names of the type parameters given arguments.
     pub(crate) fn parameters(&self) -> impl Iterator<Item = &str> {
         self.arguments
@@ -73,15 +67,15 @@ impl Substitution {
             .map(|substituted| substituted.parameter.as_str())
     }
 
-    /// Each type parameter with its argument's type, as the auto phase
-    /// substitutes a monomorph's.
+    /// Each type parameter with its argument's type: the structure named by
+    /// the argument's registered name ([`structure_names::registered_name`]).
     pub(crate) fn types(&self) -> HashMap<String, Type> {
         self.arguments
             .iter()
             .map(|substituted| {
                 (
                     substituted.parameter.clone(),
-                    Type::StructureRef(substituted.template.clone()),
+                    Type::StructureRef(structure_names::registered_name(&substituted.argument)),
                 )
             })
             .collect()

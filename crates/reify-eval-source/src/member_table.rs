@@ -152,7 +152,9 @@ pub enum Visibility {
 pub enum DeclaredType {
     /// The form declares no type.
     None,
-    /// A cell's type.
+    /// A cell's type. In a specialisation, a type parameter is substituted by
+    /// its argument's registered name (`structure_names::registered_name`),
+    /// which the reference walk and the uses resolve to the argument.
     Value(Type),
     /// The definition a sub instantiates, or a collection's element.
     Definition(DefinitionName),
@@ -1020,7 +1022,7 @@ impl<'l> Lowering<'l> {
         let written = target.name.name().as_str();
         let (bounds, members) = declaring.own_body(written)?;
         let generic = declaring.own_template(written)?;
-        let substitution = Substitution::of(&target.name, generic, self.modules);
+        let substitution = Substitution::of(&target.name, generic);
         let reported_where_lowered = &mut Vec::new();
         let inherited = inherited_members(
             &target.name,
