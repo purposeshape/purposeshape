@@ -4,9 +4,9 @@
 
 use super::family::{Demand, Edit, Family};
 use crate::sequences::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Val, bound, cell, declaration, declarer, depth_limit,
-    divided, index, input, inputs, int, measure, members, named, path, picker, root, scope, shape,
-    step,
+    Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
+    declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
+    named, path, picker, probe, problem, root, scope, shape, site, solve, solved_int, step, when,
 };
 
 /// The root scope "top" whose members are `members`, under the input
@@ -373,5 +373,242 @@ pub fn a_picker_beside_a_held_shape() -> Family {
         compared: compared_with_arms(&["f", "arms", "r", "sc", "sc2", "s"], &[arm(0), arm(1)]),
         plain: true,
         work_judged: true,
+    }
+}
+
+/// The edit setting the flag `name` to `value`.
+fn set_flag(label: &'static str, name: &str, value: bool) -> Edit {
+    Edit {
+        label,
+        changes: vec![(named(name), Some(flag(value)))],
+    }
+}
+
+/// The edit removing the input `name`.
+fn removed(label: &'static str, name: &str) -> Edit {
+    Edit {
+        label,
+        changes: vec![(named(name), None)],
+    }
+}
+
+/// The child a call at the member `call` declares at its site 1.
+fn child_of(call: &str) -> ModelPath {
+    member(call).child(call_step(&[1], None))
+}
+
+/// `top { m = call([i], calls) }`, i = 1, declaring its children only
+/// while on reads true: at its one site, a cell given the call's sum less
+/// one. The child answers i - 1 and m answers i plus the child, so m
+/// answers 1 whether on or not while its record of the children its run
+/// declared differs; i := 2 changes what the child is given, and m answers
+/// 3, or 2 while off. Nothing reads u. Not plain.
+pub fn a_call_declaring_its_child() -> Family {
+    let m = when(call([input("i")], input("calls")), input("on"));
+    let mut design = top(members([(step("m"), m)]));
+    design.extend([
+        (
+            named("calls"),
+            calls_value([site(&[1], false, -1, cell([]))]),
+        ),
+        (named("i"), int(1)),
+        (named("on"), flag(true)),
+    ]);
+    let mut compared = compared(&["m"]);
+    compared.push(child_of("m"));
+    Family {
+        name: "a call declaring its child",
+        inputs: design,
+        edits: vec![
+            set_flag("on := false", "on", false),
+            set_flag("on := true", "on", true),
+            set("i := 2", "i", 2),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            demand("[m]", &["m"]),
+            Demand {
+                label: "[m's child]",
+                paths: vec![child_of("m")],
+            },
+        ],
+        compared,
+        plain: false,
+        work_judged: false,
+    }
+}
+
+/// A binding to the member `name` of the bound node's declarer.
+fn sibling(name: &str) -> Bind {
+    declarer([step(name)])
+}
+
+/// A problem of one int unknown tried at each of `values` in order, with
+/// `constraints` constraints.
+fn ints(values: &[i64], constraints: u64) -> Val {
+    let candidates = values.iter().map(|value| vec![Part::Int(*value)]);
+    problem(candidates, constraints)
+}
+
+/// `top { s = solve(t; c), t = solved_int(s), c = cell[t, k], v = cell[v0],
+/// pv = cell[v, k], w = cell[k], probe = probe(v; pv, w) }`, k = -1 and
+/// v0 = 5. s tries t at 0 to 3 against c, which holds at 0 or more, so t
+/// is 1, and k := -2 makes it 2. The probe tries v at 7 and reads pv,
+/// which depends on its view, and w, which does not: its log is 6
+/// depended, -1 did not, and k := -2 changes both reads. Nothing reads u.
+/// Not plain.
+pub fn a_solve_its_solved_part_and_a_probe() -> Family {
+    let mut design = top(members([
+        (
+            step("s"),
+            solve(input("problem"), [sibling("t")], [sibling("c")]),
+        ),
+        (step("t"), solved_int(sibling("s"), 0)),
+        (step("c"), cell([sibling("t"), input("k")])),
+        (step("v"), cell([input("v0")])),
+        (step("pv"), cell([sibling("v"), input("k")])),
+        (step("w"), cell([input("k")])),
+        (
+            step("probe"),
+            probe(
+                input("probe.problem"),
+                [sibling("v")],
+                [sibling("pv"), sibling("w")],
+            ),
+        ),
+    ]));
+    design.extend([
+        (named("problem"), ints(&[0, 1, 2, 3], 1)),
+        (named("probe.problem"), ints(&[7], 2)),
+        (named("k"), int(-1)),
+        (named("v0"), int(5)),
+    ]);
+    Family {
+        name: "a solve, its solved part, and a probe",
+        inputs: design,
+        edits: vec![set("k := -2", "k", -2), set("u := 1", "u", 1)],
+        demands: vec![
+            demand("[s]", &["s"]),
+            demand("[t]", &["t"]),
+            demand("[probe]", &["probe"]),
+        ],
+        compared: compared(&["s", "t", "c", "v", "pv", "w", "probe"]),
+        plain: false,
+        work_judged: false,
+    }
+}
+
+/// `top { p = cell[g, q], q = cell[p, a], r = cell[p] }`, g = 1 and a = 1.
+/// While g is present p reads q after it, so p and q are a ring: each
+/// answers "cycle", and r, which reads p, is blocked by it. With g removed
+/// p stops at its first term and answers 0, q answers a, and r 0. Not
+/// plain.
+pub fn a_ring_that_an_input_opens() -> Family {
+    let mut design = top(members([
+        (step("p"), cell([input("g"), sibling("q")])),
+        (step("q"), cell([sibling("p"), input("a")])),
+        (step("r"), cell([sibling("p")])),
+    ]));
+    design.extend([(named("g"), int(1)), (named("a"), int(1))]);
+    Family {
+        name: "a ring that an input opens",
+        inputs: design,
+        edits: vec![
+            removed("g removed", "g"),
+            set("g := 0", "g", 0),
+            set("a := 2", "a", 2),
+        ],
+        demands: vec![
+            demand("[p]", &["p"]),
+            demand("[q]", &["q"]),
+            demand("[r]", &["r"]),
+            demand("[p, q]", &["p", "q"]),
+            demand("[]", &[]),
+        ],
+        compared: compared(&["p", "q", "r"]),
+        plain: false,
+        work_judged: false,
+    }
+}
+
+mod tests {
+    use reify_eval_core::Failure;
+
+    use super::{
+        a_call_declaring_its_child, a_ring_that_an_input_opens,
+        a_solve_its_solved_part_and_a_probe, child_of, member,
+    };
+    use crate::probe::{Log, Saw};
+    use crate::sequences::design::Inputs;
+    use crate::sequences::seen::Seen;
+    use crate::snapshot_function::family::Family;
+    use crate::snapshot_function::meaning::Meaning;
+    use crate::toy;
+
+    /// `family`'s initial inputs edited by each edit under `labels`, in
+    /// order.
+    fn edited_by(family: &Family, labels: &[&str]) -> Inputs {
+        let mut inputs = family.inputs.clone();
+        for label in labels {
+            inputs = family.edited(&inputs, family.edit_labelled(label));
+        }
+        inputs
+    }
+
+    #[test]
+    fn the_call_answers_alike_on_or_off_and_its_child_is_what_it_is_given() {
+        let family = a_call_declaring_its_child();
+        let mut meaning = Meaning::default();
+        let mut answers = |labels: &[&str]| {
+            let inputs = edited_by(&family, labels);
+            let m = meaning.answer(&inputs, &member("m"));
+            (m, meaning.answer(&inputs, &child_of("m")))
+        };
+        assert_eq!(answers(&[]), (Seen::Int(1), Seen::Int(0)));
+        assert_eq!(answers(&["on := false"]), (Seen::Int(1), Seen::Absent));
+        assert_eq!(answers(&["i := 2"]), (Seen::Int(3), Seen::Int(1)));
+        let off = ["i := 2", "on := false"];
+        assert_eq!(answers(&off), (Seen::Int(2), Seen::Absent));
+    }
+
+    #[test]
+    fn the_solve_s_candidate_follows_k_and_the_probe_logs_one_read_that_depended_and_one_that_did_not()
+     {
+        let family = a_solve_its_solved_part_and_a_probe();
+        let mut meaning = Meaning::default();
+        let mut answers = |labels: &[&str]| {
+            let inputs = edited_by(&family, labels);
+            let [s, t, probe] =
+                ["s", "t", "probe"].map(|name| meaning.answer(&inputs, &member(name)));
+            (s, t, probe)
+        };
+        let solved = |t| Seen::Solution(vec![toy::Part::Int(t)]);
+        let log = |pv, w| Seen::Log(Log(vec![vec![Saw::int(pv, true), Saw::int(w, false)]]));
+        let initial = (solved(1), Seen::Int(1), log(6, -1));
+        assert_eq!(answers(&[]), initial);
+        assert_eq!(answers(&["u := 1"]), initial);
+        let k_is_2 = (solved(2), Seen::Int(2), log(5, -2));
+        assert_eq!(answers(&["k := -2"]), k_is_2);
+    }
+
+    #[test]
+    fn p_and_q_are_a_ring_while_g_is_present_and_r_is_blocked_by_it() {
+        let family = a_ring_that_an_input_opens();
+        let mut meaning = Meaning::default();
+        let mut answers = |labels: &[&str]| {
+            let inputs = edited_by(&family, labels);
+            ["p", "q", "r"].map(|name| meaning.answer(&inputs, &member(name)))
+        };
+        let cycle = Seen::Failure(Failure::Cycle);
+        for ring in [&[][..], &["a := 2"], &["g := 0"]] {
+            let [p, q, r] = answers(ring);
+            assert_eq!([&p, &q], [&cycle, &cycle]);
+            let blocked = matches!(r, Seen::Failure(_)) && r != cycle;
+            assert!(blocked, "{r:?}");
+        }
+        let open = [Seen::Int(0), Seen::Int(1), Seen::Int(0)];
+        assert_eq!(answers(&["g removed"]), open);
+        let open_a_2 = [Seen::Int(0), Seen::Int(2), Seen::Int(0)];
+        assert_eq!(answers(&["g removed", "a := 2"]), open_a_2);
     }
 }

@@ -7,13 +7,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::Path;
+use reify_eval_core::{Failure, Path};
 
 use super::driver::{Driver, Index, Opened, Played, Told};
 use super::family::SnapshotNo;
 use super::meaning::Meaning;
 use super::moves::{Move, On, RequestNo, Step};
+use crate::probe::Log;
 use crate::sequences::design::ModelPath;
+use crate::sequences::seen::Seen;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Count {
@@ -66,10 +68,21 @@ pub enum Count {
     BoundBelowDownstream,
     /// Steps P7c judged whose bound is zero: nothing done is judged there.
     BoundOfNothing,
+    /// Answers that are a probe's log holding a read that depended on its
+    /// view and one that did not.
+    LogWithReadsThatDependedAndDidNot,
+    /// Answers that are a probe's log, told in a step in which no body
+    /// ran.
+    LogToldWithNoBodyRun,
+    /// Two requests on one snapshot told "cycle" at two paths, where the
+    /// one opened first was told it at the path earlier in path order.
+    RingEnteredAtTheEarlierPath,
+    /// The same, where it was told it at the later one.
+    RingEnteredAtTheLaterPath,
 }
 
 impl Count {
-    pub const ALL: [Count; 20] = [
+    pub const ALL: [Count; 24] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -90,6 +103,10 @@ impl Count {
         Count::BoxesNoDemandNeeded,
         Count::BoundBelowDownstream,
         Count::BoundOfNothing,
+        Count::LogWithReadsThatDependedAndDidNot,
+        Count::LogToldWithNoBodyRun,
+        Count::RingEnteredAtTheEarlierPath,
+        Count::RingEnteredAtTheLaterPath,
     ];
 }
 
@@ -122,6 +139,17 @@ impl fmt::Display for Count {
                 "for P7c, a bound below the paths downstream of a changed input"
             }
             Count::BoundOfNothing => "for P7c, a bound of zero",
+            Count::LogWithReadsThatDependedAndDidNot => {
+                "a log told with a read that depended and one that did not"
+            }
+            Count::LogToldWithNoBodyRun => "a log told in a move in which no body ran",
+            Count::RingEnteredAtTheEarlierPath => {
+                "a ring told \"cycle\" to two requests, the first opened told it at the earlier \
+                 path"
+            }
+            Count::RingEnteredAtTheLaterPath => {
+                "a ring told \"cycle\" to two requests, the first opened told it at the later path"
+            }
         })
     }
 }
@@ -264,6 +292,8 @@ pub struct Census {
     /// For each end by the host that left another live request unanswered,
     /// those requests, until one of them is answered.
     ends_waiting: Vec<BTreeSet<RequestNo>>,
+    /// Each request told "cycle", and where, by its snapshot.
+    cycles_told: BTreeMap<SnapshotNo, Vec<(RequestNo, ModelPath)>>,
 }
 
 impl Census {
@@ -288,7 +318,11 @@ impl Census {
         }
         for (at, told) in played.told.iter().enumerate() {
             match told {
-                Told::Answered { request, path, .. } => counting.answered(*request, path),
+                Told::Answered {
+                    request,
+                    path,
+                    seen,
+                } => counting.answered(*request, path, seen),
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
             }
         }
@@ -410,8 +444,8 @@ impl Counting<'_, '_> {
         inheritance.requests.push(opened.request);
     }
 
-    /// Counts the answer told to `request` at `path`.
-    fn answered(&mut self, request: RequestNo, path: &Path) {
+    /// Counts the answer `seen` told to `request` at `path`.
+    fn answered(&mut self, request: RequestNo, path: &Path, seen: &Seen) {
         self.reached.add(Count::AnswersCompared, 1);
         let (played, driver) = (self.played, self.driver);
         let Some(live) = played.live(request) else {
@@ -420,6 +454,11 @@ impl Counting<'_, '_> {
         let Some(model) = driver.family().demanded(live.asks, path) else {
             return;
         };
+        match seen {
+            Seen::Log(log) => self.told_a_log(log),
+            Seen::Failure(Failure::Cycle) => self.told_a_cycle(live.on, request, model),
+            _ => {}
+        }
         let told_on = self.census.told_on.entry(live.on).or_default();
         told_on.insert(model.clone());
         let Some(inheritance) = self.census.inherited.get(&live.on) else {
@@ -434,6 +473,39 @@ impl Counting<'_, '_> {
         let reached = &mut *self.reached;
         reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
         reached.add_if(Count::ToldFromWhatWasInherited, took_over && no_work);
+    }
+
+    /// Counts a probe's `log` told in the step.
+    fn told_a_log(&mut self, log: &Log) {
+        let mut reads = log.0.iter().flatten();
+        let depended = reads.clone().any(|saw| saw.depended);
+        let both = depended && reads.any(|saw| !saw.depended);
+        let played = self.played;
+        let no_body_ran = played.before.body_runs == played.after.body_runs;
+        let reached = &mut *self.reached;
+        reached.add_if(Count::LogWithReadsThatDependedAndDidNot, both);
+        reached.add_if(Count::LogToldWithNoBodyRun, no_body_ran);
+    }
+
+    /// Counts "cycle" told to `request` on `on` at `path`, beside each
+    /// other request on `on` told it at another path.
+    fn told_a_cycle(&mut self, on: SnapshotNo, request: RequestNo, path: &ModelPath) {
+        let told = self.census.cycles_told.entry(on).or_default();
+        for (other, at) in told.iter() {
+            if *other == request || at == path {
+                continue;
+            }
+            let first_at = match *other < request {
+                true => at,
+                false => path,
+            };
+            let earlier = first_at == at.min(path);
+            self.reached
+                .add_if(Count::RingEnteredAtTheEarlierPath, earlier);
+            self.reached
+                .add_if(Count::RingEnteredAtTheLaterPath, !earlier);
+        }
+        told.push((request, path.clone()));
     }
 
     /// Counts the core's end of `request`, the `at`th thing the step
