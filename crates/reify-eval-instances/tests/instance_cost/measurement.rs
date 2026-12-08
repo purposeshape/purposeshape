@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use reify_core::{DefinitionName, PathName};
-use reify_eval_instances::{CoreCounts, DemandError, Host, HostAnswer, MemberKinds, Settings};
+use reify_eval_instances::{
+    CoreCounts, DemandError, Host, HostAnswer, MemberKinds, Settings, StoredResults,
+};
 use reify_eval_source::compile_entry;
 
 use crate::models::{Model, path};
@@ -20,6 +22,7 @@ pub enum Asking {
 
 pub struct Measurement {
     pub counts: CoreCounts,
+    pub stored: StoredResults,
     pub summary: Result<HostAnswer, DemandError>,
 }
 
@@ -42,6 +45,7 @@ pub fn measure(model: Model, n: usize, asking: Asking) -> Measurement {
     let summary = host.answer(&loaded, &path("Asm/summary"));
     Measurement {
         counts: host.counts(),
+        stored: host.stored_results(),
         summary,
     }
 }
