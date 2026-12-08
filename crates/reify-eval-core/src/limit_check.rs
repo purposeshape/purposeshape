@@ -84,7 +84,7 @@ pub(crate) fn changed_by_settings(
 /// is counted whenever a setting changes: the nodes answered in its views
 /// were checked against the settings, which its views read as snapshot
 /// inputs (contract 3.1, 4.4, 6).
-pub(crate) fn comes_out_otherwise(
+fn comes_out_otherwise(
     depth_of: usize,
     entry: &Entry,
     from: &Limits,
