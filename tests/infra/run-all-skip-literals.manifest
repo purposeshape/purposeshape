@@ -54,3 +54,7 @@ test_warm_lane_audit.sh docs/design/merge-verify-lane-dispatch-seam.md docs/prds
 # test_warm_lane_source_integrity.sh: a source citation in a comment (:126);
 # its strace audit opens nothing under crates/.
 test_warm_lane_source_integrity.sh crates/reify-git-env/src/lib.rs
+
+# test_git_rerere_guard.sh: a design-note citation in a header comment (:10);
+# its strace audit opens nothing under docs/.
+test_git_rerere_guard.sh docs/notes/git-rerere-shared-worktree-hazard.md

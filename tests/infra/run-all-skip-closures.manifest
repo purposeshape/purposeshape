@@ -110,19 +110,37 @@
 # row meets the guard before the merge gate.
 
 # --- audited rows (the infra template + extras; task 9780) ---------------------
+test_agent_cache_redirect.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
+test_git_rerere_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
 test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist
+test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_no_bare_holder_sleep_grace.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_refresh_warm_base.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
+test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-expr/src/sanitize.rs crates/reify-stdlib/src/helpers.rs tests/sync_comments_test.sh gui/sidecar/build-sidecar.sh
 test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_warm_lane_degenerate_ref.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 
 # --- AUDITED-NO-ROW (audited; an E1-E4 input, see the rubric above) ----------
+# AUDITED-NO-ROW test_agent_cargo_shim.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_agent_cargo_shim.sh:26)
+# AUDITED-NO-ROW test_canon_run_units.sh E2 executes the host /usr/bin/setpriv (util-linux) through canon_cache's spawn wrapper (scripts/canon_cache.py:345)
+# AUDITED-NO-ROW test_cpu_admit.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_cpu_admit.sh:39)
+# AUDITED-NO-ROW test_lib_task_citation.sh E3 its E7 sweep `find scripts hooks -type f` also reads ignored lane files such as __pycache__/*.pyc (test_lib_task_citation.sh:340)
+# AUDITED-NO-ROW test_nextest_absent_lib.sh E2 runs the host cargo and probes host cargo-nextest presence (test_nextest_absent_lib.sh:207)
+# AUDITED-NO-ROW test_occt_flock_gate.sh E2 runs the real verify.sh --print-plan (test_occt_flock_gate.sh:150), whose planner executes the host `cargo nextest --version` and branches on it (scripts/reify_verify/environment.py:252)
+# AUDITED-NO-ROW test_portable_timeout.sh E2 runs a host-wide `ps -A -o pid,args` (test_portable_timeout.sh:317)
 # AUDITED-NO-ROW test_proc_reaper.sh E2 drives the host-wide orphan sweep: a real `ps` over every process plus foreign /proc/<pid>/exe reads (scripts/lib_proc_reaper.sh:187)
 # AUDITED-NO-ROW test_pycache_gitignored.sh E4 `git ls-files '*.pyc' '*/__pycache__/*'` sweeps the whole index (test_pycache_gitignored.sh:30)
+# AUDITED-NO-ROW test_run_all.sh E2 runs the real verify.sh --print-plan (test_run_all.sh:194), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py:252)
+# AUDITED-NO-ROW test_run_all_ambient_isolation.sh E2 runs the real verify.sh --print-plan (test_run_all_ambient_isolation.sh:185), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py:252)
+# AUDITED-NO-ROW test_run_all_member_lifetime.sh E2 scans every process's /proc/<pid>/cmdline (test_run_all_member_lifetime.py:100)
+# AUDITED-NO-ROW test_slot_timeout_marker.sh E2 runs test_test_run_semaphore.sh (test_slot_timeout_marker.sh:783), whose HG-2 contends the REAL host-global test semaphore (test_slot_timeout_marker.sh:799)
+# AUDITED-NO-ROW test_task_branch_contamination_sweep.sh E2 executes the host sqlite3 CLI (test_task_branch_contamination_sweep.sh:179)
 # AUDITED-NO-ROW test_thin_warm_lane.sh E2 branches on a reflink-capability probe of REIFY_WARM_LANE_MOUNT (test_thin_warm_lane.sh:478); thin's live_ref_present walks every process's /proc (scripts/thin-warm-lane.sh:447)
 # AUDITED-NO-ROW test_warm_lane_gc.sh E2 gc's live_ref_present walks every live process's /proc cwd, fd and maps (scripts/warm-lane-gc.sh:640)
 # AUDITED-NO-ROW test_warm_lane_gc_sweep.sh E2 the sweep's live_referenced_paths walks every live process's /proc (scripts/warm-lane-gc-sweep.sh:217)
