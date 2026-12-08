@@ -61,7 +61,7 @@ pub use member_table::{
 pub use objective::Sense;
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
-pub use table_reads::{Names, Readable, TableReads, UnlistedUnknown};
+pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;
 pub use unit_id::UnitId;

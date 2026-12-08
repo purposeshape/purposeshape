@@ -281,7 +281,7 @@ fn each_instance_a_table_writes_records_what_its_arguments_and_braces_constraint
     let output = clean(
         "structure def P { param x : Length = 1mm }\n\
          structure def A {\n    param t : Length = 1mm\n    param u : Length = 2mm\n    \
-         sub a : P(x: t)\n    sub b : P { x = self.u * 2   constraint x >= 1mm   \
+         sub a = P(x: t)\n    sub b : P { x = self.u * 2   constraint x >= 1mm   \
          constraint self.t >= 1mm   constraint 1mm >= 0mm }\n    sub ks : Keyed<P> {\n        \
          \"k\" => { x = self.t }\n    }\n}\n",
     );
@@ -289,16 +289,27 @@ fn each_instance_a_table_writes_records_what_its_arguments_and_braces_constraint
     let written = &a.members.reads().written;
     let instances: Vec<(&str, Option<&str>)> = written
         .iter()
-        .map(|instance| (instance.sub.as_str(), instance.key.as_ref().map(PathKey::as_str)))
+        .map(|instance| {
+            (
+                instance.sub.as_str(),
+                instance.key.as_ref().map(PathKey::as_str),
+            )
+        })
         .collect();
     assert_eq!(instances, [("a", None), ("b", None), ("ks", Some("k"))]);
 
     let x = &argument(&written[0], "x").read;
-    assert!(reads_cell(x, "t") && !reads_cell(x, "u"), "`a`'s x is given `t`: {x:?}");
+    assert!(
+        reads_cell(x, "t") && !reads_cell(x, "u"),
+        "`a`'s x is given `t`: {x:?}"
+    );
     assert!(written[0].braces_constraints.is_empty());
 
     let x = &argument(&written[1], "x").read;
-    assert!(reads_cell(x, "u") && !reads_cell(x, "t"), "`b`'s x is given `u * 2`: {x:?}");
+    assert!(
+        reads_cell(x, "u") && !reads_cell(x, "t"),
+        "`b`'s x is given `u * 2`: {x:?}"
+    );
     let [sub_x, writer_t, none] = written[1].braces_constraints.as_slice() else {
         panic!("`b`'s braces write three constraints: {:?}", written[1]);
     };
@@ -316,7 +327,10 @@ fn each_instance_a_table_writes_records_what_its_arguments_and_braces_constraint
     );
 
     let x = &argument(&written[2], "x").read;
-    assert!(reads_cell(x, "t") && !reads_cell(x, "u"), "the entry's x is given `t`: {x:?}");
+    assert!(
+        reads_cell(x, "t") && !reads_cell(x, "u"),
+        "the entry's x is given `t`: {x:?}"
+    );
 
     let braces_reads = braces(a, "b").reads();
     assert!(braces_reads.written.is_empty() && braces_reads.making.is_empty());
@@ -332,15 +346,21 @@ fn what_the_units_that_may_make_instances_read_is_recorded_beside_the_constraint
          structure def M {\n    param t : Length = 1mm\n    param u : Length = 2mm\n    \
          param v : Length = 3mm\n    param w : Length = 4mm\n    param z : Length = 5mm\n    \
          param s : Length = 6mm\n    let c = P(x: t)\n    let y = u * 2\n    \
-         constraint P(x: v).x >= 1mm\n    sub q : Q(p: P(x: w))\n    \
+         constraint P(x: v).x >= 1mm\n    sub q = Q(p: P(x: w))\n    \
          sub r : Q { p = P(x: self.z) }\n    sub e : P { let made = P(x: self.s) }\n}\n",
     );
     let m = definition(&output, "M");
     let making = &m.members.reads().making;
     for made in ["t", "w", "z", "s"] {
-        assert!(reads_cell(making, made), "an instance made from `{made}`: {making:?}");
+        assert!(
+            reads_cell(making, made),
+            "an instance made from `{made}`: {making:?}"
+        );
     }
-    assert!(!reads_cell(making, "u"), "`u * 2` makes no instance: {making:?}");
+    assert!(
+        !reads_cell(making, "u"),
+        "`u * 2` makes no instance: {making:?}"
+    );
     assert!(
         !reads_cell(making, "v"),
         "the instance a constraint makes is counted with the constraint: {making:?}"
