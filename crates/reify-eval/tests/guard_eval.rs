@@ -16,7 +16,7 @@ use reify_test_support::builders::{and, binop, ge, gt, literal, value_ref, value
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
     CompiledModuleBuilder, MockConstraintSolver, SequencedMockConstraintSolver,
-    TopologyTemplateBuilder, mm, parse_and_compile, wave2_flip_fixture,
+    TopologyTemplateBuilder, eval_source, make_engine, mm, parse_and_compile, wave2_flip_fixture,
 };
 
 use reify_compiler::{
@@ -4224,19 +4224,6 @@ fn assert_length_mm(values: &ValueMap, id: &ValueCellId, mm: f64) {
     }
 }
 
-fn solver_free_engine() -> Engine {
-    Engine::new(
-        reify_eval::SolverPosture::SolverFree,
-        Box::new(MockConstraintChecker::new()),
-        None,
-    )
-}
-
-fn eval_source(source: &str) -> ValueMap {
-    let module = parse_and_compile(source);
-    solver_free_engine().eval(&module).values
-}
-
 fn nested_then_else_source(on: &str, c: bool) -> String {
     format!(
         "structure def S {{
@@ -4260,7 +4247,7 @@ fn s(member: &str) -> ValueCellId {
 #[test]
 fn nested_else_inactive_when_outer_guard_false() {
     for c in [false, true] {
-        let values = eval_source(&nested_then_else_source("false", c));
+        let values = eval_source(&nested_then_else_source("false", c)).values;
         assert_inactive(&values, &s("gg"));
         assert_inactive(&values, &s("ge"));
     }
@@ -4268,11 +4255,11 @@ fn nested_else_inactive_when_outer_guard_false() {
 
 #[test]
 fn nested_branches_follow_inner_guard_when_outer_guard_true() {
-    let values = eval_source(&nested_then_else_source("true", false));
+    let values = eval_source(&nested_then_else_source("true", false)).values;
     assert_length_mm(&values, &s("ge"), 9.0);
     assert_inactive(&values, &s("gg"));
 
-    let values = eval_source(&nested_then_else_source("true", true));
+    let values = eval_source(&nested_then_else_source("true", true)).values;
     assert_length_mm(&values, &s("gg"), 7.0);
     assert_inactive(&values, &s("ge"));
 }
@@ -4294,9 +4281,9 @@ fn group_nested_in_else_branch_follows_else_polarity() {
 }}"
         )
     };
-    assert_inactive(&eval_source(&source(true, true)), &s("z"));
-    assert_length_mm(&eval_source(&source(false, true)), &s("z"), 5.0);
-    assert_inactive(&eval_source(&source(false, false)), &s("z"));
+    assert_inactive(&eval_source(&source(true, true)).values, &s("z"));
+    assert_length_mm(&eval_source(&source(false, true)).values, &s("z"), 5.0);
+    assert_inactive(&eval_source(&source(false, false)).values, &s("z"));
 }
 
 #[test]
@@ -4317,10 +4304,10 @@ fn one_name_in_both_nested_branches_follows_composed_guard() {
         )
     };
     for c in [false, true] {
-        assert_inactive(&eval_source(&source(false, c)), &s("k"));
+        assert_inactive(&eval_source(&source(false, c)).values, &s("k"));
     }
-    assert_length_mm(&eval_source(&source(true, true)), &s("k"), 1.0);
-    assert_length_mm(&eval_source(&source(true, false)), &s("k"), 2.0);
+    assert_length_mm(&eval_source(&source(true, true)).values, &s("k"), 1.0);
+    assert_length_mm(&eval_source(&source(true, false)).values, &s("k"), 2.0);
 }
 
 #[test]
@@ -4343,14 +4330,18 @@ fn three_level_nesting_composes_transitively() {
 }}"
         )
     };
-    assert_inactive(&eval_source(&source(false, true, false)), &s("y"));
-    assert_length_mm(&eval_source(&source(true, true, false)), &s("y"), 2.0);
-    assert_inactive(&eval_source(&source(true, false, false)), &s("y"));
+    assert_inactive(&eval_source(&source(false, true, false)).values, &s("y"));
+    assert_length_mm(
+        &eval_source(&source(true, true, false)).values,
+        &s("y"),
+        2.0,
+    );
+    assert_inactive(&eval_source(&source(true, false, false)).values, &s("y"));
 }
 
 #[test]
 fn nested_else_inactive_when_outer_guard_undefined() {
-    let values = eval_source(&nested_then_else_source("undef", false));
+    let values = eval_source(&nested_then_else_source("undef", false)).values;
     assert_inactive(&values, &s("ge"));
     assert_inactive(&values, &s("gg"));
 }
@@ -4389,7 +4380,7 @@ fn nested_else_constraint_inactive_when_outer_guard_false() {
         let constraint_id = groups_with_else_constraint[0].else_constraints[0]
             .id
             .clone();
-        solver_free_engine()
+        make_engine()
             .check(&module)
             .constraint_results
             .iter()
@@ -4408,7 +4399,7 @@ fn nested_else_constraint_inactive_when_outer_guard_false() {
 #[test]
 fn edit_param_outer_guard_flip_deactivates_and_reactivates_nested_else() {
     let module = parse_and_compile(&nested_then_else_source("true", false));
-    let mut engine = solver_free_engine();
+    let mut engine = make_engine();
     assert_length_mm(&engine.eval(&module).values, &s("ge"), 9.0);
 
     let off = engine
@@ -4443,7 +4434,7 @@ fn else_if_chain_source(a: bool, b: bool) -> String {
 #[test]
 fn else_if_chain_takes_nested_arm_when_outer_guard_false() {
     for (b, mm) in [(true, 2.0), (false, 3.0)] {
-        let values = eval_source(&else_if_chain_source(false, b));
+        let values = eval_source(&else_if_chain_source(false, b)).values;
         assert_length_mm(&values, &s("k"), mm);
     }
 }
@@ -4452,7 +4443,7 @@ fn else_if_chain_takes_nested_arm_when_outer_guard_false() {
 #[ignore = "blocked on #11428 — cross-group one-name overwrite in the old engine"]
 fn else_if_chain_takes_first_arm_when_outer_guard_true() {
     for b in [true, false] {
-        let values = eval_source(&else_if_chain_source(true, b));
+        let values = eval_source(&else_if_chain_source(true, b)).values;
         assert_length_mm(&values, &s("k"), 1.0);
     }
 }
