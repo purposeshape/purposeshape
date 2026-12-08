@@ -185,14 +185,7 @@ impl Executor {
             None => self.indexes.open(snapshot),
         }
         let request = self.requests.open(snapshot.id(), budget);
-        let paths = &mut self.paths;
-        let demanded: Vec<_> = demand
-            .into_paths()
-            .map(|path| NodeKey {
-                state,
-                path: paths.intern(&path),
-            })
-            .collect();
+        let demanded = self.node_keys(state, demand);
         for key in &demanded {
             if self.requests.demand(request.id(), *key) {
                 self.indexes.keep_demand(*key, &self.paths);
@@ -212,6 +205,18 @@ impl Executor {
             self.demand(request.id(), key);
         }
         request
+    }
+
+    /// The node at each path `demand` names, in `state`.
+    fn node_keys(&mut self, state: StateId, demand: Demand) -> Vec<NodeKey> {
+        let paths = &mut self.paths;
+        demand
+            .into_paths()
+            .map(|path| NodeKey {
+                state,
+                path: paths.intern(&path),
+            })
+            .collect()
     }
 
     /// What `snapshot`, which has no index yet, inherits from: the snapshot
@@ -242,8 +247,39 @@ impl Executor {
         self.prune();
     }
 
-    /// Takes the keeper an ended request's demand was from each node it
-    /// demanded (contract 4.4).
+    /// Replaces what `request` demands with `demand` (contract 2.4). Each
+    /// node newly demanded gains a keeper before each node no longer
+    /// demanded loses the keeper the request's demand was, so what both
+    /// demands keep stays kept throughout, and what only the dropped nodes
+    /// kept is no longer inherited by a later snapshot (contract 4.4, sixth
+    /// bullet). Each node newly demanded is then told or wanted as
+    /// `evaluate` does; one still demanded is not told again. Last, the
+    /// work no live request still waits on is dropped, as `end` drops it
+    /// (contract 4.1). A request the core has ended is left as it is.
+    pub fn replace_demand(&mut self, request: &Request, demand: Demand) {
+        self.core.refuse_foreign(request.id().core, "a request");
+        let id = request.id();
+        let Some(snapshot) = self.requests.snapshot_of(id) else {
+            return;
+        };
+        let demanded = self.node_keys(StateId::of(snapshot), demand);
+        let replaced = self
+            .requests
+            .replace_demand(id, demanded.into_iter().collect())
+            .expect("the request is live");
+        for key in &replaced.added {
+            self.indexes.keep_demand(*key, &self.paths);
+        }
+        self.release(replaced.dropped);
+        for key in replaced.added {
+            self.demand(id, key);
+        }
+        self.drop_unwanted_work();
+        self.prune();
+    }
+
+    /// Takes the keeper a request's demand was from each node in
+    /// `demanded`, which it no longer demands (contract 4.4).
     fn release(&mut self, demanded: BTreeSet<NodeKey>) {
         for key in demanded {
             let removed = self.indexes.release_keeper(key, &self.paths);

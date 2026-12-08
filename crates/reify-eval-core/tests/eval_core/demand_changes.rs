@@ -158,8 +158,9 @@ enum R0Demand {
 }
 
 /// Model A: r0 on S0 demands {x, y}, answered, then `r0_demand`; S1 =
-/// S0.edit(u := 2), whose first request demands x. The answer at y told to
-/// a second request on S1, and how many paths answering it resolved.
+/// S0.edit(u := 2), whose first request demands {x, y}: of what r0 keeps
+/// on S0, S1 takes what that demand keeps. The answer at y told to it, and
+/// how many paths answering it resolved.
 fn y_on_an_inheriting_snapshot(r0_demand: R0Demand) -> (Vec<i64>, u64, Vec<Event>) {
     let mut core = toy::with_scope().debug_mode().build();
     let s0 = core.snapshot(model_a());
@@ -169,13 +170,12 @@ fn y_on_an_inheriting_snapshot(r0_demand: R0Demand) -> (Vec<i64>, u64, Vec<Event
         core.run();
     }
     let s1 = edited(&s0, [toy::named("u", 2_i64)]);
-    let r1 = evaluate_live(&mut core, &s1, &[&x()]);
     let before = core.counters().paths_resolved();
-    let r2 = evaluate_live(&mut core, &s1, &[&y()]);
+    let r1 = evaluate_live(&mut core, &s1, &[&x(), &y()]);
     let resolved = core.counters().paths_resolved() - before;
     events.extend(core.take_events());
-    let told = told_i64(&events, &r2, &[y()]);
-    for request in [r0, r1, r2] {
+    let told = told_i64(&events, &r1, &[y()]);
+    for request in [r0, r1] {
         core.end(request);
     }
     (told, resolved, events)
