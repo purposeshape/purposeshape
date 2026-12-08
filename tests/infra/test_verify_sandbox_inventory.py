@@ -7,14 +7,16 @@ copy_list_preflight_lib.sh's copy_verify_sandbox, and the inventory it copies
 
 - TestInventory: the inventory names verify.sh, its derived source closure
   and the declared data files; copy_verify_sandbox copies exactly that set,
-  reds naming any path its checkout lacks, and picks up a newly sourced lib
-  with no list edit. Cases that vary the checkout relocate a copy of the lib
-  into a synthetic tree, because the lib copies from the checkout it lives in.
+  reds naming any path its checkout lacks without copying anything, refuses
+  an empty <dest>, and picks up a newly sourced lib with no list edit. Cases
+  that vary the checkout relocate a copy of the lib into a synthetic tree,
+  because the lib copies from the checkout it lives in.
 - TestPlanParity (B4): a sandbox renders a `--scope all` plan byte-identical
   to the checkout's own.
 - TestBuildersWired: every suite in SANDBOX_BUILDER_SUITES lays down its
-  sandbox through copy_verify_sandbox, proven by a phantom closure member
-  (REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM) that reds the suite by name.
+  sandbox through copy_verify_sandbox, proven by a phantom inventory path
+  (REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM) that copy_verify_sandbox alone
+  reports, red by name.
 
 The lib is reached only through its public functions, as `bash -c` children.
 Every child runs under hermetic_env() with the sandbox knobs below removed.
@@ -39,7 +41,7 @@ LIB_REL = Path("tests/infra/copy_list_preflight_lib.sh")
 REPO_LIB = REPO_ROOT / LIB_REL
 
 # A child must not inherit a knob that changes a plan's crate set or plants a
-# phantom closure member.
+# phantom inventory path.
 SANDBOX_KNOBS = ("REIFY_AFFECTED_CRATES_OVERRIDE", "REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM")
 
 DECLARED_DATA = frozenset(
@@ -83,7 +85,7 @@ SANDBOX_BUILDER_SUITES = (
     "tests/infra/test_verify_gui_feature_test_pass.sh",
 )
 PHANTOM_LIB = "__never_copied__.sh"
-DRIFT_SIGNATURE = f"copy-list drift: missing {PHANTOM_LIB}"
+PHANTOM_SIGNATURE = f"copy_verify_sandbox: missing inventory file scripts/{PHANTOM_LIB}"
 OUTPUT_TAIL_LINES = 30
 
 PROBE_LIB = "zzz_sandbox_probe.sh"
@@ -189,13 +191,22 @@ class TestInventory(SandboxTestCase):
         verify = dest / "scripts" / "verify.sh"
         self.assertTrue(verify.stat().st_mode & 0o111, "scripts/verify.sh is not executable")
 
-    def test_each_missing_inventory_path_reds_by_name(self):
+    def test_each_missing_inventory_path_reds_by_name_before_copying(self):
         for rel in self.repo_inventory:
             with self.subTest(path=rel):
                 root = self.synthetic_root(omit=rel)
-                proc = self.copy_sandbox(root / LIB_REL, self.make_tmpdir() / "sandbox")
+                dest = self.make_tmpdir() / "sandbox"
+                proc = self.copy_sandbox(root / LIB_REL, dest)
                 self.assertNotEqual(proc.returncode, 0, describe(proc))
                 self.assertIn(rel, proc.stderr, describe(proc))
+                self.assertFalse(dest.exists(), f"a partial sandbox was copied\n{describe(proc)}")
+
+    def test_empty_dest_is_a_usage_error(self):
+        for args in ((), ("",)):
+            with self.subTest(args=args):
+                proc = call_lib(REPO_LIB, "copy_verify_sandbox", *args, cwd=self.make_tmpdir())
+                self.assertEqual(proc.returncode, 2, describe(proc))
+                self.assertIn("copy_verify_sandbox: usage:", proc.stderr, describe(proc))
 
     def test_newly_sourced_lib_is_copied_without_a_list_edit(self):
         root = self.synthetic_root()
@@ -235,11 +246,12 @@ class TestPlanParity(SandboxTestCase):
 
 
 class TestBuildersWired(unittest.TestCase):
-    """A phantom closure member reds every builder by name.
+    """A phantom inventory path reds every builder by name.
 
-    Exit-code-only is a weak proxy: an unrelated failure would also exit
-    non-zero, so the drift signature ties the red to the closure assert. An
-    unwired suite runs to completion and exits 0, failing the rc check.
+    Only copy_verify_sandbox prints PHANTOM_SIGNATURE, so a suite that copies
+    its sandbox by hand cannot print it, whatever else it calls. Exit-code-only
+    is a weak proxy: an unrelated failure would also exit non-zero. An unwired
+    suite runs to completion and exits 0, failing the rc check.
     """
 
     def test_each_builder_builds_through_copy_verify_sandbox(self):
@@ -263,10 +275,10 @@ class TestBuildersWired(unittest.TestCase):
                     f"its sandbox through copy_verify_sandbox\n{tail}",
                 )
                 self.assertIn(
-                    DRIFT_SIGNATURE,
+                    PHANTOM_SIGNATURE,
                     proc.stdout,
                     f"{suite} exited {proc.returncode} but never printed "
-                    f"'{DRIFT_SIGNATURE}': the red did not come from the closure assert\n{tail}",
+                    f"'{PHANTOM_SIGNATURE}': the red did not come from copy_verify_sandbox\n{tail}",
                 )
 
 

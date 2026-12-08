@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Infrastructure test for task 5154.
 #
-# Hermetic unit test for the shared transitive-closure copy-list preflight
-# helpers (derive_source_closure, assert_source_closure_copied) in
-# tests/infra/copy_list_preflight_lib.sh. The sandbox builder and the proof
-# that every sandbox builder consults it live in
-# test_verify_sandbox_inventory.py.
+# Hermetic unit test for the transitive source-closure walk
+# (derive_source_closure) in tests/infra/copy_list_preflight_lib.sh. The
+# sandbox builder that copies the closure, and the proof that every sandbox
+# builder goes through it, live in test_verify_sandbox_inventory.py.
 #
 # Two halves:
-#   1. SYNTHETIC closure/drift grammar coverage — a throwaway "srepo/scripts"
+#   1. SYNTHETIC closure grammar coverage — a throwaway "srepo/scripts"
 #      tree exercises every source-line idiom the real scripts/ tree uses
 #      (direct $SCRIPT_DIR/, nested-quote $(dirname BASH_SOURCE)/, a bare
 #      $VAR_DIR/ idiom), the false-match decoys task 4525 already guards
@@ -37,7 +36,7 @@ _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
 trap cleanup EXIT
 
-echo "=== copy_list_preflight_lib.sh: transitive closure + drift-detection ==="
+echo "=== copy_list_preflight_lib.sh: transitive source closure ==="
 
 # ---------------------------------------------------------------------------
 # Checker helpers (predicates run directly by assert(); exit code is the
@@ -74,40 +73,6 @@ closure_terminates() {
     local dir="$1" entry="$2"
     timeout 10 bash -c 'source "$1"; derive_source_closure "$2" "$3" >/dev/null' \
         _ "$SCRIPT_DIR/copy_list_preflight_lib.sh" "$dir" "$entry"
-}
-
-# drift_detected REPO_SCRIPTS FIXTURE_SCRIPTS ENTRY NEEDLE... — true iff
-# assert_source_closure_copied returns non-zero AND its stderr names every
-# NEEDLE (as well as the "copy-list drift: missing" phrase).
-drift_detected() {
-    local repo_dir="$1" fixture_dir="$2" entry="$3"
-    shift 3
-    local out rc needle
-    out="$(assert_source_closure_copied "$repo_dir" "$fixture_dir" "$entry" 2>&1)"
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo "expected non-zero return; got 0. output:"
-        printf '%s\n' "$out"
-        return 1
-    fi
-    case "$out" in
-        *"copy-list drift: missing"*) ;;
-        *)
-            echo "missing 'copy-list drift: missing' phrase. output:"
-            printf '%s\n' "$out"
-            return 1
-            ;;
-    esac
-    for needle in "$@"; do
-        case "$out" in
-            *"$needle"*) ;;
-            *)
-                echo "missing expected needle '$needle'. output:"
-                printf '%s\n' "$out"
-                return 1
-                ;;
-        esac
-    done
 }
 
 # ---------------------------------------------------------------------------
@@ -175,26 +140,6 @@ cat > "$SREPO/scripts/libe.sh" <<'LIBE_EOF'
 # libc.sh; must NOT appear in the derived closure (documented limitation).
 LIBE_EOF
 
-# Partial fixture: only liba.sh + libb.sh copied — simulates copy-list drift
-# (libc.sh and libd.sh missing).
-FIXTURE_PARTIAL="$(mktemp -d)"
-_TMPDIRS+=("$FIXTURE_PARTIAL")
-mkdir -p "$FIXTURE_PARTIAL/scripts"
-cp "$SREPO/scripts/verify.sh" "$FIXTURE_PARTIAL/scripts/verify.sh"
-cp "$SREPO/scripts/liba.sh" "$FIXTURE_PARTIAL/scripts/liba.sh"
-cp "$SREPO/scripts/libb.sh" "$FIXTURE_PARTIAL/scripts/libb.sh"
-
-# Full fixture: every real closure member copied (libe.sh intentionally
-# excluded — it is never part of the closure, so it must not be required).
-FIXTURE_FULL="$(mktemp -d)"
-_TMPDIRS+=("$FIXTURE_FULL")
-mkdir -p "$FIXTURE_FULL/scripts"
-cp "$SREPO/scripts/verify.sh" "$FIXTURE_FULL/scripts/verify.sh"
-cp "$SREPO/scripts/liba.sh" "$FIXTURE_FULL/scripts/liba.sh"
-cp "$SREPO/scripts/libb.sh" "$FIXTURE_FULL/scripts/libb.sh"
-cp "$SREPO/scripts/libc.sh" "$FIXTURE_FULL/scripts/libc.sh"
-cp "$SREPO/scripts/libd.sh" "$FIXTURE_FULL/scripts/libd.sh"
-
 echo ""
 echo "--- derive_source_closure: synthetic grammar coverage ---"
 assert "closure(verify.sh) == exactly {liba,libb,libc,libd}.sh" \
@@ -209,13 +154,6 @@ assert "closure excludes libe.sh (pure-variable indirection, documented limitati
     closure_lacks "$SREPO/scripts" verify.sh libe.sh
 assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
     closure_terminates "$SREPO/scripts" verify.sh
-
-echo ""
-echo "--- assert_source_closure_copied: drift detection ---"
-assert "drift: only {liba,libb} copied -> non-zero, names libc.sh AND libd.sh" \
-    drift_detected "$SREPO/scripts" "$FIXTURE_PARTIAL/scripts" verify.sh libc.sh libd.sh
-assert "no drift: full closure {liba,libb,libc,libd} copied -> zero" \
-    assert_source_closure_copied "$SREPO/scripts" "$FIXTURE_FULL/scripts" verify.sh
 
 echo ""
 echo "--- derive_source_closure: REAL closure non-vacuity (live \$REPO_ROOT/scripts) ---"
