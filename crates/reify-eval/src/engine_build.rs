@@ -10848,6 +10848,12 @@ impl Engine {
                 continue;
             }
 
+            let Some(cache_key) = self.eval_state.as_mut().and_then(|state| {
+                rekey_for_dispatch(&mut state.snapshot.graph, &cand.c_id, &arg_values)
+            }) else {
+                continue;
+            };
+
             // No BRep tessellation needed (this is a field-consuming node, not
             // geometry-consuming): pass empty realization handles.
             let cancel = crate::graph::CancellationHandle::new();
@@ -10860,7 +10866,7 @@ impl Engine {
                 &reify_ir::Value::Undef, // options
                 &cancel,
                 version_id,
-                reify_core::ContentHash(0),
+                cache_key,
             ) {
                 Ok((result, diags, _)) => {
                     diagnostics.extend(diags);

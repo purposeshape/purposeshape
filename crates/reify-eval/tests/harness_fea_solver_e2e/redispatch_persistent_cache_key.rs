@@ -75,6 +75,23 @@ fn displacement_bits(engine: &reify_eval::Engine, structure: &str) -> Vec<u64> {
     }
 }
 
+/// The number of persisted entries (`.bin` files) anywhere under `dir`.
+fn count_bin_entries(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                count_bin_entries(&path)
+            } else {
+                usize::from(path.extension().is_some_and(|ext| ext == "bin"))
+            }
+        })
+        .sum()
+}
+
 /// Build the module in a fresh engine on `cache`, returning the engine and
 /// each structure's displacement bits.
 fn build_session(cache: &std::path::Path) -> (reify_eval::Engine, [Vec<u64>; 2]) {
@@ -95,12 +112,19 @@ fn as_printed_redispatch_persistent_key_is_per_solve() {
     }
     let cache = tempfile::TempDir::new().unwrap();
 
-    let (first_engine, [light, heavy]) = build_session(cache.path());
+    let (_first_engine, [light, heavy]) = build_session(cache.path());
     assert_ne!(
         light, heavy,
         "a 1000 N and a 2000 N solve must not be served one shared entry"
     );
-    assert_eq!(first_engine.persistent_hit_count(), 0);
+    // Not `persistent_hit_count() == 0`: the as-printed pass runs once per
+    // realized template, so the first structure's solve is dispatched again,
+    // with identical args, and is correctly served its own entry.
+    assert_eq!(
+        count_bin_entries(cache.path()),
+        2,
+        "each as-printed solve must persist under its own key"
+    );
 
     let (second_engine, [light_again, heavy_again]) = build_session(cache.path());
     assert_eq!(light_again, light, "PrintedLight must replay bit for bit");
