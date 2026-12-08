@@ -7,9 +7,8 @@
 use reify_core::DiagnosticCode;
 use reify_ir::{GeometryHandleId, GeometryQuery, QueryCapability};
 
-/// Pin the §5.4 capability-kind mapping for every currently-existing
-/// `GeometryQuery` variant (23 variants as of `GeometryQuery` in
-/// `crates/reify-ir/src/geometry/query.rs`).
+/// Pin the §5.4 capability-kind mapping for the `GeometryQuery` variants
+/// that existed when this test was written (23 of them).
 ///
 /// `EdgeLength` is the only extant BRepOnly variant per PRD §5.4; all others
 /// are `BRepAndMesh`. When KGQ-μ/KGQ-ν add CurveCurvatureAt/SurfaceCurvatureAt/
@@ -17,7 +16,8 @@ use reify_ir::{GeometryHandleId, GeometryQuery, QueryCapability};
 /// `GeometryQuery::capability_kind()` — the exhaustive match enforces this.
 ///
 /// NOTE: The authoritative exhaustiveness guard is the `match self` in
-/// `GeometryQuery::capability_kind()` (geometry.rs), which has no `_` wildcard.
+/// `GeometryQuery::capability_kind()` (`crates/reify-ir/src/geometry/query.rs`),
+/// which has no `_` wildcard.
 /// This hand-list pins the §5.4 default classification at one point in time;
 /// the real compile-time guard against misclassification is that match.  If a
 /// future contributor adds a BRepAndMesh variant and forgets to update this list

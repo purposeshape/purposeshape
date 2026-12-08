@@ -1,5 +1,4 @@
 use super::*;
-use crate::geometry::GeometryQuery;
 
 #[test]
 fn b_rep_kind_face_and_edge_variants_exist() {
@@ -24,33 +23,6 @@ fn b_rep_kind_face_and_edge_variants_exist() {
     assert_ne!(BRepKind::Face, BRepKind::Shell);
     assert_ne!(BRepKind::Edge, BRepKind::Solid);
     assert_ne!(BRepKind::Face, BRepKind::Compound);
-
-    // Construct and pattern-match the new GeometryQuery::EdgeLength variant.
-    let edge_len = GeometryQuery::EdgeLength(GeometryHandleId(7));
-    match &edge_len {
-        GeometryQuery::EdgeLength(id) => {
-            assert_eq!(*id, GeometryHandleId(7));
-        }
-        _ => panic!("expected EdgeLength variant"),
-    }
-
-    // Construct and pattern-match GeometryQuery::EdgeTangent.
-    let edge_tan = GeometryQuery::EdgeTangent(GeometryHandleId(11));
-    match &edge_tan {
-        GeometryQuery::EdgeTangent(id) => {
-            assert_eq!(*id, GeometryHandleId(11));
-        }
-        _ => panic!("expected EdgeTangent variant"),
-    }
-
-    // Construct and pattern-match GeometryQuery::FaceNormal.
-    let face_norm = GeometryQuery::FaceNormal(GeometryHandleId(13));
-    match &face_norm {
-        GeometryQuery::FaceNormal(id) => {
-            assert_eq!(*id, GeometryHandleId(13));
-        }
-        _ => panic!("expected FaceNormal variant"),
-    }
 }
 
 #[test]
