@@ -470,13 +470,3 @@ fn real_occt_box_surface() -> reify_ir::Mesh {
     surface.mesh.clone()
 }
 
-/// `cfg(not(has_gmsh))`: skip-stub. Without the gmsh adapter the realization
-/// edge cannot produce a boundary; the gated tests above are compiled out.
-#[cfg(not(has_gmsh))]
-#[test]
-fn fea_face_selector_bc_skipped_without_gmsh() {
-    eprintln!(
-        "skipping FEA face-selector BC realization tests: has_gmsh cfg not set \
-         (stub-mode build)"
-    );
-}

@@ -11,8 +11,7 @@
 //! 2. **Error-path** (`imported_field_with_bad_path_returns_undef_and_emits_field_import_failed`) —
 //!    eval with a nonexistent file path; asserts `lambda == Value::Undef` AND a
 //!    runtime `DiagnosticCode::FieldImportFailed` error in `EvalResult.diagnostics`.
-//!    cfg-independent (the stub `read_vdb_file` returns `Err(FfiNotImplemented)`;
-//!    the real body returns `Err(FileReadError)`; both surface as `FieldImportFailed`).
+//!    (`read_vdb_file` returns `Err(FileReadError)`, which surfaces as `FieldImportFailed`).
 //!
 //! 3. **Success e2e** (`imported_field_e2e_vdb_cube_sdf`) — generates a cube
 //!    SDF fixture at test-time via `OpenVdbKernel`, compiles an embedded `.ri`
@@ -21,7 +20,7 @@
 //!    - (G2#2) `lambda` is `Value::SampledField` (not Undef);
 //!    - (G2#3) SDF sign probe: inside face → sample < 0, outside → sample > 0;
 //!    - (G2#4) exact cross-validation against direct `read_vdb_file` + `sample_at_point`.
-//!      Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+//!      Guarded: `cfg(has_openvdb)`.
 //!
 //! 4. **Cache hash records and updates** (`imported_field_cache_hash_records_and_updates_on_content_change`)
 //!    — writes non-VDB bytes to a tempfile, evals, and asserts the content-hash is
@@ -31,7 +30,7 @@
 //! 5. **Cache hash triggers re-ingest** (`imported_field_cache_hash_triggers_reingest_on_content_change`)
 //!    — generates two differently-sized cube SDF fixtures to the same tempfile path and
 //!    asserts that the evaluated `SampledField` and recorded content-hash both change after
-//!    overwriting. Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+//!    overwriting. Guarded: `cfg(has_openvdb)`.
 //!
 //! # Why `compile_source_with_stdlib`
 //!
@@ -109,11 +108,9 @@ field def pressure_map : Point3 -> Length {
 /// - `EvalResult.diagnostics` contains a `Severity::Error` with
 ///   `DiagnosticCode::FieldImportFailed`.
 ///
-/// cfg-independent: the `cfg(not(has_openvdb))` stub returns
-/// `Err(IngestError::FfiNotImplemented)` for any path, so the error path is
-/// exercised in both build environments.  The `cfg(has_openvdb)` real body
-/// returns `Err(IngestError::FileReadError)` for a nonexistent file — both
-/// surface as `FieldImportFailed` at the elaborate_field wire site.
+/// `read_vdb_file` returns `Err(IngestError::FileReadError)` for a
+/// nonexistent file, which surfaces as `FieldImportFailed` at the
+/// elaborate_field wire site.
 #[test]
 fn imported_field_with_bad_path_returns_undef_and_emits_field_import_failed() {
     let source = r#"
@@ -188,7 +185,7 @@ field def phantom : Point3 -> Length {
     );
 }
 
-// ── Test 3: Success e2e (cfg(has_openvdb) real + cfg(not) skip-stub) ─────────
+// ── Test 3: Success e2e (cfg(has_openvdb)) ───────────────────────────────────
 
 /// Generate a cube SDF fixture at test-time, compile+eval an embedded `.ri`
 /// source pointing at it, and assert the full G2 acceptance criteria.
@@ -396,13 +393,6 @@ field def cube_sdf : Point3 -> Length {{
     }
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_e2e_vdb_cube_sdf() {
-    eprintln!("SKIP: has_openvdb not set — skipping OpenVDB e2e fixture test");
-}
-
 // ── Test 4: Cache hash records and updates (cfg-independent) ─────────────────
 
 /// Asserts that `Engine::imported_file_content_hash` returns the content-hash
@@ -481,7 +471,7 @@ field def hash_test : Point3 -> Length {{
 /// Proves re-ingest on content change: if the `SampledField` were cached and
 /// not re-read, bounds would be identical across the two evals.
 ///
-/// Guarded: `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
+/// Guarded: `cfg(has_openvdb)`.
 #[cfg(has_openvdb)]
 #[test]
 fn imported_field_cache_hash_triggers_reingest_on_content_change() {
@@ -609,9 +599,3 @@ field def cache_test : Point3 -> Length {{
     );
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_cache_hash_triggers_reingest_on_content_change() {
-    eprintln!("SKIP: has_openvdb not set — skipping cache re-ingest test");
-}

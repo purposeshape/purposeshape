@@ -1,7 +1,6 @@
 //! Tests for the OpenVDB mesh-to-volume realization and SDF sampling.
 //!
-//! All `cfg(has_openvdb)` tests exercise the real FFI; companion
-//! `cfg(not(has_openvdb))` skip-stubs keep the test count stable.
+//! All tests exercise the real FFI.
 
 // ---------------------------------------------------------------------------
 // Shared mesh fixtures
@@ -107,14 +106,6 @@ fn realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count()
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_skipped_without_cfg() {
-    println!("realize_voxel_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // sample_sdf_at tests (step-5 RED arm)
 // ---------------------------------------------------------------------------
@@ -173,14 +164,6 @@ fn sample_sdf_at_returns_signed_distance_for_realized_grid() {
         "SDF at on-surface (1,0,0) should be near zero (within 2×voxel_size); \
          got {surface_sdf}, voxel_size={voxel_size}"
     );
-}
-
-/// `cfg(not(has_openvdb))` skip-stub for the SDF test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn sample_sdf_at_skipped_without_cfg() {
-    println!("sample_sdf_at_returns_signed_distance: has_openvdb cfg not set, skip");
-    assert!(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,25 +230,14 @@ fn realize_voxel_from_mesh_with_options_produces_active_voxels() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the options-wrapper test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_from_mesh_with_options_skipped_without_cfg() {
-    println!("realize_voxel_from_mesh_with_options: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // realize_voxel_from_mesh_with_options — pre-FFI validation tests
 // ---------------------------------------------------------------------------
 //
 // The validation in `realize_voxel_from_mesh_with_options` (malformed buffers,
-// non-positive/non-finite opts) runs before any FFI call, so it is logically
-// cfg-independent. However the method only exists on the real kernel
-// (`kernel_real.rs`, `cfg(has_openvdb)`); making these tests unconditionally
-// available would require adding `realize_voxel_from_mesh_with_options` to the
-// stub kernel (`kernel.rs`) — outside this task's scope. They are therefore
-// gated `cfg(has_openvdb)` with a single companion skip-stub below.
+// non-positive/non-finite opts) runs before any FFI call. The method lives on
+// the real kernel (`kernel_real.rs`, `cfg(has_openvdb)`), so these tests carry
+// the same gate.
 
 /// `vertices.len()` not divisible by 3 must return `OperationFailed`.
 #[cfg(has_openvdb)]
@@ -372,12 +344,3 @@ fn realize_voxel_with_options_rejects_nan_narrow_band() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the pre-FFI validation tests above.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_with_options_validation_skipped_without_cfg() {
-    println!(
-        "realize_voxel_with_options validation tests: has_openvdb cfg not set, skip"
-    );
-    assert!(true);
-}

@@ -14,15 +14,6 @@
 //! over all elements incident to each vertex: any element that wants a
 //! smaller mesh wins at the shared vertex. A mean would dilute the
 //! refinement signal at marked/unmarked boundaries.
-//!
-//! # Stub-build routing
-//!
-//! When the kernel-gmsh crate is compiled without libgmsh
-//! (`cfg(not(has_gmsh))`), `refine_volume_with_size_field` returns a
-//! `GeometryError::OperationFailed` message containing
-//! [`reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER`].  [`map_geometry_error`]
-//! routes that to [`RefineError::GmshUnavailable`] so callers can distinguish
-//! "no libgmsh in this build" from "libgmsh failed at runtime".
 
 use std::collections::HashMap;
 use std::fmt;
@@ -48,9 +39,6 @@ pub enum RefineError {
     NonPositiveSize { index: usize, size: f64 },
     /// A size hint at the given index is non-finite (NaN or ±inf).
     NonFiniteSize { index: usize },
-    /// The kernel-gmsh crate was compiled without libgmsh — no meshing
-    /// is possible in this build.
-    GmshUnavailable,
     /// The kernel-gmsh FFI call failed at runtime.
     Gmsh(GeometryError),
     /// `volume_mesh`'s connectivity is `Hex` or `Wedge` — this crate's
@@ -137,9 +125,6 @@ impl fmt::Display for RefineError {
             ),
             RefineError::NonFiniteSize { index } => {
                 write!(f, "size_hints[{index}] is non-finite (NaN or ±inf)")
-            }
-            RefineError::GmshUnavailable => {
-                write!(f, "libgmsh is not available in this build")
             }
             RefineError::Gmsh(e) => write!(f, "gmsh FFI error: {e}"),
             RefineError::UnsupportedConnectivity => write!(
@@ -698,43 +683,17 @@ pub(crate) fn refine_with_size_field_validated(
     // projected onto the boundary, which is what used to discard every
     // interior entry (task #7447).
     let size_field = BackgroundSizeField::from_tet_mesh(shape.mesh, &vol_vertex_sizes)
-        .map_err(map_geometry_error)?;
+        .map_err(RefineError::Gmsh)?;
 
     // Delegate to the kernel-gmsh helper for the full remesh. The gate also
     // read the element order while proving connectivity is `Tet`, so this call
     // needs no second `element_order()` lookup (and no unreachable `None` arm).
     reify_kernel_gmsh::refine_volume_with_size_field(surface, &size_field, options, shape.order)
-        .map_err(map_geometry_error)
+        .map_err(RefineError::Gmsh)
 }
 
 // ---------------------------------------------------------------------------
-// Private helpers
-// ---------------------------------------------------------------------------
-
-/// Map a `GeometryError` from the kernel-gmsh layer to a `RefineError`,
-/// routing stub-build errors to [`RefineError::GmshUnavailable`].
-///
-/// The substring anchor is the `pub const STUB_UNAVAILABLE_MARKER` from
-/// `reify_kernel_gmsh::mesh_profile_2d` — both this function and the stub
-/// body in `refine_volume.rs` reference the same constant, so any reword of
-/// the stub message goes through the constant and is caught here at compile
-/// time.
-///
-/// This mirrors the `mesher::map_geometry_error` convention at
-/// `crates/reify-solver-elastic/src/mesher.rs:535-544`.
-pub(crate) fn map_geometry_error(err: GeometryError) -> RefineError {
-    match &err {
-        GeometryError::OperationFailed(msg)
-            if msg.contains(reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER) =>
-        {
-            RefineError::GmshUnavailable
-        }
-        _ => RefineError::Gmsh(err),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Unit tests (run in both stub and real builds)
+// Unit tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -823,32 +782,6 @@ mod tests {
             "project_per_element_sizes_to_vertices must panic on too-short \
              per_element_sizes (got 1, expected 2); contract is documented \
              as caller-validated indexing",
-        );
-    }
-
-    // ---- step-9 pins: map_geometry_error routing ----
-
-    #[test]
-    fn stub_marker_message_maps_to_gmsh_unavailable() {
-        let stub_err = GeometryError::OperationFailed(format!(
-            "refine_volume_with_size_field: {} in this build",
-            reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER,
-        ));
-        let mapped = map_geometry_error(stub_err);
-        assert!(
-            matches!(mapped, RefineError::GmshUnavailable),
-            "stub marker must map to GmshUnavailable, got: {mapped:?}",
-        );
-    }
-
-    #[test]
-    fn non_stub_operation_failed_maps_to_gmsh_variant() {
-        let runtime_err =
-            GeometryError::OperationFailed("some runtime gmsh failure".into());
-        let mapped = map_geometry_error(runtime_err);
-        assert!(
-            matches!(mapped, RefineError::Gmsh(_)),
-            "non-stub OperationFailed must map to RefineError::Gmsh(_), got: {mapped:?}",
         );
     }
 

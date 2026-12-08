@@ -10,9 +10,6 @@
 //! for an unrelated reason. `query()` refuses EVERY query: the implicit-solids
 //! capability manifest's 'openvdb-cannot-serve-queries' row relies on that.
 //! The export catch-all is covered too, over a B-rep format (STEP).
-//!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/dense_sdf_ingest_tests.rs`.
 
 #[cfg(has_openvdb)]
 fn assert_names_variant_and_kernel(msg: &str, token: &str) {
@@ -101,11 +98,3 @@ fn export_rejects_format_openvdb_does_not_write_naming_it() {
     assert!(buf.is_empty(), "a rejected export must write nothing");
 }
 
-#[cfg(not(has_openvdb))]
-#[test]
-fn unsupported_variant_errors_skipped_without_cfg() {
-    println!(
-        "unsupported_variant_errors: has_openvdb cfg not set, skipping the real-kernel \
-         catch-all contract"
-    );
-}
