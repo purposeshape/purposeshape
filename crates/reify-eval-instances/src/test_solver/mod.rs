@@ -2,3 +2,5 @@
 //! compiled for tests only: under `cfg(test)` and under the `test-solver`
 //! feature, which only this crate's own dev-dependency turns on so that the
 //! corpus runner can load its entries with it.
+
+mod candidates;
