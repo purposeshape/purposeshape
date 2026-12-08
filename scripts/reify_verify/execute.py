@@ -1,4 +1,5 @@
-"""execute — one gate invocation run: its plan's steps dispatched by kind, in order, stopping at the first failure (PRD D10).
+"""execute — one gate invocation run: its plan's steps dispatched by kind, in order, stopping at the first failure,
+except that a step deferring its failure lets the run go on (PRD D10).
 
 run plans through build.plan_or_refused in execute mode. A refusal prints its
 lines and returns its code. Otherwise the planning diagnostics go to fd 2 and
@@ -15,6 +16,14 @@ environment:
 - MAIN_SHELL, echoed: the node lane's start runs render.node_lane_command in
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
+
+A step that defers its failure (Step.defers_failure, a test pass of a role
+that does not fail fast) does not end the run: the first such status is held
+and the run goes on, ending with it at the next step that does not defer,
+once that step has run. In the test region that step is the slot's release,
+so every pass runs and the slot is let go before the run fails. Each failing
+step still prints its own FAILED line, and a held failure prints no `all
+checks passed`.
 
 Only step.kind and the step's record route a step; no text of its render
 does.
@@ -276,12 +285,17 @@ def _run_plan(planned: build.Planned, live: Live, journal: Journal | NoJournal) 
     if not plan.steps:
         emit((_nothing_to_verify(plan),))
         return 0
+    held = 0
     for index, step in enumerate(plan.steps):
         journal.step_began(index)
         status = _run_step(step, live, journal.step_env(index))
         journal.step_ended(index, status)
-        if status != 0:
-            return status
+        if step.defers_failure:
+            held = held or status
+        elif held or status:
+            return held or status
+    if held:
+        return held
     emit((_all_checks_passed(plan),))
     return 0
 

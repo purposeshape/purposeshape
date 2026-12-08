@@ -461,6 +461,7 @@ class Step:
     gate_path: str | None
     guard_file: str | None
     annotation: tuple[str, ...] = ()
+    defers_failure: bool = False
 
     def __post_init__(self):
         allowed = KIND_COMMANDS[self.kind]
@@ -469,6 +470,11 @@ class Step:
             raise ValueError(
                 f"Step: a {self.kind.value} step cannot hold a "
                 f"{type(self.command).__name__} command (allowed: {names})"
+            )
+        if self.defers_failure and self.kind is not StepKind.CARGO:
+            raise ValueError(
+                f"Step: only a {StepKind.CARGO.value} step defers its failure "
+                f"(kind={self.kind.value})"
             )
 
 

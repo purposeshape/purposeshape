@@ -11,7 +11,8 @@ render_step is the one producer of a step's text. The kind decides the
 loader-path scrub: a TOOL step's text starts with it, a CARGO or BUILTIN
 step's never does, and the node lane carries it inside its own braces. A
 SENTINEL step's text is the token the executor intercepts; the text plan
-prints its annotation in its place.
+prints its annotation in its place. A step that defers its failure is preceded
+by DEFERRED_FAILURE_NOTE, the one exception to COMMANDS_MARKER's rule.
 """
 
 import json
@@ -62,6 +63,10 @@ ENVIRONMENT_MARKER = (
     "command overrides it inline — see the LD_LIBRARY_PATH scrub on non-cargo lines) ---"
 )
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
+DEFERRED_FAILURE_NOTE = (
+    "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
+    "defer still run, and the run stops with the first such failure at the next command that does not"
+)
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 KILL_AFTER = "timeout --kill-after=60"
@@ -142,6 +147,7 @@ def _step_data(index: int, step: Step) -> dict:
         "executes": step.kind.execution.value,
         "command": to_data(step.command, tagged=True),
         "annotation": list(step.annotation),
+        "defers_failure": step.defers_failure,
         "render": render_step(step),
     }
 
@@ -149,7 +155,8 @@ def _step_data(index: int, step: Step) -> dict:
 def _step_lines(step: Step) -> tuple[str, ...]:
     if step.kind is StepKind.SENTINEL:
         return step.annotation
-    return (*step.annotation, render_step(step))
+    note = (DEFERRED_FAILURE_NOTE,) if step.defers_failure else ()
+    return (*note, *step.annotation, render_step(step))
 
 
 def render_step(step: Step) -> str:
