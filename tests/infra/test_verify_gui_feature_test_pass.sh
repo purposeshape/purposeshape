@@ -259,37 +259,18 @@ echo "--- (b10): still emitted for --scope branch when the change is under gui/s
 
 # _make_plan_fixture <dir> — build a hermetic throwaway repo that can run
 # `verify.sh --print-plan` without a cargo workspace, and leave it on a `main`
-# branch whose base commit holds exactly the scripts verify.sh sources.
+# branch whose base commit holds a verify sandbox built by copy_verify_sandbox.
 #
 # ONE copy of the bootstrap, called by all three fixtures below (b10's BR_FIX,
 # b13's ST_FIX, b15's IN_FIX) — they differ only in what they stage or commit on
-# TOP of this base, which stays at each call site. SPOT: the `.sh` half of the
-# copy list is drift-guarded by assert_source_closure_copied, but the DATA
-# dependencies (occt-touching-crates.txt, release-sensitive-crates.txt,
-# .config/nextest.toml) and the Python module occt-scope-lib.sh runs
-# (reify_path_attribution.py) are not, so a new one added to verify.sh in three
-# places would fail opaquely in whichever copy was missed.
+# TOP of this base, which stays at each call site.
 _make_plan_fixture() {
-    local _dir="$1" _f
-    mkdir -p "$_dir/scripts" "$_dir/.config"
-    for _f in verify.sh occt-scope-lib.sh occt-touching-crates.txt release-scope-lib.sh \
-              release-sensitive-crates.txt affected-crates-lib.sh lib_test_semaphore.sh \
-              lib_slot_acquire.sh lib_event_log.sh lib_clock_stop.sh cpu-admit.sh \
-              lib_proc_reaper.sh \
-              lib_git_env_scrub.sh lib_main_checkout.sh reify_path_attribution.py \
-              gen-nextest-config.sh heavy-test-filter-lib.sh; do
-        cp "$REPO_ROOT/scripts/$_f" "$_dir/scripts/$_f"
-    done
-    cp "$REPO_ROOT/.config/nextest.toml" "$_dir/.config/nextest.toml"
-    chmod +x "$_dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure gained a lib
-    # that this copy list misses — otherwise the callers' 2>/dev/null swallows it
-    # and their assertions fail opaquely (task #5154).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$_dir/scripts" verify.sh || return 1
+    local _dir="$1"
+    copy_verify_sandbox "$_dir" || return 1
     git -C "$_dir" init -q
     git -C "$_dir" config user.email test@invalid.local
     git -C "$_dir" config user.name test
-    git -C "$_dir" add scripts .config
+    git -C "$_dir" add -A
     git -C "$_dir" commit -q -m base
     git -C "$_dir" branch -M main
 }
@@ -312,6 +293,11 @@ assert "b10: branch-scope plan capture is complete (structural markers present)"
     plan_capture_complete "$BR_PLAN_OUT"
 assert "b10: gui/src-tauri branch-scope plan STILL emits the gui-feature test pass" \
     bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+# The sandbox carries scripts/verify-pipeline-infra-tests.txt, whose row
+# gui/src-tauri/src/engine.rs -> test_compute_trampoline_registration_wired.sh
+# makes this branch plan select that member as a selective-infra leaf.
+assert "b10: the sandbox carries the infra map, so the gui/src-tauri/src/engine.rs branch plan selects its mapped selective-infra leaf (test_compute_trampoline_registration_wired.sh)" \
+    bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -qF -- "for _vt in tests/infra/test_compute_trampoline_registration_wired.sh;"'
 
 # -- (b11): NARROWED on the affected-crate axis --------------------------------
 # b10 above exercises the NARROW_ACTIVE=0 path only (the workspace-less fixture

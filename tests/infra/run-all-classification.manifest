@@ -349,6 +349,7 @@ test_verify_retry_failed_only.sh pool
 test_verify_retry_subset.sh pool
 test_verify_role_policy.sh pool
 test_verify_role_prio.sh pool
+test_verify_sandbox_inventory.sh pool
 test_verify_scope.sh pool
 test_verify_scope_record.sh pool
 test_verify_scope_source_mode.sh pool

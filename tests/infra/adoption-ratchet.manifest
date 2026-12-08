@@ -112,3 +112,5 @@ kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/r
 # scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
 # in no heredoc.
 jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox; the one remaining hand copy is test_verify_pipeline_guard.sh's _SYNTH_VERIFY clause-3 fixture, and ζ #9112 lowers the ceiling to 0.
+verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 1 | ι #9108

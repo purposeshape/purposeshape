@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Infrastructure test for task 5154.
 #
-# Hermetic unit test for the shared transitive-closure copy-list preflight
-# helper (tests/infra/copy_list_preflight_lib.sh), plus behavioral WIRING
-# assertions (appended by later steps) proving each of the three verify.sh
-# sandbox meta-tests (test_verify_throughput.sh, test_verify_scope.sh,
-# test_scope_boundary.sh) actually consults it at fixture-build time.
+# Hermetic unit test for the transitive source-closure walk
+# (derive_source_closure) in tests/infra/copy_list_preflight_lib.sh. The
+# sandbox builder that copies the closure, and the proof that every sandbox
+# builder goes through it, live in test_verify_sandbox_inventory.py.
 #
 # Two halves:
-#   1. SYNTHETIC closure/drift grammar coverage — a throwaway "srepo/scripts"
+#   1. SYNTHETIC closure grammar coverage — a throwaway "srepo/scripts"
 #      tree exercises every source-line idiom the real scripts/ tree uses
 #      (direct $SCRIPT_DIR/, nested-quote $(dirname BASH_SOURCE)/, a bare
 #      $VAR_DIR/ idiom), the false-match decoys task 4525 already guards
@@ -37,7 +36,7 @@ _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
 trap cleanup EXIT
 
-echo "=== copy_list_preflight_lib.sh: transitive closure + drift-detection ==="
+echo "=== copy_list_preflight_lib.sh: transitive source closure ==="
 
 # ---------------------------------------------------------------------------
 # Checker helpers (predicates run directly by assert(); exit code is the
@@ -74,75 +73,6 @@ closure_terminates() {
     local dir="$1" entry="$2"
     timeout 10 bash -c 'source "$1"; derive_source_closure "$2" "$3" >/dev/null' \
         _ "$SCRIPT_DIR/copy_list_preflight_lib.sh" "$dir" "$entry"
-}
-
-# drift_detected REPO_SCRIPTS FIXTURE_SCRIPTS ENTRY NEEDLE... — true iff
-# assert_source_closure_copied returns non-zero AND its stderr names every
-# NEEDLE (as well as the "copy-list drift: missing" phrase).
-drift_detected() {
-    local repo_dir="$1" fixture_dir="$2" entry="$3"
-    shift 3
-    local out rc needle
-    out="$(assert_source_closure_copied "$repo_dir" "$fixture_dir" "$entry" 2>&1)"
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo "expected non-zero return; got 0. output:"
-        printf '%s\n' "$out"
-        return 1
-    fi
-    case "$out" in
-        *"copy-list drift: missing"*) ;;
-        *)
-            echo "missing 'copy-list drift: missing' phrase. output:"
-            printf '%s\n' "$out"
-            return 1
-            ;;
-    esac
-    for needle in "$@"; do
-        case "$out" in
-            *"$needle"*) ;;
-            *)
-                echo "missing expected needle '$needle'. output:"
-                printf '%s\n' "$out"
-                return 1
-                ;;
-        esac
-    done
-}
-
-# wiring_fires_on_drift SCRIPT_PATH PHANTOM_NAME — behavioral proof the
-# target meta-test actually CONSULTS assert_source_closure_copied at
-# fixture-build time (vs. merely mentioning it in source): inject
-# PHANTOM_NAME — a lib basename that can never be copied to any fixture —
-# and require BOTH (a) SCRIPT_PATH exits non-zero AND (b) its captured
-# output names the phantom via the "copy-list drift: missing <phantom>"
-# signature that only assert_source_closure_copied emits. Exit-code-only is
-# a weak proxy: an unrelated non-zero exit (a missing env dependency, an
-# unrelated fixture/verify failure, or `timeout` firing because an UNWIRED
-# meta-test ran its full heavy suite to completion) would otherwise satisfy
-# a bare "exit code != 0" check for the wrong reason. Requiring the specific
-# drift message ties the failure to the preflight itself, not to some other
-# cause.
-wiring_fires_on_drift() {
-    local script="$1" phantom="$2" out rc
-    out="$(REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM="$phantom" timeout 120 bash "$script" 2>&1)"
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo "expected non-zero exit under phantom injection; got 0. output:"
-        printf '%s\n' "$out"
-        return 1
-    fi
-    case "$out" in
-        *"copy-list drift: missing $phantom"*) ;;
-        *)
-            echo "exited non-zero (rc=$rc) but output never named the injected" \
-                 "phantom (no 'copy-list drift: missing $phantom' line) — the" \
-                 "non-zero exit may not have come from assert_source_closure_copied." \
-                 "output:"
-            printf '%s\n' "$out"
-            return 1
-            ;;
-    esac
 }
 
 # ---------------------------------------------------------------------------
@@ -210,26 +140,6 @@ cat > "$SREPO/scripts/libe.sh" <<'LIBE_EOF'
 # libc.sh; must NOT appear in the derived closure (documented limitation).
 LIBE_EOF
 
-# Partial fixture: only liba.sh + libb.sh copied — simulates copy-list drift
-# (libc.sh and libd.sh missing).
-FIXTURE_PARTIAL="$(mktemp -d)"
-_TMPDIRS+=("$FIXTURE_PARTIAL")
-mkdir -p "$FIXTURE_PARTIAL/scripts"
-cp "$SREPO/scripts/verify.sh" "$FIXTURE_PARTIAL/scripts/verify.sh"
-cp "$SREPO/scripts/liba.sh" "$FIXTURE_PARTIAL/scripts/liba.sh"
-cp "$SREPO/scripts/libb.sh" "$FIXTURE_PARTIAL/scripts/libb.sh"
-
-# Full fixture: every real closure member copied (libe.sh intentionally
-# excluded — it is never part of the closure, so it must not be required).
-FIXTURE_FULL="$(mktemp -d)"
-_TMPDIRS+=("$FIXTURE_FULL")
-mkdir -p "$FIXTURE_FULL/scripts"
-cp "$SREPO/scripts/verify.sh" "$FIXTURE_FULL/scripts/verify.sh"
-cp "$SREPO/scripts/liba.sh" "$FIXTURE_FULL/scripts/liba.sh"
-cp "$SREPO/scripts/libb.sh" "$FIXTURE_FULL/scripts/libb.sh"
-cp "$SREPO/scripts/libc.sh" "$FIXTURE_FULL/scripts/libc.sh"
-cp "$SREPO/scripts/libd.sh" "$FIXTURE_FULL/scripts/libd.sh"
-
 echo ""
 echo "--- derive_source_closure: synthetic grammar coverage ---"
 assert "closure(verify.sh) == exactly {liba,libb,libc,libd}.sh" \
@@ -244,13 +154,6 @@ assert "closure excludes libe.sh (pure-variable indirection, documented limitati
     closure_lacks "$SREPO/scripts" verify.sh libe.sh
 assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
     closure_terminates "$SREPO/scripts" verify.sh
-
-echo ""
-echo "--- assert_source_closure_copied: drift detection ---"
-assert "drift: only {liba,libb} copied -> non-zero, names libc.sh AND libd.sh" \
-    drift_detected "$SREPO/scripts" "$FIXTURE_PARTIAL/scripts" verify.sh libc.sh libd.sh
-assert "no drift: full closure {liba,libb,libc,libd} copied -> zero" \
-    assert_source_closure_copied "$SREPO/scripts" "$FIXTURE_FULL/scripts" verify.sh
 
 echo ""
 echo "--- derive_source_closure: REAL closure non-vacuity (live \$REPO_ROOT/scripts) ---"
@@ -274,50 +177,5 @@ assert "real closure(verify.sh) contains direct lib_proc_reaper.sh" \
     closure_has "$REPO_ROOT/scripts" verify.sh lib_proc_reaper.sh
 assert "real closure(verify.sh) contains direct heavy-test-filter-lib.sh" \
     closure_has "$REPO_ROOT/scripts" verify.sh heavy-test-filter-lib.sh
-
-echo ""
-echo "--- wiring: test_verify_throughput.sh consults the shared preflight ---"
-# Behavioral proof (not a source-grep): inject a phantom lib that is never
-# copied to any fixture and require BOTH the meta-test exits non-zero AND
-# its output names the phantom via the preflight's own "copy-list drift:
-# missing" signature (wiring_fires_on_drift) — exit-code-only would also go
-# green for an unrelated failure or a `timeout` firing on an unwired
-# meta-test that ran its full heavy suite to completion.
-# RED until step-4 wires make_branch_fixture to assert_source_closure_copied
-# — today throughput.sh's own inline direct-only preflight (pre-task-5154)
-# ignores this env entirely, so the suite runs to completion and exits 0.
-# `timeout`-guarded so a regression here can't wedge the pool.
-assert "throughput.sh preflight fires on injected copy-list drift" \
-    wiring_fires_on_drift "$REPO_ROOT/tests/infra/test_verify_throughput.sh" __never_copied__.sh
-
-echo ""
-echo "--- wiring: test_verify_scope.sh consults the shared preflight ---"
-# Behavioral proof (not a source-grep): inject a phantom lib that is never
-# copied to any fixture and require BOTH the meta-test exits non-zero AND
-# its output names the phantom via the preflight's own "copy-list drift:
-# missing" signature (wiring_fires_on_drift) — exit-code-only would also go
-# green for an unrelated failure or a `timeout` firing on an unwired
-# meta-test that ran its full heavy suite to completion.
-# RED until step-6 wires make_fixture/make_branch_fixture to
-# assert_source_closure_copied — today scope.sh has NO preflight at either cp
-# site, so this env is ignored entirely and the suite runs to completion and
-# exits 0. `timeout`-guarded so a regression here can't wedge the pool.
-assert "scope.sh preflight fires on injected copy-list drift" \
-    wiring_fires_on_drift "$REPO_ROOT/tests/infra/test_verify_scope.sh" __never_copied__.sh
-
-echo ""
-echo "--- wiring: test_scope_boundary.sh consults the shared preflight ---"
-# Behavioral proof (not a source-grep): inject a phantom lib that is never
-# copied to any fixture and require BOTH the meta-test exits non-zero AND
-# its output names the phantom via the preflight's own "copy-list drift:
-# missing" signature (wiring_fires_on_drift) — exit-code-only would also go
-# green for an unrelated failure or a `timeout` firing on an unwired
-# meta-test that ran its full heavy suite to completion.
-# RED until step-8 wires make_branch_fixture to assert_source_closure_copied
-# — today boundary.sh has NO preflight at its single cp site, so this env is
-# ignored entirely and the suite runs to completion and exits 0.
-# `timeout`-guarded so a regression here can't wedge the pool.
-assert "boundary.sh preflight fires on injected copy-list drift" \
-    wiring_fires_on_drift "$REPO_ROOT/tests/infra/test_scope_boundary.sh" __never_copied__.sh
 
 test_summary

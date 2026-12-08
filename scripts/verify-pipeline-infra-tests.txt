@@ -1257,6 +1257,11 @@ scripts/lib_test_semaphore.sh    tests/infra/test_verify_plan_structure.sh
 scripts/lib_native_ld_path.sh    tests/infra/test_verify_plan_structure.sh
 # S18 η2 (#9104): the orchestrator yaml's verify_env reader, moved out of the ambient-isolation member.
 tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_env_ambient_isolation.sh
+# S18 ι (#9108): the sandbox member's .py and the helper it imports select its wrapper; the sandbox lib selects both its suites.
+tests/infra/test_verify_sandbox_inventory.py    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_inventory.sh
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_corpus.sh
