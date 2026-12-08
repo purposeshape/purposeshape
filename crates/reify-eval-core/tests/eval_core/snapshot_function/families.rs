@@ -4,8 +4,8 @@
 
 use super::family::{Demand, Edit, Family};
 use crate::sequences::design::{
-    Inputs, Key, ModelPath, Val, cell, declaration, declarer, input, inputs, int, members, named,
-    path, root, scope, step,
+    Bind, Decl, Inputs, Key, ModelPath, Val, cell, declaration, declarer, index, input, inputs,
+    int, members, named, path, picker, root, scope, shape, step,
 };
 
 /// The root scope "top" whose members are `members`, under the input
@@ -35,10 +35,18 @@ fn compared(names: &[&str]) -> Vec<ModelPath> {
 
 /// The edit setting the input `name` to `value`.
 fn set(label: &'static str, name: &str, value: i64) -> Edit {
-    let change: (Key, Option<Val>) = (named(name), Some(int(value)));
+    set_each(label, &[(name, value)])
+}
+
+/// The edit setting each input named to its value.
+fn set_each(label: &'static str, values: &[(&str, i64)]) -> Edit {
+    let changes = values.iter().map(|(name, value)| {
+        let change: (Key, Option<Val>) = (named(name), Some(int(*value)));
+        change
+    });
     Edit {
         label,
-        changes: vec![change],
+        changes: changes.collect(),
     }
 }
 
@@ -74,6 +82,7 @@ pub fn two_cells_one_reading_the_other() -> Family {
         ],
         compared: compared(&["x", "y"]),
         plain: true,
+        work_judged: true,
     }
 }
 
@@ -97,5 +106,87 @@ pub fn two_cells_apart() -> Family {
         ],
         compared: compared(&["x", "y"]),
         plain: true,
+        work_judged: true,
+    }
+}
+
+/// The member at `at` of the scope "top/arms".
+fn arm(at: u64) -> ModelPath {
+    path("top", [step("arms"), index(at)])
+}
+
+/// The scope "top/arms", whose members are `arm_0` at [0], a cell over the
+/// input est at [1], and `others`, under the input "arms.members".
+fn arms(arm_0: Decl, others: impl IntoIterator<Item = (&'static str, Decl)>) -> Val {
+    let others = others.into_iter().map(|(name, decl)| (step(name), decl));
+    let indexed = [(index(0), arm_0), (index(1), cell([input("est")]))];
+    members(indexed.into_iter().chain(others))
+}
+
+/// A picker reading the arm of "top/arms" that `pick` names.
+fn picking(pick: Bind) -> Decl {
+    picker(pick, declarer([step("arms")]))
+}
+
+/// `top { f = cell[d], arms, r = picker(f, arms), ri = picker(d, arms) }`
+/// with the arms `arms_members`, d = 0, bs = 2 and est = 3: r and ri read
+/// arms/[0] while d is 0, arms/[1] once it is 1.
+fn pickers(arms_members: Val) -> Inputs {
+    let mut design = top(members([
+        (step("f"), cell([input("d")])),
+        (step("arms"), scope("arms.members")),
+        (step("r"), picking(declarer([step("f")]))),
+        (step("ri"), picking(input("d"))),
+    ]));
+    design.extend([
+        (named("arms.members"), arms_members),
+        (named("d"), int(0)),
+        (named("bs"), int(2)),
+        (named("est"), int(3)),
+    ]);
+    design
+}
+
+/// The edits of the picker families: d and bs set together, each alone,
+/// and u, which nothing reads.
+fn picker_edits() -> Vec<Edit> {
+    vec![
+        set_each("d := 1 and bs := 3", &[("d", 1), ("bs", 3)]),
+        set("bs := 3", "bs", 3),
+        set("d := 1", "d", 1),
+        set("u := 1", "u", 1),
+    ]
+}
+
+/// The root, the paths of `names` under it, each arm of "top/arms" at
+/// `arms`, and a path no node is declared at.
+fn compared_with_arms(names: &[&str], arms: &[ModelPath]) -> Vec<ModelPath> {
+    let mut compared = compared(names);
+    compared.extend(arms.iter().cloned());
+    compared
+}
+
+/// `top { f = cell[d], arms { [0] = shape(bs), [1] = cell[est] },
+/// r = picker(f, arms), ri = picker(d, arms) }`: r and ri answer a
+/// wrong-type failure while they point at the box, which each reads
+/// directly. Reader-first after one edit and over several: an edit of d
+/// and bs together turns both away from a box of the new side.
+pub fn a_picker_leaving_a_costly_arm() -> Family {
+    let costly = shape(input("bs"));
+    Family {
+        name: "a picker leaving a costly arm",
+        inputs: pickers(arms(costly, [])),
+        edits: picker_edits(),
+        demands: vec![
+            demand("[r]", &["r"]),
+            demand("[ri]", &["ri"]),
+            Demand {
+                label: "[arms/[0]]",
+                paths: vec![arm(0)],
+            },
+        ],
+        compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), arm(1)]),
+        plain: true,
+        work_judged: true,
     }
 }

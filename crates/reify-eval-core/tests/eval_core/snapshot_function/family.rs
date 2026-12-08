@@ -23,6 +23,11 @@ pub struct Family {
     /// Whether the design has only cells, scopes, guards, collections,
     /// shapes and measures, no ring, and no edit of a limit setting.
     pub plain: bool,
+    /// Whether the work checks judge a plain design's walks: no node a
+    /// reader can leave lies more than one read below that reader. The
+    /// core spares only what a reader that leaves reads directly, so a
+    /// deeper design has its unneeded boxes counted, not judged.
+    pub work_judged: bool,
 }
 
 /// Input changes under a label; a value of none removes the input.
@@ -74,6 +79,28 @@ impl Family {
 
     pub fn edit(&self, edit: EditId) -> &Edit {
         &self.edits[edit.0]
+    }
+
+    /// The edit under `label`.
+    ///
+    /// # Panics
+    ///
+    /// If the family has none.
+    pub fn edit_labelled(&self, label: &str) -> EditId {
+        let mut edits = self.edit_ids();
+        let found = edits.find(|edit| self.edit(*edit).label == label);
+        found.unwrap_or_else(|| panic!("{} has no edit {label}", self.name))
+    }
+
+    /// The demand under `label`.
+    ///
+    /// # Panics
+    ///
+    /// If the family has none.
+    pub fn demand_labelled(&self, label: &str) -> DemandId {
+        let mut demands = self.demand_ids();
+        let found = demands.find(|demand| self.demands[demand.0].label == label);
+        found.unwrap_or_else(|| panic!("{} has no demand {label}", self.name))
     }
 
     /// The paths a request asking `asks` demands.
@@ -147,10 +174,12 @@ fn declares_a_section(decl: &Decl) -> bool {
     matches!(decl.kind, ToyKind::Shape | ToyKind::Measure) || bound
 }
 
-/// `path` as its root and each step's name, joined by "/".
+/// `path` as its root and each step's name or bracketed index, joined by
+/// "/".
 pub fn shown(path: &ModelPath) -> String {
     let steps = path.steps.iter().map(|step| match step.key() {
         StepKey::Name(name) => name.to_string(),
+        StepKey::Index(index) => format!("[{index}]"),
         other => format!("{other:?}"),
     });
     let root = [path.root.clone()].into_iter();

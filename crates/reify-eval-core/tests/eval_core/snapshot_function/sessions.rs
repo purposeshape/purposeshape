@@ -1,9 +1,9 @@
 //! A walk (design section 3): every session of a setup followed by 0 to N
 //! offered moves, shortest first, each played on a core of its own and
-//! closed by the probe, every step judged (P1 to P6) and counted, and each
-//! session's moves held against what they showed when its prefix was
-//! walked (P0). The first mismatch ends the walk, so it is one of the
-//! shortest.
+//! closed by the probe, every step judged (P1 to P6, and the work checks)
+//! and counted, and each session's moves held against what they showed
+//! when its prefix was walked (P0). The first mismatch ends the walk, so it
+//! is one of the shortest.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,7 @@ use super::judge::{Fault, Mismatch, judged, replayed};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::work::WorkCheck;
 use crate::toy;
 
 /// A family, the alphabet a host's moves are drawn from, the moves every
@@ -25,6 +26,29 @@ pub struct Walk {
     pub alphabet: Alphabet,
     pub setup: Vec<Move>,
     pub longest: usize,
+}
+
+impl Walk {
+    /// Whether the walk plays the session of `moves`: it starts with the
+    /// setup, has at most the longest number of moves after it, and each
+    /// move after it is one the alphabet offers there.
+    pub fn enumerates(&self, moves: &[Move]) -> bool {
+        let (setup, longest) = (self.setup.as_slice(), self.longest);
+        let Some(after) = moves.strip_prefix(setup) else {
+            return false;
+        };
+        let mut driver = Driver::new(&self.family, toy::with_every_kind());
+        for step in setup {
+            driver.play(Step::Move(*step));
+        }
+        for step in after {
+            if !driver.offered(&self.alphabet).contains(step) {
+                return false;
+            }
+            driver.play(Step::Move(*step));
+        }
+        after.len() <= longest
+    }
 }
 
 /// Walks `walk` on cores with every toy kind: what it reached, or the
@@ -126,6 +150,7 @@ fn offered_in_setup(driver: &Driver, alphabet: &Alphabet, step: Move, at: usize)
 struct Session<'f> {
     driver: Driver<'f>,
     census: Census,
+    work: WorkCheck,
     steps: Vec<Step>,
     /// How many of the steps are the session's moves; those after are the
     /// closing probe's.
@@ -137,6 +162,7 @@ impl<'f> Session<'f> {
         Self {
             driver: Driver::new(family, kinds),
             census: Census::default(),
+            work: WorkCheck::default(),
             steps: Vec::new(),
             moves,
         }
@@ -152,6 +178,10 @@ impl<'f> Session<'f> {
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
         self.census.count(&played, &self.driver, meaning, reached);
+        let worked = self
+            .work
+            .step(&played, &self.driver, meaning, reached, &self.steps);
+        worked.map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -160,11 +190,16 @@ impl<'f> Session<'f> {
         Box::new(Mismatch::new(family, &self.steps, self.moves, fault))
     }
 
-    /// The closing probe (P6): the core run to rest; on each snapshot the
-    /// host still holds, in the order made, a request for every compared
-    /// path, run to rest; every request ended; the core drained.
+    /// The closing probe (P6): the core run to rest, where the work checks
+    /// judge the boxes made; on each snapshot the host still holds, in the
+    /// order made, a request for every compared path, run to rest; every
+    /// request ended; the core drained.
     fn close(&mut self, meaning: &mut Meaning, reached: &mut Reached) -> Result<(), Box<Mismatch>> {
         self.play(Step::Move(Move::Run), meaning, reached)?;
+        let boxes = self
+            .work
+            .at_rest_before_the_probe(&self.driver, meaning, reached);
+        boxes.map_err(|fault| self.mismatch(fault))?;
         for snapshot in self.driver.held() {
             self.play(Step::Probe(snapshot), meaning, reached)?;
             self.play(Step::Move(Move::Run), meaning, reached)?;
@@ -294,6 +329,18 @@ mod tests {
         };
         sessions(&[], named.len(), visit).expect("the visit never fails");
         assert!(found);
+        let walk = Walk {
+            alphabet,
+            family,
+            setup: named[..1].to_vec(),
+            longest: 2,
+        };
+        assert!(walk.enumerates(&named));
+        assert!(!walk.enumerates(&named[1..]), "no setup");
+        let too_long = [&named[..], &[Move::Run]].concat();
+        assert!(!walk.enumerates(&too_long), "too long");
+        let ended_twice = [named[0], named[2], named[2]];
+        assert!(!walk.enumerates(&ended_twice), "an end not offered");
     }
 
     /// The toy cell, answering one more than the sum of its terms.

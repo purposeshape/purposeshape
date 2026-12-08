@@ -120,6 +120,18 @@ pub struct Work {
     pub body_runs: u64,
 }
 
+impl Work {
+    /// What the core counted from `before` to this.
+    pub fn since(&self, before: &Work) -> Work {
+        Work {
+            paths_resolved: self.paths_resolved - before.paths_resolved,
+            store_lookups: self.store_lookups - before.store_lookups,
+            index_entries_touched: self.index_entries_touched - before.index_entries_touched,
+            body_runs: self.body_runs - before.body_runs,
+        }
+    }
+}
+
 /// A request as the host holds it.
 #[derive(Debug, Clone)]
 pub struct Live {
@@ -310,6 +322,12 @@ impl<'f> Driver<'f> {
     /// sections are running.
     pub fn sections_may_run(&self) -> bool {
         self.pace.sections_running
+    }
+
+    /// Whether the host knows the core idle: no `Open` or `Replace` since
+    /// a run, or since a `Turn` or `Wait` that returned idle.
+    pub fn known_idle(&self) -> bool {
+        self.pace.known_idle
     }
 
     /// Makes `step` and records what it showed.
@@ -834,6 +852,7 @@ mod tests {
             }],
             compared: vec![s],
             plain: true,
+            work_judged: true,
         }
     }
 

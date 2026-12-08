@@ -16,3 +16,4 @@ mod meaning;
 mod moves;
 mod reached;
 mod sessions;
+mod work;

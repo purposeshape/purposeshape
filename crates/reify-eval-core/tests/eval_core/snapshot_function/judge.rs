@@ -4,13 +4,14 @@
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
 //! judged alike (P6). P0, the same moves showing the same events when
 //! replayed, compares two records of one move. A failure is a `Mismatch`,
-//! which reads without the code.
+//! which reads without the code; the faults the work checks find
+//! (`work`) are among its faults.
 
 use std::fmt;
 
 use reify_eval_core::{Path, RequestError};
 
-use super::driver::{Driver, Live, Played, Shown, Told};
+use super::driver::{Driver, Live, Played, Shown, Told, Work};
 use super::family::{Asks, Family, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
@@ -29,6 +30,12 @@ pub enum Check {
     OwnBudget,
     /// P5.
     DebugModeAgrees,
+    /// P7b.
+    NoBoxForALeftReader,
+    /// P7c.
+    WorkFollowsTheChange,
+    /// Nothing read changed, nothing done.
+    NothingChangedNothingDone,
 }
 
 impl fmt::Display for Check {
@@ -42,6 +49,17 @@ impl fmt::Display for Check {
             Check::ToldOnce => "P3, told what is demanded, once: a request is told otherwise",
             Check::OwnBudget => "P4, no request ended but by its own budget: a request is not",
             Check::DebugModeAgrees => "P5, the debug mode agrees: it disagrees",
+            Check::NoBoxForALeftReader => {
+                "P7b, no box for a reader that left: a box no demand of the session needs was made"
+            }
+            Check::WorkFollowsTheChange => {
+                "P7c, work follows the change, for a finished parent: more paths were resolved \
+                 than the change accounts for"
+            }
+            Check::NothingChangedNothingDone => {
+                "nothing read changed, nothing done: work was done where nothing the demand \
+                 reaches changed"
+            }
         })
     }
 }
@@ -103,6 +121,20 @@ pub enum Fault {
         path: String,
         rederived: String,
     },
+    UnneededBox {
+        side: i64,
+        needed_volumes: Vec<i64>,
+    },
+    PastTheBound {
+        request: RequestNo,
+        resolved: u64,
+        unreached: Vec<String>,
+        changed: Vec<String>,
+    },
+    WorkWhereNothingChanged {
+        request: RequestNo,
+        spent: Work,
+    },
 }
 
 impl Fault {
@@ -120,6 +152,9 @@ impl Fault {
             | Fault::EndedWithinBudget { .. }
             | Fault::NotEnded { .. } => Check::OwnBudget,
             Fault::Disagreed { .. } => Check::DebugModeAgrees,
+            Fault::UnneededBox { .. } => Check::NoBoxForALeftReader,
+            Fault::PastTheBound { .. } => Check::WorkFollowsTheChange,
+            Fault::WorkWhereNothingChanged { .. } => Check::NothingChangedNothingDone,
         }
     }
 }
@@ -205,6 +240,35 @@ impl fmt::Display for Fault {
                 f,
                 "re-deriving the answer told to {request} at {path}, the debug mode finds \
                  {rederived}"
+            ),
+            Fault::UnneededBox {
+                side,
+                needed_volumes,
+            } => write!(
+                f,
+                "the kernel made a box of side {side}, where the boxes the demands the \
+                 session's requests held need have the volumes {needed_volumes:?}"
+            ),
+            Fault::PastTheBound {
+                request,
+                resolved,
+                unreached,
+                changed,
+            } => write!(
+                f,
+                "from the opening of {request} to rest the core resolved {resolved} paths, \
+                 where the change accounts for {}: those its demand needs that the source kept \
+                 none of on its way, [{}], and those it reaches whose reads changed, [{}]",
+                unreached.len() + changed.len(),
+                unreached.join(", "),
+                changed.join(", ")
+            ),
+            Fault::WorkWhereNothingChanged { request, spent } => write!(
+                f,
+                "from the opening of {request} to rest, where nothing its demand reaches read \
+                 anything that changed, the core resolved {} paths, ran {} bodies and probed \
+                 the store {} times",
+                spent.paths_resolved, spent.body_runs, spent.store_lookups
             ),
         }
     }
