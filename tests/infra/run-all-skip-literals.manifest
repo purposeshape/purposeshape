@@ -69,3 +69,13 @@ test_verify_pipeline_guard.sh docs crates/reify-build-utils/native-deps.toml gui
 # test_verify_role_policy.sh: doc citations in comments; its strace audit
 # opens nothing under docs/.
 test_verify_role_policy.sh docs/notes/heavy-test-per-test-duration-measurement.md docs/prds/offline-deep-test-lane.md
+
+# test_release_alpha.sh: a PRD citation in the docstring, and the release-note
+# directory written into its fixture checkout; its strace audit opens nothing
+# under docs/.
+test_release_alpha.sh docs/prds/alpha-spine.md docs/releases
+
+# test_review_readme.sh: the doc and source paths its fixture main checkout
+# holds (review-readme.sh edits docs/getting-started.md THERE); its strace
+# audit opens nothing under docs/ or crates/ in the lane.
+test_review_readme.sh crates/reify-cli/src/main.rs docs/getting-started.md
