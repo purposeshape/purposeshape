@@ -98,7 +98,7 @@ pub enum Unbuilt {
     InstanceAsValue,
     /// A structure value that carries the values decided at or below its
     /// instance, opened as an instance: the opened instance takes those
-    /// values in place of its unknowns and runs no solve, which is #10655's
+    /// values in place of its unknowns and runs no solve, which is #11465's
     /// to build.
     OpeningDecidedValues,
     /// A structure value no instance can be opened from: its type text

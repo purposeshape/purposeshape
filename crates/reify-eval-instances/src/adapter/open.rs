@@ -6,7 +6,7 @@
 //! the verdict on its arguments follow the parameters the value carries. A
 //! field the value holds undefined is an argument of the class its opener
 //! gives (D10(h)). A value carrying the values decided at or below its
-//! instance opens to unsupplied until #10655 builds it, and so does one no
+//! instance opens to unsupplied until #11465 builds it, and so does one no
 //! instance can be opened from: its type text names no definition, or it
 //! carries a field that is no parameter's name, besides reify-ir's overlays
 //! and an empty map of decided values (#11460).

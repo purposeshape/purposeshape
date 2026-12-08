@@ -82,9 +82,10 @@
 //! `auto` a table writes as an argument of a sub or a keyed entry, at
 //! `/auto[site]`, under the guards of the member it is written for and its
 //! own braces guard ([`crate::argument_unknowns`]); the parameter it is
-//! written for reads it there, and the summary counts it where it fails. The verdict is
-//! given the parameters its declarer wrote an argument for, each with its
-//! argument's braces guard and whether the instance's table declares it.
+//! written for reads it there, and the summary counts it where it fails.
+//! The verdict is given the parameters its declarer wrote an argument
+//! for, each with its argument's braces guard and whether the instance's
+//! table declares it.
 //! The value is given the definition and each name of its table whose role
 //! is a parameter. Every instance also declares its member lists,
 //! `children`, `members` and `descendants`, each a list of member values
