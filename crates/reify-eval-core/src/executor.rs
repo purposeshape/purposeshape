@@ -190,10 +190,9 @@ impl Executor {
                 self.indexes.keep_demand(*key, &self.paths);
             }
         }
-        if let Some(edited) = inheriting {
+        if inheriting.is_some() {
             self.confirming.start(
-                state,
-                &edited,
+                snapshot,
                 &self.requests,
                 &mut self.indexes,
                 &self.paths,
