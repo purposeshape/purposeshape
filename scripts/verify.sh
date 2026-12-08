@@ -1761,8 +1761,9 @@ is_occt_crate() {
 # (geometry_let_selector_consumer.ri vs …_consumer_edit.ri).
 _RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri arrow_type.ri cmc_bolt_feasible.ri cmc_bolt_gap.ri cmc_bolt_two_fit.ri cmc_int_range.ri cmc_local_catalogs.ri cmc_membership_check.ri cmc_sugar_equivalence.ri cmc_unextractable.ri compiler_type_hygiene_trait_args_silent_accept.ri coordinate_target_fea_pose_rejected.ri cost_robustness_tradeoff_form.ri curvature_rad_literal.ri damped_material_mixin_conformance.ri damped_material_preset_conformance.ri dce_runtime_payload.ri dcr_load_ctor_dimension_silent.ri dcr_material_dimension_silent.ri dcr_reader_ctor_dimension_silent.ri dcr_shaper_frequency_dimension_silent.ri dcr_solver_load_dropped_dimensioned.ri dcr_yield_stress_dimension_silent.ri decl_passes_purpose_body_sub_swallowed.ri dic_relate_static_ok.ri dic_relate_static_violated.ri direction_b01_dir_constructors.ri direction_b02_degenerate_dir.ri direction_b03_dimensioned_dir.ri direction_b04_normal_is_direction.ri direction_b04_stdlib_datum_directions.ri direction_b05_frame_at_basis.ri direction_b06_revolute_axis_rejected.ri direction_b06_revolute_zero_axis_rejected.ri direction_b07_fn_slot_accepts_directions.ri direction_b07_fn_slot_rejects_vector.ri direction_b08_direction_default_rejected.ri direction_b09_point_load_dir.ri direction_b09_point_load_vector_rejected.ri direction_b10_mass_properties_no_origin.ri direction_b10_mass_properties_origin_rejected.ri direction_b12_transforms.ri direction_b12p_sweeps.ri direction_b12pp_patterns_primitives.ri direction_b13_scalar_forms_retired.ri direction_b14_orient_axis_angle_dir.ri direction_b14_orient_axis_angle_vector_rejected.ri direction_b15_faces_by_normal_vector_rejected.ri direction_b15_selectors_dir.ri direction_b16_relate_parallel_dir.ri direction_b16_relate_vector_operand_rejected.ri direction_b17_datum_ops.ri direction_b18_direction_operators.ri direction_b19_direction_operator_errors.ri direction_b20_vector_conversion.ri direction_b21_pressure_direction_enum.ri direction_b21_pressure_direction_string_rejected.ri direction_b22_datum_slots_rejected.ri direction_b23_frame_at_vector_rejected.ri direction_b25_angle_directions.ri direction_b25_angle_vector_rejected.ri direction_typing_p1_bad_int.ri direction_typing_p1_bad_str.ri discrete_balance_lets.ri discrete_let_cont.ri driver_contract_allow_indeterminate.ri driver_contract_geometry_test_indeterminate.ri driver_contract_header_mismatch.ri driver_parity_auto_ctl.ri driver_parity_one_sided_auto.ri driver_parity_one_sided_auto_free.ri driver_parity_two_sided_auto.ri fea_region_target_pose_rejected.ri geometry_let_selector_consumer.ri geometry_let_selector_consumer_edit.ri indexed_sub_coll_arm_baseline.ri indexed_sub_forall_range_baseline.ri indexed_sub_inst_arm_baseline.ri indexed_sub_instantiation_surface.ri indexed_sub_spec_arm_baseline.ri jacobian_column_members.ri joint_constrained_dof_compliance.ri member_chain_scalar.ri member_enum_ctor.ri member_let_read.ri member_sub_geom_baseline.ri migration_v0_2_ctor_field_type_before.ri migration_v0_2_ctor_unknown_field_before.ri migration_v0_3_direction_default_before.ri migration_v0_3_frames_before.ri migration_v0_3_joint_axis_before.ri migration_v0_3_load_directions_before.ri migration_v0_3_load_magnitudes_before.ri migration_v0_3_mass_properties_origin_before.ri migration_v0_3_pressure_direction_before.ri occt_internals_centroid_translated_profile.ri occt_internals_fillet_extruded_wire.ri occt_internals_fillet_translated_disjoint_union.ri r3b_displacement_at_selector_grammar.ri realized_world_datum_axis_inline.ri realized_world_datum_axis_let.ri realized_world_datum_plane_inline.ri realized_world_datum_plane_let.ri realized_world_datum_user_fn.ri realized_world_derived_let.ri realized_world_guarded_branch.ri realized_world_override_instance_datum.ri realized_world_override_instance_datum_let.ri realized_world_single_relational_edge.ri s15_pressure_direction_unknown.ri s15_pressure_face_unresolved.ri s6_corexy_tie_orientation.ri s6_joint_position_display.ri s8_geometry_ctor_conformance_inline.ri shadow_payload_binder.ri shift_invert_modal_shifted.ri shift_invert_modal_unshifted.ri silent_undef_generate_geometry.ri sketch_auto_seed_target.ri sketch_aux_let_premise.ri sketch_block_target.ri sketch_member_extrude_premise.ri slc_annotation_arg_fault.ri slc_field_analytical_fault.ri slc_field_imported_fault.ri slc_purpose_body_error.ri slc_purpose_param_missing.ri slc_root_error.ri slc_struct_header_fault.ri slc_trait_body_port.ri ssc_refuted_pair.ri stdlib_ns_buckling_mode_coexist.ri stdlib_ns_mode_member.ri stdlib_ns_qualified_expr.ri stdlib_ns_qualified_type.ri step_import_surface.ri struct_ctor_conformance_int_at_string_field.ri struct_ctor_conformance_over_arity.ri struct_ctor_conformance_pose_at_selector_field.ri struct_ctor_conformance_string_at_selector_field.ri struct_ctor_conformance_unknown_field.ri thread_spec_ctor_derived_lets.ri unit_curated_labels_ascii.ri unit_middot_mul.ri unit_nm_torque_immediate.ri "
 
-# GUI-COUPLED prd-gate fixtures (task 6435). Basenames PINNED in EXPECTED_CLEAN
-# in gui/src/__tests__/reifyGrammarCorpus.test.ts — the grammar drift ledger,
+# GUI-COUPLED prd-gate fixtures (task 6435). Basenames PINNED in
+# gui/src/__tests__/reifyGrammarCorpus.expected-clean.json, the pin set of the
+# grammar drift ledger (gui/src/__tests__/reifyGrammarCorpusLedger.test.ts),
 # which sets CORPUS_ROOTS = ['examples', 'tests/prd-gate/fixtures'] and walks
 # this directory RECURSIVELY (landed 2026-08-01, f709595212).
 #
@@ -1778,15 +1779,15 @@ _RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri arrow_typ
 # honest rather than a human.
 #
 # Kept honest by tests/infra/test_verify_scope.sh's PG-DRIFT-GUI scenario, which
-# re-derives this set from the EXPECTED_CLEAN literal on every infra run and
+# re-derives this set from that JSON pin set on every infra run and
 # fails on any pinned fixture missing here. Do not hand-edit without re-running
 # it; do not trust a copy of this list anywhere else.
 #
-# NOTE how the two lists relate (#6605). The list below is exactly the prd-gate
-# pin set of gui/src/__tests__/reifyGrammarCorpus.expected-clean.json, with no
-# retained non-pin members — #6605 pinned the four fixtures that used to be the
-# exception (jacobian_column_members.ri, damped_material_mixin_conformance.ri,
-# damped_material_preset_conformance.ri, adt_relation_verbs.ri). The #6605
+# NOTE how the two lists relate (#6605). The list below is exactly that JSON's
+# prd-gate pin set, with no retained non-pin members — #6605 pinned the four
+# fixtures that used to be the exception (jacobian_column_members.ri,
+# damped_material_mixin_conformance.ri, damped_material_preset_conformance.ri,
+# adt_relation_verbs.ri). The #6605
 # policy is to pin a _RUST_COUPLED_RI_FIXTURES member whenever the Lezer mirror
 # parses it clean. The rust arm already sets gui=1 for every rust member, so a
 # rust member listed below is a short-circuit, not new coverage; it stays
@@ -1800,7 +1801,8 @@ _RUST_COUPLED_RI_FIXTURES=" adt_mirror_of_arm.ri adt_relation_verbs.ri arrow_typ
 # EXCEPTIONS — RUST-coupled but NOT grammar-ledger pins:
 #   task 6431: indexed_sub_instantiation_surface.ri. The mirror lacks the
 #   indexed-sub indexer clause (`[i in 0..4]`), so the file yields 7 error nodes
-#   (re-measured 2026-12-08).
+#   (re-measured 2026-12-08). Teaching the mirror the clause is tracked by
+#   #11456, which pins the file and deletes this entry.
 #   task 9343: the tracked-.ri parse guard's must-error fixtures (see the
 #   _RUST_COUPLED_RI_FIXTURES block above) are never grammar-ledger
 #   EXPECTED_CLEAN pins, because pinning one clean would assert the opposite of
@@ -1998,7 +2000,7 @@ decide_scope() {
                         # suite would otherwise never run for this edit under
                         # --scope staged/branch (task 6435).
                         case "$_GUI_COUPLED_RI_FIXTURES" in
-                            *" ${f##*/} "*) gui=1 ;;          # pinned in reifyGrammarCorpus.test.ts EXPECTED_CLEAN
+                            *" ${f##*/} "*) gui=1 ;;          # pinned in reifyGrammarCorpus.expected-clean.json
                             *) : ;;                           # pure probe-data fixture — no heavy checks
                         esac
                         ;;
@@ -2051,7 +2053,7 @@ decide_scope() {
                 # it used to reach, but each flag is now EARNED:
                 #   rust — the corpus gates are compiled Rust test targets
                 #          that open these leaves by path.
-                #   gui  — gui/src/__tests__/reifyGrammarCorpus.test.ts sets
+                #   gui  — gui/src/__tests__/reifyGrammarCorpusLedger.test.ts sets
                 #          CORPUS_ROOTS = ['examples', …] and walks the tree
                 #          recursively, so this is a genuine frontend read.
                 #   gate — reify-eval and reify-cli are both declared in
