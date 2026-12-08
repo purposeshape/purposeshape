@@ -131,6 +131,46 @@ fn a_path_dropped_from_a_live_demand_and_edited_is_answered_afresh_and_checked()
     assert!(reach.checked_on(2) > 0, "{reach:?}");
 }
 
+/// Model A: a request for x and y left live on snapshot 0 has its demand
+/// replaced by x alone; then a request for `beside` is left live there, g
+/// is edited from 0, and the first request on the edit demands y.
+fn dropped_then_demanded_again(beside: Vec<ModelPath>) -> Case {
+    Case {
+        inputs: model_a(),
+        events: vec![
+            evaluate_on(0, vec![r(&["x"]), r(&["y"])], Then::Leave),
+            HostEvent::Replace {
+                of: 0,
+                paths: vec![r(&["x"])],
+            },
+            evaluate_on(0, beside, Then::Leave),
+            set(0, "g", 5),
+            evaluate_on(1, vec![r(&["y"])], Then::End),
+        ],
+    }
+}
+
+#[test]
+fn a_dropped_path_whose_read_was_edited_demanded_first_on_the_edit_is_counted() {
+    let case = dropped_then_demanded_again(vec![r(&["x"])]);
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(reach.checked_on(1) > 0, "{reach:?}");
+    let shape = Shape::DroppedEditedDemandedAgain;
+    assert!(reach.count(shape) > 0, "{reach:?}");
+}
+
+#[test]
+fn a_dropped_path_another_live_request_still_keeps_is_not_counted() {
+    let case = dropped_then_demanded_again(vec![r(&["y"])]);
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(reach.checked_on(1) > 0, "{reach:?}");
+    assert_eq!(
+        reach.count(Shape::DroppedEditedDemandedAgain),
+        0,
+        "{reach:?}"
+    );
+}
+
 /// Model A: a request for x left live, whose demand `replace` then
 /// replaces, as the Evaluate at event 0 ending as `then`.
 fn replaced_after(then: Then, replace: Vec<ModelPath>) -> Case {
@@ -160,6 +200,10 @@ fn a_path_added_to_a_live_request_s_demand_is_told_and_checked() {
         before.answered() + 1,
         "y is told after the Replace and checked: {reach:?}"
     );
+    assert!(
+        reach.count(Shape::ReplacedDemandGainedPath) > 0,
+        "{reach:?}"
+    );
 }
 
 #[test]
@@ -172,6 +216,7 @@ fn replacing_the_demand_of_a_request_its_event_ended_does_nothing() {
     let case = replaced_after(Then::End, vec![r(&["y"])]);
     let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
     assert_eq!(reach.answered(), before.answered(), "{reach:?}");
+    assert_eq!(reach.count(Shape::ReplacedDemandGainedPath), 0, "{reach:?}");
 }
 
 fn driven_then_edited(then: Then) -> Case {

@@ -840,11 +840,13 @@ impl Session {
 
     /// Counts the shapes reached by the first request on `on`, demanding
     /// `demanded`, which inherited `inheriting`, at the paths told on the
-    /// snapshot it inherited from and then dropped there.
+    /// snapshot it inherited from and then dropped there, and not still
+    /// kept there.
     fn dropped_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
         let changed = changed_keys(&self.models[inheriting.from], &self.models[on]);
         let earlier = self.reference(inheriting.from);
-        let reached = dropped_shapes::shapes(&inheriting.dropped, demanded, &changed, earlier);
+        let (dropped, kept) = (&inheriting.dropped, &inheriting.kept);
+        let reached = dropped_shapes::shapes(dropped, kept, demanded, &changed, earlier);
         for shape in reached {
             self.reach.reached(shape);
         }
