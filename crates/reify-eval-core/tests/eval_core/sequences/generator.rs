@@ -914,14 +914,15 @@ impl Generator {
 
     /// The limit chain (`limit_chain::draw`), after every other event and
     /// the edit a trailing Drive is owed, on the latest snapshot: its
-    /// evaluations demand drawn paths and the solve of a sibling instance,
-    /// as every unbudgeted one does.
+    /// evaluations demand drawn paths, among whose reach it cuts, and the
+    /// solve of a sibling instance, as every unbudgeted one does.
     fn limit_chain(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
         self.owed_edit(snapshots, events);
         let latest = snapshots.len() - 1;
-        let mut demand = self.drawn_paths();
-        demand.extend(self.solve.instance_demand());
-        let chain = limit_chain::draw(&mut self.rng, latest, &snapshots[latest], demand);
+        let drawn = self.drawn_paths();
+        let instance_solve = self.solve.instance_demand();
+        let inputs = &snapshots[latest];
+        let chain = limit_chain::draw(&mut self.rng, latest, inputs, drawn, instance_solve);
         for event in chain {
             push(snapshots, events, event);
         }

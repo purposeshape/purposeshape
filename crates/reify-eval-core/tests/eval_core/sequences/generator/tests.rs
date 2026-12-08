@@ -60,7 +60,8 @@ fn a_seed_gives_one_case_and_another_seed_another() {
 #[test]
 fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
     for (seed, case) in gate_cases() {
-        let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS;
+        let tail =
+            GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS + LIMIT_EVENTS;
         assert!(
             (tail..=tail + 3).contains(&case.events.len()),
             "seed {seed}: {} events",
