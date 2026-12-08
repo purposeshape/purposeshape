@@ -14,15 +14,19 @@ each REQUIRED here (a missing one fails the run rather than skipping it):
   REIFY_PDOCCOVER_BIN_MAY_BE_STALE  "1" when the wrapper could not vouch for
                                     the binary's freshness.
 
-Two classes. StalenessStable holds for any binary that has PDOCCOVER at all.
-LedgerGrammar exercises the `<chunk path>:<name>` row kind and the uniform
-stale-row rule, which a binary predating them cannot know, so it is skipped
-when the binary may be stale.
+Two classes. StalenessStable holds for any binary that has PDOCCOVER and
+emits the typed finding wire (#8808 or later); the merge gate pre-builds the
+release binary from the candidate tree, so it always has one. LedgerGrammar
+exercises the `<chunk path>:<name>` row kind and the uniform stale-row rule,
+which a binary predating them cannot know, so it is skipped when the binary
+may be stale.
 
 Every case asserts the EXACT exit code (reify-audit exits with its High count)
-AND the finding's `<category>: <name> ` summary prefix on stderr: an exit code
-alone is satisfied by any failure. Chunk prose in omission cases avoids
-`ident(` shapes, since the fixture's only oracle source is units.rs.
+AND a finding of the expected `kind` whose `detail` opens with the name: an
+exit code alone is satisfied by any failure. The findings array is read with
+scripts/reify_audit_findings.py's parse_findings. Chunk prose in omission
+cases avoids `ident(` shapes, since the fixture's only oracle source is
+units.rs.
 """
 
 import os
@@ -31,6 +35,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from reify_audit_findings import parse_findings  # noqa: E402  (after sys.path manipulation)
 
 
 def _required_env(name):
@@ -109,21 +117,26 @@ class GateCase(unittest.TestCase):
                 break
         return result
 
-    def assert_gate(self, exit_code, summary_prefix=None):
+    def assert_gate(self, exit_code, kind=None, name=None):
         result = self.audit()
-        self.assertEqual(
-            result.returncode, exit_code,
-            f"reify-audit stderr tail:\n{result.stderr[-3000:]}",
+        tail = f"reify-audit stderr tail:\n{result.stderr[-3000:]}"
+        self.assertEqual(result.returncode, exit_code, tail)
+        if kind is None:
+            return
+        findings = parse_findings(result.stderr)
+        self.assertIsNotNone(findings, tail)
+        self.assertTrue(
+            any(f.get("kind") == kind and f.get("detail", "").startswith(name + " ")
+                for f in findings),
+            f"no {kind} finding for {name}; {tail}",
         )
-        if summary_prefix is not None:
-            self.assertIn(summary_prefix, result.stderr)
 
 
 class StalenessStable(GateCase):
 
     def test_an_undocumented_registry_name_reds_the_gate(self):
         self.stage({UNITS: registry("lonely_op"), CHUNK: DOCUMENTED_CHUNK})
-        self.assert_gate(1, "undocumented-name: lonely_op ")
+        self.assert_gate(1, "undocumented-name", "lonely_op")
 
     def test_a_bare_row_absorbs_its_omission(self):
         self.stage({
@@ -139,11 +152,11 @@ class StalenessStable(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "documented_op\n",
         })
-        self.assert_gate(1, "stale-baseline-entry: documented_op ")
+        self.assert_gate(1, "stale-baseline-entry", "documented_op")
 
     def test_a_fabricated_chunk_claim_reds_the_gate(self):
         self.stage({UNITS: registry("documented_op"), CHUNK: GHOST_CHUNK})
-        self.assert_gate(1, "fabricated-name: ghost_op ")
+        self.assert_gate(1, "fabricated-name", "ghost_op")
 
 
 @unittest.skipIf(BIN_MAY_BE_STALE,
@@ -164,7 +177,7 @@ class LedgerGrammar(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: f"{GHOST_ROW}\n",
         })
-        self.assert_gate(1, f"stale-baseline-entry: {GHOST_ROW} ")
+        self.assert_gate(1, "stale-baseline-entry", GHOST_ROW)
 
     def test_a_bare_row_for_an_undeclared_name_is_stale(self):
         self.stage({
@@ -172,7 +185,7 @@ class LedgerGrammar(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "vanished_op\n",
         })
-        self.assert_gate(1, "stale-baseline-entry: vanished_op ")
+        self.assert_gate(1, "stale-baseline-entry", "vanished_op")
 
 
 if __name__ == "__main__":

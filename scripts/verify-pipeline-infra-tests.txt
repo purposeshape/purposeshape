@@ -1022,6 +1022,9 @@ scripts/reify_audit_findings.py    tests/infra/test_docs_truth_sweep.sh
 tests/infra/stub_escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 scripts/escalation_mcp.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
 scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wiring.sh
+# Task 8809: the PDOCCOVER gate suite reads the findings array through the
+# same parser.
+scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
 # Task 6347: the sweep's systemd --user deployment (units, installer, and the
 # shared installer library it introduces) is pinned by a .py suite behind a
 # thin .sh wrapper, same pair shape.
