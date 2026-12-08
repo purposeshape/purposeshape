@@ -34,9 +34,10 @@ fn assert_panic_contains<R>(fragment: &str, f: impl FnOnce() -> R) {
 ///
 /// Fixtures that must diverge on one of the four baseline methods
 /// themselves — not just their message — don't fit this shape and
-/// stay hand-written: `AcceptsDanglingKernel` (all four return `Ok`),
-/// `WrongTaxonomyStub` (`execute` returns the wrong variant), and
-/// `TestRealKernel` (stateful handle validity, not all-error).
+/// stay hand-written: `AcceptsDanglingOnlyAt` and `GenericErrorOnlyAt`
+/// (one divergent path each), `WrongTaxonomyStub` (`execute` returns the
+/// wrong variant), and `TestRealKernel` (stateful handle validity, not
+/// all-error).
 macro_rules! impl_all_error_kernel {
     ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
         impl GeometryKernel for $ty {
@@ -245,11 +246,7 @@ impl GeometryKernel for AnswersOnlySurfaceAreaKernel {
         Err(ExportError::FormatError(STUB_MSG.into()))
     }
 
-    fn tessellate(
-        &self,
-        _handle: GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<Mesh, TessError> {
+    fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
         Err(TessError::TessellationFailed(STUB_MSG.into()))
     }
 }
@@ -463,13 +460,13 @@ fn core_catches_dangling_accepted_on_tessellate() {
     });
 }
 
-/// All-error stub kernel whose `execute` returns the wrong error
-/// variant for the stub taxonomy: `GeometryError::InvalidReference`
-/// (the REAL-kernel dangling-handle variant, see
-/// `assert_dangling_reference_taxonomy`) instead of the stub's
+/// All-error kernel whose `execute` returns the wrong error variant for
+/// the unsupported taxonomy: `GeometryError::InvalidReference` (the strict
+/// taxonomy's dangling-handle variant, see
+/// `assert_dangling_reference_taxonomy`) instead of
 /// `GeometryError::OperationFailed`. Used to prove
-/// [`assert_all_error_taxonomy`] catches a stub that diverges from the
-/// stub-arm taxonomy on a single method.
+/// [`assert_all_error_taxonomy`] catches a kernel that diverges from the
+/// unsupported taxonomy on a single method.
 struct WrongTaxonomyStub {
     _private: (),
 }
@@ -515,7 +512,7 @@ impl GeometryKernel for WrongTaxonomyStub {
 
 #[test]
 fn unsupported_passes_all_error_kernel() {
-    // TestStubKernel matches the stub-arm taxonomy exactly — must not panic.
+    // TestStubKernel matches the unsupported taxonomy exactly — must not panic.
     super::modes::assert_all_error_taxonomy(&mut TestStubKernel::new(), "TestStub");
 }
 
@@ -692,7 +689,9 @@ impl GeometryKernel for GenericErrorOnlyAt {
         if matches!(self.0, HandlePath::Execute) {
             Err(GeometryError::OperationFailed(STUB_MSG.into()))
         } else {
-            Err(GeometryError::InvalidReference(super::core::DANGLING_HANDLE))
+            Err(GeometryError::InvalidReference(
+                super::core::DANGLING_HANDLE,
+            ))
         }
     }
 

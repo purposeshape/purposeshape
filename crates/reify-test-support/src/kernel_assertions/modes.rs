@@ -9,9 +9,9 @@ use reify_ir::{
 
 use super::core::extract_all;
 
-/// Assert the error taxonomy of an all-error kernel: every method returns a
-/// specific, kernel-identifying error variant, `extract_edges`/
-/// `extract_faces`/`extract_vertices` included.
+/// Assert the unsupported taxonomy of a kernel that refuses every
+/// operation: every method returns a specific, kernel-identifying error
+/// variant, `extract_edges`/`extract_faces`/`extract_vertices` included.
 ///
 /// | Method | Required variant | `substr` check |
 /// |--------|-------------------|----------------|
@@ -22,16 +22,14 @@ use super::core::extract_all;
 /// | `extract_edges`/`extract_faces`/`extract_vertices` | `QueryError::QueryFailed` | no |
 ///
 /// `extract_*` is checked for variant only, not `substr`: the
-/// [`GeometryKernel::extract_edges`] trait default (inherited by every
-/// stub that doesn't implement topology extraction) returns a fixed,
-/// kernel-agnostic message ("topology extraction not supported by this
-/// kernel") rather than one parameterized by the kernel's identity, so
-/// requiring `substr` there would fail every conforming stub that relies
-/// on the default.
+/// [`GeometryKernel::extract_edges`] trait default, which a kernel without
+/// topology extraction keeps, returns a fixed, kernel-agnostic message
+/// ("topology extraction not supported by this kernel") rather than one
+/// naming the kernel, so requiring `substr` there would fail every
+/// conforming kernel that keeps the default.
 ///
 /// Panics naming the offending method on a wrong variant or (for the
 /// `substr`-checked methods) a message missing `substr`.
-// G-allow: kept for the unsupported mode of assert_kernel_contract! (δ₁ #8959 / δ₂ #8960)
 pub fn assert_all_error_taxonomy<K: GeometryKernel + ?Sized>(kernel: &mut K, substr: &str) {
     let ops = [
         GeometryOp::Union {
@@ -183,6 +181,22 @@ macro_rules! __kernel_contract_strict_taxonomy_test {
                 &mut kernel,
                 $crate::kernel_assertions::core::DANGLING_HANDLE,
             );
+        }
+    };
+}
+
+/// Body of [`crate::assert_kernel_contract!`]'s unsupported-taxonomy test,
+/// parameterised by the generated fn's name. Not part of the public API;
+/// use [`crate::assert_kernel_contract!`] instead.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kernel_contract_unsupported_test {
+    ($test_name:ident, $factory:expr, $substr:expr) => {
+        /// See [`$crate::kernel_assertions::modes::assert_all_error_taxonomy`].
+        #[test]
+        fn $test_name() {
+            let mut kernel = ($factory)();
+            $crate::kernel_assertions::modes::assert_all_error_taxonomy(&mut kernel, $substr);
         }
     };
 }

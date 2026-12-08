@@ -181,14 +181,14 @@ pub fn assert_extract_determinism<K: GeometryKernel + ?Sized>(kernel: &mut K, ha
 /// `Err(_)` by every method that takes a handle as input — `execute`
 /// (embedded as an operand), `query`, `export`, and `tessellate`. A
 /// conforming kernel must never silently succeed (`Ok`) on a handle it
-/// never produced via a prior `execute` call.
+/// never minted.
 ///
-/// This is the shared, mode-independent axis of the contract: both a
-/// STUB kernel (everything errors) and a REAL kernel (only invalid input
-/// errors) must reject a dangling handle — they differ only in which
-/// error *variant* they report (see [`super::modes::assert_all_error_taxonomy`] and
-/// [`super::modes::assert_dangling_reference_taxonomy`] for the mode-specific variant
-/// checks).
+/// This is the shared, mode-independent axis of the contract: a kernel
+/// that refuses everything and one that only fails on invalid input must
+/// both reject a dangling handle — the taxonomy modes differ only in which
+/// error *variant* they require (see
+/// [`super::modes::assert_all_error_taxonomy`] and
+/// [`super::modes::assert_dangling_reference_taxonomy`]).
 ///
 /// Panics naming the offending method if it returns `Ok` for `dangling`.
 pub fn assert_dangling_handle_is_err<K: GeometryKernel + ?Sized>(
@@ -278,7 +278,10 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
 #[macro_export]
 macro_rules! __kernel_contract_core_subject {
     ($factory:expr, (none)) => {
-        (($factory)(), $crate::kernel_assertions::core::DANGLING_HANDLE)
+        (
+            ($factory)(),
+            $crate::kernel_assertions::core::DANGLING_HANDLE,
+        )
     };
     ($factory:expr, ($fixture:expr)) => {{
         let mut kernel = ($factory)();
