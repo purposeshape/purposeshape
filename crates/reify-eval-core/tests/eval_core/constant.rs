@@ -1,13 +1,146 @@
 //! The constant kind: a node that answers a value, a failure or absent
 //! held in its own declaration, and declares children as that value does.
 //! The edited snapshots of `sequences::edited_snapshot` hold each place a
-//! trial supposes as one, with the supposed outcome.
+//! trial supposes as one, with the supposed outcome. It is a kind of its
+//! own, as the probe is (PRD 5.4): no generated design holds one, so it is
+//! in no list of toy kinds and the reference interpreter has no meaning
+//! for it.
+
+use std::marker::PhantomData;
+
+use reify_eval_core::{
+    Binding, Builder, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Produced, Ref,
+    Step, Value,
+};
+
+use crate::toy::{self, Collection, Contented, Elements, Members, Scope};
+
+/// A value a constant can hold, with the id of the constant kind that
+/// holds it and the children it declares as a node's value.
+pub trait ConstantValue: Value + Contented + Sized {
+    const KIND: KindId;
+
+    /// The child the value declares at `step`.
+    fn declares(&self, _step: &Step) -> Option<Declaration> {
+        None
+    }
+
+    /// The steps the value declares children at, in order.
+    fn steps(&self) -> impl Iterator<Item = Step> {
+        std::iter::empty()
+    }
+}
+
+impl ConstantValue for i64 {
+    const KIND: KindId = KindId("toy.constant.int");
+}
+
+impl ConstantValue for bool {
+    const KIND: KindId = KindId("toy.constant.flag");
+}
+
+/// Members, declaring as a scope's value does.
+impl ConstantValue for Members {
+    const KIND: KindId = KindId("toy.constant.members");
+
+    fn declares(&self, step: &Step) -> Option<Declaration> {
+        <Scope as Kind>::declares(self, step)
+    }
+
+    fn steps(&self) -> impl Iterator<Item = Step> {
+        <Scope as Kind>::steps(self)
+    }
+}
+
+/// Elements, declaring as a collection's value does.
+impl ConstantValue for Elements {
+    const KIND: KindId = KindId("toy.constant.elements");
+
+    fn declares(&self, step: &Step) -> Option<Declaration> {
+        <Collection as Kind>::declares(self, step)
+    }
+
+    fn steps(&self) -> impl Iterator<Item = Step> {
+        <Collection as Kind>::steps(self)
+    }
+}
+
+/// A failure held as a constant, by a test-local encoding: its debug
+/// form, which tells unequal failures apart.
+impl Contented for Failure {
+    fn content(&self) -> Hash128 {
+        Hash128::of_bytes(format!("{self:?}").as_bytes())
+    }
+}
+
+/// Answers the `T` bound at "value"; where that reads absent, the failure
+/// bound at "failure", or absent where neither is bound. A failed read is
+/// its answer. Its value declares children as `T` does.
+pub struct Constant<T>(PhantomData<fn() -> T>);
+
+impl<T: ConstantValue> Kind for Constant<T> {
+    type Out = T;
+    const ID: KindId = T::KIND;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<T> {
+        let held = match cx.read::<T>(&Ref::binding("value")).await {
+            Outcome::Absent => cx.read::<Failure>(&Ref::binding("failure")).await,
+            Outcome::Value(value) => return Produced::Outcome(Outcome::Value(value)),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        Produced::Outcome(match held {
+            Outcome::Value(failure) => Outcome::Failure((*failure).clone()),
+            Outcome::Absent => Outcome::Absent,
+            Outcome::Failure(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &T) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &T, step: &Step) -> Option<Declaration> {
+        out.declares(step)
+    }
+
+    fn steps(out: &T) -> impl Iterator<Item = Step> {
+        out.steps()
+    }
+}
+
+/// A constant node answering `value`.
+pub fn constant_of<T: ConstantValue>(value: T) -> Declaration {
+    Declaration::new(T::KIND).bind("value", Binding::Constant(toy::input_of(value)))
+}
+
+/// A constant node answering absent.
+pub fn constant_absent() -> Declaration {
+    Declaration::new(<i64 as ConstantValue>::KIND)
+}
+
+/// A constant node answering `failure`.
+pub fn constant_failure(failure: Failure) -> Declaration {
+    Declaration::new(<i64 as ConstantValue>::KIND)
+        .bind("failure", Binding::Constant(toy::input_of(failure)))
+}
+
+/// `builder` with the four constant kinds.
+pub fn with_constants(builder: Builder) -> Builder {
+    builder
+        .kind::<Constant<i64>>()
+        .and_then(|builder| builder.kind::<Constant<bool>>())
+        .and_then(|builder| builder.kind::<Constant<Members>>())
+        .and_then(|builder| builder.kind::<Constant<Elements>>())
+        .expect("the constant kinds' ids are distinct from every other kind's")
+}
 
 mod tests {
     use std::any::type_name;
 
     use reify_eval_core::{
-        Answer, Core, Declaration, Erased, Failure, Input, InputKey, KindId, Outcome, Path, Ref, Step,
+        Answer, Core, Declaration, Erased, Failure, Input, InputKey, KindId, Outcome, Path, Ref,
+        Step,
     };
 
     use super::{constant_absent, constant_failure, constant_of, with_constants};
