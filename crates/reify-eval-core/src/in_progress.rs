@@ -97,7 +97,6 @@ impl InProgress {
     /// The request a run in flight made at `at`, the least such run's,
     /// for a lookup there to make as if the store held it.
     pub fn asked(&self, at: Key) -> Option<Arc<[Wanted]>> {
-        if std::env::var_os("SCRATCH_JOINING_OFF").is_some() { return None; }
         let (_, wanted) = self.asked.get(&at)?.first_key_value()?;
         Some(Arc::clone(wanted))
     }
@@ -118,7 +117,6 @@ impl InProgress {
         lookup: NodeKey,
         waits: &Waits,
     ) -> Option<NodeKey> {
-        if std::env::var_os("SCRATCH_JOINING_OFF").is_some() { return None; }
         let keys = std::iter::once(&at).chain(passed.iter().rev());
         keys.filter_map(|key| self.standing.get(key))
             .flatten()
