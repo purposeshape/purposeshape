@@ -1273,41 +1273,28 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::reset(self)
     }
 
-    /// Delegates to the channel-routed inherent `OcctKernelHandle::release`.
     fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
-        OcctKernelHandle::release(self, handle)
+        <Self as reify_ir::ShapeRelease>::release(self, handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         OcctKernelHandle::query(self, query)
     }
 
-    /// Override the trait default with a real channel-routed batched
-    /// implementation. Delegates to the inherent `query_many` (which
-    /// only needs `&self`).
     fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-        OcctKernelHandle::query_many(self, queries)
+        <Self as reify_ir::BatchQuery>::query_many(self, queries)
     }
 
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed projection. Forwards `[f64; 3]` to the inherent
-    /// `OcctKernelHandle::closest_point_on_shape(handle, px, py, pz)` (which
-    /// routes to OCCT's BRepExtrema). This is the cycle-free projection seam:
-    /// `reify-mesh-morph` reaches it through `&dyn GeometryKernel` without
-    /// naming `OcctKernel`.
     fn closest_point_on_shape(
         &self,
         handle: GeometryHandleId,
         point: [f64; 3],
     ) -> Result<[f64; 3], QueryError> {
-        OcctKernelHandle::closest_point_on_shape(self, handle, point[0], point[1], point[2])
+        <Self as reify_ir::BRepProbe>::closest_point_on_shape(self, handle, point)
     }
 
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed vertex-position read. Delegates to the inherent
-    /// `OcctKernelHandle::vertex_point` (`BRep_Tool::Pnt` direct).
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
-        OcctKernelHandle::vertex_point(self, handle)
+        <Self as reify_ir::BRepProbe>::vertex_point(self, handle)
     }
 
     fn export(
@@ -1319,9 +1306,6 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::export(self, handle, format, writer)
     }
 
-    /// Override the trait default with a real channel-routed implementation
-    /// so OCCT actually selects the STEP schema. Delegates to the inherent
-    /// `export_with_options` (which only needs `&self`).
     fn export_with_options(
         &self,
         handle: GeometryHandleId,
@@ -1329,7 +1313,7 @@ impl GeometryKernel for OcctKernelHandle {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        OcctKernelHandle::export_with_options(self, handle, format, options, writer)
+        <Self as reify_ir::OptionedExport>::export_with_options(self, handle, format, options, writer)
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
@@ -1341,27 +1325,93 @@ impl GeometryKernel for OcctKernelHandle {
         handle: GeometryHandleId,
         tolerance: f64,
     ) -> Result<TessellatedBody, GeometryError> {
-        OcctKernelHandle::tessellate_with_topology(self, handle, tolerance)
+        <Self as reify_ir::TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    /// Override the trait default with a real channel-routed implementation
-    /// (T7 `make_compound`). Delegates to the inherent `make_compound`.
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        OcctKernelHandle::make_compound(self, handles)
+        <Self as reify_ir::MultiBody>::make_compound(self, handles)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `execute_split` (which only needs `&self`).
     fn execute_split(
         &mut self,
         op: &GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        OcctKernelHandle::execute_split(self, op)
+        <Self as reify_ir::MultiBody>::execute_split(self, op)
     }
 
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+    }
+
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+    }
+
+    fn execute_with_history(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        <Self as reify_ir::OpHistory>::execute_with_history(self, op)
+    }
+
+    fn measure_mesh_deviation(
+        &self,
+        handle: GeometryHandleId,
+        mesh: &Mesh,
+    ) -> Option<f64> {
+        <Self as reify_ir::BRepProbe>::measure_mesh_deviation(self, handle, mesh)
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+        Some(self)
+    }
+
+    fn multi_body(&mut self) -> Option<&mut dyn reify_ir::MultiBody> {
+        Some(self)
+    }
+
+    fn op_history(&mut self) -> Option<&mut dyn reify_ir::OpHistory> {
+        Some(self)
+    }
+
+    fn shape_release(&mut self) -> Option<&mut dyn reify_ir::ShapeRelease> {
+        Some(self)
+    }
+
+    fn brep_probe(&self) -> Option<&dyn reify_ir::BRepProbe> {
+        Some(self)
+    }
+
+    fn batch_query(&self) -> Option<&dyn reify_ir::BatchQuery> {
+        Some(self)
+    }
+
+    fn optioned_export(&self) -> Option<&dyn reify_ir::OptionedExport> {
+        Some(self)
+    }
+
+    fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
+        Some(self)
+    }
+}
+
+impl reify_ir::TopologyExtraction for OcctKernelHandle {
     /// Override the trait default with a real channel-routed implementation.
     /// Delegates to the inherent `extract_edges` (which only needs `&self`).
     fn extract_edges(
@@ -1388,7 +1438,29 @@ impl GeometryKernel for OcctKernelHandle {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         OcctKernelHandle::extract_vertices(self, handle)
     }
+}
 
+impl reify_ir::MultiBody for OcctKernelHandle {
+    /// Override the trait default with a real channel-routed implementation.
+    /// Delegates to the inherent `execute_split` (which only needs `&self`).
+    fn execute_split(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
+        OcctKernelHandle::execute_split(self, op)
+    }
+
+    /// Override the trait default with a real channel-routed implementation
+    /// (T7 `make_compound`). Delegates to the inherent `make_compound`.
+    fn make_compound(
+        &mut self,
+        handles: &[GeometryHandleId],
+    ) -> Result<GeometryHandle, GeometryError> {
+        OcctKernelHandle::make_compound(self, handles)
+    }
+}
+
+impl reify_ir::OpHistory for OcctKernelHandle {
     /// Override the trait default with a real channel-routed implementation
     /// that surfaces kernel-emitted [`AttributeHistory`] from
     /// `OcctKernel::execute_with_history`. Delegates to the inherent
@@ -1398,6 +1470,15 @@ impl GeometryKernel for OcctKernelHandle {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         OcctKernelHandle::execute_with_history(self, op)
+    }
+}
+
+impl reify_ir::BRepProbe for OcctKernelHandle {
+    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
+    /// the real channel-routed vertex-position read. Delegates to the inherent
+    /// `OcctKernelHandle::vertex_point` (`BRep_Tool::Pnt` direct).
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        OcctKernelHandle::vertex_point(self, handle)
     }
 
     /// Override the default-absent trait method with a real channel-routed
@@ -1413,5 +1494,60 @@ impl GeometryKernel for OcctKernelHandle {
         mesh: &Mesh,
     ) -> Option<f64> {
         OcctKernelHandle::measure_mesh_deviation(self, handle, mesh)
+    }
+
+    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
+    /// the real channel-routed projection. Forwards `[f64; 3]` to the inherent
+    /// `OcctKernelHandle::closest_point_on_shape(handle, px, py, pz)` (which
+    /// routes to OCCT's BRepExtrema). This is the cycle-free projection seam:
+    /// `reify-mesh-morph` reaches it through `&dyn GeometryKernel` without
+    /// naming `OcctKernel`.
+    fn closest_point_on_shape(
+        &self,
+        handle: GeometryHandleId,
+        point: [f64; 3],
+    ) -> Result<[f64; 3], QueryError> {
+        OcctKernelHandle::closest_point_on_shape(self, handle, point[0], point[1], point[2])
+    }
+}
+
+impl reify_ir::BatchQuery for OcctKernelHandle {
+    /// Override the trait default with a real channel-routed batched
+    /// implementation. Delegates to the inherent `query_many` (which
+    /// only needs `&self`).
+    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
+        OcctKernelHandle::query_many(self, queries)
+    }
+}
+
+impl reify_ir::OptionedExport for OcctKernelHandle {
+    /// Override the trait default with a real channel-routed implementation
+    /// so OCCT actually selects the STEP schema. Delegates to the inherent
+    /// `export_with_options` (which only needs `&self`).
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError> {
+        OcctKernelHandle::export_with_options(self, handle, format, options, writer)
+    }
+}
+
+impl reify_ir::TopologyTessellation for OcctKernelHandle {
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        OcctKernelHandle::tessellate_with_topology(self, handle, tolerance)
+    }
+}
+
+impl reify_ir::ShapeRelease for OcctKernelHandle {
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::release`.
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        OcctKernelHandle::release(self, handle)
     }
 }
