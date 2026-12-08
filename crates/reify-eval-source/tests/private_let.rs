@@ -98,3 +98,20 @@ fn a_read_through_a_quantifier_binder_or_a_list_element_is_an_error() {
          element; `wide` reads a `pub let`"
     );
 }
+
+#[test]
+fn a_read_through_a_value_made_in_the_expression_is_one_error() {
+    let source = format!(
+        "{PLATE}\
+         structure def Asm {{\n    \
+             let made = Plate(t: 1mm).area\n    \
+             let wide = Plate(t: 1mm).width\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![private_read("made")],
+        "`made` reads it through a value the expression makes; `wide` reads a \
+         `pub let`"
+    );
+}
