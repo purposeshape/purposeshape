@@ -661,23 +661,121 @@ mod tests {
         assert_eq!(found.as_deref(), Some(tmp));
     }
 
+    /// The fixture row: empty candidate lists and no snap, so neither half can
+    /// resolve without an override.
+    fn unresolvable_fixture_row() -> DepRow {
+        parse_table(&minimal_row_toml("fixture"))
+            .remove("fixture")
+            .unwrap()
+    }
+
+    /// The real gmsh row with nothing left to probe but its overrides.
+    fn unresolvable_gmsh_row() -> DepRow {
+        let mut row = NativeDep::Gmsh.row().clone();
+        row.include_candidates.clear();
+        row.lib_candidates.clear();
+        row.snap = None;
+        row
+    }
+
+    #[test]
+    fn locate_with_no_candidates_fails_closed_naming_dep_overrides_and_setup_dev() {
+        let cases = [
+            (
+                "fixture",
+                unresolvable_fixture_row(),
+                ["REIFY_BUILD_UTILS_TEST_UNSET_INCLUDE", "REIFY_BUILD_UTILS_TEST_UNSET_VAR"],
+            ),
+            ("gmsh", unresolvable_gmsh_row(), ["GMSH_INCLUDE_DIR", "GMSH_LIB_DIR"]),
+        ];
+        for (key, row, [include_env, lib_env]) in cases {
+            let msg = locate(key, &row, None, None).expect_err("nothing to probe, so absent");
+            for needle in [key, include_env, lib_env, "scripts/setup-dev.sh"] {
+                assert!(msg.contains(needle), "[{key}] message lacks {needle:?}:\n{msg}");
+            }
+        }
+    }
+
+    /// Partial resolution is still absence, and the message reports the half
+    /// that did not resolve, not the one that did.
+    #[test]
+    fn locate_fails_when_only_one_half_resolves() {
+        let guard = tempdir();
+        let dir = guard.path().to_string_lossy().into_owned();
+        let row = unresolvable_fixture_row();
+
+        let msg = locate("fixture", &row, Some(&dir), None).expect_err("lib half unresolved");
+        assert!(msg.contains(&row.lib_env), "{msg}");
+        assert!(msg.contains(&row.lib_sentinel), "{msg}");
+        assert!(!msg.contains(&row.include_sentinel), "{msg}");
+
+        let msg = locate("fixture", &row, None, Some(&dir)).expect_err("include half unresolved");
+        assert!(msg.contains(&row.include_env), "{msg}");
+        assert!(msg.contains(&row.include_sentinel), "{msg}");
+        assert!(!msg.contains(&row.lib_sentinel), "{msg}");
+    }
+
+    #[test]
+    fn locate_routes_each_override_to_its_slot() {
+        let include_guard = tempdir();
+        let lib_guard = tempdir();
+        let include_dir = include_guard.path().to_string_lossy().into_owned();
+        let lib_dir = lib_guard.path().to_string_lossy().into_owned();
+
+        let located = locate(
+            "fixture",
+            &unresolvable_fixture_row(),
+            Some(&include_dir),
+            Some(&lib_dir),
+        );
+
+        assert_eq!(
+            located,
+            Ok(LibLoc {
+                include_dir: PathBuf::from(include_dir),
+                lib_dir: PathBuf::from(lib_dir),
+            })
+        );
+    }
+
+    fn expected_directives(row: &DepRow) -> Vec<String> {
+        vec![
+            format!("cargo::rustc-check-cfg=cfg({})", row.cfg),
+            format!("cargo:rerun-if-env-changed={}", row.include_env),
+            format!("cargo:rerun-if-env-changed={}", row.lib_env),
+            format!("cargo:rustc-cfg={}", row.cfg),
+        ]
+    }
+
+    #[test]
+    fn directives_emit_check_cfg_then_include_rerun_then_lib_rerun_then_cfg() {
+        let row = unresolvable_fixture_row();
+        assert_eq!(directives(&row, true), expected_directives(&row));
+    }
+
+    #[test]
+    fn directives_omit_cfg_when_not_located() {
+        let row = unresolvable_fixture_row();
+        assert_eq!(directives(&row, false), expected_directives(&row)[..3]);
+    }
+
     /// Printed by the child below only after it asserts, so the parent can
     /// tell a real pass from libtest's filter matching zero tests.
     const CHILD_ASSERTED: &str = "reify-build-utils: child asserted";
 
-    /// Covers what the seam-level test above deliberately bypasses: `find_dir`
-    /// reads the env var it is named, and `find` routes each override to the
+    /// Covers what the pure-core tests above deliberately bypass: `require`
+    /// reads the env vars the row names and routes each override to the
     /// matching `LibLoc` slot. No-op unless re-exec'd by the parent below,
     /// which supplies both vars at spawn.
     #[test]
-    fn find_gmsh_honours_env_overrides_child() {
+    fn require_gmsh_honours_env_overrides_child() {
         let (Ok(include_dir), Ok(lib_dir)) =
             (env::var("GMSH_INCLUDE_DIR"), env::var("GMSH_LIB_DIR"))
         else {
             return;
         };
 
-        let found = find(NativeDep::Gmsh).expect("both overrides set, so both dirs resolve");
+        let found = require(NativeDep::Gmsh);
         assert_eq!(found.include_dir, PathBuf::from(include_dir));
         assert_eq!(found.lib_dir, PathBuf::from(lib_dir));
         println!("{CHILD_ASSERTED}");
@@ -685,14 +783,16 @@ mod tests {
 
     /// Re-execs this test binary with the overrides set in the child's spawn
     /// environment; `env::set_var` in-process would race libtest's threads.
+    /// The child's stdout is what cargo would read from a build script, so the
+    /// directives must appear there, in order.
     #[test]
-    fn find_gmsh_honours_env_overrides() {
+    fn require_gmsh_honours_env_overrides() {
         let include_guard = tempdir();
         let lib_guard = tempdir();
 
         let exe = env::current_exe().expect("path to this test binary");
         let out = std::process::Command::new(exe)
-            .args(["--exact", "tests::find_gmsh_honours_env_overrides_child", "--nocapture"])
+            .args(["--exact", "tests::require_gmsh_honours_env_overrides_child", "--nocapture"])
             .env("GMSH_INCLUDE_DIR", include_guard.path())
             .env("GMSH_LIB_DIR", lib_guard.path())
             .output()
@@ -703,6 +803,24 @@ mod tests {
         assert!(
             stdout.contains(CHILD_ASSERTED),
             "child never reached its assertions (filter matched no test?):\n{stdout}"
+        );
+
+        let offsets: Vec<usize> = [
+            "cargo::rustc-check-cfg=cfg(has_gmsh)",
+            "cargo:rerun-if-env-changed=GMSH_INCLUDE_DIR",
+            "cargo:rerun-if-env-changed=GMSH_LIB_DIR",
+            "cargo:rustc-cfg=has_gmsh",
+        ]
+        .iter()
+        .map(|line| {
+            stdout
+                .find(&format!("{line}\n"))
+                .unwrap_or_else(|| panic!("child stdout lacks {line:?}:\n{stdout}"))
+        })
+        .collect();
+        assert!(
+            offsets.windows(2).all(|pair| pair[0] < pair[1]),
+            "directives out of order ({offsets:?}):\n{stdout}"
         );
     }
 
