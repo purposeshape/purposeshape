@@ -32,7 +32,9 @@
 //! (leaf ξ₃), at the gate's fixed seeds,
 //! pass check 1, check 2, check 3 (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
-//! the budget check, and together reach every shape the census names, so
+//! the budget check, and the edited-snapshot comparison, run on every
+//! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
+//! and together reach every shape the census names, so
 //! the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how

@@ -33,26 +33,10 @@ use super::dependence::{Seeds, Trace, depended};
 use super::design::{Key, ModelPath, PartType, ToyKind};
 use super::edited_snapshot::EditedSnapshot;
 use super::expected::Expect;
+use super::reach::Shape;
 use super::reference::Trial;
 use crate::probe::Probe;
 use crate::toy;
-
-/// What a compared read reached, beside its answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Shape {
-    /// An element of a collection whose count depended on the trial.
-    EditedTrialCountOnTrial,
-    /// A member of a guard whose condition depended on the trial.
-    EditedTrialGuardOnTrial,
-    /// A supposed place whose parent the trial answered absent.
-    EditedTrialSupposedBelowAbsentParent,
-    /// A supposed place whose supposed value is not of the type its node's
-    /// kind answers.
-    EditedTrialSupposedOtherType,
-    /// A read the probe flagged as not depending on its view, which
-    /// `edited_trials` finds from the probe's log.
-    EditedTrialReadDidNotDepend,
-}
 
 /// A read the opener made through the view: which constraint, and the
 /// place it named.
@@ -63,7 +47,8 @@ pub struct Read {
 }
 
 /// The reads of a trial its edited snapshot speaks for, in order, and the
-/// shapes they reached.
+/// census shapes they reached, the not-depended one aside, which only the
+/// probe's log tells.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Compared {
     pub reads: Vec<Read>,

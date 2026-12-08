@@ -18,8 +18,9 @@ use reify_eval_core::{Answer, Erased, Failure, Input, InputKey, Outcome, Path, V
 
 use super::design::{Inputs, ModelPath, to_core};
 use super::edited_snapshot::{EditedSnapshot, fresh_core};
+use super::reach::Shape;
 use super::reference::Reference;
-use super::single_view_reads::{Read, Shape, compared};
+use super::single_view_reads::{Read, compared};
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
 

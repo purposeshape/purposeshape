@@ -5,9 +5,9 @@ use std::marker::PhantomData;
 use reify_eval_core::{Core, Cx, Failure, Kind, KindId, Outcome, Produced, Store};
 
 use super::super::design::*;
+use super::super::reach::Shape;
 use super::super::reference::Reference;
 use super::super::session::{core_with_probe, toy_core};
-use super::super::single_view_reads::Shape;
 use super::{Against, compare};
 use crate::probe::{Log, Probe, Saw, Sight};
 use crate::toy;
