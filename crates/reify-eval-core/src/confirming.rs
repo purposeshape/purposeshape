@@ -13,9 +13,10 @@ use crate::counters::Counters;
 use crate::index::{Entry, Indexes, NodeKey, StateId};
 use crate::kept;
 use crate::kinds::Kinds;
+use crate::limit_check;
 use crate::path_table::{PathId, PathTable};
 use crate::requests::Requests;
-use crate::snapshot::{Edited, SnapshotId};
+use crate::snapshot::{Snapshot, SnapshotId};
 
 #[derive(Default)]
 pub(crate) struct Confirming {
@@ -57,31 +58,42 @@ pub(crate) enum WalkOn {
 }
 
 impl Confirming {
-    /// Starts confirming what the index of `state` inherited from the
-    /// snapshot `edited` names, the new snapshot's demand being kept: what
-    /// the source's live requests kept is taken over, and the kept readers
-    /// of each place that changed are dirty, and so is each entry whose
-    /// back-read node was not inherited with it. Where the source's own
-    /// walk has not ended, the new walk takes over what it still had to
-    /// check (`Walk::start`).
+    /// Starts confirming what the index of `snapshot` inherited from the
+    /// snapshot it was edited from, its own demand being kept: what
+    /// the source's live requests kept is taken over, less each entry
+    /// whose limit check may come out otherwise where the two snapshots'
+    /// settings differ (`limit_check::changed_by_settings`, each entry it
+    /// looks at touched), and the kept readers of each place that changed
+    /// are dirty, and so is each entry whose back-read node was not
+    /// inherited with it. Where the source's own walk has not ended, the
+    /// new walk takes over what it still had to check (`Walk::start`).
     ///
     /// # Panics
     ///
-    /// If the source's index is confirming and it has no walk, or the
-    /// other way round (`assert_walk_matches_index`).
+    /// If `snapshot` was not made by an edit, or if the source's index is
+    /// confirming and it has no walk, or the other way round
+    /// (`assert_walk_matches_index`).
     pub fn start(
         &mut self,
-        state: StateId,
-        edited: &Edited,
+        snapshot: &Snapshot,
         requests: &Requests,
         indexes: &mut Indexes,
         paths: &PathTable,
+        kinds: &Kinds,
         counters: &mut Counters,
     ) {
+        let state = StateId::of(snapshot.id());
+        let edited = snapshot
+            .edited()
+            .expect("only a snapshot an edit made inherits");
         self.assert_walk_matches_index(edited.from, indexes);
         let outstanding = self.walks.get(&edited.from);
         let source_demand = requests.demands_on(edited.from);
-        let taken = kept::take_over(indexes, state, edited, source_demand, paths);
+        let from = *indexes.of(StateId::of(edited.from)).limits();
+        let (changed_checks, looked) =
+            limit_check::changed_by_settings(indexes.of(state), &from, paths, kinds);
+        counters.count_index_entries_touched(looked);
+        let taken = kept::take_over(indexes, state, edited, source_demand, changed_checks, paths);
         counters.count_index_entries_touched(taken.removed);
         let walk = Walk::start(
             Arc::clone(&edited.changed),

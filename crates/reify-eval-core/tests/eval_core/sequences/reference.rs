@@ -136,6 +136,17 @@ impl Halt {
     }
 }
 
+/// Which ring of a reference a path answered "cycle" on, by where the
+/// recursion closed it: at the path it re-entered, or at the solve that
+/// opened the trial at that level, in progress outside the reference.
+/// Rings of one reference share no path, so each closes at a place of its
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Ring {
+    Entered(ModelPath),
+    Reopened(Level),
+}
+
 /// A path's answer, shared with the memo, and its level.
 #[derive(Clone)]
 struct Answered {
@@ -326,6 +337,8 @@ pub struct Reference {
     /// The declarers each node's passed bindings were read through.
     read_through: BTreeMap<ModelPath, BTreeSet<ModelPath>>,
     work_outs: usize,
+    /// Each path answered "cycle" as a node on a ring, and that ring.
+    on_rings: BTreeMap<ModelPath, Ring>,
     /// What this reference supposes, if it is a trial: what each trial it
     /// is inside supposes, the outermost first, then its own.
     suppositions: Vec<Rc<Supposition>>,
@@ -355,6 +368,7 @@ impl Reference {
             inputs_read: BTreeMap::new(),
             read_through: BTreeMap::new(),
             work_outs: 0,
+            on_rings: BTreeMap::new(),
             suppositions,
             trials: BTreeMap::new(),
         }
@@ -393,7 +407,7 @@ impl Reference {
             Ok(answered) => Ok(answered),
             Err(Halt::Invalid(invalid)) => Err(invalid),
             Err(Halt::Ring { entered, reached }) => {
-                let on_ring = self.on_ring(path, reached);
+                let on_ring = self.on_ring(path, Ring::Entered(entered.clone()), reached);
                 return if entered == *path {
                     Ok(on_ring)
                 } else {
@@ -415,17 +429,17 @@ impl Reference {
     /// the solve's node outside the trial.
     fn reopened(&mut self, path: &ModelPath, opener: Level, reached: Level) -> Halt {
         if self.opener_level(path).is_none() {
-            self.on_ring(path, reached);
+            self.on_ring(path, Ring::Reopened(opener), reached);
         }
         Halt::Reopened { opener, reached }
     }
 
-    /// Answers `path` "cycle", as a node on a ring whose frames passed so
+    /// Answers `path` "cycle", as a node on `ring`, whose frames passed so
     /// far had reached `reached`; at no level above this reference's own.
     /// Frames further out on the ring are not counted, which can only
     /// lower the level of a failure, and a failure declares nothing and
     /// opens no view, so no other answer depends on it.
-    fn on_ring(&mut self, path: &ModelPath, reached: Level) -> Answered {
+    fn on_ring(&mut self, path: &ModelPath, ring: Ring, reached: Level) -> Answered {
         let on_ring = Answered {
             expected: Rc::new(Expected {
                 node: self.node_declared(path),
@@ -434,6 +448,7 @@ impl Reference {
             level: reached.min(self.level()),
         };
         self.answers.insert(path.clone(), Ok(on_ring.clone()));
+        self.on_rings.insert(path.clone(), ring);
         on_ring
     }
 
@@ -524,6 +539,16 @@ impl Reference {
     pub fn paths_resolved(&self) -> usize {
         let trials: usize = self.every_trial().map(Trial::paths_resolved).sum();
         self.declared.len() + trials
+    }
+
+    /// How many paths this reference answered "cycle" on each of its
+    /// rings, its trials' not counted.
+    pub fn paths_on_each_ring(&self) -> impl Iterator<Item = usize> {
+        let mut on_each: BTreeMap<&Ring, usize> = BTreeMap::new();
+        for ring in self.on_rings.values() {
+            *on_each.entry(ring).or_default() += 1;
+        }
+        on_each.into_values()
     }
 
     /// Whether a call's run declared a child at `path`, as answering it
@@ -734,17 +759,35 @@ impl Reference {
         let (Some(limit), Expect::Value(out)) = (self.children, &outcome) else {
             return outcome;
         };
+        if self.children_of(path, kind, out) > limit {
+            Expect::Failure(Failure::TooManyChildren { limit })
+        } else {
+            outcome
+        }
+    }
+
+    /// How many children a node of `kind` at `path`, whose value is `out`,
+    /// declares: by its value, or, for a call, by its run.
+    fn children_of(&self, path: &ModelPath, kind: ToyKind, out: &Out) -> u64 {
         let count = |count: usize| u64::try_from(count).expect("a count of children fits in a u64");
-        let children = match (kind, out) {
+        match (kind, out) {
             (ToyKind::Scope | ToyKind::Guard, Out::Members(members)) => count(members.len()),
             (ToyKind::Collection, Out::Elements { count, .. }) => *count,
             (ToyKind::Call, _) => count(self.steps_declared_by(path).len()),
             _ => 0,
+        }
+    }
+
+    /// How many children the node at `path` declares, as answering it
+    /// found, counted as the children setting counts them; none where it
+    /// answers no value.
+    pub fn children_declared(&self, path: &ModelPath) -> u64 {
+        let Some(Ok(answered)) = self.answers.get(path) else {
+            return 0;
         };
-        if children > limit {
-            Expect::Failure(Failure::TooManyChildren { limit })
-        } else {
-            outcome
+        match (answered.expected.node, &answered.expected.outcome) {
+            (Some(kind), Expect::Value(out)) => self.children_of(path, kind, out),
+            _ => 0,
         }
     }
 

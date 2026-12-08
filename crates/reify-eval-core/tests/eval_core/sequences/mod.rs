@@ -16,6 +16,8 @@ mod fresh;
 mod g0;
 mod generator;
 mod inherited_shapes;
+mod limit_chain;
+mod limit_shapes;
 mod mismatch;
 mod nested_draws;
 mod nested_shapes;

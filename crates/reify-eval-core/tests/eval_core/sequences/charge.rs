@@ -8,9 +8,10 @@
 //! it is charged at least every path a fresh reference resolves answering
 //! the demand, its trials included.
 //!
-//! The order moves the charge only through a call dropped and needed again
-//! in the same request: it is resolved again, and its body runs again from
-//! its start. A call is dropped only as it takes over a path that waited on
+//! The order moves the charge through a call dropped and needed again in
+//! the same request, and through a ring broken where it holds a lookup. A
+//! call dropped and needed again is resolved again, and its body runs again
+//! from its start. A call is dropped only as it takes over a path that waited on
 //! it, by declaring the child at that path. It then holds nothing but that
 //! child, since toy calls await one thing at a time, so a drop cascades
 //! nowhere. Each later start of a call needs an arrival the earlier starts
@@ -23,6 +24,19 @@
 //! answers the call and the other starts nothing. So the core charges at
 //! most the least plus, over every call whose run declared a child, one
 //! fewer than its distinct arrivals, whatever its order.
+//!
+//! A ring of waits that holds a lookup is broken by that lookup missing
+//! (contract 7.7): it forgets what it waited on, so the nodes after it on
+//! the ring, up to the next one a live request still wants, are dropped
+//! (contract 10), and its body, reading them again, resolves each again.
+//! Each then starts a lookup that may miss on the ring again, dropping
+//! those after it once more, so a ring with k such nodes costs at most
+//! k + (k - 1) + ... + 1 more resolutions. Whether a node on a ring is a
+//! lookup turns on the records the store holds, which the reference does
+//! not model, so k is bounded by the paths the reference answered "cycle"
+//! on that ring. The rings of a reference share no path, and a node on one
+//! waits on the next node of its own, so breaking one drops nothing on
+//! another, and each ring is charged apart.
 //!
 //! A trial of a solve is charged to the request the solve's resolution is,
 //! by the same rule, its demand being the places the solve read through
@@ -65,7 +79,17 @@ fn reruns(reference: &Reference, demanded: &[ModelPath]) -> usize {
         .every_trial()
         .map(|trial| reruns(trial.reference(), trial.demand()))
         .sum();
-    here + in_trials
+    here + ring_reruns(reference) + in_trials
+}
+
+/// How many more resolutions than one breaking the rings `reference`
+/// answered "cycle" on may give their paths, its trials' not counted: for
+/// a ring of k paths, k + (k - 1) + ... + 1.
+fn ring_reruns(reference: &Reference) -> usize {
+    reference
+        .paths_on_each_ring()
+        .map(|on_ring| on_ring * (on_ring + 1) / 2)
+        .sum()
 }
 
 /// How many distinct arrivals may start the call at `call`: each of the
@@ -93,8 +117,10 @@ fn is_below(path: &ModelPath, above: &ModelPath) -> bool {
 mod tests {
     use reify_eval_core::Step;
 
+    use super::super::case::*;
     use super::super::design::*;
     use super::super::reference::Reference;
+    use super::super::session::{check, toy_core};
     use super::charged;
 
     /// Root scope "r": a call "m0" whose term reads its sibling cell "m1",
@@ -257,5 +283,84 @@ mod tests {
             (6, 6),
             "r and s; in the trial r, c, n and the child read; the second child is never resolved"
         );
+    }
+
+    /// Root scope "r": a call "m0" whose one term reads its sibling cell
+    /// "m1", which reads the call: a ring.
+    fn a_call_on_a_ring() -> Inputs {
+        inputs([
+            (root("r"), declaration(scope("r.m"))),
+            (
+                named("r.m"),
+                members([
+                    (step("m0"), call([declarer([step("m1")])], input("k"))),
+                    (step("m1"), cell([declarer([step("m0")])])),
+                ]),
+            ),
+            (named("k"), calls_value([])),
+        ])
+    }
+
+    #[test]
+    fn a_ring_s_paths_may_be_resolved_again_as_it_breaks() {
+        assert_eq!(
+            bounds_on(a_call_on_a_ring(), &[at([step("m0")])]),
+            (3, 6),
+            "r, m0 and m1; m0's lookup may miss on the ring, dropping m1, which \
+             its body resolves again, and m1's lookup may then miss once more"
+        );
+    }
+
+    /// Root scope "r": the cells "m0" and "m1", reading each other, and the
+    /// cells "m2" and "m3", reading each other: two rings.
+    fn two_rings() -> Inputs {
+        inputs([
+            (root("r"), declaration(scope("r.m"))),
+            (
+                named("r.m"),
+                members([
+                    (step("m0"), cell([declarer([step("m1")])])),
+                    (step("m1"), cell([declarer([step("m0")])])),
+                    (step("m2"), cell([declarer([step("m3")])])),
+                    (step("m3"), cell([declarer([step("m2")])])),
+                ]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn each_ring_s_paths_are_charged_their_own_re_resolutions() {
+        assert_eq!(
+            bounds_on(two_rings(), &[at([step("m0")]), at([step("m2")])]),
+            (5, 11),
+            "r and the four cells; each ring of two may resolve its paths 2 + 1 \
+             more times, not the 4 + 3 + 2 + 1 of one ring of four"
+        );
+    }
+
+    /// G0 at seed 949 of REIFY_EVAL_CORE_SEQUENCES=1000, shrunk. The first
+    /// request runs the call at children/k, so the store holds a call's
+    /// record. The second meets the ring r0/m0, r0/m1 through m0's lookup,
+    /// which reads m1 on its way along that record's key. Breaking the ring
+    /// misses the lookup, m1 is dropped, and m0's body resolves it again:
+    /// one resolution past what the reference resolves, so a correct core
+    /// ends the request at a budget of 9. The budget check must allow that.
+    #[rustfmt::skip]
+    #[test]
+    fn g0_case_from_seed_949() {
+        let case = Case {
+            inputs: inputs([
+                (root("children"), declaration(scope("children.members"))),
+                (root("r0"), declaration(guard(input("f4"), "s6"))),
+                (named("children.members"), members([(step("k"), decl(ToyKind::Call, [])), (step("reader"), cell([declarer([step("k")])]))])),
+                (named("f4"), flag(true)),
+                (named("s6"), members([(step("m0"), decl(ToyKind::Call, [("0", declarer([step("m1")]))])), (step("m1"), cell([declarer([step("m0")])]))])),
+            ]),
+            events: vec![
+                HostEvent::Evaluate { on: 0, paths: vec![path("children", [step("reader")])], budget: None, then: Then::End },
+                HostEvent::Evaluate { on: 0, paths: vec![path("r0", [step("m0"), call_step(&[1, 7], Some(2))]), path("r0", [reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("group".into())), step("solve")]), path("r0", [reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), step("pair"), step("a")])], budget: Some(9), then: Then::End },
+            ],
+        };
+        if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
     }
 }
