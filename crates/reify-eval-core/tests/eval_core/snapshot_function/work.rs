@@ -1,12 +1,12 @@
-//! The work checks over one session of a plain family (contract 4.4, 11
-//! G1), each judged where the family says its walks are judged:
+//! The work checks over one session of a family whose design is plain
+//! (`family::Design`; contract 4.4, 11 G1):
 //!
-//! - P7b, no box for a reader that left, as the core applies reader-first,
+//! - P7, no box for a reader that left, as the core applies reader-first,
 //!   one read deep: at the rest that opens the closing probe, before the
 //!   probe asks anything, every box the kernel made has the side of a box
 //!   the reference makes for a demand some request of the session held on
 //!   its snapshot during a turn, a wait or a run.
-//! - P7c, work follows the change, for a finished parent: an `Open` that
+//! - P8, work follows the change, for a finished parent: an `Open` that
 //!   inherits from a source while the core is known idle and every live
 //!   request has been told all it demands, followed at once by a run,
 //!   resolves no more paths than `meaning::Rework::bound`.
@@ -21,13 +21,14 @@
 //! another node: an entry the walk deferred and passed over while such a
 //! reader waits on a section across the walk's end is removed, and the
 //! reader resolves it afresh, as the contract allows. No family whose walks
-//! are judged has such a node. Where a family's walks are not judged, the
-//! boxes no demand needed are counted instead.
+//! are judged has such a node. Where a plain design has a node more than
+//! one read below a reader that can leave it, the boxes no demand needed
+//! are counted instead.
 
 use std::collections::BTreeSet;
 
 use super::driver::{Driver, Played, Work};
-use super::family::{Asks, SnapshotNo, shown};
+use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
 use super::meaning::Meaning;
 use super::moves::{Move, RequestNo, Step, in_words};
@@ -65,7 +66,7 @@ struct Inherited {
 
 impl WorkCheck {
     /// Takes in `played`, the last of `steps`, made on `driver`: judges
-    /// P7c and nothing done at a run that follows at once an `Open` that
+    /// P8 and nothing done at a run that follows at once an `Open` that
     /// inherited from a settled core.
     pub fn step(
         &mut self,
@@ -75,7 +76,7 @@ impl WorkCheck {
         reached: &mut Reached,
         steps: &[Step],
     ) -> Result<(), Fault> {
-        if !driver.family().plain {
+        if !driver.family().design.is_plain() {
             return Ok(());
         }
         if let Step::Move(Move::Turn | Move::Wait | Move::Run) = played.step {
@@ -83,7 +84,7 @@ impl WorkCheck {
             self.held.extend(held);
         }
         let judged = match (self.opened_settled.take(), played.step) {
-            (Some(opened), Step::Move(Move::Run)) if driver.family().work_judged => {
+            (Some(opened), Step::Move(Move::Run)) if driver.family().design == Design::Plain => {
                 let mut judging = Judging {
                     driver,
                     meaning,
@@ -105,7 +106,7 @@ impl WorkCheck {
         judged
     }
 
-    /// At the rest that opens the closing probe, on `driver`: P7b where the
+    /// At the rest that opens the closing probe, on `driver`: P7 where the
     /// family's walks are judged, and the boxes no demand needed counted
     /// where they are not.
     pub fn at_rest_before_the_probe(
@@ -115,7 +116,7 @@ impl WorkCheck {
         reached: &mut Reached,
     ) -> Result<(), Fault> {
         let family = driver.family();
-        if !family.plain {
+        if !family.design.is_plain() {
             return Ok(());
         }
         let mut judging = Judging {
@@ -132,7 +133,7 @@ impl WorkCheck {
         let unneeded: Vec<i64> = sides
             .filter(|side| !needed.contains(&side.pow(3)))
             .collect();
-        if !family.work_judged {
+        if family.design == Design::PlainWithADeepBranch {
             let count = u64::try_from(unneeded.len()).expect("a count fits u64");
             judging.reached.add(Count::BoxesNoDemandNeeded, count);
             return Ok(());
@@ -176,7 +177,7 @@ struct Judging<'a, 'f> {
 }
 
 impl Judging<'_, '_> {
-    /// P7c and nothing done over the run `run`, the last of `steps`, which
+    /// P8 and nothing done over the run `run`, the last of `steps`, which
     /// followed at once `opened`.
     fn reworked(&mut self, opened: &Inherited, run: &Played, steps: &[Step]) -> Result<(), Fault> {
         let family = self.driver.family();

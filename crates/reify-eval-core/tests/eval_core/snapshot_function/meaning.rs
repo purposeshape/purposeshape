@@ -53,7 +53,7 @@ impl Fresh {
 
 /// What a demand opened on a snapshot S' edited from S must work out
 /// again, where it inherits what the live requests on S demand and read
-/// (the sets of P7c): I, the paths those requests keep that the demand
+/// (the sets of P8): I, the paths those requests keep that the demand
 /// reaches through what S read; C', the paths a fresh reference of S'
 /// answers for it.
 #[derive(Debug, Clone, PartialEq, Eq)]

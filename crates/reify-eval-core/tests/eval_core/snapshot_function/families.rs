@@ -2,7 +2,7 @@
 //! snapshots in the model of `sequences::design`. A family's first edit is
 //! the one the requests and budgets alphabets offer.
 
-use super::family::{Demand, Edit, Family};
+use super::family::{Demand, Design, Edit, Family};
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
     declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
@@ -82,8 +82,7 @@ pub fn two_cells_one_reading_the_other() -> Family {
             demand("[]", &[]),
         ],
         compared: compared(&["x", "y"]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -106,8 +105,7 @@ pub fn two_cells_apart() -> Family {
             demand("[x, y]", &["x", "y"]),
         ],
         compared: compared(&["x", "y"]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -132,8 +130,7 @@ pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
         edits: vec![set("b := 2", "b", 2), set("k := 11", "k", 11)],
         demands: vec![demand("[x]", &["x"]), demand("[d]", &["d"])],
         compared: compared(&["q0", "q", "d", "x"]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -154,8 +151,7 @@ pub fn a_measure_over_a_shape() -> Family {
         edits: vec![set("side := 2", "side", 2), set("u := 1", "u", 1)],
         demands: vec![demand("[m]", &["m"]), demand("[]", &[])],
         compared: compared(&["s", "m"]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -198,8 +194,7 @@ pub fn a_cell_past_a_depth_setting() -> Family {
         ],
         demands: vec![demand("[q]", &["q"])],
         compared,
-        plain: false,
-        work_judged: false,
+        design: Design::NotPlain,
     }
 }
 
@@ -226,8 +221,7 @@ pub fn a_cell_an_edit_leaves_as_it_was() -> Family {
         ],
         demands: vec![demand("[y]", &["y"]), demand("[x]", &["x"])],
         compared: compared(&["x", "y"]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -307,8 +301,7 @@ pub fn a_picker_leaving_a_costly_arm() -> Family {
             },
         ],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), arm(1)]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -326,8 +319,7 @@ pub fn a_picker_leaving_an_arm_over_a_shape() -> Family {
         edits: picker_edits(),
         demands: vec![demand("[r]", &["r"])],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), the_box_path, arm(1)]),
-        plain: true,
-        work_judged: false,
+        design: Design::PlainWithADeepBranch,
     }
 }
 
@@ -371,8 +363,7 @@ pub fn a_picker_beside_a_held_shape() -> Family {
             demand("[r]", &["r"]),
         ],
         compared: compared_with_arms(&["f", "arms", "r", "sc", "sc2", "s"], &[arm(0), arm(1)]),
-        plain: true,
-        work_judged: true,
+        design: Design::Plain,
     }
 }
 
@@ -433,8 +424,7 @@ pub fn a_call_declaring_its_child() -> Family {
             },
         ],
         compared,
-        plain: false,
-        work_judged: false,
+        design: Design::NotPlain,
     }
 }
 
@@ -493,8 +483,7 @@ pub fn a_solve_its_solved_part_and_a_probe() -> Family {
             demand("[probe]", &["probe"]),
         ],
         compared: compared(&["s", "t", "c", "v", "pv", "w", "probe"]),
-        plain: false,
-        work_judged: false,
+        design: Design::NotPlain,
     }
 }
 
@@ -526,8 +515,7 @@ pub fn a_ring_that_an_input_opens() -> Family {
             demand("[]", &[]),
         ],
         compared: compared(&["p", "q", "r"]),
-        plain: false,
-        work_judged: false,
+        design: Design::NotPlain,
     }
 }
 

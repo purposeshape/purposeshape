@@ -57,16 +57,16 @@ pub enum Count {
     OnePathSecondAfterFirstAnswered,
     /// `Open`s that inherited, whose demand needs no box of a side their
     /// edit gave a box their source's live demands needed, a side no
-    /// demand of the session needs: a box a careless core would make, P7b
+    /// demand of the session needs: a box a careless core would make, P7
     /// refutes.
     CarelessBoxPossible,
     /// Boxes made of a side no demand the session's requests held needs,
     /// counted where the work checks do not judge them.
     BoxesNoDemandNeeded,
-    /// Steps P7c judged whose bound is below the number of paths the new
+    /// Steps P8 judged whose bound is below the number of paths the new
     /// demand reaches downstream of an input the edit changed.
     BoundBelowDownstream,
-    /// Steps P7c judged whose bound is zero: nothing done is judged there.
+    /// Steps P8 judged whose bound is zero: nothing done is judged there.
     BoundOfNothing,
     /// Answers that are a probe's log holding a read that depended on its
     /// view and one that did not.
@@ -133,12 +133,12 @@ impl fmt::Display for Count {
             Count::OnePathSecondAfterFirstAnswered => {
                 "one path, two requests, the second opened after"
             }
-            Count::CarelessBoxPossible => "for P7b, a box a careless core would make",
+            Count::CarelessBoxPossible => "for P7, a box a careless core would make",
             Count::BoxesNoDemandNeeded => "boxes no demand of the session needed",
             Count::BoundBelowDownstream => {
-                "for P7c, a bound below the paths downstream of a changed input"
+                "for P8, a bound below the paths downstream of a changed input"
             }
-            Count::BoundOfNothing => "for P7c, a bound of zero",
+            Count::BoundOfNothing => "for P8, a bound of zero",
             Count::LogWithReadsThatDependedAndDidNot => {
                 "a log told with a read that depended and one that did not"
             }
@@ -154,7 +154,7 @@ impl fmt::Display for Count {
     }
 }
 
-/// What a step P7c judged is measured by, and asserted on nowhere.
+/// What a step P8 judged is measured by, and asserted on nowhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Measure {
     IndexEntriesTouched,
@@ -170,7 +170,7 @@ impl fmt::Display for Measure {
     }
 }
 
-/// The most a measure reached on a step P7c judged, that step's bound,
+/// The most a measure reached on a step P8 judged, that step's bound,
 /// and the first session that reached it, in words.
 #[derive(Debug)]
 struct Most {
@@ -205,7 +205,7 @@ impl Reached {
         all.filter(|count| self.of(*count) == 0).collect()
     }
 
-    /// Notes that a step P7c judged, of bound `bound`, in the session
+    /// Notes that a step P8 judged, of bound `bound`, in the session
     /// `session` gives in words, measured `measured`, where that is more
     /// than any step before.
     pub fn measured(
@@ -240,7 +240,7 @@ impl fmt::Display for Reached {
             } = most;
             write!(
                 f,
-                "\nthe most {measure} on a step P7c judged: {measured}, beside a bound of \
+                "\nthe most {measure} on a step P8 judged: {measured}, beside a bound of \
                  {bound} paths, first in the session"
             )?;
             for (at, step) in session.iter().enumerate() {

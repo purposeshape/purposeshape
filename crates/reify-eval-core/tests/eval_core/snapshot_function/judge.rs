@@ -30,9 +30,9 @@ pub enum Check {
     OwnBudget,
     /// P5.
     DebugModeAgrees,
-    /// P7b.
+    /// P7.
     NoBoxForALeftReader,
-    /// P7c.
+    /// P8.
     WorkFollowsTheChange,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
@@ -50,10 +50,10 @@ impl fmt::Display for Check {
             Check::OwnBudget => "P4, no request ended but by its own budget: a request is not",
             Check::DebugModeAgrees => "P5, the debug mode agrees: it disagrees",
             Check::NoBoxForALeftReader => {
-                "P7b, no box for a reader that left: a box no demand of the session needs was made"
+                "P7, no box for a reader that left: a box no demand of the session needs was made"
             }
             Check::WorkFollowsTheChange => {
-                "P7c, work follows the change, for a finished parent: more paths were resolved \
+                "P8, work follows the change, for a finished parent: more paths were resolved \
                  than the change accounts for"
             }
             Check::NothingChangedNothingDone => {
@@ -246,8 +246,9 @@ impl fmt::Display for Fault {
                 needed_volumes,
             } => write!(
                 f,
-                "the kernel made a box of side {side}, where the boxes the demands the \
-                 session's requests held need have the volumes {needed_volumes:?}"
+                "the kernel made a box of side {side}, of volume {}, where the boxes the \
+                 demands the session's requests held need have the volumes {needed_volumes:?}",
+                side.pow(3)
             ),
             Fault::PastTheBound {
                 request,
@@ -504,7 +505,8 @@ impl Judging<'_, '_> {
     /// for a request whose demand was never replaced.
     fn needed(&mut self, live: &Live) -> Option<u64> {
         let family = self.driver.family();
-        let held_to_it = family.plain && !live.replaced && matches!(live.asks, Asks::Demand(_));
+        let plain = family.design.is_plain();
+        let held_to_it = plain && !live.replaced && matches!(live.asks, Asks::Demand(_));
         let inputs = self.driver.inputs(live.on);
         held_to_it.then(|| {
             self.meaning

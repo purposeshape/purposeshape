@@ -717,7 +717,7 @@ mod tests {
         Inputs, declaration, input, inputs, int, members, named, path, root, scope, shape, step,
     };
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
-    use crate::snapshot_function::family::{Demand, DemandId, EditId, Family, SnapshotNo};
+    use crate::snapshot_function::family::{Demand, DemandId, Design, EditId, Family, SnapshotNo};
     use crate::snapshot_function::moves::{Alphabet, Ends, Move, On, RequestNo, Step};
     use crate::toy;
     use reify_eval_core::Turn;
@@ -851,8 +851,7 @@ mod tests {
                 paths: vec![s.clone()],
             }],
             compared: vec![s],
-            plain: true,
-            work_judged: true,
+            design: Design::Plain,
         }
     }
 

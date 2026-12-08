@@ -1,7 +1,7 @@
 //! A family of snapshots of one small design, in the model of
 //! `sequences::design`: the inputs of its initial snapshot, the edits a
 //! host may make and the demands it may ask, each under a label, the paths
-//! the closing probe compares, and whether the design is plain. A snapshot
+//! the closing probe compares, and what its design holds. A snapshot
 //! is its inputs. The snapshots a session made are numbered in the order
 //! made, the initial one first, and each is said in words by the edits that
 //! first made it from the initial one.
@@ -20,14 +20,31 @@ pub struct Family {
     pub demands: Vec<Demand>,
     /// Every path the closing probe compares, demanded or not.
     pub compared: Vec<ModelPath>,
-    /// Whether the design has only cells, scopes, guards, collections,
-    /// shapes and measures, no ring, and no edit of a limit setting.
-    pub plain: bool,
-    /// Whether the work checks judge a plain design's walks: no node a
-    /// reader can leave lies more than one read below that reader. The
-    /// core spares only what a reader that leaves reads directly, so a
-    /// deeper design has its unneeded boxes counted, not judged.
-    pub work_judged: bool,
+    pub design: Design,
+}
+
+/// What a family's design holds, which decides how far its walks are
+/// judged on budgets and on work done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Design {
+    /// A call, a view-opener, a ring, or an edit of a limit setting: what
+    /// a fresh reference resolves for a demand is not what a core must, so
+    /// the budget rules that need it and the work checks are not applied.
+    NotPlain,
+    /// Only cells, scopes, guards, collections, shapes and measures, with a
+    /// node a reader can leave more than one read below that reader. The
+    /// core spares only what a reader that leaves reads directly, so the
+    /// boxes no demand needed are counted and no work is judged.
+    PlainWithADeepBranch,
+    /// Plain, and no node a reader can leave lies more than one read below
+    /// that reader: the work checks judge its walks.
+    Plain,
+}
+
+impl Design {
+    pub fn is_plain(self) -> bool {
+        self != Design::NotPlain
+    }
 }
 
 /// Input changes under a label; a value of none removes the input.
