@@ -177,7 +177,7 @@ class TestSweepLedgerParity(unittest.TestCase):
         for name, status in (("pass", 0), ("fail", 17)):
             with self.subTest(scenario=name):
                 pair, _ = self.runs[name]
-                self.assertEqual(pair.bash.outcome.returncode, status, f"premise: bash's exit code\n{pair.bash.outcome.stderr}")
+                self.assertEqual(pair.shim.outcome.returncode, status, f"premise: bash's exit code\n{pair.shim.outcome.stderr}")
                 self.assertEqual(pair.py.outcome.returncode, status, pair.py.outcome.stderr)
                 bash, py = (normalise_text(self.line(name, side)) for side in SIDES)
                 self.assertEqual(py, bash)
@@ -188,7 +188,7 @@ class TestSweepLedgerParity(unittest.TestCase):
         for side in SIDES:
             outcome = getattr(pair, side).outcome
             self.assertEqual(outcome.returncode, 9, f"{side}'s exit code\n{outcome.stderr}")
-        bash = json.loads(self.line("lane", "bash"))
+        bash = json.loads(self.line("lane", "shim"))
         self.assertEqual(
             (bash["verdict"], bash["exit_code"]),
             ("pass", 0),
@@ -314,11 +314,11 @@ class TestInstrumentationLedgerParity(unittest.TestCase):
         for name, status in (("pass", 0), ("fail", 124)):
             with self.subTest(scenario=name):
                 pair = self.pair(name)
-                self.assertEqual(pair.bash.outcome.returncode, status, f"premise: bash's exit code\n{pair.bash.outcome.stderr}")
+                self.assertEqual(pair.shim.outcome.returncode, status, f"premise: bash's exit code\n{pair.shim.outcome.stderr}")
                 self.assertEqual(pair.py.outcome.returncode, status, pair.py.outcome.stderr)
                 bash, py = (self.record(name, side) for side in SIDES)
                 self.assertEqual((py["exit_code"], py["verdict"]), (status, "pass" if status == 0 else "fail"))
-                self.assertEqual(run_shape(py, pair.py.root), run_shape(bash, pair.bash.root))
+                self.assertEqual(run_shape(py, pair.py.root), run_shape(bash, pair.shim.root))
 
     def test_steps_see_the_run_id_and_their_own_timing_file(self):
         for name in ("pass", "fail"):
@@ -329,8 +329,8 @@ class TestInstrumentationLedgerParity(unittest.TestCase):
                     self.assertRegex(run_id, RUN_ID, f"{side}'s run id")
                     stub_env = self.seen(name, side).stub_env.replace(run_id, "<run-id>")
                     seen[side] = normalise_text(stub_env, getattr(self.pair(name), side).root)
-                self.assertIn("cargo REIFY_VERIFY_RUN_ID=<run-id>", seen["bash"].splitlines(), "premise: bash's cargo stub")
-                self.assertEqual(seen["py"], seen["bash"])
+                self.assertIn("cargo REIFY_VERIFY_RUN_ID=<run-id>", seen["shim"].splitlines(), "premise: bash's cargo stub")
+                self.assertEqual(seen["py"], seen["shim"])
 
     def test_a_nested_run_records_nothing(self):
         for side in SIDES:
@@ -349,7 +349,7 @@ class TestInstrumentationLedgerParity(unittest.TestCase):
                 reported = [line for line in outcome.stderr.splitlines() if line.startswith("verify-ledger.py: ")]
                 self.assertEqual(len(reported), 1, outcome.stderr)
                 self.assertTrue(reported[0].startswith("verify-ledger.py: finalize: "), reported[0])
-        difference = compare(pair.bash.outcome, pair.py.outcome)
+        difference = compare(pair.shim.outcome, pair.py.outcome)
         if difference is not None:
             self.fail(difference)
 
@@ -443,8 +443,8 @@ class TestConfirmParity(unittest.TestCase):
         for name, (_, status) in self.CONFIRM.items():
             with self.subTest(scenario=name):
                 pair, _ = self.runs[name]
-                self.assertEqual(pair.bash.outcome.returncode, status, f"premise: bash's exit code\n{pair.bash.outcome.stderr}")
-                difference = compare(pair.bash.outcome, pair.py.outcome)
+                self.assertEqual(pair.shim.outcome.returncode, status, f"premise: bash's exit code\n{pair.shim.outcome.stderr}")
+                difference = compare(pair.shim.outcome, pair.py.outcome)
                 if difference is not None:
                     self.fail(difference)
 
@@ -460,10 +460,10 @@ class TestConfirmParity(unittest.TestCase):
     def test_a_knob_warning_reaches_only_pythons_log(self):
         """D8, an expected divergence asserted both ways: bash warns on the real stderr, python only in the log."""
         pair, (_, py) = self.runs["bad_timeout"]
-        self.assertIn(TIMEOUT_WARNING, pair.bash.outcome.stderr.splitlines(), "premise: bash warns before its confirm path takes fd 2")
-        if compare(pair.bash.outcome, pair.py.outcome) is None:
+        self.assertIn(TIMEOUT_WARNING, pair.shim.outcome.stderr.splitlines(), "premise: bash warns before its confirm path takes fd 2")
+        if compare(pair.shim.outcome, pair.py.outcome) is None:
             self.fail("expected divergence did not occur — bash converged; delete the case (PRD D8)")
-        difference = compare(_without_line(TIMEOUT_WARNING)(pair.bash.outcome), pair.py.outcome)
+        difference = compare(_without_line(TIMEOUT_WARNING)(pair.shim.outcome), pair.py.outcome)
         if difference is not None:
             self.fail(f"python is not bash's outcome less the warning (the 'bash' side is transformed)\n{difference}")
         self.assertIn(TIMEOUT_WARNING, py.log)

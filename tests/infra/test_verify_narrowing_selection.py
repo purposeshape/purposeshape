@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
 test_verify_narrowing_selection.py — the `narrowing` and `infra_selection`
-sections of the Python --print-scope record against live bash, in B1's shared
-clone (S18 β, task 9097; PRD
-docs/prds/v0_6/verify-structured-plan-and-role-table.md D5, D6, D13, D14).
+sections of the Python --print-scope record, in the shared clone (S18 β, task
+9097; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md D5, D6, D13,
+D14).
 
 Every check drives a public seam as a subprocess: `python3 -I -B
-scripts/verify.py ... --print-scope` and `bash scripts/verify.sh ...
---print-plan`. This module never imports reify_verify. Bash is the oracle: the
-closure, the narrowing, the vitest lane and the selective-infra leaves,
-degraded inputs included, are expected to be what bash plans in the same
-tree. The kloc crate set is probed through the lib function the planner
+scripts/verify.py ... --print-scope` direct and scripts/verify.sh, the shim the
+gate runs, for its `--print-plan` text. This module never imports
+reify_verify. The record and the text plan are two projections of one plan:
+the closure, the narrowing, the vitest lane and the selective-infra leaves,
+degraded inputs included, must read the same in both. The kloc crate set is probed through the lib function the planner
 calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
 are tests/infra/test_verify_selector_copies.py's.
 
@@ -69,8 +69,8 @@ def tearDownModule():
     discard_clone()
 
 
-def bash_narrowing(stdout):
-    """bash's `# narrowing —` header, which spans lines while a crate list holds newlines (defect 7)."""
+def plan_narrowing(stdout):
+    """A text plan's `# narrowing —` header, read across lines (a crate list once held newlines: defect 7)."""
     found = NARROWING_HEADER.findall(stdout)
     assert len(found) == 1, f"{len(found)} narrowing headers"
     narrow_active, affected, closure, from_diff = found[0]
@@ -83,8 +83,8 @@ def bash_narrowing(stdout):
     }
 
 
-def bash_leaves(stdout):
-    """bash's selective-infra plan leaves, in plan order, as (glob, {name: value})."""
+def plan_leaves(stdout):
+    """A text plan's selective-infra leaves, in plan order, as (glob, {name: value})."""
     return [
         (glob, dict(token.split("=", 1) for token in assignments.split()))
         for glob, assignments in SELECTED_LEAF.findall(stdout)
@@ -95,21 +95,21 @@ def python_leaves(record):
     return [(leaf["glob"], leaf["env"]) for leaf in record["infra_selection"]]
 
 
-class TestNarrowingMatchesBash(InClone):
-    """The closure, narrowing and the vitest lane as bash's Phase-2 block computes them."""
+class TestNarrowingMatchesPlanText(InClone):
+    """The record's closure, narrowing and vitest lane, as the shim's text plan states them."""
 
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     def assert_narrowing(self, scope, change=None, env=None, flags=(), label=""):
         if change is not None:
             change(self.clone)
-        record, py, bash = self.side_by_side(scope, env, flags)
-        expected = bash_narrowing(bash.stdout)
+        record, py, shim = self.side_by_side(scope, env, flags)
+        expected = plan_narrowing(shim.stdout)
         narrowing = record["narrowing"]
         for key, value in expected.items():
             self.assertEqual(narrowing[key], value, f"{label}: {key}")
-        self.assert_stderr_within_bash(py, bash, label)
-        return narrowing, py, bash
+        self.assert_record_stderr_within_plan_stderr(py, shim, label)
+        return narrowing, py, shim
 
     def test_staged_crate_computes_the_closure(self):
         narrowing, _, _ = self.assert_narrowing("staged", lambda c: c.stage(CLOSURE_WITHOUT_GUI))
@@ -158,12 +158,12 @@ class TestNarrowingMatchesBash(InClone):
 
     def test_retry_specs_without_a_vitest_lane_warn(self):
         env = base_env(REIFY_GUI_RETRY_SPECS="src/__tests__/bridge.test.ts")
-        narrowing, py, bash = self.assert_narrowing("staged", lambda c: c.stage(DOCS_PATH), env=env)
+        narrowing, py, shim = self.assert_narrowing("staged", lambda c: c.stage(DOCS_PATH), env=env)
         self.assertEqual(narrowing["run_gui_vitest"], 0)
         py_warnings = [line for line in py.stderr.splitlines() if RETRY_SPECS_MARK in line]
-        bash_warnings = [line for line in bash.stderr.splitlines() if RETRY_SPECS_MARK in line]
+        shim_warnings = [line for line in shim.stderr.splitlines() if RETRY_SPECS_MARK in line]
         self.assertEqual(len(py_warnings), 1, py.stderr)
-        self.assertEqual(py_warnings, bash_warnings)
+        self.assertEqual(py_warnings, shim_warnings)
 
     def test_retry_specs_force_the_vitest_lane(self):
         env = base_env(REIFY_GUI_RETRY_SPECS="src/__tests__/bridge.test.ts")
@@ -235,8 +235,8 @@ SELECTION_SCENARIOS = {
 }
 
 
-class TestInfraSelectionMatchesBash(InClone):
-    """bash's selectors pick bash's selective-infra leaves, in bash's order, with their env."""
+class TestInfraSelectionMatchesPlanText(InClone):
+    """The record's selective-infra leaves are the shim's text-plan leaves, in order, with their env."""
 
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
@@ -246,21 +246,19 @@ class TestInfraSelectionMatchesBash(InClone):
                 self.clone.reset()
                 if change is not None:
                     change(self.clone)
-                record, py, bash = self.side_by_side(scope)
+                record, py, shim = self.side_by_side(scope)
                 self.assertEqual(
                     python_leaves(record),
-                    bash_leaves(bash.stdout),
-                    f"{label}: python's infra_selection differs from bash's selective-infra leaves — "
-                    "mirror the scripts/verify.sh selector change in scripts/reify_verify/selection.py "
-                    "in the same diff (PRD D13)",
+                    plan_leaves(shim.stdout),
+                    f"{label}: the record's infra_selection differs from the text plan's selective-infra leaves",
                 )
-                self.assert_stderr_within_bash(py, bash, label)
+                self.assert_record_stderr_within_plan_stderr(py, shim, label)
 
     def test_premise_the_scenarios_select_something(self):
         self.clone.reset()
         branch_commit("crates/reify-compiler/src/zz.rs")(self.clone)
-        _, _, bash = self.side_by_side("branch")
-        self.assertGreaterEqual(len(bash_leaves(bash.stdout)), 2, "the leaf reader reads bash's plan")
+        _, _, shim = self.side_by_side("branch")
+        self.assertGreaterEqual(len(plan_leaves(shim.stdout)), 2, "the leaf reader reads the text plan")
 
     def test_a_failing_selector_diff_selects_no_leaf(self):
         branch_commit(KLOC_ELIGIBLE_TEST)(self.clone)
@@ -271,11 +269,11 @@ class TestInfraSelectionMatchesBash(InClone):
         )
         diff = FailingGit("kloc selector diff", "diff --name-status --diff-filter=AM")
         with tempfile.TemporaryDirectory() as scratch:
-            record, py, bash = self.side_by_side("branch", diff.env(Path(scratch)))
+            record, py, shim = self.side_by_side("branch", diff.env(Path(scratch)))
         self.assertNotIn(KLOC_LEAF, leaf_globs(record))
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr, as bash's 2>/dev/null does")
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr")
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     def test_a_missing_infra_map_selects_no_mapped_leaf(self):
         self.clone.stage(MAPPED_ARTIFACT)
@@ -284,10 +282,10 @@ class TestInfraSelectionMatchesBash(InClone):
         self.clone.git("rm", "-q", "--", INFRA_MAP)
         self.clone.commit("scope-record probe: no infra map")
         self.clone.stage(MAPPED_ARTIFACT)
-        record, py, bash = self.side_by_side("staged")
+        record, py, shim = self.side_by_side("staged")
         self.assertLess(set(leaf_globs(record)), mapped, "premise: the map's rows selected a leaf")
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     def test_an_infra_map_that_is_no_file_selects_no_mapped_leaf(self):
         self.clone.stage(MAPPED_ARTIFACT)
@@ -296,10 +294,10 @@ class TestInfraSelectionMatchesBash(InClone):
         infra_map.unlink()
         infra_map.mkdir()
         self.addCleanup(infra_map.rmdir)
-        record, py, bash = self.side_by_side("staged")
+        record, py, shim = self.side_by_side("staged")
         self.assertLess(set(leaf_globs(record)), mapped, "premise: the map's rows selected a leaf")
-        self.assertEqual(python_leaves(record), bash_leaves(bash.stdout))
-        self.assert_stderr_within_bash(py, bash)
+        self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
+        self.assert_record_stderr_within_plan_stderr(py, shim)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
     def test_an_unreadable_infra_map_selects_no_mapped_leaf_and_says_so(self):

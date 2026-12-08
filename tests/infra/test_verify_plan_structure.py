@@ -738,9 +738,8 @@ def stub_values(run: StepRun, name: str, labels) -> list[str | None]:
 
 class TestStepEnvironment(unittest.TestCase):
     """The environment each executed step sees, from one stub-farm run of a full test plan through
-    each side, scripts/verify.sh and scripts/verify.py (PRD D9, D10).
-
-    verify.sh is the production entrypoint until ζ retires it, so every claim holds of each side.
+    each side: the scripts/verify.sh shim, the production entrypoint, and scripts/verify.py
+    run direct (PRD D9, D10). Every claim holds of each side.
     The run's ambient carries a sentinel loader path and CARGO_INCREMENTAL=1, and no
     DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it saw them. What the plan advertises
     is read from verify.py's JSON plan."""
@@ -761,7 +760,7 @@ class TestStepEnvironment(unittest.TestCase):
         apply_overlay([cls.SCENARIO])
         cls.plan = json_plan(cls.SCENARIO)
         cls.runs = {}
-        run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(bash=step_run(pair.bash), py=step_run(pair.py)))
+        run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(shim=step_run(pair.shim), py=step_run(pair.py)))
 
     def tool_step_programs(self) -> set[str]:
         """The stub labels of the programs the plan's TOOL steps run."""

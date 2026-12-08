@@ -8,8 +8,8 @@ and the members import it via the sys.path idiom. It builds on
 scope_record_harness's shared clone and runner and plan_parity_harness's stub
 helpers rather than keeping copies of its own.
 
-Every scenario runs `bash scripts/verify.sh`, then `/usr/bin/python3 -I -B
-scripts/verify.py`, in the shared clone. Each side gets its own scratch root,
+Every scenario runs the scripts/verify.sh shim as an executable, then
+`/usr/bin/python3 -I -B scripts/verify.py`, in the shared clone. Each side gets its own scratch root,
 so a ledger or TMPDIR one side writes is never the other's input: the root
 holds a private TMPDIR, semaphore lock, ledger dir, sweep ledger, PSI
 dispatch file, stub log, stub env file and every --confirm-failed path (the
@@ -71,7 +71,7 @@ PYTHON = "/usr/bin/python3"
 SEMAPHORE_LIB = "scripts/lib_test_semaphore.sh"
 RELEASE_ARTIFACTS = ("target/release/reify-audit",)
 CONCURRENT_SCENARIOS = 8
-SIDES = ("bash", "py")
+SIDES = ("shim", "py")
 PROFILES = ("debug", "release")
 ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1"}
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
@@ -147,7 +147,7 @@ class Side:
 
 @dataclass(frozen=True)
 class Pair:
-    bash: Side
+    shim: Side
     py: Side
 
 
@@ -181,9 +181,9 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
 
 
 def _command(side: str, clone: Clone, cwd: Path, argv: tuple[str, ...]) -> list[str]:
-    """The side's command line, its script named relative to `cwd`."""
-    if side == "bash":
-        return ["bash", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd), *argv]
+    """The side's command line, its script named relative to `cwd`; the shim is executed, as dark-factory does."""
+    if side == "shim":
+        return [os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd)), *argv]
     return [PYTHON, "-I", "-B", os.path.relpath(clone.root / "scripts" / "verify.py", cwd), *argv]
 
 
@@ -240,13 +240,13 @@ def _run_sides(scenario: Scenario, sides: tuple[str, ...], clone: Clone, keep, m
 
 
 def run_both(scenario: Scenario, clone: Clone | None = None, keep: Callable[[Pair], None] | None = None) -> Pair:
-    """Run `scenario` through bash verify.sh, then verify.py, in the shared clone.
+    """Run `scenario` through the verify.sh shim, then verify.py, in the shared clone.
 
     Both scratch roots are deleted on return; `keep`, when given, is called
     with the pair first, while each side's files are still on disk.
     """
     clone = the_clone() if clone is None else clone
-    on_disk = None if keep is None else (lambda bash, py: keep(Pair(bash, py)))
+    on_disk = None if keep is None else (lambda shim, py: keep(Pair(shim, py)))
     return Pair(*_run_sides(scenario, SIDES, clone, on_disk))
 
 
@@ -275,13 +275,13 @@ def run_many_inspected(
     scenarios, inspect: Callable[[Side], object], clone: Clone | None = None
 ) -> list[tuple[Pair, tuple[object, object]]]:
     """run_both over independent scenarios, concurrently: each Pair, with what `inspect` read
-    from bash's files, then python's, while they were still on disk."""
+    from the shim's files, then python's, while they were still on disk."""
     scenarios = list(scenarios)
     clone = the_clone() if clone is None else clone
 
     def one(scenario):
         seen = []
-        pair = run_both(scenario, clone, lambda ran: seen.extend((inspect(ran.bash), inspect(ran.py))))
+        pair = run_both(scenario, clone, lambda ran: seen.extend((inspect(ran.shim), inspect(ran.py))))
         return pair, tuple(seen)
 
     with ThreadPoolExecutor(max_workers=CONCURRENT_SCENARIOS) as pool:
@@ -515,27 +515,27 @@ def normalised(outcome: Outcome, root: Path | None = None) -> Outcome:
     )
 
 
-def _first_difference(stream: str, bash_text: str, py_text: str) -> str:
-    bash_lines, py_lines = bash_text.splitlines(), py_text.splitlines()
-    for n in range(max(len(bash_lines), len(py_lines))):
-        bash_line = bash_lines[n] if n < len(bash_lines) else "<no line>"
+def _first_difference(stream: str, shim_text: str, py_text: str) -> str:
+    shim_lines, py_lines = shim_text.splitlines(), py_text.splitlines()
+    for n in range(max(len(shim_lines), len(py_lines))):
+        shim_line = shim_lines[n] if n < len(shim_lines) else "<no line>"
         py_line = py_lines[n] if n < len(py_lines) else "<no line>"
-        if bash_line != py_line:
-            return f"{stream} line {n + 1} differs:\n  bash: {bash_line!r}\n  py:   {py_line!r}"
-    return f"{stream} differs in its line endings:\n  bash: {bash_text!r}\n  py:   {py_text!r}"
+        if shim_line != py_line:
+            return f"{stream} line {n + 1} differs:\n  shim: {shim_line!r}\n  py:   {py_line!r}"
+    return f"{stream} differs in its line endings:\n  shim: {shim_text!r}\n  py:   {py_text!r}"
 
 
-def compare(bash: Outcome, py: Outcome) -> str | None:
+def compare(shim: Outcome, py: Outcome) -> str | None:
     """None when the two normalised outcomes are byte-identical, else what differs first."""
-    if bash.returncode != py.returncode:
+    if shim.returncode != py.returncode:
         return (
-            f"exit code differs: bash {bash.returncode}, py {py.returncode}\n"
-            f"bash stderr:\n{bash.stderr}\npy stderr:\n{py.stderr}"
+            f"exit code differs: shim {shim.returncode}, py {py.returncode}\n"
+            f"shim stderr:\n{shim.stderr}\npy stderr:\n{py.stderr}"
         )
     for stream in ("stdout", "stderr"):
-        bash_text, py_text = getattr(bash, stream), getattr(py, stream)
-        if bash_text != py_text:
-            return _first_difference(stream, bash_text, py_text)
+        shim_text, py_text = getattr(shim, stream), getattr(py, stream)
+        if shim_text != py_text:
+            return _first_difference(stream, shim_text, py_text)
     return None
 
 
@@ -543,10 +543,10 @@ def compare(bash: Outcome, py: Outcome) -> str | None:
 class ExpectedDivergence:
     """One of PRD D8's listed executor-side divergences, asserted positively both ways.
 
-    python's outcome on `scenario` equals transform(bash's outcome on
-    `reference`), and bash's outcome on `scenario` differs from python's.
+    python's outcome on `scenario` equals transform(the shim's outcome on
+    `reference`), and the shim's outcome on `scenario` differs from python's.
     `reference` defaults to `scenario`; it is another invocation only where
-    bash reaches python's outcome by a different route.
+    the shim reaches python's outcome by a different route.
     """
 
     name: str
@@ -559,17 +559,17 @@ class ExpectedDivergence:
 def check_divergence(expected: ExpectedDivergence, clone: Clone | None = None) -> str | None:
     """None when `expected` holds both ways, else the failure message."""
     pair = run_both(expected.scenario, clone)
-    if compare(pair.bash.outcome, pair.py.outcome) is None:
+    if compare(pair.shim.outcome, pair.py.outcome) is None:
         return (
-            f"[{expected.name}] expected divergence did not occur — bash converged; "
+            f"[{expected.name}] expected divergence did not occur — the shim converged; "
             f"delete the entry ({expected.citation})"
         )
-    reference = pair.bash if expected.reference is None else run_both(expected.reference, clone).bash
+    reference = pair.shim if expected.reference is None else run_both(expected.reference, clone).shim
     difference = compare(expected.transform(reference.outcome), pair.py.outcome)
     if difference is not None:
         return (
-            f"[{expected.name}] python is not bash's outcome transformed as {expected.citation} "
-            f"lists (the 'bash' side below is the transformed one)\n{difference}"
+            f"[{expected.name}] python is not the shim's outcome transformed as {expected.citation} "
+            f"lists (the 'shim' side below is the transformed one)\n{difference}"
         )
     return None
 

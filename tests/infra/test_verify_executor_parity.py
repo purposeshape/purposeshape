@@ -86,11 +86,11 @@ def assert_pairs(case: unittest.TestCase, runs, cases):
     for (scenario, pair), (_, bash_exit) in zip(runs, cases):
         with case.subTest(scenario=scenario.label):
             case.assertEqual(
-                pair.bash.outcome.returncode,
+                pair.shim.outcome.returncode,
                 bash_exit,
-                f"premise: bash's exit code\n{pair.bash.outcome.stderr}",
+                f"premise: bash's exit code\n{pair.shim.outcome.stderr}",
             )
-            difference = compare(pair.bash.outcome, pair.py.outcome)
+            difference = compare(pair.shim.outcome, pair.py.outcome)
             if difference is not None:
                 case.fail(difference)
 
@@ -238,7 +238,7 @@ class TestLaneAndBuiltinParity(unittest.TestCase):
             (missing_artifact, 1),
         )
         runs = run_many(scenario for scenario, _ in cases)
-        bash_builtin = runs[-1][1].bash.outcome.stderr
+        bash_builtin = runs[-1][1].shim.outcome.stderr
         self.assertIn("reify-audit", last_line(bash_builtin), f"premise: bash fails at the #4624 assertion\n{bash_builtin}")
         assert_pairs(self, runs, cases)
 

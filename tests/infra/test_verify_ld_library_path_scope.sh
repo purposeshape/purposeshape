@@ -459,7 +459,7 @@ done
 
 # Same ambient pin and invocation envelope as the Section A capture, so these
 # assertions are a function of verify.sh alone (esc-5730-2). DF_VERIFY_ROLE=task
-# is load-bearing: merge/background force --scope all (scripts/verify.sh:877),
+# is load-bearing: merge/background force --scope all (scripts/reify_verify/scope.py::resolve_scope),
 # skipping the very scope-decision git calls this probe exists to observe.
 PATH="$SHIM_DIR/bin:$PATH" env -u REIFY_INFRA_SUITE_ACTIVE LD_LIBRARY_PATH="$LD_AMBIENT_SENTINEL" \
     DF_VERIFY_ROLE=task REIFY_NEXTEST_PROBE_RETRY_SLEEP=0 \
@@ -702,7 +702,6 @@ echo "--- Section I: no hand-rolled LD_LIBRARY_PATH prepend outside the loader-p
 declare -A _LD_PREPEND_ALLOWED=(
     [scripts/lib_native_ld_path.sh]=1  # the helper's own prepend
     [scripts/lib_gui_launch.sh]=1      # the tbb pin, prepended last so it leads
-    [scripts/verify.sh]=2              # _PLAN_LD_LIBRARY_PATH, until S18's Python rewrite deletes both and this row
 )
 
 # An assignment to any *LD_LIBRARY_PATH name whose value puts text ahead of a
@@ -794,7 +793,7 @@ assert "I1: an append, a plain set and a scrub do not flag (over:${_LD_PREPEND_E
 assert "I1: an allowed path holding a second prepend beyond its allowance flags (over:${_LD_PREPEND_EXCESS:- none})" \
     _ld_prepend_excess_has "scripts/lib_gui_launch.sh=2"
 assert "I1: an allowance with fewer prepends than its row reports as stale (under:${_LD_PREPEND_STALE:- none})" \
-    contains "$_LD_PREPEND_STALE" " scripts/verify.sh=0"
+    contains "$_LD_PREPEND_STALE" " scripts/lib_native_ld_path.sh=0"
 
 _nlp_git -C "$NLP_RATCHET_REPO" rm -q prepends.sh
 _nlp_assign 'export LD_LIBRARY_PATH' '"$PIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' > "$NLP_RATCHET_REPO/scripts/lib_gui_launch.sh"

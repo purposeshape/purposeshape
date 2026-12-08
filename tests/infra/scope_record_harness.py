@@ -14,8 +14,12 @@ Every child env is hermetic_env() with every REIFY_* and DF_* key also removed,
 so a knob the gate's own verify_env sets cannot change a decision under test.
 Each process builds one clone on first use; a member's tearDownModule discards
 it. A member opts its clone into tests/infra/cargo_metadata_replay.py through
-InClone.CARGO_METADATA_REPLAY; every Clone.py / Clone.bash child then runs
+InClone.CARGO_METADATA_REPLAY; every Clone.py / Clone.shim child then runs
 with the replay's farm first on PATH.
+
+The shim side runs scripts/verify.sh as an executable, as dark-factory and the
+hooks do; it execs verify.py. A shim==direct check compares the shim's text
+plan header with the direct --print-scope record.
 """
 
 import json
@@ -41,7 +45,7 @@ HANG_GUARD_SECS = 600
 CONCURRENT_READS = 8
 ERROR_PREFIX = "verify.sh: ERROR — "
 SCOPE_HEADER = "# scope decision — "
-BASH_FLAGS = {"run_rust": "RUN_RUST", "run_gui": "RUN_GUI", "run_occt_gate": "RUN_OCCT_GATE"}
+PLAN_HEADER_FLAGS = {"run_rust": "RUN_RUST", "run_gui": "RUN_GUI", "run_occt_gate": "RUN_OCCT_GATE"}
 STAGED_SCOPE = ["test", "--scope", "staged", "--print-scope"]
 BRANCH_SCOPE = ["test", "--scope", "branch", "--print-scope"]
 STAGED_PLAN = ["test", "--scope", "staged", "--print-plan"]
@@ -91,9 +95,10 @@ def run_py(argv, env, tree=REPO_ROOT, cwd=None):
     )
 
 
-def run_bash(argv, env, tree=REPO_ROOT):
+def run_shim(argv, env, tree=REPO_ROOT):
+    """`tree`'s scripts/verify.sh, executed from the tree's root."""
     return run_command(
-        ["bash", "scripts/verify.sh", *argv],
+        ["./scripts/verify.sh", *argv],
         {**env, "REIFY_NEXTEST_PROBE_RETRY_SLEEP": "0"},
         tree,
     )
@@ -110,7 +115,7 @@ def scope_record(outcome):
 
 
 def header_fields(stdout, prefix=SCOPE_HEADER):
-    """The KEY=V tokens of bash's one header line starting `prefix`, by key."""
+    """The KEY=V tokens of a text plan's one header line starting `prefix`, by key."""
     lines = [line for line in stdout.splitlines() if line.startswith(prefix)]
     assert len(lines) == 1, f"{len(lines)} plan lines start {prefix!r}"
     return dict(token.split("=", 1) for token in lines[0][len(prefix):].split())
@@ -182,13 +187,14 @@ class Clone:
     def py(self, argv, env, cwd=None):
         return run_py(argv, self.child_env(env), tree=self.root, cwd=cwd)
 
-    def read_each_staged_alone(self, paths, argv):
-        """{path: verify.py's outcome with only `path` staged, one byte appended}, read concurrently.
+    def read_each_staged_alone(self, paths, argv, run=None):
+        """{path: the outcome of `run` (default: verify.py direct) with only `path` staged, one byte appended}, read concurrently.
 
         Each run reads its own copy of the index through GIT_INDEX_FILE, the
         variable a hook runs verify under (consumer C18), so the runs share
         nothing mutable and the clone's own index is untouched.
         """
+        run = self.py if run is None else run
         index = self.root / self.git("rev-parse", "--git-path", "index")
         with tempfile.TemporaryDirectory() as scratch:
             blobs = self._appended_blobs(paths, Path(scratch))
@@ -207,7 +213,7 @@ class Clone:
                     check=True,
                     timeout=HANG_GUARD_SECS,
                 )
-                return path, self.py(argv, env)
+                return path, run(argv, env)
 
             with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
                 return dict(pool.map(read, enumerate(paths)))
@@ -222,8 +228,8 @@ class Clone:
         stdin = "\n".join(copies).encode("utf-8")
         return self.git("hash-object", "-w", "--stdin-paths", stdin=stdin).splitlines()
 
-    def bash(self, argv, env):
-        return run_bash(argv, self.child_env(env), tree=self.root)
+    def shim(self, argv, env):
+        return run_shim(argv, self.child_env(env), tree=self.root)
 
     def branch_leaves(self, paths):
         """The infra leaf globs verify.py selects for a branch that only appends to or creates `paths`."""
@@ -289,25 +295,25 @@ class InClone(unittest.TestCase):
         self.clone.reset()
 
     def side_by_side(self, scope, env=None, flags=()):
-        """(python's record, python's outcome, bash's plan outcome) for one gate invocation."""
+        """(the direct --print-scope record, its outcome, the shim's text-plan outcome) for one gate invocation."""
         env = base_env() if env is None else env
         py = self.clone.py(["test", "--scope", scope, *flags, "--print-scope"], env)
-        bash = self.clone.bash(
+        shim = self.clone.shim(
             ["test", "--scope", scope, *flags, "--include-infra", "--print-plan"], env
         )
-        self.assertEqual(bash.returncode, 0, f"premise: bash plans this scenario\n{bash.stderr}")
-        return scope_record(py), py, bash
+        self.assertEqual(shim.returncode, 0, f"premise: the shim plans this scenario\n{shim.stderr}")
+        return scope_record(py), py, shim
 
-    def assert_flags_match_bash(self, record, bash, label=""):
-        header = header_fields(bash.stdout)
-        for flag, bash_key in BASH_FLAGS.items():
-            self.assertEqual(record["scope"][flag], int(header[bash_key]), f"{label}: {flag}")
+    def assert_record_flags_match_plan_header(self, record, shim, label=""):
+        header = header_fields(shim.stdout)
+        for flag, header_key in PLAN_HEADER_FLAGS.items():
+            self.assertEqual(record["scope"][flag], int(header[header_key]), f"{label}: {flag}")
 
-    def assert_stderr_within_bash(self, py, bash, label=""):
+    def assert_record_stderr_within_plan_stderr(self, py, shim, label=""):
         self.assertTrue(
-            is_subsequence(py.stderr.splitlines(), bash.stderr.splitlines()),
-            f"{label}: python's stderr {py.stderr!r} is not an in-order subsequence of "
-            f"bash's {bash.stderr!r}",
+            is_subsequence(py.stderr.splitlines(), shim.stderr.splitlines()),
+            f"{label}: the record's stderr {py.stderr!r} is not an in-order subsequence of "
+            f"the shim plan's {shim.stderr!r}",
         )
 
 
@@ -357,17 +363,11 @@ class FailingGit:
 
 @dataclass(frozen=True)
 class FailWideCase:
-    """A changed-path git call that fails, so a `scope` request goes wide with `warning`.
-
-    bash_parity: bash fails wide on it too, so bash's plan is an oracle for it.
-    Where python deliberately diverges, only python's side is asserted, so the
-    case stays green when bash converges.
-    """
+    """A changed-path git call that fails, so a `scope` request goes wide with `warning`."""
 
     git: FailingGit
     scope: str
     warning: str
-    bash_parity: bool
 
 
 def c5_warning(scope, what):
@@ -378,18 +378,18 @@ def c5_warning(scope, what):
 GATHER_FAILURES = (
     FailWideCase(
         FailingGit("staged primary", "diff --cached --name-only"), "staged",
-        c5_warning("staged", "git diff"), bash_parity=False,
+        c5_warning("staged", "git diff"),
     ),
     FailWideCase(
         FailingGit("staged rename source", "diff --cached --name-status"), "staged",
-        c5_warning("staged", "rename-source diff"), bash_parity=True,
+        c5_warning("staged", "rename-source diff"),
     ),
     FailWideCase(
         FailingGit("branch primary", "--name-only --diff-filter=ACMRD", "--cached"), "branch",
-        c5_warning("branch", "git diff"), bash_parity=True,
+        c5_warning("branch", "git diff"),
     ),
     FailWideCase(
         FailingGit("branch rename source", "--name-status --diff-filter=R", "--cached"), "branch",
-        c5_warning("branch", "rename-source diff"), bash_parity=True,
+        c5_warning("branch", "rename-source diff"),
     ),
 )
