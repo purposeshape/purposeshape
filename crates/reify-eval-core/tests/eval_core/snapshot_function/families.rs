@@ -4,8 +4,9 @@
 
 use super::family::{Demand, Edit, Family};
 use crate::sequences::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Val, cell, declaration, declarer, index, input, inputs,
-    int, measure, members, named, path, picker, root, scope, shape, step,
+    Bind, Decl, Inputs, Key, ModelPath, Val, bound, cell, declaration, declarer, depth_limit,
+    divided, index, input, inputs, int, measure, members, named, path, picker, root, scope, shape,
+    step,
 };
 
 /// The root scope "top" whose members are `members`, under the input
@@ -104,6 +105,126 @@ pub fn two_cells_apart() -> Family {
             demand("[y]", &["y"]),
             demand("[x, y]", &["x", "y"]),
         ],
+        compared: compared(&["x", "y"]),
+        plain: true,
+        work_judged: true,
+    }
+}
+
+/// `top { q0 = cell[k], q = cell[q0], d = cell[b], x = cell[q, d] }`, k =
+/// 10 and b = 1. x reads q before d, and q lies above d in the order a
+/// confirmation takes entries in, so an edit of b alone defers d behind
+/// x's earlier read and makes x dirty.
+pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
+    let mut design = top(members([
+        (step("q0"), cell([input("k")])),
+        (step("q"), cell([declarer([step("q0")])])),
+        (step("d"), cell([input("b")])),
+        (
+            step("x"),
+            cell([declarer([step("q")]), declarer([step("d")])]),
+        ),
+    ]));
+    design.extend([(named("k"), int(10)), (named("b"), int(1))]);
+    Family {
+        name: "a reader deferred behind an earlier read",
+        inputs: design,
+        edits: vec![set("b := 2", "b", 2), set("k := 11", "k", 11)],
+        demands: vec![demand("[x]", &["x"]), demand("[d]", &["d"])],
+        compared: compared(&["q0", "q", "d", "x"]),
+        plain: true,
+        work_judged: true,
+    }
+}
+
+/// `top { s = shape(side), m = measure(s) }`, side = 1; nothing reads u.
+/// Each of s and m runs a section on the toy kernel, so a turn leaves the
+/// request for m on a running section: an entry the source was answering
+/// again when its child was made; a demand replaced and a request ended
+/// against a running section.
+pub fn a_measure_over_a_shape() -> Family {
+    let mut design = top(members([
+        (step("s"), shape(input("side"))),
+        (step("m"), measure(declarer([step("s")]))),
+    ]));
+    design.extend([(named("side"), int(1))]);
+    Family {
+        name: "a measure over a shape",
+        inputs: design,
+        edits: vec![set("side := 2", "side", 2), set("u := 1", "u", 1)],
+        demands: vec![demand("[m]", &["m"]), demand("[]", &[])],
+        compared: compared(&["s", "m"]),
+        plain: true,
+        work_judged: true,
+    }
+}
+
+/// The edit setting the depth setting to `depth`.
+fn set_depth(label: &'static str, depth: u64) -> Edit {
+    Edit {
+        label,
+        changes: vec![(depth_limit(), Some(bound(depth)))],
+    }
+}
+
+/// `top { g { t = cell[t0] }, q = cell[g/t] }`, t0 = 4, under a depth
+/// setting of 1, where g/t is too deep and q is blocked by it; nothing
+/// reads u. An edit of the setting removes from what a new snapshot
+/// inherits each entry whose check comes out otherwise, and leaves its
+/// readers dirty with no input of theirs changed. Not plain.
+pub fn a_cell_past_a_depth_setting() -> Family {
+    let mut design = top(members([
+        (step("g"), scope("g.members")),
+        (step("q"), cell([declarer([step("g"), step("t")])])),
+    ]));
+    design.extend([
+        (
+            named("g.members"),
+            members([(step("t"), cell([input("t0")]))]),
+        ),
+        (named("t0"), int(4)),
+        (depth_limit(), bound(1)),
+    ]);
+    let mut compared = compared(&["g", "q"]);
+    compared.push(path("top", [step("g"), step("t")]));
+    Family {
+        name: "a cell past a depth setting",
+        inputs: design,
+        edits: vec![
+            set_depth("depth := 3", 3),
+            set_depth("depth := 2", 2),
+            set_depth("depth := 1", 1),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![demand("[q]", &["q"])],
+        compared,
+        plain: false,
+        work_judged: false,
+    }
+}
+
+/// `top { x = cell[a] / ten, y = cell[x, b] }`, a = 1, ten = 10 and b =
+/// 10, so x is 0; nothing reads u. a := 2 changes what x read and leaves
+/// its answer, so y is not resolved again; a := 20 makes x 2.
+pub fn a_cell_an_edit_leaves_as_it_was() -> Family {
+    let mut design = top(members([
+        (step("x"), divided(cell([input("a")]), input("ten"))),
+        (step("y"), cell([declarer([step("x")]), input("b")])),
+    ]));
+    design.extend([
+        (named("a"), int(1)),
+        (named("ten"), int(10)),
+        (named("b"), int(10)),
+    ]);
+    Family {
+        name: "a cell an edit leaves as it was",
+        inputs: design,
+        edits: vec![
+            set("a := 2", "a", 2),
+            set("a := 20", "a", 20),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![demand("[y]", &["y"]), demand("[x]", &["x"])],
         compared: compared(&["x", "y"]),
         plain: true,
         work_judged: true,

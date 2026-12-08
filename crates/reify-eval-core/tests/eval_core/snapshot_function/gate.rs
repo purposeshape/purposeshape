@@ -4,11 +4,13 @@
 //! each walk's counts, and the most the work checks measured.
 
 use super::families::{
+    a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting, a_measure_over_a_shape,
     a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
-    a_picker_leaving_an_arm_over_a_shape, two_cells_apart, two_cells_one_reading_the_other,
+    a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
+    two_cells_apart, two_cells_one_reading_the_other,
 };
 use super::family::{DemandId, Family, SnapshotNo};
-use super::moves::{Alphabet, Move, On};
+use super::moves::{Alphabet, Move, On, RequestNo};
 use super::reached::Count;
 use super::sessions::{Walk, walk};
 
@@ -345,4 +347,277 @@ fn the_held_shape_walk_reaches_a_deferred_arm_and_the_child_of_a_held_source() {
     assert!(walk_of.enumerates(&after(&[open(on_u, arm)])));
     assert!(walk_of.enumerates(&after(&[open(On::Held(SECOND), arm)])));
     assert!(walk_of.enumerates(&after(&[open(on_u, r), Move::Run])));
+}
+
+/// Edits in a row from the latest snapshot, each request for [x] or [d].
+/// No section, no budget, no `Forget`; neither edit is ever undone, so none
+/// lands on an index.
+fn a_reader_deferred_behind_an_earlier_read_as_a_chain() -> Walk {
+    let family = a_reader_deferred_behind_an_earlier_read();
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 5,
+    }
+}
+
+#[test]
+fn a_reader_deferred_behind_an_earlier_read_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = a_reader_deferred_behind_an_earlier_read_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// x answered, then asked on the edit of b: d is deferred behind x's read
+/// of q, and x, its reader, is dirty.
+#[test]
+fn the_deferred_reader_chain_defers_d_behind_x_s_read_of_q() {
+    let walk_of = a_reader_deferred_behind_an_earlier_read_as_a_chain();
+    let family = &walk_of.family;
+    let x = family.demand_labelled("[x]");
+    let on_b = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("b := 2"),
+    };
+    let deferred = [open(On::Held(FIRST), x), Move::Run, open(on_b, x)];
+    assert!(walk_of.enumerates(&deferred));
+}
+
+/// Edits in a row from the latest snapshot, each request for [m], with
+/// turns and waits. No budget, no `Forget`; neither edit is ever undone.
+fn a_measure_over_a_shape_as_a_chain() -> Walk {
+    let family = a_measure_over_a_shape();
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[m]"]),
+        ..Alphabet::chain(&family)
+    };
+    Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 5,
+    }
+}
+
+/// The measure never turns a reader away from a box, so no box a careless
+/// core would make is possible here; the requests walk, whose demands
+/// include the empty one, reaches it.
+#[test]
+fn a_measure_over_a_shape_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = a_measure_over_a_shape_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// m answered, then asked on the edit of side and given a turn, which
+/// leaves s's new section running; then asked on an edit of that snapshot,
+/// which takes over s as an entry its source was answering again.
+#[test]
+fn the_measure_chain_inherits_an_entry_its_source_was_answering_again() {
+    let walk_of = a_measure_over_a_shape_as_a_chain();
+    let family = &walk_of.family;
+    let m = family.demand_labelled("[m]");
+    let on_side = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("side := 2"),
+    };
+    let on_u = On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let answering_again = [
+        open(On::Held(FIRST), m),
+        Move::Run,
+        open(on_side, m),
+        Move::Turn,
+        open(on_u, m),
+    ];
+    assert!(walk_of.enumerates(&answering_again));
+}
+
+/// Requests for [m] and for nothing, on the latest snapshot and on each
+/// edit of it; any request ended, any demand replaced, with turns and
+/// waits. No budget, no `Forget`.
+fn a_measure_over_a_shape_as_requests() -> Walk {
+    let family = a_measure_over_a_shape();
+    let alphabet = Alphabet {
+        edits: family.edit_ids().collect(),
+        ..Alphabet::requests(&family)
+    };
+    Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_as_requests() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::CarelessBoxPossible,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = a_measure_over_a_shape_as_requests();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// A turn leaves s's section running; then the request's demand is
+/// replaced by nothing and back, or the request is ended and m asked again.
+#[test]
+fn the_measure_requests_walk_replaces_and_ends_against_a_running_section() {
+    let walk_of = a_measure_over_a_shape_as_requests();
+    let family = &walk_of.family;
+    let (m, nothing) = (family.demand_labelled("[m]"), family.demand_labelled("[]"));
+    let first = RequestNo(0);
+    let running = [open(On::Held(FIRST), m), Move::Turn];
+    let replaced = [
+        Move::Replace {
+            request: first,
+            demand: nothing,
+        },
+        Move::Replace {
+            request: first,
+            demand: m,
+        },
+    ];
+    let ended = [Move::End { request: first }, open(On::Held(FIRST), m)];
+    assert!(walk_of.enumerates(&[&running[..], &replaced].concat()));
+    assert!(walk_of.enumerates(&[&running[..], &ended].concat()));
+}
+
+/// Edits in a row from the latest snapshot, each request for [q]: the depth
+/// setting raised, lowered and put back, and u, which nothing reads. No
+/// section, no budget, no `Forget`. The family is not plain: no work is
+/// judged.
+fn a_cell_past_a_depth_setting_as_a_chain() -> Walk {
+    let family = a_cell_past_a_depth_setting();
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 5,
+    }
+}
+
+#[test]
+fn a_cell_past_a_depth_setting_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+    ];
+    let walk_of = a_cell_past_a_depth_setting_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// q answered blocked, then asked under a depth setting of 3, which removes
+/// g/t from what the new snapshot inherits and leaves q dirty; then asked
+/// on an edit of that snapshot before its confirmation moves. And the
+/// setting edited while the request on its source is unfinished.
+#[test]
+fn the_depth_chain_edits_the_setting_and_inherits_its_unfinished_confirmation() {
+    let walk_of = a_cell_past_a_depth_setting_as_a_chain();
+    let family = &walk_of.family;
+    let q = family.demand_labelled("[q]");
+    let on_depth = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("depth := 3"),
+    };
+    let on_u = On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let taken_over = [
+        open(On::Held(FIRST), q),
+        Move::Run,
+        open(on_depth, q),
+        open(on_u, q),
+    ];
+    let source_unfinished = [open(On::Held(FIRST), q), open(on_depth, q)];
+    assert!(walk_of.enumerates(&taken_over));
+    assert!(walk_of.enumerates(&source_unfinished));
+}
+
+/// Edits in a row from the latest snapshot, each request for [y] or [x]:
+/// a set to 2, which leaves x as it was, to 20, which changes it, and u,
+/// which nothing reads. No section, no budget, no `Forget`; a := 2 is
+/// never undone, so no edit lands on an index.
+fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> Walk {
+    let family = a_cell_an_edit_leaves_as_it_was();
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::BoundBelowDownstream,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = a_cell_an_edit_leaves_as_it_was_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// y answered, then asked on a := 2 and run to rest: x read a and answers
+/// as before, so y, which read x, is confirmed without being resolved.
+#[test]
+fn the_cutoff_chain_edits_what_x_read_and_leaves_its_answer() {
+    let walk_of = a_cell_an_edit_leaves_as_it_was_as_a_chain();
+    let family = &walk_of.family;
+    let y = family.demand_labelled("[y]");
+    let on_a = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let cut_off = [
+        open(On::Held(FIRST), y),
+        Move::Run,
+        open(on_a, y),
+        Move::Run,
+    ];
+    assert!(walk_of.enumerates(&cut_off));
 }
