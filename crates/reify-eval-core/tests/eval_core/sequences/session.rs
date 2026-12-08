@@ -247,8 +247,8 @@ impl Opened {
 /// What a request that inherited took over: the snapshot its own was
 /// edited from, and the paths told to the live requests there by the time
 /// it was opened; the paths told there and then dropped from a demand,
-/// which it did not take over; and the shapes of unfinished work there it
-/// reached.
+/// which it took over only where those kept paths reach them; and the
+/// shapes of unfinished work there it reached.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
