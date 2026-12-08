@@ -97,6 +97,11 @@ pub enum Unbuilt {
     /// structure value that the second output's walk did not type, or the
     /// evaluator's request to open a value met in mid-expression (#10652).
     OpeningAValue,
+    /// A structure value that carries the values decided at or below its
+    /// instance, opened as an instance: the opened instance takes those
+    /// values in place of its unknowns and runs no solve, which is #10655's
+    /// to build.
+    OpeningDecidedValues,
     /// An `auto`: a value the source leaves for a solve to choose, named
     /// (a `param` default or typed `let`), a sub's or keyed entry's
     /// argument, or a constructor's argument. Its node is #10655's, and for

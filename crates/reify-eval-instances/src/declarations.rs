@@ -49,9 +49,14 @@
 //! kind, passed its maker's definition table and table of member kinds,
 //! its table read through that definition table, holding its definition
 //! and the arguments it was made with as constants: no writer, no root
-//! marker, no guards ([`made_instance`]). A cell given a made argument
-//! holds it as a constant. The list of what a node's unit made holds the
-//! made instances' steps as a constant ([`made_list`]).
+//! marker, no guards ([`made_instance`]). An instance a cell opens from the
+//! structure value it holds is declared as a made instance is, made with
+//! the value's fields ([`opened_instance`]). A cell given a made argument
+//! holds it as a constant, and binds the definition table and the table of
+//! member kinds as a node that runs a unit does, which an instance it opens
+//! from that argument is passed ([`holding_a_value`]). The list of what a
+//! node's unit made holds the made instances' steps as a constant
+//! ([`made_list`]).
 
 use reify_core::{DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
@@ -223,10 +228,16 @@ impl UnitPlace<'_> {
 /// unit makes is passed, and its own place, below which it declares that
 /// instance.
 pub(crate) fn running_a_unit(declaration: Declaration, place: &UnitPlace<'_>) -> Declaration {
+    holding_a_value(declaration, place).bind(PLACE, Binding::Declarer(vec![place.step.clone()]))
+}
+
+/// `declaration`, of a node at `place` that may open a structure value it
+/// holds: bound the definition table and the table of member kinds, which
+/// the instance it opens is passed.
+fn holding_a_value(declaration: Declaration, place: &UnitPlace<'_>) -> Declaration {
     declaration
         .bind(DEFS, definition_table_binding(place.at_root))
         .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
-        .bind(PLACE, Binding::Declarer(vec![place.step.clone()]))
 }
 
 /// The definition table as a node declared by an instance that is a root
@@ -255,6 +266,17 @@ pub(crate) fn made_instance(definition: &DefinitionName, arguments: &MadeArgumen
             MADE_ARGUMENTS,
             Binding::Constant(Input::of(arguments.clone(), arguments.content())),
         )
+}
+
+/// The instance opened from a structure value of `definition`, made with
+/// the value's fields as `arguments`: bound as a made instance is, so its
+/// guards, member lists and verdict on its arguments follow the parameters
+/// the value carries.
+pub(crate) fn opened_instance(
+    definition: &DefinitionName,
+    arguments: &MadeArguments,
+) -> Declaration {
+    made_instance(definition, arguments)
 }
 
 /// The step of each instance a node's unit made, below that node, in the
@@ -311,7 +333,7 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
                 None => guarded,
             }
         }
-        CellSource::Made(argument) => declaration.bind(
+        CellSource::Made(argument) => holding_a_value(declaration, place).bind(
             MADE_ARGUMENT,
             Binding::Constant(Input::of(argument.clone(), content_of(argument))),
         ),

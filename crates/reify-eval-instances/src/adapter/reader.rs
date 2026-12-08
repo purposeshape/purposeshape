@@ -169,7 +169,10 @@ impl PendingReader for Reader<'_> {
 /// A unit's reference holds only member, element, count, open and braces
 /// steps (reify-eval-source's reference walk), and a braces step only
 /// before a member's, and may end in `/as-value`, a value read of an
-/// instance or a collection; any other step is a broken table.
+/// instance or a collection; any other step is a broken table. Its open
+/// step is a cell's `/open`, never a chained one: a value met in
+/// mid-expression is opened by the evaluator's request, not by a
+/// reference.
 fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
     let query = match &reference.read {
         ReferenceRead::Value | ReferenceRead::Presence => None,
@@ -200,7 +203,10 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
                 rest = after;
                 step_map::braces_member(name)
             }
-            PathStep::Open(_) => return Err(Unbuilt::OpeningAValue),
+            PathStep::Open(None) => step_map::open(),
+            PathStep::Open(Some(chain)) => panic!(
+                "a unit's reference opens a cell's value at `/open`, never at `/open[{chain:?}]`"
+            ),
             PathStep::AsValue => step_map::as_value(),
             PathStep::Summary
             | PathStep::Defs(_)

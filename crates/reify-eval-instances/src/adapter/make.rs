@@ -13,9 +13,8 @@
 //! argument it was bound to (PRD 16's two points, settled by #10651).
 
 use std::collections::HashMap;
-use std::str::FromStr;
 
-use reify_core::{DefinitionName, InstancePath, PathName, ValueCellId};
+use reify_core::{DefinitionName, PathName, ValueCellId};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::{ArgumentOrigin, MakeRequest};
 use reify_ir::Value;
@@ -48,16 +47,12 @@ impl Make {
         request: &MakeRequest,
         classes: &HashMap<ValueCellId, Class>,
     ) -> Self {
-        let definition = InstancePath::from_str(request.definition)
-            .ok()
-            .filter(|path| path.steps().is_empty())
-            .map(|path| path.root().clone())
-            .unwrap_or_else(|| {
-                panic!(
-                    "a constructor node names its definition by its path text, not `{}`",
-                    request.definition
-                )
-            });
+        let definition = step_map::definition_of_text(request.definition).unwrap_or_else(|| {
+            panic!(
+                "a constructor node names its definition by its path text, not `{}`",
+                request.definition
+            )
+        });
         let arguments = request
             .arguments
             .iter()

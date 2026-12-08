@@ -23,7 +23,10 @@
 //! the reader reaches them only through a structural query. An instance a
 //! node's unit made, `/made[chain]`, is in space `made`, keyed by its
 //! chain, every index a site link (rule F has one kind of index); the list
-//! of what a node made, `/made`, is a fixed child. There is no
+//! of what a node made, `/made`, is a fixed child. The instance a cell opens
+//! from the value it holds, `/open`, is a fixed child; one a node's unit
+//! opens from a value met in mid-expression, `/open[chain]`, is in space
+//! `open`, keyed by its chain as a made instance is. There is no
 //! `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
@@ -52,6 +55,7 @@ const ELEMENT: Space = Space::Named("element");
 const COUNT: Space = Space::Named("count");
 const QUERY: Space = Space::Named("query");
 const MADE: Space = Space::Named("made");
+const OPEN: Space = Space::Named("open");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -66,6 +70,8 @@ const AS_VALUE_WORD: &str = "as-value";
 const PROBLEM_WORD: &str = "problem";
 /// The fixed child holding the list of what a node made.
 const MADE_LIST_WORD: &str = "made";
+/// The fixed child holding the instance a cell opens from its value.
+const OPEN_WORD: &str = "open";
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -115,6 +121,17 @@ pub(crate) fn made(chain: &[u64]) -> Step {
     Step::chain(MADE, chain.iter().map(|&index| Link::Site(index)))
 }
 
+/// The instance a cell opens from the value it holds.
+pub(crate) fn open() -> Step {
+    Step::new(FIXED, StepKey::Name(OPEN_WORD.into()))
+}
+
+/// The instance a node's unit opens, from a value met in mid-expression, at
+/// the member read `chain` names.
+pub(crate) fn open_chain(chain: &[u64]) -> Step {
+    Step::chain(OPEN, chain.iter().map(|&index| Link::Site(index)))
+}
+
 /// The list a structural query `query` reads of an instance, or, for
 /// descendants, of a collection.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
@@ -137,12 +154,18 @@ pub(crate) fn definition(definition: &DefinitionName) -> Step {
 /// The definition `step` is the step of; none for a step of another space.
 pub(crate) fn definition_name(step: &Step) -> Option<DefinitionName> {
     match (step.space(), step.key()) {
-        (DEFINITION, StepKey::Name(text)) => InstancePath::from_str(text)
-            .ok()
-            .filter(|path| path.steps().is_empty())
-            .map(|path| path.root().clone()),
+        (DEFINITION, StepKey::Name(text)) => definition_of_text(text),
         _ => None,
     }
+}
+
+/// The definition whose path text is `text`; none where `text` is not the
+/// path text of a definition alone.
+pub(crate) fn definition_of_text(text: &str) -> Option<DefinitionName> {
+    InstancePath::from_str(text)
+        .ok()
+        .filter(|path| path.steps().is_empty())
+        .map(|path| path.root().clone())
 }
 
 /// A definition's text: the path text of the definition alone, which
@@ -324,11 +347,12 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Problem => Some(vec![problem()]),
         PathStep::Made(chain) => Some(vec![made(chain.indices())]),
         PathStep::MadeList => Some(vec![made_list()]),
+        PathStep::Open(None) => Some(vec![open()]),
+        PathStep::Open(Some(chain)) => Some(vec![open_chain(chain.indices())]),
         PathStep::Braces
         | PathStep::Purpose(_)
         | PathStep::At(_)
         | PathStep::Auto(_)
-        | PathStep::Open(_)
         | PathStep::Solves => None,
     }
 }
@@ -372,7 +396,7 @@ mod tests {
         arguments, as_value, braces_constraint, braces_constraint_index, braces_guard,
         braces_guard_index, braces_member, braces_member_name, constraint, constraint_index,
         core_steps, count, count_name, definition, definition_name, defs, element, element_of,
-        guard, guard_index, made, made_list, member, member_name, root, summary,
+        guard, guard_index, made, made_list, member, member_name, open, open_chain, root, summary,
     };
 
     fn name(text: &str) -> PathName {
@@ -679,6 +703,36 @@ mod tests {
             assert_ne!(other, made(&[0]), "{other:?}");
         }
         assert_ne!(made_list(), member(&name("made")));
+    }
+
+    #[test]
+    fn an_open_step_is_a_fixed_child_or_a_chain_of_sites_apart_from_made() {
+        assert_eq!(
+            core_steps(&[PathStep::Member(name("c")), PathStep::Open(None)]),
+            Ok(vec![member(&name("c")), open()])
+        );
+        for chain in [vec![0], vec![2, 1]] {
+            let sites: Vec<Link> = chain.iter().map(|&index| Link::Site(index)).collect();
+            assert_eq!(
+                open_chain(&chain).key(),
+                &StepKey::Chain(sites.into()),
+                "{chain:?}"
+            );
+            let typed = CallChain::new(chain.clone()).expect("a chain of one index or more");
+            assert_eq!(
+                core_steps(&[PathStep::Open(Some(typed))]),
+                Ok(vec![open_chain(&chain)])
+            );
+            assert_ne!(open_chain(&chain), made(&chain));
+        }
+        for other in [
+            made_list(),
+            as_value(),
+            member(&name("open")),
+            open_chain(&[0]),
+        ] {
+            assert_ne!(other, open(), "{other:?}");
+        }
     }
 
     #[test]

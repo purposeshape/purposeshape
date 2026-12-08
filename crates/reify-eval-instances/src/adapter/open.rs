@@ -1,0 +1,131 @@
+//! The instance opened from a structure value (PRD 5.4): a member read on a
+//! value that is not a field the value carries reaches an instance built
+//! from that value. It is declared as a made instance is, of the definition
+//! the value's type names, made with the value's fields as its arguments
+//! ([`declarations::opened_instance`]), so its guards, its member lists and
+//! the verdict on its arguments follow the parameters the value carries. A
+//! field the value holds undefined is an argument of the class its opener
+//! gives (D10(h)). A value carrying the values decided at or below its
+//! instance opens to unsupplied until #10655 builds it.
+//!
+//! A cell that holds a structure value opens it once, at `/open` below
+//! itself ([`declare_holding`]); an undefined field there is of the class
+//! the cell's value was made with, else other. A value whose type names no
+//! definition opens nothing.
+
+use reify_core::PathName;
+use reify_eval_core::{Cx, Declaration};
+use reify_ir::Value;
+
+use crate::cause::Class;
+use crate::cell_result::CellResult;
+use crate::core_seam;
+use crate::declarations;
+use crate::failure::{InstanceFailure, Unbuilt};
+use crate::instance::PresentInstance;
+use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
+use crate::step_map;
+use crate::structure_value::DECIDED_VALUES_FIELD;
+
+/// The declaration of the instance opened from `value`, each field it holds
+/// undefined an argument of class `undefined_fields`; none where `value` is
+/// no structure value of a definition.
+pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Declaration> {
+    let Value::StructureInstance(data) = value else {
+        return None;
+    };
+    let definition = step_map::definition_of_text(&data.type_name)?;
+    let decided = data.fields.get(DECIDED_VALUES_FIELD);
+    if matches!(decided, Some(Value::Map(decided)) if !decided.is_empty()) {
+        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
+        return Some(declarations::unsupplied(&failure));
+    }
+    let arguments = data
+        .fields
+        .iter()
+        .filter_map(|(name, value)| {
+            Some(MadeArgument {
+                parameter: PathName::new(name).ok()?,
+                undefined: value
+                    .is_undef()
+                    .then_some(MadeUndefined::Of(undefined_fields)),
+                value: value.clone(),
+            })
+        })
+        .collect();
+    let arguments = MadeArguments::new(arguments);
+    Some(declarations::opened_instance(&definition, &arguments))
+}
+
+/// Declares `/open`, the instance opened from the value `cell` answers,
+/// where that value is a structure value of a definition.
+pub(crate) async fn declare_holding(cx: &Cx, cell: &CellResult) {
+    let undefined_fields = cell.made_with.unwrap_or(Class::Other);
+    if let Some(declaration) = declaration(&cell.value, undefined_fields) {
+        core_seam::declare::<PresentInstance>(cx, step_map::open(), declaration).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{DefinitionName, PathName};
+    use reify_ir::Value;
+
+    use super::declaration;
+    use crate::cause::Class;
+    use crate::declarations;
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
+    use crate::structure_value::StructureValue;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("a test name is an identifier")
+    }
+
+    fn plate() -> DefinitionName {
+        DefinitionName::new(None, name("Plate"))
+    }
+
+    #[test]
+    fn a_value_opens_to_a_made_instance_of_its_fields_undefined_ones_of_the_class_given() {
+        let value = StructureValue::new(plate())
+            .with_field(name("t"), Value::Undef)
+            .with_field(name("w"), Value::Int(2))
+            .into_value();
+        let arguments = MadeArguments::new(vec![
+            MadeArgument {
+                parameter: name("t"),
+                value: Value::Undef,
+                undefined: Some(MadeUndefined::Of(Class::Partial)),
+            },
+            MadeArgument {
+                parameter: name("w"),
+                value: Value::Int(2),
+                undefined: None,
+            },
+        ]);
+        assert_eq!(
+            declaration(&value, Class::Partial),
+            Some(declarations::opened_instance(&plate(), &arguments))
+        );
+    }
+
+    #[test]
+    fn a_value_carrying_decided_values_opens_to_unsupplied() {
+        let value = StructureValue::new(plate())
+            .with_field(name("t"), Value::Int(1))
+            .with_decided("w", Value::Int(2))
+            .into_value();
+        let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
+        assert_eq!(
+            declaration(&value, Class::Other),
+            Some(declarations::unsupplied(&failure))
+        );
+    }
+
+    #[test]
+    fn what_is_no_structure_value_of_a_definition_opens_nothing() {
+        assert_eq!(declaration(&Value::Int(1), Class::Other), None);
+        assert_eq!(declaration(&Value::Undef, Class::Other), None);
+    }
+}
