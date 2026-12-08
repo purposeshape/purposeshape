@@ -17,6 +17,7 @@ use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity};
 use reify_ir::Satisfaction;
 use reify_test_support::mocks::MockConstraintChecker;
+use reify_test_support::workspace_root::workspace_root;
 
 /// Compile entry `a` (which imports `sub.dep`) in a tempdir and return the
 /// diagnostics of the `sub.dep` module, whose source is `dep_source`.
@@ -207,10 +208,7 @@ fn the_entrys_own_header_diagnostic_carries_the_same_code() {
 /// `reify check` runs; the CLI prints neither code nor label, so both are read here.
 #[test]
 fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
-    let path = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/prd-gate/fixtures/driver_contract_header_mismatch.ri"
-    ));
+    let path = &workspace_root().join("tests/prd-gate/fixtures/driver_contract_header_mismatch.ri");
     let source = fs::read_to_string(path).unwrap();
     let stem = ModulePath::single("driver_contract_header_mismatch");
     let parsed = reify_compiler::parse_with_stdlib(&source, stem);
