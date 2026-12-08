@@ -282,7 +282,10 @@ impl<'f> Driver<'f> {
 
     /// The requests the host has not ended.
     pub fn unended(&self) -> Vec<RequestNo> {
-        let unended = self.requests.iter().filter(|requested| requested.handle.is_some());
+        let unended = self
+            .requests
+            .iter()
+            .filter(|requested| requested.handle.is_some());
         unended.map(|requested| requested.live.request).collect()
     }
 
@@ -365,7 +368,8 @@ impl<'f> Driver<'f> {
         };
         self.prune();
         let index = self.index(snapshot);
-        let inherited_from = from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
+        let inherited_from =
+            from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
         if index != Index::Open {
             match inherited_from {
                 Some(from) => self.inherited.insert(snapshot, from),
@@ -473,12 +477,13 @@ impl<'f> Driver<'f> {
             .expect("the host replaces the demand of a request it has not ended");
         let demand = reify_eval_core::Demand::of(paths.iter().map(ModelPath::to_core));
         self.core.replace_demand(handle, demand);
-        if !requested.ended_by_core {
-            let live = &mut requested.live;
-            live.asks = asks;
-            live.replaced = true;
-            live.told.retain(|path| paths.contains(path));
+        if requested.ended_by_core {
+            return;
         }
+        let live = &mut requested.live;
+        live.asks = asks;
+        live.replaced = true;
+        live.told.retain(|path| paths.contains(path));
         self.prune();
     }
 
@@ -542,7 +547,9 @@ impl<'f> Driver<'f> {
     fn work(&self) -> Work {
         let counters = self.core.counters();
         let kinds = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
-        let body_runs = kinds.chain([Probe::ID]).map(|kind| counters.body_runs(kind));
+        let body_runs = kinds
+            .chain([Probe::ID])
+            .map(|kind| counters.body_runs(kind));
         Work {
             paths_resolved: counters.paths_resolved(),
             store_lookups: counters.store_lookups(),
@@ -659,7 +666,10 @@ impl<'f> Driver<'f> {
             Ends::Newest => nameable.last().copied().into_iter().collect(),
             Ends::Any => nameable,
         };
-        named.into_iter().map(|request| Move::End { request }).collect()
+        named
+            .into_iter()
+            .map(|request| Move::End { request })
+            .collect()
     }
 
     /// Each `Replace` of a live request's demand by another of the
@@ -670,7 +680,10 @@ impl<'f> Driver<'f> {
         }
         let mut replacements = Vec::new();
         for live in self.live() {
-            let others = alphabet.demands.iter().filter(|demand| live.asks != Asks::Demand(**demand));
+            let others = alphabet
+                .demands
+                .iter()
+                .filter(|demand| live.asks != Asks::Demand(**demand));
             replacements.extend(others.map(|&demand| Move::Replace {
                 request: live.request,
                 demand,
@@ -832,7 +845,9 @@ mod tests {
         let paced = |driver: &Driver| {
             let offered = driver.offered(&alphabet).into_iter();
             let paced = [Move::Turn, Move::Wait, Move::Run];
-            offered.filter(|offered| paced.contains(offered)).collect::<Vec<_>>()
+            offered
+                .filter(|offered| paced.contains(offered))
+                .collect::<Vec<_>>()
         };
         assert!(family.has_sections());
         driver.play(open(On::Held(FIRST)));
@@ -889,7 +904,11 @@ mod tests {
         let inherited = (opened.index, opened.inherited_from);
         assert_eq!(inherited, (Index::Dropped, Some(FIRST)));
         assert_eq!(driver.inherited(SnapshotNo(1)), Some(FIRST));
-        assert_eq!(told_at_once(&again), 0, "x is confirmed in a turn: {again:?}");
+        assert_eq!(
+            told_at_once(&again),
+            0,
+            "x is confirmed in a turn: {again:?}"
+        );
     }
 
     #[test]

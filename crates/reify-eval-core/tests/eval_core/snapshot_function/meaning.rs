@@ -35,10 +35,13 @@ impl Meaning {
     /// `inputs` (`Reference::paths_resolved`).
     pub fn resolved_answering(&mut self, inputs: &Inputs, demand: &[ModelPath]) -> u64 {
         let key = (inputs.clone(), demand.iter().cloned().collect());
-        let resolved = self.resolved.entry(key).or_insert_with_key(|(inputs, demand)| {
-            let resolved = fresh(inputs, demand).paths_resolved();
-            u64::try_from(resolved).expect("a count fits u64")
-        });
+        let resolved = self
+            .resolved
+            .entry(key)
+            .or_insert_with_key(|(inputs, demand)| {
+                let resolved = fresh(inputs, demand).paths_resolved();
+                u64::try_from(resolved).expect("a count fits u64")
+            });
         *resolved
     }
 
@@ -50,10 +53,12 @@ impl Meaning {
         demanded: impl IntoIterator<Item = &'a ModelPath>,
     ) -> &BTreeSet<ModelPath> {
         let key = (inputs.clone(), demanded.into_iter().cloned().collect());
-        self.answered.entry(key).or_insert_with_key(|(inputs, demand)| {
-            let reference = fresh(inputs, demand);
-            reference.paths_answered().cloned().collect()
-        })
+        self.answered
+            .entry(key)
+            .or_insert_with_key(|(inputs, demand)| {
+                let reference = fresh(inputs, demand);
+                reference.paths_answered().cloned().collect()
+            })
     }
 }
 
@@ -102,9 +107,18 @@ mod tests {
         let mut meaning = Meaning::default();
         let (x, y) = (path("top", [step("x")]), path("top", [step("y")]));
         assert_eq!(meaning.resolved_answering(&family.inputs, &[]), 0);
-        assert_eq!(meaning.resolved_answering(&family.inputs, &[x.clone()]), 2);
-        assert_eq!(meaning.resolved_answering(&family.inputs, &[y.clone()]), 3);
+        assert_eq!(
+            meaning.resolved_answering(&family.inputs, std::slice::from_ref(&x)),
+            2
+        );
+        assert_eq!(
+            meaning.resolved_answering(&family.inputs, std::slice::from_ref(&y)),
+            3
+        );
         let answered = meaning.answered_for(&family.inputs, [&y]);
-        assert!(answered.contains(&x) && answered.contains(&y), "{answered:?}");
+        assert!(
+            answered.contains(&x) && answered.contains(&y),
+            "{answered:?}"
+        );
     }
 }

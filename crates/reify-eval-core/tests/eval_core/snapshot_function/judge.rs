@@ -50,15 +50,15 @@ impl fmt::Display for Check {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fault {
     Replayed {
-        first: Shown,
-        again: Shown,
+        first: Box<Shown>,
+        again: Box<Shown>,
     },
     Answer {
         request: RequestNo,
         on: SnapshotNo,
         path: String,
-        told: Seen,
-        meaning: Seen,
+        told: Box<Seen>,
+        meaning: Box<Seen>,
     },
     NotLive {
         request: RequestNo,
@@ -144,10 +144,16 @@ impl fmt::Display for Fault {
                  {on} there is {meaning:?}"
             ),
             Fault::NotLive { request, path } => {
-                write!(f, "{request}, which is not live, is told an answer at {path}")
+                write!(
+                    f,
+                    "{request}, which is not live, is told an answer at {path}"
+                )
             }
             Fault::NotDemanded { request, path } => {
-                write!(f, "{request} is told an answer at {path}, which it does not demand")
+                write!(
+                    f,
+                    "{request} is told an answer at {path}, which it does not demand"
+                )
             }
             Fault::ToldAgain { request, path } => write!(
                 f,
@@ -272,8 +278,8 @@ pub fn replayed(first: &Shown, again: &Shown) -> Result<(), Fault> {
     match first == again {
         true => Ok(()),
         false => Err(Fault::Replayed {
-            first: first.clone(),
-            again: again.clone(),
+            first: Box::new(first.clone()),
+            again: Box::new(again.clone()),
         }),
     }
 }
@@ -281,6 +287,11 @@ pub fn replayed(first: &Shown, again: &Shown) -> Result<(), Fault> {
 /// P1, P3, P4 and P5 over what `played` showed, on the snapshots of
 /// `driver`.
 pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result<(), Fault> {
+    let mut judging = Judging {
+        played,
+        driver,
+        meaning,
+    };
     if let Some(disagreed) = played.disagreed.first() {
         return Err(Fault::Disagreed {
             request: disagreed.request,
@@ -294,138 +305,263 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
                 request,
                 path,
                 seen,
-            } => answered(played, at, *request, path, seen, driver, meaning)?,
-            Told::Ended { request, error } => ended(played, at, *request, error, driver, meaning)?,
+            } => judging.answered(at, *request, path, seen)?,
+            Told::Ended { request, error } => judging.ended(at, *request, error)?,
         }
     }
     match played.leaves_idle() {
-        true => at_rest(played, driver, meaning),
+        true => judging.at_rest(),
         false => Ok(()),
     }
 }
 
-/// The answer `seen`, told at `path` to `request` as the `at`th thing
-/// `played` showed: to a live request (P3) its core has not ended (P4), at
-/// a path it demands and was not told since the path entered its demand
-/// (P3), the reference meaning there (P1).
-fn answered(
-    played: &Played,
-    at: usize,
-    request: RequestNo,
-    path: &Path,
-    seen: &Seen,
-    driver: &Driver,
-    meaning: &mut Meaning,
-) -> Result<(), Fault> {
-    let family = driver.family();
-    let path_in_words = || family.path_in_words(path);
-    let Some(live) = played.live(request) else {
-        let path = path_in_words();
-        return Err(Fault::NotLive { request, path });
-    };
-    if played.ended_before(at, request) {
-        let path = path_in_words();
-        return Err(Fault::AnsweredAfterItsEnd { request, path });
-    }
-    let Some(model) = family.demanded(live.asks, path) else {
-        let path = path_in_words();
-        return Err(Fault::NotDemanded { request, path });
-    };
-    if live.told.contains(model) || played.answered_before(at, request, path) {
-        let path = path_in_words();
-        return Err(Fault::ToldAgain { request, path });
-    }
-    let meant = meaning.answer(driver.inputs(live.on), model);
-    match *seen == meant {
-        true => Ok(()),
-        false => Err(Fault::Answer {
-            request,
-            on: live.on,
-            path: shown(model),
-            told: seen.clone(),
-            meaning: meant,
-        }),
-    }
+/// One step's record, judged on the snapshots of a driver.
+struct Judging<'a, 'f> {
+    played: &'a Played,
+    driver: &'a Driver<'f>,
+    meaning: &'a mut Meaning,
 }
 
-/// The core's end of `request`, the `at`th thing `played` showed: of a
-/// live request, once, for the paths budget it was given, which in a plain
-/// family is below what its demand needs (P4).
-fn ended(
-    played: &Played,
-    at: usize,
-    request: RequestNo,
-    error: &RequestError,
-    driver: &Driver,
-    meaning: &mut Meaning,
-) -> Result<(), Fault> {
-    let live = match played.live(request) {
-        Some(live) if !played.ended_before(at, request) => live,
-        _ => return Err(Fault::EndedNotLive { request }),
-    };
-    let budget = match error {
-        RequestError::PathsBudgetExhausted { budget } if live.budget == Some(*budget) => *budget,
-        _ => {
-            return Err(Fault::EndedOtherwise {
+impl Judging<'_, '_> {
+    /// The answer `seen`, told at `path` to `request` as the `at`th thing
+    /// the step showed: to a live request (P3) the core has not ended
+    /// (P4), at a path it demands and was not told since the path entered
+    /// its demand (P3), the reference meaning there (P1).
+    fn answered(
+        &mut self,
+        at: usize,
+        request: RequestNo,
+        path: &Path,
+        seen: &Seen,
+    ) -> Result<(), Fault> {
+        let (played, family) = (self.played, self.driver.family());
+        let path_in_words = || family.path_in_words(path);
+        let Some(live) = played.live(request) else {
+            let path = path_in_words();
+            return Err(Fault::NotLive { request, path });
+        };
+        if played.ended_before(at, request) {
+            let path = path_in_words();
+            return Err(Fault::AnsweredAfterItsEnd { request, path });
+        }
+        let Some(model) = family.demanded(live.asks, path) else {
+            let path = path_in_words();
+            return Err(Fault::NotDemanded { request, path });
+        };
+        if live.told.contains(model) || played.answered_before(at, request, path) {
+            let path = path_in_words();
+            return Err(Fault::ToldAgain { request, path });
+        }
+        let meant = self.meaning.answer(self.driver.inputs(live.on), model);
+        match *seen == meant {
+            true => Ok(()),
+            false => Err(Fault::Answer {
                 request,
-                error: error.clone(),
-                budget: live.budget,
-            });
+                on: live.on,
+                path: shown(model),
+                told: Box::new(seen.clone()),
+                meaning: Box::new(meant),
+            }),
         }
-    };
-    match needed(live, driver, meaning) {
-        Some(needed) if budget >= needed => Err(Fault::EndedWithinBudget {
-            request,
-            budget,
-            needed,
-        }),
-        _ => Ok(()),
     }
-}
 
-/// With the core idle after `played`: the session's first request ended
-/// where its budget is below what its demand needs (P4), and every live
-/// request the core has not ended told each path it demands (P3).
-fn at_rest(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result<(), Fault> {
-    let family = driver.family();
-    for live in &played.live {
-        let request = live.request;
-        if played.ended_before(played.told.len(), request) {
-            continue;
-        }
-        if request == RequestNo(0)
-            && let Some(budget) = live.budget
-            && let Some(needed) = needed(live, driver, meaning)
-            && budget < needed
-        {
-            return Err(Fault::NotEnded {
+    /// The core's end of `request`, the `at`th thing the step showed: of a
+    /// live request, once, for the paths budget it was given, which in a
+    /// plain family is below what its demand needs (P4).
+    fn ended(&mut self, at: usize, request: RequestNo, error: &RequestError) -> Result<(), Fault> {
+        let played = self.played;
+        let live = match played.live(request) {
+            Some(live) if !played.ended_before(at, request) => live,
+            _ => return Err(Fault::EndedNotLive { request }),
+        };
+        let budget = match error {
+            RequestError::PathsBudgetExhausted { budget } if live.budget == Some(*budget) => {
+                *budget
+            }
+            _ => {
+                return Err(Fault::EndedOtherwise {
+                    request,
+                    error: error.clone(),
+                    budget: live.budget,
+                });
+            }
+        };
+        match self.needed(live) {
+            Some(needed) if budget >= needed => Err(Fault::EndedWithinBudget {
                 request,
                 budget,
                 needed,
-            });
-        }
-        let demanded = family.paths(live.asks).iter();
-        let owed = demanded.filter(|path| {
-            let told_in_step = played.answered_before(played.told.len(), request, &path.to_core());
-            !live.told.contains(*path) && !told_in_step
-        });
-        let owed: Vec<String> = owed.map(shown).collect();
-        if !owed.is_empty() {
-            return Err(Fault::Owed {
-                request,
-                paths: owed,
-            });
+            }),
+            _ => Ok(()),
         }
     }
-    Ok(())
+
+    /// With the core idle after the step: the session's first request
+    /// ended where its budget is below what its demand needs (P4), and
+    /// every live request the core has not ended told each path it demands
+    /// (P3).
+    fn at_rest(&mut self) -> Result<(), Fault> {
+        let (played, family) = (self.played, self.driver.family());
+        let everything = played.told.len();
+        for live in &played.live {
+            let request = live.request;
+            if played.ended_before(everything, request) {
+                continue;
+            }
+            if request == RequestNo(0)
+                && let Some(budget) = live.budget
+                && let Some(needed) = self.needed(live)
+                && budget < needed
+            {
+                return Err(Fault::NotEnded {
+                    request,
+                    budget,
+                    needed,
+                });
+            }
+            let demanded = family.paths(live.asks).iter();
+            let owed = demanded.filter(|path| {
+                let in_step = played.answered_before(everything, request, &path.to_core());
+                !live.told.contains(*path) && !in_step
+            });
+            let owed: Vec<String> = owed.map(shown).collect();
+            if !owed.is_empty() {
+                return Err(Fault::Owed {
+                    request,
+                    paths: owed,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// How many paths a fresh reference resolves answering what `live`
+    /// demands, where P4 holds the core to that number: in a plain family,
+    /// for a request whose demand was never replaced.
+    fn needed(&mut self, live: &Live) -> Option<u64> {
+        let family = self.driver.family();
+        let held_to_it = family.plain && !live.replaced && matches!(live.asks, Asks::Demand(_));
+        let inputs = self.driver.inputs(live.on);
+        held_to_it.then(|| {
+            self.meaning
+                .resolved_answering(inputs, family.paths(live.asks))
+        })
+    }
 }
 
-/// How many paths a fresh reference resolves answering what `live`
-/// demands, where P4 holds the core to that number: in a plain family, for
-/// a request whose demand was never replaced.
-fn needed(live: &Live, driver: &Driver, meaning: &mut Meaning) -> Option<u64> {
-    let family = driver.family();
-    let held_to_it = family.plain && !live.replaced && matches!(live.asks, Asks::Demand(_));
-    let inputs = driver.inputs(live.on);
-    held_to_it.then(|| meaning.resolved_answering(inputs, family.paths(live.asks)))
+mod tests {
+    use std::collections::BTreeSet;
+
+    use reify_eval_core::RequestError;
+
+    use super::{Fault, judged};
+    use crate::sequences::design::{path, step};
+    use crate::sequences::seen::Seen;
+    use crate::snapshot_function::driver::{Driver, Live, Played, Told, Work};
+    use crate::snapshot_function::families::two_cells_apart;
+    use crate::snapshot_function::family::{Asks, DemandId, SnapshotNo};
+    use crate::snapshot_function::meaning::Meaning;
+    use crate::snapshot_function::moves::{Move, RequestNo, Step};
+    use crate::toy;
+
+    const NO_WORK: Work = Work {
+        paths_resolved: 0,
+        store_lookups: 0,
+        index_entries_touched: 0,
+        body_runs: 0,
+    };
+
+    /// The session's first request, for [x, y] of two cells apart on the
+    /// initial snapshot, given `budget`, told nothing yet.
+    fn first_for_x_and_y(budget: Option<u64>) -> Live {
+        Live {
+            request: RequestNo(0),
+            on: SnapshotNo(0),
+            asks: Asks::Demand(DemandId(2)),
+            budget,
+            replaced: false,
+            told: BTreeSet::new(),
+        }
+    }
+
+    fn run_to_rest(live: Live, told: Vec<Told>) -> Played {
+        Played {
+            step: Step::Move(Move::Run),
+            told,
+            disagreed: Vec::new(),
+            turned: None,
+            before: NO_WORK,
+            after: NO_WORK,
+            live: vec![live],
+            opened: None,
+        }
+    }
+
+    fn x_is_1() -> Told {
+        Told::Answered {
+            request: RequestNo(0),
+            path: path("top", [step("x")]).to_core(),
+            seen: Seen::Int(1),
+        }
+    }
+
+    fn judged_on_two_cells_apart(played: &Played) -> Result<(), Fault> {
+        let family = two_cells_apart();
+        let driver = Driver::new(&family, toy::with_every_kind());
+        judged(played, &driver, &mut Meaning::default())
+    }
+
+    #[test]
+    fn a_path_told_twice_while_demanded_breaks_p3() {
+        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1(), x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let path = String::from("top/x");
+        let expected = Fault::ToldAgain {
+            request: RequestNo(0),
+            path,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn a_request_left_owed_a_path_at_rest_breaks_p3() {
+        let played = run_to_rest(first_for_x_and_y(None), vec![x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let owed = vec![String::from("top/y")];
+        let expected = Fault::Owed {
+            request: RequestNo(0),
+            paths: owed,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn a_request_ended_within_what_its_demand_needs_breaks_p4() {
+        let ended = Told::Ended {
+            request: RequestNo(0),
+            error: RequestError::PathsBudgetExhausted { budget: 3 },
+        };
+        let played = run_to_rest(first_for_x_and_y(Some(3)), vec![ended]);
+        let found = judged_on_two_cells_apart(&played);
+        let expected = Fault::EndedWithinBudget {
+            request: RequestNo(0),
+            budget: 3,
+            needed: 3,
+        };
+        assert_eq!(found, Err(expected));
+    }
+
+    #[test]
+    fn the_first_request_left_live_at_rest_below_what_its_demand_needs_breaks_p4() {
+        let mut live = first_for_x_and_y(Some(2));
+        live.told = [path("top", [step("y")])].into();
+        let played = run_to_rest(live, vec![x_is_1()]);
+        let found = judged_on_two_cells_apart(&played);
+        let expected = Fault::NotEnded {
+            request: RequestNo(0),
+            budget: 2,
+            needed: 3,
+        };
+        assert_eq!(found, Err(expected));
+    }
 }

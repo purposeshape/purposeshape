@@ -29,18 +29,21 @@ pub fn walked(walk_of: &Walk, required: &[Count]) {
 /// The counts every walk reaches.
 const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
 
-/// Edits in a row from the latest snapshot. With no `Forget` the host holds
-/// every snapshot it made, so no index is dropped; the family has no
-/// section and the alphabet no budget.
+/// Edits in a row from the latest snapshot, the empty demand left out.
+/// With no `Forget` the host holds every snapshot it made, so no index is
+/// dropped; the family has no section and the alphabet no budget.
 #[test]
 fn two_cells_one_reading_the_other_walked_as_a_chain() {
     let family = two_cells_one_reading_the_other();
-    let alphabet = Alphabet::chain(&family);
+    let alphabet = Alphabet {
+        demands: family.demand_ids().take(3).collect(),
+        ..Alphabet::chain(&family)
+    };
     let walk_of = Walk {
         family,
         alphabet,
         setup: Vec::new(),
-        longest: 4,
+        longest: 5,
     };
     let required = [
         Count::StaleAnswerPossible,
@@ -80,12 +83,15 @@ fn two_cells_one_reading_the_other_walked_as_requests() {
     walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
 }
 
-/// Requests with budgets on one snapshot and its one edit; what the
-/// requests walk cannot reach this cannot either.
+/// Requests with budgets on one snapshot and its one edit, at most two
+/// live; what the requests walk cannot reach this cannot either.
 #[test]
 fn two_cells_apart_walked_with_budgets() {
     let family = two_cells_apart();
-    let alphabet = Alphabet::budgets(&family);
+    let alphabet = Alphabet {
+        most_live: 2,
+        ..Alphabet::budgets(&family)
+    };
     let walk_of = Walk {
         family,
         alphabet,

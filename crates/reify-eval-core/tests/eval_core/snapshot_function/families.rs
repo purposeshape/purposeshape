@@ -26,7 +26,11 @@ fn member(name: &str) -> ModelPath {
 fn compared(names: &[&str]) -> Vec<ModelPath> {
     let named = names.iter().map(|name| member(name));
     let root = path("top", []);
-    [root].into_iter().chain(named).chain([member("z")]).collect()
+    [root]
+        .into_iter()
+        .chain(named)
+        .chain([member("z")])
+        .collect()
 }
 
 /// The edit setting the input `name` to `value`.
@@ -57,7 +61,11 @@ pub fn two_cells_one_reading_the_other() -> Family {
     Family {
         name: "two cells, one reading the other",
         inputs: design,
-        edits: vec![set("a := 2", "a", 2), set("a := 1", "a", 1), set("u := 1", "u", 1)],
+        edits: vec![
+            set("a := 2", "a", 2),
+            set("a := 1", "a", 1),
+            set("u := 1", "u", 1),
+        ],
         demands: vec![
             demand("[x]", &["x"]),
             demand("[y]", &["y"]),

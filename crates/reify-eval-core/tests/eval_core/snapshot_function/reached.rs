@@ -186,191 +186,209 @@ impl Census {
         meaning: &mut Meaning,
         reached: &mut Reached,
     ) {
+        let mut counting = Counting {
+            census: self,
+            played,
+            driver,
+            meaning,
+            reached,
+        };
         if let (Step::Move(Move::Open { on, .. }), Some(opened)) = (played.step, played.opened) {
-            self.opened(played, on, opened, driver, meaning, reached);
+            counting.opened(on, opened);
         }
         for (at, told) in played.told.iter().enumerate() {
             match told {
-                Told::Answered { request, path, .. } => {
-                    self.answered(played, *request, path, driver, meaning, reached);
-                }
-                Told::Ended { request, .. } => {
-                    self.ended_by_core(played, at, *request, driver, reached);
-                }
+                Told::Answered { request, path, .. } => counting.answered(*request, path),
+                Told::Ended { request, .. } => counting.ended_by_core(at, *request),
             }
         }
         if let Step::Move(Move::End { request }) = played.step {
-            self.ended_by_host(request, driver);
+            counting.ended_by_host(request);
         }
-        self.ends_answered(driver, reached);
+        counting.ends_answered();
+    }
+}
+
+/// One step's record, counted into a session's census and a walk's counts.
+struct Counting<'a, 'f> {
+    census: &'a mut Census,
+    played: &'a Played,
+    driver: &'a Driver<'f>,
+    meaning: &'a mut Meaning,
+    reached: &'a mut Reached,
+}
+
+impl Counting<'_, '_> {
+    /// Counts the request `opened` by an `Open` on `on`.
+    fn opened(&mut self, on: On, opened: Opened) {
+        let edited = matches!(on, On::Edited { .. });
+        let onto_an_index = edited && opened.index == Index::Open;
+        let reached = &mut *self.reached;
+        reached.add_if(Count::IndexMadeAgain, opened.index == Index::Dropped);
+        reached.add_if(Count::EditOntoIndexedSnapshot, onto_an_index);
+        self.one_path_two_requests(opened);
+        match opened.inherited_from {
+            Some(from) => self.inherit(opened, from),
+            None if opened.index != Index::Open => {
+                self.census.inherited.remove(&opened.on);
+            }
+            None => self.opened_beside(opened),
+        }
     }
 
-    fn opened(
-        &mut self,
-        played: &Played,
-        on: On,
-        opened: Opened,
-        driver: &Driver,
-        meaning: &mut Meaning,
-        reached: &mut Reached,
-    ) {
-        let edited = matches!(on, On::Edited { .. });
-        reached.add_if(Count::IndexMadeAgain, opened.index == Index::Dropped);
-        reached.add_if(
-            Count::EditOntoIndexedSnapshot,
-            edited && opened.index == Index::Open,
-        );
-        one_path_two_requests(played, opened, driver, reached);
-        match opened.inherited_from {
-            Some(from) => self.inherit(played, opened, from, driver, meaning, reached),
-            None if opened.index != Index::Open => {
-                self.inherited.remove(&opened.on);
+    /// Counts a request `opened` demanding a path another live request on
+    /// its snapshot demands, told it or not.
+    fn one_path_two_requests(&mut self, opened: Opened) {
+        let family = self.driver.family();
+        let demanded = family.paths(self.driver.request(opened.request).asks);
+        let others = self
+            .played
+            .live
+            .iter()
+            .filter(|live| live.request != opened.request && live.on == opened.on);
+        let (mut before, mut after) = (false, false);
+        for other in others {
+            let shared = family
+                .paths(other.asks)
+                .iter()
+                .filter(|path| demanded.contains(path));
+            for path in shared {
+                match other.told.contains(path) {
+                    true => after = true,
+                    false => before = true,
+                }
             }
-            None => self.opened_beside(opened, reached),
         }
+        self.reached
+            .add_if(Count::OnePathSecondBeforeFirstAnswered, before);
+        self.reached
+            .add_if(Count::OnePathSecondAfterFirstAnswered, after);
     }
 
     /// Follows the snapshot `opened` is on, whose new index inherits from
     /// `from`.
-    fn inherit(
-        &mut self,
-        played: &Played,
-        opened: Opened,
-        from: SnapshotNo,
-        driver: &Driver,
-        meaning: &mut Meaning,
-        reached: &mut Reached,
-    ) {
-        let family = driver.family();
-        let on_source = played.live.iter().filter(|live| live.on == from);
+    fn inherit(&mut self, opened: Opened, from: SnapshotNo) {
+        let (driver, family) = (self.driver, self.driver.family());
+        let on_source = self.played.live.iter().filter(|live| live.on == from);
         let demanded = on_source.flat_map(|live| family.paths(live.asks));
-        let kept = meaning.answered_for(driver.inputs(from), demanded).clone();
-        let unfinished_generations = match self.inherited.get(&from) {
+        let kept = self
+            .meaning
+            .answered_for(driver.inputs(from), demanded)
+            .clone();
+        let source = self.census.inherited.get(&from);
+        let unfinished_generations = match source {
             Some(source) if source.is_unfinished(driver) => source.unfinished_generations + 1,
             _ => 0,
         };
+        let reached = &mut *self.reached;
         reached.add_if(Count::UnfinishedSource, unfinished_generations >= 1);
         reached.add_if(
             Count::ThreeUnfinishedGenerations,
             unfinished_generations >= 2,
         );
         reached.add_if(Count::SourceWithSectionInFlight, driver.sections_may_run());
-        let told_on_source = self.told_on.get(&from).cloned().unwrap_or_default();
+        let told_on_source = self.census.told_on.get(&from).cloned();
         let inheritance = Inheritance {
             from,
             first: opened.request,
             kept,
-            told_on_source,
+            told_on_source: told_on_source.unwrap_or_default(),
             unfinished_generations,
             requests: vec![opened.request],
         };
-        self.inherited.insert(opened.on, inheritance);
+        self.census.inherited.insert(opened.on, inheritance);
     }
 
-    /// Counts a request `opened` beside earlier ones on a snapshot that
-    /// inherited.
-    fn opened_beside(&mut self, opened: Opened, reached: &mut Reached) {
-        let Some(inheritance) = self.inherited.get_mut(&opened.on) else {
+    /// Counts a request `opened` beside earlier ones on a snapshot whose
+    /// index inherited.
+    fn opened_beside(&mut self, opened: Opened) {
+        let census = &mut *self.census;
+        let Some(inheritance) = census.inherited.get_mut(&opened.on) else {
             return;
         };
         let earlier = inheritance.requests.iter();
-        let resumed = earlier.into_iter().all(|request| self.ended_unanswered.contains(request));
-        reached.add_if(Count::PausedConfirmationResumed, resumed);
+        let resumed = earlier
+            .into_iter()
+            .all(|request| census.ended_unanswered.contains(request));
+        self.reached
+            .add_if(Count::PausedConfirmationResumed, resumed);
         inheritance.requests.push(opened.request);
     }
 
-    fn answered(
-        &mut self,
-        played: &Played,
-        request: RequestNo,
-        path: &Path,
-        driver: &Driver,
-        meaning: &mut Meaning,
-        reached: &mut Reached,
-    ) {
-        reached.add(Count::AnswersCompared, 1);
-        let family = driver.family();
+    /// Counts the answer told to `request` at `path`.
+    fn answered(&mut self, request: RequestNo, path: &Path) {
+        self.reached.add(Count::AnswersCompared, 1);
+        let (played, driver) = (self.played, self.driver);
         let Some(live) = played.live(request) else {
             return;
         };
-        let Some(model) = family.demanded(live.asks, path) else {
+        let Some(model) = driver.family().demanded(live.asks, path) else {
             return;
         };
-        self.told_on.entry(live.on).or_default().insert(model.clone());
-        let Some(inheritance) = self.inherited.get(&live.on) else {
+        let told_on = self.census.told_on.entry(live.on).or_default();
+        told_on.insert(model.clone());
+        let Some(inheritance) = self.census.inherited.get(&live.on) else {
             return;
         };
         let told_on_source = inheritance.told_on_source.contains(model);
-        let source = meaning.answer(driver.inputs(inheritance.from), model);
-        let differs = source != meaning.answer(driver.inputs(live.on), model);
-        reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
+        let source = self.meaning.answer(driver.inputs(inheritance.from), model);
+        let differs = source != self.meaning.answer(driver.inputs(live.on), model);
         let no_work = played.before.body_runs == played.after.body_runs
             && played.before.store_lookups == played.after.store_lookups;
         let took_over = inheritance.first == request && inheritance.kept.contains(model);
+        let reached = &mut *self.reached;
+        reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
         reached.add_if(Count::ToldFromWhatWasInherited, took_over && no_work);
     }
 
-    fn ended_by_core(
-        &mut self,
-        played: &Played,
-        at: usize,
-        request: RequestNo,
-        driver: &Driver,
-        reached: &mut Reached,
-    ) {
+    /// Counts the core's end of `request`, the `at`th thing the step
+    /// showed.
+    fn ended_by_core(&mut self, at: usize, request: RequestNo) {
+        let played = self.played;
         let others = played.live.iter().filter(|live| live.request != request);
-        let beside = others.into_iter().any(|live| !played.ended_before(at, live.request));
-        let opened_here = played.opened.is_some_and(|opened| opened.request == request);
-        reached.add_if(Count::BudgetEndBesideLiveRequest, beside);
-        reached.add_if(Count::BudgetEndInsideEvaluate, opened_here);
-        if !driver.answered_in_full(request) {
-            self.ended_unanswered.insert(request);
+        let beside = others
+            .into_iter()
+            .any(|live| !played.ended_before(at, live.request));
+        let opened_here = played
+            .opened
+            .is_some_and(|opened| opened.request == request);
+        self.reached
+            .add_if(Count::BudgetEndBesideLiveRequest, beside);
+        self.reached
+            .add_if(Count::BudgetEndInsideEvaluate, opened_here);
+        if !self.driver.answered_in_full(request) {
+            self.census.ended_unanswered.insert(request);
         }
     }
 
-    fn ended_by_host(&mut self, request: RequestNo, driver: &Driver) {
+    /// Notes the host's end of `request`, and the live requests it left
+    /// unanswered.
+    fn ended_by_host(&mut self, request: RequestNo) {
+        let driver = self.driver;
         if !driver.answered_in_full(request) {
-            self.ended_unanswered.insert(request);
+            self.census.ended_unanswered.insert(request);
         }
-        let unanswered = driver.live().filter(|live| !driver.answered_in_full(live.request));
+        let unanswered = driver
+            .live()
+            .filter(|live| !driver.answered_in_full(live.request));
         let waiting: BTreeSet<RequestNo> = unanswered.map(|live| live.request).collect();
         if !waiting.is_empty() {
-            self.ends_waiting.push(waiting);
+            self.census.ends_waiting.push(waiting);
         }
     }
 
     /// Counts each end by the host one of whose waiting requests is now
     /// answered in full.
-    fn ends_answered(&mut self, driver: &Driver, reached: &mut Reached) {
-        let waiting = self.ends_waiting.len();
+    fn ends_answered(&mut self) {
+        let driver = self.driver;
+        let ends_waiting = &mut self.census.ends_waiting;
+        let waiting = ends_waiting.len();
         let answered = |requests: &BTreeSet<RequestNo>| {
-            requests.iter().any(|request| driver.answered_in_full(*request))
+            let mut each = requests.iter();
+            each.any(|request| driver.answered_in_full(*request))
         };
-        self.ends_waiting.retain(|requests| !answered(requests));
-        let mattered = waiting - self.ends_waiting.len();
-        let mattered = u64::try_from(mattered).expect("a count fits u64");
-        reached.add(Count::EndThatMattered, mattered);
+        ends_waiting.retain(|requests| !answered(requests));
+        let mattered = u64::try_from(waiting - ends_waiting.len()).expect("a count fits u64");
+        self.reached.add(Count::EndThatMattered, mattered);
     }
-}
-
-/// Counts a request `opened` demanding a path another live request on its
-/// snapshot demands, told it or not.
-fn one_path_two_requests(played: &Played, opened: Opened, driver: &Driver, reached: &mut Reached) {
-    let family = driver.family();
-    let demanded = family.paths(driver.request(opened.request).asks);
-    let others = played.live.iter().filter(|live| {
-        live.request != opened.request && live.on == opened.on
-    });
-    let (mut before, mut after) = (false, false);
-    for other in others {
-        let shared = family.paths(other.asks).iter().filter(|path| demanded.contains(path));
-        for path in shared {
-            match other.told.contains(path) {
-                true => after = true,
-                false => before = true,
-            }
-        }
-    }
-    reached.add_if(Count::OnePathSecondBeforeFirstAnswered, before);
-    reached.add_if(Count::OnePathSecondAfterFirstAnswered, after);
 }

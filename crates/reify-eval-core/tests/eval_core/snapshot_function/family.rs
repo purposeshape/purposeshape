@@ -190,7 +190,10 @@ impl Made {
 
     /// The snapshot made before with `inputs`, if there is one.
     pub fn find(&self, inputs: &Inputs) -> Option<SnapshotNo> {
-        let at = self.snapshots.iter().position(|made| made.inputs == *inputs);
+        let at = self
+            .snapshots
+            .iter()
+            .position(|made| made.inputs == *inputs);
         at.map(SnapshotNo)
     }
 

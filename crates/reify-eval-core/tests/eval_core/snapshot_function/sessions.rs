@@ -331,12 +331,16 @@ mod tests {
             request: RequestNo(0),
             on: SnapshotNo(0),
             path: String::from("top/x"),
-            told: Seen::Int(2),
-            meaning: Seen::Int(1),
+            told: Box::new(Seen::Int(2)),
+            meaning: Box::new(Seen::Int(1)),
         };
         assert_eq!(mismatch.check(), Check::RightAnswers);
         assert_eq!(*mismatch.fault(), expected);
-        assert_eq!(mismatch.at(), 3, "run to rest, open, run to rest: {mismatch}");
+        assert_eq!(
+            mismatch.at(),
+            3,
+            "run to rest, open, run to rest: {mismatch}"
+        );
     }
 
     #[test]
@@ -359,8 +363,8 @@ mod tests {
             request: RequestNo(0),
             on: SnapshotNo(0),
             path: String::from("top/y"),
-            told: Seen::Int(13),
-            meaning: Seen::Int(11),
+            told: Box::new(Seen::Int(13)),
+            meaning: Box::new(Seen::Int(11)),
         };
         assert_eq!(*mismatch.fault(), expected);
         assert_eq!(mismatch.at(), 2, "{mismatch}");
