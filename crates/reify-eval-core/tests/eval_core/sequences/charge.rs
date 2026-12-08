@@ -34,8 +34,9 @@
 //! k + (k - 1) + ... + 1 more resolutions. Whether a node on a ring is a
 //! lookup turns on the records the store holds, which the reference does
 //! not model, so k is bounded by the paths the reference answered "cycle"
-//! on that ring, and the rings of a reference, which share no path, by
-//! T(T + 1)/2 for its T paths on rings.
+//! on that ring. The rings of a reference share no path, and a node on one
+//! waits on the next node of its own, so breaking one drops nothing on
+//! another, and each ring is charged apart.
 //!
 //! A trial of a solve is charged to the request the solve's resolution is,
 //! by the same rule, its demand being the places the solve read through
@@ -82,10 +83,13 @@ fn reruns(reference: &Reference, demanded: &[ModelPath]) -> usize {
 }
 
 /// How many more resolutions than one breaking the rings `reference`
-/// answered "cycle" on may give their paths, its trials' not counted.
+/// answered "cycle" on may give their paths, its trials' not counted: for
+/// a ring of k paths, k + (k - 1) + ... + 1.
 fn ring_reruns(reference: &Reference) -> usize {
-    let on_rings = reference.paths_on_rings();
-    on_rings * (on_rings + 1) / 2
+    reference
+        .paths_on_each_ring()
+        .map(|on_ring| on_ring * (on_ring + 1) / 2)
+        .sum()
 }
 
 /// How many distinct arrivals may start the call at `call`: each of the
@@ -304,6 +308,33 @@ mod tests {
             (3, 6),
             "r, m0 and m1; m0's lookup may miss on the ring, dropping m1, which \
              its body resolves again, and m1's lookup may then miss once more"
+        );
+    }
+
+    /// Root scope "r": the cells "m0" and "m1", reading each other, and the
+    /// cells "m2" and "m3", reading each other: two rings.
+    fn two_rings() -> Inputs {
+        inputs([
+            (root("r"), declaration(scope("r.m"))),
+            (
+                named("r.m"),
+                members([
+                    (step("m0"), cell([declarer([step("m1")])])),
+                    (step("m1"), cell([declarer([step("m0")])])),
+                    (step("m2"), cell([declarer([step("m3")])])),
+                    (step("m3"), cell([declarer([step("m2")])])),
+                ]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn each_ring_s_paths_are_charged_their_own_re_resolutions() {
+        assert_eq!(
+            bounds_on(two_rings(), &[at([step("m0")]), at([step("m2")])]),
+            (5, 11),
+            "r and the four cells; each ring of two may resolve its paths 2 + 1 \
+             more times, not the 4 + 3 + 2 + 1 of one ring of four"
         );
     }
 

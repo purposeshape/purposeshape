@@ -136,6 +136,17 @@ impl Halt {
     }
 }
 
+/// Which ring of a reference a path answered "cycle" on, by where the
+/// recursion closed it: at the path it re-entered, or at the solve that
+/// opened the trial at that level, in progress outside the reference.
+/// Rings of one reference share no path, so each closes at a place of its
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Ring {
+    Entered(ModelPath),
+    Reopened(Level),
+}
+
 /// A path's answer, shared with the memo, and its level.
 #[derive(Clone)]
 struct Answered {
@@ -326,8 +337,8 @@ pub struct Reference {
     /// The declarers each node's passed bindings were read through.
     read_through: BTreeMap<ModelPath, BTreeSet<ModelPath>>,
     work_outs: usize,
-    /// Each path answered "cycle" as a node on a ring.
-    on_rings: BTreeSet<ModelPath>,
+    /// Each path answered "cycle" as a node on a ring, and that ring.
+    on_rings: BTreeMap<ModelPath, Ring>,
     /// What this reference supposes, if it is a trial: what each trial it
     /// is inside supposes, the outermost first, then its own.
     suppositions: Vec<Rc<Supposition>>,
@@ -357,7 +368,7 @@ impl Reference {
             inputs_read: BTreeMap::new(),
             read_through: BTreeMap::new(),
             work_outs: 0,
-            on_rings: BTreeSet::new(),
+            on_rings: BTreeMap::new(),
             suppositions,
             trials: BTreeMap::new(),
         }
@@ -396,7 +407,7 @@ impl Reference {
             Ok(answered) => Ok(answered),
             Err(Halt::Invalid(invalid)) => Err(invalid),
             Err(Halt::Ring { entered, reached }) => {
-                let on_ring = self.on_ring(path, reached);
+                let on_ring = self.on_ring(path, Ring::Entered(entered.clone()), reached);
                 return if entered == *path {
                     Ok(on_ring)
                 } else {
@@ -418,17 +429,17 @@ impl Reference {
     /// the solve's node outside the trial.
     fn reopened(&mut self, path: &ModelPath, opener: Level, reached: Level) -> Halt {
         if self.opener_level(path).is_none() {
-            self.on_ring(path, reached);
+            self.on_ring(path, Ring::Reopened(opener), reached);
         }
         Halt::Reopened { opener, reached }
     }
 
-    /// Answers `path` "cycle", as a node on a ring whose frames passed so
+    /// Answers `path` "cycle", as a node on `ring`, whose frames passed so
     /// far had reached `reached`; at no level above this reference's own.
     /// Frames further out on the ring are not counted, which can only
     /// lower the level of a failure, and a failure declares nothing and
     /// opens no view, so no other answer depends on it.
-    fn on_ring(&mut self, path: &ModelPath, reached: Level) -> Answered {
+    fn on_ring(&mut self, path: &ModelPath, ring: Ring, reached: Level) -> Answered {
         let on_ring = Answered {
             expected: Rc::new(Expected {
                 node: self.node_declared(path),
@@ -437,7 +448,7 @@ impl Reference {
             level: reached.min(self.level()),
         };
         self.answers.insert(path.clone(), Ok(on_ring.clone()));
-        self.on_rings.insert(path.clone());
+        self.on_rings.insert(path.clone(), ring);
         on_ring
     }
 
@@ -530,10 +541,14 @@ impl Reference {
         self.declared.len() + trials
     }
 
-    /// How many paths this reference answered "cycle" as nodes on a ring,
-    /// its trials' not counted.
-    pub fn paths_on_rings(&self) -> usize {
-        self.on_rings.len()
+    /// How many paths this reference answered "cycle" on each of its
+    /// rings, its trials' not counted.
+    pub fn paths_on_each_ring(&self) -> impl Iterator<Item = usize> {
+        let mut on_each: BTreeMap<&Ring, usize> = BTreeMap::new();
+        for ring in self.on_rings.values() {
+            *on_each.entry(ring).or_default() += 1;
+        }
+        on_each.into_values()
     }
 
     /// Whether a call's run declared a child at `path`, as answering it
