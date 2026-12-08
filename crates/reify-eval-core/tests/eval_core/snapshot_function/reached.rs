@@ -1,4 +1,4 @@
-//! What a walk reached (design section 6), counted from what the host saw,
+//! What a walk reached, counted from what the host saw,
 //! its account of indexes and the reference meaning, so that a walk that
 //! passes without reaching what it is for shows. `Reached` holds a walk's
 //! counts and the most the work checks measured; a `Census` counts one
@@ -228,8 +228,10 @@ struct Inheritance {
     from: SnapshotNo,
     /// The request that inherited, the first on the snapshot.
     first: RequestNo,
-    /// What a fresh reference of the source answers for the demands of
-    /// the live requests there at the inheritance.
+    /// What the new index took over: what a fresh reference of the source
+    /// answers for the paths the live requests there demanded at the
+    /// inheritance and the source had an entry at, told there or taken
+    /// over in its turn.
     kept: BTreeSet<ModelPath>,
     /// The paths told on the source by then.
     told_on_source: BTreeSet<ModelPath>,
@@ -357,13 +359,18 @@ impl Counting<'_, '_> {
     /// `from`.
     fn inherit(&mut self, opened: Opened, from: SnapshotNo) {
         let (driver, family) = (self.driver, self.driver.family());
+        let source = self.census.inherited.get(&from);
+        let told_there = self.census.told_on.get(&from);
+        let has_an_entry = |path: &&ModelPath| {
+            let told = told_there.is_some_and(|told| told.contains(*path));
+            told || source.is_some_and(|source| source.kept.contains(*path))
+        };
         let on_source = self.played.live.iter().filter(|live| live.on == from);
         let demanded = on_source.flat_map(|live| family.paths(live.asks));
         let kept = self
             .meaning
-            .answered_for(driver.inputs(from), demanded)
+            .answered_for(driver.inputs(from), demanded.filter(has_an_entry))
             .clone();
-        let source = self.census.inherited.get(&from);
         let unfinished_generations = match source {
             Some(source) if source.is_unfinished(driver) => source.unfinished_generations + 1,
             _ => 0,

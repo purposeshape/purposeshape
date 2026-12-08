@@ -1,4 +1,4 @@
-//! The moves a host makes on a core (design section 3), the closing
+//! The moves a host makes on a core, the closing
 //! probe's own steps beside them, a session in words, and the alphabet
 //! that narrows which moves a host is offered.
 
@@ -123,7 +123,7 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
 }
 
 /// What narrows the moves a host is offered, beyond the rules that turn on
-/// what it sees (design section 3).
+/// what it sees (`Driver::offered`).
 #[derive(Debug, Clone)]
 pub struct Alphabet {
     pub name: &'static str,

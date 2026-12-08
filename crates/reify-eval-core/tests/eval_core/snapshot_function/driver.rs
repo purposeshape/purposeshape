@@ -1,9 +1,9 @@
-//! One core driven by a host's moves (design section 3): the snapshot
+//! One core driven by a host's moves: the snapshot
 //! values and requests the host holds, the moves it is offered, and a
 //! record of what each step showed it. It keeps the host's account of
 //! which snapshots have an index and what a new index inherits from, a
-//! model of `Executor::prune` and `kept::inherits` (design section 2) that
-//! a change to either must be mirrored in. It judges nothing.
+//! model of `Executor::prune`, `Executor::inheriting` and `kept::inherits`
+//! that a change to any of them must be mirrored in. It judges nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -576,9 +576,9 @@ impl<'f> Driver<'f> {
         }
     }
 
-    /// The moves a host is offered now: those the rules of design section
-    /// 3 allow by what it has seen, narrowed by `alphabet`, in the order
-    /// opens, turns, ends, replacements, drops.
+    /// The moves a host is offered now: those that can do something, by
+    /// what it has seen, narrowed by `alphabet`, in the order opens, turns,
+    /// ends, replacements, drops.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
         offered.extend(self.paced(alphabet));

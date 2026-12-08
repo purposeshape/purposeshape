@@ -1,6 +1,6 @@
 //! The gate: each family walked under the alphabets it is for, each walk
-//! at most about 10,000 sessions, failing on a mismatch or on a count of
-//! design section 6 its walk can reach and did not. `--nocapture` prints
+//! at most about 10,000 sessions, failing on a mismatch or on a count
+//! its walk can reach and did not. `--nocapture` prints
 //! each walk's counts, and the most the work checks measured.
 
 use super::families::{
@@ -35,7 +35,9 @@ const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCom
 
 /// Edits in a row from the latest snapshot, the empty demand left out.
 /// With no `Forget` the host holds every snapshot it made, so no index is
-/// dropped; the family has no section and the alphabet no budget.
+/// dropped; the family has no section and the alphabet no budget. With at
+/// most three requests live, a fourth snapshot is asked on only after an
+/// end, so three unfinished generations in a row are the next walk's.
 #[test]
 fn two_cells_one_reading_the_other_walked_as_a_chain() {
     let family = two_cells_one_reading_the_other();
@@ -53,7 +55,6 @@ fn two_cells_one_reading_the_other_walked_as_a_chain() {
         Count::StaleAnswerPossible,
         Count::ToldFromWhatWasInherited,
         Count::UnfinishedSource,
-        Count::ThreeUnfinishedGenerations,
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::EditOntoIndexedSnapshot,
@@ -64,9 +65,64 @@ fn two_cells_one_reading_the_other_walked_as_a_chain() {
     walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
 }
 
+/// After a request for [y] run to rest and one on the edit of a taking no
+/// turn: up to three more moves, four requests live at most, so that a
+/// fourth snapshot inherits from a third that inherited, unanswered, from a
+/// second that did.
+fn two_cells_one_reading_the_other_four_snapshots_deep() -> Walk {
+    let family = two_cells_one_reading_the_other();
+    let y = family.demand_labelled("[y]");
+    let on_a = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let alphabet = Alphabet {
+        demands: vec![y],
+        most_live: 4,
+        ..Alphabet::chain(&family)
+    };
+    Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), y), Move::Run, open(on_a, y)],
+        longest: 3,
+    }
+}
+
+#[test]
+fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::UnfinishedSource,
+        Count::ThreeUnfinishedGenerations,
+    ];
+    let walk_of = two_cells_one_reading_the_other_four_snapshots_deep();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// Three edits in a row, no request but the first given a turn.
+#[test]
+fn the_four_snapshot_walk_reaches_three_unfinished_generations() {
+    let walk_of = two_cells_one_reading_the_other_four_snapshots_deep();
+    let family = &walk_of.family;
+    let y = family.demand_labelled("[y]");
+    let on_u = On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let back = On::Edited {
+        from: SnapshotNo(2),
+        edit: family.edit_labelled("a := 1"),
+    };
+    let after = [&walk_of.setup[..], &[open(on_u, y), open(back, y)]].concat();
+    assert!(walk_of.enumerates(&after));
+}
+
 /// Requests on one snapshot and its one edit. One edit makes two snapshots,
 /// so no source is unfinished and inherited and no edit lands on an index;
-/// with no `Forget` no index is dropped; no section, no budget.
+/// with no `Forget` no index is dropped; no section, no budget. The edit
+/// changes a, which every path demanded reads, so nothing is told from
+/// what was inherited alone.
 #[test]
 fn two_cells_one_reading_the_other_walked_as_requests() {
     let family = two_cells_one_reading_the_other();
@@ -79,7 +135,6 @@ fn two_cells_one_reading_the_other_walked_as_requests() {
     };
     let required = [
         Count::StaleAnswerPossible,
-        Count::ToldFromWhatWasInherited,
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,

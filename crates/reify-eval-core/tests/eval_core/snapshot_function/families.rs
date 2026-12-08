@@ -1,4 +1,4 @@
-//! The designs the gate walks (design section 4), each a family of small
+//! The designs the gate walks, each a family of small
 //! snapshots in the model of `sequences::design`. A family's first edit is
 //! the one the requests and budgets alphabets offer.
 

@@ -1,4 +1,4 @@
-//! The checks of design section 2 over the record of each step: P1, right
+//! The checks over the record of each step: P1, right
 //! answers at every publication (P2 follows from it); P3, told what is
 //! demanded, once, and owed nothing at rest; P4, no request ended but by
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
@@ -356,13 +356,6 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
         driver,
         meaning,
     };
-    if let Some(disagreed) = played.disagreed.first() {
-        return Err(Fault::Disagreed {
-            request: disagreed.request,
-            path: driver.family().path_in_words(&disagreed.path),
-            rederived: disagreed.rederived.clone(),
-        });
-    }
     for (at, told) in played.told.iter().enumerate() {
         match told {
             Told::Answered {
@@ -372,6 +365,13 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
             } => judging.answered(at, *request, path, seen)?,
             Told::Ended { request, error } => judging.ended(at, *request, error)?,
         }
+    }
+    if let Some(disagreed) = played.disagreed.first() {
+        return Err(Fault::Disagreed {
+            request: disagreed.request,
+            path: driver.family().path_in_words(&disagreed.path),
+            rederived: disagreed.rederived.clone(),
+        });
     }
     match played.leaves_idle() {
         true => judging.at_rest(),

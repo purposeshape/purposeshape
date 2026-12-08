@@ -1,4 +1,4 @@
-//! A walk (design section 3): every session of a setup followed by 0 to N
+//! A walk: every session of a setup followed by 0 to N
 //! offered moves, shortest first, each played on a core of its own and
 //! closed by the probe, every step judged (P1 to P6, and the work checks)
 //! and counted, and each session's moves held against what they showed
