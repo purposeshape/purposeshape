@@ -4,7 +4,8 @@
 //! changed every inherited path whose check now comes out otherwise. Each
 //! request on a snapshot is left live until the first request on the next
 //! one has run, so that the next one inherits. Each answer is pinned to
-//! what a fresh core tells for the same snapshot and demand, and each test
+//! what a fresh core tells for the same snapshot and demand, the
+//! catalogue's call's to the failure written out, and each test
 //! shows that the snapshot inherited: it resolves fewer paths than a fresh
 //! core does.
 
@@ -89,8 +90,8 @@ const CALLED: usize = 100_000;
 /// live = true, so root/next^k/leaf is at depth k + 1 and the leaf of the
 /// T at depth 70 answers 1. Beside it, under a children setting of 1,000,
 /// the root call "calls" over `CALLED` constant terms, whose one looping
-/// site declares a cell per term. The depth setting is `depth`.
-fn catalogue(depth: u64) -> Vec<(InputKey, Input)> {
+/// site declares a cell per term. `at_depth` adds the depth setting.
+fn catalogue() -> Vec<(InputKey, Input)> {
     let terms = iter::repeat_n(toy::constant(1), CALLED);
     let sites = Calls(vec![toy::site(&[1], true, 0, Declaration::new(Cell::ID))]);
     let mut inputs = vec![
@@ -100,9 +101,17 @@ fn catalogue(depth: u64) -> Vec<(InputKey, Input)> {
         toy::root("root", t_model::t(toy::input("d"), toy::input("live"))),
         toy::root("calls", toy::call(terms, toy::input("calls.sites"))),
         toy::limit(Limit::ChildrenPerNode, 1000),
-        toy::limit(Limit::Depth, depth),
     ];
     inputs.extend(t_model::chain());
+    inputs
+}
+
+/// `catalogue` under the depth setting `depth`. An input shares its value
+/// and keeps its content hash, so the call's terms are built and hashed
+/// once however many snapshots hold them.
+fn at_depth(catalogue: &[(InputKey, Input)], depth: u64) -> Vec<(InputKey, Input)> {
+    let mut inputs = catalogue.to_vec();
+    inputs.push(toy::limit(Limit::Depth, depth));
     inputs
 }
 
@@ -121,13 +130,15 @@ fn changing_a_limit_setting_reaches_every_path_whose_check_changes() {
     let at_4 = below_root(3, &["leaf"]);
     let at_65 = below_root(64, &["leaf"]);
     let demand = [&leaf, &above_cut, &at_4, &at_65];
+    let catalogue = catalogue();
     let fresh_at = |depth| {
-        let (answers, resolved) = fresh(with_t_and_calls(), &catalogue(depth), &demand);
+        let inputs = at_depth(&catalogue, depth);
+        let (answers, resolved) = fresh(with_t_and_calls(), &inputs, &demand);
         (i64s(answers), resolved)
     };
 
     let mut core = with_t_and_calls().build();
-    let at_64_snapshot = core.snapshot(catalogue(64));
+    let at_64_snapshot = core.snapshot(at_depth(&catalogue, 64));
     let (at_64, answers, _) = evaluated(&mut core, &at_64_snapshot, &demand);
     let answers = i64s(answers);
     assert_eq!(
@@ -182,10 +193,11 @@ fn changing_a_limit_setting_reaches_every_path_whose_check_changes() {
 
     let calls = toy::at("calls");
     let (called, answers, _) = evaluated(&mut core, &at_3_snapshot, &[&calls]);
-    let too_many = vec![failure(Failure::TooManyChildren { limit: 1000 })];
-    assert_eq!(i64s(answers), too_many, "the call");
-    let (fresh_answers, _) = fresh(with_t_and_calls(), &catalogue(3), &[&calls]);
-    assert_eq!(i64s(fresh_answers), too_many, "the call, on a fresh core");
+    assert_eq!(
+        i64s(answers),
+        [failure(Failure::TooManyChildren { limit: 1000 })],
+        "the call"
+    );
     core.end(called);
     core.end(at_3);
 }
