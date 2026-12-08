@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use reify_eval_core::{Path, StepKey};
+use reify_eval_core::{Link, Path, StepKey};
 
 use crate::sequences::design::{Bind, Decl, Inputs, Key, ModelPath, ToyKind, Val};
 
@@ -174,16 +174,24 @@ fn declares_a_section(decl: &Decl) -> bool {
     matches!(decl.kind, ToyKind::Shape | ToyKind::Measure) || bound
 }
 
-/// `path` as its root and each step's name or bracketed index, joined by
-/// "/".
+/// `path` as its root and each step's name, bracketed index or chain,
+/// joined by "/".
 pub fn shown(path: &ModelPath) -> String {
     let steps = path.steps.iter().map(|step| match step.key() {
         StepKey::Name(name) => name.to_string(),
         StepKey::Index(index) => format!("[{index}]"),
-        other => format!("{other:?}"),
+        StepKey::Chain(links) => links.iter().map(link_shown).collect::<Vec<_>>().join("."),
     });
     let root = [path.root.clone()].into_iter();
     root.chain(steps).collect::<Vec<_>>().join("/")
+}
+
+/// A call site as `site[n]`, an iteration index as `each[i]`.
+fn link_shown(link: &Link) -> String {
+    match link {
+        Link::Site(site) => format!("site[{site}]"),
+        Link::Iteration(index) => format!("each[{index}]"),
+    }
 }
 
 /// The snapshots of a family a session has made, in the order made, the
@@ -255,8 +263,10 @@ impl Made {
 }
 
 mod tests {
-    use super::{EditId, Made, SnapshotNo};
-    use crate::sequences::design::{int, named};
+    use reify_eval_core::{Link, Space, Step};
+
+    use super::{EditId, Made, SnapshotNo, shown};
+    use crate::sequences::design::{int, named, path};
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
 
     #[test]
@@ -285,6 +295,24 @@ mod tests {
             "the initial snapshot edited by a := 2, then by u := 1"
         );
         assert_eq!(made.count(), 3);
+    }
+
+    #[test]
+    fn a_path_is_shown_by_its_names_its_bracketed_indices_and_the_links_of_a_chain() {
+        let chain = |links: &[Link]| Step::chain(Space::Default, links.iter().copied());
+        let down = |steps: Vec<Step>| shown(&path("top", steps));
+        assert_eq!(down(vec![Step::named("m"), Step::index(3)]), "top/m/[3]");
+        assert_eq!(
+            down(vec![Step::named("m"), chain(&[Link::Site(1)])]),
+            "top/m/site[1]"
+        );
+        assert_eq!(
+            down(vec![
+                chain(&[Link::Site(2), Link::Iteration(0)]),
+                Step::named("c")
+            ]),
+            "top/site[2].each[0]/c"
+        );
     }
 
     #[test]

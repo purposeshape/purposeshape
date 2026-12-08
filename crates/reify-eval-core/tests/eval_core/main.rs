@@ -41,6 +41,7 @@ mod sections;
 mod seeding;
 mod sequences;
 mod snapshot_function;
+mod snapshot_function_wider;
 mod snapshots;
 mod store;
 mod store_validity;

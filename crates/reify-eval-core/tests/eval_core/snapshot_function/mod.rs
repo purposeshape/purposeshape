@@ -10,7 +10,7 @@
 mod driver;
 mod families;
 mod family;
-mod gate;
+pub(crate) mod gate;
 mod judge;
 mod meaning;
 mod moves;
