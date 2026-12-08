@@ -107,6 +107,8 @@ mod objective_inheritance;
 mod objective_provenance;
 #[path = "harness_fea_solver_e2e/objective_set_signal.rs"]
 mod objective_set_signal;
+#[path = "harness_fea_solver_e2e/redispatch_persistent_cache_key.rs"]
+mod redispatch_persistent_cache_key;
 #[path = "harness_fea_solver_e2e/tensegrity_delta_combined_form_find_e2e.rs"]
 mod tensegrity_delta_combined_form_find_e2e;
 #[path = "harness_fea_solver_e2e/tensegrity_force_density_gauge.rs"]

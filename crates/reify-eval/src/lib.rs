@@ -17,6 +17,7 @@ pub(crate) mod cell_commit;
 // the crate.
 pub(crate) mod detectors;
 pub mod compute_cache_key;
+mod compute_options_hash;
 pub mod compute_targets;
 /// The registration selector for
 /// [`Engine::register_production_compute_fns`][crate::Engine::register_production_compute_fns],
