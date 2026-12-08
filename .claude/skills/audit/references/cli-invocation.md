@@ -161,7 +161,7 @@ See `references/modes.md` §4 notes for detail.
 When the jcodemunch MCP server is unreachable (the common case — jcodemunch is not in reify's `.mcp.json` and must be started separately), or something answers at the URL but refuses the MCP handshake, the default sweep, `--pattern P1`, `--pattern P5` and the advisory `--pattern PDEAD|PUNTESTED` do **not** exit 125. (`--pattern P5` attempts the handshake because P5's H2 live-path pass queries jcodemunch; its other passes never do.) Instead:
 
 - Every jcodemunch-backed pass runs on the inert `NoopJCodemunchOps` stub, which answers every query with nothing.
-- P1 and P5's H2 pass each record **one** Low run-level unexamined finding — `P1TaskUnexamined` / `P5LivePathUnexamined` with an empty `task_id` — whose summary carries the reason, so their silence is never read as a clean result. H2's is recorded only when the run sweeps a task H2 would have queried jcodemunch for: a done task whose `metadata.files` span two or more `crates/<name>/` roots and which has a provenance commit (`h2_range` in `p5_phantom_done.rs`). A sweep, or a `--task` spot-check, holding no such task records none, since its zero H2 findings are clean either way. The advisory P-* patterns (PDEAD, PUNTESTED) degrade to **zero findings** with no such record.
+- P1 and P5's H2 pass each record **one** Low run-level unexamined finding — `P1TaskUnexamined` / `P5LivePathUnexamined` with subject `"run"` — whose summary carries the reason, so their silence is never read as a clean result. H2's is recorded only when the run sweeps a task H2 would have queried jcodemunch for: a done task whose `metadata.files` span two or more `crates/<name>/` roots and which has a provenance commit (`h2_range` in `p5_phantom_done.rs`). A sweep, or a `--task` spot-check, holding no such task records none, since its zero H2 findings are clean either way. The advisory P-* patterns (PDEAD, PUNTESTED) degrade to **zero findings** with no such record.
 - Every pass that does not query jcodemunch — P2 (consumer-stub), P5's other passes (phantom-done, gitignored metadata, tests-assert-empty) and the structural lanes above — **still runs** and produces normal findings.
 - One breadcrumb line appears on stderr before the JSON array, naming the cause and the selected jcodemunch-backed detectors. Its label says which failure it was — nothing answered, versus an answer that is not a live MCP serve (a 4xx/5xx status, or a body that is not an MCP `InitializeResult`):
   ```
@@ -240,16 +240,22 @@ $ cat /tmp/out.json
 [
   {
     "pattern": "P5PhantomDone",
+    "kind": "phantom-done",
     "severity": "High",
-    "task_id": "3242",
+    "subject": {"task": "3242"},
+    "subject_key": "3242",
     "summary": "metadata.files mismatch / commit not reachable from main",
+    "detail": "metadata.files mismatch / commit not reachable from main",
     "evidence": [{"MetadataFiles": {"entries": ["crates/reify-x/src/never_landed.rs"]}}]
   },
   {
     "pattern": "P5MetadataFilesGitignored",
+    "kind": "metadata-files-gitignored",
     "severity": "Medium",
-    "task_id": "3242",
+    "subject": {"task": "3242"},
+    "subject_key": "3242",
     "summary": "metadata.files contains gitignored entry — strip per project_steward_metadata_files_gitignore_falsepositive.md",
+    "detail": "metadata.files contains gitignored entry — strip per project_steward_metadata_files_gitignore_falsepositive.md",
     "evidence": [{"MetadataFiles": {"entries": ["target/debug/generated.rs"]}}]
   }
 ]
@@ -263,7 +269,7 @@ for each.
 **At most one `P5PhantomDone` per task id.** `check_task` calls `check_one`
 exactly once per task and `check_one` returns `Option<Finding>`, so the
 phantom-done corroboration legs are mutually exclusive — you will never see two
-`P5PhantomDone` rows for the same `task_id` in one run. A task CAN carry a
+`P5PhantomDone` rows for the same subject in one run. A task CAN carry a
 `P5PhantomDone` plus one of the independent per-task passes
 (`P5MetadataFilesGitignored`, `P5TestsAssertEmpty`, `P5LivePathStranded`,
 `P5LivePathUnexamined`), which is the multi-finding shape above. Two `P5PhantomDone` rows in one run always
@@ -276,7 +282,7 @@ not a scoped version of it. The hook fires at fused-memory
 `task_interceptor.py` step "2d" — BEFORE the status write — and its command
 template substitutes only `{id}` (no env injection, no stdin). So the
 subprocess sees the pre-transition status and no persisted `done_provenance`,
-and must corroborate landing from `task_id` + `metadata.files` alone.
+and must corroborate landing from the task id + `metadata.files` alone.
 
 **Refusal condition:** a declared, non-gitignored `metadata.files` entry that
 is neither tracked on `main` nor covered by a task-referencing commit's own
