@@ -1210,10 +1210,6 @@ pub fn solve_elastic_static_trampoline(
             //    extracted from the mesh gmsh actually produced (so it is
             //    read from the handle, NOT rebuilt from the widened
             //    `SolverMesh`, which has already been orphan-compacted);
-            //  * libgmsh is linked in THIS build — a runtime const, never
-            //    `cfg(has_gmsh)`, because a cfg emitted by the gmsh crate's
-            //    build.rs does not propagate to dependents and would compile
-            //    to false on every host;
             //  * no selector-resolved BC override — `bc_override` is a Vec of
             //    node INDICES resolved against the PRE-refine mesh, and a
             //    remesh preserves no index, so carrying it into iteration 2
@@ -1227,14 +1223,7 @@ pub fn solve_elastic_static_trampoline(
             // see WHICH precondition failed.
             let realized_lane_seed: Option<RealizedAdaptiveProblem> =
                 if let Some(vm) = realized_handle.and_then(|h| h.volume_mesh()) {
-                if !reify_solver_elastic::GMSH_AVAILABLE {
-                    route_diagnostics.push(Diagnostic::warning(
-                        "adaptive refinement: a realized volume mesh is present but libgmsh is \
-                         not available in this build, so mark-driven local refinement cannot \
-                         run; falling back to uniform (non-mark-consuming) refinement",
-                    ));
-                    None
-                } else if bc_override.is_some() {
+                if bc_override.is_some() {
                     route_diagnostics.push(Diagnostic::warning(
                         "adaptive refinement: selector-resolved boundary conditions are node \
                          INDEX sets resolved against the pre-refinement mesh, and a remesh \
@@ -3816,8 +3805,8 @@ impl std::fmt::Display for RealizedLaneError {
 }
 
 impl AdaptiveProblem for RealizedAdaptiveProblem {
-    /// A gmsh remesh CAN fail at runtime (an open or non-manifold surface,
-    /// a gmsh FFI error, or libgmsh absent from this build), and the realized
+    /// A gmsh remesh CAN fail at runtime (an open or non-manifold surface, or
+    /// a gmsh FFI error), and the realized
     /// mesh can fail the shared solve's degenerate-tet gate. The wiring site
     /// catches either and re-runs on the uniform lane rather than failing the
     /// solve.
@@ -12711,7 +12700,7 @@ mod tests {
         );
         assert_fell_back_to_uniform(
             outcome_a,
-            expected_fallback_marker("selector-resolved"),
+            "selector-resolved",
             "(a) bc_override present",
         );
 
@@ -12720,14 +12709,13 @@ mod tests {
             let outcome = run_adaptive_trampoline_outcome(&[vm_read_handle(non_manifold_tet_mesh())]);
             assert_fell_back_to_uniform(
                 outcome,
-                expected_fallback_marker("boundary surface"),
+                "boundary surface",
                 "(b) non-manifold realized mesh",
             )
         };
+        // `GMSH_AVAILABLE` is always true since kernel-interface β₁ (#8935);
+        // β₃ #8957 deletes this gate with the constant.
         if reify_solver_elastic::GMSH_AVAILABLE {
-            // Only reachable in a gmsh build: without libgmsh the selector
-            // short-circuits before boundary extraction is ever attempted, so
-            // no `RefineError` Display text exists to be carried.
             assert!(
                 diags_b
                     .iter()
@@ -12792,8 +12780,7 @@ mod tests {
         // lane has already run and mutated `route_diagnostics`, and the arm
         // that carries the never-regress-to-`Failed` claim in its hardest
         // form: the lane was entered, a real gmsh call was made, and it
-        // failed mid-loop. Unreachable in a stub build, where the selector
-        // short-circuits on `GMSH_AVAILABLE` long before any remesh.
+        // failed mid-loop.
         if reify_solver_elastic::GMSH_AVAILABLE {
             let outcome_c =
                 run_adaptive_trampoline_outcome(&[vm_read_handle(two_disjoint_boxes_tet_mesh())]);
@@ -12802,12 +12789,11 @@ mod tests {
                 "failed at runtime",
                 "(c) runtime RefineError",
             );
-            // What separates (c) from (a)/(b)/(d): the lane was genuinely
-            // ENTERED. None of the FOUR selector-level refusals may have
+            // What separates (c) from (a)/(b): the lane was genuinely
+            // ENTERED. None of the THREE selector-level refusals may have
             // fired — if one did, the fixture stopped exercising the runtime
             // arm and the case above would be passing vacuously.
             for refused in [
-                "libgmsh is not available",
                 "selector-resolved",
                 "could not extract a boundary surface",
                 "is not a widenable P1 tet mesh",
@@ -12819,18 +12805,6 @@ mod tests {
                 );
             }
         }
-
-        // ── (d) The lane is gated by the RUNTIME const, not a cfg. ──
-        //
-        // Verified in a stub build and skipped-as-satisfied in a gmsh build:
-        // when `GMSH_AVAILABLE` is false NO realized mesh may reach the
-        // localized lane, however well-formed it is.
-        if !reify_solver_elastic::GMSH_AVAILABLE {
-            let outcome_d = run_adaptive_trampoline_outcome(&[vm_read_handle(
-                make_box_tet_volume_mesh([1.0, 0.1, 0.1], [4, 1, 1]),
-            )]);
-            assert_fell_back_to_uniform(outcome_d, "libgmsh", "(d) !GMSH_AVAILABLE");
-        }
     }
 
     /// Drive the adaptive trampoline and return the raw outcome.
@@ -12840,33 +12814,12 @@ mod tests {
         run_adaptive_trampoline_outcome_on([1.0, 0.1, 0.1], realization_inputs, adaptive_options())
     }
 
-    /// The Warning marker a fallback case must carry IN THIS BUILD.
-    ///
-    /// The lane selector tests `GMSH_AVAILABLE` FIRST — before `bc_override`
-    /// and before boundary extraction — so in a stub build EVERY realized-mesh
-    /// case falls back for the same reason ("libgmsh is not available in this
-    /// build") and none of the downstream markers is ever emitted. Pinning the
-    /// gmsh-build wording unconditionally would red this test on any host
-    /// without `/opt/reify-deps`'s libgmsh, which the design explicitly
-    /// supports (the whole lane is gated on a RUNTIME const precisely so stub
-    /// builds behave, and case (d) below runs only in one). Selecting the
-    /// expected marker on the same runtime const keeps the assertion
-    /// load-bearing in both builds rather than merely skipping it in one.
-    fn expected_fallback_marker(gmsh_build_marker: &str) -> &str {
-        if reify_solver_elastic::GMSH_AVAILABLE {
-            gmsh_build_marker
-        } else {
-            "libgmsh"
-        }
-    }
-
     /// Assert the SAME two outcomes every fallback trigger must produce:
     /// `Completed` with a real uniform-lane a-posteriori triple, and a
     /// Warning whose message contains `reason_marker`.
     ///
     /// The Completed-plus-real-triple half is the load-bearing, unconditional
-    /// claim (an `adaptive: true` request must never regress to `Failed`); the
-    /// reason marker is chosen per build by `expected_fallback_marker`.
+    /// claim (an `adaptive: true` request must never regress to `Failed`).
     fn assert_fell_back_to_uniform(
         outcome: ComputeOutcome,
         reason_marker: &str,

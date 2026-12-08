@@ -194,7 +194,7 @@ classifying each:
 | `Torque` | `crates/reify-compiler/stdlib/ports_mechanical.ri:29` | `= Force * Length / Angle` | **NEW — dimensioned.** |
 | `HeatFlux` | `crates/reify-compiler/stdlib/ports_thermal.ri:34` | `= Power / Area` | **NEW — dimensioned.** |
 | `ThermalResistance` | `crates/reify-compiler/stdlib/ports_thermal.ri:39` | `= Temperature / Power` | **NEW — dimensioned.** |
-| `ArealCostRate` | `crates/reify-compiler/stdlib/surface_finish.ri:32` (also redeclared in two out-of-corpus-reach PRD fixtures, `docs/prds/v0_6/fixtures/surface_finish_{area_cost,functional}.ri`) | `= Money / Area` | **NEW — dimensioned.** |
+| `ArealCostRate` | `crates/reify-compiler/stdlib/surface_finish.ri:32` (also redeclared in two out-of-corpus-reach PRD fixtures, `tests/prd-gate/fixtures/surface_finish_{area_cost,functional}.ri`) | `= Money / Area` | **NEW — dimensioned.** |
 | `HeatCapacity` | `crates/reify-compiler/stdlib/units.ri:110` | `= Energy / Temperature` | **NEW — dimensioned.** |
 | `InverseAmount` | `crates/reify-compiler/stdlib/units.ri:116` | `= Dimensionless / AmountOfSubstance` | **NEW — dimensioned** (exponent on `AmountOfSubstance` is −1 ≠ 0). |
 | `Action` | `crates/reify-compiler/stdlib/units.ri:120` | `= Energy * Time` | **NEW — dimensioned.** |

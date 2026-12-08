@@ -2,16 +2,9 @@
 //!
 //! PRD reference: `docs/prds/v0_3/hex-wedge-meshing.md` task #6.
 //!
-//! Two parallel test surfaces:
-//! - `#[cfg(has_gmsh)]` — real FFI smoke tests asserting the meshed unit
-//!   square produces a triangle (or quad-recombined) buffer with the
-//!   expected stride and in-bounds indices.
-//! - `#[cfg(not(has_gmsh))]` — the stub arm returns
-//!   `GeometryError::OperationFailed` with "Gmsh not available" in the
-//!   message.
-//!
-//! These run via `cargo test -p reify-kernel-gmsh --test mesh_plane_2d_tests`
-//! in both build modes; the cfg gates pick the right arm.
+//! Real FFI smoke tests asserting the meshed unit square produces a triangle
+//! (or quad-recombined) buffer with the expected stride and in-bounds
+//! indices. Run via `cargo test -p reify-kernel-gmsh --test mesh_plane_2d_tests`.
 
 // The serialising mutex and the defaults-relying probe are shared verbatim
 // with this crate's other process-global mesh-size guards. Declared by
@@ -334,31 +327,6 @@ fn assert_capture_left_stopped_and_drained(after: &str) {
         "{after} must leave gmsh's capture stopped and drained; {} lines left: {leftover:?}",
         leftover.len(),
     );
-}
-
-/// Stub-build companion: the cfg(not(has_gmsh)) arm of `mesh_plane_2d`
-/// returns `GeometryError::OperationFailed("…Gmsh not available…")`
-/// regardless of input — pinning the documented stub-mode behaviour.
-#[cfg(not(has_gmsh))]
-#[test]
-fn mesh_plane_2d_returns_gmsh_not_available_in_stub_build() {
-    use reify_ir::GeometryError;
-
-    let outer: Vec<[f64; 2]> = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-    let holes: Vec<Vec<[f64; 2]>> = vec![];
-
-    let err = mesh_plane_2d(&outer, &holes, Some(0.5), false, true)
-        .expect_err("mesh_plane_2d must return Err in stub builds");
-
-    match err {
-        GeometryError::OperationFailed(msg) => {
-            assert!(
-                msg.contains("Gmsh not available"),
-                "stub error message must mention 'Gmsh not available', got: {msg}",
-            );
-        }
-        other => panic!("expected OperationFailed, got {other:?}"),
-    }
 }
 
 /// `mesh_plane_2d` neither inherits nor leaks a mesh-size process-global.

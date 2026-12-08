@@ -35,6 +35,7 @@ from executor_harness import (  # noqa: E402
     CONFIRM_LOG,
     CONFIRM_SUMMARY,
     STILL_FAILING,
+    SWEEP_LEDGER,
     Handshake,
     Launched,
     Scenario,
@@ -55,6 +56,7 @@ from executor_harness import (  # noqa: E402
     kill_pids,
     last_line,
     launch,
+    nextest_reports_two_failures,
     open_fifo,
     plan_steps,
     plant_release_artifacts,
@@ -94,6 +96,13 @@ SLOT_STARVATION = "@@REIFY_CLOCK_STOP@@ reason=test_slot_starvation "
 PSI_PRESSURE = "@@REIFY_CLOCK_STOP@@ reason=psi_pressure "
 RETRY_MARKER = "@@REIFY_RETRY_SCOPE=failed_only@@ "
 RETRY_TREE = "executor-contract-retry-tree"
+BACKGROUND = {"DF_VERIFY_ROLE": "background"}
+MERGE_ALL = ("all", "--scope", "all", "--profile", "both")
+STEP_ENV_NAMES = "REIFY_VERIFY_RUN_ID"
+RUN_ID = re.compile(r"^[0-9]+-[0-9]+-[0-9]+$")
+JOURNAL_GLOB = "reify-verify-journal.*"
+MAIN_CHECKOUT = "main-checkout"
+TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 60m"
 
 
 def tearDownModule():
@@ -846,6 +855,182 @@ class TestSignals(unittest.TestCase):
         self.assertEqual(returncode, 143, launched.finish().stderr)
 
 
+def _lines(path: Path) -> tuple[str, ...]:
+    return tuple(path.read_text(encoding="utf-8").splitlines()) if path.exists() else ()
+
+
+@dataclass(frozen=True)
+class Records:
+    """What a run recorded, read before its scratch dir is deleted."""
+
+    sweep: tuple[str, ...]
+    runs: tuple[dict, ...]
+    stub_env: tuple[str, ...]
+    journals: tuple[str, ...]
+    main_checkout_ledger: bool
+
+
+def _records(side) -> Records:
+    return Records(
+        sweep=_lines(side.sweep_ledger),
+        runs=tuple(json.loads(line) for line in _lines(side.run_ledger)),
+        stub_env=_lines(side.stub_env),
+        journals=tuple(sorted(path.name for path in (side.root / "tmp").glob(JOURNAL_GLOB))),
+        main_checkout_ledger=(side.inputs / MAIN_CHECKOUT / "data" / "verify-logs").exists(),
+    )
+
+
+def _blocked_ledger(inputs: Path):
+    """REIFY_VERIFY_LEDGER_DIR beneath a regular file, so finalize cannot write."""
+    blocker = inputs / "not-a-dir"
+    blocker.write_text("", encoding="utf-8")
+    return {"REIFY_VERIFY_LEDGER_DIR": str(blocker / "ledger")}
+
+
+def _main_checkout(inputs: Path):
+    """REIFY_VERIFY_LEDGER_DIR unset, the main checkout a scratch dir."""
+    main = inputs / MAIN_CHECKOUT
+    main.mkdir()
+    return {"REIFY_VERIFY_LEDGER_DIR": None, "REIFY_MAIN_CHECKOUT": str(main)}
+
+
+def _instrumented(label: str, *argv: str, **env: str | None):
+    return stubbed(label, *argv, STUB_ENV_NAMES=STEP_ENV_NAMES, **env)
+
+
+class TestRunRecords(unittest.TestCase):
+    """A run's records: a background run's one sweep-ledger line, carrying the run's true exit code (PRD D10;
+    §2.4 defect 3), and the task 7424 instrumentation ledger's one record per top-level run."""
+
+    SCENARIOS = {
+        "pass": _instrumented("typecheck passes", *TYPECHECK_ALL),
+        "fail": _instrumented("cargo check exits 124", *TYPECHECK_ALL, **{cargo_knob("check"): "124"}),
+        "nested": _instrumented("a nested run", *TYPECHECK_ALL, REIFY_VERIFY_RUN_ID="outer-id"),
+        "unwritable": _instrumented("an unwritable ledger dir", *TYPECHECK_ALL, setup=_blocked_ledger),
+        "harness": _instrumented("the default ledger beneath an infra harness", *TYPECHECK_ALL, setup=_main_checkout),
+        "background pass": stubbed("background typecheck passes", *TYPECHECK_ALL, **BACKGROUND),
+        "background fail": stubbed(
+            "background cargo check exits 17", *TYPECHECK_ALL, **BACKGROUND, **{cargo_knob("check"): "17"}
+        ),
+        "background lane": stubbed(
+            "background clippy exits 9 after the node lane started", *LINT_ALL, **BACKGROUND, **{cargo_knob("clippy"): "9"}
+        ),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([cls.SCENARIOS["pass"], cls.SCENARIOS["background pass"], cls.SCENARIOS["background lane"]])
+        runs = run_many_py(cls.SCENARIOS.values(), _records)
+        cls.runs = dict(zip(cls.SCENARIOS, runs))
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="executor-records-")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.addCleanup(kill_strays, str(self.scratch))
+
+    def outcome(self, name):
+        return self.runs[name][0].outcome
+
+    def seen(self, name) -> Records:
+        return self.runs[name][1]
+
+    def only(self, items: tuple, what: str, name: str):
+        self.assertEqual(len(items), 1, f"{what} [{name}]\n{self.outcome(name).stderr}")
+        return items[0]
+
+    def test_a_background_run_appends_one_sweep_line_with_its_exit_code(self):
+        for name, status in (("background pass", 0), ("background fail", 17), ("background lane", 9)):
+            with self.subTest(scenario=name):
+                self.assertEqual(self.outcome(name).returncode, status, self.outcome(name).stderr)
+                line = json.loads(self.only(self.seen(name).sweep, "one sweep line", name))
+                verdict = "pass" if status == 0 else "fail"
+                self.assertEqual((line["verdict"], line["exit_code"], line["role"]), (verdict, status, "background"))
+
+    def test_a_termed_background_run_records_143(self):
+        fifo = self.scratch / "check.fifo"
+        reader = open_fifo(fifo)
+        self.addCleanup(os.close, reader)
+        launched = launch(
+            stubbed(
+                "TERM while background cargo check blocks",
+                *TYPECHECK_ALL,
+                **BACKGROUND,
+                REIFY_REAPER_GRACE_SECS="1",
+                **{cargo_knob("check", "FIFO"): str(fifo)},
+            ),
+            self.scratch,
+        )
+        self.addCleanup(launched.close)
+        stub = await_handshake(reader, launched, "the cargo check step's handshake")
+        launched.proc.send_signal(signal.SIGTERM)
+        launched.proc.wait(timeout=HANG_GUARD_SECS)
+        kill_pids(session_members(stub.sid))
+        kill_strays(str(self.scratch))
+        outcome = launched.finish()
+        self.assertEqual(outcome.returncode, 143, outcome.stderr)
+        lines = _lines(launched.root / SWEEP_LEDGER)
+        self.assertEqual(len(lines), 1, outcome.stderr)
+        self.assertEqual((json.loads(lines[0])["verdict"], json.loads(lines[0])["exit_code"]), ("fail", 143))
+
+    def test_a_run_appends_one_record_its_steps_see_the_id_of(self):
+        for name, status in (("pass", 0), ("fail", 124)):
+            with self.subTest(scenario=name):
+                self.assertEqual(self.outcome(name).returncode, status, self.outcome(name).stderr)
+                record = self.only(self.seen(name).runs, "one ledger record", name)
+                self.assertEqual((record["exit_code"], record["verdict"]), (status, "pass" if status == 0 else "fail"))
+                self.assertRegex(record["run_id"], RUN_ID)
+                self.assertIn(f"cargo REIFY_VERIFY_RUN_ID={record['run_id']}", self.seen(name).stub_env)
+
+    def test_a_nested_run_records_nothing(self):
+        self.assertEqual(self.outcome("nested").returncode, 0, self.outcome("nested").stderr)
+        self.assertEqual(self.seen("nested").runs, ())
+        self.assertIn("cargo REIFY_VERIFY_RUN_ID=outer-id", self.seen("nested").stub_env)
+
+    def test_an_unwritable_ledger_keeps_the_exit_code_and_reports_on_stderr(self):
+        outcome = self.outcome("unwritable")
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        reported = [line for line in outcome.stderr.splitlines() if line.startswith("verify-ledger.py: ")]
+        self.assertEqual(len(reported), 1, outcome.stderr)
+        self.assertTrue(reported[0].startswith("verify-ledger.py: finalize: "), reported[0])
+
+    def test_the_default_ledger_refuses_a_run_beneath_an_infra_harness(self):
+        harness = subprocess.run(
+            ["/usr/bin/python3", str(REPO_ROOT / "scripts" / "verify-ledger.py"), "harness-ancestor",
+             "--self-pid", str(os.getpid())],
+            capture_output=True,
+            text=True,
+            timeout=HANG_GUARD_SECS,
+        )
+        self.assertTrue(harness.stdout.strip(), "premise: this suite runs as an infra harness (python3 tests/infra/test_*.py)")
+        self.assertEqual(self.outcome("harness").returncode, 0, self.outcome("harness").stderr)
+        self.assertFalse(self.seen("harness").main_checkout_ledger, self.outcome("harness").stderr)
+
+    def test_the_journal_is_removed(self):
+        for name in self.SCENARIOS:
+            with self.subTest(scenario=name):
+                self.assertEqual(self.seen(name).journals, ())
+
+
+class TestReleaseArtifactAssertion(unittest.TestCase):
+    """A merge run whose stubbed release pre-build left no #4624 artifact fails at the BUILTIN asserting it."""
+
+    SCENARIO = stubbed("the #4624 artifact is missing", *MERGE_ALL, DF_VERIFY_ROLE="merge")
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([cls.SCENARIO])
+
+    def test_a_missing_release_artifact_fails_the_run(self):
+        outcome = run_py(self.SCENARIO).outcome
+        self.assertEqual(outcome.returncode, 1, outcome.stderr)
+        self.assertIn("reify-audit", last_line(outcome.stderr))
+
+
 class TestRecordSeamsAreGates(unittest.TestCase):
     """`--print-gates` lists the two seams the run records run, so verify-pipeline-guard.sh routes an edit to
     either to the full gate (PRD D15)."""
@@ -954,6 +1139,49 @@ class TestConfirmPurity(unittest.TestCase):
         self.assertEqual(len(errors), 1, self.log("cargo env fails"))
         self.assertIn("$HOME/.cargo/env", errors[0])
         self.assertNotIn("internal", errors[0])
+
+
+@dataclass(frozen=True)
+class RecordingSeen:
+    """What a confirm or recording run left, read before its scratch dir is deleted."""
+
+    log: tuple[str, ...]
+    release_manifest: tuple[str, ...]
+
+
+def _recording_seen(side) -> RecordingSeen:
+    return RecordingSeen(_lines(side.confirm_log), _lines(side.confirm_manifest("release")))
+
+
+class TestConfirmRecording(unittest.TestCase):
+    """An offline run records the ids still failing in its confirm manifest, and a confirm run's knob warning
+    reaches its log alone (PRD D10 Confirm, D8)."""
+
+    RECORDING = stubbed(
+        "an offline recording run whose nextest exits 100", *TEST_ALL, **OFFLINE, setup=nextest_reports_two_failures
+    )
+    BAD_TIMEOUT = stubbed(
+        "a malformed REIFY_VERIFY_TEST_TIMEOUT", *CONFIRM_DEBUG, **OFFLINE, REIFY_VERIFY_TEST_TIMEOUT="soon",
+        setup=confirm_state(),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([cls.RECORDING])
+        cls.recording, cls.bad_timeout = run_many_py([cls.RECORDING, cls.BAD_TIMEOUT], _recording_seen)
+
+    def test_a_recording_run_writes_the_still_failing_ids(self):
+        """Defect 2's fix (#10313): the recorder sees nextest's own exit status."""
+        side, seen = self.recording
+        self.assertEqual(side.outcome.returncode, 100, side.outcome.stderr)
+        self.assertEqual(sorted(seen.release_manifest), sorted(STILL_FAILING))
+
+    def test_a_knob_warning_reaches_only_the_log(self):
+        side, seen = self.bad_timeout
+        self.assertNotIn(TIMEOUT_WARNING, side.outcome.stderr.splitlines())
+        self.assertIn(TIMEOUT_WARNING, seen.log)
 
 
 if __name__ == "__main__":

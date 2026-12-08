@@ -15,24 +15,19 @@
 //! surface-mesh repair pre-stage, auto mesh-size from smallest geometric
 //! feature, and through-thickness element-count diagnostic.
 //!
-//! # Build modes
+//! # Build requirement
 //!
-//! - **`cfg(has_gmsh)`** (real FFI): `build.rs` detected `libgmsh.so` +
-//!   `gmshc.h` (default search path: `/opt/reify-deps`). The crate links
-//!   against libgmsh and exposes the real [`GmshKernel`] backed by
-//!   hand-rolled `unsafe extern "C"` bindings in [`ffi`].
-//! - **`cfg(not(has_gmsh))`** (stub): libgmsh was not found; the crate
-//!   compiles in stub-only mode. The stub [`GmshKernel`] returns
-//!   descriptive errors from every trait method.
-//!
-//! Both modes expose a single `reify_kernel_gmsh::GmshKernel` type via
-//! cfg-conditional `pub use` — external callers do not change between modes.
+//! `build.rs` calls `reify_build_utils::require(NativeDep::Gmsh)`: it locates
+//! `libgmsh.so` + `gmshc.h` (default search path: `/opt/reify-deps`) and fails
+//! the build when either is missing (kernel-interface PRD R5). The crate links
+//! against libgmsh and exposes [`GmshKernel`], backed by hand-rolled
+//! `unsafe extern "C"` bindings in [`ffi`]. The `has_gmsh` cfg is therefore
+//! always set; its gates stay until β₂ #8936 and β₃ #8957 sweep them.
 //!
 //! # Design templates
 //!
-//! `crates/reify-kernel-openvdb/src/lib.rs:36-58` — closest template for
-//! the cfg-conditional module + `pub use` shape.
-//! `crates/reify-kernel-occt/build.rs` — system-library detection pattern.
+//! `crates/reify-kernel-occt/build.rs` — native-dependency discovery via
+//! `reify_build_utils::require`.
 
 pub mod auto_size;
 pub mod background_size_field;
@@ -93,14 +88,6 @@ pub(crate) mod meshable_region;
 #[cfg(has_gmsh)]
 pub mod kernel_real;
 
-// Stub kernel — only compiled when has_gmsh is NOT set.
-#[cfg(not(has_gmsh))]
-pub mod kernel;
-
-// Single public `GmshKernel` ident regardless of build mode (mirrors the
-// pattern in crates/reify-kernel-openvdb/src/lib.rs:55-58).
-#[cfg(not(has_gmsh))]
-pub use kernel::GmshKernel;
 #[cfg(has_gmsh)]
 pub use kernel_real::GmshKernel;
 /// The `classify_surfaces` angles `mesh_to_volume` actually uses. Re-exported
@@ -124,19 +111,12 @@ pub use cache_key::volume_mesh_cache_key;
 // which only exists in the real FFI build (kernel_real.rs, cfg(has_gmsh)).
 #[cfg(has_gmsh)]
 pub use mesh_volume::{MeshSurfaceToVolumeReport, mesh_surface_to_volume_with_diagnostics};
-// 2D plane-surface meshing primitive added by task 2987 — uniform signature
-// across both `cfg(has_gmsh)` (real FFI) and `cfg(not(has_gmsh))` (stub
-// returning `GeometryError::OperationFailed` containing
-// `STUB_UNAVAILABLE_MARKER`), so the re-export is unconditional.
-// `MeshPlane2dResult` is defined unconditionally in `mesh_profile_2d` — no
-// cfg gate needed on the type either. `STUB_UNAVAILABLE_MARKER` is exported
-// at the crate root so downstream orchestrators can pattern-match the stub
-// error without re-declaring the literal.
-pub use mesh_profile_2d::{MeshPlane2dResult, STUB_UNAVAILABLE_MARKER, mesh_plane_2d};
+// 2D plane-surface meshing primitive added by task 2987.
+pub use mesh_profile_2d::{MeshPlane2dResult, mesh_plane_2d};
 // NodeAttachment producer (task 3591 / task 3763, PRD mesh-morphing-phase-2 §3.3).
 //
-// `EntityAttribution` is the input type — constructible in both build modes
-// (analogous to `MeshPlane2dResult`), so the re-export is unconditional.
+// `EntityAttribution` is the input type — plain data with no FFI (analogous to
+// `MeshPlane2dResult`), so the re-export carries no `has_gmsh` gate.
 //
 // `BoundaryAttributedReport` (report type) and its sole constructor
 // `mesh_surface_to_volume_with_attribution` are gated on `has_gmsh`, mirroring
@@ -155,18 +135,15 @@ pub use options::MeshingOptions;
 pub use volume_mesh_options::VolumeMeshOptions;
 // Task 2999: a-posteriori volume mesh refinement driven by per-element size
 // hints (PRD docs/prds/v0_4/a-posteriori-error-estimation.md task #2).
-// Unconditional re-export — uniform signature in both cfg(has_gmsh) (real FFI
-// remesh) and cfg(not(has_gmsh)) (stub returning STUB_UNAVAILABLE_MARKER).
 pub use refine_volume::refine_volume_with_size_field;
-// The size field `refine_volume_with_size_field` consumes. Unconditional for
-// the same reason the function is: it is plain data with no FFI, and both
-// build arms take it, so the signature is uniform across build modes.
+// The size field `refine_volume_with_size_field` consumes: plain data with no
+// FFI, so it carries no `has_gmsh` gate.
 pub use background_size_field::BackgroundSizeField;
 
-/// `true` when this crate was compiled with libgmsh detected at build time
-/// (real FFI surface available); `false` otherwise (stub-only build).
+/// Whether libgmsh was found at build time.
 ///
-/// Mirrors `reify_kernel_occt::OCCT_AVAILABLE` for runtime reflection — used
-/// by tests / CLI tools that need to skip libgmsh-dependent assertions on
-/// hosts without `/opt/reify-deps`.
+/// Always `true` since kernel-interface β₁ (#8935): build.rs calls
+/// `reify_build_utils::require`, so a build without libgmsh fails rather than
+/// compiling a stub (kernel-interface PRD R5). The constant stays until
+/// β₃ #8957 deletes it with the remaining `has_gmsh` gates.
 pub const GMSH_AVAILABLE: bool = cfg!(has_gmsh);

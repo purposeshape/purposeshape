@@ -4,7 +4,7 @@
 // novel grammar; it changes only what the compiler ACCEPTS at already-parseable positions.
 //
 // Verify with (from the repo root):
-//     cd tree-sitter-reify && tree-sitter parse --quiet ../docs/prds/v0_6/fixtures/dimensioned_construction_strictness.ri
+//     cd tree-sitter-reify && tree-sitter parse --quiet ../tests/prd-gate/fixtures/dimensioned_construction_strictness.ri
 // Expected: exit 0, zero ERROR nodes.
 //
 // NOTE: this is a PARSE fixture, not a compile fixture. It deliberately lives outside

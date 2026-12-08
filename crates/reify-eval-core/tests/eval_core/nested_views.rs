@@ -954,9 +954,8 @@ fn k_at_least(bound: &str) -> Members {
     ])
 }
 
-// Records the limit of contract 6, "A view inside a view": under n := 5
-// the state gives k = 5. #10893 will change this test to give the state
-// under the trial or a named failure.
+// The example of contract 6, "A view inside a view", for a view that
+// supposes a place that does not read its opener.
 #[test]
 fn a_view_opener_that_took_in_nothing_of_the_outer_trial_answers_as_in_the_surrounding_state() {
     let inputs = logged_over_n(
@@ -971,6 +970,12 @@ fn a_view_opener_that_took_in_nothing_of_the_outer_trial_answers_as_in_the_surro
         vec![Got::Log(Log(vec![vec![Saw::int(2, false)]])), Got::Int(2)],
         "d's solve read only its problem before its view: under n := 5 it answers the \
          snapshot's k, which did not depend on the outer trial"
+    );
+    let edited = toy::with_changed(&inputs, &[toy::named("n0", 5_i64)]);
+    assert_eq!(
+        fresh(&edited, &[&k]),
+        vec![Got::Int(5)],
+        "the snapshot edited so that n is 5 gives k = 5"
     );
 }
 
@@ -1330,6 +1335,267 @@ fn sibling_solves_whose_unknown_and_constraint_are_arguments_answer_under_an_out
             }
         }
     }
+}
+
+/// A scope over the input `members`, passed what each of `bindings` names:
+/// its name, and the steps down from the scope's declarer.
+fn passing(members: &str, bindings: &[(&str, &[&str])]) -> Declaration {
+    bindings
+        .iter()
+        .fold(toy::scope(members), |scope, (name, steps)| {
+            scope.bind(*name, sib(steps))
+        })
+}
+
+/// A scope's members: a solve s that reads the i64 its declarer passes as
+/// `given` before its view, then owns `unknown` over the input `problem`
+/// under its one constraint c, `constraint`.
+fn owning(given: &str, unknown: &str, problem: &str, constraint: Declaration) -> Members {
+    toy::members([
+        (unknown, toy::solved_int(sib(&["s"]), 0)),
+        (
+            "s",
+            given_first(
+                passed(given),
+                toy::input(problem),
+                [sib(&[unknown])],
+                [sib(&["c"])],
+            ),
+        ),
+        ("c", constraint),
+    ])
+}
+
+/// Scope o under root with `members`, among them the scopes m and i,
+/// declared over "m.members" and "i.members", which hold `m` and `i`;
+/// with `inputs`.
+fn three_levels<'a>(
+    members: impl IntoIterator<Item = (&'a str, Declaration)>,
+    m: Members,
+    i: Members,
+    inputs: impl IntoIterator<Item = (InputKey, Input)>,
+) -> Vec<(InputKey, Input)> {
+    let mut all = vec![toy::named("m.members", m), toy::named("i.members", i)];
+    all.extend(inputs);
+    under_root("o", toy::members(members), all)
+}
+
+/// Every order of `0..count`.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    let Some(last) = count.checked_sub(1) else {
+        return vec![Vec::new()];
+    };
+    orders(last)
+        .into_iter()
+        .flat_map(|order| {
+            (0..count).map(move |at| {
+                let mut order = order.clone();
+                order.insert(at, last);
+                order
+            })
+        })
+        .collect()
+}
+
+/// Asks for each of `expected`'s paths in every order, one request per
+/// path, on a new core for each order, and checks each answer against what
+/// is expected there and against what a fresh core gives.
+fn in_every_order(inputs: &[(InputKey, Input)], expected: &[(Path, Got)]) {
+    for order in orders(expected.len()) {
+        let mut core = core();
+        let snapshot = core.snapshot(inputs.iter().cloned());
+        for &at in &order {
+            let (path, answer) = &expected[at];
+            let case = format!("{path:?}, in the order {order:?}");
+            let got = ask(&mut core, &snapshot, &[path]);
+            assert_eq!(got, vec![answer.clone()], "{case}");
+            assert_eq!(got, fresh(inputs, &[path]), "{case}: as a fresh core");
+        }
+    }
+}
+
+/// Scope o under root (nv_run.py three_levels(False)): a, a plain cell
+/// holding 0; log, a probe over a trying 1 that reads m/b through
+/// its view; m's solve reads a first, then owns b over 0 to 1 under
+/// b - k >= 0, with k passed from i/k; and i's solve reads a first, then
+/// owns k over 0 to 1 under k - a >= 0.
+fn deferred_from_inside_two_views() -> Vec<(InputKey, Input)> {
+    three_levels(
+        [
+            ("a", toy::cell(&["a0"])),
+            (
+                "log",
+                probe(toy::input("a.problem"), [sib(&["a"])], [sib(&["m", "b"])]),
+            ),
+            (
+                "m",
+                passing("m.members", &[("a", &["a"]), ("k", &["i", "k"])]),
+            ),
+            ("i", passing("i.members", &[("a", &["a"])])),
+        ],
+        owning(
+            "a",
+            "b",
+            "b.problem",
+            linear(&[(1, sib(&["b"])), (-1, passed("k"))], 0),
+        ),
+        owning(
+            "a",
+            "k",
+            "k.problem",
+            linear(&[(1, sib(&["k"])), (-1, passed("a"))], 0),
+        ),
+        [
+            toy::named("a0", 0_i64),
+            toy::named("a.problem", ints([1], 1)),
+            toy::named("b.problem", ints(0..=1, 1)),
+            toy::named("k.problem", ints(0..=1, 1)),
+        ],
+    )
+}
+
+#[test]
+fn a_solve_deferred_from_inside_two_views_answers_in_the_enclosing_view_s_state() {
+    in_every_order(
+        &deferred_from_inside_two_views(),
+        &[
+            // "there the same is decided again, so a node that took in only what a view further out supposes follows that view and no view between": under a := 1, i follows log's trial, not m's, so k = 1, and then b = 1.
+            (
+                named(&["o", "log"]),
+                Got::Log(Log(vec![vec![Saw::int(1, true)]])),
+            ),
+            // "An answer that did not depend on a view's own substitution is an answer of the state the view was opened in": under b := 0, i's k is the snapshot's 0, so b = 0 holds.
+            (named(&["o", "m", "b"]), Got::Int(0)),
+            // "Reading through a view is ordinary evaluation": in the snapshot a = 0, so the smallest k >= a is 0.
+            (named(&["o", "i", "k"]), Got::Int(0)),
+        ],
+    );
+}
+
+/// Scope o under root (nv_run.py two_followers): the toy solve outer owns
+/// a, trying 0 then 1, under b >= 0, b read from m; m's solve reads a
+/// first, then owns b, trying 1 then 0, under 1 - b - k >= 0, with k
+/// passed from i/k; and i's solve reads a first, then owns k, trying 1
+/// then 0, under 1 - k - b >= 0, with b passed from m/b.
+fn two_followers_of_one_trial() -> Vec<(InputKey, Input)> {
+    three_levels(
+        [
+            ("a", toy::solved_int(sib(&["outer"]), 0)),
+            (
+                "outer",
+                toy::solve(toy::input("a.problem"), [sib(&["a"])], [sib(&["m", "b"])]),
+            ),
+            (
+                "m",
+                passing("m.members", &[("a", &["a"]), ("k", &["i", "k"])]),
+            ),
+            (
+                "i",
+                passing("i.members", &[("a", &["a"]), ("b", &["m", "b"])]),
+            ),
+        ],
+        owning(
+            "a",
+            "b",
+            "b.problem",
+            linear(&[(-1, sib(&["b"])), (-1, passed("k"))], 1),
+        ),
+        owning(
+            "a",
+            "k",
+            "k.problem",
+            linear(&[(-1, sib(&["k"])), (-1, passed("b"))], 1),
+        ),
+        [
+            toy::named("a.problem", ints([0, 1], 1)),
+            toy::named("b.problem", ints([1, 0], 1)),
+            toy::named("k.problem", ints([1, 0], 1)),
+        ],
+    )
+}
+
+#[test]
+fn a_solve_follows_only_a_view_whose_own_substitution_it_took_in() {
+    let blocked_by_its_solve = Got::Failed(Failure::BlockedBy {
+        at: Ref::binding("solve"),
+    });
+    in_every_order(
+        &two_followers_of_one_trial(),
+        &[
+            // "If neither of two view-openers took in anything the other decides before opening its view, and each reads the other's unknown through its own view, they depend on each other, and that is a cycle": m's and i's solves are a ring under each trial of outer, so b fails and no candidate holds.
+            (
+                named(&["o", "outer"]),
+                Got::Failed(Failure::OfKind {
+                    kind: Solve::ID,
+                    code: toy::NO_CANDIDATE_HOLDS,
+                }),
+            ),
+            // "both get that failure": a reads outer, which failed, so a is blocked by its solve.
+            (named(&["o", "a"]), blocked_by_its_solve.clone()),
+            // "Anything it read before opening it is simply an input": m's solve read the failed a first, so it is blocked, and b by it.
+            (named(&["o", "m", "b"]), blocked_by_its_solve.clone()),
+            // "Anything it read before opening it is simply an input": i's solve read the failed a first, so it is blocked, and k by it.
+            (named(&["o", "i", "k"]), blocked_by_its_solve),
+        ],
+    );
+}
+
+/// Scope o under root (nv_run.py through_the_middle): the toy solve outer
+/// owns a, trying 1 then 0, under b - 1 >= 0, b read from m; m's solve
+/// reads a first, then owns b, trying 0 then 1, under b - k >= 0, with k
+/// passed from i/k; and i's solve reads b first, then owns k, trying 0
+/// then 1, under k - a >= 0, meeting a only through its own view.
+fn opened_inside_two_views() -> Vec<(InputKey, Input)> {
+    three_levels(
+        [
+            ("a", toy::solved_int(sib(&["outer"]), 0)),
+            (
+                "outer",
+                toy::solve(toy::input("a.problem"), [sib(&["a"])], [sib(&["c"])]),
+            ),
+            ("c", linear(&[(1, sib(&["m", "b"]))], -1)),
+            (
+                "m",
+                passing("m.members", &[("a", &["a"]), ("k", &["i", "k"])]),
+            ),
+            (
+                "i",
+                passing("i.members", &[("a", &["a"]), ("b", &["m", "b"])]),
+            ),
+        ],
+        owning(
+            "a",
+            "b",
+            "b.problem",
+            linear(&[(1, sib(&["b"])), (-1, passed("k"))], 0),
+        ),
+        owning(
+            "b",
+            "k",
+            "k.problem",
+            linear(&[(1, sib(&["k"])), (-1, passed("a"))], 0),
+        ),
+        [
+            toy::named("a.problem", ints([1, 0], 1)),
+            toy::named("b.problem", ints([0, 1], 1)),
+            toy::named("k.problem", ints([0, 1], 1)),
+        ],
+    )
+}
+
+#[test]
+fn a_view_opened_inside_two_views_supposes_both_outer_substitutions() {
+    in_every_order(
+        &opened_inside_two_views(),
+        &[
+            // "its view opens inside that view and supposes the outer substitution too ... so it follows the outer trial whatever part of that substitution it meets through its own view": under a := 1, i's view inside m's supposes a := 1 and b, so k = 1, b = 1, and b - 1 >= 0 holds.
+            (named(&["o", "a"]), Got::Int(1)),
+            // "an answer of another view-opener which the body took in before opening the view stays as it was taken in": m took in a = 1, so under b := 0 it stays 1, k = 1, and b - k fails.
+            (named(&["o", "m", "b"]), Got::Int(1)),
+            // "an answer of another view-opener which the body took in before opening the view stays as it was taken in": i took in a = 1 through b, so under k := 0 it stays 1 and k - a first holds at k = 1.
+            (named(&["o", "i", "k"]), Got::Int(1)),
+        ],
+    );
 }
 
 /// Scope o under root: the unknown n, a cell over "n0" = 2; a cell over n,

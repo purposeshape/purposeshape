@@ -13,9 +13,6 @@
 //!    `reify eval <example_path>` with `current_dir(tempdir)` so the relative
 //!    `fixtures/sample.vdb` resolves, and asserts exit 0 plus the correct SDF-sign
 //!    property on the printed scalars.
-//!
-//!    `cfg(not(has_openvdb))`: emits a SKIP line and returns immediately, mirroring
-//!    the `imported_field_e2e.rs` convention.
 
 // ── Test 1: Compile/structure gate (cfg-independent) ─────────────────────────
 
@@ -167,10 +164,3 @@ fn openvdb_stress_cli_eval_prints_sampled_values() {
     );
 }
 
-// ── Test 2b: skip-stub (cfg(not(has_openvdb))) ────────────────────────────────
-
-#[cfg(not(has_openvdb))]
-#[test]
-fn openvdb_stress_cli_eval_prints_sampled_values() {
-    eprintln!("SKIP: has_openvdb not set — skipping CLI imported-field eval smoke test");
-}

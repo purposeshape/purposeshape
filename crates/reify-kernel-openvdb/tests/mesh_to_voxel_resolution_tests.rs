@@ -15,12 +15,10 @@
 //!    error with a diagnostic that names the offending value — and, because
 //!    every one of those guards is pure Rust, without any FFI allocation.
 //!
-//! # Dual-cfg shape
+//! # Shape
 //!
-//! Follows `tests/dispatcher_integration.rs::openvdb_two_stage_chain_voxelize_primitive_executes`
-//! (dispatcher_integration.rs:224): the real-FFI assertions are `cfg(has_openvdb)`,
-//! and a stub build asserts honest degradation instead. Assertions that are pure
-//! Rust arithmetic are asserted unconditionally.
+//! The real-FFI assertions are `cfg(has_openvdb)`; assertions that are pure
+//! Rust arithmetic carry no gate.
 
 use reify_ir::{GeometryError, GeometryKernel, VoxelResolution};
 use reify_kernel_openvdb::{
@@ -55,11 +53,6 @@ fn ingest_mesh_at_resolution_honest_floor_matches_ingest_mesh() {
         "HonestFloor on a valid closed plate must succeed under cfg(has_openvdb); got {requested:?}"
     );
 
-    #[cfg(not(has_openvdb))]
-    assert!(
-        matches!(requested, Err(GeometryError::OperationFailed(_))),
-        "HonestFloor must degrade to OperationFailed on the stub kernel; got {requested:?}"
-    );
 }
 
 /// **The gate assertion.** A `MinFeature(1.0)` request must reach the FFI and
@@ -146,7 +139,7 @@ fn min_feature_request_produces_a_strictly_finer_grid_than_honest_floor() {
 fn over_budget_request_is_rejected_with_a_named_diagnostic() {
     let plate = plate_100x100x1();
 
-    // (a) The guard is pure Rust — it fires identically in stub and real builds.
+    // (a) The guard is pure Rust — it fires before any FFI call.
     match MeshToVoxelOptions::for_resolution(&plate, VoxelResolution::TargetVoxelSize(0.001)) {
         Err(VoxelResolutionError::DensifyBudgetExceeded {
             requested_voxel_size,
@@ -160,7 +153,7 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
         other => panic!("expected Err(DensifyBudgetExceeded); got {other:?}"),
     }
 
-    // (b) The kernel surfaces it as OperationFailed under both cfgs.
+    // (b) The kernel surfaces it as OperationFailed.
     let mut k = OpenVdbKernel::new();
     let got = GeometryKernel::ingest_mesh_at_resolution(
         &mut k,
@@ -171,10 +164,7 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
         panic!("expected Err(OperationFailed) for an over-budget request; got {got:?}");
     };
 
-    // On a real build the kernel's message must carry the guard's diagnostic
-    // through verbatim. On a stub build there is no resolution-honouring kernel
-    // at all, so the default `ingest_mesh` degradation is the honest outcome and
-    // (a) above is what pins the guard.
+    // The kernel's message must carry the guard's diagnostic through verbatim.
     #[cfg(has_openvdb)]
     {
         assert!(
@@ -186,17 +176,13 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
             "the diagnostic must name the budget; got {msg:?}"
         );
     }
-    #[cfg(not(has_openvdb))]
-    let _ = msg;
 }
 
 /// Malformed resolution requests are rejected, never silently clamped.
 ///
-/// Part (a) is the load-bearing half and is deliberately pure Rust, mirroring
-/// part (a) of `over_budget_request_is_rejected_with_a_named_diagnostic`: on a
-/// stub build the kernel overrides neither ingest entry point, so EVERY input
-/// already yields `Err(OperationFailed)` and part (b) alone would pass whether
-/// `validate_requested_length` exists, is deleted, or silently clamps.
+/// Part (a) pins the pure-Rust guard directly, mirroring part (a) of
+/// `over_budget_request_is_rejected_with_a_named_diagnostic`; part (b) pins
+/// that the kernel surfaces it.
 #[test]
 fn invalid_resolution_requests_are_rejected() {
     let plate = plate_100x100x1();
@@ -213,8 +199,8 @@ fn invalid_resolution_requests_are_rejected() {
             "TargetVoxelSize",
         ),
     ] {
-        // (a) The guard is pure Rust — it fires identically in stub and real
-        // builds, and names both the offending value and the request site.
+        // (a) The guard is pure Rust — it fires before any FFI call, and names
+        // both the offending value and the request site.
         match MeshToVoxelOptions::for_resolution(&plate, resolution) {
             Err(VoxelResolutionError::InvalidRequest { requested, variant }) => {
                 assert_eq!(
@@ -230,24 +216,19 @@ fn invalid_resolution_requests_are_rejected() {
             other => panic!("expected Err(InvalidRequest) for {resolution:?}; got {other:?}"),
         }
 
-        // (b) The kernel surfaces it as OperationFailed under both cfgs.
+        // (b) The kernel surfaces it as OperationFailed.
         let mut k = OpenVdbKernel::new();
         let got = GeometryKernel::ingest_mesh_at_resolution(&mut k, &plate, resolution);
         let Err(GeometryError::OperationFailed(msg)) = got else {
             panic!("expected Err(OperationFailed) for {resolution:?}; got {got:?}");
         };
 
-        // On a real build the kernel carries the guard's diagnostic through
-        // verbatim. On a stub build there is no resolution-honouring kernel at
-        // all, so the default `ingest_mesh` degradation is the honest outcome
-        // and (a) above is what pins the guard.
+        // The kernel carries the guard's diagnostic through verbatim.
         #[cfg(has_openvdb)]
         assert!(
             msg.contains(variant_name),
             "the diagnostic must name the offending request variant; got {msg:?}"
         );
-        #[cfg(not(has_openvdb))]
-        let _ = msg;
     }
 }
 
@@ -256,7 +237,7 @@ fn invalid_resolution_requests_are_rejected() {
 ///
 /// The symmetric counterpart of `over_budget_request_is_rejected_with_a_named_diagnostic`:
 /// that one pins "too fine to afford", this one "too coarse to mean anything".
-/// Same dual-cfg shape — part (a) is the cfg-independent pin.
+/// Same shape — part (a) pins the pure-Rust guard.
 #[test]
 fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
     let plate = plate_100x100x1();
@@ -274,7 +255,7 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
         other => panic!("expected Err(RequestTooCoarse); got {other:?}"),
     }
 
-    // (b) The kernel surfaces it as OperationFailed under both cfgs.
+    // (b) The kernel surfaces it as OperationFailed.
     let mut k = OpenVdbKernel::new();
     let got = GeometryKernel::ingest_mesh_at_resolution(
         &mut k,
@@ -290,8 +271,6 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
         msg.contains('4') && msg.contains("extent"),
         "the diagnostic must name the requested size and the extent it overshot; got {msg:?}"
     );
-    #[cfg(not(has_openvdb))]
-    let _ = msg;
 }
 
 /// The v0.4-shells PRD's original `thickness/3` figure is not merely
@@ -319,8 +298,7 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
 /// number rather than two that happen to coincide.
 ///
 /// Pure Rust throughout: `for_resolution`'s guard is arithmetic over the
-/// bounding box, so this needs no `cfg(has_openvdb)` gate and fires in stub
-/// builds — the same reason part (a) of the tests above is unconditional.
+/// bounding box, so this needs no `cfg(has_openvdb)` gate.
 #[test]
 fn the_prd_thickness_over_three_voxel_size_is_refused_on_a_plate() {
     let plate = plate_100x100x1();

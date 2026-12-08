@@ -510,8 +510,8 @@ fn measurement_requested_but_unmeasured_points_at_the_kernel_not_at_check() {
 /// elsewhere in this crate.  `ensure_openvdb_kernel()` reaches its adapter
 /// through the registry by name, anchoring nothing.
 ///
-/// Skips cleanly when OpenVDB is not registered (`cfg(not(has_openvdb))` and no
-/// `stub_register`), matching the OCCT-gated tests further down this file.
+/// Skips cleanly when OpenVDB is not in this binary's inventory registry,
+/// matching the OCCT-gated tests further down this file.
 #[test]
 fn registered_kernel_that_cannot_tessellate_is_not_measurement_capable() {
     let compiled = compile_no_errors(OCCT_SOURCE_COARSE_BOUND, "registered_mesh_only_kernel");
@@ -519,7 +519,7 @@ fn registered_kernel_that_cannot_tessellate_is_not_measurement_capable() {
     if !engine.ensure_openvdb_kernel() {
         eprintln!(
             "skipping registered-but-incapable-kernel gate: OpenVDB is not in \
-             this binary's inventory registry (cfg(not(has_openvdb)))"
+             this binary's inventory registry (the kernel is not linked in)"
         );
         return;
     }

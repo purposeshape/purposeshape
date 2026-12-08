@@ -1187,8 +1187,8 @@ fn trampoline_dimensionless_scalar_force_density_still_solves() {
 /// and its SI magnitude reinterpreted as the bare ratio.
 ///
 /// Uses an INLINE source (not a checked-in `.ri` file under the prd-gate
-/// fixtures directory) so no `_RUST_COUPLED_RI_FIXTURES` registration is
-/// required — the same shape the other e2e tests in this file use.
+/// fixtures directory) so the planner derives no Rust coupling for it — the
+/// same shape the other e2e tests in this file use.
 #[test]
 fn e2e_mixed_list_dimensioned_force_density_is_error() {
     const SOURCE: &str = r#"

@@ -1,6 +1,6 @@
 # Capability manifest — uniform-member-access
 
-Mechanizes G3+G6 for `docs/prds/v0_6/uniform-member-access.md` (per `.claude/skills/prd/project.md` → *Capability Manifest — reify evidence forms*). Probes run 2026-07-24 against main `ef6863e770` (debug binary, user-module-only fixtures — no stdlib-embedding staleness exposure); fixtures committed at `docs/prds/v0_6/fixtures/member_*.ri`. Machine-readable sidecar: `uniform-member-access.capability-manifest.yaml` (stamped by `commit_planning`). D3 adversarial verification: `scripts/prd-decompose-verify.mjs` run `wf_ffb35317-a74` (this decompose session).
+Mechanizes G3+G6 for `docs/prds/v0_6/uniform-member-access.md` (per `.claude/skills/prd/project.md` → *Capability Manifest — reify evidence forms*). Probes run 2026-07-24 against main `ef6863e770` (debug binary, user-module-only fixtures — no stdlib-embedding staleness exposure); fixtures committed at `tests/prd-gate/fixtures/member_*.ri` (moved there by #6431). Machine-readable sidecar: `uniform-member-access.capability-manifest.yaml` (stamped by `commit_planning`). D3 adversarial verification: `scripts/prd-decompose-verify.mjs` run `wf_ffb35317-a74` (this decompose session).
 
 Grammar gate: **N/A batch-wide** — every target shape parses today (all probes reached semantic diagnostics, never parse errors); `grammar_confirmed=true` on every task.
 

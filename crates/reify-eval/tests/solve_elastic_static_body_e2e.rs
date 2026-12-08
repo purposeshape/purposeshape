@@ -49,22 +49,15 @@
 //!
 //! ## `has_gmsh` coverage in the verify pipeline (task 5008 review #1)
 //!
-//! Both capstones below are `#[cfg(has_gmsh)]`-gated (`build.rs` sets it when
-//! `reify_build_utils::find(NativeDep::Gmsh)` locates the prebuilt native lib
-//! under `/opt/reify-deps`, per CLAUDE.md "Native deps"). Confirmed present in
-//! this workspace's verify environment: `libgmsh.so*` resolves under
-//! `/opt/reify-deps/lib`, and `cargo test -p reify-eval --test
-//! solve_elastic_static_body_e2e -- --list` enumerates all three tests in this
-//! binary (i.e. `#[cfg(has_gmsh)]` compiles TRUE, not out) — so these
-//! capstones exercise the full `.ri` → demand → realize → consume chain under
-//! real OCCT+Gmsh in the gate, not just opportunistically. If a future verify
-//! environment lacks the native gmsh lib, `has_gmsh` compiles both capstones
-//! out entirely (the `not(has_gmsh)` skip-stub covers the gap) and the
-//! gmsh-free unit tests in `elastic_static.rs`
+//! Both capstones below are `#[cfg(has_gmsh)]`-gated. `build.rs` sets the cfg
+//! through `reify_build_utils::require(NativeDep::Gmsh)`, which fails the
+//! build when the prebuilt native lib is missing (per CLAUDE.md "Native
+//! deps"), so the cfg is always set and these capstones exercise the full
+//! `.ri` → demand → realize → consume chain under real OCCT+Gmsh in the gate.
+//! The gmsh-free unit tests in `elastic_static.rs`
 //! (`compute_demanded_reprs_resolves_stdlib_optimized_consumer_via_self_functions`
 //! for GAP A; the `volume_mesh_to_solver_mesh_*orphan*` family for GAP B)
-//! remain the load-bearing regression guards for the two mechanisms these
-//! capstones compose.
+//! pin the two mechanisms these capstones compose on their own.
 //!
 //! # Full-build census, and why the one two-build test stays (task #7431)
 //!
@@ -1597,17 +1590,6 @@ fn scalar_dims_solve_still_yields_synthetic_854_grid() {
         extract_field(result_val, "converged"),
         Some(Value::Bool(true)),
         "the scalar-dims solve must converge"
-    );
-}
-
-/// `cfg(not(has_gmsh))`: skip-stub. Without the gmsh adapter the body realization
-/// cannot produce a VolumeMesh, so the capstone is compiled out.
-#[cfg(not(has_gmsh))]
-#[test]
-fn solve_elastic_static_body_e2e_skipped_without_gmsh() {
-    eprintln!(
-        "skipping FEA body-arg realized-VolumeMesh capstone: has_gmsh cfg not set \
-         (stub-mode build)"
     );
 }
 

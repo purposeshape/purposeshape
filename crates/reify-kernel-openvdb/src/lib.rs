@@ -11,24 +11,27 @@
 //!
 //! `docs/prds/v0_2/multi-kernel.md` "Sketch of approach" and "Resolved
 //! design decisions": OpenVDB routes voxel-grid Boolean operations through
-//! an OpenVDB-native kernel. Voxel→Mesh surfacing (level-set → marching
-//! cubes) and the imported-field-source ingestion path are v0.2 follow-ups.
+//! an OpenVDB-native kernel. Later leaves added voxel→mesh surfacing and
+//! imported-field ingestion (see below).
 //!
-//! # v0.2 scope
+//! # The kernel
 //!
-//! Real OpenVDB FFI is deferred to a follow-up task. This crate ships the
-//! adapter scaffold — `CapabilityDescriptor` declaration, inventory
-//! registration, and a stub `OpenVdbKernel` that returns descriptive errors
-//! — so that the dispatcher BFS has a fourth real registered kernel to
-//! exercise with a clean zero-conversion test target on the `Voxel` repr
-//! family.
+//! [`OpenVdbKernel`] (`kernel_real.rs`) is backed by the cxx-bridge FFI to
+//! libopenvdb: voxel Booleans as level-set CSG, mesh→voxel ingestion,
+//! marching-cubes voxel→mesh surfacing, VDB grid file I/O
+//! ([`read_vdb_file`], `OpenVdbKernel::write_vdb_grid`) and densification of a
+//! grid into a [`reify_ir::SampledField`]. `register.rs` declares its
+//! `CapabilityDescriptor` and submits the inventory registration.
+//!
+//! `build.rs` calls `reify_build_utils::require(NativeDep::OpenVdb)`, which
+//! fails the build when libopenvdb is missing (kernel-interface PRD R5), so
+//! the `has_openvdb` cfg is always set; its gates stay until β₂ #8936 and
+//! β₃ #8957 sweep them.
 //!
 //! # Design templates
 //!
 //! `crates/reify-kernel-fidget/` — canonical template for this adapter.
 //! `crates/reify-kernel-occt/src/register.rs` — OCCT's registration pattern.
-//! `crates/reify-kernel-occt/src/stubs.rs` — stub kernel pattern.
-//! `crates/reify-test-support/src/mocks.rs` — `FailingMockGeometryKernel`.
 
 pub mod ingest;
 pub mod marching_cubes_options;
@@ -65,14 +68,6 @@ mod init;
 #[cfg(has_openvdb)]
 pub mod kernel_real;
 
-// Stub kernel — only compiled when has_openvdb is NOT set.
-#[cfg(not(has_openvdb))]
-pub mod kernel;
-
-// Single public `OpenVdbKernel` ident regardless of build mode (mirrors OCCT's
-// pub use pattern from crates/reify-kernel-occt/src/lib.rs).
-#[cfg(not(has_openvdb))]
-pub use kernel::OpenVdbKernel;
 #[cfg(has_openvdb)]
 pub use kernel_real::OpenVdbKernel;
 
