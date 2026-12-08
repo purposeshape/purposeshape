@@ -15,7 +15,8 @@ calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
 are tests/infra/test_verify_selector_copies.py's.
 
 The shared clone, the hermetic env and the side-by-side runner live in
-tests/infra/scope_record_harness.py.
+tests/infra/scope_record_harness.py. The clone replays `cargo metadata`
+answers through tests/infra/cargo_metadata_replay.py.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_narrowing_selection.sh.
@@ -30,6 +31,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from cargo_metadata_replay import ReplayMode  # noqa: E402
 from scope_record_harness import (  # noqa: E402
     BRANCH_SCOPE,
     CLOSURE_WITHOUT_GUI,
@@ -95,6 +97,8 @@ def python_leaves(record):
 
 class TestNarrowingMatchesBash(InClone):
     """The closure, narrowing and the vitest lane as bash's Phase-2 block computes them."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     def assert_narrowing(self, scope, change=None, env=None, flags=(), label=""):
         if change is not None:
@@ -234,6 +238,8 @@ SELECTION_SCENARIOS = {
 class TestInfraSelectionMatchesBash(InClone):
     """bash's selectors pick bash's selective-infra leaves, in bash's order, with their env."""
 
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
+
     def test_each_selector(self):
         for label, (scope, change) in SELECTION_SCENARIOS.items():
             with self.subTest(scenario=label):
@@ -311,6 +317,8 @@ class TestInfraSelectionMatchesBash(InClone):
 
 class TestHarnessKlocSetIsTheLibs(InClone):
     """The kloc guard's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3)."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     PROBE = "crates/reify-doc/tests/zz.rs"
     LIB_NAMING_REIFY_DOC_ALONE = "harness_layout_consolidatable_crates() {\n    printf '%s\\n' reify-doc\n}\n"

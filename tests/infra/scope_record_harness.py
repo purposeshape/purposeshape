@@ -13,7 +13,9 @@ and the members import it via the sys.path idiom. It imports nothing from them.
 Every child env is hermetic_env() with every REIFY_* and DF_* key also removed,
 so a knob the gate's own verify_env sets cannot change a decision under test.
 Each process builds one clone on first use; a member's tearDownModule discards
-it.
+it. A member opts its clone into tests/infra/cargo_metadata_replay.py through
+InClone.CARGO_METADATA_REPLAY; every Clone.py / Clone.bash child then runs
+with the replay's farm first on PATH.
 """
 
 import json
@@ -30,6 +32,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from cargo_metadata_replay import CargoMetadataReplay, ReplayMode  # noqa: E402
 from tree_under_test import scratch_git, shared_clone  # noqa: E402
 from verify_ledger_env import hermetic_env  # noqa: E402
 
@@ -45,6 +48,7 @@ STAGED_PLAN = ["test", "--scope", "staged", "--print-plan"]
 BRANCH_PLAN = ["test", "--scope", "branch", "--print-plan"]
 DOCS_PATH = "docs/getting-started.md"
 CLOSURE_WITHOUT_GUI = "crates/reify-doc/src/lib.rs"
+CARGO_REPLAY_DIR = "cargo-metadata-replay"
 
 
 def base_env(**overrides):
@@ -125,8 +129,9 @@ def is_subsequence(lines, of):
 class Clone:
     """B1's shared clone of the tree under test (PRD D13), reset between tests."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, cargo_replay: CargoMetadataReplay | None = None):
         self.root = root
+        self.cargo_replay = cargo_replay
         self.base = self.git("rev-parse", "HEAD")
         self.main = self.git("rev-parse", "--verify", "refs/heads/main")
 
@@ -171,8 +176,11 @@ class Clone:
     def name_list(self, *diff_args):
         return [line for line in self.git("diff", "--name-only", *diff_args).splitlines() if line]
 
+    def child_env(self, env):
+        return env if self.cargo_replay is None else self.cargo_replay.env(env)
+
     def py(self, argv, env, cwd=None):
-        return run_py(argv, env, tree=self.root, cwd=cwd)
+        return run_py(argv, self.child_env(env), tree=self.root, cwd=cwd)
 
     def read_each_staged_alone(self, paths, argv):
         """{path: verify.py's outcome with only `path` staged, one byte appended}, read concurrently.
@@ -215,7 +223,7 @@ class Clone:
         return self.git("hash-object", "-w", "--stdin-paths", stdin=stdin).splitlines()
 
     def bash(self, argv, env):
-        return run_bash(argv, env, tree=self.root)
+        return run_bash(argv, self.child_env(env), tree=self.root)
 
     def branch_leaves(self, paths):
         """The infra leaf globs verify.py selects for a branch that only appends to or creates `paths`."""
@@ -231,18 +239,37 @@ _SCRATCH = None
 _CLONE = None
 
 
-def the_clone() -> Clone:
-    """The process's one clone, built on first use (each `git clone` costs a checkout)."""
+def the_clone(cargo_replay_mode: ReplayMode | None = None) -> Clone:
+    """The process's one clone, built on first use (each `git clone` costs a checkout).
+
+    With a `cargo_replay_mode`, the clone's children replay `cargo metadata`
+    from a store beside the tree, which dies with the clone. One process never
+    mixes modes.
+    """
     global _SCRATCH, _CLONE
     if _CLONE is None:
         _SCRATCH = tempfile.TemporaryDirectory()
-        _CLONE = Clone(shared_clone(Path(_SCRATCH.name) / "tree"))
+        scratch = Path(_SCRATCH.name)
+        tree = shared_clone(scratch / "tree")
+        replay = (
+            None
+            if cargo_replay_mode is None
+            else CargoMetadataReplay.build(scratch / CARGO_REPLAY_DIR, tree, cargo_replay_mode)
+        )
+        _CLONE = Clone(tree, replay)
+    built_mode = None if _CLONE.cargo_replay is None else _CLONE.cargo_replay.mode
+    if built_mode != cargo_replay_mode:
+        raise AssertionError(
+            f"the process's clone replays cargo metadata in mode {built_mode}, not {cargo_replay_mode}"
+        )
     return _CLONE
 
 
 def discard_clone():
     """Delete the process's clone, if one was built; the next the_clone() builds afresh."""
     global _SCRATCH, _CLONE
+    if _CLONE is not None and _CLONE.cargo_replay is not None:
+        print(_CLONE.cargo_replay.summary(), file=sys.stderr)
     if _SCRATCH is not None:
         _SCRATCH.cleanup()
     _SCRATCH = None
@@ -252,9 +279,11 @@ def discard_clone():
 class InClone(unittest.TestCase):
     """A test case that runs in the shared clone, reset to its base before each test."""
 
+    CARGO_METADATA_REPLAY: ReplayMode | None = None
+
     @classmethod
     def setUpClass(cls):
-        cls.clone = the_clone()
+        cls.clone = the_clone(cls.CARGO_METADATA_REPLAY)
 
     def setUp(self):
         self.clone.reset()
