@@ -10,11 +10,7 @@
 //! one kind importing the other.
 //!
 //! Only a solve makes a decision, and the one solve built is the test
-//! solver, so outside tests nothing here is constructed.
-#![cfg_attr(
-    not(any(test, feature = "test-solver")),
-    expect(dead_code, reason = "only a solve makes a decision")
-)] // debt: task 10610
+//! solver, so outside tests no decision and no reason is constructed.
 
 use std::any::{Any, type_name};
 
@@ -26,6 +22,10 @@ use crate::cell_result::CellResult;
 use crate::content::content_of;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    not(any(test, feature = "test-solver")),
+    expect(dead_code, reason = "only a solve makes a decision")
+)] // debt: task 10610
 pub(crate) enum Decision {
     Decided(Value),
     NotDecided(Reason),
@@ -42,6 +42,10 @@ pub(crate) struct Reason {
 
 impl Reason {
     /// `reason`, of content `content` as its solve gives it.
+    #[cfg_attr(
+        not(any(test, feature = "test-solver")),
+        expect(dead_code, reason = "only a solve gives a reason")
+    )] // debt: task 10610
     pub(crate) fn of<T: Any + Send + Sync>(reason: T, content: Hash128) -> Self {
         Self {
             description: Description::of(reason, content),
@@ -73,6 +77,10 @@ impl Decision {
         }
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "test-solver")),
+        expect(dead_code, reason = "only a solve's decision kind stores a decision")
+    )] // debt: task 10610
     pub(crate) fn content(&self) -> Hash128 {
         match self {
             Decision::Decided(value) => content_of(&("decided", value.content_hash())),

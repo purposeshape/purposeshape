@@ -65,13 +65,6 @@ impl MemberKinds {
         self
     }
 
-    /// This table with its `solves` row filled by `kind`.
-    #[cfg(test)]
-    pub(crate) fn with_solves_row(mut self, kind: KindId) -> Self {
-        self.solves = Some(kind);
-        self
-    }
-
     /// This table with its `solves` row filled by the test solver of
     /// decision D8.
     // G-allow: the corpus runner loads its entries with the test solver (decision D8)
