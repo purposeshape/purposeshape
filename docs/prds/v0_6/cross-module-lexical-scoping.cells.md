@@ -7,7 +7,7 @@ This file belongs to `docs/prds/v0_6/cross-module-lexical-scoping.md` ("the PRD"
 - **Owner** is the PRD task that makes the cell pass (a Greek label), an existing task number, or `-` for a control that must keep passing.
 - In the cell titles, "library" is the imported module and "importer" is the module that imports it.
 
-68 cells. By owner: #10580 2, - 8, β 9, γ 2, δ 8, ε 4, ι 12, κ 9, λ 9, μ 2, ξ 2, ο 1.
+85 cells. By owner: #10580 2, - 8, β 11, γ 5, δ 6, ε 4, ι 21, κ 10, λ 9, μ 2, ξ 5, ο 2.
 
 ## F-01. An imported function and an imported structure call their module's private function
 
@@ -345,6 +345,92 @@ warning: function 'helper' declared in both 'main' and 'nmod'; first-wins: 'main
 
 **Required:** `Entry.a = 10`. The importer's own calls to `helper` still bind the importer's (local first), and the collision warning stays.
 
+## F-10. A trait's static function, called by an importer, calls its module's private function
+
+Kind: hidden. Owner: β. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import lib
+fn helper(x: Real) -> Real { x * 1000.0 }
+structure def Entry {
+    let a = Maker::make(3.0)
+}
+```
+
+`lib.ri`:
+```
+module lib
+fn helper(x: Real) -> Real { x * 10.0 }
+pub trait Maker {
+    fn make(x: Real) -> Real { helper(x) }
+}
+structure def LocalEntry { let a = Maker::make(3.0) }
+```
+
+**Observed:** exit 0.
+```
+Entry.a = undef
+```
+
+**Required:** `Entry.a = 30`. Task ξ must keep this passing: the static function of a `pub` trait is visible to an importer (C-V1).
+
+## F-11. An imported function's parameter default calls its module's private function
+
+Kind: capture. Owner: β. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import lib
+fn helper(x: Real) -> Real { x * 1000.0 }
+structure def Entry {
+    let a = api(1.0)
+}
+```
+
+`lib.ri`:
+```
+module lib
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn api(x: Real, k: Real = helper(3.0)) -> Real { x * k }
+```
+
+**Observed:** exit 0.
+```
+Entry.a = 3000
+```
+
+**Required:** `Entry.a = 30`.
+
+## F-12. The entry's own `@test_eval` call, with a same-named private function in an import (control)
+
+Kind: control. Owner: -. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import liba
+fn helper(x: Real) -> Real { x * 1000.0 }
+@test_eval(helper(3.0)) structure def Mine { param d : Real = 0 }
+structure def H { sub m = Mine() }
+```
+
+`liba.ri`:
+```
+module liba
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn api(x: Real) -> Real { helper(x) }
+```
+
+**Observed:** exit 0.
+```
+H.m = Mine { d: 0 }
+```
+
+**Required:** Unchanged: `H.m = Mine { d: 0 }`, exit 0. The entry's call binds the entry's `helper`.
+
 ## S-01. The importer defines a structure with the name of a library's private sub-component target
 
 Kind: capture. Owner: ο. Command: `reify eval main.ri`
@@ -510,7 +596,44 @@ Entry.got = 11
 
 **Required:** Unchanged: `Entry.got = 11`. A value constructor is resolved where it is compiled.
 
-## T-01. The importer's enum has the name of a library's private enum
+## S-05. A generic library structure has a private sub-component target and the importer has that name
+
+Kind: capture. Owner: ο. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import libb
+structure def Inner { param k : Real = 1000.0
+  let tag = 2.0 }
+structure def Entry {
+    sub b = Box<ORing>()
+    let got = b.got
+}
+```
+
+`libb.ri`:
+```
+module libb
+structure def Inner { param k : Real = 10.0
+  let tag = 1.0 }
+pub trait Seal { param thickness : Length }
+pub structure def ORing : Seal { param thickness : Length = 3mm }
+pub structure def Box<T: Seal> {
+    sub i = Inner()
+    let got = i.tag
+}
+```
+
+**Observed:** exit 0.
+```
+Entry.b.i = Inner { k: 1000, tag: 2 }
+Entry.got = 2
+```
+
+**Required:** While the old engine evaluates: the Error of S-01, naming `libb`'s `Inner` and `main`'s. The instantiated copy of `Box` belongs to `libb` (C-I12). On the new engine: `Entry.got = 1`.
+
+## T-01. The importer's enum has the name of a library's private enum: comparison and match
 
 Kind: capture. Owner: γ. Command: `reify check main.ri`
 
@@ -545,7 +668,7 @@ pub structure def S {
 All constraints satisfied.
 ```
 
-**Required:** An Error at the importer: a value of `nmod`'s `Grade` is compared with, and matched as, `main`'s `Grade`. Exit 1.
+**Required:** Two Errors at the importer, each naming both enums with their modules: `==` compares `nmod`'s `Grade` with `main`'s `Grade` (decision D-13), and the match's arms are not `nmod`'s variants. Exit 1.
 
 ## T-02. The importer's enum satisfies a trait requirement typed with the library's enum
 
@@ -625,7 +748,7 @@ pub structure def Holder {
 All constraints satisfied.
 ```
 
-**Required:** A type Error at the importer's call and construction. Exit 1.
+**Required:** A type Error at the importer's call and construction, naming both structures with their modules. Exit 1.
 
 ## T-04. The importer's trait satisfies a library function's trait-object parameter
 
@@ -704,7 +827,7 @@ All constraints satisfied.
 warning: trait 'Seal' declared in both 'main' and 'libb'; first-wins: 'main' binds
 ```
 
-**Required:** The bound Error that `aliases-generics/r4b0` prints today. Exit 1.
+**Required:** An Error: type argument `Mine` does not satisfy bound `Seal` (`libb`'s) on `T` of `Box`. Exit 1.
 
 ## T-06. The importer's trait satisfies a generic function's bound
 
@@ -738,7 +861,7 @@ S.r = 1
 warning: trait 'Seal' declared in both 'main' and 'libf'; first-wins: 'main' binds
 ```
 
-**Required:** The bound Error that `aliases-generics/r4f0` prints today. Exit 1.
+**Required:** An Error: type argument `Mine` does not satisfy bound `Seal` (`libf`'s) on `T` of `pick`. Exit 1.
 
 ## T-07. The importer's trait satisfies a trait's type-parameter bound
 
@@ -769,7 +892,7 @@ pub trait Container<T: Rigid> { }
 All constraints satisfied.
 ```
 
-**Required:** The bound Error that `main_neg.ri` prints today. Exit 1.
+**Required:** An Error: the type argument does not satisfy bound `Rigid` (`lib`'s) on `T` of `Container`. Exit 1.
 
 ## T-08. The importer's structure satisfies a trait's required sub-component
 
@@ -809,7 +932,7 @@ warning: structure 'Hole' declared in both 'main_cap' and 'lib'; first-wins: 'ma
 
 ## T-09. The importer's trait replaces a library trait's private parent
 
-Kind: capture. Owner: δ. Command: `reify eval main_cap.ri`
+Kind: capture. Owner: ι. Command: `reify eval main_cap.ri`
 
 `main_cap.ri`:
 ```
@@ -843,7 +966,7 @@ Entry.fk = 2
 
 ## T-10. A library trait's parent comes from a module only the library imports
 
-Kind: two-hop. Owner: δ. Command: `reify eval main.ri`
+Kind: two-hop. Owner: ι. Command: `reify eval main.ri`
 
 `main.ri`:
 ```
@@ -880,6 +1003,92 @@ error: structure 'S' has no member 'k'
 ```
 
 **Required:** `Entry.fk = 1`.
+
+## T-11. `==` between the importer's enum and a value of a library's same-named private enum
+
+Kind: capture. Owner: γ. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+import nmod
+enum Grade { Hard, Brittle }
+structure def Entry {
+    sub s : S
+    let same = s.g == Grade.Hard
+}
+```
+
+`nmod.ri`:
+```
+module nmod
+enum Grade { Soft, Hard }
+pub structure def S { let g = Grade.Hard }
+```
+
+**Observed:** exit 0.
+```
+Entry.same = true
+```
+
+**Required:** A compile Error: `==` between values of two different enum types (decision D-13). Exit 1.
+
+## T-12. `==` between two different enums of one module
+
+Kind: definition-site. Owner: γ. Command: `reify check main.ri`
+
+`main.ri`:
+```
+module main
+enum Grade { Soft, Hard }
+enum Other { Hard, Brittle }
+structure def S { let g = Grade.Hard }
+structure def Entry {
+    sub s : S
+    let same = s.g == Other.Hard
+    let same2 = Grade.Hard == Other.Hard
+}
+```
+
+**Observed:** exit 0.
+```
+All constraints satisfied.
+```
+
+**Required:** A compile Error on both comparisons: `Grade` and `Other` are different enum types (decision D-13). Exit 1.
+
+## T-13. The importer's match on an enum of a module two imports away is not exhaustive
+
+Kind: two-hop. Owner: γ. Command: `reify check main.ri`
+
+`main.ri`:
+```
+module main
+import nmod
+structure def Entry {
+    sub s : S
+    let m = match s.e { A => 1.0 }
+}
+```
+
+`nmod.ri`:
+```
+module nmod
+import pmod
+pub structure def S { param e : E = E.B }
+```
+
+`pmod.ri`:
+```
+module pmod
+pub enum E { A, B, C }
+```
+
+**Observed:** exit 0.
+```
+All constraints satisfied.
+```
+
+**Required:** `non-exhaustive match on 'E': missing variant(s) B, C`. Exit 1.
 
 ## D-01. A default function's return type names its module's private alias
 
@@ -1305,7 +1514,7 @@ error: non-exhaustive match on 'Grade': missing variant(s) Low, High
 error: structure 'Pad' has no member 'g'
 ```
 
-**Required:** No Error, in either import order (`critic/p4r` is the other order and passes today).
+**Required:** No Error, whichever import comes first.
 
 ## D-11. The importer defines a structure with the name a trait default constructs
 
@@ -1474,7 +1683,7 @@ Pad.lu = undef
 Pad.p = undef
 ```
 
-**Required:** `Entry.ff = 30`, `Pad.p = 30`, `Pad.lu = 30`.
+**Required:** `Entry.ff = 30`, `Pad.p = 30`, `Pad.lu = 30`. Expected to pass already from task β, through the compile-time leak; ι is what keeps it passing once ξ closes the leak.
 
 ## D-15. Trait defaults call a function of a module only the trait's module imports
 
@@ -1625,9 +1834,9 @@ Entry.c = 2
 
 **Required:** Unchanged: `Entry.c = 2`.
 
-## D-19. A trait default reads a conformer member the trait does not declare (control)
+## D-19. A trait default uses a conformer member the trait does not declare
 
-Kind: control. Owner: -. Command: `reify eval duck.ri`
+Kind: definition-site. Owner: ι. Command: `reify eval duck.ri`
 
 `duck.ri`:
 ```
@@ -1653,7 +1862,213 @@ Entry.a = 10
 Entry.b = 21
 ```
 
-**Required:** Unchanged: `Entry.b = 21` (decision D-3).
+**Required:** An Error in the trait: `extra` is not declared by `Sized` or its parents (decision D-3). Exit 1. `doubled`, which uses the declared `w`, is unaffected.
+
+## D-20. A trait default uses an undeclared member that the conformer does not have
+
+Kind: definition-site. Owner: ι. Command: `reify check missing.ri`
+
+`missing.ri`:
+```
+module missing
+pub trait Sized {
+    param w : Real
+    let twice = w * 2.0
+    let derived = extra * 3.0
+}
+structure def Pad : Sized {
+    param w : Real = 5.0
+}
+structure def Entry { sub p : Pad
+  let b = p.derived }
+```
+
+**Observed:** exit 1.
+```
+error: unresolved name: extra
+error: structure 'Pad' has no member 'derived'
+```
+
+**Required:** One Error, at the trait, naming `extra` and `Sized`. Today's two errors name neither the trait nor the default.
+
+## D-21. A type-generic default written against undeclared members
+
+Kind: definition-site. Owner: ι. Command: `reify eval poly.ri`
+
+`poly.ri`:
+```
+module poly
+pub trait Boxy {
+    let area = w * h
+}
+structure def Plate : Boxy { param w : Length = 2m
+  param h : Length = 3m }
+structure def Timeline : Boxy { param w : Time = 2s
+  param h : Real = 3.0 }
+structure def Entry { sub a : Plate
+  sub b : Timeline
+  let x = a.area
+  let y = b.area }
+```
+
+**Observed:** exit 0.
+```
+Entry.x = 6 m^2
+Entry.y = 6 s
+```
+
+**Required:** An Error in the trait: `w` and `h` are not declared by `Boxy`. Exit 1. (With declared, typed members the default works for that type.)
+
+## D-22. A trait default reads a conformer's non-`pub` `let`
+
+Kind: definition-site. Owner: ι. Command: `reify eval privlet.ri`
+
+`privlet.ri`:
+```
+module privlet
+pub trait Reader {
+    let doubled = secret * 2.0
+}
+structure def Pad : Reader {
+    let secret = 21.0
+}
+structure def Entry { sub p : Pad
+  let d = p.doubled }
+```
+
+**Observed:** exit 0.
+```
+Entry.d = 42
+```
+
+**Required:** An Error in the trait: `secret` is not declared by `Reader`. Exit 1.
+
+## D-23. A conformer overrides a trait's default (control)
+
+Kind: control. Owner: -. Command: `reify eval override.ri`
+
+`override.ri`:
+```
+module override
+pub trait Sized {
+    param w : Real
+    let twice = w * 2.0
+}
+structure def Pad : Sized {
+    param w : Real = 5.0
+    let twice = 99.0
+}
+structure def Entry { sub p : Pad
+  let b = p.twice }
+```
+
+**Observed:** exit 0.
+```
+Entry.b = 99
+```
+
+**Required:** Unchanged: `Entry.b = 99`.
+
+## D-24. A conformer member has the name of a field definition the trait's default reads
+
+Kind: capture. Owner: ι. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import lib
+structure def Pad : Fielded { param fl : Real = 5.0 }
+structure def Entry { sub pad = Pad()
+  let v = pad.ff }
+```
+
+`lib.ri`:
+```
+module lib
+field def fl : Real -> Real { source = analytical { |x| 100.0 } }
+pub trait Fielded {
+    let ff = fl
+}
+structure def Local : Fielded { }
+```
+
+**Observed:** exit 0.
+```
+Entry.pad.ff = 5
+Entry.v = 5
+```
+
+**Required:** `Entry.pad.ff` and `Entry.v` are the library's field (`Field<Real, Real>(Analytical)`). The conformer's `fl` is not declared by the trait, so the default does not see it.
+
+## D-25. A default with a unit, inherited through a trait in a middle module
+
+Kind: two-hop. Owner: ι. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import mid
+unit fortnight : Time = 1.0
+structure def Pad : Derived { }
+structure def Entry { sub pad = Pad()
+  let t = pad.lu }
+```
+
+`mid.ri`:
+```
+module mid
+import base
+pub trait Derived : Timed { }
+```
+
+`base.ri`:
+```
+module base
+unit fortnight : Time = 1209600.0
+pub trait Timed { let lu = 2fortnight }
+```
+
+**Observed:** exit 1.
+```
+error: unresolved trait: 'Timed'
+error: structure 'Pad' has no member 'lu'
+```
+
+**Required:** `Entry.t = 2419200 s`: the default keeps the origin of the trait that wrote it (C-E7).
+
+## D-26. A trait reached through a re-exporting module, importer defines the unit's name
+
+Kind: capture. Owner: ι. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import lib
+unit fortnight : Time = 1.0
+structure def Pad : Timed { }
+structure def Entry { sub pad = Pad()
+  let t = pad.lu }
+```
+
+`lib.ri`:
+```
+module lib
+pub import parts
+```
+
+`parts.ri`:
+```
+module parts
+unit fortnight : Time = 1209600.0
+pub trait Timed { let lu = 2fortnight }
+```
+
+**Observed:** exit 0.
+```
+Entry.t = 2 s
+```
+
+**Required:** `Entry.t = 2419200 s`.
 
 ## K-01. A predicate calls its module's private function
 
@@ -1688,7 +2103,7 @@ No constraints violated (1 indeterminate).
 warning: constraint Big#0[0] indeterminate: operator undefined for these operand kinds: Scalar<m>
 ```
 
-**Required:** `OK Big#0[0]`.
+**Required:** `OK Big#0[0]`. Expected to pass already from task β, through the compile-time leak; κ keeps it passing once ξ closes the leak.
 
 ## K-02. The importer defines a function with the name a predicate calls
 
@@ -1897,7 +2312,7 @@ structure def Unused { param w : Length = 1mm }
 All constraints satisfied.
 ```
 
-**Required:** An Error in `libc.ri` naming `nosuchfn` (and the unit), exit 1, with no importer involved.
+**Required:** Reported in `libc.ri`, with no importer involved: the unknown-unit Error and the unresolved-function warning that the same expression gets in a structure today. Exit 1.
 
 ## K-08. An application omits a parameter that has a default
 
@@ -1924,9 +2339,9 @@ error: unresolved name: lo
 
 **Required:** `OK Big2#0[0]`: the default `10mm` is used.
 
-## K-09. An omitted parameter's default calls its module's private function
+## K-09. An omitted parameter's default calls its module's function, importer defines the same name
 
-Kind: hidden. Owner: κ. Command: `reify check main.ri`
+Kind: capture. Owner: κ. Command: `reify check main.ri`
 
 `main.ri`:
 ```
@@ -1958,11 +2373,11 @@ pub constraint def Big3 {
 error: unresolved name: lo
 ```
 
-**Required:** The predicate is evaluated with the default computed by `libc`'s `limit`; no `unresolved name: lo`.
+**Required:** `OK Big3#0[0]`: `lo` is `libc`'s `limit(1mm)`, 10 mm, and 50 mm > 10 mm.
 
-## K-10. A predicate reads a member of the structure it is applied to (control)
+## K-10. A predicate reads a member of the structure it is applied to
 
-Kind: control. Owner: -. Command: `reify check cdef.ri`
+Kind: definition-site. Owner: κ. Command: `reify check cdef.ri`
 
 `cdef.ri`:
 ```
@@ -1985,7 +2400,7 @@ Some constraints violated.
 error: constraint Big#0[0] violated
 ```
 
-**Required:** Unchanged: `VIOLATED Big#0[0]` (5 > 7 is false; decision D-3).
+**Required:** An Error in the definition: `extra` is not a parameter of `Big` (decision D-3a, proposed and awaiting Leo's confirmation; if he keeps the feature this cell is a control that stays `VIOLATED Big#0[0]`). Exit 1.
 
 ## A-01. A pub alias names an enum of a module only its module imports
 
@@ -2161,7 +2576,7 @@ pub type Fq = Zq
 error: non-exhaustive match on 'Zq': missing variant(s) Xray, Yank
 ```
 
-**Required:** No non-exhaustive-match Error for arms `Alpha`, `Beta`.
+**Required:** The match is checked against `libq`'s variants: no non-exhaustive-match Error for arms `Alpha`, `Beta`. The cell still exits 1, because its `param g : Fq = Zq.Yank` is the Error of A-04.
 
 ## A-06. The importer defines a structure with the name a pub alias's body uses
 
@@ -2259,7 +2674,7 @@ pub type Gl<T> = List<Zq>
 error: non-exhaustive match on 'Zq': missing variant(s) Xray, Yank
 ```
 
-**Required:** No non-exhaustive-match Error.
+**Required:** No Error. Exit 0.
 
 ## A-09. An alias name inside an alias body (control)
 
@@ -2329,7 +2744,7 @@ S.k = 2
 
 **Required:** `S.g = Zq::Beta`, `S.k = 2`, `S.hk = 1`. It passes on main today because main does not yet hide a direct import's enums; once task #5525 lands the alias stops resolving until λ lands.
 
-## A-11. The importer cannot construct a private enum's variant through the alias (control)
+## A-11. An alias is not a namespace for its enum's variants (control)
 
 Kind: control. Owner: -. Command: `reify eval b.ri`
 
@@ -2357,7 +2772,7 @@ pub structure def Holder { param g : Zq = Zq.Alpha }
 error: unresolved name: Fq
 ```
 
-**Required:** Unchanged: an Error, exit 1.
+**Required:** Unchanged: an Error, exit 1. It is the same when the enum is `pub`.
 
 ## A-12. The importer's match on a private enum must be exhaustive (control)
 
@@ -2419,8 +2834,8 @@ pub structure def Foo {
 **Observed:** exit 1.
 ```
 H.f = undef
-error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
 error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time evaluation failed (eval returned Undef)
+error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
 ```
 
 **Required:** `H.f = Foo { dummy: 0 }`, exit 0.
@@ -2456,7 +2871,7 @@ error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time e
 error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
 ```
 
-**Required:** `H.f = Foo { dummy: 0 }`, exit 0.
+**Required:** `H.f = Foo { dummy: 0 }`, exit 0. May pass already from task β.
 
 ## P-01. The importer writes the name of an import's private structure in a type position
 
@@ -2512,3 +2927,93 @@ All constraints satisfied.
 ```
 
 **Required:** An Error saying `helper` is private to `nmod`. Exit 1.
+
+## P-03. The importer names an import's private structure as a sub-component target
+
+Kind: privacy. Owner: ξ. Command: `reify eval sub_main.ri`
+
+`sub_main.ri`:
+```
+module sub_main
+import lib
+
+structure def Entry {
+    sub j = InternalJig()
+    let w = j.w
+}
+```
+
+`lib.ri`:
+```
+module lib
+
+structure def InternalJig { param w : Real = 1.0 }
+trait Hidden { param h : Real }
+pub structure def Open { param o : Real = 2.0 }
+```
+
+**Observed:** exit 1.
+```
+error: sub-component "j" references unknown structure "InternalJig"
+```
+
+**Required:** An Error saying `InternalJig` is private to `lib`. Exit 1. Today's text says the structure is unknown.
+
+## P-04. The importer conforms to an import's private trait
+
+Kind: privacy. Owner: ξ. Command: `reify eval trait_main.ri`
+
+`trait_main.ri`:
+```
+module trait_main
+import lib
+
+structure def Mine : Hidden { param h : Real = 3.0 }
+structure def Entry {
+    sub m = Mine()
+    let h = m.h
+}
+```
+
+`lib.ri`:
+```
+module lib
+
+structure def InternalJig { param w : Real = 1.0 }
+trait Hidden { param h : Real }
+pub structure def Open { param o : Real = 2.0 }
+```
+
+**Observed:** exit 0.
+```
+Entry.h = 3
+```
+
+**Required:** An Error saying `Hidden` is private to `lib`. Exit 1.
+
+## P-05. A function name with a private and a `pub` overload
+
+Kind: privacy. Owner: ξ. Command: `reify eval main.ri`
+
+`main.ri`:
+```
+module main
+import nmod
+structure def Entry { let a = helper(1.0)
+  let b = helper(2) }
+```
+
+`nmod.ri`:
+```
+module nmod
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn helper(x: Int) -> Real { 7.0 }
+```
+
+**Observed:** exit 0.
+```
+Entry.a = undef
+Entry.b = 7
+```
+
+**Required:** `Entry.b = 7`. `helper(1.0)` is an Error: the only overload that takes a `Real` is private to `nmod`. Exit 1.
