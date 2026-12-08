@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """verify.py — entry point of the Python verify package (scripts/reify_verify).
 
-The future target of scripts/verify.sh's exec shim (PRD
-docs/prds/v0_6/verify-structured-plan-and-role-table.md D1). Not wired until
-the cutover leaf: scripts/verify.sh remains the gate.
+The gate: scripts/verify.sh is a two-line shim that execs this file (PRD
+docs/prds/v0_6/verify-structured-plan-and-role-table.md D1; cut over by S18 ζ,
+task 9112).
 
 Run as `python3 -I -B scripts/verify.py ...`; -I implies -P, so this file puts
 its own directory on sys.path to find the package.
