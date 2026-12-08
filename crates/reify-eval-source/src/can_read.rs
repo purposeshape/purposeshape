@@ -16,7 +16,16 @@
 //! is its own definition's text, and runs only when no argument replaces it,
 //! so it reads the parameter's cell and never the argument that may give it.
 //! What a reference does not see into, a forall block's element, a
-//! structural query, the instance itself, is read whole.
+//! structural query, the instance itself, is read whole. A reference a unit
+//! reads only as the subject of `constrained` is no read: that predicate
+//! reads the guards of the constraints that can read its subject, never the
+//! subject's value (the node of reify-eval-instances' `constrained.rs`), so
+//! a constraint over it does not make its subject constrained by itself.
+//! Nor are the guard cells that node reads reads of the unit holding the
+//! predicate: D3's "can read" follows a unit's own text, directly, through
+//! a `let` and through an argument, and another constraint's guard is on
+//! none of those paths. So `constraint constrained(x)` beside
+//! `constraint x >= 1mm where g` does not make `g` constrained.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +36,7 @@ use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
-use crate::table_reads::{Readable, TableReads, UnlistedUnknown};
+use crate::table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 use crate::unit::{Argument, ArgumentScope, Units};
 use crate::unit_id::UnitId;
 
@@ -64,6 +73,33 @@ impl Recorded {
             held.set_reads(reads);
         });
     }
+}
+
+/// Each instance `table` writes, a single sub or a keyed entry, in the order
+/// of its [`TableReads::written`]: what it can read, and the braces it is
+/// written with, where it is.
+///
+/// # Panics
+///
+/// Where `table`'s reads list a written instance per member another way,
+/// which the pass that records them never does.
+pub fn written_with_braces(table: &MemberTable) -> Vec<(&WrittenReads, Option<&MemberTable>)> {
+    let mut braces = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        braces.extend(
+            written_instances(member)
+                .into_iter()
+                .map(|written| written.braces),
+        );
+    });
+    let written = &table.reads().written;
+    assert!(
+        written.is_empty() || written.len() == braces.len(),
+        "a table's reads list each instance it writes once: {} of {}",
+        written.len(),
+        braces.len()
+    );
+    written.iter().zip(braces).collect()
 }
 
 /// Where an instance's sub, or one entry of its keyed collection, is
@@ -561,7 +597,11 @@ impl<'d> Pass<'d> {
             .iter()
             .any(|reference| reference.root == ReferenceRoot::Element);
         let mut read = Readable::default();
-        for reference in &unit.references {
+        for reference in unit
+            .references
+            .iter()
+            .filter(|reference| unit.reads(&reference.id))
+        {
             let whole = unseen || matches!(reference.read, ReferenceRead::Query(_));
             match (
                 &reference.read,
@@ -670,12 +710,98 @@ impl<'d> Pass<'d> {
         read
     }
 
+    /// What each instance `definition`'s table writes can read, in its
+    /// terms: each argument, and each constraint of its braces lifted out of
+    /// them.
+    fn written(&self, definition: &'d Definition) -> Vec<WrittenReads> {
+        let own = Frame::own(definition);
+        let mut found = Vec::new();
+        walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+            for written in written_instances(member) {
+                let mut reads = WrittenReads {
+                    sub: written.holder.sub.clone(),
+                    key: written.holder.key.clone(),
+                    arguments: Vec::new(),
+                    braces_constraints: Vec::new(),
+                };
+                if let Some(target) = self.target(written.target) {
+                    let braces = Frame::braces(target, definition, written.braces);
+                    reads.arguments = written
+                        .arguments
+                        .iter()
+                        .map(|argument| ArgumentRead {
+                            parameter: argument.parameter.clone(),
+                            read: self.argument_read(own, braces, &written.holder, argument),
+                        })
+                        .collect();
+                    if let Some(table) = written.braces {
+                        reads.braces_constraints = self
+                            .table_read(braces, table)
+                            .0
+                            .iter()
+                            .map(|read| self.lifted(definition, &written.holder, read))
+                            .collect();
+                    }
+                }
+                found.push(reads);
+            }
+        });
+        found
+    }
+
+    /// What the units of `definition`'s own text that may make instances
+    /// read, in its terms, a verdict's units left out: its members', the
+    /// arguments it writes, and the members of the braces it writes.
+    fn making(&self, definition: &'d Definition) -> Readable {
+        let own = Frame::own(definition);
+        let mut making = Readable::default();
+        walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+            if !member.kind.gives_verdict() {
+                making.absorb(&self.making_read(own, own_units(member)));
+            }
+            for written in written_instances(member) {
+                let Some(target) = self.target(written.target) else {
+                    continue;
+                };
+                let braces = Frame::braces(target, definition, written.braces);
+                for argument in written.arguments {
+                    if argument_units(argument)
+                        .any(|unit| definition.units.get(unit).may_make_instances())
+                    {
+                        making.absorb(&self.argument_read(own, braces, &written.holder, argument));
+                    }
+                }
+                let Some(table) = written.braces else {
+                    continue;
+                };
+                walk(table, &mut Vec::new(), &mut |member, _| {
+                    if !member.kind.gives_verdict() {
+                        let read = self.making_read(braces, own_units(member));
+                        making.absorb(&self.lifted(definition, &written.holder, &read));
+                    }
+                });
+            }
+        });
+        making
+    }
+
+    /// What those of `units`, standing in `frame`, that may make instances
+    /// read.
+    fn making_read(&self, frame: Frame<'d>, units: impl IntoIterator<Item = UnitId>) -> Readable {
+        let making = units
+            .into_iter()
+            .filter(|unit| frame.units.get(*unit).may_make_instances());
+        self.units_read(frame, making)
+    }
+
     /// What `definition`'s tables read, and the unknowns each cannot list.
     fn recorded(&self, definition: &'d Definition) -> Recorded {
         let frame = Frame::own(definition);
         let (constraints, inside) = self.table_read(frame, &definition.members);
         let own = TableReads {
             constraints,
+            written: self.written(definition).into(),
+            making: Box::new(self.making(definition)),
             inside,
             unlisted: unlisted(frame, &definition.members),
         };

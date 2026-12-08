@@ -20,6 +20,7 @@ pub(crate) const MEMBER_VALUES: KindId = KindId("instances.member-values");
 pub(crate) const PROBLEM: KindId = KindId("instances.problem");
 pub(crate) const MADE_LIST: KindId = KindId("instances.made-list");
 pub(crate) const UNKNOWN: KindId = KindId("instances.unknown");
+pub(crate) const CONSTRAINED: KindId = KindId("instances.constrained");
 #[cfg(any(test, feature = "test-solver"))]
 pub(crate) const TEST_SOLVE: KindId = KindId("instances.test.solve");
 #[cfg(any(test, feature = "test-solver"))]

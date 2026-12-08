@@ -3,7 +3,10 @@
 //! the first that does not hold. A false guard makes the member absent, an
 //! undefined one leaves its presence undetermined of the guard's class, and
 //! a failed one blocks it (D13 item 17). Reading one guard per request
-//! keeps an inner guard unread under a false outer one.
+//! keeps an inner guard unread under a false outer one. That reading,
+//! [`read_list`], is the one every reader of guards follows: a member for
+//! its own presence, and the `constrained` node for whether a constraint
+//! that can read its subject is present.
 //!
 //! A member's guards are bound as the steps of their cells, of the instance
 //! that declares the member: a guard written in the definition's text at
@@ -59,12 +62,60 @@ pub(crate) fn reading(at: &Ref, k: u64, answered: Answered) -> GuardReading {
     }
 }
 
-/// The answer of the guard cell at `at`, read alone.
+/// The answer of the one cell at `at`, read alone: a guard cell, or, for
+/// the `constrained` node, an instance's presence or a node below.
 pub(crate) async fn read(cx: &Cx, at: &Ref) -> Answered {
     core_seam::read_cells(cx, std::slice::from_ref(at))
         .await
         .pop()
         .expect("one read gives one answer")
+}
+
+/// What a list of guards says of what it guards, by the rule: each holds;
+/// one does not; the first that does not hold is undefined, of its class,
+/// at its ref; or that one failed, at its ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Guarded {
+    Holds,
+    DoesNotHold,
+    Undetermined { at: Ref, class: Class },
+    Failed(Ref),
+}
+
+/// The guard cells at the guard steps `guards` of the instance at `base`,
+/// each with its `k`, in the order given.
+///
+/// # Panics
+///
+/// On a step that is no guard step, which no declaration binds.
+pub(crate) fn below(base: &Ref, guards: &[Step]) -> Vec<(Ref, u64)> {
+    guards
+        .iter()
+        .map(|guard| {
+            let k = step_map::guard_index(guard)
+                .or_else(|| step_map::braces_guard_index(guard))
+                .expect("a member's guards are bound as guard steps");
+            (base.clone().step(guard.clone()), k)
+        })
+        .collect()
+}
+
+/// What the guard cells `cells`, outermost first, say: read one per
+/// request, stopping at the first that does not hold.
+///
+/// # Panics
+///
+/// As [`reading`] says.
+pub(crate) async fn read_list(cx: &Cx, cells: Vec<(Ref, u64)>) -> Guarded {
+    for (at, k) in cells {
+        match reading(&at, k, read(cx, &at).await) {
+            GuardReading::Holds => {}
+            GuardReading::DoesNotHold => return Guarded::DoesNotHold,
+            GuardReading::Failed => return Guarded::Failed(at),
+            GuardReading::Undetermined(class) => return Guarded::Undetermined { at, class },
+        }
+    }
+    Guarded::Holds
 }
 
 /// Whether the member whose kind is `kind` is present under the guards its
@@ -78,13 +129,10 @@ pub(crate) async fn hold<T: Value>(cx: &Cx, kind: KindId) -> Result<(), Produced
     let Some(guards) = core_seam::optional::<Vec<Step>, T>(cx, &Ref::binding(GUARDS)).await? else {
         return Ok(());
     };
-    for guard in guards.iter() {
-        let k = step_map::guard_index(guard)
-            .or_else(|| step_map::braces_guard_index(guard))
-            .expect("a member's guards are bound as guard steps");
-        hold_at(cx, kind, Ref::binding(DECLARER).step(guard.clone()), k).await?;
-    }
-    Ok(())
+    present(
+        kind,
+        read_list(cx, below(&Ref::binding(DECLARER), &guards)).await,
+    )
 }
 
 /// Whether the member whose kind is `kind` is present under the one guard,
@@ -100,15 +148,23 @@ pub(crate) async fn hold_at<T: Value>(
     at: Ref,
     k: u64,
 ) -> Result<(), Produced<T>> {
-    let class = match reading(&at, k, read(cx, &at).await) {
-        GuardReading::Holds => return Ok(()),
-        GuardReading::DoesNotHold => return Err(core_seam::absent()),
-        GuardReading::Failed => return Err(core_seam::blocked_by(at)),
-        GuardReading::Undetermined(class) => class,
-    };
-    let undetermined = PresenceUndetermined {
-        undefined_at: at,
-        class,
-    };
-    Err(core_seam::presence_undetermined(kind, &undetermined))
+    present(kind, read_list(cx, vec![(at, k)]).await)
+}
+
+/// Whether what `guarded` says leaves the member whose kind is `kind`
+/// present; `Err` is what it answers instead: absent, blocked by the failed
+/// guard, or its presence undetermined.
+fn present<T: Value>(kind: KindId, guarded: Guarded) -> Result<(), Produced<T>> {
+    match guarded {
+        Guarded::Holds => Ok(()),
+        Guarded::DoesNotHold => Err(core_seam::absent()),
+        Guarded::Failed(at) => Err(core_seam::blocked_by(at)),
+        Guarded::Undetermined { at, class } => {
+            let undetermined = PresenceUndetermined {
+                undefined_at: at,
+                class,
+            };
+            Err(core_seam::presence_undetermined(kind, &undetermined))
+        }
+    }
 }

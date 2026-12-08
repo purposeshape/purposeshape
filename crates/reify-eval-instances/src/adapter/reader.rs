@@ -2,10 +2,13 @@
 //! answered reference reads its value, an absent one `Undef`; an unanswered
 //! one is not here yet and is recorded missing, once, in first-asked order,
 //! with the core ref it reads. An id outside the reference table reads
-//! `Undef` (reify-expr's reader contract). A stand-in for `determined(x)`
-//! reads whether `x` is defined once `x` is answered, and is not here yet,
-//! with `x` missing, before. A read no kind builds yet is not here yet, and
-//! the first one asked is recorded.
+//! `Undef` (reify-expr's reader contract). A stand-in for a state test
+//! ([`super::state_tests`]) reads what its test makes of the reads it needs,
+//! its subject's and the `constrained` node of its subject's holder, and is
+//! not here yet, with each of those missing, before; one round records both.
+//! A node read's core ref is the subject's holder, then
+//! `/constrained[name]`. A read no kind builds yet is not here yet, and the
+//! first one asked is recorded.
 //!
 //! A make asked at a chain the rounds have the made value of reads that
 //! value, and is recorded answered; any other is recorded missing, once a
@@ -36,7 +39,8 @@ use reify_ir::Value;
 
 use super::make::{Made, Make};
 use super::open::Open;
-use super::state_tests::DeterminedReads;
+use super::state_tests::{StandIn, StateTests};
+use super::unbuilt::names_a_member_of_an_instance;
 use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
@@ -44,7 +48,7 @@ use crate::step_map;
 
 pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
-    determined: &'r DeterminedReads,
+    tests: &'r StateTests,
     answers: Answers<'r>,
     asked: RefCell<Asked>,
 }
@@ -107,12 +111,12 @@ impl Asked {
 impl<'r> Reader<'r> {
     pub(super) fn new(
         references: &'r ReferenceTable,
-        determined: &'r DeterminedReads,
+        tests: &'r StateTests,
         answers: Answers<'r>,
     ) -> Self {
         Self {
             references,
-            determined,
+            tests,
             answers,
             asked: RefCell::default(),
         }
@@ -122,35 +126,61 @@ impl<'r> Reader<'r> {
         self.asked.into_inner()
     }
 
-    fn not_here_yet(&self, reference: &Reference) -> CellRead {
-        let mut asked = self.asked.borrow_mut();
-        match core_ref(reference) {
-            Ok(at) => {
-                if !asked.missing.iter().any(|(id, _)| *id == reference.id) {
-                    asked.missing.push((reference.id.clone(), at));
+    /// The answer to `id`, whose core ref is `at`; none, with `id` recorded
+    /// missing once, or the part of it no kind builds recorded, before.
+    fn answer(
+        &self,
+        id: &ValueCellId,
+        at: impl FnOnce() -> Result<Ref, Unbuilt>,
+    ) -> Option<&Value> {
+        let answer = self.answers.reads.get(id);
+        if answer.is_none() {
+            let mut asked = self.asked.borrow_mut();
+            match at() {
+                Ok(at) => {
+                    if !asked.missing.iter().any(|(missing, _)| missing == id) {
+                        asked.missing.push((id.clone(), at));
+                    }
+                }
+                Err(unbuilt) => {
+                    asked.unbuilt.get_or_insert(unbuilt);
                 }
             }
-            Err(unbuilt) => {
-                asked.unbuilt.get_or_insert(unbuilt);
-            }
         }
-        CellRead::NotHereYet
+        answer
+    }
+
+    /// What the state test `stand_in` reads of its subject `subject` and of
+    /// its node, each asked in this round where it is not here.
+    fn state_test(&self, stand_in: &StandIn, subject: &Reference) -> CellRead {
+        let value = stand_in
+            .reads_subject()
+            .then(|| self.answer(&subject.id, || core_ref(subject)))
+            .flatten();
+        let node = stand_in
+            .node
+            .as_ref()
+            .and_then(|node| self.answer(node, || Ok(node_ref(subject))));
+        match stand_in.value(value, node) {
+            Some(value) => CellRead::Here(value),
+            None => CellRead::NotHereYet,
+        }
     }
 }
 
 impl PendingReader for Reader<'_> {
     fn read(&self, id: &ValueCellId) -> CellRead {
-        let read = self.determined.cell_of(id).unwrap_or(id);
+        let stand_in = self.tests.stand_in(id);
+        let read = stand_in.map_or(id, |stand_in| &stand_in.subject);
         let Some(reference) = self.references.get(read) else {
             return CellRead::Here(Value::Undef);
         };
-        let Some(value) = self.answers.reads.get(read) else {
-            return self.not_here_yet(reference);
-        };
-        if read == id {
-            CellRead::Here(value.clone())
-        } else {
-            CellRead::Here(Value::Bool(!value.is_undef()))
+        if let Some(stand_in) = stand_in {
+            return self.state_test(stand_in, reference);
+        }
+        match self.answer(id, || core_ref(reference)) {
+            Some(value) => CellRead::Here(value.clone()),
+            None => CellRead::NotHereYet,
         }
     }
 
@@ -216,13 +246,45 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
         ReferenceRead::Query(query) => Some(*query),
         ReferenceRead::ArgumentUnknown { .. } => return Err(Unbuilt::Unknown),
     };
-    let binding = match reference.root {
+    let at = walked(&reference.root, &reference.steps);
+    Ok(match query {
+        Some(query) => at.step(step_map::structural_query(query)),
+        None => at,
+    })
+}
+
+/// The core ref of the `constrained` node of `subject`'s last member, below
+/// the instance holding it: every step of `subject` but the last.
+///
+/// # Panics
+///
+/// Where `subject` is no value read of a member of an instance (it ends in
+/// no member's step, or reads a structural query, a presence or an
+/// argument's unknown there), which the census refuses.
+fn node_ref(subject: &Reference) -> Ref {
+    assert!(
+        names_a_member_of_an_instance(subject),
+        "the census admits a state test of a value read of a member of an instance alone, \
+         not of {:?} read as {:?}",
+        subject.steps,
+        subject.read
+    );
+    let Some((PathStep::Member(name), holder)) = subject.steps.split_last() else {
+        unreachable!("checked by names_a_member_of_an_instance above")
+    };
+    walked(&subject.root, holder).step(step_map::constrained(name))
+}
+
+/// The core ref `steps` reach from `root`'s binding, one core step per path
+/// step, a `let` written in a sub's braces being `/braces` and its name.
+fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
+    let binding = match root {
         ReferenceRoot::Instance => INSTANCE,
         ReferenceRoot::Writer => WRITER,
         ReferenceRoot::Element => ELEMENT,
     };
     let mut at = Ref::binding(binding);
-    let mut rest = reference.steps.as_slice();
+    let mut rest = steps;
     while let Some((step, after)) = rest.split_first() {
         rest = after;
         at = at.step(match step {
@@ -262,8 +324,5 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
             ),
         });
     }
-    Ok(match query {
-        Some(query) => at.step(step_map::structural_query(query)),
-        None => at,
-    })
+    at
 }

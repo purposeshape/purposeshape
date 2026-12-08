@@ -49,6 +49,7 @@ use std::path::Path;
 
 use reify_core::Diagnostic;
 
+pub use can_read::written_with_braces;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionList, Marks};
@@ -61,7 +62,7 @@ pub use member_table::{
 pub use objective::Sense;
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
-pub use table_reads::{Names, Readable, TableReads, UnlistedUnknown};
+pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;
 pub use unit_id::UnitId;

@@ -40,7 +40,9 @@
 //! declares binds its block's body, instance and writer, and its value as a
 //! constant element. An instance's problem is passed its table, definition,
 //! arguments and braces, or the arguments it was made with, and reads
-//! nothing evaluated.
+//! nothing evaluated. A `constrained` node is passed its instance's table
+//! and definition, binds that instance as its declarer, and holds the
+//! member it answers for as a constant ([`constrained`]).
 //!
 //! Every node that runs a unit (a cell, a constraint, a forall block over
 //! values and each constraint a forall block declares) and a forall block
@@ -167,6 +169,8 @@ pub(crate) const WRITTEN_UNDER: &str = "written_under";
 /// The site of the unknown of the writer that a parameter given an `auto`
 /// argument reads, below its writer.
 pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
+/// The member of its instance a `constrained` node answers for.
+pub(crate) const SUBJECT: &str = "subject";
 
 pub(crate) fn member_kinds_key() -> InputKey {
     InputKey::named("instances.member-kinds")
@@ -579,6 +583,21 @@ pub(crate) fn problem() -> Declaration {
         .bind(ARGUMENTS, passed(ARGUMENTS))
         .bind(BRACES, passed(BRACES))
         .bind(MADE_ARGUMENTS, passed(MADE_ARGUMENTS))
+}
+
+/// Whether the member `subject` of the declaring instance is constrained:
+/// passed the instance's table and definition, as its problem is, and bound
+/// to the instance, whose guard cells it reads.
+pub(crate) fn constrained(subject: &PathName) -> Declaration {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    Declaration::new(kind_ids::CONSTRAINED)
+        .bind(DECLARER, Binding::Declarer(Vec::new()))
+        .bind(TABLE, passed(TABLE))
+        .bind(DEFINITION, passed(DEFINITION))
+        .bind(
+            SUBJECT,
+            Binding::Constant(Input::of(subject.clone(), content_of(subject))),
+        )
 }
 
 /// A list of the values `values` names, below its declarer.

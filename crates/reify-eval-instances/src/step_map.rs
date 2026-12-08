@@ -32,7 +32,10 @@
 //! keyed by its site's rule-F text, which reify-core prints and parses back
 //! ([`auto`], [`auto_site`]). The test solver's candidates,
 //! `/test-candidates`, a child its body declares, is a fixed child no
-//! typed step names. There is no
+//! typed step names. Whether a member is constrained, `/constrained[name]`,
+//! is in space `constrained`, keyed by the member's name, apart from the
+//! member; no typed step names it, so a host cannot ask for one, and the
+//! reader reaches it only through a `constrained` state test. There is no
 //! `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
@@ -65,6 +68,7 @@ const QUERY: Space = Space::Named("query");
 const MADE: Space = Space::Named("made");
 const OPEN: Space = Space::Named("open");
 const AUTO: Space = Space::Named("auto");
+const CONSTRAINED: Space = Space::Named("constrained");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -96,6 +100,20 @@ pub(crate) fn member(name: &PathName) -> Step {
 pub(crate) fn member_name(step: &Step) -> Option<PathName> {
     match (step.space(), step.key()) {
         (MEMBER, StepKey::Name(text)) => PathName::new(&**text).ok(),
+        _ => None,
+    }
+}
+
+/// Whether the member called `name` is constrained (D3).
+pub(crate) fn constrained(name: &PathName) -> Step {
+    Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
+}
+
+/// The member name `step` is the `constrained` step of; none for a step of
+/// another space.
+pub(crate) fn constrained_name(step: &Step) -> Option<PathName> {
+    match (step.space(), step.key()) {
+        (CONSTRAINED, StepKey::Name(text)) => PathName::new(&**text).ok(),
         _ => None,
     }
 }
@@ -477,10 +495,10 @@ mod tests {
 
     use super::{
         arguments, as_value, auto, auto_site, braces_constraint, braces_constraint_index,
-        braces_guard, braces_guard_index, braces_member, braces_member_name, constraint,
-        constraint_index, core_steps, count, count_name, definition, definition_name, defs,
-        element, element_of, guard, guard_index, made, made_list, member, member_name, open,
-        open_chain, problem, root, solves, summary, typed,
+        braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
+        constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
+        definition_name, defs, element, element_of, guard, guard_index, made, made_list, member,
+        member_name, open, open_chain, problem, root, solves, summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -554,6 +572,21 @@ mod tests {
     fn a_member_step_reads_back_as_its_name() {
         for n in member_names() {
             assert_eq!(member_name(&member(&n)), Some(n.clone()), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_constrained_step_reads_back_as_its_name_in_a_space_of_its_own() {
+        for n in member_names() {
+            let step = constrained(&n);
+            assert_eq!(constrained_name(&step), Some(n.clone()), "{n:?}");
+            assert_ne!(step, member(&n), "{n:?}");
+            assert_ne!(step, braces_member(&n), "{n:?}");
+            assert_eq!(member_name(&step), None, "{n:?}");
+            assert_eq!(braces_member_name(&step), None, "{n:?}");
+            assert_eq!(count_name(&step), None, "{n:?}");
+            assert_eq!(constrained_name(&member(&n)), None, "{n:?}");
+            assert_eq!(constrained_name(&count(&n)), None, "{n:?}");
         }
     }
 

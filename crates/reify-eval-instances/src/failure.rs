@@ -76,9 +76,12 @@ pub enum CountFailure {
 /// the second output built no unit for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// `undetermined`, `constrained` or `partially_determined` (#10661);
-    /// or any state test, `determined` included, in the body of a function
-    /// written in source, where no determinacy map is.
+    /// Any state test, `determined` included, in the body of a function
+    /// written in source, where no determinacy map is; or `undetermined`,
+    /// `constrained` or `partially_determined` of what is no value read of a
+    /// member of an instance, which declares no `constrained` node: an
+    /// instance read as a value, a structural query or presence test of one,
+    /// or a `let` of a sub's braces.
     StateTest,
     /// A selector, or a node typed geometry, feature or selector, a
     /// parameter read into its instance's value included (#10611).
@@ -135,6 +138,11 @@ pub enum Unbuilt {
     /// an unnumbered make is, so the opened instance would have no name
     /// (#11382).
     UnnumberedOpen,
+    /// `constrained` of a member that a unit of its holder's own text that
+    /// may make instances can read, where no other constraint counts:
+    /// whether the made instance's own constraints can read it is not built
+    /// (#11501).
+    ConstrainedThroughMake,
     /// A call of a function written in source that the unit's function
     /// table does not hold: the body of a lambda another cell made calls a
     /// function only that cell's unit reaches (#11399).

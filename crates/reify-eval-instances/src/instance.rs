@@ -99,6 +99,11 @@
 //! each constraint, each forall block, each member that is an instance or a
 //! collection, every other named member, and each guard and count cell; it
 //! reads the verdict on arguments, a fixed child, untold.
+//!
+//! Every instance declares `/constrained[name]` for each name of its
+//! definition's own table, never its braces' ([`crate::constrained`]): one
+//! node per name, answering from that table, so a sub, a made instance and
+//! an opened value of one definition agree on it (D3).
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -249,7 +254,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -312,6 +317,10 @@ impl Kind for InstanceKind {
                 .auto(&site, &place)
                 .or_else(|| out.braces.auto(&site, &place));
         }
+        if let Some(name) = step_map::constrained_name(step) {
+            let own = out.own.members.iter().any(|member| member.name == name);
+            return own.then(|| declarations::constrained(&name));
+        }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
         }
@@ -331,6 +340,11 @@ impl Kind for InstanceKind {
             step_map::solves(),
         ];
         let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
+        let constrained = out
+            .own
+            .members
+            .iter()
+            .map(|member| step_map::constrained(&member.name));
         defs.into_iter()
             .chain(members)
             .chain(constraints)
@@ -339,6 +353,7 @@ impl Kind for InstanceKind {
             .chain(out.auto_steps())
             .chain(fixed)
             .chain(queries)
+            .chain(constrained)
     }
 }
 
@@ -1271,6 +1286,10 @@ mod tests {
         step_map::braces_member(&name(text))
     }
 
+    fn constrained(text: &str) -> Step {
+        step_map::constrained(&name(text))
+    }
+
     #[test]
     fn a_root_steps_through_defs_each_named_member_once_its_constraints_and_fixed_children() {
         let root = instance_of_a(true);
@@ -1291,7 +1310,11 @@ mod tests {
                 step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
-                step_map::structural_query(InstanceQuery::Descendants)
+                step_map::structural_query(InstanceQuery::Descendants),
+                constrained("w"),
+                constrained("p"),
+                constrained("g"),
+                constrained("body")
             ]
         );
         assert!(InstanceKind::declares(&root, &member("nothing")).is_none());
@@ -1317,7 +1340,11 @@ mod tests {
                 step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
-                step_map::structural_query(InstanceQuery::Descendants)
+                step_map::structural_query(InstanceQuery::Descendants),
+                constrained("w"),
+                constrained("p"),
+                constrained("g"),
+                constrained("body")
             ]
         );
         assert!(InstanceKind::declares(&below, &step_map::defs()).is_none());
@@ -1344,7 +1371,9 @@ mod tests {
                 step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
-                step_map::structural_query(InstanceQuery::Descendants)
+                step_map::structural_query(InstanceQuery::Descendants),
+                constrained("t"),
+                constrained("thin")
             ]
         );
         assert!(InstanceKind::declares(&p, &member("u")).is_none());
@@ -1352,6 +1381,29 @@ mod tests {
         assert!(InstanceKind::declares(&p, &step_map::constraint(0)).is_none());
         assert!(InstanceKind::declares(&p, &step_map::braces_constraint(2)).is_none());
         assert!(InstanceKind::declares(&p, &step_map::guard(1)).is_none());
+    }
+
+    /// Each name of the definition's own table has its `constrained` node,
+    /// which answers from that table; a name only its braces declare has
+    /// none, since the declarer's braces never count (D3).
+    #[test]
+    fn each_name_of_the_definition_s_table_declares_its_constrained_node() {
+        let p = instance_of_p();
+        for own in ["t", "thin"] {
+            assert_eq!(
+                kind_at(&p, &constrained(own)),
+                kind_ids::CONSTRAINED,
+                "{own}"
+            );
+        }
+        for not_own in ["u", "b", "nothing"] {
+            assert!(
+                InstanceKind::declares(&p, &constrained(not_own)).is_none(),
+                "{not_own}"
+            );
+        }
+        let root = instance_of_a(true);
+        assert_eq!(kind_at(&root, &constrained("g")), kind_ids::CONSTRAINED);
     }
 
     fn kind_at(instance: &PresentInstance, step: &Step) -> KindId {
@@ -1382,7 +1434,10 @@ mod tests {
                 step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
-                step_map::structural_query(InstanceQuery::Descendants)
+                step_map::structural_query(InstanceQuery::Descendants),
+                constrained("n"),
+                constrained("vents"),
+                constrained("ducts")
             ]
         );
         let count_unit = definitions

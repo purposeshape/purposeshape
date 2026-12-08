@@ -14,15 +14,22 @@
 //! the value carries and opens the value for any other member (#10652).
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
-//! would answer undefined rather than refuse. A call the existing compile
+//! would answer undefined rather than refuse. Outside one, `determined` is
+//! built, and so are `constrained`, `partially_determined` and
+//! `undetermined` of a value read of a member of an instance: a reference
+//! of the unit whose steps end in a member step no `/braces` step precedes,
+//! since only an instance declares the `constrained` node they read. Of
+//! anything else, an instance read as a value, a structural query or
+//! presence test of one, or a `let` of a sub's braces, they are refused.
+//! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
 //! every form: evaluated, it would answer undefined.
 
 use std::ops::ControlFlow;
 
-use reify_core::Type;
-use reify_eval_source::Unit;
+use reify_core::{PathStep, Type};
+use reify_eval_source::{Reference, ReferenceRead, ReferenceTable, Unit};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::failure::Unbuilt;
@@ -31,17 +38,15 @@ use crate::failure::Unbuilt;
 /// reached functions' parameter defaults, `let`s and result in turn, that no
 /// kind evaluates yet; failing that, a call the compile left unresolved.
 pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
-    forms(&unit.tree, &unit.functions)
+    forms(&unit.tree, &unit.functions, &unit.references)
         .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
 }
 
-fn forms(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt> {
-    fn visit(node: &CompiledExpr, in_function: bool) -> ControlFlow<Unbuilt> {
-        if let Some(unbuilt) = unbuilt_form(node, in_function) {
-            return ControlFlow::Break(unbuilt);
-        }
-        node.try_for_each_child(&mut |child| visit(child, in_function))
-    }
+fn forms(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
     let bodies = functions.iter().flat_map(|function| {
         let defaults = function.param_defaults.iter().flatten();
         let lets = function.body.let_bindings.iter().map(|(_, value)| value);
@@ -51,12 +56,27 @@ fn forms(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt>
     });
     let tree = std::iter::once((tree, false));
     tree.chain(bodies.map(|body| (body, true)))
-        .find_map(|(node, in_function)| visit(node, in_function).break_value())
+        .find_map(|(node, in_function)| visit(node, in_function, references).break_value())
+}
+
+fn visit(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> ControlFlow<Unbuilt> {
+    if let Some(unbuilt) = unbuilt_form(node, in_function, references) {
+        return ControlFlow::Break(unbuilt);
+    }
+    node.try_for_each_child(&mut |child| visit(child, in_function, references))
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
 /// geometry member no kind supplies is blocked (scenario G1).
-fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
+fn unbuilt_form(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
         && matches!(
@@ -68,11 +88,16 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     }
     match &node.kind {
         CompiledExprKind::DeterminacyPredicate { .. } if in_function => Some(Unbuilt::StateTest),
-        CompiledExprKind::DeterminacyPredicate { kind, .. } => match kind {
+        CompiledExprKind::DeterminacyPredicate { kind, cell } => match kind {
             DeterminacyPredicateKind::Determined => None,
             DeterminacyPredicateKind::Undetermined
             | DeterminacyPredicateKind::Constrained
-            | DeterminacyPredicateKind::PartiallyDetermined => Some(Unbuilt::StateTest),
+            | DeterminacyPredicateKind::PartiallyDetermined => {
+                let admitted = references
+                    .get(cell)
+                    .is_some_and(names_a_member_of_an_instance);
+                (!admitted).then_some(Unbuilt::StateTest)
+            }
         },
         CompiledExprKind::AdHocSelector { .. }
         | CompiledExprKind::ResolveSelector { .. }
@@ -103,22 +128,46 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     }
 }
 
+/// Whether `reference`, a reference of a unit, is a value read of a member
+/// of an instance: its steps end in a member step no `/braces` step
+/// precedes. A structural query, a presence test or an argument's unknown
+/// of that path is none.
+pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
+    if reference.read != ReferenceRead::Value {
+        return false;
+    }
+    match reference.steps.as_slice() {
+        [.., PathStep::Braces, PathStep::Member(_)] => false,
+        [.., PathStep::Member(_)] => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::census;
     use crate::failure::Unbuilt;
-    use crate::test_support::{compiled, member_unit};
+    use crate::test_support::{compiled, in_entry, member_of, member_unit};
 
     const SOURCE: &str = "structure def Plate { param t : Length = 1mm }\n\
                           fn twice(x : Length) -> Length { x * 2 }\n\
                           structure def A { param t : Length = 1mm  sub s : Plate  \
+                          let e = self.s  \
                           let c = Plate()  \
                           let f = twice(t)  \
                           let k = constrained(t)  \
                           let pd = partially_determined(t)  \
                           let u = undetermined(t)  \
+                          let ks = constrained(self.s.t)  \
+                          let ke = constrained(self.e.t)  \
+                          let kv = constrained(self.s)  \
+                          let kq = constrained(self.s.children)  \
+                          let kp = constrained(present(self.s))  \
+                          let pdq = partially_determined(self.s.children)  \
+                          let up = undetermined(present(self.s))  \
                           let plain = t * 2 + 1mm  \
-                          let d = if determined(self.s.t) then t else 0mm }\n";
+                          let d = if determined(self.s.t) then t else 0mm  \
+                          sub b : Plate { let w = t * 2  let kw = constrained(w) } }\n";
 
     fn census_of(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(SOURCE);
@@ -157,9 +206,43 @@ mod tests {
         assert_eq!(census_in_functions("plain"), None);
     }
 
+    /// A state test of a member of an instance is built: of the instance's
+    /// own, of a sub's, and of an instance opened from a value.
     #[test]
-    fn the_state_tests_but_determined_are_not_built() {
-        for member in ["k", "pd", "u"] {
+    fn a_state_test_of_a_member_of_an_instance_is_built() {
+        for member in ["k", "pd", "u", "ks", "ke"] {
+            assert_eq!(census_of(member), None, "`{member}`");
+        }
+    }
+
+    /// `constrained` answers for a value read of a member of an instance:
+    /// an instance read as a value, a structural query or presence test of
+    /// one, or a `let` of a sub's braces, is none.
+    #[test]
+    fn a_state_test_of_what_is_no_member_of_an_instance_is_not_built() {
+        assert_eq!(census_of("kv"), Some(Unbuilt::StateTest), "`self.s`");
+        let definitions = compiled(SOURCE);
+        let braces_let = member_of(&definitions, "A", "b")
+            .braces
+            .as_ref()
+            .and_then(|braces| {
+                braces
+                    .iter()
+                    .find(|member| member.name.as_ref().is_some_and(|n| n.as_str() == "kw"))
+            })
+            .and_then(|member| member.unit)
+            .expect("`b`'s braces write `kw` with a unit");
+        let unit = definitions
+            .get(&in_entry("A"))
+            .expect("SOURCE defines A")
+            .units
+            .get(braces_let);
+        assert_eq!(census(unit), Some(Unbuilt::StateTest), "a braces `let`");
+    }
+
+    #[test]
+    fn a_state_test_of_a_query_or_presence_of_a_sub_is_not_built() {
+        for member in ["kq", "kp", "pdq", "up"] {
             assert_eq!(census_of(member), Some(Unbuilt::StateTest), "`{member}`");
         }
     }

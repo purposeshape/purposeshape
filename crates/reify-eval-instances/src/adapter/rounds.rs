@@ -60,7 +60,9 @@
 //! failure a reader turns into a value), its cause the ref read, whose
 //! failure names the guard; only a value read of a node that is no cell
 //! ends the rounds. A `present` read is answered by
-//! [`presence`](super::state_tests::presence).
+//! [`presence`](super::state_tests::presence), and a read of a
+//! `constrained` node by [`constrained`](super::state_tests::constrained),
+//! an undefined one recorded among the undefined reads with its class.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -74,7 +76,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use super::make::{Made, Make};
 use super::open::Open;
 use super::reader::{Answers, Reader};
-use super::state_tests::{DeterminedReads, presence, rewritten};
+use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
@@ -83,7 +85,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
     tree: CompiledExpr,
-    determined: DeterminedReads,
+    tests: StateTests,
     answers: HashMap<ValueCellId, Value>,
     /// Each reference answered undefined, with its class.
     classes: HashMap<ValueCellId, Class>,
@@ -149,11 +151,11 @@ pub(crate) struct UnitEnd {
 
 impl<'u> Rounds<'u> {
     pub(crate) fn new(unit: &'u Unit) -> Self {
-        let (tree, determined) = rewritten(&unit.tree);
+        let (tree, tests) = rewritten(&unit.tree);
         Self {
             unit,
             tree,
-            determined,
+            tests,
             answers: HashMap::new(),
             classes: HashMap::new(),
             made: Made::default(),
@@ -188,7 +190,7 @@ impl<'u> Rounds<'u> {
             opened: &self.opened,
             classes: &self.classes,
         };
-        let reader = Reader::new(&self.unit.references, &self.determined, answers);
+        let reader = Reader::new(&self.unit.references, &self.tests, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
         if asked.made_in_set_iteration {
@@ -276,7 +278,10 @@ impl<'u> Rounds<'u> {
                     .references
                     .get(&reference)
                     .is_some_and(|read| read.read == ReferenceRead::Presence);
-                let reading = if presence_read {
+                let node_read = self.tests.node_subject(&reference).is_some();
+                let reading = if node_read {
+                    constrained(&answered).ok_or(NoValue::Blocked)
+                } else if presence_read {
                     presence(&answered).ok_or(NoValue::Blocked)
                 } else {
                     if let Answered::Value(_, Some(class)) = answered
@@ -652,6 +657,115 @@ mod tests {
         }
     }
 
+    /// State tests of a member: `constrained` of a sub's member and of an
+    /// own one, `partially_determined` and `undetermined` of an own one, and
+    /// `constrained` in an arm its condition does not take.
+    const STATE_TESTS: &str = "structure def Plate { param t : Length = 1mm }\n\
+                               structure def A { param t : Length = 1mm  param on : Bool = true  \
+                               sub s : Plate  let c = constrained(self.s.t)  \
+                               let ct = constrained(t)  let pd = partially_determined(t)  \
+                               let ud = undetermined(t)  \
+                               let arm = if on then true else constrained(t) }\n";
+
+    /// The ref of the `constrained` node of the member `name` of the
+    /// instance at `holder`, below the unit's own instance.
+    fn node(holder: &[&str], name: &str) -> Ref {
+        own(holder).step(step_map::constrained(
+            &PathName::new(name).expect("an identifier"),
+        ))
+    }
+
+    fn state_test(member: &str, answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
+        let definitions = compiled(STATE_TESTS);
+        let unit = member_unit(&definitions, "A", member).clone();
+        driven(&unit, answer)
+    }
+
+    /// `constrained` reads its subject's node, never the subject: true or
+    /// false as the node answers; false where the holder is absent;
+    /// undefined of the class of a holder whose presence is undetermined,
+    /// caused by the node's ref; blocked where the node failed.
+    #[test]
+    fn constrained_reads_the_node_of_its_subject_s_holder() {
+        let at = node(&["s"], "t");
+        let (end, needs) = state_test("c", |_| Answered::Value(Value::Bool(true), None));
+        assert_eq!(needs, [vec![at.clone()]]);
+        assert_eq!(finished(end), Value::Bool(true));
+
+        let (end, _) = state_test("c", |_| Answered::Absent);
+        assert_eq!(finished(end), Value::Bool(false));
+
+        let (end, _) = state_test("c", |_| Answered::PresenceUndetermined(Class::Partial));
+        match end {
+            Next::Finished(end) => {
+                assert_eq!(end.value, Value::Undef);
+                assert_eq!(
+                    end.undefined,
+                    Undefined::read(vec![(at.clone(), Class::Partial)])
+                );
+            }
+            other => panic!("the unit finishes undefined, not {other:?}"),
+        }
+
+        let (end, _) = state_test("c", |_| Answered::Failed);
+        assert!(
+            matches!(&end, Next::Blocked(blocked) if *blocked == at),
+            "{end:?}"
+        );
+
+        let (_, needs) = state_test("ct", |_| Answered::Value(Value::Bool(false), None));
+        assert_eq!(needs, [vec![node(&[], "t")]]);
+    }
+
+    /// The node's answer and the subject's, `t` given as `subject` gives and
+    /// the node as `constrained` gives.
+    fn both(member: &str, constrained: &Answered, subject: &Answered) -> Value {
+        let at = node(&[], "t");
+        let (end, needs) = state_test(member, |read| {
+            if *read == at {
+                constrained.clone()
+            } else {
+                subject.clone()
+            }
+        });
+        assert_eq!(needs, [vec![own(&["t"]), at.clone()]], "one need asks both");
+        finished(end)
+    }
+
+    #[test]
+    fn partially_determined_is_constrained_and_not_determined() {
+        let yes = Answered::Value(Value::Bool(true), None);
+        let no = Answered::Value(Value::Bool(false), None);
+        let unknown = Answered::PresenceUndetermined(Class::Partial);
+        let undefined = Answered::Undefined(Undefined::literal());
+        let defined = Answered::Value(length(1.0), None);
+        assert_eq!(both("pd", &yes, &undefined), Value::Bool(true));
+        assert_eq!(both("pd", &yes, &defined), Value::Bool(false));
+        assert_eq!(both("pd", &no, &undefined), Value::Bool(false));
+        assert_eq!(both("pd", &unknown, &undefined), Value::Undef);
+        assert_eq!(both("pd", &unknown, &defined), Value::Bool(false));
+    }
+
+    #[test]
+    fn undetermined_is_neither_determined_nor_constrained() {
+        let yes = Answered::Value(Value::Bool(true), None);
+        let no = Answered::Value(Value::Bool(false), None);
+        let unknown = Answered::PresenceUndetermined(Class::Partial);
+        let undefined = Answered::Undefined(Undefined::literal());
+        let defined = Answered::Value(length(1.0), None);
+        assert_eq!(both("ud", &no, &undefined), Value::Bool(true));
+        assert_eq!(both("ud", &yes, &undefined), Value::Bool(false));
+        assert_eq!(both("ud", &no, &defined), Value::Bool(false));
+        assert_eq!(both("ud", &unknown, &undefined), Value::Undef);
+    }
+
+    #[test]
+    fn a_state_test_in_an_untaken_arm_asks_nothing() {
+        let (end, needs) = state_test("arm", |_| Answered::Value(Value::Bool(true), None));
+        assert_eq!(needs, [vec![own(&["on"])]]);
+        assert_eq!(finished(end), Value::Bool(true));
+    }
+
     #[test]
     fn two_failures_block_at_the_first_in_need_order() {
         let definitions = compiled(
@@ -830,8 +944,9 @@ mod tests {
     #[test]
     fn a_form_not_built_ends_the_rounds_before_any_read() {
         let definitions = compiled(
-            "structure def A { param t : Length = 1mm  \
-             let c = if t > 0mm then constrained(t) else false }\n",
+            "fn d(x : Length) -> Bool { determined(x) }\n\
+             structure def A { param t : Length = 1mm  \
+             let c = if t > 0mm then d(t) else false }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "c"), |_| Answered::Absent);
         assert!(needs.is_empty(), "nothing is read: {needs:?}");

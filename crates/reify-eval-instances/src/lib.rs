@@ -9,6 +9,7 @@ mod cause;
 mod cell;
 mod cell_result;
 mod collection;
+mod constrained;
 mod constraint;
 mod constraint_form;
 mod content;
