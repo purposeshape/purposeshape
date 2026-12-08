@@ -25,8 +25,8 @@ impl Kind for FaultyCell {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match <toy::Cell as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(value)) if hashes_to_a_tenth(*value) => {
-                Produced::Outcome(Outcome::of(*value + 1))
+            Produced::Deterministic(Outcome::Value(value)) if hashes_to_a_tenth(*value) => {
+                Produced::Deterministic(Outcome::of(*value + 1))
             }
             honest => honest,
         }

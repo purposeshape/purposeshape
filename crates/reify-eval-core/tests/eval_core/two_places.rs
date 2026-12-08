@@ -190,7 +190,7 @@ impl Kind for Place {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<toy::Members> {
-        Produced::Outcome(cx.read::<toy::Members>(&Ref::binding("members")).await)
+        Produced::Deterministic(cx.read::<toy::Members>(&Ref::binding("members")).await)
     }
 
     fn declares(out: &toy::Members, step: &Step) -> Option<Declaration> {
@@ -315,14 +315,14 @@ impl Kind for LeakyShape {
     async fn run(cx: &Cx) -> Produced<LeakyBox> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let (handle, built_on) = cx
             .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
             .await;
         let minted = handle.0;
-        Produced::Outcome(Outcome::of(LeakyBox {
+        Produced::Deterministic(Outcome::of(LeakyBox {
             _handle: handle,
             minted,
             volume: side * side * side,

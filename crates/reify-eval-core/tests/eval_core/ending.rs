@@ -55,14 +55,14 @@ impl Kind for Witnessed {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let Outcome::Value(seen) = cx.read::<Arc<AtomicBool>>(&Ref::binding("seen")).await else {
-            return Produced::Outcome(Outcome::Absent);
+            return Produced::Deterministic(Outcome::Absent);
         };
         let seen = Arc::clone(&*seen);
         let _witness = Witness { cx, seen };
         let _ = cx
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(1, section))
             .await;
-        Produced::Outcome(Outcome::of(1))
+        Produced::Deterministic(Outcome::of(1))
     }
 }
 
@@ -111,7 +111,7 @@ impl Kind for TwoBoxes {
         let (second, _) = cx
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(2, section))
             .await;
-        Produced::Outcome(Outcome::of([first, second]))
+        Produced::Deterministic(Outcome::of([first, second]))
     }
 }
 
@@ -245,9 +245,9 @@ impl Kind for Volume {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match cx.read::<BoxShape>(&Ref::binding("shape")).await {
-            Outcome::Value(shape) => Produced::Outcome(Outcome::of(shape.volume)),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+            Outcome::Value(shape) => Produced::Deterministic(Outcome::of(shape.volume)),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
         }
     }
 }

@@ -353,7 +353,9 @@ mod tests {
 
         async fn run(cx: &Cx) -> Produced<i64> {
             match <toy::Cell as Kind>::run(cx).await {
-                Produced::Outcome(Outcome::Value(sum)) => Produced::Outcome(Outcome::of(*sum + 1)),
+                Produced::Deterministic(Outcome::Value(sum)) => {
+                    Produced::Deterministic(Outcome::of(*sum + 1))
+                }
                 other => other,
             }
         }

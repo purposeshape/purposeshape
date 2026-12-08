@@ -141,7 +141,10 @@ impl Core {
 
     /// A new store holding each result `keep` accepts, with what leads to
     /// it, sharing those results with this core, which is left as it was.
-    /// `keep` sees every stored result once.
+    /// `keep` sees every stored result once, with its kind and whether it
+    /// was claimed deterministic (PRD 5.2): a host can hand a new core the
+    /// results that were not, so that the new core evaluates as this one
+    /// did given those results.
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

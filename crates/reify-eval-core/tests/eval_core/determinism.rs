@@ -211,7 +211,11 @@ fn a_store_shows_keep_whether_each_result_was_claimed_deterministic() {
     ));
     let mut core = builder().build();
     let snapshot = core.snapshot(inputs);
-    toy::answers_to(&mut core, &snapshot, &[&toy::member("n"), &toy::member("c")]);
+    toy::answers_to(
+        &mut core,
+        &snapshot,
+        &[&toy::member("n"), &toy::member("c")],
+    );
 
     let mut seen = BTreeSet::new();
     let _ = core.selected_store(|result| {

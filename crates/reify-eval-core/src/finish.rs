@@ -12,6 +12,7 @@ use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
+use crate::produced::Claim;
 use crate::requests::Requests;
 use crate::store::{Store, StoredResult};
 use crate::task::Finished;
@@ -27,8 +28,9 @@ pub(crate) struct Place<'a> {
     pub alternatives: Option<usize>,
 }
 
-/// Files `outcome`, which the body `finished` left produced at `place`, in
-/// `store` at the end of the chain its reads took it through, and returns
+/// Files `outcome`, which the body `finished` left produced at `place`
+/// with `claim`, in `store` at the end of the chain its reads took it
+/// through, the claim recorded beside it, and returns
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
 /// on, what it read and, where the record of what its trials rested on was
@@ -44,6 +46,7 @@ pub(crate) struct Place<'a> {
 pub(crate) fn filed(
     finished: Finished,
     outcome: Outcome<Erased>,
+    claim: Claim,
     kinds: &Kinds,
     store: &mut Store,
     place: Place<'_>,
@@ -66,6 +69,7 @@ pub(crate) fn filed(
         kind: declaration.kind(),
         outcome: outcome.clone(),
         content,
+        claim,
     };
     let views = if !opened_view {
         store.file(chain, result);

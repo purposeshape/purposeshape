@@ -10,22 +10,30 @@ use crate::content::Content;
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
+use crate::produced::Claim;
 use crate::rested_on::RestedOn;
 use crate::wanted::Wanted;
 
-/// A result as the store holds it: the kind that produced it, its outcome
-/// and its content.
+/// A result as the store holds it: the kind that produced it, its outcome,
+/// its content and what its body claimed of it.
 #[derive(Clone)]
 pub struct StoredResult {
     pub(crate) kind: KindId,
     pub(crate) outcome: Outcome<Erased>,
     pub(crate) content: Content,
+    pub(crate) claim: Claim,
 }
 
 impl StoredResult {
     /// The id of the kind whose body produced the result.
     pub fn kind(&self) -> KindId {
         self.kind
+    }
+
+    /// Whether the body that produced the result claimed it deterministic
+    /// (contract 5.6). A result with no claim is not.
+    pub fn deterministic(&self) -> bool {
+        self.claim == Claim::Deterministic
     }
 }
 

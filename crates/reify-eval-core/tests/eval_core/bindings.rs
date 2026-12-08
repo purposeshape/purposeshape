@@ -25,10 +25,12 @@ impl Kind for List {
             match cx.read::<i64>(&Ref::binding(format!("arg{index}"))).await {
                 Outcome::Value(value) => list.push(*value),
                 Outcome::Absent => break,
-                Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+                Outcome::Failure(failure) => {
+                    return Produced::Deterministic(Outcome::Failure(failure));
+                }
             }
         }
-        Produced::Outcome(Outcome::of(list))
+        Produced::Deterministic(Outcome::of(list))
     }
 }
 
@@ -42,8 +44,10 @@ impl Kind for Fallback {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         match cx.read::<i64>(&Ref::binding("arg")).await {
-            Outcome::Absent => Produced::Outcome(cx.read::<i64>(&Ref::binding("default")).await),
-            read => Produced::Outcome(read),
+            Outcome::Absent => {
+                Produced::Deterministic(cx.read::<i64>(&Ref::binding("default")).await)
+            }
+            read => Produced::Deterministic(read),
         }
     }
 }

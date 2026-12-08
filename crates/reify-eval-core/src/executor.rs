@@ -40,7 +40,7 @@ use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
-use crate::produced::Produced;
+use crate::produced::Claim;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
@@ -1314,8 +1314,12 @@ impl Executor {
             return;
         }
         let posted = match catch_unwind(AssertUnwindSafe(|| task.poll())) {
-            Ok(Poll::Ready(Produced::Outcome(outcome))) => return self.finish(key, outcome),
-            Ok(Poll::Ready(Produced::Outside(failure))) => return self.end_outside(key, failure),
+            Ok(Poll::Ready(produced)) => {
+                return match produced.claimed() {
+                    Ok((outcome, claim)) => self.finish(key, outcome, claim),
+                    Err(failure) => self.end_outside(key, failure),
+                };
+            }
             Ok(Poll::Pending) => task.take_posted(),
             Err(payload) => {
                 let message = panic_message(&*payload);
@@ -1332,7 +1336,11 @@ impl Executor {
         match posted {
             Posted::Ask(Ask::Read(_)) if task.has_opened_view() => {
                 task.recording().refuse();
-                self.finish(key, Outcome::Failure(Failure::ReadOutsideView));
+                self.finish(
+                    key,
+                    Outcome::Failure(Failure::ReadOutsideView),
+                    Claim::default(),
+                );
             }
             Posted::Ask(Ask::Read(wanted)) => {
                 let wanted: Arc<[Wanted]> = wanted.into();
@@ -1363,7 +1371,7 @@ impl Executor {
                     Ok(reading) => reading,
                     Err(Conflict { step }) => {
                         let conflict = Failure::ConflictingChild { step };
-                        return self.finish(key, Outcome::Failure(conflict));
+                        return self.finish(key, Outcome::Failure(conflict), Claim::default());
                     }
                 };
                 let awaited = reading.awaited();
@@ -1389,9 +1397,11 @@ impl Executor {
                     Err(failure) => self.end_outside(key, failure),
                 }
             }
-            Posted::TwoRequestsAtOnce => {
-                self.finish(key, Outcome::Failure(Failure::TwoRequestsAtOnce))
-            }
+            Posted::TwoRequestsAtOnce => self.finish(
+                key,
+                Outcome::Failure(Failure::TwoRequestsAtOnce),
+                Claim::default(),
+            ),
             Posted::Nothing => self.end_outside(key, OutsideFailure::WaitedOutsideCore),
         }
     }
@@ -1460,7 +1470,7 @@ impl Executor {
             Ok(opened) => opened,
             Err(failure) => {
                 task.recording().refuse();
-                self.finish(key, Outcome::Failure(failure));
+                self.finish(key, Outcome::Failure(failure), Claim::default());
                 return None;
             }
         };
@@ -1843,8 +1853,10 @@ impl Executor {
         self.queue(key);
     }
 
-    /// Ends a node whose body produced `outcome`, filing it in the store.
-    fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
+    /// Ends a node whose body produced `outcome` with `claim`, filing it in
+    /// the store. An ending the core imposes makes no claim, which is the
+    /// default.
+    fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
         let Some(task) = self.remove_reader(key) else {
             return;
         };
@@ -1854,7 +1866,15 @@ impl Executor {
             limits: self.indexes.of(key.state).limits(),
             alternatives: self.rested_on_alternatives,
         };
-        let entry = finish::filed(task.finish(), outcome, &self.kinds, &mut self.store, place);
+        let finished = task.finish();
+        let entry = finish::filed(
+            finished,
+            outcome,
+            claim,
+            &self.kinds,
+            &mut self.store,
+            place,
+        );
         self.work(Work::Answered(key, entry));
     }
 

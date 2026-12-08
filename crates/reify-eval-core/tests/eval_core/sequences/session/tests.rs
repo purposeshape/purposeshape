@@ -970,7 +970,7 @@ impl Kind for ZeroCell {
     const VERSION: u32 = toy::Cell::VERSION;
 
     async fn run(_cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(Outcome::of(0))
+        Produced::Deterministic(Outcome::of(0))
     }
 }
 
@@ -1094,7 +1094,7 @@ impl Kind for CountingCell {
                 ran.0 - 1
             })
             .await;
-        Produced::Outcome(Outcome::of(before))
+        Produced::Deterministic(Outcome::of(before))
     }
 }
 

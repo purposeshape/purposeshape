@@ -161,7 +161,7 @@ impl Kind for Fragile {
         let made = cx
             .exclusive(|_: &mut ToyKernel, _| -> i64 { panic!("toy kernel broke") })
             .await;
-        Produced::Outcome(Outcome::of(made))
+        Produced::Deterministic(Outcome::of(made))
     }
 }
 
@@ -305,7 +305,7 @@ impl Kind for OnUnmade {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let made = cx.exclusive(|_: &mut Unmade, _| 1_i64).await;
-        Produced::Outcome(Outcome::of(made))
+        Produced::Deterministic(Outcome::of(made))
     }
 }
 
@@ -353,7 +353,7 @@ impl Kind for MakeShard {
         let shard = cx
             .exclusive(|_: &mut Brittle, section| section.hold(Shard))
             .await;
-        Produced::Outcome(Outcome::of(shard))
+        Produced::Deterministic(Outcome::of(shard))
     }
 }
 
@@ -370,7 +370,7 @@ impl Kind for ThrowShard {
             .exclusive(|_: &mut Brittle, section| section.hold(Shard))
             .await;
         drop(shard);
-        Produced::Outcome(Outcome::of(1))
+        Produced::Deterministic(Outcome::of(1))
     }
 }
 

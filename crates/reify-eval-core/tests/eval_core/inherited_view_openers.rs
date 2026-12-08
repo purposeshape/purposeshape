@@ -126,8 +126,8 @@ impl Kind for Planner {
     async fn run(cx: &Cx) -> Produced<Members> {
         let groups = match cx.read::<Groups>(&Ref::binding("groups")).await {
             Outcome::Value(groups) => groups,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let bounds: Vec<Ref> = groups
             .0
@@ -141,7 +141,7 @@ impl Kind for Planner {
             .into_iter()
             .zip(reads)
             .find(|(_, read)| matches!(read, Outcome::Failure(_)));
-        Produced::Outcome(match failed {
+        Produced::Deterministic(match failed {
             Some((at, _)) => Outcome::Failure(Failure::BlockedBy { at }),
             None => Outcome::of(declared(&groups.0)),
         })
