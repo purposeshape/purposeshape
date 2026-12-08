@@ -11,41 +11,10 @@ use reify_build_utils::{LibLoc, NativeDep, read_soname_version};
 mod floor_constants;
 
 fn main() {
-    // Declare has_occt as a known cfg so rustc doesn't warn about it.
-    println!("cargo::rustc-check-cfg=cfg(has_occt)");
-    println!("cargo:rerun-if-env-changed=OCCT_INCLUDE_DIR");
-    println!("cargo:rerun-if-env-changed=OCCT_LIB_DIR");
-
-    // Auto-detect OCCT availability.
-    let LibLoc { include_dir, lib_dir } = match reify_build_utils::find(NativeDep::Occt) {
-        Some(loc) => loc,
-        None => {
-            // OCCT not found — emit a warning and exit gracefully.
-            // The crate will compile with stub types instead of FFI bindings.
-            //
-            // Deliberately fail-OPEN: OCCT-free stub builds are sanctioned and
-            // `src/stubs.rs` carries a real `#[cfg(all(test, not(has_occt)))]`
-            // contract suite for them, so hard-failing here would break a
-            // supported configuration. The GATE lives outside the build, in
-            // the OCCT arm of `scripts/check-manifold-deps.sh` — see the
-            // warning text below.
-            println!(
-                "cargo:warning=OCCT libraries not found. \
-                 Building without OCCT support (stub types only). \
-                 Set OCCT_INCLUDE_DIR / OCCT_LIB_DIR or install libocct-*-dev. \
-                 NOTE: this also removes every #[cfg(all(test, has_occt))] module and \
-                 #![cfg(has_occt)] integration binary in this crate — zero tests \
-                 REPORTED, not zero tests failed. scripts/check-manifold-deps.sh's \
-                 OCCT arm is the gate that should have caught this before the build \
-                 started; seeing this warning under a GREEN verify is itself a bug \
-                 worth reporting (task 6343)."
-            );
-            return;
-        }
-    };
-
-    // OCCT found — enable the has_occt cfg flag.
-    println!("cargo:rustc-cfg=has_occt");
+    let LibLoc {
+        include_dir,
+        lib_dir,
+    } = reify_build_utils::require(NativeDep::Occt);
 
     // Emit the generated C++ header so occt_wrapper.cpp can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");

@@ -22,12 +22,10 @@ fn main() {
     // in the binary's DT_RUNPATH ahead of /opt/reify-deps/lib et al.
     reify_build_utils::emit_tbb_pin_for_bins();
 
-    // Declare has_openvdb as a known cfg so rustc does not warn on unknown cfgs.
-    println!("cargo::rustc-check-cfg=cfg(has_openvdb)");
-    // Enable has_openvdb if OpenVDB native libraries are available.
-    if reify_build_utils::find(reify_build_utils::NativeDep::OpenVdb).is_some() {
-        println!("cargo:rustc-cfg=has_openvdb");
-    }
+    // A build-script cfg does not propagate to dependents, so this crate
+    // requires OpenVDB itself to set `has_openvdb` for its own code. It emits
+    // no link args, so it leaves the link-arg order below untouched.
+    reify_build_utils::require(NativeDep::OpenVdb);
 
     reify_build_utils::emit_rpath_for_bins(NativeDep::Occt);
     reify_build_utils::emit_rpath_for_bins(NativeDep::Gmsh);

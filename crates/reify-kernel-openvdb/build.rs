@@ -4,49 +4,14 @@ use std::path::PathBuf;
 use reify_build_utils::{LibLoc, NativeDep};
 
 fn main() {
-    // Declare has_openvdb as a known cfg so rustc doesn't warn about it.
-    println!("cargo::rustc-check-cfg=cfg(has_openvdb)");
-
-    // Rerun if the detection inputs change.
-    println!("cargo:rerun-if-env-changed=OPENVDB_INCLUDE_DIR");
-    println!("cargo:rerun-if-env-changed=OPENVDB_LIB_DIR");
     println!("cargo:rerun-if-changed=cpp/openvdb_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/openvdb_wrapper.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
 
-    let LibLoc { include_dir, lib_dir } = match reify_build_utils::find(NativeDep::OpenVdb) {
-        Some(loc) => loc,
-        None => {
-            // OpenVDB not found — emit a warning and exit gracefully.
-            // The crate compiles in stub-only mode without has_openvdb.
-            //
-            // Deliberately fail-OPEN: openvdb-free stub builds are sanctioned
-            // and this crate carries real `cfg(not(has_openvdb))` stub modules
-            // for them (`grep -l 'not(has_openvdb)' src/*.rs`), so hard-failing
-            // here would break a supported configuration. The GATE is therefore
-            // outside the build, in the OpenVDB arm of
-            // `scripts/check-manifold-deps.sh` (task 6493), whose header states
-            // the silent-vacuity rule the warning below renders for the user.
-            println!(
-                "cargo:warning=OpenVDB libraries not found. \
-                 Building without OpenVDB support (stub kernel only). \
-                 Set OPENVDB_INCLUDE_DIR / OPENVDB_LIB_DIR or install \
-                 libopenvdb-dev (or run setup-dev.sh to install the \
-                 conda-forge env at /opt/reify-deps). \
-                 NOTE: this also removes every #[cfg(has_openvdb)]-gated test \
-                 module and integration binary in this crate — zero tests \
-                 REPORTED, not zero tests failed. \
-                 scripts/check-manifold-deps.sh's OpenVDB arm is the gate that \
-                 should have caught this before the build started; seeing this \
-                 warning under a GREEN verify is itself a bug worth reporting \
-                 (task 6493)."
-            );
-            return;
-        }
-    };
-
-    // OpenVDB found — enable the has_openvdb cfg flag.
-    println!("cargo:rustc-cfg=has_openvdb");
+    let LibLoc {
+        include_dir,
+        lib_dir,
+    } = reify_build_utils::require(NativeDep::OpenVdb);
 
     // Build the cxx bridge + C++ wrapper.
     //

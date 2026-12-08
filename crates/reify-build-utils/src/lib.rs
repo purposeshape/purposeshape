@@ -318,21 +318,6 @@ fn directives(row: &DepRow, located: bool) -> Vec<String> {
     lines
 }
 
-/// Locate the include and lib dirs for `dep`. Honours the env-var override
-/// (e.g. `OCCT_LIB_DIR`) when set; otherwise probes the canonical candidate
-/// list and selects the first one containing the sentinel header / library.
-/// Returns `None` if neither is found — kernel adapters use this to enter
-/// stub-only mode without failing the build.
-pub fn find(dep: NativeDep) -> Option<LibLoc> {
-    let row = dep.row();
-    let include_dir = find_dir(row, DirKind::Include);
-    let lib_dir = find_dir(row, DirKind::Lib);
-    match (include_dir, lib_dir) {
-        (Some(include_dir), Some(lib_dir)) => Some(LibLoc { lib_dir, include_dir }),
-        _ => None,
-    }
-}
-
 fn find_dir(row: &DepRow, kind: DirKind) -> Option<PathBuf> {
     resolve_dir(env::var(row.env(kind)).ok().as_deref(), row, kind)
 }
