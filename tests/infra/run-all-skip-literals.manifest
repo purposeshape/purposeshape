@@ -38,3 +38,19 @@
 #                         tracked code file (*.sh, *.py, mode 100755) — a
 #                         real code dependency, which an exemption can never
 #                         hide; the token is still reported uncovered.
+
+# test_refresh_warm_base.sh: a doc citation in a header comment (:49); its
+# strace audit opens nothing under docs/.
+test_refresh_warm_base.sh docs/prds/infra-test-wallclock-deflake.warm-lane-audit-findings.md
+
+# test_seed_warm_lane.sh: PRD citations in comments (:514, :2456); its strace
+# audit opens nothing under docs/.
+test_seed_warm_lane.sh docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-cow-seeding.md
+
+# test_warm_lane_audit.sh: PRD and design-doc citations in comments (:5, :197,
+# :3159); its strace audit opens nothing under docs/.
+test_warm_lane_audit.sh docs/design/merge-verify-lane-dispatch-seam.md docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-sizing-lifecycle.md
+
+# test_warm_lane_source_integrity.sh: a source citation in a comment (:126);
+# its strace audit opens nothing under crates/.
+test_warm_lane_source_integrity.sh crates/reify-git-env/src/lib.rs
