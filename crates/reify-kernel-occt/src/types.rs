@@ -1,14 +1,11 @@
-//! Shared types that are always compiled regardless of whether OCCT is
-//! available at build time.
+//! Plain-Rust value types the public API uses in place of cxx-bridge types.
 //!
-//! Re-exported from the crate root so that call sites compile under both
-//! `has_occt` and `!has_occt` without `#[cfg]` noise.
+//! Re-exported from the crate root.
 
 /// Rigid-body transform encoding a unit-quaternion rotation and translation.
 ///
 /// Mirrors `Value::Transform { rotation: Orientation { w, x, y, z }, translation: Vector }`
-/// from `crates/reify-types/src/value.rs`. Defined in this always-compiled module so it
-/// is importable under both `has_occt` and `!has_occt` builds without `#[cfg]` noise.
+/// from `crates/reify-types/src/value.rs`.
 ///
 /// Field order: `{ qw, qx, qy, qz, tx, ty, tz }` — quaternion scalar-first
 /// (`qw + qx·i + qy·j + qz·k`); translation last.
@@ -51,9 +48,8 @@ pub struct Transform3 {
 /// Returned by [`crate::OcctKernel::curvature_at`]. All direction vectors
 /// are unit-length tangent vectors lying in the tangent plane at `(u, v)`.
 ///
-/// Defined in this always-compiled module (not gated on `has_occt`) so that
-/// both the real kernel (`lib.rs`) and the stub kernel (`stubs.rs`) share
-/// exactly one definition and cannot silently drift out of sync.
+/// A plain Rust struct rather than a cxx-bridge type, so the public API
+/// exposes nothing internal to the FFI.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Curvature {
     /// Gaussian curvature K = κ₁·κ₂. Invariant under normal-direction reversal.

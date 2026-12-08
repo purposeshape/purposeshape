@@ -176,27 +176,16 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
 /// # Always-defined (regardless of `cfg(has_occt)`)
 ///
 /// Unconditionally compiled (rather than `#[cfg(has_occt)]`) so that
-/// `tests/inventory_registration.rs`, which references `register::occt_factory`
-/// outside any cfg gate, *compiles* under stub-mode builds. This is a
-/// compile-time requirement: the test binary must type-check in stub mode even
-/// though the factory pin assertion is never reached at runtime (the test
-/// early-returns when `OCCT_AVAILABLE` is false — stub-mode runs are a no-op).
+/// `tests/inventory_registration.rs` can reference `register::occt_factory`
+/// outside any cfg gate: `cfg(has_occt)` is set only when building the OCCT
+/// crate itself, not when compiling the integration-test binary. (Manifold, by
+/// contrast, twin-gates both `manifold_factory` and its `inventory::submit!`
+/// under `#[cfg(feature = "stub_register")]`.)
 ///
-/// Note the deliberate asymmetry with Manifold: Manifold twin-gates both
-/// `manifold_factory` and its `inventory::submit!` under
-/// `#[cfg(feature = "stub_register")]`. OCCT cannot follow that pattern because
-/// `cfg(has_occt)` is set only when building the OCCT crate itself, not when
-/// compiling the integration-test binary — so `occt_factory` must stay ungated
-/// for the test binary to compile under stub mode.
-///
-/// The function body references `crate::OcctKernelHandle::spawn()`, which
-/// resolves to the real handle under `cfg(has_occt)` and to the stub
-/// (`crates/reify-kernel-occt/src/stubs.rs`) otherwise — both define
-/// `pub fn spawn() -> Self` and `impl GeometryKernel for OcctKernelHandle`, so
-/// the return type compiles in both modes. Under stub mode the returned handle's
-/// every geometry operation surfaces an "OCCT not available" error; callers must
-/// check `reify_eval::registry().contains_key(OCCT_KERNEL_NAME)` before invoking
-/// the factory — the `inventory::submit!` gate already prevents stub-mode dispatch.
+/// The body references `crate::OcctKernelHandle::spawn()`, which exists only
+/// under `cfg(has_occt)`. build.rs fails closed without OCCT (kernel-interface
+/// PRD R5), so that cfg is always set for this crate and the handle is always
+/// the real one.
 pub fn occt_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OcctKernelHandle::spawn())
 }
