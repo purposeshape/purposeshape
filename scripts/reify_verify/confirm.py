@@ -5,7 +5,9 @@ one still-failing test id. So run makes fds 1 and 2 a private log before it
 resolves any other knob, and everything the runner starts writes there: the
 planner's and the generator's diagnostics, and each step's output. Only the
 answer reaches the caller, through the fds saved before the log took theirs:
-the ids, sorted, on stdout, and exit 100; nothing, and exit 0; or one
+the ids, sorted, on stdout, each followed by its profile's confirm_id_suffix
+(a debug id by ` (debug profile)`, a release id bare), and exit 100;
+nothing, and exit 0; or one
 `verify.sh: ERROR — confirm refused: …` line on stderr, and exit 64, a line
 the consumer already discards. A seam that fails while the run's env is built
 leaves the line verify prints for a planning seam in the log alone, and exit
@@ -188,7 +190,8 @@ def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
 
 
 def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refusal:
-    """The profile's still-failing ids, each line ended; '' when it recorded none."""
+    """The profile's still-failing ids, each followed by the profile's confirm_id_suffix and its line
+    ended; '' when it recorded none. The manifest and the subset filter keep the bare ids nextest names."""
     repo_root, profile = confirm_run.repo_root, recorded.profile.value
     if not _records_ids(repo_root / recorded.manifest):
         return ""
@@ -207,8 +210,8 @@ def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refus
     os.write(2, extracted.stderr.encode("utf-8", "surrogateescape"))
     if extracted.returncode != 0:
         return Refusal(f"unreadable report — could not parse {confirm_run.junit} (see {confirm_run.log})")
-    ids = extracted.stdout.rstrip("\n")
-    return f"{ids}\n" if ids else ""
+    suffix = PROFILE_TABLE[recorded.profile].confirm_id_suffix
+    return "".join(f"{test_id}{suffix}\n" for test_id in extracted.stdout.splitlines() if test_id)
 
 
 def _records_ids(manifest: Path) -> bool:

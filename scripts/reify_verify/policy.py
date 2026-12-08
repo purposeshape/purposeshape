@@ -158,6 +158,7 @@ class ProfilePolicy:
     confirm_manifest: knobs.Knob
     confirm_sidecar: knobs.Knob
     retry_filter_env: knobs.Knob
+    confirm_id_suffix: str
 
 
 ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
@@ -246,6 +247,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
             confirm_manifest=knobs.CONFIRM_MANIFEST_DEBUG,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_DEBUG,
             retry_filter_env=knobs.RETRY_NEXTEST_FILTER_FILE_DEBUG,
+            confirm_id_suffix=" (debug profile)",
         ),
         Profile.RELEASE: ProfilePolicy(
             cargo_release_flag="--release",
@@ -254,6 +256,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
             confirm_manifest=knobs.CONFIRM_MANIFEST_RELEASE,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_RELEASE,
             retry_filter_env=knobs.RETRY_NEXTEST_FILTER_FILE_RELEASE,
+            confirm_id_suffix="",
         ),
     }
 )
