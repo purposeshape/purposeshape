@@ -596,7 +596,8 @@ mod tests {
     }
 
     /// Every candidate the gate case of each of `seeds` shrinks to is
-    /// smaller than the case, names only snapshots it makes, and is valid.
+    /// smaller than the case, names only snapshots it makes and requests
+    /// it opens, and is valid.
     fn every_candidate_is_smaller_and_well_formed(seeds: impl Iterator<Item = u64>) {
         for seed in seeds {
             let case = gate_case(seed);
@@ -606,6 +607,10 @@ mod tests {
                 assert!(size(&candidate) < size(&case), "seed {seed}: {candidate:?}");
                 assert!(
                     candidate.names_made_snapshots(),
+                    "seed {seed}: {candidate:?}"
+                );
+                assert!(
+                    candidate.names_opened_requests(),
                     "seed {seed}: {candidate:?}"
                 );
                 assert_eq!(

@@ -61,7 +61,7 @@ fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
     for (seed, case) in gate_cases() {
         let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS;
         assert!(
-            (tail..=tail + 5).contains(&case.events.len()),
+            (tail..=tail + 3).contains(&case.events.len()),
             "seed {seed}: {} events",
             case.events.len()
         );
@@ -229,14 +229,17 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
 /// events, and with unfinished off, without its unfinished chain: each
 /// draws nothing until the events before it are drawn. The triple
 /// follows the drawn events, after the edit a trailing Drive is owed.
+/// Demand changes are off in both, as their chain follows everything.
 #[test]
 fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws() {
     let inherit_off = Features {
         inherit: false,
+        demand_changes: false,
         ..Features::every()
     };
     let unfinished_off = Features {
         unfinished: false,
+        demand_changes: false,
         ..Features::every()
     };
     for (seed, case) in gate_cases() {
@@ -277,8 +280,7 @@ fn without_demand_chain(seed: u64) -> Case {
 /// which draws nothing until every other event is drawn. The chain opens a
 /// request left live on the latest snapshot, replaces its demand with one
 /// that drops a path, edits from that snapshot, and evaluates on the edit
-/// a demand holding the dropped path, left live; at times it then edits
-/// from that and evaluates the dropped path there, ended.
+/// a demand holding the dropped path, left live.
 #[test]
 fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
     for (seed, case) in gate_cases() {
@@ -288,7 +290,7 @@ fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
         assert_eq!(before.events, case.events[..drawn], "seed {seed}");
         let latest = before.snapshots().len() - 1;
         let chain = &case.events[drawn..];
-        let (kept, dropped_with, edited, demanded_again, after) = match chain {
+        let (kept, dropped_with, edited, demanded_again) = match chain {
             [
                 HostEvent::Evaluate {
                     on,
@@ -304,10 +306,7 @@ fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
                     budget: None,
                     then: Then::Leave,
                 },
-                after @ ..,
-            ] if *on == latest && *of == drawn && *from == latest => {
-                (kept, paths, *edited, again, after)
-            }
+            ] if *on == latest && *of == drawn && *from == latest => (kept, paths, *edited, again),
             _ => panic!("seed {seed}: {chain:?} is not the demand chain"),
         };
         assert_eq!(edited, latest + 1, "seed {seed}: {chain:?}");
@@ -316,22 +315,9 @@ fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
             .filter(|path| !kept.contains(path))
             .collect();
         assert!(!dropped.is_empty(), "seed {seed}: {chain:?} drops nothing");
-        let again = |paths: &[ModelPath]| dropped.iter().any(|path| paths.contains(path));
-        assert!(again(demanded_again), "seed {seed}: {chain:?}");
-        match after {
-            [] => {}
-            [
-                HostEvent::Edit { from, .. },
-                HostEvent::Evaluate {
-                    on,
-                    paths,
-                    budget: None,
-                    then: Then::End,
-                },
-            ] if *from == edited && *on == edited + 1 && again(paths) => {}
-            _ => panic!("seed {seed}: {after:?} does not end the demand chain"),
-        }
-        assert_eq!(chain.len(), DEMAND_EVENTS + after.len(), "seed {seed}");
+        let again = dropped.iter().any(|path| demanded_again.contains(path));
+        assert!(again, "seed {seed}: {chain:?}");
+        assert_eq!(chain.len(), DEMAND_EVENTS, "seed {seed}");
     }
 }
 

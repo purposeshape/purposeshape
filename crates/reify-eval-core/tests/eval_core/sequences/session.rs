@@ -23,10 +23,11 @@ use reify_eval_core::{
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
 use super::design::{Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::dropped_shapes;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
-use super::inherited_shapes::{self, Side};
+use super::inherited_shapes::{self, Side, changed_keys};
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
 use super::reach::{Reach, Shape};
@@ -208,21 +209,51 @@ struct Opened {
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
     told: BTreeSet<Path>,
+    /// The paths it was told and then had dropped from its demand, each
+    /// with its model path; a path leaves it when demanded again.
+    dropped: BTreeMap<Path, ModelPath>,
 }
 
 impl Opened {
     fn answered_in_full(&self) -> bool {
         self.told.len() == self.demanded.len()
     }
+
+    /// Notes `demanded` as its demand, and gives back the paths it did not
+    /// demand before. What it was told at a path it no longer demands is
+    /// forgotten and noted as dropped, so a path demanded again is owed,
+    /// and checked, again, and what it is noted as keeping matches what
+    /// the core keeps.
+    fn replace_demand(&mut self, demanded: BTreeMap<Path, ModelPath>) -> Vec<Path> {
+        let gained = demanded
+            .keys()
+            .filter(|path| !self.demanded.contains_key(*path))
+            .cloned()
+            .collect();
+        let (kept, dropped): (BTreeSet<Path>, BTreeSet<Path>) = std::mem::take(&mut self.told)
+            .into_iter()
+            .partition(|path| demanded.contains_key(path));
+        for path in dropped {
+            let model = self.demanded[&path].clone();
+            self.dropped.insert(path, model);
+        }
+        self.dropped.retain(|path, _| !demanded.contains_key(path));
+        self.told = kept;
+        self.demanded = demanded;
+        gained
+    }
 }
 
 /// What a request that inherited took over: the snapshot its own was
 /// edited from, and the paths told to the live requests there by the time
-/// it was opened; and the shapes of unfinished work there it reached.
+/// it was opened; the paths told there and then dropped from a demand,
+/// which it did not take over; and the shapes of unfinished work there it
+/// reached.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
     kept: Vec<ModelPath>,
+    dropped: Vec<ModelPath>,
     unfinished: BTreeSet<Shape>,
 }
 
@@ -340,27 +371,32 @@ impl Session {
     }
 
     /// Replaces the demand of the request event `of` opened with `paths`,
-    /// if it is still live, and runs the core until it is idle. What it
-    /// was told at a path it no longer demands is forgotten, so a path
-    /// demanded again is owed, and checked, again, and what it is noted
-    /// as keeping matches what the core keeps.
+    /// if it is still live, and runs the core until it is idle; counts a
+    /// path the request gained and was then told.
     fn replace(&mut self, at: usize, of: usize, paths: &[ModelPath]) -> Result<(), Mismatch> {
         let demanded = self.demand_of(paths);
-        let opened = self.requests.values_mut().find(|opened| opened.event == of);
-        let Some(opened) = opened else {
+        let opened = self
+            .requests
+            .iter_mut()
+            .find(|(_, opened)| opened.event == of);
+        let Some((&request, opened)) = opened else {
             return Ok(());
         };
         let Some(handle) = &opened.handle else {
             return Ok(());
         };
-        opened.told.retain(|path| demanded.contains_key(path));
         self.core
             .replace_demand(handle, Demand::of(demanded.keys().cloned()));
-        opened.demanded = demanded;
+        let gained = opened.replace_demand(demanded);
         self.core.run();
         self.turned_at = Some(at);
         self.take_events(at)?;
-        self.complete(at, None)
+        self.complete(at, None)?;
+        let told = &self.requests[&request].told;
+        if gained.iter().any(|path| told.contains(path)) {
+            self.reach.reached(Shape::ReplacedDemandGainedPath);
+        }
+        Ok(())
     }
 
     /// `paths`, each by the path the core knows it as, noted as demanded.
@@ -505,6 +541,7 @@ impl Session {
             for shape in &inheriting.unfinished {
                 self.reach.reached(*shape);
             }
+            self.dropped_census(inheriting, on, paths);
         }
         let handle = self.core.evaluate(
             &snapshot,
@@ -525,6 +562,7 @@ impl Session {
             inheriting,
             demanded,
             told: BTreeSet::new(),
+            dropped: BTreeMap::new(),
         };
         self.requests.insert(id, opened);
         id
@@ -535,8 +573,9 @@ impl Session {
     /// was edited from, when a live request is on that one, answered in
     /// full or not, and the two hold equal limit settings. It takes over
     /// the paths told by then to the live requests there: a demand not yet
-    /// answered keeps nothing. These are exactly the inheritances the core
-    /// makes, its source's own confirmation ended or not.
+    /// answered keeps nothing, and a path dropped from one is not kept.
+    /// These are exactly the inheritances the core makes, its source's own
+    /// confirmation ended or not.
     fn inheriting(&self, on: usize, paths: &[ModelPath]) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();
@@ -559,6 +598,9 @@ impl Session {
             let told = opened.told.iter();
             told.map(|path| opened.demanded[path].clone())
         });
+        let dropped = live
+            .iter()
+            .flat_map(|opened| opened.dropped.values().cloned());
         let there = live.iter().map(|opened| LiveThere {
             demanded: &opened.demanded,
             told: &opened.told,
@@ -568,6 +610,7 @@ impl Session {
         inherits.then(|| Inheriting {
             from,
             kept: kept.collect(),
+            dropped: dropped.collect(),
             unfinished: unfinished_shapes::shapes(there, paths, from + 1 == on),
         })
     }
@@ -793,6 +836,18 @@ impl Session {
             self.inheritance_census(&inheriting, snapshot, &demanded);
         }
         Ok(())
+    }
+
+    /// Counts the shapes reached by the first request on `on`, demanding
+    /// `demanded`, which inherited `inheriting`, at the paths told on the
+    /// snapshot it inherited from and then dropped there.
+    fn dropped_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
+        let changed = changed_keys(&self.models[inheriting.from], &self.models[on]);
+        let earlier = self.reference(inheriting.from);
+        let reached = dropped_shapes::shapes(&inheriting.dropped, demanded, &changed, earlier);
+        for shape in reached {
+            self.reach.reached(shape);
+        }
     }
 
     /// Counts the shapes reached by the request on `on` demanding

@@ -53,9 +53,13 @@
 //! of dependence flag (`probe_draws`); demands and edits, the inheriting
 //! triple's included, may reach it. It draws from a stream of its own and
 //! names its inputs apart, so with it on the other features draw as they
-//! do with it off.
+//! do with it off. With demand changes on, every other event is followed
+//! by the demand chain (`demand_chain`), drawn after it, so that a request
+//! has a path it was told dropped from its demand, an edit changes what
+//! that path read, and the first request on the edit demands it again
+//! (contract 4.4, sixth bullet, leaf ξ₂).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::ops::RangeInclusive;
 
@@ -85,6 +89,10 @@ pub const INHERITING_EVENTS: usize = 3;
 
 /// How many host events the unfinished chain adds, at the least.
 pub const UNFINISHED_EVENTS: usize = 4;
+
+/// How many host events the demand chain adds, besides the edit a
+/// trailing Drive is owed.
+pub const DEMAND_EVENTS: usize = 4;
 
 /// The case G0 runs for `seed`: every feature, and `GATE_EVENTS` drawn
 /// host events.
@@ -131,6 +139,9 @@ pub struct Features {
     pub unfinished: bool,
     /// The probe root, whose probe's reads reach each kind of flag.
     pub probe: bool,
+    /// The demand chain after every other event: a request's demand
+    /// replaced, dropping a path an edit then changes the reads of.
+    pub demand_changes: bool,
 }
 
 impl Features {
@@ -152,6 +163,7 @@ impl Features {
             inherit: false,
             unfinished: false,
             probe: false,
+            demand_changes: false,
         }
     }
 
@@ -170,13 +182,15 @@ impl Features {
             inherit: true,
             unfinished: true,
             probe: true,
+            demand_changes: true,
             ..Self::structure()
         }
     }
 }
 
 /// The case `seed` gives: a design using `features` and `events` drawn
-/// host events on it, then, with inherit on, the inheriting triple.
+/// host events on it, then, with inherit on, the inheriting triple, and
+/// with demand changes on, the demand chain.
 pub fn generate(seed: u64, features: Features, events: usize) -> Case {
     let mut generator = Generator {
         rng: XorShift64Star::new(seed),
@@ -873,6 +887,9 @@ impl Generator {
                 self.unfinished(live, &mut snapshots, &mut events);
             }
         }
+        if self.features.demand_changes {
+            self.demand_chain(&mut snapshots, &mut events);
+        }
         events
     }
 
@@ -1006,6 +1023,88 @@ impl Generator {
         push(snapshots, events, evaluate);
     }
 
+    /// The demand chain, after every other event and the edit a trailing
+    /// Drive is owed: on the latest snapshot L, an Evaluate left live of
+    /// drawn paths and a path P whose answer reads an int or flag input
+    /// outside the features'; a Replace of its demand without P, at times
+    /// with a drawn path more; an Edit from L of inputs P reads; on it an
+    /// Evaluate left live of the replaced demand and P, which inherits from
+    /// L what the replaced demand keeps, P not among it (contract 4.4,
+    /// sixth bullet). Each Evaluate also demands the solve of a sibling
+    /// instance, as every unbudgeted one does. The chain stays this short
+    /// because every event of a gate case adds to what the reduce gate
+    /// shards check.
+    fn demand_chain(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        self.owed_edit(snapshots, events);
+        let latest = snapshots.len() - 1;
+        let mut reference = unlimited(&snapshots[latest]);
+        let dropped = self.dropped_path(&snapshots[latest], &mut reference);
+        let not_dropped = |path: &ModelPath| *path != dropped;
+        let drawn = self.drawn_paths().into_iter().filter(not_dropped);
+        let mut replaced: Vec<ModelPath> = drawn.collect();
+        replaced.extend(self.solve.instance_demand());
+        let opened = HostEvent::Evaluate {
+            on: latest,
+            paths: replaced.iter().chain([&dropped]).cloned().collect(),
+            budget: None,
+            then: Then::Leave,
+        };
+        let of = events.len();
+        push(snapshots, events, opened);
+        if self.rng.chance(1, 2) {
+            let more = self.rng.choose(&self.paths).clone();
+            replaced.extend(Some(more).filter(not_dropped));
+        }
+        let replace = HostEvent::Replace {
+            of,
+            paths: replaced.clone(),
+        };
+        push(snapshots, events, replace);
+        let changes = self.read_changes(
+            &snapshots[latest],
+            &mut reference,
+            std::slice::from_ref(&dropped),
+        );
+        push(
+            snapshots,
+            events,
+            HostEvent::Edit {
+                from: latest,
+                changes,
+            },
+        );
+        let edited = snapshots.len() - 1;
+        let again = HostEvent::Evaluate {
+            on: edited,
+            paths: replaced
+                .into_iter()
+                .chain([dropped])
+                .chain(self.solve.instance_demand())
+                .collect(),
+            budget: None,
+            then: Then::Leave,
+        };
+        push(snapshots, events, again);
+    }
+
+    /// A path of the design whose answer in `reference`, of `current`,
+    /// reads an int or flag input outside the features'; any path where
+    /// none does.
+    fn dropped_path(&mut self, current: &Inputs, reference: &mut Reference) -> ModelPath {
+        let distinct: BTreeSet<ModelPath> = self.paths.iter().cloned().collect();
+        let readers: Vec<ModelPath> = distinct
+            .into_iter()
+            .filter(|path| {
+                let read = self.drawn_values_read(current, reference, std::slice::from_ref(path));
+                !read.is_empty()
+            })
+            .collect();
+        match readers.is_empty() {
+            true => self.rng.choose(&self.paths).clone(),
+            false => self.rng.choose(&readers).clone(),
+        }
+    }
+
     /// At times, the removal of an input outside the solve feature's that
     /// the node at `reader` reads itself in `reference`.
     fn removal_read_by(
@@ -1044,14 +1143,7 @@ impl Generator {
         reference: &mut Reference,
         through: &[ModelPath],
     ) -> Vec<(Key, Option<Val>)> {
-        let read: Vec<(Key, Val)> = inputs_read(reference, through)
-            .into_iter()
-            .filter(|key| matches!(key, Key::Named(name) if !self.feature_owns(name)))
-            .filter_map(|key| match current.get(&key) {
-                Some(value @ (Val::Int(_) | Val::Bool(_))) => Some((key, value.clone())),
-                _ => None,
-            })
-            .collect();
+        let read = self.drawn_values_read(current, reference, through);
         if read.is_empty() {
             return self.change(current);
         }
@@ -1075,6 +1167,24 @@ impl Generator {
             changes.push((key, Some(changed)));
         }
         changes
+    }
+
+    /// The int and flag inputs of `current`, outside the features', that
+    /// the answers at `through` read in `reference`, with their values.
+    fn drawn_values_read(
+        &self,
+        current: &Inputs,
+        reference: &mut Reference,
+        through: &[ModelPath],
+    ) -> Vec<(Key, Val)> {
+        inputs_read(reference, through)
+            .into_iter()
+            .filter(|key| matches!(key, Key::Named(name) if !self.feature_owns(name)))
+            .filter_map(|key| match current.get(&key) {
+                Some(value @ (Val::Int(_) | Val::Bool(_))) => Some((key, value.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A snapshot index below `made`, mostly the latest.

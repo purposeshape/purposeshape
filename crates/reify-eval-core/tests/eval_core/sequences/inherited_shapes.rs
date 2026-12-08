@@ -121,7 +121,7 @@ pub fn readers(reference: &mut Reference, paths: &[ModelPath]) -> Vec<(ModelPath
 
 /// The keys whose input differs between `earlier` and `later`, set,
 /// changed or removed.
-fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
+pub fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
     let keys = earlier.keys().chain(later.keys());
     keys.filter(|key| earlier.get(*key) != later.get(*key))
         .cloned()
