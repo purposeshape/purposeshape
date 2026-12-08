@@ -6,7 +6,7 @@
 #   Cycle B — CARGO_PRIO prefix-wrapping contract         (step-3 / step-4)
 #   Cycle C — PROFILE default by DF_VERIFY_ROLE            (task-4078 step-1 / step-2)
 #             merge+no-profile=>both; explicit --profile wins; task/unset=>debug
-#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=release
+#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=both
 #             (task 4913/A2 step-1 / step-2)
 #   Cycle E — offline positive heavy filter + --run-ignored all + jobserver detach
 #             (task 4913/A2 step-3 / step-4)
@@ -273,7 +273,7 @@ assert "C3b: unset-role+no-profile: header shows profile=debug (unset defaults t
     _ "$C3B_FULL"
 
 # ---------------------------------------------------------------------------
-# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=release
+# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=both
 # (task 4913 / A2, step-1 / step-2)
 # ---------------------------------------------------------------------------
 echo ""

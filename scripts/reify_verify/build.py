@@ -482,8 +482,9 @@ class Walls:
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
         """The walls, and one warning per malformed knob in bash's resolution order.
 
-        The release wall takes the role's default, so offline warns once
-        where bash warns twice (a D8 listed divergence).
+        Each test wall falls back to the role's test_wall_default, so offline
+        warns once for a malformed release knob where bash warned twice (a D8
+        listed divergence).
         """
         resolutions = {
             "test": test_wall(role_policy, Profile.DEBUG, env),

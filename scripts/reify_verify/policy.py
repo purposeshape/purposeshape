@@ -129,7 +129,7 @@ class RolePolicy:
     runs_ignored_in: tuple[Profile, ...]
     fail_fast: bool
     records_confirm_manifest: bool
-    release_wall_default: str
+    test_wall_default: str | None
     release_selector: ReleaseSelector
     infra_tier: InfraTier
     attempt_sidecar: bool
@@ -139,9 +139,9 @@ class RolePolicy:
     admission_exempt: bool
 
     def __post_init__(self):
-        if not knobs.is_duration(self.release_wall_default):
+        if self.test_wall_default is not None and not knobs.is_duration(self.test_wall_default):
             raise ValueError(
-                f"RolePolicy.release_wall_default {self.release_wall_default!r} "
+                f"RolePolicy.test_wall_default {self.test_wall_default!r} "
                 "is not a duration"
             )
         refuse_fail_fast_recording("RolePolicy", self.records_confirm_manifest, self.fail_fast)
@@ -172,7 +172,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
@@ -190,7 +190,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=True,
@@ -200,7 +200,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             admission_exempt=True,
         ),
         Role.OFFLINE: RolePolicy(
-            default_profile=ProfileSelection.RELEASE,
+            default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=False,
             jobserver=JobserverPool.NONE,
@@ -208,7 +208,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             runs_ignored_in=(Profile.RELEASE,),
             fail_fast=False,
             records_confirm_manifest=True,
-            release_wall_default="13h",
+            test_wall_default="13h",
             release_selector=ReleaseSelector.WORKSPACE,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
@@ -226,7 +226,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=False,
@@ -274,9 +274,8 @@ _check_keys(PROFILE_TABLE, Profile, "PROFILE_TABLE")
 
 
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:
-    """A test pass's outer wall; the role's release_wall_default replaces the release default."""
-    default = role_policy.release_wall_default if profile is Profile.RELEASE else None
-    return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, default)
+    """A test pass's outer wall: the profile's knob, whose default the role's test_wall_default replaces."""
+    return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, role_policy.test_wall_default)
 
 
 @dataclass(frozen=True)

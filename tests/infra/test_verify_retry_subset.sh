@@ -768,7 +768,9 @@ fi
 
 # Secondary robustness: offline role + eligible retry folds the POSITIVE heavy
 # select `(heavy)` with the subset while PRESERVING the non-filterset
-# `--run-ignored all` flag. Offline emits a single (release) nextest line.
+# `--run-ignored all` flag. Offline emits a debug and a release nextest line
+# (task 10837), and `--run-ignored all` rides the release one alone, so that is
+# the line lifted here.
 PLAN_OFFLINE=""
 capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     env REIFY_VERIFY_RETRY_SCOPE=failed_only \
@@ -778,7 +780,7 @@ capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     DF_VERIFY_ROLE=offline \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_OFFLINE: plan capture is complete" plan_capture_complete "$PLAN_OFFLINE"
-NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | head -1)" || true
+NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | grep -F -- " --release " | sed -n 1p)" || true
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "offline fold: nextest line has EXACTLY ONE ' -E ' (positive heavy select folded with subset)" \

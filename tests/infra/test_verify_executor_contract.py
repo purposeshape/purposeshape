@@ -105,7 +105,7 @@ STEP_ENV_NAMES = "REIFY_VERIFY_RUN_ID"
 RUN_ID = re.compile(r"^[0-9]+-[0-9]+-[0-9]+$")
 JOURNAL_GLOB = "reify-verify-journal.*"
 MAIN_CHECKOUT = "main-checkout"
-TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 60m"
+TIMEOUT_WARNING = "verify.sh: WARNING: invalid REIFY_VERIFY_TEST_TIMEOUT=soon; using default 13h"
 
 
 def tearDownModule():
