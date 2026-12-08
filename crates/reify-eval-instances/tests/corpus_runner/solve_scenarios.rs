@@ -92,8 +92,7 @@ fn failed(failure: AnswerFailure) -> HostAnswer {
 /// blocked, and so is the constraint that reads the unknown.
 #[test]
 fn scenario_s7() {
-    const SOURCE: &str =
-        "structure def Asm { let x : Length = auto   constraint x == 20mm }\n";
+    const SOURCE: &str = "structure def Asm { let x : Length = auto   constraint x == 20mm }\n";
     let no_solve = InstanceFailure::NotBuilt(Unbuilt::Solve);
     assert_eq!(no_solve.code(), "no-kind-supplied");
 

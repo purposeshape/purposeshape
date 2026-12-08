@@ -11,6 +11,7 @@ mod collection;
 mod constraint;
 mod content;
 mod core_seam;
+mod decision;
 mod declarations;
 mod definition_table;
 mod elements;
@@ -42,6 +43,7 @@ mod test_solver;
 #[cfg(test)]
 mod test_support;
 mod unit_key;
+mod unknown;
 mod unsupplied;
 mod verdict;
 mod written_arguments;

@@ -72,8 +72,13 @@
 //! declare forall blocks, numbered among the braces' constraints.
 //!
 //! Every instance declares `summary`, `arguments`, the built-in verdict on
-//! its arguments, `as-value`, itself read as a value, and `problem`, what
-//! it tells a solve, which the summary does not read. The verdict is
+//! its arguments, `as-value`, itself read as a value, `problem`, what it
+//! tells a solve, and `solves`, the solve its unknowns read their decisions
+//! from ([`declarations::solves`]), neither of which the summary reads. It
+//! knows whether its declarer gave it that declarer's solve by a marker its
+//! declaration holds, never by reading that solve. A named unknown, a
+//! `param` whose default is `auto` given no argument or a typed `let` of
+//! `auto`, is a cell of the unknown kind ([`crate::unknown`]). The verdict is
 //! given the parameters its declarer wrote an argument for, each with its
 //! argument's braces guard and whether the instance's table declares it.
 //! The value is given the definition and each name of its table whose role
@@ -101,8 +106,8 @@ use crate::content::content_of;
 use crate::core_seam;
 use crate::declarations::{
     self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, Collection, CollectionAt,
-    CollectionBy, ConstraintSource, DEFINITION, Given, Instantiation, MADE_ARGUMENTS, MEMBER_KINDS,
-    SummaryReads, TABLE, UnitPlace, WrittenEntry,
+    CollectionBy, ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, Instantiation,
+    MADE_ARGUMENTS, MEMBER_KINDS, SummaryReads, TABLE, UnitPlace, WrittenEntry,
 };
 use crate::failure::{CountFailure, InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
@@ -123,7 +128,7 @@ pub(crate) struct InstanceKind;
 /// An instance: whether it is a root, what its definition's table
 /// declares, what the table written in its braces declares, the guard
 /// cells of its arguments among the braces', the parameters its declarer
-/// gave an argument, and what its value reads.
+/// gave an argument, what its value reads, and its solve.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     at_root: bool,
@@ -131,6 +136,16 @@ pub(crate) struct PresentInstance {
     braces: Declared,
     given: Vec<Given>,
     as_value: AsValueReads,
+    solve: Solve,
+}
+
+/// The instance's solve: the kind its row of the table of member kinds
+/// gives, none where that row is empty, and whether the instance's declarer
+/// gave it that declarer's own solve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Solve {
+    kind: Option<KindId>,
+    given: bool,
 }
 
 /// What one table declares: its members, its constraints, the `k`th at
@@ -194,6 +209,8 @@ enum Evaluation {
     Collection(Collection),
     /// By the cell kind, from `source`.
     Cell(CellSource),
+    /// By the unknown kind.
+    Unknown,
     /// By no kind: the member answers this failure.
     Failure(InstanceFailure),
 }
@@ -222,7 +239,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 13;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -250,6 +267,9 @@ impl Kind for InstanceKind {
         }
         if *step == step_map::problem() {
             return Some(declarations::problem());
+        }
+        if *step == step_map::solves() {
+            return Some(declarations::solves(out.solve.kind, out.solve.given));
         }
         if let Some(query) = STRUCTURAL_QUERIES
             .into_iter()
@@ -292,6 +312,7 @@ impl Kind for InstanceKind {
             step_map::arguments(),
             step_map::as_value(),
             step_map::problem(),
+            step_map::solves(),
         ];
         let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
         defs.into_iter()
@@ -391,9 +412,10 @@ impl Evaluation {
         match self {
             Evaluation::Kind { kind, sub: Some(_) } => *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) => true,
-            Evaluation::Kind { sub: None, .. } | Evaluation::Cell(_) | Evaluation::Failure(_) => {
-                false
-            }
+            Evaluation::Kind { sub: None, .. }
+            | Evaluation::Cell(_)
+            | Evaluation::Unknown
+            | Evaluation::Failure(_) => false,
         }
     }
 
@@ -407,6 +429,7 @@ impl Evaluation {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Cell(source) => declarations::cell(source, place),
+            Evaluation::Unknown => declarations::unknown(place),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
     }
@@ -440,7 +463,8 @@ impl ConstraintEvaluation {
 
 /// The instance the body reads, or what it answers instead: a sub under a
 /// guard that does not hold is not there. It is a root where its
-/// declaration binds the root marker, which only a root's does.
+/// declaration binds the root marker, which only a root's does, and is
+/// given its declarer's solve where its declaration binds that marker.
 async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>> {
     guards::hold(cx, InstanceKind::ID).await?;
     let at_root = core_seam::optional::<AtRoot, _>(cx, &Ref::binding(AT_ROOT))
@@ -453,23 +477,28 @@ async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>>
         core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
     let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
     let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
+    let given_solves = core_seam::optional::<GivenSolves, _>(cx, &Ref::binding(GIVEN_SOLVES))
+        .await?
+        .is_some();
     let written = Written {
         definition: &definition,
         table: &table,
         arguments: GivenArguments::of(written_arguments.as_deref(), made.as_deref()),
         braces: braces.as_deref(),
+        given_solves,
     };
     Ok(written.present(at_root, &member_kinds))
 }
 
 /// What an instance is made from: its definition and that definition's
 /// table, and what its declarer gave it, the arguments, written or made
-/// with, and the braces, which a root has none of.
+/// with, the braces, and its own solve, which a root has none of.
 struct Written<'w> {
     definition: &'w DefinitionName,
     table: &'w MemberTable,
     arguments: Option<GivenArguments<'w>>,
     braces: Option<&'w WrittenBraces>,
+    given_solves: bool,
 }
 
 impl Written<'_> {
@@ -531,6 +560,10 @@ impl Written<'_> {
                     .filter(|member| member.parameter)
                     .map(|member| member.name.clone())
                     .collect(),
+            },
+            solve: Solve {
+                kind: member_kinds.solves(),
+                given: self.given_solves,
             },
             own,
             braces,
@@ -1031,14 +1064,13 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
 }
 
 /// The cell `member`, written at `site`, from its own unit; else, for an
-/// unknown, the failure naming one until its node is built (#10655); else,
-/// in a definition, from nothing, a parameter with no default; else, in
-/// braces, where every member writes a value, the failure naming what has
-/// no unit.
+/// unknown, the unknown's cell; else, in a definition, from nothing, a
+/// parameter with no default; else, in braces, where every member writes a
+/// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
         Some(unit) => Evaluation::Cell(site.cell(unit)),
-        None if member.unknown => Evaluation::Failure(an_unknown()),
+        None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
     }
@@ -1064,7 +1096,7 @@ fn an_unknown() -> InstanceFailure {
 #[cfg(test)]
 mod tests {
     use reify_core::PathName;
-    use reify_eval_core::{Declaration, Kind, KindId, Step};
+    use reify_eval_core::{Binding, Declaration, Kind, KindId, Ref, Step};
     use reify_eval_source::{DefinitionList, InstanceQuery, MemberKind};
 
     use super::{InstanceKind, PresentInstance, Written};
@@ -1114,6 +1146,7 @@ mod tests {
             table,
             arguments: None,
             braces: None,
+            given_solves: false,
         };
         written.present(at_root, &MemberKinds::built())
     }
@@ -1145,6 +1178,7 @@ mod tests {
                 .members,
             arguments: Some(GivenArguments::Written(&arguments)),
             braces: braces.as_ref(),
+            given_solves: true,
         };
         written.present(false, &MemberKinds::built())
     }
@@ -1178,6 +1212,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1203,6 +1238,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1229,6 +1265,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1266,6 +1303,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1318,10 +1356,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_of_the_definition_answers_no_kind_supplied_naming_an_unknown() {
+    fn an_unknown_of_the_definition_is_a_cell_of_the_unknown_kind_reading_its_decision() {
         let beam = instance_of(&compiled(UNKNOWNS), "Beam", true);
-        assert_eq!(InstanceKind::declares(&beam, &member("t")), unknown());
-        assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNSUPPLIED);
+        assert_eq!(
+            InstanceKind::declares(&beam, &member("t")),
+            Some(declarations::unknown(&UnitPlace {
+                at_root: true,
+                step: &member("t"),
+            }))
+        );
+        assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNKNOWN);
     }
 
     #[test]
@@ -1334,6 +1378,47 @@ mod tests {
                 "`{sub}`"
             );
         }
+    }
+
+    #[test]
+    fn a_sub_s_solve_is_passed_its_declarer_s_solve_and_a_root_s_is_not() {
+        let solves_row = MemberKinds::built().with_solves_row(kind_ids::UNKNOWN);
+        let present = |given_solves: bool| {
+            let definitions = compiled(UNKNOWNS);
+            let name = in_entry("Beam");
+            Written {
+                definition: &name,
+                table: &definitions
+                    .get(&name)
+                    .expect("UNKNOWNS defines Beam")
+                    .members,
+                arguments: None,
+                braces: None,
+                given_solves,
+            }
+            .present(!given_solves, &solves_row)
+        };
+        let at_root = Declaration::new(kind_ids::UNKNOWN)
+            .bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
+        let passed = at_root.clone().bind(
+            declarations::DECLARER_SOLVES,
+            Binding::Passed(Ref::binding(declarations::DECLARER_SOLVES)),
+        );
+        assert_eq!(
+            InstanceKind::declares(&present(true), &step_map::solves()),
+            Some(passed)
+        );
+        assert_eq!(
+            InstanceKind::declares(&present(false), &step_map::solves()),
+            Some(at_root)
+        );
+        assert_eq!(
+            InstanceKind::declares(&instance_of_sub(UNKNOWNS, "c", "Beam"), &step_map::solves()),
+            Some(declarations::unsupplied(&InstanceFailure::NotBuilt(
+                Unbuilt::Solve
+            ))),
+            "with the solves row empty, a solve is unsupplied, naming the solve"
+        );
     }
 
     #[test]

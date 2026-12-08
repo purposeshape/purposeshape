@@ -55,6 +55,7 @@ use crate::member_values::MemberValuesKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::summary::SummaryKind;
+use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
 pub(crate) struct OnCore {
@@ -99,6 +100,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<MemberValuesKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }
 

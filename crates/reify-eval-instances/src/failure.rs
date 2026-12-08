@@ -112,11 +112,13 @@ pub enum Unbuilt {
     /// opened from; whether it is refused too, or keyed by that value, is
     /// the ruling #11459 asks for.
     OpenInSetIteration,
-    /// An `auto`: a value the source leaves for a solve to choose, named
-    /// (a `param` default or typed `let`), a sub's or keyed entry's
-    /// argument, or a constructor's argument. Its node is #10655's, and for
-    /// a constructor's argument #10656's.
+    /// A constructor's `auto` argument: a value the source leaves for a
+    /// solve to choose, written in a call an expression makes, whose node is
+    /// #10656's.
     Unknown,
+    /// The solve's node at `/solves`, whose row of the table of member
+    /// kinds is empty: the solve design's (#10610).
+    Solve,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name
