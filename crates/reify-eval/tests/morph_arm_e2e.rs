@@ -623,24 +623,14 @@ structure StructuralMorphBox {
     );
 }
 
-/// `cfg(not(has_gmsh))`: skip-stub (no gmsh adapter → no tet remesh source).
-#[cfg(not(has_gmsh))]
-#[test]
-fn morph_arm_e2e_skipped_without_gmsh() {
-    eprintln!(
-        "skipping morph-arm e2e: has_gmsh cfg not set (stub-mode build); the morph \
-         source requires the gmsh tet remesh path"
-    );
-}
-
 // ══════════════════════════════════════════════════════════════════════════════
 // Task 6643 — Stage A leaf scoping, through the REAL compile + eval pipeline
 // ══════════════════════════════════════════════════════════════════════════════
 //
 // DELIBERATELY NOT `#[cfg(has_gmsh)]`, and referencing no `reify_kernel_gmsh` /
 // `reify_kernel_occt` symbol. Stage A is pure Rust (see
-// `structural_classifier`'s "## Purity"), so this guard must run in EVERY build
-// profile including a stub build with no kernel at all. That is the task-6635
+// `structural_classifier`'s "## Purity"), so this guard needs no kernel at
+// all. That is the task-6635
 // lesson: the Stage-A contract 6635 established was carried only by
 // `cfg(has_gmsh)` e2es, which is why 6635 also had to add an in-crate
 // `reify-mesh-morph` unit test to make the contract enforceable. Staying
