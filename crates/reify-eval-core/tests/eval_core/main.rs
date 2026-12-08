@@ -40,6 +40,7 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod snapshot_function;
 mod snapshots;
 mod store;
 mod store_validity;

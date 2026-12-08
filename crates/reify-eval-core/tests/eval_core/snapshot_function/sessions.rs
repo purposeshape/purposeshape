@@ -1,0 +1,368 @@
+//! A walk (design section 3): every session of a setup followed by 0 to N
+//! offered moves, shortest first, each played on a core of its own and
+//! closed by the probe, every step judged (P1 to P6) and counted, and each
+//! session's moves held against what they showed when its prefix was
+//! walked (P0). The first mismatch ends the walk, so it is one of the
+//! shortest.
+
+use std::collections::BTreeMap;
+
+use reify_eval_core::Builder;
+
+use super::driver::{Driver, Played, Shown};
+use super::family::Family;
+use super::judge::{Fault, Mismatch, judged, replayed};
+use super::meaning::Meaning;
+use super::moves::{Alphabet, Move, Step, in_words};
+use super::reached::{Census, Count, Reached};
+use crate::toy;
+
+/// A family, the alphabet a host's moves are drawn from, the moves every
+/// session starts with, which the alphabet must offer, and the most moves
+/// a session makes after them.
+pub struct Walk {
+    pub family: Family,
+    pub alphabet: Alphabet,
+    pub setup: Vec<Move>,
+    pub longest: usize,
+}
+
+/// Walks `walk` on cores with every toy kind: what it reached, or the
+/// first mismatch.
+pub fn walk(walk: &Walk) -> Result<Reached, Box<Mismatch>> {
+    walk_on(walk, toy::with_every_kind)
+}
+
+/// Walks `walk` on cores with the kinds `kinds` registers.
+pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Mismatch>> {
+    let mut walker = Walker {
+        walk,
+        kinds,
+        meaning: Meaning::default(),
+        reached: Reached::default(),
+        replays: Replays::default(),
+    };
+    sessions(&walk.setup, walk.longest, |moves| walker.session(moves))?;
+    Ok(walker.reached)
+}
+
+/// Every session of `setup` followed by 0 to `longest` moves, shortest
+/// first, each given to `visit`, which plays it and gives back the moves
+/// offered after it.
+pub fn sessions<E>(
+    setup: &[Move],
+    longest: usize,
+    mut visit: impl FnMut(&[Move]) -> Result<Vec<Move>, E>,
+) -> Result<(), E> {
+    let mut of_this_length = vec![setup.to_vec()];
+    for length in 0..=longest {
+        let mut longer = Vec::new();
+        for session in &of_this_length {
+            let offered = visit(session)?;
+            if length < longest {
+                let each = offered.into_iter();
+                longer.extend(each.map(|next| [session.as_slice(), &[next]].concat()));
+            }
+        }
+        of_this_length = longer;
+    }
+    Ok(())
+}
+
+struct Walker<'w> {
+    walk: &'w Walk,
+    kinds: fn() -> Builder,
+    meaning: Meaning,
+    reached: Reached,
+    replays: Replays,
+}
+
+impl Walker<'_> {
+    /// Plays the session of `moves` and closes it: the moves offered after
+    /// it, or the first mismatch.
+    fn session(&mut self, moves: &[Move]) -> Result<Vec<Move>, Box<Mismatch>> {
+        let Walk {
+            family,
+            alphabet,
+            setup,
+            ..
+        } = self.walk;
+        let _printed = PrintedIfPanicking { family, moves };
+        let mut session = Session::new(family, (self.kinds)(), moves.len());
+        let first = self.replays.of_prefix(moves, setup.len());
+        let mut shown = Vec::new();
+        for (at, step) in moves.iter().enumerate() {
+            if at < setup.len() {
+                offered_in_setup(&session.driver, alphabet, *step, at);
+            }
+            let played = session.play(Step::Move(*step), &mut self.meaning, &mut self.reached)?;
+            if let Some(first) = first.and_then(|first| first.get(at)) {
+                replayed(first, &played.shown()).map_err(|fault| session.mismatch(fault))?;
+            }
+            shown.push(played.shown());
+        }
+        let offered = session.driver.offered(alphabet);
+        session.close(&mut self.meaning, &mut self.reached)?;
+        self.reached.add(Count::Sessions, 1);
+        let moved = u64::try_from(moves.len()).expect("a count fits u64");
+        self.reached.add(Count::Moves, moved);
+        self.replays.keep(moves, shown);
+        Ok(offered)
+    }
+}
+
+/// Panics unless `alphabet` offers `step`, the setup's move `at`, where
+/// the setup makes it.
+fn offered_in_setup(driver: &Driver, alphabet: &Alphabet, step: Move, at: usize) {
+    assert!(
+        driver.offered(alphabet).contains(&step),
+        "the setup's move {} is not one the {} alphabet offers there: {step:?}",
+        at + 1,
+        alphabet.name
+    );
+}
+
+/// One session's core and what it has played.
+struct Session<'f> {
+    driver: Driver<'f>,
+    census: Census,
+    steps: Vec<Step>,
+    /// How many of the steps are the session's moves; those after are the
+    /// closing probe's.
+    moves: usize,
+}
+
+impl<'f> Session<'f> {
+    fn new(family: &'f Family, kinds: Builder, moves: usize) -> Self {
+        Self {
+            driver: Driver::new(family, kinds),
+            census: Census::default(),
+            steps: Vec::new(),
+            moves,
+        }
+    }
+
+    fn play(
+        &mut self,
+        step: Step,
+        meaning: &mut Meaning,
+        reached: &mut Reached,
+    ) -> Result<Played, Box<Mismatch>> {
+        let played = self.driver.play(step);
+        self.steps.push(step);
+        judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        self.census.count(&played, &self.driver, meaning, reached);
+        Ok(played)
+    }
+
+    fn mismatch(&self, fault: Fault) -> Box<Mismatch> {
+        let family = self.driver.family();
+        Box::new(Mismatch::new(family, &self.steps, self.moves, fault))
+    }
+
+    /// The closing probe (P6): the core run to rest; on each snapshot the
+    /// host still holds, in the order made, a request for every compared
+    /// path, run to rest; every request ended; the core drained.
+    fn close(&mut self, meaning: &mut Meaning, reached: &mut Reached) -> Result<(), Box<Mismatch>> {
+        self.play(Step::Move(Move::Run), meaning, reached)?;
+        for snapshot in self.driver.held() {
+            self.play(Step::Probe(snapshot), meaning, reached)?;
+            self.play(Step::Move(Move::Run), meaning, reached)?;
+        }
+        for request in self.driver.unended() {
+            self.play(Step::Move(Move::End { request }), meaning, reached)?;
+        }
+        self.play(Step::Drain, meaning, reached)?;
+        Ok(())
+    }
+}
+
+/// What each session walked so far showed at each of its moves, kept while
+/// a longer session can start with it (P0).
+#[derive(Default)]
+struct Replays {
+    shown: BTreeMap<Vec<Move>, Vec<Shown>>,
+    /// The length of the longest session kept.
+    longest: usize,
+}
+
+impl Replays {
+    /// What the session of `moves` less its last move showed, unless
+    /// `moves` is the setup of `setup` moves alone.
+    ///
+    /// # Panics
+    ///
+    /// If that session was not walked: a walk is shortest first.
+    fn of_prefix(&self, moves: &[Move], setup: usize) -> Option<&[Shown]> {
+        let (_, prefix) = moves.split_last().filter(|_| moves.len() > setup)?;
+        let shown = self.shown.get(prefix);
+        Some(shown.expect("a session's prefix was walked before it"))
+    }
+
+    fn keep(&mut self, moves: &[Move], shown: Vec<Shown>) {
+        if moves.len() > self.longest {
+            self.longest = moves.len();
+            let longest = self.longest;
+            self.shown.retain(|kept, _| kept.len() + 1 >= longest);
+        }
+        self.shown.insert(moves.to_vec(), shown);
+    }
+}
+
+/// Prints a session's moves if the thread panics while it is played, so
+/// that a panic of the core, or of a check, names its session.
+struct PrintedIfPanicking<'a> {
+    family: &'a Family,
+    moves: &'a [Move],
+}
+
+impl Drop for PrintedIfPanicking<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let steps: Vec<Step> = self.moves.iter().map(|step| Step::Move(*step)).collect();
+        eprintln!("panicked in a session of {}:", self.family.name);
+        for (at, step) in in_words(self.family, &steps).steps.iter().enumerate() {
+            eprintln!("  {}. {step}", at + 1);
+        }
+    }
+}
+
+mod tests {
+    use std::collections::BTreeSet;
+
+    use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
+
+    use super::{Walk, sessions, walk_on};
+    use crate::sequences::seen::Seen;
+    use crate::snapshot_function::driver::Driver;
+    use crate::snapshot_function::families::two_cells_one_reading_the_other;
+    use crate::snapshot_function::family::{DemandId, EditId, SnapshotNo};
+    use crate::snapshot_function::judge::{Check, Fault};
+    use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
+    use crate::toy;
+
+    #[test]
+    fn the_sessions_of_a_length_are_every_sequence_of_that_many_offered_moves_shortest_first() {
+        let (setup, offered) = ([Move::Run], [Move::Turn, Move::Wait]);
+        let mut walked = Vec::new();
+        let visit = |moves: &[Move]| {
+            walked.push(moves.to_vec());
+            Ok::<_, ()>(offered.to_vec())
+        };
+        sessions(&setup, 3, visit).expect("the visit never fails");
+        assert_eq!(walked.len(), 1 + 2 + 4 + 8);
+        let lengths: Vec<_> = walked.iter().map(Vec::len).collect();
+        assert!(lengths.is_sorted(), "{lengths:?}");
+        assert!(walked.iter().all(|session| session[..1] == setup));
+        let of_three: BTreeSet<_> = walked.iter().filter(|session| session.len() == 4).collect();
+        assert_eq!(of_three.len(), 8);
+    }
+
+    #[test]
+    fn a_session_of_offered_moves_is_among_those_a_walk_enumerates() {
+        let family = two_cells_one_reading_the_other();
+        let alphabet = Alphabet::chain(&family);
+        let [x, y] = [DemandId(0), DemandId(1)];
+        let named = [
+            Move::Open {
+                on: On::Held(SnapshotNo(0)),
+                demand: x,
+                budget: None,
+            },
+            Move::Open {
+                on: On::Edited {
+                    from: SnapshotNo(0),
+                    edit: EditId(0),
+                },
+                demand: y,
+                budget: None,
+            },
+            Move::End {
+                request: RequestNo(0),
+            },
+        ];
+        let mut found = false;
+        let visit = |moves: &[Move]| {
+            found |= moves == named;
+            let mut driver = Driver::new(&family, toy::with_every_kind());
+            for step in moves {
+                driver.play(Step::Move(*step));
+            }
+            Ok::<_, ()>(driver.offered(&alphabet))
+        };
+        sessions(&[], named.len(), visit).expect("the visit never fails");
+        assert!(found);
+    }
+
+    /// The toy cell, answering one more than the sum of its terms.
+    struct OneMoreCell;
+
+    impl Kind for OneMoreCell {
+        type Out = i64;
+        const ID: KindId = toy::Cell::ID;
+        const VERSION: u32 = toy::Cell::VERSION;
+
+        async fn run(cx: &Cx) -> Produced<i64> {
+            match <toy::Cell as Kind>::run(cx).await {
+                Produced::Outcome(Outcome::Value(sum)) => Produced::Outcome(Outcome::of(*sum + 1)),
+                other => other,
+            }
+        }
+    }
+
+    fn with_one_more_cell() -> Builder {
+        toy::with_every_kind_but(toy::Cell::ID, Builder::kind::<OneMoreCell>)
+    }
+
+    #[test]
+    fn a_cell_one_more_than_its_sum_fails_the_closing_probe_of_a_session_of_no_move() {
+        let family = two_cells_one_reading_the_other();
+        let walk = Walk {
+            alphabet: Alphabet::chain(&family),
+            family,
+            setup: Vec::new(),
+            longest: 2,
+        };
+        let mismatch = walk_on(&walk, with_one_more_cell).expect_err("the cell is caught");
+        println!("{mismatch}");
+        let expected = Fault::Answer {
+            request: RequestNo(0),
+            on: SnapshotNo(0),
+            path: String::from("top/x"),
+            told: Seen::Int(2),
+            meaning: Seen::Int(1),
+        };
+        assert_eq!(mismatch.check(), Check::RightAnswers);
+        assert_eq!(*mismatch.fault(), expected);
+        assert_eq!(mismatch.at(), 3, "run to rest, open, run to rest: {mismatch}");
+    }
+
+    #[test]
+    fn a_cell_one_more_than_its_sum_fails_at_the_move_that_tells_it() {
+        let family = two_cells_one_reading_the_other();
+        let y = Move::Open {
+            on: On::Held(SnapshotNo(0)),
+            demand: DemandId(1),
+            budget: None,
+        };
+        let walk = Walk {
+            alphabet: Alphabet::chain(&family),
+            family,
+            setup: vec![y, Move::Run],
+            longest: 1,
+        };
+        let mismatch = walk_on(&walk, with_one_more_cell).expect_err("the cell is caught");
+        println!("{mismatch}");
+        let expected = Fault::Answer {
+            request: RequestNo(0),
+            on: SnapshotNo(0),
+            path: String::from("top/y"),
+            told: Seen::Int(13),
+            meaning: Seen::Int(11),
+        };
+        assert_eq!(*mismatch.fault(), expected);
+        assert_eq!(mismatch.at(), 2, "{mismatch}");
+    }
+}
