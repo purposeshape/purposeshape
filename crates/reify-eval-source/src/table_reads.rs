@@ -22,13 +22,15 @@ pub struct TableReads {
     pub constraints: Vec<Readable>,
     /// Per instance the table writes, a single sub or a keyed collection's
     /// entry, in table order, into branches: what it is given and what is
-    /// written in its braces can read. Empty for a braces table.
-    pub written: Vec<WrittenReads>,
+    /// written in its braces can read. Empty for a braces table. Boxed, as
+    /// `making` is, so a member table held inline in an enum's variant stays
+    /// small.
+    pub written: Box<[WrittenReads]>,
     /// What the units of the table's own text that may make instances (rule
     /// B, design 15.1) can read: its members', the arguments it writes and
     /// the members of the braces it writes, a verdict's units left out,
     /// since a verdict is counted as itself. Empty for a braces table.
-    pub making: Readable,
+    pub making: Box<Readable>,
     /// What anything inside an instance of the table can read: its
     /// constraints, the constraints of the instances below it, and those of
     /// any instance a unit of its own text may make.

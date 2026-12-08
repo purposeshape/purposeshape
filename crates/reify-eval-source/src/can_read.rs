@@ -768,8 +768,8 @@ impl<'d> Pass<'d> {
         let (constraints, inside) = self.table_read(frame, &definition.members);
         let own = TableReads {
             constraints,
-            written: self.written(definition),
-            making: self.making(definition),
+            written: self.written(definition).into(),
+            making: Box::new(self.making(definition)),
             inside,
             unlisted: unlisted(frame, &definition.members),
         };
