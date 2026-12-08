@@ -10,7 +10,7 @@
 //! which a test may also call directly.
 //!
 //! [`assert_all_error_taxonomy`] pins the all-error taxonomy of a kernel that
-//! refuses every operation; no macro arm instantiates it today.
+//! refuses every operation.
 
 // Used by the public `assert_*` helper fns below. The exported macros
 // (`assert_kernel_contract!` and its helpers) use
@@ -36,8 +36,8 @@ use reify_ir::{
 ///   of mixing in `SurfaceArea`, so this is exercised for any kernel that
 ///   supports at least one query kind, independent of whether it has
 ///   wired up `SurfaceArea`. `Err(_)` is only tolerated when `probe` is
-///   itself invalid (e.g. the STUB arm's dangling probe, where every
-///   query errors).
+///   itself invalid (e.g. a dangling probe on an all-error kernel, where
+///   every query errors).
 /// - `query_many` on a 1-element input is `Debug`-equal to the
 ///   corresponding single `query` call (both `Err` with the same debug
 ///   representation, or both `Ok` with the same single value). Debug
@@ -75,8 +75,8 @@ pub fn assert_query_many_length_invariant<K: GeometryKernel + ?Sized>(
         Ok(v) if v.len() == two.len() => {}
         // Only tolerated when the probe itself is invalid: callers always
         // pass a probe the kernel considers canonical for its mode (a
-        // dangling id for the STUB arm, a freshly-executed handle for the
-        // REAL arm), so unconditionally accepting `Err(_)` here would let
+        // dangling id for an all-error kernel, a freshly-executed handle for
+        // the REAL arm), so unconditionally accepting `Err(_)` here would let
         // a kernel that unexpectedly errors on a valid batch pass this
         // check unexercised.
         Err(_) if !probe_queries_succeed => {}
@@ -166,10 +166,10 @@ pub fn assert_extract_determinism<K: GeometryKernel + ?Sized>(kernel: &mut K, ha
 /// a kernel whose topology extraction is broken or unimplemented (two
 /// calls returning the *same* `Err` are still "idempotent"), so a real
 /// kernel's instantiation additionally needs proof that extraction
-/// actually works on a valid handle. The STUB arm has no equivalent
-/// call: a stub kernel's `extract_*` is expected to always error (see
+/// actually works on a valid handle. An all-error kernel gets no
+/// equivalent call: its `extract_*` is expected to always error (see
 /// [`assert_all_error_taxonomy`]), so asserting `Ok(_)` there would fail
-/// every conforming stub.
+/// every conforming one.
 ///
 /// Panics naming the offending method if it returns `Err` for `handle`.
 pub fn assert_extract_succeeds<K: GeometryKernel + ?Sized>(kernel: &mut K, handle: GeometryHandleId) {
@@ -259,6 +259,7 @@ pub fn assert_dangling_handle_is_err<K: GeometryKernel + ?Sized>(
 ///
 /// Panics naming the offending method on a wrong variant or (for the
 /// `substr`-checked methods) a message missing `substr`.
+// G-allow: kept for the unsupported mode of assert_kernel_contract! (δ₁ #8959 / δ₂ #8960)
 pub fn assert_all_error_taxonomy<K: GeometryKernel + ?Sized>(kernel: &mut K, substr: &str) {
     let ops = [
         GeometryOp::Union {
@@ -357,7 +358,7 @@ pub fn assert_all_error_taxonomy<K: GeometryKernel + ?Sized>(kernel: &mut K, sub
 /// Only these two mappings are asserted (not `export`/`tessellate`
 /// variants): θ cannot depend on a kernel crate to observe real OCCT, so
 /// pinning unverified variants here risks red-ing ι's real instantiation.
-/// See [`assert_all_error_taxonomy`] for the STUB-arm counterpart.
+/// See [`assert_all_error_taxonomy`] for the all-error counterpart.
 ///
 /// Panics with the observed variant on mismatch.
 pub fn assert_dangling_reference_taxonomy<K: GeometryKernel + ?Sized>(

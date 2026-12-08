@@ -47,8 +47,8 @@
 #   3. OCCT LIB-ONLY MISSING: headers present, libs absent => non-zero, output
 #      names libTKernel.so and the offending lib dir.
 #   4. OCCT INCLUDE-ONLY MISSING: libs present, headers absent => non-zero,
-#      output names Standard_Failure.hxx and the offending include dir. This is
-#      the mixed case that silently produces a stub build.
+#      output names Standard_Failure.hxx and the offending include dir. The
+#      build fails on this mixed case too; the guard names it first.
 #   6. OCCT SONAME pin — ACCEPTED + RECORDING (a Debian-shaped chain carrying
 #      the first OCCT_ACCEPTED_SONAMES value => exit 0, and the guard prints
 #      the version and both dirs); PATCH-SHAPED (`-> ....<accepted>.1`, a
@@ -1007,8 +1007,8 @@ assert "guard output NAMES libTKernel.so and the offending lib dir" \
 
 # ---------------------------------------------------------------------------
 # 4. INCLUDE-ONLY MISSING — libs resolve, headers do not.
-#    require() fails when EITHER half is unresolved, so this mixed case
-#    is a silent stub build today.
+#    require() fails the build when EITHER half is unresolved; the guard
+#    names the missing half before any compile starts.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- 4: include-only missing => red gate naming Standard_Failure.hxx ---"

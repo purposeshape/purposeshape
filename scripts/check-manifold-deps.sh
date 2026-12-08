@@ -240,12 +240,9 @@ esac
 
 # ---------- native-dep presence arms (tasks #6343, #6493, #8634) ----------
 #
-# See arm 3 in the file header for why absence must be fatal HERE: nothing
-# downstream can observe it. Note these gate the VERIFY PIPELINE, not
-# `cargo build` — dep-free stub builds stay sanctioned, and each kernel carries
-# real `cfg(not(has_<dep>))` stub modules for them (reify-kernel-occt's
-# src/stubs.rs has a `#[cfg(all(test, not(has_occt)))] mod tests` contract
-# suite).
+# See THE FAIL-CLOSED RULE in the file header: the build fails closed on an
+# absent dep anyway, so these arms are the fast first failure in front of it,
+# plus the checks the build does not make.
 #
 # Every helper takes a table ROW key (occt, gmsh, openvdb) and reads that
 # row's declarations through indirect expansion of its ${ROW^^}_<COLUMN>
@@ -364,9 +361,9 @@ dep_override() {
 # The build's resolution core in reify_build_utils applies the same rule to
 # the same row, with ONE deliberate, one-directional divergence: an override
 # must still CONTAIN the sentinel here, whereas the build takes an override
-# on trust. A guard's job is to reject every configuration that yields a stub
-# or an unverified link, so being a strict superset of the build's
-# silent-failure modes is correct — and it is what makes these arms
+# on trust. A guard's job is to reject every configuration that yields a
+# cryptic downstream failure or an unverified link, so being a strict superset
+# of the build's failure modes is correct — and it is what makes these arms
 # hermetically testable through the same env vars the build honours. The
 # strictness never rejects a real install: anything shipping the headers also
 # ships the unversioned dev symlink.
@@ -619,7 +616,7 @@ occt_arm() {
         err "manifold-deps guard: could not determine the OCCT SONAME from $soname_path"
         err "                     (first-level symlink target: '${soname_target:-<not a symlink>}';"
         err "                      expected $soname_prefix<version>)."
-        err "This is NOT a cosmetic gap. find() reports the dir as resolved — it only tests"
+        err "This is NOT a cosmetic gap. require() reports the dir as resolved — it only tests"
         err " existence — so has_occt IS set, and crates/reify-kernel-occt/build.rs falls"
         err " back to a HARD-CODED version for its dylib:+verbatim=libTK*.so.<ver> link"
         err " directives behind nothing but a cargo:warning. The build would link a version"

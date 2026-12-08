@@ -11,8 +11,8 @@
 //!
 //! `docs/prds/v0_2/multi-kernel.md` "Sketch of approach" and "Resolved
 //! design decisions": OpenVDB routes voxel-grid Boolean operations through
-//! an OpenVDB-native kernel. Voxel→Mesh surfacing (level-set → marching
-//! cubes) and the imported-field-source ingestion path are v0.2 follow-ups.
+//! an OpenVDB-native kernel. Later leaves added voxel→mesh surfacing and
+//! imported-field ingestion (see below).
 //!
 //! # The kernel
 //!

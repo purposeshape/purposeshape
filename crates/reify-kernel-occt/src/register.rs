@@ -173,30 +173,17 @@ pub fn occt_capability_descriptor() -> CapabilityDescriptor {
 /// `gui/src-tauri/src/kernel_status.rs` "register only when available"
 /// pattern this submit mirrors).
 ///
-/// # Always-defined (regardless of `cfg(has_occt)`)
-///
-/// Unconditionally compiled (rather than `#[cfg(has_occt)]`) so that
-/// `tests/inventory_registration.rs` can reference `register::occt_factory`
-/// outside any cfg gate: `cfg(has_occt)` is set only when building the OCCT
-/// crate itself, not when compiling the integration-test binary. (Manifold, by
-/// contrast, twin-gates both `manifold_factory` and its `inventory::submit!`
-/// under `#[cfg(feature = "stub_register")]`.)
-///
-/// The body references `crate::OcctKernelHandle::spawn()`, which exists only
-/// under `cfg(has_occt)`. build.rs fails closed without OCCT (kernel-interface
-/// PRD R5), so that cfg is always set for this crate and the handle is always
-/// the real one.
+/// Unconditionally compiled. Its body names `crate::OcctKernelHandle`, which
+/// is gated on `cfg(has_occt)`; build.rs fails closed without OCCT
+/// (kernel-interface PRD R5), so that cfg is always set and the handle is the
+/// real one. β₂ #8936 and β₃ #8957 sweep the gate.
 pub fn occt_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::OcctKernelHandle::spawn())
 }
 
-// `cfg(has_occt)` is the deliberate gate, mirroring the existing
-// `gui/src-tauri/src/kernel_status.rs:48-57` "register only when available"
-// pattern. When OCCT C++ libs are absent, the submit doesn't fire — the
-// `reify_eval::collect_registry()` set is left empty and the engine surfaces
-// "no geometry kernel registered" cleanly via the existing error paths,
-// strictly preferable to a non-functional stub registration that would
-// error on every operation while still appearing in the registry.
+// `cfg(has_occt)` is always set since kernel-interface β₁ #8935 (build.rs
+// fails closed without OCCT), so this submit always fires; β₂ #8936 and
+// β₃ #8957 sweep the gate.
 #[cfg(has_occt)]
 inventory::submit! {
     KernelRegistration {
