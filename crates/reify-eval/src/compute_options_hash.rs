@@ -2,16 +2,61 @@
 //! execution-profile fields removed.
 
 use reify_core::ContentHash;
-use reify_ir::Value;
+use reify_ir::{StructureInstanceData, Value};
 
-/// The content hash `arg` contributes to a persistent cache key.
-pub(crate) fn cacheable_arg_hash(arg: &Value) -> ContentHash {
-    arg.content_hash()
+use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, ElasticOptions};
+
+/// Per options structure, the fields that change how a solve runs but not what
+/// it computes. Every other field is hashed, so a new field re-keys the cache
+/// with no edit here. `deterministic` is deliberately absent: PRD
+/// `docs/prds/v0_6/elastic-static-solver-performance.md` C9 / Q-H.
+const EXECUTION_PROFILE_FIELDS: &[(&str, &[&str])] = &[(
+    <ElasticOptions as DecodeStdlibInput>::STRUCTURE,
+    &["threads"],
+)];
+
+/// `arg` as an options structure with a table row, paired with that row's
+/// ignored fields.
+fn options_structure(arg: &Value) -> Option<(&StructureInstanceData, &'static [&'static str])> {
+    let Value::StructureInstance(data) = arg else {
+        return None;
+    };
+    EXECUTION_PROFILE_FIELDS
+        .iter()
+        .find(|(structure, _)| *structure == data.type_name)
+        .map(|(_, fields)| (&**data, *fields))
 }
 
-/// The `ComputeNodeData::options_hash` of a call with these evaluated args.
-pub(crate) fn options_hash(_arg_values: &[Value]) -> ContentHash {
-    crate::NO_OPTIONS
+/// The content hash `arg` contributes to a persistent cache key: an options
+/// structure's hash without its execution-profile fields, any other value's
+/// own content hash.
+pub(crate) fn cacheable_arg_hash(arg: &Value) -> ContentHash {
+    let Some((data, ignored)) = options_structure(arg) else {
+        return arg.content_hash();
+    };
+    let mut reduced = data.clone();
+    for field in ignored {
+        reduced.fields.remove(&(*field).to_string());
+    }
+    ContentHash::of_str(&format!("{}/cacheable", data.type_name))
+        .combine(Value::StructureInstance(Box::new(reduced)).content_hash())
+}
+
+/// The `ComputeNodeData::options_hash` of a call with these evaluated args:
+/// [`NO_OPTIONS`](crate::NO_OPTIONS) when no arg is an options structure.
+/// Only top-level args are read, since every persistable target takes its
+/// options as a direct arg.
+pub(crate) fn options_hash(arg_values: &[Value]) -> ContentHash {
+    let options: Vec<ContentHash> = arg_values
+        .iter()
+        .filter(|arg| options_structure(arg).is_some())
+        .map(cacheable_arg_hash)
+        .collect();
+    if options.is_empty() {
+        crate::NO_OPTIONS
+    } else {
+        ContentHash::combine_all(options)
+    }
 }
 
 #[cfg(test)]
@@ -43,7 +88,11 @@ mod tests {
             "ElasticOptions(shell_threshold: 0.3)",
         ] {
             let changed = stdlib_instance(ctor);
-            assert_ne!(changed, default_options(), "{ctor} must differ from ElasticOptions()");
+            assert_ne!(
+                changed,
+                default_options(),
+                "{ctor} must differ from ElasticOptions()"
+            );
             assert_ne!(cacheable_arg_hash(&changed), base, "{ctor}");
         }
     }
@@ -80,7 +129,11 @@ mod tests {
             Value::from_real_scalar(1000.0, DimensionVector::FORCE),
             stdlib_default_instance("BucklingOptions"),
         ] {
-            assert_eq!(cacheable_arg_hash(&value), value.content_hash(), "{value:?}");
+            assert_eq!(
+                cacheable_arg_hash(&value),
+                value.content_hash(),
+                "{value:?}"
+            );
         }
     }
 
