@@ -82,18 +82,33 @@ pub(crate) async fn hold<T: Value>(cx: &Cx, kind: KindId) -> Result<(), Produced
         let k = step_map::guard_index(guard)
             .or_else(|| step_map::braces_guard_index(guard))
             .expect("a member's guards are bound as guard steps");
-        let at = Ref::binding(DECLARER).step(guard.clone());
-        let class = match reading(&at, k, read(cx, &at).await) {
-            GuardReading::Holds => continue,
-            GuardReading::DoesNotHold => return Err(core_seam::absent()),
-            GuardReading::Failed => return Err(core_seam::blocked_by(at)),
-            GuardReading::Undetermined(class) => class,
-        };
-        let undetermined = PresenceUndetermined {
-            undefined_at: at,
-            class,
-        };
-        return Err(core_seam::presence_undetermined(kind, &undetermined));
+        hold_at(cx, kind, Ref::binding(DECLARER).step(guard.clone()), k).await?;
     }
     Ok(())
+}
+
+/// Whether the member whose kind is `kind` is present under the one guard,
+/// the guard `k`, whose cell is at `at`, by the rule [`hold`] follows for
+/// each of its guards. `Err` is what the body answers instead.
+///
+/// # Panics
+///
+/// As [`reading`] says.
+pub(crate) async fn hold_at<T: Value>(
+    cx: &Cx,
+    kind: KindId,
+    at: Ref,
+    k: u64,
+) -> Result<(), Produced<T>> {
+    let class = match reading(&at, k, read(cx, &at).await) {
+        GuardReading::Holds => return Ok(()),
+        GuardReading::DoesNotHold => return Err(core_seam::absent()),
+        GuardReading::Failed => return Err(core_seam::blocked_by(at)),
+        GuardReading::Undetermined(class) => class,
+    };
+    let undetermined = PresenceUndetermined {
+        undefined_at: at,
+        class,
+    };
+    Err(core_seam::presence_undetermined(kind, &undetermined))
 }

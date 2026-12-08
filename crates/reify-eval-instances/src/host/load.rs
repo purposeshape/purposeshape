@@ -87,6 +87,15 @@ pub(crate) fn inputs(
     inputs
 }
 
+/// `inputs`, with each input of `extra` set beside them. Panics if a key
+/// of `extra` is one `inputs` already sets.
+pub(crate) fn with_extra(mut inputs: Inputs, extra: &Inputs) -> Inputs {
+    for (key, input) in extra {
+        insert_once(&mut inputs, key.clone(), input.clone());
+    }
+    inputs
+}
+
 /// Sets `key` to `input` in `inputs`. Panics if `key` is already set: a
 /// program's inputs set each key once, so no input overwrites another.
 fn insert_once(inputs: &mut Inputs, key: InputKey, input: Input) {

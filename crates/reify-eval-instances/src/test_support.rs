@@ -10,7 +10,7 @@ use reify_eval_core::{Kind, Step};
 use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
-use crate::written_arguments::WrittenArguments;
+use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
 
 /// The definition list of `source`, compiled as an entry file.
@@ -45,6 +45,14 @@ pub(crate) fn member_of<'d>(
         .unwrap_or_else(|| panic!("{definition} declares {member}"))
 }
 
+/// The sub `sub`, as what arguments are written for.
+pub(crate) fn written_for(sub: &str) -> WrittenFor {
+    WrittenFor {
+        member: PathName::new(sub).expect("an identifier"),
+        key: None,
+    }
+}
+
 /// What the sub `sub` of the entry definition `definition` writes for its
 /// instance, as the instance is given it: its arguments, and its braces
 /// where it is written with them.
@@ -60,7 +68,7 @@ pub(crate) fn written_by(
         table,
     });
     (
-        WrittenArguments::new(writer, member.arguments.clone()),
+        WrittenArguments::new(writer, written_for(sub), member.arguments.clone()),
         braces,
     )
 }
@@ -81,7 +89,7 @@ pub(crate) fn arguments_changed(
         .find(|argument| argument.parameter.as_str() == parameter)
         .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
     change(argument);
-    WrittenArguments::new(in_entry(definition), arguments)
+    WrittenArguments::new(in_entry(definition), written_for(sub), arguments)
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

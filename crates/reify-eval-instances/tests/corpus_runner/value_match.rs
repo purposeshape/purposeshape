@@ -79,7 +79,7 @@ fn number_missed(magnitude: f64, unit: Option<&str>, answered: &Value) -> Option
 }
 
 /// The SI factor and dimension of `name` or `name^power`.
-fn in_si(unit: &str) -> Option<(f64, DimensionVector)> {
+pub fn in_si(unit: &str) -> Option<(f64, DimensionVector)> {
     let (name, power) = match unit.split_once('^') {
         Some((name, power)) => (name, power.parse::<i8>().ok()?),
         None => (unit, 1),

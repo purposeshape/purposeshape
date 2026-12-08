@@ -9,8 +9,14 @@
 //! declares a block over a range or a list of values with the forall-values
 //! kind instead); and a count constraint, to the cell kind, since it gives
 //! its collection's count cell.
-//! Every other row is empty, the geometry and `solves` rows included, and a
-//! member whose row is empty answers `no-kind-supplied`.
+//! Every other row is empty, the geometry rows included, and a member whose
+//! row is empty answers `no-kind-supplied`.
+//!
+//! The `solves` row is apart from the rows keyed by `MemberKind`, since
+//! `solves` is no member: it is the kind of every instance's `/solves`, the
+//! solve its unknowns read their decisions from. It is empty in `built()`,
+//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
+//! tests, `with_test_solver` fills it with the test solver of decision D8.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
@@ -21,6 +27,7 @@ use crate::kind_ids;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberKinds {
     rows: Vec<(MemberKind, KindId)>,
+    solves: Option<KindId>,
 }
 
 impl MemberKinds {
@@ -36,13 +43,17 @@ impl MemberKinds {
                 (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
                 (MemberKind::CountConstraint, kind_ids::CELL),
             ],
+            solves: None,
         }
     }
 
     /// No row filled: no member is evaluated.
     // G-allow: the table's other public value beside built(), with no row filled; the corpus runner loads it to show the table is an input
     pub fn empty() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            solves: None,
+        }
     }
 
     /// This table with the row of `member` filled by `kind`, in place of
@@ -54,6 +65,15 @@ impl MemberKinds {
         self
     }
 
+    /// This table with its `solves` row filled by the test solver of
+    /// decision D8.
+    // G-allow: the corpus runner loads its entries with the test solver (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn with_test_solver(mut self) -> Self {
+        self.solves = Some(kind_ids::TEST_SOLVE);
+        self
+    }
+
     /// The kind that evaluates a member of kind `member`; none where its
     /// row is empty.
     pub(crate) fn recipe(&self, member: MemberKind) -> Option<KindId> {
@@ -61,6 +81,11 @@ impl MemberKinds {
             .iter()
             .find(|(kind, _)| *kind == member)
             .map(|(_, recipe)| *recipe)
+    }
+
+    /// The kind of every instance's solve; none where its row is empty.
+    pub(crate) fn solves(&self) -> Option<KindId> {
+        self.solves
     }
 
     pub(crate) fn content(&self) -> Hash128 {

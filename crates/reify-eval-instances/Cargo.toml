@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "The instance node kinds of the new evaluation core, and the corpus they are built under (docs/prds/instances-on-the-core.md)"
 
+[features]
+# Compiles src/test_solver, the solver of decision D8, for the corpus runner
+# (an integration binary). Activated only by this crate's own
+# [dev-dependencies] self-pull below, so it never reaches a downstream crate
+# or a production build.
+test-solver = []
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-eval-core.workspace = true
@@ -22,3 +29,6 @@ tree-sitter.workspace = true
 tree-sitter-reify.workspace = true
 reify-test-support.workspace = true
 reify-ast.workspace = true
+# Self-pull with the test-solver feature so the corpus runner can load its
+# entries with the test solver registered.
+reify-eval-instances = { path = ".", features = ["test-solver"] }

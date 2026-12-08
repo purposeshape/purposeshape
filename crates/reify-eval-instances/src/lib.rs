@@ -2,6 +2,7 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+mod argument_unknowns;
 mod arguments_verdict;
 mod as_value;
 mod cause;
@@ -9,8 +10,10 @@ mod cell;
 mod cell_result;
 mod collection;
 mod constraint;
+mod constraint_form;
 mod content;
 mod core_seam;
+mod decision;
 mod declarations;
 mod definition_table;
 mod elements;
@@ -37,9 +40,12 @@ mod structure_value;
 mod summary;
 mod summary_result;
 mod table_site;
+#[cfg(any(test, feature = "test-solver"))]
+mod test_solver;
 #[cfg(test)]
 mod test_support;
 mod unit_key;
+mod unknown;
 mod unsupplied;
 mod verdict;
 mod written_arguments;
@@ -55,3 +61,5 @@ pub use host::{
 };
 pub use member_kinds::MemberKinds;
 pub use structure_value::DECIDED_VALUES_FIELD;
+#[cfg(any(test, feature = "test-solver"))]
+pub use test_solver::{CandidatesRefusal, TestCandidates};

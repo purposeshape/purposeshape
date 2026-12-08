@@ -27,6 +27,8 @@ pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
 use crate::member_kinds::MemberKinds;
+#[cfg(any(test, feature = "test-solver"))]
+use crate::test_solver::TestCandidates;
 use core_calls::OnCore;
 
 pub struct Host {
@@ -39,6 +41,9 @@ pub struct Loaded {
     snapshot: Snapshot,
     /// What `snapshot` was made of, which an edit of it is compared with.
     inputs: load::Inputs,
+    /// The inputs it was loaded with beside its program's, which an edit
+    /// keeps: the test solver's candidates, where it was loaded with them.
+    extra: load::Inputs,
 }
 
 /// The limits a program is loaded under. By default nothing is bounded.
@@ -70,6 +75,16 @@ impl Host {
         }
     }
 
+    /// A host whose core also evaluates the test solver of decision D8,
+    /// which a table of member kinds filled `with_test_solver` names.
+    // G-allow: the corpus runner loads its entries on it (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn with_test_solver() -> Self {
+        Self {
+            on_core: OnCore::with_test_solver(),
+        }
+    }
+
     /// The program of `definitions`, its members evaluated by
     /// `member_kinds`, with an instance at each of `roots` it defines,
     /// under the limits of `settings`.
@@ -81,10 +96,50 @@ impl Host {
         roots: &[DefinitionName],
         settings: &Settings,
     ) -> Loaded {
-        let inputs = load::inputs(definitions, member_kinds, roots, settings);
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            load::Inputs::new(),
+        )
+    }
+
+    /// The program `load` loads, with `candidates` for the test solver
+    /// to try.
+    // G-allow: the corpus runner loads its entries with their candidates (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn load_solving(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        candidates: &TestCandidates,
+    ) -> Loaded {
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            load::Inputs::from([candidates.input()]),
+        )
+    }
+
+    fn loaded(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        extra: load::Inputs,
+    ) -> Loaded {
+        let program = load::inputs(definitions, member_kinds, roots, settings);
+        let inputs = load::with_extra(program, &extra);
         Loaded {
             snapshot: self.on_core.snapshot(inputs.clone().into_iter().collect()),
             inputs,
+            extra,
         }
     }
 
@@ -120,8 +175,9 @@ impl Host {
 
 impl Loaded {
     /// The program of `definitions`, loaded as a new snapshot made from
-    /// this one, changing only the inputs that differ. It belongs to the
-    /// host this one belongs to, and this one is unchanged.
+    /// this one, changing only the inputs that differ, and keeping the
+    /// inputs this one was loaded with beside its program's. It belongs to
+    /// the host this one belongs to, and this one is unchanged.
     // G-allow: the host's interface; its production caller is the session layer (#10551), and the corpus runner exercises it until then
     pub fn edit(
         &self,
@@ -130,10 +186,12 @@ impl Loaded {
         roots: &[DefinitionName],
         settings: &Settings,
     ) -> Loaded {
-        let inputs = load::inputs(definitions, member_kinds, roots, settings);
+        let program = load::inputs(definitions, member_kinds, roots, settings);
+        let inputs = load::with_extra(program, &self.extra);
         Loaded {
             snapshot: core_calls::edit(&self.snapshot, load::changes(&self.inputs, &inputs)),
             inputs,
+            extra: self.extra.clone(),
         }
     }
 }

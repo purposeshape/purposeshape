@@ -12,7 +12,10 @@ built = [
     "open",
     "paths",
     "roots",
+    "solve-forced",
+    "solve-infeasible",
     "summary",
     "two-files",
+    "unknown",
     "value",
 ]

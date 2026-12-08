@@ -31,7 +31,7 @@ impl BodyRuns {
     /// # Panics
     ///
     /// If `kind` is not a kind this crate registers.
-    // G-allow: a measurement of the host's core; read by scenario_s1, and by μ₁ (#10655)
+    // G-allow: a measurement of the host's core; read by scenario_s1, scenario_h6 and tests/instance_cost
     pub fn of_kind(&self, kind: &str) -> u64 {
         self.runs.of_kind(kind)
     }

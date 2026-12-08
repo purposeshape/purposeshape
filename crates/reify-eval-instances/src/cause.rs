@@ -10,7 +10,8 @@
 //! instance made by an expression whose argument had no value is of the
 //! class its maker read that argument as (PRD 5.4, "A cause across a
 //! constructor call"), and so is a read of such a parameter back out of the
-//! value the reading's cell made (D10(h)).
+//! value the reading's cell made (D10(h)). An unknown the solve decided no
+//! value for is other.
 
 use reify_eval_core::Ref;
 
@@ -46,6 +47,8 @@ pub(crate) enum Cause {
     OperationHadNoValue,
     /// The argument an instance was made with had no value.
     ArgumentHadNoValue,
+    /// The solve decided no value for the unknown.
+    SolveFoundNothing,
     Read(Vec<Ref>),
 }
 
@@ -93,6 +96,14 @@ impl Undefined {
         Self {
             cause: Cause::ArgumentHadNoValue,
             class,
+        }
+    }
+
+    /// The solve decided no value for the unknown (D13 item 12): other.
+    pub(crate) fn solve_found_nothing() -> Self {
+        Self {
+            cause: Cause::SolveFoundNothing,
+            class: Class::Other,
         }
     }
 
@@ -144,6 +155,7 @@ mod tests {
         assert_eq!(Undefined::no_value_given(false).class(), Class::Other);
         assert_eq!(Undefined::literal().class(), Class::Partial);
         assert_eq!(Undefined::operation().class(), Class::Other);
+        assert_eq!(Undefined::solve_found_nothing().class(), Class::Other);
         for class in [Class::Partial, Class::Other] {
             assert_eq!(Undefined::argument(class).class(), class);
         }

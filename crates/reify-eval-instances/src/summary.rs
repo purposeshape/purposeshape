@@ -41,7 +41,7 @@ pub(crate) struct SummaryKind;
 impl Kind for SummaryKind {
     type Out = SummaryResult;
     const ID: KindId = kind_ids::SUMMARY;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 
     async fn run(cx: &Cx) -> Produced<SummaryResult> {
         let reads = match core_seam::need::<SummaryReads, _>(cx, &Ref::binding(READS)).await {

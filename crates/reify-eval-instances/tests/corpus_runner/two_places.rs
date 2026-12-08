@@ -12,16 +12,30 @@
 //! paths name is held; a declared root they do not name is loaded and not
 //! held.
 //!
-//! An entry is eligible when it has a path under a declared root, no
-//! compile-error row and no `[settings]`, and each held root is a
-//! definition of the entry module whose evaluated cells all have a unit: a
-//! cell with none reads the root marker, which a sub has not. A cell is
+//! An entry is loaded as evaluate_step loads it, on the test solver with
+//! its `[candidates]`; a solve asks its candidates by content, not by
+//! path, so the second place needs none of its own. An entry is eligible
+//! when it has a path under a declared root, no compile-error row and no
+//! `[settings]`, and each held root is a definition of the entry module
+//! whose evaluated cells all have a unit, or are unknowns: a cell with
+//! neither reads the root marker, which a sub has not, while an unknown
+//! reads its decision under its owner's `solves`. A cell is
 //! evaluated wherever it is written, under a guard or in a then-branch,
 //! except at or below an else branch or a match arm, which answers
 //! no-kind-supplied (θ₂, #10648). A path is counted unless it is the root
-//! itself, whose node is asked once beforehand with the holder's
-//! machinery, or its root answer is `cycle`, `limit` or `blocked`. An
-//! excluded path's answers are compared alone.
+//! itself, or its root answer is `cycle`, `limit` or `blocked`. An
+//! excluded path's answers are compared alone. The root's node and its
+//! `problem` are asked once beforehand with the holder's machinery: each
+//! reads what the root was declared with, and a root is given no
+//! arguments or braces.
+//!
+//! A solve's own body run is not counted. A solve opens views, and its
+//! result is found again only where the record of what its trials rested
+//! on holds (contract 6). That record pins the declaration of each
+//! declarer its trials walk through: its instance's, and the writer's
+//! above where a braces constraint reads the writer's scope. Where one of
+//! them is the root, it differs at the second place, and the solve runs
+//! again there. Everything its trials read is counted all the same.
 //!
 //! A ring's nodes are answered `cycle` by no body, so they have no stored
 //! result to reuse, and each cell of a ring runs its body once at every new
@@ -40,10 +54,14 @@
 //! whose nodes are no member cells, a guard or count cell, a collection, an
 //! instance or a member list, is not looked for: no typed path names a
 //! member list, so its nodes cannot be counted, and its paths that answer
-//! `cycle` are excluded and compared alone.
+//! `cycle` are excluded and compared alone. Nor is a ring through a solve
+//! counted, which the ring cells' asks show by running one: its nodes are
+//! the solve, and nodes no member path names or the cells looked for
+//! miss, such as a braces guard, an `/auto[...]` cell, and an unknown
+//! deeper than the rows.
 
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep};
-use reify_eval_instances::{AnswerFailure, DemandError, Host, HostAnswer, MemberKinds, Settings};
+use reify_eval_instances::{AnswerFailure, BodyRuns, DemandError, HostAnswer, Settings};
 use reify_eval_source::{
     DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
 };
@@ -54,6 +72,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
+use crate::solving::{SOLVE_KIND, entry_candidates, load, solving_host_and_kinds};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -81,11 +100,13 @@ fn second_place_name() -> PathName {
     PathName::new(SECOND_PLACE).expect("an identifier")
 }
 
-/// The paths of one entry asked at their second places, and the ring cells
-/// asked there first.
+/// The paths of one entry asked at their second places, the ring cells
+/// asked there first, and whether a ring through a solve left their cost
+/// unchecked.
 #[derive(Default)]
 struct Checked {
     ring: Vec<String>,
+    ring_through_a_solve: bool,
     counted: Vec<String>,
     excluded: Vec<String>,
 }
@@ -137,27 +158,33 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
             ));
         }
     };
+    let candidates = match entry_candidates(entry) {
+        Ok(candidates) => candidates,
+        Err(refused) => return Some((Checked::default(), vec![refused])),
+    };
 
-    let mut host = Host::new();
+    let (mut host, kinds) = solving_host_and_kinds();
     let loaded_roots: Vec<DefinitionName> = declared
         .into_iter()
         .chain(held.iter().map(|held| held.holder.clone()))
         .collect();
-    let loaded = host.load(
+    let loaded = load(
+        &mut host,
         &definitions,
-        &MemberKinds::built(),
+        &kinds,
         &loaded_roots,
         &Settings::default(),
+        candidates.as_ref(),
     );
     let at_root: Vec<(&InstancePath, Asked)> = paths
         .iter()
         .map(|path| (*path, host.answer(&loaded, path)))
         .collect();
     for held in &held {
-        let _ = host.answer(
-            &loaded,
-            &held.second_place(&InstancePath::new(held.root.clone())),
-        );
+        let root = InstancePath::new(held.root.clone());
+        for asked in [root.clone(), problem_of(&root)] {
+            let _ = host.answer(&loaded, &held.second_place(&asked));
+        }
     }
 
     let mut checked = Checked::default();
@@ -179,13 +206,15 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     for cell in &ring {
         let _ = host.answer(&loaded, &held_of(cell).second_place(cell));
     }
-    let ring_runs = host.body_runs().since(&before).total();
-    if ring_runs != ring.len() as u64 {
+    let ring_runs = host.body_runs().since(&before);
+    checked.ring_through_a_solve = ring_runs.of_kind(SOLVE_KIND) != 0;
+    if !checked.ring_through_a_solve && ring_runs.total() != ring.len() as u64 {
         problems.push(problem(format!(
-            "the {} ring cells cost {ring_runs} body runs at the second place, where each \
-             runs once and nothing else runs: a node a ring cell reads was not reused, or \
-             a ring cell lies deeper than the cells looked for",
-            ring.len()
+            "the {} ring cells cost {} body runs at the second place, {ring_runs:?}, where \
+             each runs once and nothing else runs: a node a ring cell reads was not reused, \
+             or a ring cell lies deeper than the cells looked for",
+            ring.len(),
+            ring_runs.total()
         )));
     }
     checked.ring = ring.iter().map(ToString::to_string).collect();
@@ -207,7 +236,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
                 "`{path}` is answered {answer:?}, but `{second}` {again:?}"
             )));
         }
-        if counts_runs && runs.total() != 0 {
+        if counts_runs && counted_runs(&runs) != 0 {
             problems.push(problem(format!(
                 "`{second}` cost body runs {runs:?}, where `{path}` was answered before"
             )));
@@ -222,15 +251,29 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     Some((checked, problems))
 }
 
+/// The body runs of `runs` that a counted path may not cost: all but a
+/// solve's own.
+fn counted_runs(runs: &BodyRuns) -> u64 {
+    runs.total() - runs.of_kind(SOLVE_KIND)
+}
+
+/// The `problem` of the instance at `instance`.
+fn problem_of(instance: &InstancePath) -> InstancePath {
+    let mut steps = instance.steps().to_vec();
+    steps.push(PathStep::Problem);
+    InstancePath::from_steps(instance.root().clone(), steps)
+        .unwrap_or_else(|error| panic!("an instance's problem is a path: {error}"))
+}
+
 /// Whether `root` is a definition of the entry module whose evaluated
-/// cells all have a unit.
+/// cells all have a unit or are unknowns.
 fn rooted_here(definitions: &DefinitionList, root: &DefinitionName) -> bool {
     root.module().is_none()
         && definitions.get(root).is_some_and(|definition| {
             evaluated_members(&definition.members)
                 .into_iter()
                 .filter(|member| member.kind == MemberKind::Cell)
-                .all(|member| member.unit.is_some())
+                .all(|member| member.unit.is_some() || member.unknown)
         })
 }
 
@@ -343,9 +386,10 @@ fn is_counted(path: &InstancePath, answer: &Asked) -> bool {
         )
 }
 
-/// A root is held only when every cell it evaluates has a unit: a guarded
-/// cell or one in a then-branch with none reads the root marker, and one
-/// in an else branch is not evaluated.
+/// A root is held only when every cell it evaluates has a unit or is an
+/// unknown: a guarded cell or one in a then-branch with neither reads the
+/// root marker, one in an else branch is not evaluated, and an unknown
+/// reads its decision.
 #[test]
 fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
     let written = compile_entry(
@@ -353,7 +397,8 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
         "structure def Guarded { param on : Bool = true  param d : Length where on }\n\
          structure def Then { param on : Bool = true  where on { param d : Length } }\n\
          structure def Else { param on : Bool = true  \
-         where on { param d : Length = 1mm } else { param e : Length } }\n",
+         where on { param d : Length = 1mm } else { param e : Length } }\n\
+         structure def Unknown { param on : Bool = true  where on { let x : Length = auto } }\n",
     )
     .expect("the second output lowers the source")
     .definitions;
@@ -362,8 +407,8 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
         rooted_here(&written, &root)
     };
     assert_eq!(
-        [held("Guarded"), held("Then"), held("Else")],
-        [false, false, true]
+        [held("Guarded"), held("Then"), held("Else"), held("Unknown")],
+        [false, false, true, true]
     );
 }
 
@@ -378,8 +423,16 @@ fn scenario_h6() {
         };
         checked_entries += 1;
         println!(
-            "{}: ring {:?}; counted {:?}; excluded {:?}",
-            entry.id, checked.ring, checked.counted, checked.excluded
+            "{}: ring {:?}{}; counted {:?}; excluded {:?}",
+            entry.id,
+            checked.ring,
+            if checked.ring_through_a_solve {
+                " (through a solve, cost unchecked)"
+            } else {
+                ""
+            },
+            checked.counted,
+            checked.excluded
         );
         problems.extend(found);
     }

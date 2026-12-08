@@ -98,7 +98,7 @@ pub enum Unbuilt {
     InstanceAsValue,
     /// A structure value that carries the values decided at or below its
     /// instance, opened as an instance: the opened instance takes those
-    /// values in place of its unknowns and runs no solve, which is #10655's
+    /// values in place of its unknowns and runs no solve, which is #11465's
     /// to build.
     OpeningDecidedValues,
     /// A structure value no instance can be opened from: its type text
@@ -112,20 +112,18 @@ pub enum Unbuilt {
     /// opened from; whether it is refused too, or keyed by that value, is
     /// the ruling #11459 asks for.
     OpenInSetIteration,
-    /// An `auto`: a value the source leaves for a solve to choose, named
-    /// (a `param` default or typed `let`), a sub's or keyed entry's
-    /// argument, or a constructor's argument. Its node is #10655's, and for
-    /// a constructor's argument #10656's.
+    /// A constructor's `auto` argument: a value the source leaves for a
+    /// solve to choose, written in a call an expression makes, whose node is
+    /// #10656's.
     Unknown,
+    /// The solve's node at `/solves`, whose row of the table of member
+    /// kinds is empty: the solve design's (#10610).
+    Solve,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
-    /// What an instance made by an expression tells a solve: its arguments
-    /// are evaluated values, not written ones, and which of them a solve
-    /// reads across owners is #10656's.
-    MadeInstanceProblem,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed

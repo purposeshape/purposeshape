@@ -8,6 +8,10 @@
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
+//! - `with_test_solver`, under the `test-solver` feature: a core built with
+//!   every kind `new` registers, plus the test solver's three kinds
+//!   (decision D8), each added through `Registered::kind`, so `body_runs`
+//!   and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -55,6 +59,7 @@ use crate::member_values::MemberValuesKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::summary::SummaryKind;
+use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
 pub(crate) struct OnCore {
@@ -99,6 +104,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<MemberValuesKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<UnknownKind>)
         .and_then(Registered::kind::<UnsuppliedKind>)
 }
 
@@ -111,6 +117,16 @@ impl OnCore {
     pub(crate) fn with_kind<K: Kind>() -> Self {
         let registered = this_crates_kinds().and_then(Registered::kind::<K>);
         Self::built(registered.expect("a test's kind id is distinct from this crate's"))
+    }
+
+    #[cfg(any(test, feature = "test-solver"))]
+    pub(crate) fn with_test_solver() -> Self {
+        use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
+        let registered = this_crates_kinds()
+            .and_then(Registered::kind::<CandidatesKind>)
+            .and_then(Registered::kind::<DecisionKind>)
+            .and_then(Registered::kind::<TestSolveKind>);
+        Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
     }
 
     fn built(registered: Registered) -> Self {
