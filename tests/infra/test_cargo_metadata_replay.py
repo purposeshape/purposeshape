@@ -147,7 +147,7 @@ class FakeCargoCase(unittest.TestCase):
     MODE = ReplayMode.SERVE
 
     def setUp(self):
-        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.tree = toy_workspace(self.scratch / "tree")
         self.fake = FakeCargo.install(self.scratch / "real")
         self.replay = CargoMetadataReplay.build(self.scratch / "replay", self.tree, self.MODE)
@@ -314,7 +314,7 @@ class TestAgainstTheRealCargo(unittest.TestCase):
     """The replay's answer is the real cargo's answer, over a toy workspace with a scratch CARGO_HOME."""
 
     def setUp(self):
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.tree = toy_workspace(scratch / "tree")
         self.replay = CargoMetadataReplay.build(scratch / "replay", self.tree, ReplayMode.SERVE)
         self.env = {
