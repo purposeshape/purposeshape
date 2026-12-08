@@ -8090,10 +8090,13 @@ public:
 /// every negative test into a vacuous pass.
 void apply_step_guard_fault(const Handle(Interface_InterfaceModel)& model,
                             StepGuardFault fault) {
-    if (fault == StepGuardFault::None || fault == StepGuardFault::AngleModeDeg) {
+    if (fault == StepGuardFault::None || fault == StepGuardFault::AngleModeDeg ||
+        fault == StepGuardFault::TransferNullShape) {
         // AngleModeDeg is not a model mutation and is applied EARLIER, before
         // Transfer, by an `InterfaceStaticOverride` — the static is consumed during
         // Transfer, so injecting it here would be too late to change anything.
+        // TransferNullShape is not a model mutation either: it replaces
+        // Transfer's INPUT, in `export_step_locked`.
         return;
     }
     if (model.IsNull()) {
@@ -8436,6 +8439,7 @@ void apply_step_guard_fault(const Handle(Interface_InterfaceModel)& model,
             case StepGuardFault::TwoPartContext:
             case StepGuardFault::UnrecognisedContext:
             case StepGuardFault::AngleModeDeg:
+            case StepGuardFault::TransferNullShape:
                 // Handled above or earlier; unreachable here.
                 break;
         }
@@ -8470,6 +8474,19 @@ struct StepExportLockedResult {
 #undef REIFY_INV_AD_4_ARM
 
 }  // anonymous namespace (STEP plane-angle guard)
+
+/// The enumerator name of an `IFSelect_ReturnStatus`, for diagnostics. A value
+/// outside the enum is rendered with its integer rather than mislabelled.
+static std::string ifselect_status_name(IFSelect_ReturnStatus status) {
+    switch (status) {
+        case IFSelect_RetVoid:  return "IFSelect_RetVoid";
+        case IFSelect_RetDone:  return "IFSelect_RetDone";
+        case IFSelect_RetError: return "IFSelect_RetError";
+        case IFSelect_RetFail:  return "IFSelect_RetFail";
+        case IFSelect_RetStop:  return "IFSelect_RetStop";
+    }
+    return "IFSelect_ReturnStatus(" + std::to_string(static_cast<int>(status)) + ")";
+}
 
 /// The whole body of `export_step`, factored out so the fixture hook
 /// `export_step_with_injected_fault_for_test` runs the SAME code under the
@@ -8739,14 +8756,29 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
             "vacuously");
     }
 
-    writer.Transfer(shape.shape, STEPControl_AsIs);
+    // The TransferNullShape fault swaps Transfer's input; production callers
+    // pass StepGuardFault::None, so this is the caller's shape there.
+    const TopoDS_Shape transfer_input =
+        (fault == StepGuardFault::TransferNullShape) ? TopoDS_Shape() : shape.shape;
+    const IFSelect_ReturnStatus transfer_status =
+        writer.Transfer(transfer_input, STEPControl_AsIs);
+    // Transfer's own postcondition, checked before anything reads the model it
+    // fills, and whatever the disposition (which governs only INV-AD-4).
+    if (transfer_status != IFSelect_RetDone) {
+        const char* kind =
+            shape.shape.IsNull() ? "null shape" : topabs_name(shape.shape.ShapeType());
+        throw ContractViolation(
+            std::string("refusing to write STEP: STEPControl_Writer::Transfer returned ")
+            + ifselect_status_name(transfer_status) + " for the " + kind
+            + " to export, so the file would carry none of its geometry");
+    }
 
     // INV-AD-4 RUNTIME REFUSAL GUARD (#6344). Placed AFTER Transfer —
     // which is what populates the model's unit contexts, so there is
     // nothing to walk before it — and BEFORE Write, so a violation
     // refuses the export instead of diagnosing a file that already
     // exists. See the guard's own contract block above `export_step_locked`.
-    // THE ONE AND ONLY fault-injection point, and it sits between Transfer
+    // THE ONE model-mutating fault-injection point, and it sits between Transfer
     // (which builds the unit contexts) and the guard (which checks them).
     // Production callers pass StepGuardFault::None, so this is a no-op there.
     apply_step_guard_fault(step_model, fault);
@@ -8781,7 +8813,8 @@ static StepExportLockedResult export_step_locked(const OcctShape& shape,
     IFSelect_ReturnStatus status = writer.Write(tmpname);
     if (status != IFSelect_RetDone) {
         std::remove(tmpname);
-        throw std::runtime_error("STEPControl_Writer::Write failed");
+        throw std::runtime_error("STEPControl_Writer::Write returned "
+                                 + ifselect_status_name(status));
     }
 
     std::ifstream ifs(tmpname);
@@ -8822,9 +8855,9 @@ ExportStepResult export_step(const OcctShape& shape, rust::Str schema) {
         // behind it. Same stance as `serialize_brep` below, which refuses to
         // hand back empty output: Reify does not emit a phantom artifact.
         //
-        // Without this, `writer.Transfer`'s IFSelect_ReturnStatus is discarded
-        // (in `export_step_locked` above, unlike `writer.Write`), so an empty
-        // shape exports as header-only bytes with a success exit.
+        // The Transfer-status check in `export_step_locked` cannot see this
+        // case: `writer.Transfer` reports IFSelect_RetDone for an empty
+        // compound and writes a geometry-free file (measured, OCCT 7.8).
         reject_empty_input_shape(shape.shape, "shape to export");
 
         std::lock_guard<std::mutex> lock(g_step_export_mutex);

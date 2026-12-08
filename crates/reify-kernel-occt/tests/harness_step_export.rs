@@ -34,3 +34,5 @@
 
 #[path = "harness_step_export/step_plane_angle_guard_integration.rs"]
 mod step_plane_angle_guard_integration;
+#[path = "harness_step_export/step_transfer_status_guard_integration.rs"]
+mod step_transfer_status_guard_integration;

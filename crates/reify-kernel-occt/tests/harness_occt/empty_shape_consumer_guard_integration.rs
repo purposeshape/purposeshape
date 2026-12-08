@@ -522,9 +522,10 @@ fn execute_loft_of_real_profiles_still_succeeds() {
 // --- STEP export: the LAST line of defence ---
 //
 // A design whose whole product geometry collapsed reaches export even when no
-// sweep was involved, and `export_step` today DISCARDS `writer.Transfer`'s
-// `IFSelect_ReturnStatus` (unlike `writer.Write`, which checks it) — so it
-// returns Ok with header-only bytes and the CLI exits 0 on a phantom artifact.
+// sweep was involved, and `writer.Transfer` reports `IFSelect_RetDone` for an
+// empty compound (measured, OCCT 7.8), so `export_step`'s Transfer-status
+// check cannot see it: without the empty-input guard it would write a
+// geometry-free file and the CLI would exit 0 on a phantom artifact.
 //
 // The error TYPE differs from the sweep guards: this path returns
 // `ExportError::FormatError`, not `GeometryError::OperationFailed`
