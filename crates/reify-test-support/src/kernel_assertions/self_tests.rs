@@ -148,83 +148,33 @@ fn core_catches_query_many_single_batch_divergence() {
     });
 }
 
-/// Kernel whose per-element `query` always succeeds (models a kernel
-/// for which `probe` is valid), but whose `query_many` override
-/// incorrectly returns `Err` for a non-empty batch. Used to prove the
-/// `Err(_) if !probe_queries_succeed` guard in
-/// [`assert_query_many_length_invariant`] actually restricts the
-/// tolerated-`Err` branch to an *invalid* probe:
-/// `WrongLengthQueryManyKernel` above only ever exercises that guard
-/// with an invalid probe (its `query` always errors too), so a
-/// regression that dropped the `!probe_queries_succeed` condition —
-/// silently tolerating `Err` from `query_many` even when the probe is
-/// valid — would ship undetected without this fixture.
-struct ErroringQueryManyWithValidProbeKernel;
-
-impl GeometryKernel for ErroringQueryManyWithValidProbeKernel {
-    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(STUB_MSG.into()))
-    }
-
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Ok(Value::Real(1.0))
-    }
-
-    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-        if queries.is_empty() {
-            Ok(Vec::new())
-        } else {
-            Err(QueryError::QueryFailed(STUB_MSG.into()))
-        }
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(STUB_MSG.into()))
-    }
-
-    fn tessellate(
-        &self,
-        _handle: GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed(STUB_MSG.into()))
-    }
+/// Kernel that answers exactly one query kind, the one its `answers`
+/// constructor builds, and whose `query_many` override wrongly returns
+/// `Err` for every non-empty batch. It pins two properties of
+/// [`super::core::assert_query_many_length_invariant`]:
+/// - the `Err(_) if !probe_queries_succeed` guard tolerates a batch `Err`
+///   only for a probe the kernel does not answer.
+///   `WrongLengthQueryManyKernel` above exercises that guard only with an
+///   unanswered probe (its `query` always errors too), so a regression
+///   dropping the condition would ship undetected without this fixture;
+/// - the helper probes with the caller's query, not a hard-coded `Volume`:
+///   answering only `SurfaceArea`, a `Volume` probe would err, the batch
+///   error would be tolerated, and the kernel would pass.
+struct ErroringQueryManyKernel {
+    answers: fn(GeometryHandleId) -> GeometryQuery,
 }
 
-#[test]
-fn core_catches_query_many_err_with_a_valid_probe() {
-    // query(probe) succeeds, but query_many on a 2-element batch of
-    // the same query wrongly returns Err — the guard must not
-    // tolerate this, since the probe is valid.
-    assert_panic_contains("query_many on 2 queries must return", || {
-        super::core::assert_query_many_length_invariant(
-            &ErroringQueryManyWithValidProbeKernel,
-            &GeometryQuery::Volume(GeometryHandleId(1)),
-        );
-    });
-}
-
-/// Kernel that answers `SurfaceArea` but not `Volume`, and whose
-/// `query_many` errors on every non-empty batch. Under a probe of
-/// `SurfaceArea` the batch error must be caught; were the helper to probe
-/// a hard-coded `Volume` instead, `query` would err too, the batch error
-/// would be tolerated, and this kernel would pass.
-struct AnswersOnlySurfaceAreaKernel;
-
-impl GeometryKernel for AnswersOnlySurfaceAreaKernel {
+impl GeometryKernel for ErroringQueryManyKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         Err(GeometryError::OperationFailed(STUB_MSG.into()))
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        match query {
-            GeometryQuery::SurfaceArea(_) => Ok(Value::Real(1.0)),
-            _ => Err(QueryError::QueryFailed(STUB_MSG.into())),
+        let answered = (self.answers)(GeometryHandleId(1));
+        if std::mem::discriminant(query) == std::mem::discriminant(&answered) {
+            Ok(Value::Real(1.0))
+        } else {
+            Err(QueryError::QueryFailed(STUB_MSG.into()))
         }
     }
 
@@ -251,10 +201,27 @@ impl GeometryKernel for AnswersOnlySurfaceAreaKernel {
 }
 
 #[test]
+fn core_catches_query_many_err_with_a_valid_probe() {
+    // query(probe) succeeds, but query_many on a 2-element batch of
+    // the same query wrongly returns Err — the guard must not
+    // tolerate this, since the probe is valid.
+    assert_panic_contains("query_many on 2 queries must return", || {
+        super::core::assert_query_many_length_invariant(
+            &ErroringQueryManyKernel {
+                answers: GeometryQuery::Volume,
+            },
+            &GeometryQuery::Volume(GeometryHandleId(1)),
+        );
+    });
+}
+
+#[test]
 fn core_catches_query_many_err_on_the_declared_probe() {
     assert_panic_contains("query_many on 2 queries must return", || {
         super::core::assert_query_many_length_invariant(
-            &AnswersOnlySurfaceAreaKernel,
+            &ErroringQueryManyKernel {
+                answers: GeometryQuery::SurfaceArea,
+            },
             &GeometryQuery::SurfaceArea(GeometryHandleId(1)),
         );
     });
@@ -782,19 +749,18 @@ impl GeometryKernel for TestRealKernel {
 }
 
 #[test]
-fn dangling_reference_taxonomy_helper_passes_real_and_catches_stub_divergence() {
+fn strict_taxonomy_passes_real_like_kernel() {
     let mut kernel = TestRealKernel::new();
     kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
-        })
+        .execute(&ten_unit_box())
         .expect("TestRealKernel::execute(Box) must succeed to create a valid handle");
 
     // TestRealKernel maps a dangling handle to InvalidReference/InvalidHandle — must not panic.
     super::modes::assert_dangling_reference_taxonomy(&mut kernel, GeometryHandleId(9999));
+}
 
+#[test]
+fn strict_taxonomy_catches_all_error_kernel() {
     // TestStubKernel returns OperationFailed, not InvalidReference — must
     // panic. This is the canonical stub/real taxonomy divergence.
     assert_panic_contains("InvalidReference", || {
@@ -892,19 +858,18 @@ fn strict_taxonomy_catches_tessellation_failed_on_dangling_tessellate() {
 }
 
 #[test]
-fn extract_succeeds_helper_passes_real_and_catches_broken_extraction() {
+fn brep_passes_real_like_kernel() {
     let mut kernel = TestRealKernel::new();
     let handle = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(10.0),
-            size_y: Value::Real(10.0),
-            size_z: Value::Real(10.0),
-        })
+        .execute(&ten_unit_box())
         .expect("TestRealKernel::execute(Box) must succeed to create a valid handle");
 
     // TestRealKernel's extract_* succeeds on a handle it created — must not panic.
     super::brep::assert_extract_succeeds(&mut kernel, handle.id);
+}
 
+#[test]
+fn brep_catches_broken_extraction() {
     // TestStubKernel's extract_* always errors, even for a handle the
     // caller treats as valid — must panic. Models a real kernel whose
     // topology extraction is broken or unimplemented, which
@@ -918,11 +883,7 @@ fn extract_succeeds_helper_passes_real_and_catches_broken_extraction() {
 // The suite self-test: instantiate `assert_kernel_contract!` for a
 // conforming real-like kernel; the instantiation expands to
 // separately-named `#[test]` fns that must pass.
-crate::assert_kernel_contract!(real; TestRealKernel::new, valid_op = GeometryOp::Box {
-    size_x: Value::Real(10.0),
-    size_y: Value::Real(10.0),
-    size_z: Value::Real(10.0),
-});
+crate::assert_kernel_contract!(real; TestRealKernel::new, valid_op = ten_unit_box());
 
 mod core_with_fixture {
     crate::assert_kernel_contract!(
