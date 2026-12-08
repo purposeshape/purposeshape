@@ -15,6 +15,8 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_run_all_skip_closures.sh.
 """
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -22,7 +24,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from skip_closures_guard import Finding, audit  # noqa: E402
+from skip_closures_guard import Finding, audit, main  # noqa: E402
 from tree_under_test import scratch_git  # noqa: E402
 
 
@@ -91,7 +93,7 @@ class DirectScan(GuardCase):
             audit(self.root, manifest),
         )
 
-    def test_declared_glob_and_dir_cover(self):
+    def test_declared_dirs_cover(self):
         fixture_repo(
             self.root,
             {
@@ -100,9 +102,44 @@ class DirectScan(GuardCase):
                 "ls gui/dist/\n",
             },
         )
-        manifest = write_manifest(self.root, "test_cov.sh scripts/* gui/dist\n")
+        manifest = write_manifest(self.root, "test_cov.sh scripts gui/dist\n")
         findings = audit(self.root, manifest)
         self.assertEqual(findings, [], describe(findings))
+
+    def glob_fixture(self, reads_docs=True):
+        files = {
+            "test_g.sh": "#!/usr/bin/env bash\n"
+            "bash scripts/a/b.sh\n" + ("cat docs/a.md\n" if reads_docs else ""),
+            "scripts/a/b.sh": "#!/usr/bin/env bash\nexit 0\n",
+        }
+        if reads_docs:
+            files["docs/a.md"] = "doc\n"
+        fixture_repo(self.root, files)
+
+    def test_glob_in_row_reported(self):
+        self.glob_fixture()
+        manifest = write_manifest(
+            self.root, "test_g.sh scripts/* gui/dist docs/[ab].md tests/te?t_x.sh\n"
+        )
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            {f for f in findings if f.kind == "glob-in-row"},
+            {
+                Finding("test_g.sh", "scripts/*", "glob-in-row"),
+                Finding("test_g.sh", "docs/[ab].md", "glob-in-row"),
+                Finding("test_g.sh", "tests/te?t_x.sh", "glob-in-row"),
+            },
+            describe(findings),
+        )
+
+    def test_glob_in_row_fails_cli(self):
+        self.glob_fixture(reads_docs=False)
+        manifest = write_manifest(self.root, "test_g.sh scripts/*\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = main(["--infra-dir", str(self.root), "--manifest", str(manifest)])
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("test_g.sh scripts/* glob-in-row", out.getvalue().splitlines())
 
     def test_member_without_file_is_not_guarded(self):
         fixture_repo(self.root, {"README": "fixture\n"})
