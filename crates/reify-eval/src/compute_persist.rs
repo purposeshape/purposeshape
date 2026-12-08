@@ -18,6 +18,7 @@
 //!   tests (step-6 adds the field/setter; default is `None`).
 //! - [`is_persistable_target`] — allowlist mirrors
 //!   `significance_filter::is_opted_in`.
+//! - a content key: the [`UNKEYED`] placeholder never names an entry.
 
 // ── Production code (task #3428 step-6 / step-8) ─────────────────────────────
 
@@ -45,13 +46,31 @@ pub(crate) fn is_persistable_target(target: &str) -> bool {
     PERSISTABLE_TARGETS.contains(&target)
 }
 
+/// The placeholder key callers pass when they hold no content key; it never
+/// names an entry.
+const UNKEYED: reify_core::ContentHash = reify_core::ContentHash(0);
+
+/// `true`, with a warning, when `cache_key` is [`UNKEYED`]. Every production
+/// dispatch site keys by content, so the warning flags a regression.
+fn refuses_unkeyed(hook: &str, target: &str, cache_key: reify_core::ContentHash) -> bool {
+    let unkeyed = cache_key == UNKEYED;
+    if unkeyed {
+        tracing::warn!(
+            target,
+            "{hook}: refused the unkeyed ContentHash(0) placeholder; nothing is read or written",
+        );
+    }
+    unkeyed
+}
+
 /// Look up a prior result from the on-disk cache and reconstruct the result
 /// [`reify_ir::Value`] together with the diagnostics and structured detail its
 /// original solve emitted, without re-running the trampoline.
 ///
 /// Returns `Some(entry)` on a hit (the caller should complete the dispatch and
 /// return immediately, skipping `invoke_compute_trampoline`) or `None` on a
-/// miss or any read error (caller falls through to the normal invoke path).
+/// miss, an [`UNKEYED`] key, or any read error (caller falls through to the
+/// normal invoke path).
 ///
 /// The diagnostics and structured detail come back through the same channels
 /// the trampoline's fresh ones use, so a warm serve is indistinguishable from a
@@ -83,6 +102,9 @@ pub(crate) fn persistent_lookup(
         "persistent_lookup called for non-persistable target {:?}",
         target,
     );
+    if refuses_unkeyed("persistent_lookup", target, cache_key) {
+        return None;
+    }
     let input_hash = format!("{cache_key}");
     match target {
         "solver::elastic_static" => {
@@ -176,6 +198,8 @@ pub(crate) fn persistent_lookup(
 /// [`crate::persistent_cache::WithDiagnostics`] envelope, then calls
 /// [`crate::persistent_cache::write_entry`] (atomic temp+rename).
 ///
+/// An [`UNKEYED`] key writes nothing.
+///
 /// `entry` carries the value plus the diagnostics and structured detail this
 /// dispatch's trampoline emitted. Both are stored so a later warm serve can
 /// replay them; without them the on-disk cache would make every `W_*` warning
@@ -208,6 +232,9 @@ pub(crate) fn persistent_write(
          is_persistable_target must be checked before calling",
         target,
     );
+    if refuses_unkeyed("persistent_write", target, cache_key) {
+        return;
+    }
     let input_hash = format!("{cache_key}");
     match target {
         "solver::elastic_static" => {
