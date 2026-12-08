@@ -42,6 +42,12 @@ impl BodyRuns {
         })
     }
 
+    /// Each kind's id text and its runs, in id order.
+    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    pub fn by_kind(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.by_kind.iter().map(|(kind, runs)| (*kind, *runs))
+    }
+
     /// The runs of every kind together.
     // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
     pub fn total(&self) -> u64 {

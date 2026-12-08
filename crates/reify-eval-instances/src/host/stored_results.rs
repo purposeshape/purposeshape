@@ -32,6 +32,12 @@ impl StoredResults {
         })
     }
 
+    /// Each kind's id text and its stored results, in id order.
+    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    pub fn by_kind(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.by_kind.iter().map(|(kind, stored)| (*kind, *stored))
+    }
+
     /// The stored results of every kind together.
     // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
     pub fn total(&self) -> u64 {
