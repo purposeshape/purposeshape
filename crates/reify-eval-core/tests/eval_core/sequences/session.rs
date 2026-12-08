@@ -28,6 +28,7 @@ use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
 use super::inherited_shapes::{self, Side, changed_keys};
+use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
 use super::reach::{Reach, Shape};
@@ -846,7 +847,8 @@ impl Session {
 
     /// Counts the shapes reached by the request on `on` demanding
     /// `demanded`, answered in full, which inherited `inheriting`, as the
-    /// reference decides them for both snapshots.
+    /// reference decides them for both snapshots: what inheriting turns on,
+    /// and what a limit setting changed across the inheritance does.
     fn inheritance_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
         let from = inheriting.from;
         for path in &inheriting.kept {
@@ -859,17 +861,32 @@ impl Session {
         let (Some(earlier), Some(later)) = (before[from].as_mut(), after[0].as_mut()) else {
             unreachable!("both references were made above, the earlier first")
         };
-        let earlier = Side {
-            inputs: &self.models[from],
-            reference: earlier,
-            demanded: &inheriting.kept,
-        };
-        let later = Side {
-            inputs: &self.models[on],
-            reference: later,
-            demanded,
-        };
-        for shape in inherited_shapes::shapes(earlier, later) {
+        let (earlier_inputs, later_inputs) = (&self.models[from], &self.models[on]);
+        let mut reached = inherited_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: &mut *earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: &mut *later,
+                demanded,
+            },
+        );
+        reached.extend(limit_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: later,
+                demanded,
+            },
+        ));
+        for shape in reached {
             self.reach.reached(shape);
         }
     }

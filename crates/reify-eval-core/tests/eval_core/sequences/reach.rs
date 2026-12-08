@@ -200,6 +200,21 @@ shapes! {
     /// reads (PRD 13.1 point 3, leaf ν). The solve's re-check must not wait
     /// on that node.
     InheritedSolveRestedOnCameToReadItsUnknown,
+    /// After an `Inherited` request on a snapshot whose depth setting
+    /// differs from that of the snapshot it was edited from is answered in
+    /// full, a path kept there and answered in the new one that answers
+    /// too deep in the new one and did not in the earlier (contract 7.6,
+    /// leaf ξ₃).
+    InheritedLimitMadePathTooDeep,
+    /// As `InheritedLimitMadePathTooDeep`, a path that answered too deep in
+    /// the earlier snapshot and does not in the new one.
+    InheritedLimitMadeTooDeepPathLegal,
+    /// After an `Inherited` request on a snapshot whose children setting
+    /// differs from that of the snapshot it was edited from is answered in
+    /// full, a path kept there and answered in the new one that answers
+    /// "too many children" in exactly one of the two (contract 7.6, leaf
+    /// ξ₃).
+    InheritedChildrenSettingMovedNode,
     /// The first request on a snapshot edited from one where a live request
     /// had been told a path and then had it dropped from its demand, no
     /// live request there still keeping it, the edit having changed an
