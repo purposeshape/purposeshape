@@ -61,8 +61,9 @@ use reify_ir::Value;
 /// through unchanged, and [`persistent_cache_key`] folds options args through
 /// the same producer.
 ///
-/// For `ElasticOptions` the producer removes `threads` only. `deterministic`
-/// is INCLUDED: a deterministic request must never be served a result
+/// The fields each options structure drops are listed once, in
+/// `compute_options_hash::EXECUTION_PROFILE_FIELDS`. `ElasticOptions.deterministic`
+/// is not among them: a deterministic request must never be served a result
 /// computed without it (PRD `docs/prds/v0_6/elastic-static-solver-performance.md`
 /// C9 / Q-H, ruled 2026-10-08).
 ///
@@ -205,8 +206,9 @@ pub fn compute_cache_key(node: &ComputeNodeData, ctx: &EvaluationGraph) -> Conte
 /// persistent-cache HITS (two solves differing only in load magnitude
 /// collide). Folding a content hash of the evaluated `arg_values` captures
 /// every result-affecting input regardless of how it is expressed. Each arg is
-/// hashed through `compute_options_hash::cacheable_arg_hash`, so `threads` is
-/// excluded here too and a thread-count change still hits.
+/// hashed through `compute_options_hash::cacheable_arg_hash`, so the
+/// execution-profile fields are excluded here too and a change to one still
+/// hits.
 pub fn persistent_cache_key(
     node: &ComputeNodeData,
     graph: &EvaluationGraph,

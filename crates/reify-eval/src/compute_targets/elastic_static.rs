@@ -36,9 +36,9 @@
 //! Every dispatch site, the body and as-printed redispatch included, keys the
 //! persistent FEA cache with [`crate::compute_cache_key::persistent_cache_key`]
 //! over the node and its evaluated args. `ElasticOptions` enters that key
-//! through `compute_options_hash.rs`, which removes only `threads`. So
-//! `deterministic`, `element_order`, `shell_force`, and any result-affecting
-//! field added later, such as `linear_solver`, all re-key a solve, and a
+//! through `compute_options_hash`, which drops only the fields its
+//! `EXECUTION_PROFILE_FIELDS` table lists; every other field re-keys a solve.
+//! `deterministic` is deliberately not in that table, so a
 //! `deterministic: true` request is never served an entry that a
 //! non-deterministic solve wrote.
 //!

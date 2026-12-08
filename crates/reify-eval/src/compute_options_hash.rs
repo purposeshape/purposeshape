@@ -4,7 +4,7 @@
 use reify_core::ContentHash;
 use reify_ir::{StructureInstanceData, Value};
 
-use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, ElasticOptions};
+use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, ElasticOptions, ExecutionParams};
 
 /// Per options structure, the fields that change how a solve runs but not what
 /// it computes. Every other field is hashed, so a new field re-keys the cache
@@ -12,7 +12,7 @@ use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, ElasticOptions};
 /// `docs/prds/v0_6/elastic-static-solver-performance.md` C9 / Q-H.
 const EXECUTION_PROFILE_FIELDS: &[(&str, &[&str])] = &[(
     <ElasticOptions as DecodeStdlibInput>::STRUCTURE,
-    &["threads"],
+    &[ExecutionParams::THREADS_FIELD],
 )];
 
 /// `arg` as an options structure with a table row, paired with that row's
