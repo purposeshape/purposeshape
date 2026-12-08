@@ -34,10 +34,9 @@ fn assert_panic_contains<R>(fragment: &str, f: impl FnOnce() -> R) {
 ///
 /// Fixtures that must diverge on one of the four baseline methods
 /// themselves — not just their message — don't fit this shape and
-/// stay hand-written: `AcceptsDanglingOnlyAt` and `GenericErrorOnlyAt`
-/// (one divergent path each), `WrongTaxonomyStub` (`execute` returns the
-/// wrong variant), and `TestRealKernel` (stateful handle validity, not
-/// all-error).
+/// stay hand-written: `AcceptsDanglingOnlyAt`, `GenericErrorOnlyAt` and
+/// `UnsupportedBreachAt` (one divergent path each), and `TestRealKernel`
+/// (stateful handle validity, not all-error).
 macro_rules! impl_all_error_kernel {
     ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
         impl GeometryKernel for $ty {
@@ -344,6 +343,7 @@ fn core_catches_unstable_extract() {
 
 /// One of the four handle-taking methods every kernel implements: the
 /// single path a one-divergence fixture breaks the contract on.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum HandlePath {
     Execute,
     Query,
@@ -461,77 +461,202 @@ fn core_catches_dangling_accepted_on_tessellate() {
     });
 }
 
-/// All-error kernel whose `execute` returns the wrong error variant for
-/// the unsupported taxonomy: `GeometryError::InvalidReference` (the strict
-/// taxonomy's dangling-handle variant, see
-/// `assert_dangling_reference_taxonomy`) instead of
-/// `GeometryError::OperationFailed`. Used to prove
-/// [`assert_all_error_taxonomy`] catches a kernel that diverges from the
-/// unsupported taxonomy on a single method.
-struct WrongTaxonomyStub {
-    _private: (),
-}
-
-impl WrongTaxonomyStub {
-    fn new() -> Self {
-        Self { _private: () }
-    }
-}
-
-impl GeometryKernel for WrongTaxonomyStub {
-    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::InvalidReference(GeometryHandleId(0)))
-    }
-
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(
-            "WrongTaxonomy kernel not available — fixture only".into(),
-        ))
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(
-            "WrongTaxonomy kernel not available — fixture only".into(),
-        ))
-    }
-
-    fn tessellate(
-        &self,
-        _handle: GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed(
-            "WrongTaxonomy kernel not available — fixture only".into(),
-        ))
-    }
-}
-
 #[test]
 fn unsupported_passes_all_error_kernel() {
     // TestStubKernel matches the unsupported taxonomy exactly — must not panic.
     super::modes::assert_all_error_taxonomy(&mut TestStubKernel::new(), "TestStub");
 }
 
-#[test]
-fn unsupported_catches_message_missing_kernel_name() {
-    // TestStubKernel's messages name "TestStub", not "Gmsh" — must panic.
-    assert_panic_contains("error message must contain", || {
-        super::modes::assert_all_error_taxonomy(&mut TestStubKernel::new(), "Gmsh");
+/// How an [`UnsupportedBreachAt`] fixture breaks the unsupported taxonomy
+/// on its one [`HandlePath`].
+enum UnsupportedBreach {
+    /// The strict taxonomy's invalid-handle variant in place of the
+    /// generic one.
+    StrictVariant,
+    /// The generic variant, with a message that does not name the kernel.
+    ForeignMessage,
+}
+
+/// The message an [`UnsupportedBreach::ForeignMessage`] path carries: the
+/// stub's shape without the `TestStub` name.
+const FOREIGN_MSG: &str = "kernel not available — fixture only";
+
+/// All-error kernel that conforms to the unsupported taxonomy as
+/// `TestStub` on every handle-taking method except the one named by its
+/// [`HandlePath`], which it breaks as its [`UnsupportedBreach`] says.
+/// Conforming everywhere else forces
+/// [`super::modes::assert_all_error_taxonomy`] to walk past the earlier
+/// methods to reach it, so each branch is pinned on its own: the
+/// unsupported-mode mirror of [`GenericErrorOnlyAt`].
+struct UnsupportedBreachAt(HandlePath, UnsupportedBreach);
+
+impl UnsupportedBreachAt {
+    fn strict_at(&self, path: HandlePath) -> bool {
+        self.0 == path && matches!(self.1, UnsupportedBreach::StrictVariant)
+    }
+
+    fn message_at(&self, path: HandlePath) -> &'static str {
+        if self.0 == path && matches!(self.1, UnsupportedBreach::ForeignMessage) {
+            FOREIGN_MSG
+        } else {
+            STUB_MSG
+        }
+    }
+}
+
+impl GeometryKernel for UnsupportedBreachAt {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        if self.strict_at(HandlePath::Execute) {
+            Err(GeometryError::InvalidReference(
+                super::core::DANGLING_HANDLE,
+            ))
+        } else {
+            Err(GeometryError::OperationFailed(
+                self.message_at(HandlePath::Execute).into(),
+            ))
+        }
+    }
+
+    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
+        if self.strict_at(HandlePath::Query) {
+            Err(QueryError::InvalidHandle(super::core::DANGLING_HANDLE))
+        } else {
+            Err(QueryError::QueryFailed(
+                self.message_at(HandlePath::Query).into(),
+            ))
+        }
+    }
+
+    fn export(
+        &self,
+        handle: GeometryHandleId,
+        _format: ExportFormat,
+        _writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        if self.strict_at(HandlePath::Export) {
+            Err(ExportError::InvalidHandle(handle))
+        } else {
+            Err(ExportError::FormatError(
+                self.message_at(HandlePath::Export).into(),
+            ))
+        }
+    }
+
+    fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
+        if self.strict_at(HandlePath::Tessellate) {
+            Err(TessError::InvalidHandle(handle))
+        } else {
+            Err(TessError::TessellationFailed(
+                self.message_at(HandlePath::Tessellate).into(),
+            ))
+        }
+    }
+}
+
+/// Run the unsupported taxonomy (substr `TestStub`) on an
+/// [`UnsupportedBreachAt`] fixture and assert it panics on the broken
+/// path's own branch, whose message contains `fragment`.
+#[track_caller]
+fn assert_unsupported_catches(path: HandlePath, breach: UnsupportedBreach, fragment: &str) {
+    assert_panic_contains(fragment, || {
+        super::modes::assert_all_error_taxonomy(&mut UnsupportedBreachAt(path, breach), "TestStub");
     });
 }
 
 #[test]
-fn unsupported_catches_wrong_variant() {
-    // WrongTaxonomyStub's execute returns InvalidReference, not
-    // OperationFailed — must panic.
-    assert_panic_contains("OperationFailed", || {
-        super::modes::assert_all_error_taxonomy(&mut WrongTaxonomyStub::new(), "WrongTaxonomy");
-    });
+fn unsupported_catches_strict_variant_on_execute() {
+    assert_unsupported_catches(
+        HandlePath::Execute,
+        UnsupportedBreach::StrictVariant,
+        "expected Err(GeometryError::OperationFailed(_)) for op",
+    );
+}
+
+#[test]
+fn unsupported_catches_foreign_message_on_execute() {
+    assert_unsupported_catches(
+        HandlePath::Execute,
+        UnsupportedBreach::ForeignMessage,
+        "execute error message must contain",
+    );
+}
+
+#[test]
+fn unsupported_catches_strict_variant_on_query() {
+    assert_unsupported_catches(
+        HandlePath::Query,
+        UnsupportedBreach::StrictVariant,
+        "expected Err(QueryError::QueryFailed(_)) from query",
+    );
+}
+
+#[test]
+fn unsupported_catches_foreign_message_on_query() {
+    assert_unsupported_catches(
+        HandlePath::Query,
+        UnsupportedBreach::ForeignMessage,
+        "query error message must contain",
+    );
+}
+
+#[test]
+fn unsupported_catches_strict_variant_on_export() {
+    assert_unsupported_catches(
+        HandlePath::Export,
+        UnsupportedBreach::StrictVariant,
+        "expected Err(ExportError::FormatError(_)) from export",
+    );
+}
+
+#[test]
+fn unsupported_catches_foreign_message_on_export() {
+    assert_unsupported_catches(
+        HandlePath::Export,
+        UnsupportedBreach::ForeignMessage,
+        "export error message must contain",
+    );
+}
+
+#[test]
+fn unsupported_catches_strict_variant_on_tessellate() {
+    assert_unsupported_catches(
+        HandlePath::Tessellate,
+        UnsupportedBreach::StrictVariant,
+        "expected Err(TessError::TessellationFailed(_)) from tessellate",
+    );
+}
+
+#[test]
+fn unsupported_catches_foreign_message_on_tessellate() {
+    assert_unsupported_catches(
+        HandlePath::Tessellate,
+        UnsupportedBreach::ForeignMessage,
+        "tessellate error message must contain",
+    );
+}
+
+/// `TestStub` all-error kernel conforming to the unsupported taxonomy
+/// except that `extract_vertices`, the last extractor the check walks,
+/// reports the strict `QueryError::InvalidHandle` instead of `QueryFailed`.
+struct StrictExtractVerticesStub;
+
+impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, extra {
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::InvalidHandle(handle))
+    }
+});
+
+#[test]
+fn unsupported_catches_strict_variant_on_extract() {
+    assert_panic_contains(
+        "expected Err(QueryError::QueryFailed(_)) from extract_vertices",
+        || {
+            super::modes::assert_all_error_taxonomy(&mut StrictExtractVerticesStub, "TestStub");
+        },
+    );
 }
 
 /// A `Box` every real-like fixture kernel can execute.
