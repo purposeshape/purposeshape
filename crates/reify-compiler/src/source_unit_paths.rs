@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
-use reify_ir::{CompiledExpr, CompiledFunction, MemberKey};
+use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, Value};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::expr::{
@@ -94,6 +94,11 @@ pub(crate) fn compile_member_path(
             let instance = Type::StructureRef(WILDCARD_STRUCTURE_KIND.to_string());
             let ty = Type::List(Box::new(instance));
             Ok(recorder.reference(root, steps, ReferenceRead::Query(query), ty))
+        }
+        End::ReadOfValue(read) => {
+            let receiver = recorder.reference(root, steps, ReferenceRead::Value, read.receiver);
+            let key = CompiledExpr::literal(Value::String(read.member), Type::String);
+            Ok(CompiledExpr::index_access(receiver, key, read.ty))
         }
     }
 }
@@ -265,6 +270,16 @@ enum End<'s> {
     Target(Target<'s>),
     /// A structural query of the instance the steps reach.
     Query(StructuralQuery),
+    /// A member the tree reads from the value the steps reach.
+    ReadOfValue(ReadOfValue),
+}
+
+/// A member read from a value whose definition only the value knows: a cell
+/// typed by a type parameter, whose bound trait types the member.
+struct ReadOfValue {
+    receiver: Type,
+    member: String,
+    ty: Type,
 }
 
 /// Resolve `expr` as a path, hop by hop.
@@ -313,10 +328,11 @@ fn walk_path<'s>(
                 target = next;
                 continue;
             }
-            Next::Query(_) if position != last => {
+            Next::Query(_) | Next::ReadOfValue(_) if position != last => {
                 return Err(Halt::NotAPath(NotAPath::ByReceiverType));
             }
             Next::Query(query) => End::Query(query),
+            Next::ReadOfValue(read) => End::ReadOfValue(read),
         };
         return Ok(Walked { root, steps, end });
     }
@@ -423,6 +439,8 @@ enum Next<'s> {
     Into(Target<'s>),
     /// A structural query of the prefix, which can only end a path.
     Query(StructuralQuery),
+    /// A member read from the prefix's value, which can only end a path.
+    ReadOfValue(ReadOfValue),
 }
 
 /// Why a path stops before its last hop.
@@ -542,6 +560,21 @@ fn next_target<'s>(
                 // A structural query is asked of an instance, not of a value.
                 Next::Query(_) => by_receiver_type,
                 next => Ok(next),
+            }
+        }
+        (Target::Cell(Type::TypeParam(param)), Hop::Member(member)) => {
+            let bounds = scope.type_param_bounds.get(&param);
+            let ty = bounds
+                .into_iter()
+                .flatten()
+                .find_map(|bound| trait_member_type(bound, member, scope));
+            match ty {
+                Some(ty) => Ok(Next::ReadOfValue(ReadOfValue {
+                    receiver: Type::TypeParam(param),
+                    member: (*member).to_string(),
+                    ty,
+                })),
+                None => by_receiver_type,
             }
         }
         (Target::Cluster(arms), Hop::Member(member)) => match arm_member(&arms, member, scope) {
@@ -932,6 +965,10 @@ fn port_member_type(
             .find(|declared| declared.id.member == cell)
             .map(|declared| declared.cell_type.clone()),
     }
+}
+
+fn trait_member_type(bound: &str, member: &str, scope: &CompilationScope) -> Option<Type> {
+    scope.trait_member_types.get(bound)?.get(member).cloned()
 }
 
 /// A literal index `n >= 0`.
