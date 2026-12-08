@@ -13,13 +13,15 @@ The check is a bounded exhaustive walk of the real crate through its host interf
 
 It complements two checks that are already there. The random-sequence test (`sequences::g0`) checks the same property on random designs and random sequences; its host never ends a request at a later point, never drops a snapshot value, and takes a turn only inside an event that opens a request or replaces a demand. The store-validity walk (skill `eval-core-store-validity`) enumerates sessions of one-path requests, each run to rest, and is the check for a core built on another core's store.
 
+**The two skills share files.** `kept.rs`, `confirm.rs`, `confirming.rs`, `index.rs`, `requests.rs`, `snapshot.rs` and the inheriting and confirming paths of `executor.rs` are in both coverage records. For a change to one of them, follow both skills and run both checks: each has families the other lacks.
+
 ## Run it
 
 ```
 cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 ```
 
-Seventeen walks, about 51,000 sessions, 208,000 moves and 560,000 answers compared: about 25 s after the build on 32 cores at a load average near 20, and about 200 s and 225 CPU-seconds at a load average of 110, in the dev profile (2026-12-08). Within the whole `eval_core` binary it runs beside the random-sequence test and the store-validity walk, which set that binary's wall time. `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached, and under it the most index entries touched and store lookups it measured.
+Seventeen walks, about 51,000 sessions, 208,000 moves and 560,000 answers compared. After the build, in the dev profile, a passing run took about 25 s on 32 cores at a load average near 20, and about 200 s and 225 CPU-seconds at a load average of 110 (2026-12-08); a run that fails stops its walk at the first mismatch. Within the whole `eval_core` binary it runs beside the random-sequence test and the store-validity walk, which set that binary's wall time. `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached, and under it the most index entries touched and store lookups it measured.
 
 The wider walks are the same walks one move longer, in `crates/reify-eval-core/tests/eval_core/snapshot_function_wider.rs`. They are `#[ignore]`d, so the gate skips them, and nothing else runs them: unlike `store_validity_wider`, they are not in the offline deep-test lane's filterset. Run them by hand for a change to the covered code that you want checked harder:
 
@@ -119,7 +121,7 @@ If it prints anything, read the diff against this record before trusting a pass.
 
 ## Shown to fail
 
-Each of these was applied to the crate's source as a scratch change, the gate walks were run, and the change was dropped, on 2026-12-08 with the crate source of main `61a1b4ce4e`: 32 variants in one uniform pass, each built into a test binary of its own, and one more by the reader who followed this skill cold (the `kept::take_over` row). "Told" is what the printed session's last line says. Where several walks catch a variant, the ones named are the first to fail in the order of `gate.rs`, and the count is of all that fail.
+Each of these was applied to the crate's source as a scratch change, the gate walks were run, and the change was dropped, on 2026-12-08 with the crate source of main `61a1b4ce4e`. There are 33 variants: 32 applied in one uniform pass, each built into a test binary of its own, and the `kept::take_over` row, applied by a reader who followed this skill cold. The gate catches 31. "Told" is what the printed session's last line says. Where several walks catch a variant, the ones named are the first to fail in the order of `gate.rs`, and the count is of all that fail.
 
 **What a new snapshot inherits, and how it is confirmed**
 
@@ -165,7 +167,7 @@ Each of these was applied to the crate's source as a scratch change, the gate wa
 | `Executor::charge_resolution` charges only the requests that want the resolved path itself; `Allowance::spend_path` allows one path more than the budget | budgets walk only, P4: the first request, for `[x]` with a budget of 1, is not ended where a fresh reference resolves 2 |
 | `Executor::charge_resolution` charges every request on the snapshot | budgets walk only, P4: `open [x] with a budget of 2; open [y]` ends request 1 for its budget though 2 is what its demand needs |
 
-**Not caught.** Two of the 33, by the gate or by the wider walks:
+**Not caught**, by the gate or by the wider walks, two:
 
 - **`Executor::work` does not settle a confirmed entry in its walk** (the `Work::Confirmed` arm without `Confirming::settled`). Every answer stays right: the walk finds the entry stalled, defers it and re-checks its readers, so only re-checks grow, and a re-check that confirms resolves no path. Five tests of the `eval_core` binary catch it by their counts (run under it on 2026-12-08): `inheritance::work_after_an_edit_stops_where_content_is_unchanged`, `inheritance::inheritance_meets_g1_and_the_reader_first_rule_together`, `inheritance::scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing_below`, `inherited_unfinished::an_edit_while_the_parent_s_confirmation_is_unfinished_costs_work_independent_of_n` and `inherited_view_openers::independent_solve_groups_fail_and_resolve_independently`.
 - **`Walk::decide` takes the frontier as the decided entry's own order, ignoring the entries being worked on.** It can change a decision only where an inherited entry is being worked on for a fresh reader, not as the walk's own entry, and lies below the entry decided on; that needs a section in flight and a path whose lookup re-checks the entry, and no family has one. It would change work, not an answer. Nothing else in the `eval_core` binary catches it either: the whole binary passed under it on 2026-12-08 (547 passed, `must_not_compile` left out).
@@ -186,7 +188,7 @@ Real fault or fault in the check:
 - **"The same moves, the same events"** fails where something other than the order of the host's calls decides what the core tells. Check whether the change made a finished section arrive outside `wait` and `drain`.
 - The reference interpreter follows the core's own rules for children a running body declares and for a view inside a view, so it cannot witness a fault in those rules.
 
-**A finding stays a finding.** If the code on main breaks a check, do not weaken a family, a check or a count, and do not fix the core in the same breath. Report the printed session, search the task store for it (`search_tasks`, and `get_task` on ids you were given), and bring it to Leo. Only Leo changes `docs/evaluation-core-contract.md`.
+**A finding stays a finding.** A failure under your own change is a fault in that change. If the code on main breaks a check, do not weaken a family, a check or a count, and do not fix the core in the same breath. Report the printed session, search the task store for it (`search_tasks`, and `get_task` on ids you were given), and bring it to Leo. Only Leo changes `docs/evaluation-core-contract.md`.
 
 ## When a change is intended
 
@@ -194,6 +196,8 @@ Real fault or fault in the check:
 - **A new host call, or a new way to leave work unfinished**: add the move to `moves.rs` and `Driver::play`, say when it is offered, and add it to an alphabet. A move the walk never makes is not covered.
 - **`kept::inherits`, `Executor::inheriting` or `Executor::prune`**: mirror the change in `Driver::open` and `Driver::prune`, and check the driver's unit tests of its account.
 - **A change to what counts as work**: the bound of "work follows the change" is in `meaning.rs::Rework`. A change that lets the core do less is fine; one that needs more is a change to contract 4.4's last paragraphs and is Leo's.
+- **A change after which an answer differs from the reference**: that is a change to what a snapshot means. The reference interpreter, and the contract it follows, is the authority; bring it to Leo before touching a family or the reference.
+- **A row of "Shown to fail" whose function you changed**: apply the variant again and see it fail. Where the rule it breaks is gone, take the row out and say so in the commit message. The store-validity skill has rows for some of the same functions (`kept::take_over`, `Walk::settled`, `Confirmer::check`, `Walk::start`): bring both tables into line.
 - **Cost**: a walk grows with the power N of the number of moves offered. Prefer a setup and a narrowed alphabet over length, and a few thousand sessions a walk. Keep the gate near its present time.
 - **A new family** sets `plain` and `work_judged`, and gets a walk in `gate.rs` with the counts it must reach, which `snapshot_function_wider.rs` then walks one move longer. Set `work_judged` false for a plain design with a node more than one read below a reader that can leave it (see "A finding the walk records").
 
