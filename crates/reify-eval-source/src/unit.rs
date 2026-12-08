@@ -9,9 +9,9 @@ use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
-    Type,
+    Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
@@ -57,6 +57,28 @@ impl Unit {
     /// (design 15.1).
     pub fn may_make_instances(&self) -> bool {
         instance_making::may_make_instances(&self.tree)
+    }
+
+    /// Whether the tree reads its reference `id` other than as the subject
+    /// of a `constrained` predicate, which reads the guards of the
+    /// constraints that can read its subject and never the subject itself.
+    pub fn reads(&self, id: &ValueCellId) -> bool {
+        let mut reads = false;
+        self.tree.walk(&mut |node| {
+            reads = reads
+                || match &node.kind {
+                    CompiledExprKind::DeterminacyPredicate {
+                        kind: DeterminacyPredicateKind::Constrained,
+                        ..
+                    } => false,
+                    CompiledExprKind::DeterminacyPredicate { cell, .. }
+                    | CompiledExprKind::ValueRef(cell)
+                    | CompiledExprKind::CrossSubGeometryRef(cell) => cell == id,
+                    CompiledExprKind::Lambda { captures, .. } => captures.contains(id),
+                    _ => false,
+                };
+        });
+        reads
     }
 
     /// The name of a call in the tree or in a reached function's body that

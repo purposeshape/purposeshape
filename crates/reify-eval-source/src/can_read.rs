@@ -16,7 +16,11 @@
 //! is its own definition's text, and runs only when no argument replaces it,
 //! so it reads the parameter's cell and never the argument that may give it.
 //! What a reference does not see into, a forall block's element, a
-//! structural query, the instance itself, is read whole.
+//! structural query, the instance itself, is read whole. A reference a unit
+//! reads only as the subject of `constrained` is no read: that predicate
+//! reads the guards of the constraints that can read its subject, never the
+//! subject's value (the node of reify-eval-instances' `constrained.rs`), so
+//! a constraint over it does not make its subject constrained by itself.
 
 use std::collections::{HashMap, HashSet};
 
@@ -561,7 +565,11 @@ impl<'d> Pass<'d> {
             .iter()
             .any(|reference| reference.root == ReferenceRoot::Element);
         let mut read = Readable::default();
-        for reference in &unit.references {
+        for reference in unit
+            .references
+            .iter()
+            .filter(|reference| unit.reads(&reference.id))
+        {
             let whole = unseen || matches!(reference.read, ReferenceRead::Query(_));
             match (
                 &reference.read,
