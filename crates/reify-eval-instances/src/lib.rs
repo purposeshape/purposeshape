@@ -37,6 +37,8 @@ mod structure_value;
 mod summary;
 mod summary_result;
 mod table_site;
+#[cfg(any(test, feature = "test-solver"))]
+mod test_solver;
 #[cfg(test)]
 mod test_support;
 mod unit_key;
