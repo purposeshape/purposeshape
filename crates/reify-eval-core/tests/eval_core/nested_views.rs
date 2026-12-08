@@ -954,9 +954,8 @@ fn k_at_least(bound: &str) -> Members {
     ])
 }
 
-// Records the limit of contract 6, "A view inside a view": under n := 5
-// the state gives k = 5. #10893 will change this test to give the state
-// under the trial or a named failure.
+// The example of contract 6, "A view inside a view", for a view that
+// supposes a place that does not read its opener.
 #[test]
 fn a_view_opener_that_took_in_nothing_of_the_outer_trial_answers_as_in_the_surrounding_state() {
     let inputs = logged_over_n(
@@ -971,6 +970,12 @@ fn a_view_opener_that_took_in_nothing_of_the_outer_trial_answers_as_in_the_surro
         vec![Got::Log(Log(vec![vec![Saw::int(2, false)]])), Got::Int(2)],
         "d's solve read only its problem before its view: under n := 5 it answers the \
          snapshot's k, which did not depend on the outer trial"
+    );
+    let edited = toy::with_changed(&inputs, &[toy::named("n0", 5_i64)]);
+    assert_eq!(
+        fresh(&edited, &[&k]),
+        vec![Got::Int(5)],
+        "the snapshot edited so that n is 5 gives k = 5"
     );
 }
 
