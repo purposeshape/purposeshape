@@ -15,13 +15,13 @@
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
 //!
-//! A unit whose evaluation makes an instance in an iteration over a set,
-//! or opens one there from a value met in mid-expression, answers
-//! `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
-//! unobservable, and a made or opened instance is named by the indices of
-//! the iterations it is made in (contract 7.1), so no name is free of that
+//! A unit whose evaluation makes an instance in an iteration over a set
+//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
+//! unobservable, and a made instance is named by the indices of the
+//! iterations it is made in (contract 7.1), so no name is free of that
 //! order. It is a failure of its own, not unbuilt: no leaf is planned to
-//! build it.
+//! build it. An instance opened there is unbuilt, not refused
+//! ([`Unbuilt::OpenInSetIteration`]).
 
 use reify_eval_core::Hash128;
 use reify_eval_source::MemberKind;
@@ -38,8 +38,7 @@ pub enum InstanceFailure {
     },
     NotBuilt(Unbuilt),
     Count(CountFailure),
-    /// An instance made, or opened from a value met in mid-expression, in
-    /// an iteration over a set (Q-I11, esc-11203-2).
+    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
     MadeInSetIteration,
 }
 
@@ -102,6 +101,17 @@ pub enum Unbuilt {
     /// values in place of its unknowns and runs no solve, which is #10655's
     /// to build.
     OpeningDecidedValues,
+    /// A structure value no instance can be opened from: its type text
+    /// names no definition, or it carries a field that is no parameter's
+    /// name. Only a value a built-in minted can be one; how such a value
+    /// names its definition is #11460's.
+    UnopenableValue,
+    /// A member read that opens a value met in mid-expression, reached
+    /// through an iteration over a set. A made instance there is refused
+    /// (Q-I11), but an opened one is never counted and is the value it is
+    /// opened from; whether it is refused too, or keyed by that value, is
+    /// the ruling #11459 asks for.
+    OpenInSetIteration,
     /// An `auto`: a value the source leaves for a solve to choose, named
     /// (a `param` default or typed `let`), a sub's or keyed entry's
     /// argument, or a constructor's argument. Its node is #10655's, and for
@@ -116,14 +126,17 @@ pub enum Unbuilt {
     /// are evaluated values, not written ones, and which of them a solve
     /// reads across owners is #10656's.
     MadeInstanceProblem,
-    /// A constructor call, or a member read that opens a value met in
-    /// mid-expression, the walk reaches through an evaluation that no call
-    /// site numbers, so its instance would have no name (contract 7.1): in
-    /// the lambda a field holds, applied by `sample`, by a composed
+    /// A constructor call the walk reaches through an evaluation that no
+    /// call site numbers, so its instance would have no name (contract
+    /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
     /// field's call, by a calculus operator or by a bounded reduction; or
     /// in a function body a built-in evaluates itself, as `solve_load_cases`
     /// does (#11382).
     UnnumberedMake,
+    /// A member read that opens a value met in mid-expression, reached as
+    /// an unnumbered make is, so the opened instance would have no name
+    /// (#11382).
+    UnnumberedOpen,
     /// A call of a function written in source that the unit's function
     /// table does not hold: the body of a lambda another cell made calls a
     /// function only that cell's unit reaches (#11399).

@@ -281,8 +281,9 @@ fn is_site(node: &CompiledExpr) -> bool {
 
 /// Whether `node` is a member read: an index by a string literal into an
 /// object whose static type is a structure, a trait object or a type
-/// parameter.
-fn is_member_read(node: &CompiledExpr) -> bool {
+/// parameter. The one rule both of what the numbering counts and of where
+/// the evaluator asks an open (`crate::opening`).
+pub(crate) fn is_member_read(node: &CompiledExpr) -> bool {
     let CompiledExprKind::IndexAccess { object, index } = &node.kind else {
         return false;
     };

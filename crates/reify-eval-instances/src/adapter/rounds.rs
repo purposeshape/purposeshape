@@ -35,9 +35,10 @@
 //! reads undefined, other; a member whose presence is undetermined reads
 //! undefined of the guard's class; a failed one blocks the unit there; a
 //! member that is no cell (an instance or a collection) ends the rounds
-//! unsupplied, naming `Unbuilt::InstanceAsValue`. An open
-//! through an iteration over a set, or an evaluation no call site numbers,
-//! ends the rounds as such a make does.
+//! unsupplied, naming `Unbuilt::InstanceAsValue`. An open through an
+//! iteration over a set, or an evaluation no call site numbers, ends the
+//! rounds unsupplied, naming it (`Unbuilt::OpenInSetIteration`,
+//! `Unbuilt::UnnumberedOpen`), before it is asked.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
@@ -70,7 +71,7 @@ use reify_eval_source::{ReferenceRead, Unit};
 use reify_expr::{EvalContext, Evaluated, eval_expr_or_pending};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
-use super::make::Make;
+use super::make::{Made, Make};
 use super::open::Open;
 use super::reader::{Answers, Reader};
 use super::state_tests::{DeterminedReads, presence, rewritten};
@@ -86,11 +87,8 @@ pub(crate) struct Rounds<'u> {
     answers: HashMap<ValueCellId, Value>,
     /// Each reference answered undefined, with its class.
     classes: HashMap<ValueCellId, Class>,
-    /// The value of each instance made, by its chain.
-    made: HashMap<Vec<u64>, Value>,
-    /// The class of the arguments each instance made was made with that
-    /// had no value, by its chain, where any had none.
-    made_with: HashMap<Vec<u64>, Class>,
+    /// Each instance made.
+    made: Made,
     /// The value of each member read of an opened value, by its chain.
     opened: HashMap<Vec<u64>, Value>,
     /// Each ref answered, in need order, once.
@@ -158,8 +156,7 @@ impl<'u> Rounds<'u> {
             determined,
             answers: HashMap::new(),
             classes: HashMap::new(),
-            made: HashMap::new(),
-            made_with: HashMap::new(),
+            made: Made::default(),
             opened: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
@@ -188,7 +185,6 @@ impl<'u> Rounds<'u> {
         let answers = Answers {
             reads: &self.answers,
             made: &self.made,
-            made_with: &self.made_with,
             opened: &self.opened,
             classes: &self.classes,
         };
@@ -207,7 +203,7 @@ impl<'u> Rounds<'u> {
                 let undefined = value
                     .is_undef()
                     .then(|| self.undefined(!causes.into_inner().is_empty()));
-                let made_with = self.made_with(&value, &asked.answered_makes);
+                let made_with = self.made.class_of(&value, &asked.answered_makes);
                 Next::Finished(Box::new(UnitEnd {
                     value,
                     diagnostics: sink.into_inner(),
@@ -249,17 +245,6 @@ impl<'u> Rounds<'u> {
         }
         Class::of_all(self.made_reads.iter().map(|(_, class)| *class))
             .map_or_else(Undefined::operation, Undefined::argument)
-    }
-
-    /// The class `value` keeps where it is exactly a value one of the
-    /// makes at `chains` answered, of the arguments each such make had that
-    /// had no value, taken together; none where it is no such value, or
-    /// where every argument of each had a value.
-    fn made_with(&self, value: &Value, chains: &[Vec<u64>]) -> Option<Class> {
-        let equal = chains
-            .iter()
-            .filter(|chain| self.made.get(*chain) == Some(value));
-        Class::of_all(equal.filter_map(|chain| self.made_with.get(chain).copied()))
     }
 
     /// Takes the answers to the last need: its reads', then, in `children`,
@@ -323,12 +308,7 @@ impl<'u> Rounds<'u> {
         }
         for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
             match answered {
-                Answered::Value(value, _) => {
-                    if let Some(class) = make.made_with() {
-                        self.made_with.insert(make.chain.clone(), class);
-                    }
-                    self.made.insert(make.chain, value);
-                }
+                Answered::Value(value, _) => self.made.insert(make, value),
                 Answered::Failed | Answered::Absent => {
                     self.ended.get_or_insert(Next::Blocked(make.value_at()));
                 }
@@ -513,6 +493,46 @@ mod tests {
             "no make is asked of the core: {needs:?}"
         );
         assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
+    }
+
+    /// A member read that opens a value in an iteration over a set ends the
+    /// rounds unsupplied, naming it, before the open is asked: whether such
+    /// an open is refused as a make is awaits a ruling (#11459).
+    #[test]
+    fn an_open_in_an_iteration_over_a_set_ends_the_rounds_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length  pub let w = t * 2 }\n\
+             structure def S { let m = exists p in set{Plate(t: 1mm), Plate(t: 2mm)}: \
+             p.w > 1mm }\n",
+        );
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, length(1.0))
+            .into_value();
+        let unit = member_unit(&definitions, "S", "m");
+        let (end, opens) = opened_with(unit, &plate, &Answered::Failed);
+        assert!(opens.is_empty(), "no open is asked of the core: {opens:?}");
+        assert_eq!(unsupplied(end), Unbuilt::OpenInSetIteration);
+    }
+
+    /// A member read that opens a value through an evaluation no call site
+    /// numbers ends the rounds unsupplied, naming an unnumbered open.
+    #[test]
+    fn an_open_through_an_unnumbered_application_ends_the_rounds_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length  pub let w = t * 2 }\n\
+             structure def A { param qs : List<Plate>  let s = \
+             sample(fn_field(|p : Real| qs[0].w * p), 2.0) }\n",
+        );
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, length(1.0))
+            .into_value();
+        let plates = Value::List(vec![plate].into());
+        let (end, _) = driven(member_unit(&definitions, "A", "s"), |_| {
+            Answered::Value(plates.clone(), None)
+        });
+        assert_eq!(unsupplied(end), Unbuilt::UnnumberedOpen);
     }
 
     /// A lambda made by one cell and applied by another calls a function

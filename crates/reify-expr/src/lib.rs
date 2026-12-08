@@ -1643,8 +1643,8 @@ fn coerce_selector_in_world(
 ///
 /// An index into a `Value::Selector` asks the realized world for that element.
 /// A member of a structure value that the value does not carry as a field is
-/// read by opening the value at `node` (`opening`), unless the object read a
-/// cell not here yet.
+/// read by opening the value at `node` where `node` is a member read
+/// (`opening`), unless the object read a cell not here yet.
 #[inline(never)]
 fn eval_index_access(
     node: &CompiledExpr,
