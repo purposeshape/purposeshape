@@ -3428,18 +3428,16 @@ fn resolve_instance_color(
 ///   * No cache attached: an idle warm rebuild re-runs every
 ///     geometry-consuming `@optimized` trampoline (an FEA solve, a mesh morph)
 ///     from scratch, O(such nodes) per tick.
-///   * Cache attached: this pass dispatches every node under ONE shared
-///     persistent key (the `ContentHash(0)` at its `run_compute_dispatch`
-///     call). For a target in `PERSISTABLE_TARGETS` such as
-///     `solver::elastic_static`, the warm redispatch would hit the entry the
-///     cold build persisted and silently return the pre-tick result. This is
-///     reasoned from the code path, not measured.
+///   * Cache attached: each node is dispatched under its own content key
+///     (`compute_cache_key::persistent_cache_key` over the node and its
+///     hydrated args). For a target in `PERSISTABLE_TARGETS` such as
+///     `solver::elastic_static`, an idle warm redispatch is served the entry
+///     the cold build persisted, and a moved input misses and re-solves.
+///     Non-persistable targets pay the full re-run as above.
 ///
 /// Neither shape is a live regression: `build_snapshot` has no non-test
-/// callers today, and the shared key's cold-path hazard predates this scope.
-/// Before `build_snapshot` acquires a production caller, two things must
-/// happen, in order. First, the shared key is fixed, owned by #7052. Second,
-/// the per-build cost is paid down by a FRESHNESS gate (recorded in #7576, and
+/// callers today. Before it acquires a production caller, the per-build cost
+/// must be paid down by a FRESHNESS gate (recorded in #7576, and
 /// not being built in this code: the old evaluation orchestration is being
 /// replaced, docs/notes/old-evaluation-core-hold.md): skip when the output
 /// cell's cache freshness is `Final` and no realization in the node's
@@ -3520,6 +3518,25 @@ impl RedispatchPassState {
             }
         }
     }
+}
+
+/// Key compute node `c_id` by the args it is about to be dispatched with:
+/// store its `options_hash` and persistent `cache_key`, and return the key.
+/// `None` when the graph holds no such node.
+fn rekey_for_dispatch(
+    graph: &mut crate::graph::EvaluationGraph,
+    c_id: &reify_core::ComputeNodeId,
+    arg_values: &[reify_ir::Value],
+) -> Option<reify_core::ContentHash> {
+    graph.get_compute_node_mut(c_id)?.options_hash =
+        crate::compute_options_hash::options_hash(arg_values);
+    let key = crate::compute_cache_key::persistent_cache_key(
+        graph.get_compute_node(c_id)?,
+        graph,
+        arg_values,
+    );
+    graph.get_compute_node_mut(c_id)?.cache_key = key;
+    Some(key)
 }
 
 impl Engine {
@@ -10305,8 +10322,7 @@ impl Engine {
         //
         // `graph_snapshot` is cloned once: used as the stable `&EvaluationGraph`
         // arg to `build_compute_realization_inputs` (which needs `&mut self`)
-        // and to `persistent_cache_key` (a static fn) throughout Phase 2, where
-        // we cannot hold `&self.eval_state`.
+        // throughout Phase 2, where we cannot hold `&self.eval_state`.
 
         struct Candidate {
             c_id: reify_core::ComputeNodeId,
@@ -10572,14 +10588,14 @@ impl Engine {
             // handed the hydrated arg it would have received before this guard
             // existed. That is a degraded→degraded transition, and decoupling
             // the two effects (skip the write, still re-dispatch on hydrated
-            // args) was considered and REJECTED: this call site passes a
-            // hardcoded `reify_core::ContentHash(0)` persistent-cache key (see
-            // the `run_compute_dispatch` call below), so every redispatch in
-            // this pass shares one key. A content-free dispatch stored under
-            // that key would be served to a later content-BEARING dispatch,
-            // turning a per-build strand into one persisted across builds —
-            // strictly worse than the information loss it would repair. Fixing
-            // the shared key is the prerequisite for revisiting this.
+            // args) was considered and REJECTED: the node's persistent key
+            // (`rekey_for_dispatch` below) covers its args but not whether the
+            // projection store held the mesh, so a contentless dispatch and a
+            // content-BEARING dispatch of the same node share one key. A
+            // content-free result persisted under it would be served to the
+            // later content-bearing dispatch, turning a per-build strand into
+            // one persisted across builds — strictly worse than the
+            // information loss it would repair.
             //
             // The strand is not left silent, though: the node is recorded here
             // and `emit_contentless_redispatch_warnings` reports it once at the
@@ -10626,10 +10642,14 @@ impl Engine {
             }
             // `state` mut-borrow dropped.
 
-            // Re-dispatch under this pass's shared `ContentHash(0)` persistent
-            // key. That key is NOT inert: reify-cli attaches a persistent cache
-            // by default. The fix is owned by #7052; see `RedispatchPassState`'s
-            // cost note.
+            // Key the dispatch by the node's own content, AFTER the union above
+            // so the realization bucket carries the hydrated body. The RAW
+            // `arg_values` are what the key folds, as the trampoline sees them.
+            let Some(cache_key) = self.eval_state.as_mut().and_then(|state| {
+                rekey_for_dispatch(&mut state.snapshot.graph, &cand.c_id, &arg_values)
+            }) else {
+                continue;
+            };
             let cancel = crate::graph::CancellationHandle::new();
             match self.run_compute_dispatch(
                 &cand.c_id,
@@ -10640,7 +10660,7 @@ impl Engine {
                 &reify_ir::Value::Undef, // options
                 &cancel,
                 version_id,
-                reify_core::ContentHash(0),
+                cache_key,
             ) {
                 Ok((result, diags, _)) => {
                     diagnostics.extend(diags);
