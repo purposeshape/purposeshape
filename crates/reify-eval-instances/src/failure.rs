@@ -95,9 +95,9 @@ pub enum Unbuilt {
     InstanceAsValue,
     /// A read through a binder (#10652).
     ReadThroughBinder,
-    /// A step that opens a cell's value as an instance, or a member read on
-    /// a structure value that the second output's walk did not type
-    /// (#10652).
+    /// A step that opens a cell's value as an instance, a member read on a
+    /// structure value that the second output's walk did not type, or the
+    /// evaluator's request to open a value met in mid-expression (#10652).
     OpeningAValue,
     /// An `auto`: a value the source leaves for a solve to choose, named
     /// (a `param` default or typed `let`), a sub's or keyed entry's

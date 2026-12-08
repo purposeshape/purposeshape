@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use reify_core::{PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
-use reify_expr::{CellRead, MadeAt, MakeRequest, PendingReader, UncalledFunction};
+use reify_expr::{CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, UncalledFunction};
 use reify_ir::Value;
 
 use super::make::Make;
@@ -138,6 +138,15 @@ impl PendingReader for Reader<'_> {
                 .makes
                 .push(Make::of_request(chain, request, self.classes));
         }
+        CellRead::NotHereYet
+    }
+
+    /// Opening a value met in mid-expression is not built yet.
+    fn open(&self, _request: &OpenRequest) -> CellRead {
+        self.asked
+            .borrow_mut()
+            .unbuilt
+            .get_or_insert(Unbuilt::OpeningAValue);
         CellRead::NotHereYet
     }
 
