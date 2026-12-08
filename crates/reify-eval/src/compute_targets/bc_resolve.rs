@@ -238,29 +238,7 @@ mod tests {
         assert!(super::boundary_node_set(&b, &[]).is_empty());
     }
 
-    // ── (b) resolve_selector_faces ───────────────────────────────────────────
-
-    #[test]
-    fn resolve_selector_faces_returns_predicate_matched_faces() {
-        let body = h(100);
-        let mut responses = HashMap::new();
-        // Both faces normal ≈ +Z → both within tol of dir [0,0,1].
-        responses.insert(h(1), xyz(0.0, 0.0, 1.0));
-        responses.insert(h(2), xyz(0.0, 0.0, 1.0));
-        let mut kernel = FakeKernel {
-            faces: vec![h(1), h(2)],
-            responses,
-            ..Default::default()
-        };
-
-        let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
-        let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags)
-            .expect("resolve must succeed");
-        assert_eq!(faces, vec![h(1), h(2)]);
-    }
-
-    // ── (c) compose (b) → (a) ────────────────────────────────────────────────
+    // ── (b) compose selector resolution → boundary_node_set ──────────────────
 
     #[test]
     fn resolve_then_node_set_yields_nonempty_set() {
@@ -276,7 +254,7 @@ mod tests {
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = super::resolve_selector_faces(&selector, &mut kernel, &mut diags).unwrap();
+        let faces = crate::topology_selectors::resolve(&selector, &mut kernel, &mut diags).unwrap();
 
         // A realized boundary attributing node 4 to h1 and node 8 to h2.
         let mut boundary = BoundaryAssociation::default();
