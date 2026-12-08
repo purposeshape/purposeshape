@@ -263,7 +263,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
 
     Without retry ids the heavy expression is double-quoted after the target;
     with them it joins the ids' expression single-quoted after the threads,
-    since nextest unions several -E. A heavy-only pass runs ignored tests
+    since nextest unions several -E. A pass that runs ignored tests does so
     either way.
     """
     heavy = {
@@ -271,7 +271,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
         HeavyPartition.EXCLUDED: f"not ({flags.heavy_filter})",
         HeavyPartition.ONLY: f"({flags.heavy_filter})",
     }[flags.heavy]
-    run_ignored = " --run-ignored all" if flags.heavy is HeavyPartition.ONLY else ""
+    run_ignored = " --run-ignored all" if flags.run_ignored else ""
     if not flags.retry_ids:
         return (f' -E "{heavy}"{run_ignored}' if heavy else ""), ""
     ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids)

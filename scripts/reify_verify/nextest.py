@@ -144,15 +144,16 @@ class PassSpec:
     wall: str
     features: tuple[str, ...] = ()
     heavy: HeavyPartition = HeavyPartition.INCLUDED
+    run_ignored: bool = False
     retry_ids: tuple[str, ...] = ()
     guard: CrateGuard | None = None
 
     def __post_init__(self):
-        filtered = self.heavy is not HeavyPartition.INCLUDED or self.retry_ids
+        filtered = self.heavy is not HeavyPartition.INCLUDED or self.run_ignored or self.retry_ids
         if self.kind is PassKind.GUI_FEATURE and filtered:
             raise ValueError(
                 f"PassSpec: the gui-feature pass carries no filter (heavy={self.heavy.value}, "
-                f"retry_ids={self.retry_ids!r})"
+                f"run_ignored={self.run_ignored}, retry_ids={self.retry_ids!r})"
             )
         if self.kind.records:
             _refuse_guard_on_claimed_gate_path(
@@ -268,7 +269,12 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
         )
     else:
         flags = NextestFlags(
-            spec.heavy, runner.heavy_filter, runner.no_fail_fast, runner.test_threads, spec.retry_ids
+            spec.heavy,
+            runner.heavy_filter,
+            spec.run_ignored,
+            runner.no_fail_fast,
+            runner.test_threads,
+            spec.retry_ids,
         )
         run = NextestRun(
             spec.selector, release, spec.features, spec.wall, runner.prio, flags, runner.config.path

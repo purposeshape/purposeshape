@@ -618,8 +618,8 @@ class TestQuotedRegionRecords(unittest.TestCase):
 
     def flags(self, **overrides):
         fields = dict(
-            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", no_fail_fast=False,
-            test_threads=None, retry_ids=(),
+            heavy=HeavyPartition.EXCLUDED, heavy_filter="package(a)", run_ignored=False,
+            no_fail_fast=False, test_threads=None, retry_ids=(),
         )
         fields.update(overrides)
         return NextestFlags(**fields)
@@ -661,7 +661,7 @@ class TestQuotedRegionRecords(unittest.TestCase):
 def nextest_run(**overrides) -> NextestRun:
     fields = dict(
         selector=Workspace(), release=False, features=(), wall="60m", prio="",
-        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, None, ()), config_file="c.toml",
+        flags=NextestFlags(HeavyPartition.INCLUDED, "H", False, False, None, ()), config_file="c.toml",
     )
     fields.update(overrides)
     return NextestRun(**fields)
@@ -923,7 +923,7 @@ class TestRunIgnoredIsAPassFact(unittest.TestCase):
             nextest_run(flags=self.flags(run_ignored=True, retry_ids=("a::b", "c::d")))
         )
         self.assertIn(" --run-ignored all", text)
-        self.assertIn(" -E '(H) & (test(=a::b) | test(=c::d))'", text)
+        self.assertIn(" -E '((H)) & (test(=a::b) | test(=c::d))'", text)
 
     def test_flags_outside_a_heavy_only_pass_refuse_ignored_tests(self):
         for heavy in (HeavyPartition.EXCLUDED, HeavyPartition.INCLUDED):

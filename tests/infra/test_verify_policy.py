@@ -484,6 +484,7 @@ D3_FIELDS = (
     "force_scope_all",
     "jobserver",
     "heavy",
+    "runs_ignored_in",
     "fail_fast",
     "records_confirm_manifest",
     "release_wall_default",
@@ -497,13 +498,13 @@ D3_FIELDS = (
 )
 T, F = True, False
 D3_ROWS = {
-    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, "task", "exclude-eligible", T, F,
+    "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, "task", "exclude-eligible", [], T, F,
              "90m", "release-sensitive", "selective", F, F, F, T, F),
-    "merge": ("both", "nice -n 5 ", T, "merge", "exclude-eligible", T, F,
+    "merge": ("both", "nice -n 5 ", T, "merge", "exclude-eligible", [], T, F,
               "90m", "release-sensitive", "wholesale", T, T, F, T, T),
-    "offline": ("release", "nice -n 19 ionice -c3 ", F, "none", "only", F, T,
+    "offline": ("release", "nice -n 19 ionice -c3 ", F, "none", "only", ["release"], F, T,
                 "13h", "workspace", "selective", F, F, F, F, F),
-    "background": ("both", "nice -n 19 ionice -c3 ", T, "task", "none", T, F,
+    "background": ("both", "nice -n 19 ionice -c3 ", T, "task", "none", [], T, F,
                    "90m", "release-sensitive", "wholesale", F, F, T, T, F),
 }
 D4_FIELDS = (
