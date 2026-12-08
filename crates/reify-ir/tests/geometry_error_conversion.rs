@@ -4,10 +4,12 @@
 //! lookup and propagates it with `?`. These conversions decide what the
 //! caller sees: an unknown handle (`InvalidReference`) becomes the target's
 //! `InvalidHandle`, `CorruptHandle` / `ContractViolation` / `KernelFailure`
-//! keep their class, and every other `GeometryError` becomes the target's
-//! failure variant carrying its cause.
+//! keep their class as one shared `KernelFault` (split off a `GeometryError`
+//! by `KernelFault::try_from`, turned back into one by `GeometryError::from`),
+//! and every other `GeometryError` becomes the target's failure variant
+//! carrying its cause.
 
-use reify_ir::{ExportError, GeometryError, GeometryHandleId, QueryError, TessError};
+use reify_ir::{ExportError, GeometryError, GeometryHandleId, KernelFault, QueryError, TessError};
 
 fn unknown_handle() -> GeometryError {
     GeometryError::InvalidReference(GeometryHandleId(7))
@@ -117,6 +119,90 @@ fn kernel_failure() -> GeometryError {
         op: FFI_OP.into(),
         detail: SWEEP_DETAIL.into(),
     }
+}
+
+fn corrupt_handle_fault() -> KernelFault {
+    KernelFault::CorruptHandle(GeometryHandleId(3))
+}
+
+fn contract_violation_fault() -> KernelFault {
+    KernelFault::ContractViolation {
+        detail: SWEEP_DETAIL.into(),
+    }
+}
+
+fn kernel_failure_fault() -> KernelFault {
+    KernelFault::KernelFailure {
+        op: FFI_OP.into(),
+        detail: SWEEP_DETAIL.into(),
+    }
+}
+
+fn kernel_faults() -> [KernelFault; 3] {
+    [
+        corrupt_handle_fault(),
+        contract_violation_fault(),
+        kernel_failure_fault(),
+    ]
+}
+
+#[test]
+fn geometry_error_from_kernel_fault_is_the_namesake_flat_variant() {
+    fn is_corrupt_handle(e: &GeometryError) -> bool {
+        matches!(e, GeometryError::CorruptHandle(id) if *id == GeometryHandleId(3))
+    }
+    fn is_contract_violation(e: &GeometryError) -> bool {
+        matches!(e, GeometryError::ContractViolation { detail } if detail == SWEEP_DETAIL)
+    }
+    fn is_kernel_failure(e: &GeometryError) -> bool {
+        matches!(
+            e,
+            GeometryError::KernelFailure { op, detail } if op == FFI_OP && detail == SWEEP_DETAIL
+        )
+    }
+
+    let corrupt = GeometryError::from(corrupt_handle_fault());
+    assert!(is_corrupt_handle(&corrupt), "got {corrupt:?}");
+    let violation = GeometryError::from(contract_violation_fault());
+    assert!(is_contract_violation(&violation), "got {violation:?}");
+    let failure = GeometryError::from(kernel_failure_fault());
+    assert!(is_kernel_failure(&failure), "got {failure:?}");
+}
+
+#[test]
+fn kernel_fault_round_trips_through_geometry_error() {
+    for fault in kernel_faults() {
+        match KernelFault::try_from(GeometryError::from(fault.clone())) {
+            Ok(back) => assert_eq!(back, fault),
+            Err(e) => panic!("expected Ok({fault:?}), got Err({e:?})"),
+        }
+    }
+}
+
+#[test]
+fn kernel_fault_try_from_hands_back_non_fault_errors_unchanged() {
+    match KernelFault::try_from(unknown_handle()) {
+        Err(GeometryError::InvalidReference(id)) => assert_eq!(id, GeometryHandleId(7)),
+        other => panic!("expected Err(InvalidReference(7)), got {other:?}"),
+    }
+
+    let cause = corrupted_handle_cause();
+    match KernelFault::try_from(GeometryError::OperationFailed(cause.clone())) {
+        Err(GeometryError::OperationFailed(m)) => assert_eq!(m, cause),
+        other => panic!("expected Err(OperationFailed(cause)), got {other:?}"),
+    }
+}
+
+#[test]
+fn kernel_fault_display_is_the_flat_geometry_error_display() {
+    for fault in kernel_faults() {
+        assert_eq!(
+            fault.to_string(),
+            GeometryError::from(fault.clone()).to_string()
+        );
+    }
+    let debug = format!("{:?}", kernel_failure_fault());
+    assert!(debug.contains(FFI_OP), "Debug must keep the op: {debug}");
 }
 
 fn assert_kernel_failure_display_is_detail_not_op(rendered: String) {
