@@ -23,6 +23,10 @@
 //! member, which counts that instance's definition's text alone. A
 //! constraint is present when every guard it is under holds; an absent
 //! instance has none present. A failed read blocks the node at once. A
+//! node below that refuses is such a read, since a read cannot tell a
+//! refusal from a failure, so it blocks the holder whatever a candidate
+//! after it answers, and which of the two the holder answers can turn on
+//! the order its subs are declared in; neither is a wrong value. A
 //! member at or below an alternative is θ₂'s (#10648), which builds no
 //! unit for it, so what a constraint there can read, and what an instance
 //! written there or made by a unit there is given, is unknown; and a unit
@@ -215,7 +219,7 @@ impl Found {
     async fn visit(&mut self, cx: &Cx, counted: Counted) -> Result<bool, Produced<CellResult>> {
         match counted {
             Counted::Own(constraint) => self.constraint(cx, constraint).await,
-            Counted::Braces { at, constraints } => match read_one(cx, &at).await {
+            Counted::Braces { at, constraints } => match guards::read(cx, &at).await {
                 Answered::NotACell => {
                     for constraint in constraints {
                         if self.constraint(cx, constraint).await? {
@@ -229,7 +233,7 @@ impl Found {
                 Answered::Failed => Err(core_seam::blocked_by(at)),
                 other => panic!("the instance at {at:?} is no cell, but it answered {other:?}"),
             },
-            Counted::Below(at) => match read_one(cx, &at).await {
+            Counted::Below(at) => match guards::read(cx, &at).await {
                 Answered::Value(Value::Bool(holds), _) => Ok(holds),
                 Answered::Absent => Ok(false),
                 Answered::Undefined(undefined) => Ok(self.undetermined(at, undefined.class())),
@@ -290,14 +294,6 @@ impl Found {
             None => core_seam::value(boolean(false)),
         }
     }
-}
-
-/// What the one cell at `at` answered.
-async fn read_one(cx: &Cx, at: &Ref) -> Answered {
-    core_seam::read_cells(cx, std::slice::from_ref(at))
-        .await
-        .pop()
-        .expect("one read gives one answer")
 }
 
 fn boolean(holds: bool) -> CellResult {

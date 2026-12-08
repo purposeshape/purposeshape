@@ -62,7 +62,8 @@ pub(crate) fn reading(at: &Ref, k: u64, answered: Answered) -> GuardReading {
     }
 }
 
-/// The answer of the guard cell at `at`, read alone.
+/// The answer of the one cell at `at`, read alone: a guard cell, or, for
+/// the `constrained` node, an instance's presence or a node below.
 pub(crate) async fn read(cx: &Cx, at: &Ref) -> Answered {
     core_seam::read_cells(cx, std::slice::from_ref(at))
         .await

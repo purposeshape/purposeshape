@@ -21,6 +21,11 @@
 //! reads the guards of the constraints that can read its subject, never the
 //! subject's value (the node of reify-eval-instances' `constrained.rs`), so
 //! a constraint over it does not make its subject constrained by itself.
+//! Nor are the guard cells that node reads reads of the unit holding the
+//! predicate: D3's "can read" follows a unit's own text, directly, through
+//! a `let` and through an argument, and another constraint's guard is on
+//! none of those paths. So `constraint constrained(x)` beside
+//! `constraint x >= 1mm where g` does not make `g` constrained.
 
 use std::collections::{HashMap, HashSet};
 

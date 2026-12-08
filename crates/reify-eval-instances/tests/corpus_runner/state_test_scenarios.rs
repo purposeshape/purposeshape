@@ -125,6 +125,29 @@ fn a_member_below_an_alternative_is_refused_unless_another_counts() {
     }
 }
 
+/// A node below that refuses is read as failed, so it blocks the holder at
+/// once, before a candidate after it: which of blocked and true the holder
+/// answers turns on the order its subs are declared in.
+#[test]
+fn a_refusal_below_blocks_the_holder_before_a_later_candidate() {
+    let source = |subs: &str| {
+        format!(
+            "structure def R {{ param x : Length = 1mm  param c : Bool = false  \
+             where c {{ let w = 1mm }} else {{ constraint x >= 1mm }} }}\n\
+             structure def Q {{ param y : Length = 1mm  constraint y >= 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  {subs}  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(
+        k(&source("sub a = R(x: t)  sub b = Q(y: t)")),
+        failed(AnswerFailure::Blocked)
+    );
+    assert_eq!(
+        k(&source("sub b = Q(y: t)  sub a = R(x: t)")),
+        boolean(true)
+    );
+}
+
 /// Whether an instance a unit makes counts is not built: refused, and so
 /// blocking, unless another counting constraint is present.
 #[test]
@@ -145,6 +168,17 @@ fn an_instance_a_unit_makes_is_refused_unless_another_constraint_counts() {
 fn a_constraint_over_constrained_does_not_constrain_its_subject() {
     let source = "structure def A { param x : Length = 1mm  constraint constrained(x)  \
                   let k = constrained(x) }\n";
+    assert_eq!(k(source), boolean(false));
+}
+
+/// Nor does it read the guards its node reads: a constraint over
+/// `constrained(x)` does not make `g`, the guard of the constraint that can
+/// read `x`, constrained.
+#[test]
+fn a_constraint_over_constrained_does_not_constrain_the_guards_its_node_reads() {
+    let source = "structure def A { param x : Length = 1mm  param g : Bool = false  \
+                  constraint x >= 1mm where g  constraint constrained(x)  \
+                  let k = constrained(g) }\n";
     assert_eq!(k(source), boolean(false));
 }
 

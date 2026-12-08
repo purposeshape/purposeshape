@@ -270,10 +270,7 @@ fn node_ref(subject: &Reference) -> Ref {
         subject.read
     );
     let Some((PathStep::Member(name), holder)) = subject.steps.split_last() else {
-        panic!(
-            "the census admits a state test of a member of an instance alone, not of {:?}",
-            subject.steps
-        )
+        unreachable!("checked by names_a_member_of_an_instance above")
     };
     walked(&subject.root, holder).step(step_map::constrained(name))
 }

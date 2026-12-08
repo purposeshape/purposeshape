@@ -62,7 +62,7 @@ impl Unit {
     /// Whether the tree reads its reference `id` other than as the subject
     /// of a `constrained` predicate, which reads the guards of the
     /// constraints that can read its subject and never the subject itself.
-    pub fn reads(&self, id: &ValueCellId) -> bool {
+    pub(crate) fn reads(&self, id: &ValueCellId) -> bool {
         let mut reads = false;
         self.tree.walk(&mut |node| {
             reads = reads
