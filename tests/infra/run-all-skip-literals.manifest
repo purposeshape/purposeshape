@@ -58,3 +58,14 @@ test_warm_lane_source_integrity.sh crates/reify-git-env/src/lib.rs
 # test_git_rerere_guard.sh: a design-note citation in a header comment (:10);
 # its strace audit opens nothing under docs/.
 test_git_rerere_guard.sh docs/notes/git-rerere-shared-worktree-hazard.md
+
+# test_verify_pipeline_guard.sh: path arguments handed to
+# verify-pipeline-guard.sh as strings (a bare `docs`, docs/x.md, docs/zzz-*.md,
+# the real docs notes it classifies) and doc citations in comments. The
+# guard's directory matcher makes the `docs` pattern exempt every docs/ token
+# of this member; its strace audit opens nothing under docs/, crates/ or gui/.
+test_verify_pipeline_guard.sh docs crates/reify-build-utils/native-deps.toml gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
+
+# test_verify_role_policy.sh: doc citations in comments; its strace audit
+# opens nothing under docs/.
+test_verify_role_policy.sh docs/notes/heavy-test-per-test-duration-measurement.md docs/prds/offline-deep-test-lane.md
