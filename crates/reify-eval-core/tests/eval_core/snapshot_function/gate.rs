@@ -349,6 +349,73 @@ fn the_held_shape_walk_reaches_a_deferred_arm_and_the_child_of_a_held_source() {
     assert!(walk_of.enumerates(&after(&[open(on_u, r), Move::Run])));
 }
 
+/// After a request for [x] run to rest and one for [x] on the edit of a,
+/// left unfinished: up to three more moves, each request for [x] or [y],
+/// edits from any held snapshot, values dropped and any request ended. No
+/// section, no budget.
+fn two_cells_one_reading_the_other_branching() -> Walk {
+    let family = two_cells_one_reading_the_other();
+    let x = family.demand_labelled("[x]");
+    let on_a = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[x]", "[y]"]),
+        ..Alphabet::branches(&family)
+    };
+    Walk {
+        family,
+        alphabet,
+        setup: vec![open(On::Held(FIRST), x), Move::Run, open(on_a, x)],
+        longest: 3,
+    }
+}
+
+#[test]
+fn two_cells_one_reading_the_other_walked_as_branches() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::ThreeUnfinishedGenerations,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::IndexMadeAgain,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = two_cells_one_reading_the_other_branching();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// The request on the edit of a ended unanswered while the host holds its
+/// snapshot, whose confirmation pauses until the closing probe asks there
+/// again; and the host's value of that snapshot dropped, its index dropped
+/// at the end, and the same edit asked on again.
+#[test]
+fn the_branches_walk_pauses_a_confirmation_and_drops_an_index_made_again() {
+    let walk_of = two_cells_one_reading_the_other_branching();
+    let family = &walk_of.family;
+    let x = family.demand_labelled("[x]");
+    let on_a = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 2"),
+    };
+    let second = RequestNo(1);
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let paused = [Move::End { request: second }];
+    let made_again = [
+        Move::Forget { snapshot: SECOND },
+        Move::End { request: second },
+        open(on_a, x),
+    ];
+    assert!(walk_of.enumerates(&after(&paused)));
+    assert!(walk_of.enumerates(&after(&made_again)));
+}
+
 /// Edits in a row from the latest snapshot, each request for [x] or [d].
 /// No section, no budget, no `Forget`; neither edit is ever undone, so none
 /// lands on an index.
