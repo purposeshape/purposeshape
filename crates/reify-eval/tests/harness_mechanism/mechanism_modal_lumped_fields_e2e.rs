@@ -10,10 +10,8 @@
 //! which the lumped model does have, as the solve's own `‖M‖` / `‖K‖` rather
 //! than the `0` they used to be.
 //!
-//! The source is inlined rather than committed as a fixture for the reason
-//! `mechanism_modal_damping_e2e.rs` gives: a committed `.ri` read by a Rust
-//! test must be registered in `_RUST_COUPLED_RI_FIXTURES` in
-//! `scripts/verify.sh`.
+//! The source is inlined rather than committed as a fixture, following
+//! `mechanism_modal_damping_e2e.rs`'s choice.
 
 use std::sync::OnceLock;
 

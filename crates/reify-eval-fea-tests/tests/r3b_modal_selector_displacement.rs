@@ -650,8 +650,9 @@ fn rayleigh_ctor_arg_diagnostics(module: &reify_compiler::CompiledModule) -> Vec
 ///     which no test outside this file reaches;
 ///   - `tests/prd-gate/fixtures/r3b_displacement_at_selector_grammar.ri`, whose
 ///     other consumers judge two axes: PARSE shape (`EXPECTED_CLEAN` in
-///     `gui/src/__tests__/reifyGrammarCorpus.test.ts`, plus `verify.sh`'s
-///     `_GUI_COUPLED_RI_FIXTURES`), and — since task #5305, after the
+///     `gui/src/__tests__/reifyGrammarCorpus.test.ts`, plus the GUI pins the
+///     planner reads from `reifyGrammarCorpus.expected-clean.json`), and —
+///     since task #5305, after the
 ///     measurement above — ctor CONFORMANCE by diagnostic-CODE identity
 ///     (`CTOR_CONFORMANCE_PINNED_CLEAN`, asserted gate-resident by
 ///     `pinned_clean_files_emit_no_ctor_conformance_diagnostic` in

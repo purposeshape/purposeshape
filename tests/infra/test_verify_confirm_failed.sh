@@ -613,18 +613,6 @@ assert "E7: --help documents --confirm-failed" \
     bash -c 'printf "%s\n" "$1" | grep -q -- "--confirm-failed"' \
     _ "$V_OUT"
 
-# E8 catches a specific, silent regression: usage() is `sed -n '<start>,<end>p'`
-# over this script's own header, so INSERTING header lines without widening the
-# range truncates the usage text from the bottom — the new flag would be
-# documented while an existing tail line silently disappeared. The frozen
-# string below is the header's last usage line as of task 7423; if a future
-# header edit is meant to move the window's end, update this constant
-# deliberately rather than letting the truncation pass unnoticed.
-USAGE_LAST_LINE='    (else cargo uses its own per-process job pool). Role→FIFO selection:'
-assert "E8: the usage window is not truncated — its frozen last line is still the LAST line of --help" \
-    bash -c '[ "$(printf "%s\n" "$1" | tail -n1)" = "$2" ]' \
-    _ "$V_OUT" "$USAGE_LAST_LINE"
-
 # E9 resolves PRD §11's open question. --confirm-failed self-drives the
 # REIFY_VERIFY_RETRY_* pipeline, so an externally-set REIFY_VERIFY_RETRY_SCOPE
 # is two callers driving one consumption pipeline with different subsets.

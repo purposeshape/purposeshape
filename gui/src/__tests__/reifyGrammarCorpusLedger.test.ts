@@ -199,7 +199,7 @@ const PIN_FILE = 'gui/src/__tests__/reifyGrammarCorpus.expected-clean.json';
 // gain is a visible one-line addition to that file. Whether every clean file
 // is pinned is measured and reported in the failure message below
 // (`unpinnedClean`) but deliberately not gated — gating it would force every
-// future clean prd-gate fixture into a matching _GUI_COUPLED_RI_FIXTURES edit
+// future clean prd-gate fixture into a matching expected-clean.json pin
 // with no grammar change behind it. The three files named above ARE gated:
 // KNOWN_NOT_CLEAN below asserts each still fails to parse, so a capability
 // gain reads as a failure instead of a stale exclusion.
@@ -213,8 +213,9 @@ const PIN_FILE = 'gui/src/__tests__/reifyGrammarCorpus.expected-clean.json';
 // leaves. It does NOT void verify.sh's "adding a fixture is inert" premise:
 // the expectation below is asserted only over EXPECTED_CLEAN ∩ on-disk, so an
 // unpinned new fixture shifts diagnostic counters and nothing more. The pinned
-// subset IS gated — see _GUI_COUPLED_RI_FIXTURES in scripts/verify.sh and the
-// PG-DRIFT-GUI scenario in tests/infra/test_verify_scope.sh.
+// subset IS gated — the planner reads the pins from
+// reifyGrammarCorpus.expected-clean.json (scripts/reify_verify/scope.py), and
+// tests/infra/test_verify_scope_record.py's TestDerivedFixtureCoupling holds it.
 const CORPUS_ROOTS = ['examples', 'tests/prd-gate/fixtures']; // pg-drift-dir:allow — reviewed, see above
 
 function collectRiFiles(relDir: string): string[] {

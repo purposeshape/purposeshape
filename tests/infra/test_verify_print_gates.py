@@ -7,14 +7,14 @@ docs/prds/v0_6/verify-structured-plan-and-role-table.md D12, D15). A file
 one of those inputs reads in turn is not listed. The guard's half, which
 reads the list, is test_verify_pipeline_guard.sh.
 
-Three properties, each checked in B1's shared clone of the tree under test:
+Three properties, each checked in the shared clone of the tree under test:
 - the query's contract: sorted, unique, tracked repo paths, the package's own
   files and its entry point among them;
 - the list is derived from declarations, never a hand list: a probe module's
   seams, a record of a new PlannerInput kind, the tree module the probe
   imports, a load-time lib and an emitter that never emits all appear once
   written into the clone;
-- the list covers the planner: across B1's roles and scopes in both clone
+- the list covers the planner: across the grid's roles and scopes in both clone
   states (CORPUS_PROFILE), the S22 B14 changed paths and a --narrow run,
   every step's gate_path, every typed Script path and every tracked file the
   planner process opens or hands a subprocess as an absolute path is listed.
@@ -37,7 +37,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
-from plan_parity_harness import (  # noqa: E402
+from verify_scenarios import (  # noqa: E402
     CHANGED_PATH_FIXTURES,
     GRID_CRATE_CHANGE,
     GRID_ROLES,
@@ -58,8 +58,8 @@ from scope_record_harness import (  # noqa: E402
 GATES = "--print-gates"
 JSON_PLAN = "--print-plan=json"
 GRID_ACTIONS = ("test", "lint", "typecheck", "all")
-# The corpus fixes B1's profile axis: over B1's full grid in both clone states
-# (384 audited runs, task 9100) no profile changed a run's inputs, while the
+# The corpus fixes the grid's profile axis: over the full role × profile × scope
+# grid in both clone states (384 audited runs, task 9100) no profile changed a run's inputs, while the
 # role did (only merge and background reach run_all.sh, only offline the
 # confirm recorder), so every role and scope stays.
 CORPUS_PROFILE = ("--profile", "both")
@@ -152,7 +152,7 @@ def tearDownModule():
 
 
 def run_verify(clone, argv) -> Outcome:
-    """The clone's own verify.py, run from the clone root under B1's shared env."""
+    """The clone's own verify.py, run from the clone root under the scenarios' shared env."""
     return clone.py(argv, shared_env(clone))
 
 
@@ -176,7 +176,7 @@ class AuditedRun:
 
 
 def json_grid(action: str) -> list[Scenario]:
-    """`action` over B1's roles and scopes under CORPUS_PROFILE, each printing the JSON plan."""
+    """`action` over the grid's roles and scopes under CORPUS_PROFILE, each printing the JSON plan."""
     scenarios = []
     for role, scope in itertools.product(GRID_ROLES, GRID_SCOPES):
         argv = (action, "--scope", scope, *CORPUS_PROFILE, "--include-infra", JSON_PLAN)

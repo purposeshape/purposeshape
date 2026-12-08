@@ -135,10 +135,10 @@ assert "MERGE: plan LACKS the selective test_verify_*.sh loop (exactly-one: full
 # MERGE tier (non-vacuous drift-guard, review follow-up): the scenario above
 # captures the plan with NO branch diff at all (FIX's "main" is untouched),
 # so SELECTED_INFRA_GLOBS is empty independent of the DF_VERIFY_ROLE!=merge
-# injection-site gate (verify.sh:~1388) — the "selective loop absent"
+# injection-site gate (scripts/reify_verify/selection.py) — the "selective loop absent"
 # assertion above would still pass even if that gate regressed. Close the
-# gap for real: commit an actual diff to a mapped artifact (scripts/verify.sh,
-# mirrors the TASK scenario below) on a branch ahead of main, and REQUEST
+# gap for real: commit an actual diff to a mapped artifact (the planner module
+# scripts/reify_verify/plan.py, mirrors the TASK scenario below) on a branch ahead of main, and REQUEST
 # --scope branch (an attempted narrow, NOT --scope all) so decide_scope()
 # genuinely runs its branch-diff path instead of the test itself handing it
 # an empty CHANGED_FILES_RAW via an explicit --scope all flag. The plan
@@ -162,11 +162,11 @@ assert "MERGE: plan LACKS the selective test_verify_*.sh loop (exactly-one: full
 # from forcing without patching verify.sh's own logic in the fixture.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- MERGE tier (non-vacuous): role=merge --scope branch (attempted), verify.sh changed -> forced to scope=all, still no selective leak ---"
+echo "--- MERGE tier (non-vacuous): role=merge --scope branch (attempted), planner changed -> forced to scope=all, still no selective leak ---"
 
 git -C "$FIX" checkout -q -b merge-diff-branch
-echo "# task-5125 MERGE-tier verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5125 MERGE-tier planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "merge-tier diff simulation"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
@@ -185,7 +185,7 @@ assert "MERGE (non-vacuous): plan header shows scope=all (contract C2 forced the
 assert "MERGE (non-vacuous): plan CONTAINS tests/infra/run_all.sh despite the attempted narrow scope" \
     plan_has 'tests/infra/run_all\.sh'
 
-assert "MERGE (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/verify.sh (a mapped artifact) genuinely changed on this branch" \
+assert "MERGE (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/reify_verify/plan.py (a mapped artifact) genuinely changed on this branch" \
     plan_lacks 'tests/infra/test_verify_\*\.sh'
 
 # ===========================================================================
@@ -229,18 +229,18 @@ assert "BACKGROUND: plan LACKS the 'selective per-artifact infra subset only' NO
 
 # ---------------------------------------------------------------------------
 # BACKGROUND tier (non-vacuous, task 5210): mirrors the MERGE (non-vacuous)
-# drift-guard above — a real diff to a mapped artifact (scripts/verify.sh) on
+# drift-guard above — a real diff to a mapped artifact (scripts/reify_verify/plan.py) on
 # a branch, with an ATTEMPTED --scope branch (not --scope all), proves
 # contract-C2 forcing (step-6) actually fired for background and that the
 # selective-subset suppression genuinely excludes background (not merely
 # vacuously absent because SELECTED_INFRA_GLOBS was empty).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- BACKGROUND tier (non-vacuous): role=background --scope branch (attempted), verify.sh changed -> forced to scope=all, still no selective leak ---"
+echo "--- BACKGROUND tier (non-vacuous): role=background --scope branch (attempted), planner changed -> forced to scope=all, still no selective leak ---"
 
 git -C "$FIX" checkout -q -b background-diff-branch
-echo "# task-5210 BACKGROUND-tier verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5210 BACKGROUND-tier planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "background-tier diff simulation"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
@@ -259,7 +259,7 @@ assert "BACKGROUND (non-vacuous): plan header shows scope=all (contract C2 force
 assert "BACKGROUND (non-vacuous): plan CONTAINS tests/infra/run_all.sh despite the attempted narrow scope" \
     plan_has 'tests/infra/run_all\.sh'
 
-assert "BACKGROUND (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/verify.sh (a mapped artifact) genuinely changed on this branch" \
+assert "BACKGROUND (non-vacuous): plan LACKS the selective test_verify_*.sh loop even though scripts/reify_verify/plan.py (a mapped artifact) genuinely changed on this branch" \
     plan_lacks 'tests/infra/test_verify_\*\.sh'
 
 # ===========================================================================
@@ -295,17 +295,18 @@ assert "RE-ENTRANCY: plan also LACKS the selective test_verify_*.sh loop (a nest
 
 # ===========================================================================
 # TASK tier: role=task (default), --scope branch --include-infra, on a branch
-# that changes a mapped verify-pipeline artifact (scripts/verify.sh itself).
+# that changes a mapped verify-pipeline artifact (the planner module
+# scripts/reify_verify/plan.py).
 # Mirrors every per-task lane (which always passes --include-infra). The
 # wholesale run_all.sh pool must be ABSENT; the cheap selective subset for the
 # changed artifact must be PRESENT instead.
 # ===========================================================================
 echo ""
-echo "--- TASK tier: role=task --scope branch --include-infra, verify.sh changed -> selective subset, no full pool ---"
+echo "--- TASK tier: role=task --scope branch --include-infra, planner changed -> selective subset, no full pool ---"
 
 git -C "$FIX" checkout -q -b task-branch
-echo "# task-5125 verify.sh-change simulation sentinel" >> "$FIX/scripts/verify.sh"
-git -C "$FIX" add scripts/verify.sh
+echo "# task-5125 planner-change simulation sentinel" >> "$FIX/scripts/reify_verify/plan.py"
+git -C "$FIX" add scripts/reify_verify/plan.py
 git -C "$FIX" commit -q -m "task changes"
 
 capture_print_plan PLAN_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \

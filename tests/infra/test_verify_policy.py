@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-test_verify_policy.py — the Python verify package's CLI against live bash
-(S18 α, task 9095; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md
-D3, D4, D8, D11, D14).
+test_verify_policy.py — the Python verify package's CLI, direct and through
+the scripts/verify.sh shim (S18 α, task 9095; PRD
+docs/prds/v0_6/verify-structured-plan-and-role-table.md D3, D4, D8, D11, D14).
 
-Every check drives a public seam as a subprocess: `bash scripts/verify.sh`,
-`python3 -I -B scripts/verify.py` and, for registration,
-`scripts/verify-pipeline-guard.sh`. This module never imports reify_verify;
-its expectations are bash's observable behaviour or the PRD's tables.
+Every check drives a public seam as a subprocess: scripts/verify.sh executed
+as dark-factory and the hooks execute it, `python3 -I -B scripts/verify.py`
+and, for registration, `scripts/verify-pipeline-guard.sh`. This module never
+imports reify_verify; its expectations are the shim's observable behaviour,
+the gate's behaviour while it was bash, or the PRD's tables.
 
 Every child env is hermetic_env() with every REIFY_* and DF_* key also removed,
 so a knob the gate's own verify_env sets cannot change a plan under test. Each
-bash argv that names an action carries --print-plan ahead of the token that
+argv that names an action carries --print-plan ahead of the token that
 provokes its error: a case that unexpectedly validates prints a plan rather
 than running a real gate.
 
@@ -32,8 +33,9 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from scope_record_harness import base_env  # noqa: E402
 from tree_under_test import shared_clone  # noqa: E402
-from verify_ledger_env import hermetic_env  # noqa: E402
+from verify_scenarios import PLAN_HEADER, path_farm  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_PY = REPO_ROOT / "scripts" / "verify.py"
@@ -42,17 +44,6 @@ HANG_GUARD_SECS = 300
 ERROR_PREFIX = "verify.sh: ERROR — "
 WALL_RE = re.compile(r"timeout --kill-after=60 (\S+) ")
 BASH = shutil.which("bash") or "/bin/bash"
-
-
-def base_env(**overrides):
-    """hermetic_env() without any REIFY_* or DF_* key, then `overrides`."""
-    env = {
-        k: v
-        for k, v in hermetic_env().items()
-        if not k.startswith(("REIFY_", "DF_"))
-    }
-    env.update(overrides)
-    return env
 
 
 @dataclass(frozen=True)
@@ -80,8 +71,9 @@ def _run(cmd, env, cwd):
     )
 
 
-def run_bash(argv, env, tree=REPO_ROOT, bash="bash"):
-    return _run([bash, "scripts/verify.sh", *argv], env, tree)
+def run_shim(argv, env, tree=REPO_ROOT):
+    """`tree`'s scripts/verify.sh, executed from the tree's root."""
+    return _run(["./scripts/verify.sh", *argv], env, tree)
 
 
 def run_py(argv, env, cwd=REPO_ROOT):
@@ -111,8 +103,8 @@ class PlanScenario:
     env: tuple = ()
 
 
-def bash_plan(scenario, env):
-    outcome = run_bash(scenario.argv, {**env, **dict(scenario.env)})
+def shim_plan(scenario, env):
+    outcome = run_shim(scenario.argv, {**env, **dict(scenario.env)})
     assert outcome.returncode == 0, outcome.stderr
     return outcome
 
@@ -229,7 +221,7 @@ class TestEntryPoint(unittest.TestCase):
 
 
 class TestArgvErrorParity(unittest.TestCase):
-    """Every argv error bash reports, python reports identically."""
+    """Every argv error the shim reports, python reports identically."""
 
     @classmethod
     def setUpClass(cls):
@@ -237,15 +229,15 @@ class TestArgvErrorParity(unittest.TestCase):
 
     def assert_parity(self, case):
         env = base_env(**case.env)
-        bash = run_bash(case.argv, env)
+        shim = run_shim(case.argv, env)
         py = run_py(case.argv, env)
-        bash_lines = bash.stderr.splitlines()
-        self.assertEqual(bash.returncode, 64, f"premise: bash rejects {case.label()}")
-        self.assertEqual(py.returncode, bash.returncode, case.label())
+        shim_lines = shim.stderr.splitlines()
+        self.assertEqual(shim.returncode, 64, f"the shim rejects {case.label()}")
+        self.assertEqual(py.returncode, shim.returncode, case.label())
         self.assertEqual(py.stdout, "", case.label())
         first = py.stderr.split("\n", 1)[0]
-        self.assertEqual(first, bash_lines[0], case.label())
-        if len(bash_lines) > 1:
+        self.assertEqual(first, shim_lines[0], case.label())
+        if len(shim_lines) > 1:
             self.assertEqual(py.stderr, first + "\n" + self.help_text, case.label())
         else:
             self.assertEqual(py.stderr, first + "\n", case.label())
@@ -257,17 +249,17 @@ class TestArgvErrorParity(unittest.TestCase):
 
     def test_error_line_bytes_under_the_c_locale(self):
         env = base_env(LC_ALL="C")
-        bash = run_bash(["--bogus"], env)
+        shim = run_shim(["--bogus"], env)
         py = run_py(["--bogus"], env)
-        self.assertEqual(py.returncode, bash.returncode)
+        self.assertEqual(py.returncode, shim.returncode)
         self.assertEqual(
-            py.raw_stderr.split(b"\n", 1)[0], bash.raw_stderr.split(b"\n", 1)[0]
+            py.raw_stderr.split(b"\n", 1)[0], shim.raw_stderr.split(b"\n", 1)[0]
         )
         self.assertIn("—".encode("utf-8"), py.raw_stderr.split(b"\n", 1)[0])
 
 
-class TestDefect5Divergence(unittest.TestCase):
-    """A missing option value: bash dies in ${2:?} with exit 1; python exits 64."""
+class TestMissingOptionValue(unittest.TestCase):
+    """A missing option value is a usage error, exit 64, through the shim as direct (PRD §2.4 defect 5)."""
 
     CASES = (
         (("test", "--print-plan", "--profile"), "--profile"),
@@ -280,13 +272,10 @@ class TestDefect5Divergence(unittest.TestCase):
         env = base_env()
         for argv, flag in self.CASES:
             with self.subTest(argv=argv):
-                bash = run_bash(argv, env)
-                self.assertEqual(bash.returncode, 1)
-                self.assertIn("requires an argument", bash.stderr)
-                py = run_py(argv, env)
-                self.assertEqual(py.returncode, 64)
-                self.assertEqual(py.stdout, "")
-                self.assertEqual(py.stderr, f"{ERROR_PREFIX}{flag} requires a value\n")
+                for side, outcome in (("shim", run_shim(argv, env)), ("direct", run_py(argv, env))):
+                    self.assertEqual(outcome.returncode, 64, side)
+                    self.assertEqual(outcome.stdout, "", side)
+                    self.assertEqual(outcome.stderr, f"{ERROR_PREFIX}{flag} requires a value\n", side)
 
 
 class TestUsage(unittest.TestCase):
@@ -308,14 +297,13 @@ class TestUsage(unittest.TestCase):
     def setUpClass(cls):
         cls.help_text = python_help()
 
-    def test_help_forms_exit_zero_on_both_sides(self):
+    def test_help_forms_print_the_same_text_through_the_shim(self):
         env = base_env()
         for argv in (["--help"], ["-h"], ["--help", "--bogus"], ["test", "--help"]):
             with self.subTest(argv=argv):
-                self.assertEqual(run_bash(argv, env).returncode, 0)
-                py = run_py(argv, env)
-                self.assertEqual(py.returncode, 0, py.stderr)
-                self.assertEqual(py.stdout, self.help_text)
+                for side, outcome in (("shim", run_shim(argv, env)), ("direct", run_py(argv, env))):
+                    self.assertEqual(outcome.returncode, 0, f"{side}: {outcome.stderr}")
+                    self.assertEqual(outcome.stdout, self.help_text, side)
 
     def test_header_lines_dark_factory_recognises(self):
         lines = self.help_text.splitlines()
@@ -333,19 +321,13 @@ class TestUsage(unittest.TestCase):
 
     def test_knob_warnings_do_not_precede_help(self):
         env = base_env(REIFY_VERIFY_CHECK_TIMEOUT="bogus")
-        py = run_py(["--help"], env)
-        self.assertEqual(py.returncode, 0)
-        self.assertEqual(py.stderr, "")
-        bash = run_bash(["--help"], env)
-        self.assertIn(
-            "verify.sh: WARNING: invalid REIFY_VERIFY_CHECK_TIMEOUT=bogus; "
-            "using default 30m",
-            bash.stderr.splitlines(),
-        )
+        for side, outcome in (("shim", run_shim(["--help"], env)), ("direct", run_py(["--help"], env))):
+            self.assertEqual(outcome.returncode, 0, side)
+            self.assertEqual(outcome.stderr, "", side)
 
 
 class TestKnobRegistry(unittest.TestCase):
-    """`--print-knobs` record shape, the six duration knobs against bash's walls,
+    """`--print-knobs` record shape, the six duration knobs against the plan's walls,
     one sampled knob per other parser, and the doc. It does not check that the
     registry covers every knob verify.sh reads."""
 
@@ -370,11 +352,11 @@ class TestKnobRegistry(unittest.TestCase):
 
     def check_timeout(self, raw):
         env = base_env(REIFY_VERIFY_CHECK_TIMEOUT=raw)
-        bash = bash_plan(CHECK_SITE.scenario, env)
+        plan = shim_plan(CHECK_SITE.scenario, env)
         records, py_stderr = knob_report(env)
         return (
-            CHECK_SITE.wall(bash.stdout),
-            bash.stderr.splitlines(),
+            CHECK_SITE.wall(plan.stdout),
+            plan.stderr.splitlines(),
             records[CHECK_SITE.knob]["value"],
             py_stderr,
         )
@@ -401,17 +383,17 @@ class TestKnobRegistry(unittest.TestCase):
                 else:
                     self.assertIsInstance(default, str)
 
-    def test_duration_defaults_equal_bash_walls(self):
+    def test_duration_defaults_equal_the_plan_walls(self):
         plans = {}
         for site in DURATION_SITES:
             with self.subTest(knob=site.knob):
                 if site.scenario not in plans:
-                    plans[site.scenario] = bash_plan(site.scenario, base_env()).stdout
+                    plans[site.scenario] = shim_plan(site.scenario, base_env()).stdout
                 record = self.records[site.knob]
                 self.assertEqual(record["parser"], "duration")
                 self.assertEqual(record["default"], site.wall(plans[site.scenario]))
 
-    def test_duration_overrides_render_on_bash_lines_and_as_values(self):
+    def test_duration_overrides_render_on_plan_lines_and_as_values(self):
         env = base_env(**self.OVERRIDES)
         records, py_stderr = knob_report(env)
         self.assertEqual(py_stderr, "")
@@ -419,15 +401,15 @@ class TestKnobRegistry(unittest.TestCase):
         for site in DURATION_SITES:
             with self.subTest(knob=site.knob):
                 if site.scenario not in plans:
-                    plans[site.scenario] = bash_plan(site.scenario, env).stdout
+                    plans[site.scenario] = shim_plan(site.scenario, env).stdout
                 self.assertEqual(site.wall(plans[site.scenario]), self.OVERRIDES[site.knob])
                 self.assertEqual(records[site.knob]["value"], self.OVERRIDES[site.knob])
 
     def test_valid_durations_are_kept_verbatim(self):
         for raw in self.VALID_DURATIONS:
             with self.subTest(raw=raw):
-                bash_wall, _, py_value, py_stderr = self.check_timeout(raw)
-                self.assertEqual(bash_wall, raw)
+                plan_wall, _, py_value, py_stderr = self.check_timeout(raw)
+                self.assertEqual(plan_wall, raw)
                 self.assertEqual(py_value, raw)
                 self.assertEqual(py_stderr, "")
 
@@ -439,18 +421,18 @@ class TestKnobRegistry(unittest.TestCase):
                     f"verify.sh: WARNING: invalid {CHECK_SITE.knob}={raw}; "
                     f"using default {default}"
                 )
-                bash_wall, bash_lines, py_value, py_stderr = self.check_timeout(raw)
-                self.assertEqual(bash_wall, default)
+                plan_wall, plan_lines, py_value, py_stderr = self.check_timeout(raw)
+                self.assertEqual(plan_wall, default)
                 self.assertEqual(py_value, default)
-                self.assertIn(warning, bash_lines)
+                self.assertIn(warning, plan_lines)
                 self.assertEqual(py_stderr.splitlines().count(warning), 1, py_stderr)
 
     def test_empty_duration_is_the_default_without_a_warning(self):
         default = self.records[CHECK_SITE.knob]["default"]
-        bash_wall, bash_lines, py_value, py_stderr = self.check_timeout("")
-        self.assertEqual(bash_wall, default)
+        plan_wall, plan_lines, py_value, py_stderr = self.check_timeout("")
+        self.assertEqual(plan_wall, default)
         self.assertEqual(py_value, default)
-        self.assertFalse([line for line in bash_lines if "WARNING: invalid" in line])
+        self.assertFalse([line for line in plan_lines if "WARNING: invalid" in line])
         self.assertEqual(py_stderr, "")
 
     def test_every_other_parser_kind(self):
@@ -483,12 +465,10 @@ class TestKnobRegistry(unittest.TestCase):
         )
         self.assertNotIn("WARNING", py.stderr)
 
-    def test_bash_rejects_the_query_flag(self):
-        bash = run_bash(["--print-plan", "--print-knobs"], base_env())
-        self.assertEqual(bash.returncode, 64)
-        self.assertEqual(
-            bash.stderr.splitlines()[0], f"{ERROR_PREFIX}unknown argument '--print-knobs'"
-        )
+    def test_the_shim_accepts_the_query_flag(self):
+        shim = run_shim(["--print-knobs"], base_env())
+        self.assertEqual(shim.returncode, 0, shim.stderr)
+        self.assertEqual((shim.stdout, shim.stderr), (run_py(["--print-knobs"], base_env()).stdout, ""))
 
 
 def split_role_policy(lines):
@@ -650,16 +630,12 @@ class TestRolePolicyTable(unittest.TestCase):
             f"{ERROR_PREFIX}invalid --profile 'weird' (want debug|release|both)\n",
         )
 
-    def test_bash_rejects_the_query_flag(self):
-        bash = run_bash(["--print-plan", "--print-role-policy"], base_env())
-        self.assertEqual(bash.returncode, 64)
-        self.assertEqual(
-            bash.stderr.splitlines()[0],
-            f"{ERROR_PREFIX}unknown argument '--print-role-policy'",
-        )
+    def test_the_shim_accepts_the_query_flag(self):
+        shim = run_shim(["--print-role-policy"], base_env())
+        self.assertEqual(shim.returncode, 0, shim.stderr)
+        self.assertEqual((shim.stdout, shim.stderr), (self.outcome.stdout, ""))
 
 
-PLAN_HEADER_PREFIX = "# verify.sh plan — "
 HEAVY_HEADER_PREFIX = "# heavy partition — HEAVY="
 CARGO_LINE_RE = re.compile(r"timeout --kill-after=60 (\S+) (.*?)cargo (.*)")
 MAKEFLAGS_EXPORT = "export CARGO_MAKEFLAGS=--jobserver-auth=fifo:"
@@ -676,16 +652,16 @@ class CargoLine:
     args: str
 
 
-class BashPlan:
-    """The facts a bash `--print-plan` stdout states, read on demand."""
+class TextPlan:
+    """The facts a text `--print-plan` stdout states, read on demand."""
 
     def __init__(self, stdout):
         self.text = stdout
         self.lines = stdout.splitlines()
 
     def header(self):
-        line = next(line for line in self.lines if line.startswith(PLAN_HEADER_PREFIX))
-        return dict(token.split("=", 1) for token in line[len(PLAN_HEADER_PREFIX):].split())
+        line = next(line for line in self.lines if line.startswith(PLAN_HEADER))
+        return dict(token.split("=", 1) for token in line[len(PLAN_HEADER):].split())
 
     def heavy_partition(self):
         return next(
@@ -733,10 +709,10 @@ def _nextest_kind(args):
     return "release" if "--release" in args.split() else "debug"
 
 
-def bash_role_plan(role, argv, env, **kwargs):
-    outcome = run_bash(argv, {**env, "DF_VERIFY_ROLE": role}, **kwargs)
+def shim_role_plan(role, argv, env, **kwargs):
+    outcome = run_shim(argv, {**env, "DF_VERIFY_ROLE": role}, **kwargs)
     assert outcome.returncode == 0, outcome.stderr
-    return BashPlan(outcome.stdout), outcome.stderr
+    return TextPlan(outcome.stdout), outcome.stderr
 
 
 def python_roles(env):
@@ -745,8 +721,8 @@ def python_roles(env):
     return roles, outcome.stderr
 
 
-class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
-    """Each role line's policy and `resolved` values are what today's bash plans show."""
+class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
+    """Each role line's policy and `resolved` values are what the shim's text plans show."""
 
     @classmethod
     def setUpClass(cls):
@@ -761,7 +737,7 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
         )
         cls.roles, cls.stderr = python_roles(cls.fifo_env)
         cls.both = {
-            role: bash_role_plan(role, ["test", "--profile", "both", "--print-plan"], cls.fifo_env)[0]
+            role: shim_role_plan(role, ["test", "--profile", "both", "--print-plan"], cls.fifo_env)[0]
             for role in ROLES
         }
 
@@ -789,7 +765,7 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
     def test_default_profile(self):
         for role in ROLES:
             with self.subTest(role=role):
-                plan, _ = bash_role_plan(role, ["test", "--print-plan"], base_env())
+                plan, _ = shim_role_plan(role, ["test", "--print-plan"], base_env())
                 self.assertEqual(
                     plan.header()["profile"], self.roles[role]["policy"]["default_profile"]
                 )
@@ -828,7 +804,7 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
         expected = {"task": "excluded", "merge": "excluded", "offline": "only", "background": "included"}
         for role in ROLES:
             with self.subTest(role=role):
-                plan, _ = bash_role_plan(role, ["test", "--print-plan"], env)
+                plan, _ = shim_role_plan(role, ["test", "--print-plan"], env)
                 self.assertEqual(plan.heavy_partition(), roles[role]["resolved"]["heavy_partition"])
                 self.assertEqual(plan.heavy_partition(), expected[role])
 
@@ -838,7 +814,7 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
         self.assertEqual(py_stderr, "")
         for role in ROLES:
             with self.subTest(role=role):
-                plan, _ = bash_role_plan(role, ["test", "--profile", "both", "--print-plan"], env)
+                plan, _ = shim_role_plan(role, ["test", "--profile", "both", "--print-plan"], env)
                 walls = roles[role]["resolved"]["walls"]
                 self.assertEqual(walls, {"debug": "7m", "release": "7h"})
                 self.assertEqual(plan.nextest("debug")[0].wall, walls["debug"])
@@ -848,13 +824,13 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
         knob = "REIFY_VERIFY_TEST_TIMEOUT_RELEASE"
         env = base_env(**{knob: "abc"})
         roles, py_stderr = python_roles(env)
-        bash_lines = set()
+        plan_lines = set()
         for role in ROLES:
             with self.subTest(role=role):
-                plan, bash_stderr = bash_role_plan(
+                plan, plan_stderr = shim_role_plan(
                     role, ["test", "--profile", "both", "--print-plan"], env
                 )
-                bash_lines.update(bash_stderr.splitlines())
+                plan_lines.update(plan_stderr.splitlines())
                 release = roles[role]["resolved"]["walls"]["release"]
                 self.assertEqual(release, "13h" if role == "offline" else "90m")
                 self.assertEqual(plan.nextest("release")[0].wall, release)
@@ -864,11 +840,11 @@ class TestResolvedPolicyMatchesBashPlans(unittest.TestCase):
         ]
         self.assertEqual(py_stderr.splitlines(), expected)
         for line in expected:
-            self.assertIn(line, bash_lines)
+            self.assertIn(line, plan_lines)
 
 
 class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
-    """force_scope_all is what bash does with --scope staged, in a clone with no MERGE_HEAD."""
+    """force_scope_all is what the shim's plan does with --scope staged, in a clone with no MERGE_HEAD."""
 
     @classmethod
     def setUpClass(cls):
@@ -884,7 +860,7 @@ class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
         for role in ROLES:
             with self.subTest(role=role):
                 forced = self.roles[role]["policy"]["force_scope_all"]
-                plan, stderr = bash_role_plan(
+                plan, stderr = shim_role_plan(
                     role, ["test", "--scope", "staged", "--print-plan"], base_env(), tree=self.clone
                 )
                 self.assertEqual(plan.header()["scope"], "all" if forced else "staged")
@@ -895,31 +871,17 @@ class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
                 self.assertEqual(notice in stderr.splitlines(), forced)
 
 
-def path_farm(dest, excluded):
-    """A PATH directory linking every executable on PATH except `excluded`."""
-    dest.mkdir()
-    linked = set(excluded)
-    for directory in base_env()["PATH"].split(os.pathsep):
-        if not os.path.isdir(directory):
-            continue
-        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
-            if entry.name in linked or not entry.is_file() or not os.access(entry.path, os.X_OK):
-                continue
-            (dest / entry.name).symlink_to(entry.path)
-            linked.add(entry.name)
-    return dest
-
-
 class TestPrioDegradedTools(unittest.TestCase):
-    """Without ionice, or without nice, the prio prefix and warning degrade as bash's do."""
+    """Without ionice, or without nice, the prio prefix and warning degrade as the shim's plan shows."""
 
     FARMS = {"no-ionice": ("ionice",), "no-nice": ("nice", "ionice")}
 
     @classmethod
     def setUpClass(cls):
         cls._scratch = tempfile.TemporaryDirectory()
+        on_path = base_env()["PATH"].split(os.pathsep)
         cls.farms = {
-            name: path_farm(Path(cls._scratch.name) / name, excluded)
+            name: path_farm(Path(cls._scratch.name), *excluded, source_dirs=on_path)
             for name, excluded in cls.FARMS.items()
         }
 
@@ -933,7 +895,7 @@ class TestPrioDegradedTools(unittest.TestCase):
             roles, _ = python_roles(env)
             for role in ROLES:
                 with self.subTest(farm=farm_name, role=role):
-                    plan, stderr = bash_role_plan(role, ["lint", "--print-plan"], env, bash=BASH)
+                    plan, stderr = shim_role_plan(role, ["lint", "--print-plan"], env)
                     resolved = roles[role]["resolved"]
                     self.assertEqual(plan.prio(), resolved["prio_prefix"])
                     warnings = [line for line in stderr.splitlines() if "not found;" in line]

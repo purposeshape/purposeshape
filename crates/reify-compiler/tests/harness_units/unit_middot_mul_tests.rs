@@ -29,9 +29,9 @@
 //! DIRECTORY, which `tests/infra/test_verify_scope.sh`'s PG-DRIFT-DIR scenario
 //! forbids any tracked `.rs` from naming) so it cannot drift from the committed
 //! artifact.  Read-only input: this test must never edit the fixture.  Naming the
-//! fixture here is also what obliges `scripts/verify.sh` to list
-//! `unit_middot_mul.ri` in `_RUST_COUPLED_RI_FIXTURES` — PG-DRIFT derives that set
-//! by grepping tracked `.rs` files, so the two must always move together.
+//! fixture here is also what couples `unit_middot_mul.ri` to the Rust gate: the
+//! planner derives that coupling by grepping tracked `.rs` files
+//! (`scripts/reify_verify/scope.py::derive_fixture_coupling`).
 
 use crate::common::{assert_eq_rel, expect_scalar, stdlib_let_si_value};
 use reify_core::Severity;

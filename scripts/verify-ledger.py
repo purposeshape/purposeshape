@@ -310,6 +310,7 @@ def run_all_member(record):
 # ---------------------------------------------------------------------------
 
 VERIFY_ACTIONS = frozenset({"test", "lint", "typecheck", "all"})
+VERIFY_ENTRY_SCRIPTS = frozenset({"verify.sh", "verify.py"})
 
 
 def sccache_snapshot():
@@ -369,7 +370,7 @@ def is_verify_run(argv):
     if "--print-plan" in argv:
         return False
     for position, arg in enumerate(argv[:-1]):
-        if os.path.basename(arg) == "verify.sh" and argv[position + 1] in VERIFY_ACTIONS:
+        if os.path.basename(arg) in VERIFY_ENTRY_SCRIPTS and argv[position + 1] in VERIFY_ACTIONS:
             return True
     return False
 

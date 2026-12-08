@@ -34,7 +34,7 @@
 #   esc-4288-206 follow-up). A CHEAPER cost point — run just the doc's citing
 #   infra test instead of the full gate — is supplied separately: each doc
 #   below also has a row in scripts/verify-pipeline-infra-tests.txt mapping it
-#   to its citing test glob, which verify.sh's select_infra_tests() already
+#   to its citing test glob, which reify_verify.selection's select_infra already
 #   turns into a fail-fast pole for any task-scope diff touching that doc
 #   (shift-left; catches desync at authoring time). Callers of
 #   requires-full-gate MAY choose either cost point on exit-0 — this manifest

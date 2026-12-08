@@ -78,7 +78,7 @@ fn stdlib_root() -> PathBuf {
 ///    fixture provably inert. A walker here would make every newly added
 ///    fixture a silently ungated Rust build input — reachable through a
 ///    hook-gated docs commit on `main` with no later gate. The scenario's own
-///    note is explicit that the fix is NOT to extend `_RUST_COUPLED_RI_FIXTURES`
+///    note is explicit that the fix is NOT to couple more fixtures to Rust
 ///    but to re-examine the carve-out, which is a cross-cutting infra decision
 ///    and not this task's to make. (A reviewed `pg-drift-dir:allow` marker
 ///    exists, but it exempts the *guard*, not the harm.)
@@ -112,14 +112,12 @@ const CORPUS_ROOTS: &[&str] = &["examples", "crates/reify-compiler/stdlib"];
 /// an inline assertion couples the test to the BEHAVIOUR rather than to a path.
 ///
 /// The BASENAME above is deliberate — this comment must not spell the fixture's
-/// full `tests/prd-gate/…` path. `tests/infra/test_verify_scope.sh`'s PG-DRIFT
-/// half (a) derives its coupled set with a `git grep -o` over ALL tracked `*.rs`
-/// and is explicitly COMMENT-INCLUSIVE, so a doc-comment mention is a reference:
-/// spelling the path here obliges `verify.sh`'s `_RUST_COUPLED_RI_FIXTURES` to
-/// list the fixture, or the guard reds. Measured: with the path spelled out, the
-/// derived set grows to 13 while the list holds 12, and the fixture classifies
-/// `RUN_RUST=0`. Naming it costs a verify-scope coupling this binary gets no
-/// gain from — it never opens the file.
+/// full `tests/prd-gate/…` path. The planner derives fixture coupling
+/// (`scripts/reify_verify/scope.py::derive_fixture_coupling`) with a
+/// `git grep` over ALL tracked `*.rs` that is COMMENT-INCLUSIVE, so a
+/// doc-comment mention is a reference: spelling the path here would couple
+/// the fixture to the Rust gate. Naming it costs a verify-scope coupling this
+/// binary gets no gain from — it never opens the file.
 const DELIBERATE_NEGATIVES: &[(&str, &str)] = &[];
 
 /// One unresolved call found in the corpus.

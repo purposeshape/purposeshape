@@ -61,47 +61,6 @@ assert_exit() {
     fi
 }
 
-# derive_plan_leaves [verify.sh-path] (task 6296) — the LIVE plan-leaf set of
-# <verify.sh-path> (default: the real tree's): every directory-qualified,
-# repo-relative *.sh path named by a plan-emission statement, one per line,
-# sort -u'd. Takes the path as a parameter so (a-bis)'s NEGATIVE CONTROL can
-# drive it against a fixture rather than the real tree.
-#
-# THIS IS AN INDEPENDENT REIMPLEMENTATION of the guard's clause-4 extraction,
-# deliberately NOT a call into `--list`. Sourcing the
-# leaf list FROM the guard in order to test the guard is circular: if clause
-# 4's extraction ever regresses, a guard-sourced list shrinks in LOCKSTEP
-# and every "is this leaf load-bearing" assertion below passes VACUOUSLY —
-# precisely the silent-vacuity failure this sweep exists to prevent. Two
-# independent derivations must AGREE, so any divergence reds.
-#
-# The duplicated regex is bounded and deliberate. It is modelled on the guard's
-# _SH_PATH_ERE / _SH_PATH_NORMALIZE_SED pair (scripts/verify-pipeline-
-# guard.sh; the boundary rationale lives with them and is not restated here):
-# the same '^[[:space:]]*add(_tool)?[[:space:]]+' STATEMENT anchor, which is
-# what excludes '#'-prefixed comment mentions; the same '(^|[^A-Za-z0-9_./-])'
-# LEFT and '([^A-Za-z0-9_.-]|$)' RIGHT boundaries, which stop the
-# 'other/scripts/x.sh' tail and 'scripts/x.sha256sums' over-matches; and the
-# same directory-qualified '+(/…)+' shape, which keeps a bare basename inside a
-# diagnostic string out of the set. Those properties are pinned from the GUARD's
-# side by Pair E (c); this copy is kept honest from the TEST's side by (a-bis)'s
-# set-equality assertion against the hard-coded ground truth, so the duplication
-# is self-checking in both directions rather than a second thing to maintain
-# blind.
-#
-# The trailing `|| true` is load-bearing under `set -euo pipefail`: grep exits 1
-# on no match, which is a LEGITIMATE EMPTY RESULT here (the guard documents the
-# same at its own call sites), and an empty derivation must red LOUDLY at
-# (a-bis)'s equality assertion rather than abort the suite mid-file.
-derive_plan_leaves() {
-    local _vsh="${1:-$REPO_ROOT/scripts/verify.sh}"
-    grep -E '^[[:space:]]*add(_tool)?[[:space:]]+' "$_vsh" \
-        | grep -oE '(^|[^A-Za-z0-9_./-])(\./)?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+\.sh([^A-Za-z0-9_.-]|$)' \
-        | sed -E 's|^[^A-Za-z0-9_./-]?(\./)?([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+\.sh)[^A-Za-z0-9_.-]?$|\2|' \
-        | sort -u \
-        || true
-}
-
 # ---------------------------------------------------------------------------
 # Pair A — core decision contract
 # ---------------------------------------------------------------------------
@@ -119,6 +78,15 @@ assert_exit "POSITIVE: .config/nextest.toml is load-bearing (exit 0)" 0 \
 
 assert_exit "POSITIVE: scripts/occt-touching-crates.txt is load-bearing (exit 0)" 0 \
     run_guard requires-full-gate scripts/occt-touching-crates.txt
+
+# The native-deps table and its stdlib reader: the emitted gate
+# scripts/check-manifold-deps.sh reads both, and neither is a planner input
+# --print-gates could declare (manifest rows, S18 ζ #9112).
+assert_exit "POSITIVE: crates/reify-build-utils/native-deps.toml is load-bearing (exit 0)" 0 \
+    run_guard requires-full-gate crates/reify-build-utils/native-deps.toml
+
+assert_exit "POSITIVE: scripts/native_deps_table.py is load-bearing (exit 0)" 0 \
+    run_guard requires-full-gate scripts/native_deps_table.py
 
 # NEGATIVE: fast-path preserved for genuine config-only paths (exit 1).
 # These prove the guard stays surgical and does not break the config-only
@@ -162,22 +130,33 @@ assert_exit "usage: no subcommand exits 2" 2 \
     run_guard
 
 # ---------------------------------------------------------------------------
-# Pair B — live sourced-lib auto-derivation (self-healing coverage)
+# Pair B — the planner's bash libs are load-bearing
 # ---------------------------------------------------------------------------
 
 echo ""
-echo "-- Pair B: sourced-lib auto-derivation --"
+echo "-- Pair B: the planner's bash libs --"
 
-# REAL-LIB regression: independently derive the live sourced libs from
-# verify.sh using the exact anchored grep idiom from make_branch_fixture in
-# test_verify_throughput.sh.  For each derived lib L, assert that
-# requires-full-gate scripts/L exits 0.  The test never hardcodes the lib set
-# — it derives it dynamically, so future additions are automatically covered.
-while IFS= read -r _lib; do
-    assert_exit "REAL-LIB: scripts/$_lib is load-bearing (sourced by verify.sh)" 0 \
-        run_guard requires-full-gate "scripts/$_lib"
-done < <(grep -E '^[[:space:]]*source "\$SCRIPT_DIR/' "$REPO_ROOT/scripts/verify.sh" \
-         | sed -n 's|.*source "\$SCRIPT_DIR/\([^"]*\)".*|\1|p')
+# The planner's declarations, captured ONCE for Pairs B, E and F: every
+# --print-gates fork is a planner run. Captured with `|| true`, not bare, under
+# `set -euo pipefail` — a bare failing capture aborts the suite with no
+# PASS/FAIL line — and pinned NON-EMPTY by name instead.
+_GATES_CAPTURE=""
+_GATES_CAPTURE="$(/usr/bin/python3 -I -B "$REPO_ROOT/scripts/verify.py" --print-gates)" || true
+assert "PRECONDITION: verify.py --print-gates' capture is non-empty (if THIS fails, every assertion over it below fails too — run the planner by hand for its error)" \
+    test -n "$_GATES_CAPTURE"
+
+# REAL-LIB: every bash script the planner declares is load-bearing. The loop
+# reads the declaration, so a new lib is covered with no edit here; the count
+# below keeps an emptied declaration from passing vacuously.
+_PAIR_B_LIB_COUNT=0
+while IFS= read -r -u 3 _lib; do
+    [ -z "$_lib" ] && continue
+    _PAIR_B_LIB_COUNT=$((_PAIR_B_LIB_COUNT + 1))
+    assert_exit "REAL-LIB: $_lib is load-bearing (a bash script verify.py --print-gates lists)" 0 \
+        run_guard requires-full-gate "$_lib"
+done 3< <(grep -E '\.sh$' <<< "$_GATES_CAPTURE" || true) < /dev/null
+assert "NON-VACUITY: the REAL-LIB loop saw at least the five ground-truth libs below ($_PAIR_B_LIB_COUNT seen)" \
+    test "$_PAIR_B_LIB_COUNT" -ge 5
 
 # Incident-sim: a lib-only diff (the #4618/#4624 class) must NOT fast-path.
 # These tasks bumped plan-affecting sourced libs and landed green via the
@@ -186,12 +165,10 @@ done < <(grep -E '^[[:space:]]*source "\$SCRIPT_DIR/' "$REPO_ROOT/scripts/verify
 assert_exit "INCIDENT-SIM: scripts/occt-scope-lib.sh (lib diff) -> full gate required (exit 0)" 0 \
     run_guard requires-full-gate scripts/occt-scope-lib.sh
 
-# GROUND-TRUTH: hard-coded assertions for the four libs KNOWN to be sourced by
-# verify.sh today.  These are independent of the grep|sed derivation loop
-# above — if the production extraction regex had a bug (e.g., mishandled an
-# indented or multi-word source line), both the loop and the loop's expectation
-# would compute the same wrong result, masking the regression.  This
-# independent check catches that divergence.
+# GROUND-TRUTH: hard-coded assertions for libs KNOWN to be planner inputs
+# today. They are independent of the declaration the REAL-LIB loop reads: if
+# the planner stopped declaring its libs, the loop would shrink in lockstep,
+# and these would red.
 assert "--list includes scripts/occt-scope-lib.sh (hard-coded ground truth)" \
     bash -c 'bash "$1" --list | grep -qxF "scripts/occt-scope-lib.sh"' \
     _ "$GUARD_SH"
@@ -205,13 +182,12 @@ assert "--list includes scripts/lib_test_semaphore.sh (hard-coded ground truth)"
     bash -c 'bash "$1" --list | grep -qxF "scripts/lib_test_semaphore.sh"' \
     _ "$GUARD_SH"
 
-assert "--list includes scripts/lib_proc_reaper.sh (auto-derived: direct source in verify.sh)" \
+assert "--list includes scripts/lib_proc_reaper.sh (hard-coded ground truth)" \
     bash -c 'bash "$1" --list | grep -qxF "scripts/lib_proc_reaper.sh"' \
     _ "$GUARD_SH"
 
 # scripts/lib_slot_acquire.sh is sourced TRANSITIVELY (lib_test_semaphore.sh
-# → lib_slot_acquire.sh) — NOT derivable from verify.sh's direct source lines.
-# It must be in the static manifest (verify-pipeline-paths.txt) to prevent the
+# → lib_slot_acquire.sh). It must be in the static manifest (verify-pipeline-paths.txt) to prevent the
 # merge-worker config fast-path from ambushing a Rust task on an edit to it
 # alone (the #4618/#4624→#4288 class).  These two assertions pin it as
 # load-bearing (RED until scripts/verify-pipeline-paths.txt is updated; GREEN
@@ -245,25 +221,19 @@ assert "--list includes gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
     bash -c 'bash "$1" --list | grep -qxF "gui/src/__tests__/reifyGrammarCorpus.expected-clean.json"' \
     _ "$GUARD_SH"
 
-# SYNTHETIC self-healing: build a throwaway verify.sh copy with a fake source
-# line appended, prove the classifier auto-covers the new lib via
-# REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH — no manifest edit needed.
-_SYNTH_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_SYNTH_DIR")
-_SYNTH_VERIFY="$_SYNTH_DIR/verify.sh"
-cp "$REPO_ROOT/scripts/verify.sh" "$_SYNTH_VERIFY"
-printf '\nsource "$SCRIPT_DIR/zzz-synthetic-lib.sh"\n' >> "$_SYNTH_VERIFY"
+# INERT KNOB: the guard no longer reads verify.sh's source text (S18 ζ
+# #9112 deleted the sourced-lib clause and REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH
+# with it), so a verify.sh naming a new lib makes nothing load-bearing; only the
+# planner's declaration does.
+_INERT_DIR="$(mktemp -d)"
+_TMPDIRS+=("$_INERT_DIR")
+cat > "$_INERT_DIR/verify.sh" <<'INERT_VERIFY_EOF'
+source "$SCRIPT_DIR/zzz-synthetic-lib.sh"
+INERT_VERIFY_EOF
 
-assert_exit "SYNTHETIC: zzz-synthetic-lib.sh auto-covered after injection (exit 0)" 0 \
+assert_exit "INERT KNOB: a verify.sh sourcing zzz-synthetic-lib.sh, passed as REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH, leaves it fast-path-safe (exit 1)" 1 \
     bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-synthetic-lib.sh' \
-    _ "$_SYNTH_VERIFY" "$GUARD_SH"
-
-# DERIVATION PRECISION: a sibling that is NOT source'd must remain fast-path-safe.
-# Proves the classifier flags ONLY actually-sourced libs, not every script
-# under scripts/.
-assert_exit "PRECISION: scripts/zzz-not-sourced.sh NOT sourced -> fast-path-safe (exit 1)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-not-sourced.sh' \
-    _ "$_SYNTH_VERIFY" "$GUARD_SH"
+    _ "$_INERT_DIR/verify.sh" "$GUARD_SH"
 
 # ---------------------------------------------------------------------------
 # Pair C — doc-sync clause (task 4955)
@@ -307,7 +277,7 @@ assert "--list includes docs/notes/verify-scope-throughput.md (hard-coded ground
 # scripts/doc-sync-paths.txt (guarded so this block is vacuous, not an error,
 # before the manifest exists in step-2) and assert EACH entry routes to the
 # full gate. This auto-covers every future manifest addition without a test
-# edit (mirrors Pair B's sourced-lib loop).
+# edit (mirrors Pair B's REAL-LIB loop).
 if [ -f "$DOC_SYNC_MANIFEST" ]; then
     while IFS= read -r _doc; do
         assert_exit "SELF-HEALING: $_doc is load-bearing (doc-sync-paths.txt entry; exit 0)" 0 \
@@ -461,8 +431,9 @@ assert "NO-LEAK: --list does NOT contain docs/notes/spec-anchor-contract.md (map
 #
 # The two ROW-SHAPE cases are the ones that could not be written against the
 # real map at all, because it carries no malformed row today: they pin that the
-# query point's notion of an ACTIVE ROW matches verify.sh's select_infra_tests(),
-# which is the consumer that decides what a row actually buys.
+# query point's notion of an ACTIVE ROW matches the planner's reader
+# (scripts/reify_verify/selection.py::_map_rows), which is the consumer that
+# decides what a row actually buys.
 _SYNTH_INFRA_MAP_DIR="$(mktemp -d)"
 _TMPDIRS+=("$_SYNTH_INFRA_MAP_DIR")
 _SYNTH_INFRA_MAP="$_SYNTH_INFRA_MAP_DIR/verify-pipeline-infra-tests.txt"
@@ -493,8 +464,8 @@ assert_exit "PRECISION: docs/zzz-not-in-map.md absent from the injected map -> n
     bash -c 'REIFY_VERIFY_PIPELINE_GUARD_INFRA_TESTS_MAP="$1" bash "$2" is-registered docs/zzz-not-in-map.md' \
     _ "$_SYNTH_INFRA_MAP" "$GUARD_SH"
 
-# MALFORMED-ROW: a ONE-FIELD row is NOT an active registration. verify.sh's
-# select_infra_tests() requires BOTH fields non-empty before it selects
+# MALFORMED-ROW: a ONE-FIELD row is NOT an active registration. The planner's
+# reader (selection.py::_map_rows) requires BOTH fields before it selects
 # anything, so such a row selects no test and buys nothing; calling it
 # "registered" would let the anti-drift sweep pass on a path that is in truth
 # unguarded. The query point must not disagree with the consumer.
@@ -554,7 +525,6 @@ assert_exit "MISSING MAP: the glob clause alone still answers 0 with no map what
 # SYNTHETIC self-healing: build a throwaway doc-sync manifest containing only
 # a synthetic path, prove the classifier auto-covers it via
 # REIFY_VERIFY_PIPELINE_GUARD_DOC_SYNC_PATHS — no real-manifest edit needed.
-# Mirrors Pair B's SYNTHETIC/PRECISION pair for the sourced-lib override.
 _SYNTH_DOC_SYNC_DIR="$(mktemp -d)"
 _TMPDIRS+=("$_SYNTH_DOC_SYNC_DIR")
 _SYNTH_DOC_SYNC_MANIFEST="$_SYNTH_DOC_SYNC_DIR/doc-sync-paths.txt"
@@ -746,7 +716,7 @@ assert_exit "NON-REGRESSION: scripts/prd-capability-check.py is a .py OUTSIDE te
     run_guard requires-full-gate scripts/prd-capability-check.py
 
 # ---------------------------------------------------------------------------
-# Pair E — emitted-gate plan-line derivation (task 6320)
+# Pair E — emitted gate scripts are load-bearing (task 6320)
 # ---------------------------------------------------------------------------
 #
 # ORIGIN: task 6243's reviewer_comprehensive completeness comment — 6243
@@ -754,53 +724,23 @@ assert_exit "NON-REGRESSION: scripts/prd-capability-check.py is a .py OUTSIDE te
 # (check-nan-safe-ordering.sh, check-compute-trampoline-registration.sh) and
 # the reviewer observed that its siblings share the identical defect.
 #
-# DEFECT: verify.sh's lint plan invokes these gate scripts via EMITTED plan
-# lines -- add() / add_tool() (grep `^add() {` and `^add_tool() {` in
-# scripts/verify.sh; the only two PLAN+= sites) -- and never `source`s them. The guard's live sourced-lib
-# clause therefore cannot see them, so a gate-script-only diff is classified
-# config-only and takes the dark-factory merge-worker trivial-pass fast-path,
-# skipping the full gate. That is exactly the #4618/#4624 -> #4288 ambush
-# class Pair B already guards for sourced libs: the gate script lands green
-# without ever having been run, and the NEXT task eats the RED.
-#
-# Fix shape: a LIVE derivation clause (like Pair B's, not like a manifest
-# row), so a future emitted gate is covered with no manifest edit at all.
+# DEFECT: the plan runs these gate scripts as steps and never `source`s them,
+# so a gate-script-only diff that no clause sees is classified config-only and
+# takes the dark-factory merge-worker trivial-pass fast-path, skipping the full
+# gate — the #4618/#4624 -> #4288 ambush class Pair B guards for libs: the gate
+# script lands green without ever having been run, and the NEXT task eats the
+# RED. Each of the planner's step emitters declares its gate path
+# (scripts/reify_verify/build.py EMITTERS), and the guard reads them through
+# --print-gates, so a future emitted gate needs no manifest edit.
 
 echo ""
-echo "-- Pair E: emitted-gate plan-line derivation --"
+echo "-- Pair E: emitted gate scripts --"
 
-# (a) GROUND-TRUTH: a hard-coded, literal list of every gate script emitted by
-# verify.sh's plan today. Deliberately NOT derived from verify.sh: a
-# derivation-driven loop alone would go silently VACUOUS (not red) if a future
-# plan-emission refactor broke the extraction, so this hard-coded tier is the
-# anti-drift net. Mirrors Pair B's REAL-LIB-loop + GROUND-TRUTH split and Pair
-# C's (a)/(b) split for the same reason.
-#
-# THAT RATIONALE STILL HOLDS — and is why this tier was not replaced by a
-# derivation when task 6296 arrived. What CHANGED is what keeps it honest.
-# Hand-maintained is exactly how it rotted: it sat at ten entries while
-# verify.sh's plan grew to thirteen. It is now pinned by (a-bis)'s SET-EQUALITY
-# assertion against the live derivation, so this list stays the anti-vacuity net
-# it was written to be while no longer being the thing that silently goes stale.
-#
-# HISTORICAL (task 6320's TDD note, kept for provenance): this list was RED
-# until 6320's own step-2 added the emitted-gate derivation clause, for the
-# seven entries from check-manifold-deps.sh through test_pm_standardization.sh
-# (measured exit 1 at HEAD fee75336ca). check-nan-safe-ordering.sh and
-# check-compute-trampoline-registration.sh were already GREEN via their
-# task-6243 rows in scripts/verify-pipeline-paths.txt. Named rather than
-# described by POSITION, because task 6296 appended three more entries below and
-# a positional reference ("the last two") silently retargeted.
-#
-# AMENDMENT (reviewer_comprehensive completeness): tests/sync_comments_test.sh
-# is the TENTH emitted gate and shares the identical ambush class -- verify.sh
-# :2627 emits `add_tool "if test -f tests/sync_comments_test.sh; then ... bash
-# tests/sync_comments_test.sh; ..."`. It was missed purely because the first
-# cut of the derivation hard-coded a `scripts/` prefix; measured exit 1 (fast-
-# path safe) with no row in verify-pipeline-paths.txt or doc-sync-paths.txt.
-# Listing it HERE, in the prefix-agnostic ground truth, is what keeps the
-# clause honest about covering the whole emitted-gate class rather than one
-# directory of it.
+# (a) GROUND-TRUTH: a hard-coded, literal list of gate scripts the plan emits
+# today. Deliberately NOT read from the planner: a loop over the declaration
+# alone would go silently VACUOUS (not red) if the emitters stopped declaring
+# their paths, so this hard-coded tier is the anti-drift net. Names, not
+# positions: entries were appended by tasks 6296 and 6320's amendment.
 _PAIR_E_PLAN_LEAF_GROUND_TRUTH=(
     scripts/check-manifold-deps.sh
     scripts/check-infra-classification-manifest.sh
@@ -812,208 +752,50 @@ _PAIR_E_PLAN_LEAF_GROUND_TRUTH=(
     scripts/check-nan-safe-ordering.sh
     scripts/check-compute-trampoline-registration.sh
     tests/sync_comments_test.sh
-    # The three below were added by task 6296, each for a DIFFERENT reason. The
-    # notes are not decoration: two of them look odd enough that a future reader
-    # would otherwise be tempted to "clean them up" out of the list, which would
-    # red (a-bis) and invite editing the assertion instead of the array.
-    #
-    # THE DRIFT ITSELF. Emitted twice by verify.sh's plan — once as `ensure`,
-    # once as `check`. Landed with task #5629 and was never added here, which is
-    # the gap task 6296 was filed for; this file did not mention it at all.
-    # Covered by the guard's emitted-gate clause, so it needs NO
-    # verify-pipeline-paths.txt row.
+    # Emitted twice by the plan, as `ensure` and as `check` (task #5629).
     scripts/tree-sitter-freshness.sh
-    # verify.sh invokes ITSELF as a plan leaf (the psi-gate and compile-gate
-    # sub-invocations). Its exit-0 verdict is OVER-DETERMINED — it is also the
-    # guard's clause-1 anchor, asserted directly in Pair A — so it proves
-    # nothing new about the guard. It is listed because it IS a plan leaf and
-    # set equality against the live derivation demands it; dropping it to tidy
-    # the "redundant" entry breaks (a-bis).
+    # The psi-gate and compile-gate sub-invocations; also the guard's anchor.
     scripts/verify.sh
-    # Emitted by the infra-test plan line. Also over-determined: separately
-    # covered BOTH by the guard's in-code tests/infra/*.sh glob clause and by an
-    # explicit verify-pipeline-paths.txt row. Same reasoning as above — listed
-    # because the derivation sees it, not because this is its only coverage.
+    # The infra-test plan line; also matched by the tests/infra glob clause.
     tests/infra/run_all.sh
 )
 
-# (a-bis) COMPLETENESS SWEEP (task 6296) — assert SET EQUALITY between the
-# hard-coded ground truth above and the LIVE plan-leaf set derived from
-# verify.sh by derive_plan_leaves (see that helper for why the test derives its
-# own rather than asking the guard).
+# THE SWEEP — every ground-truth gate is load-bearing by verdict, by --list
+# union and by the planner's own declaration. --list is the UNION of every
+# clause, so its membership pins none of them alone; the planner's list,
+# checked separately, shows the derivation covers each gate.
 #
-# WHY EQUALITY AND NOT CONTAINMENT, and why the hard-coded tier survives.
-# Task 6296 observed that restating the leaf list by hand is how the drift it
-# was filed for arose: scripts/tree-sitter-freshness.sh became a plan leaf with
-# task #5629 (verify.sh emits it as `ensure` and again as `check`) and was
-# simply never added here — this file did not mention it AT ALL. But (a)'s own
-# rationale above is also right that a derivation-driven loop ALONE goes
-# silently VACUOUS, not red, if a future plan-emission refactor breaks the
-# extraction. Set equality satisfies both at once and is the reason neither tier
-# can be dropped: an empty or broken derivation FAILS equality against a
-# hard-coded list and reds immediately, so vacuity is impossible; and a leaf
-# REMOVED from verify.sh leaves a stale ground-truth entry, which mere
-# containment in either direction would never catch.
-#
-# The failure message prints a TWO-WAY delta and names the list to edit. A bare
-# "sets differ" is what gets a guard of this class disabled rather than fixed.
-assert_plan_leaf_ground_truth_complete() {
-    local _derived _ground _only_derived _only_ground
-    _derived="$(derive_plan_leaves)"
-    _ground="$(printf '%s\n' "${_PAIR_E_PLAN_LEAF_GROUND_TRUTH[@]}" | sort -u)"
-    [ "$_derived" = "$_ground" ] && return 0
-
-    _only_derived="$(comm -23 <(printf '%s\n' "$_derived") <(printf '%s\n' "$_ground"))"
-    _only_ground="$(comm -13 <(printf '%s\n' "$_derived") <(printf '%s\n' "$_ground"))"
-    echo "PLAN-LEAF DRIFT: verify.sh's live plan leaves and Pair E (a)'s hard-coded"
-    echo "ground truth have diverged (derived $(printf '%s\n' "$_derived" | grep -c .), ground truth $(printf '%s\n' "$_ground" | grep -c .))."
-    if [ -n "$_only_derived" ]; then
-        echo "  EMITTED BY verify.sh BUT MISSING FROM THE GROUND TRUTH (new plan leaves):"
-        printf '    + %s\n' $_only_derived
-    fi
-    if [ -n "$_only_ground" ]; then
-        echo "  IN THE GROUND TRUTH BUT NO LONGER EMITTED (stale entries):"
-        printf '    - %s\n' $_only_ground
-    fi
-    echo "  FIX: update the _PAIR_E_PLAN_LEAF_GROUND_TRUTH array in this file"
-    echo "  (tests/infra/test_verify_pipeline_guard.sh, Pair E (a)) to match, adding a"
-    echo "  one-line note for each entry saying WHY it is a plan leaf."
-    return 1
-}
-assert "COMPLETENESS: Pair E (a)'s ground truth is SET-EQUAL to verify.sh's live plan leaves" \
-    assert_plan_leaf_ground_truth_complete
-
-# THE LOAD-BEARING SWEEP — every leaf verify.sh actually emits is classified
-# load-bearing by the guard. This is the assertion task 6296 item (c) asks for.
-#
-# ORDERING IS LOAD-BEARING: the equality assertion above MUST run BEFORE this
-# loop, and must not be moved below it or folded into it. A loop over a silently
-# empty derivation asserts nothing while reporting green, which is the exact
-# vacuity failure Pair E (a) warns about; equality-against-a-fixed-list run
-# FIRST is what licenses the loop to assert anything at all. Do not "tidy" the
-# two into one pass. (The iteration-count assertion AFTER the loop is a second,
-# independent net over the same property — it catches a loop that was drained
-# part-way rather than one that started empty. Two nets, not a duplicate.)
-#
-# HONESTLY: this loop is a REGRESSION GUARD and was GREEN ON ARRIVAL — all
-# thirteen live leaves already measured exit 0 when it was written, because
-# the guard derives them automatically. It is not a bug fix, and its value is
-# entirely in the next regression, not this commit. That is also why the
-# NEGATIVE CONTROL below exists: auto-derivation makes every real leaf
-# load-bearing BY CONSTRUCTION, so without a case proving the sweep can still
-# say NO, a green loop here would be indistinguishable from a tautology.
-#
-# EFFICIENCY: each set is captured ONCE and matched per leaf IN-PROCESS, never
-# forked per leaf: a --list or a --print-gates run each pay one planner fork.
-# The membership test is a pure-bash function for the same reason. The
-# `requires-full-gate` calls stay in the loop — they all exit 0 through a
-# static clause, which never forks the planner.
-#
-# CAPTURED WITH `|| true`, NOT BARE, under `set -euo pipefail`. A bare
-# `_x="$(...)"` whose command exits non-zero aborts the suite mid-file with no
-# PASS/FAIL line at all. Both captures are instead pinned NON-EMPTY by named
-# preconditions below, so a broken subcommand reds BY NAME.
+# EFFICIENCY: each set is captured ONCE and matched per gate IN-PROCESS, never
+# forked per gate: a --list run pays one planner fork. The `requires-full-gate`
+# calls stay in the loop, and those that miss every static clause fork the
+# planner once each.
 _PAIR_E_LIST_CAPTURE=""
 _PAIR_E_LIST_CAPTURE="$(bash "$GUARD_SH" --list)" || true
-_PAIR_E_GATES_CAPTURE=""
-_PAIR_E_GATES_CAPTURE="$(/usr/bin/python3 -I -B "$REPO_ROOT/scripts/verify.py" --print-gates)" || true
 
 # Exact-line membership without a fork. The `*` wildcards are UNQUOTED (glob)
-# while the needle is QUOTED, so `$1` is matched LITERALLY — a leaf name
+# while the needle is QUOTED, so `$1` is matched LITERALLY — a gate name
 # containing a glob metacharacter cannot turn this into a pattern match. The
 # newline sentinels on both sides give `grep -qxF` semantics (whole line),
 # which is what keeps `scripts/x.sh` from matching `other/scripts/x.sh`.
 _pair_e_list_has() { [[ $'\n'"$_PAIR_E_LIST_CAPTURE"$'\n' == *$'\n'"$1"$'\n'* ]]; }
-_pair_e_gates_has() { [[ $'\n'"$_PAIR_E_GATES_CAPTURE"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+_gates_has() { [[ $'\n'"$_GATES_CAPTURE"$'\n' == *$'\n'"$1"$'\n'* ]]; }
 
 assert "PRECONDITION: the guard's --list capture is non-empty (if THIS fails, every SWEEP --list assertion below is expected to fail too — fix the subcommand, not the sweep)" \
     test -n "$_PAIR_E_LIST_CAPTURE"
 
-assert "PRECONDITION: verify.py --print-gates' capture is non-empty (if THIS fails, every SWEEP --print-gates assertion below is expected to fail too — run the planner by hand for its error)" \
-    test -n "$_PAIR_E_GATES_CAPTURE"
-
-# WHY BOTH SETS ARE CHECKED. --list is the UNION of every clause — the anchor,
-# the manifests, doc-sync, the sourced-lib clause, the source-text clause and
-# the planner's --print-gates set — so union membership pins none of them on
-# its own. The planner's list, checked separately, shows that the route which
-# outlives the bash source-text clause already covers every leaf the bash plan
-# emits. That is what licensed deleting the guard's bash --print-plan clause
-# (S18 κ #9100); the B1 plan-parity members keep the two plans equal until ζ.
-_PAIR_E_SWEEP_COUNT=0
-while IFS= read -r -u 3 _gate; do
-    [ -z "$_gate" ] && continue
-    _PAIR_E_SWEEP_COUNT=$((_PAIR_E_SWEEP_COUNT + 1))
-    assert_exit "SWEEP: $_gate is load-bearing (derived from verify.sh's plan; exit 0)" 0 \
-        run_guard requires-full-gate "$_gate"
-    assert "SWEEP: --list includes $_gate (derived plan leaf, union verdict)" \
+for _gate in "${_PAIR_E_PLAN_LEAF_GROUND_TRUTH[@]}"; do
+    assert_exit "SWEEP: $_gate is load-bearing (exit 0)" 0 \
+        run_guard requires-full-gate "$_gate" < /dev/null
+    assert "SWEEP: --list includes $_gate (union verdict)" \
         _pair_e_list_has "$_gate"
     assert "SWEEP: verify.py --print-gates lists $_gate" \
-        _pair_e_gates_has "$_gate"
-# THE LEAF LIST IS ON FD 3, AND THE BODY'S STDIN IS /dev/null. Both halves are
-# load-bearing; neither is style. `done < <(derive_plan_leaves)` would leave the
-# pipe as the loop body's STDIN, and `requires-full-gate` falls back to reading
-# paths from stdin when it gets zero positional args — which is why the guard's
-# own header tells callers to close stdin with `< /dev/null`. Today the
-# non-empty `$_gate` keeps that fallback unreachable, so nothing drains the
-# pipe; but a guard change, or any future asserted command in this body that
-# reads stdin, would swallow the remaining leaves and the loop would still
-# report GREEN with silently fewer assertions. That is the exact vacuity the
-# paragraphs above spend their length preventing, so it is closed structurally
-# rather than left resting on an argument.
-done 3< <(derive_plan_leaves) < /dev/null
+        _gates_has "$_gate"
+done
 
-# Belt-and-braces against the loop being drained anyway: the iteration count
-# must match the ground truth the equality assertion above already pinned. A
-# sweep that ran zero or three times instead of thirteen is caught HERE by name
-# rather than showing up as a quietly shorter PASS list nobody counts.
-assert "NON-VACUITY: the SWEEP iterated once per ground-truth leaf (${#_PAIR_E_PLAN_LEAF_GROUND_TRUTH[@]} expected, $_PAIR_E_SWEEP_COUNT seen)" \
-    test "$_PAIR_E_SWEEP_COUNT" -eq "${#_PAIR_E_PLAN_LEAF_GROUND_TRUTH[@]}"
-
-# NEGATIVE CONTROL for the sweep's DISCRIMINATING POWER — the proof that the
-# loop above is not a tautology. Auto-derivation makes every REAL leaf
-# load-bearing by construction, so a green sweep cannot by itself distinguish
-# "the guard covers these thirteen" from "this loop cannot say NO to anything".
-#
-# WHAT THE PAIR DOES AND DOES NOT SHOW, stated precisely because the obvious
-# reading overstates it. The halves are asserted against DIFFERENT verify.sh
-# files: the derivation reads a fixture that HAS the new plan line, while the
-# guard reads the real verify.sh and the real planner, neither of which has it. Half one shows the derivation grows
-# when verify.sh does; half two shows the guard answers NO for a leaf its
-# clauses cannot see. The PAIR — not either half — is the control: it shows the
-# sweep's two components are INDEPENDENT and CAN disagree, which is the entire
-# basis for the loop asserting anything.
-#
-# Half two does NOT show the guard reasoning about the injected line; it never
-# sees it. Taken as a statement about the guard ALONE it is the same property
-# the (c) case "PRECISION: scripts/zzz-not-emitted.sh never emitted ->
-# fast-path-safe" pins in isolation further down. It is restated here only
-# because the pair needs both halves to mean anything.
-#
-# A MINIMAL SYNTHETIC FIXTURE, not `cp scripts/verify.sh`: derive_plan_leaves
-# only GREPS its argument (it never executes it), so copying the ~3k-line real
-# file bought nothing and coupled this control to verify.sh's contents. Two
-# lines exercise the derivation identically and buy a STRONGER assertion a copy
-# could not support — on this fixture the whole derived set is the one injected
-# leaf, so exact-set equality also pins that derive_plan_leaves HONOURS its path
-# parameter instead of silently falling back to the real tree's default.
-_NEGCTL_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_NEGCTL_DIR")
-_NEGCTL_VERIFY="$_NEGCTL_DIR/verify.sh"
-cat > "$_NEGCTL_VERIFY" <<'NEGCTL_FIXTURE_EOF'
-# Synthetic plan-emission fixture (task 6296 negative control). Read, never run.
-add_tool "./scripts/zzz-unregistered-leaf.sh"
-NEGCTL_FIXTURE_EOF
-
-# Checked via a function, not `bash -c`: derive_plan_leaves is a shell function
-# of THIS shell and is not exported, so a subshell would not have it. `assert`
-# runs its command directly in this shell, so a function works as-is.
-_negctl_derivation_sees_new_leaf() {
-    [ "$(derive_plan_leaves "$_NEGCTL_VERIFY")" = "scripts/zzz-unregistered-leaf.sh" ]
-}
-assert "NEGATIVE CONTROL: derive_plan_leaves on the fixture derives EXACTLY the newly-emitted leaf (also pins that the path parameter is honoured)" \
-    _negctl_derivation_sees_new_leaf
-
-assert_exit "NEGATIVE CONTROL: the guard, reading the REAL verify.sh and planner, does NOT consider that leaf load-bearing (exit 1)" 1 \
+# NEGATIVE CONTROL for the sweep's DISCRIMINATING POWER: a gate script no
+# clause declares is fast-path-safe, so the sweep's exit-0 verdicts are not a
+# tautology of the guard answering 0 for every scripts/*.sh.
+assert_exit "NEGATIVE CONTROL: an undeclared scripts/zzz-unregistered-leaf.sh is fast-path-safe (exit 1)" 1 \
     run_guard requires-full-gate scripts/zzz-unregistered-leaf.sh
 
 # (b) DIFF-SHAPE coverage, mirroring Pair A / Pair D, driven through
@@ -1038,134 +820,6 @@ assert_exit "STDIN: emitted gate piped in -> full gate required (exit 0)" 0 \
 assert_exit "NORMALIZE: ./scripts/check-manifold-deps.sh stripped then matched (exit 0)" 0 \
     run_guard requires-full-gate ./scripts/check-manifold-deps.sh
 
-# (c) SELF-HEALING + PRECISION, driven through a synthetic verify.sh via
-# REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH -- the same synthetic-injection idiom
-# Pair B uses for the sourced-lib clause. Proves the source-text clause (4) is
-# a LIVE derivation (a new plan-emitted gate is covered with no manifest edit)
-# and that it is surgical (only actually-emitted, directory-qualified paths).
-#
-# A MINIMAL HEREDOC FIXTURE, as the NEGATIVE CONTROL's: clause 4 only READS
-# verify.sh, so the emission-shape lines below are the whole fixture.
-_SYNTH_DIR_E="$(mktemp -d)"
-_TMPDIRS+=("$_SYNTH_DIR_E")
-_SYNTH_VERIFY_E="$_SYNTH_DIR_E/verify.sh"
-cat > "$_SYNTH_VERIFY_E" <<'SYNTH_PLAN_LINES_EOF'
-# Synthetic plan-emission fixture (Pair E (c)). Read, never run.
-add_tool "./scripts/zzz-synthetic-gate.sh"
-add_tool "if test -f scripts/zzz-synthetic-guarded.sh; then bash scripts/zzz-synthetic-guarded.sh; fi"
-#   add_tool "./scripts/zzz-comment-only-gate.sh"
-add_tool "./other/scripts/zzz-nested.sh"
-add "./scripts/zzz-bare-add-gate.sh"
-add './scripts/zzz-singlequote-gate.sh'
-add_tool "./scripts/zzz-right.sha256sums"
-add_tool "if test -f tests/zzz-nonscripts-gate.sh; then bash tests/zzz-nonscripts-gate.sh; fi"
-_zzz_variable_gate="./scripts/zzz-variable-assembled.sh"
-add_tool "$_zzz_variable_gate"
-SYNTH_PLAN_LINES_EOF
-
-# PIN (green on arrival): the bare './scripts/<x>.sh' emission shape derives.
-assert_exit "SELF-HEALING: zzz-synthetic-gate.sh auto-covered after plan-line injection (exit 0)" 0 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-synthetic-gate.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# PIN (green on arrival): the guarded 'if test -f …; then bash scripts/<x>.sh; fi'
-# shape derives too -- that is the real shape of check_event_inventory.sh and
-# test_pm_standardization.sh (grep `test_pm_standardization.sh` in
-# scripts/verify.sh), so this pins the exact
-# emission form sub-block (a)'s ground truth depends on.
-assert_exit "SELF-HEALING: zzz-synthetic-guarded.sh ('if test -f …; then bash …' shape) auto-covered (exit 0)" 0 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-synthetic-guarded.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# PIN (green on arrival): a sibling never mentioned in ANY plan line stays
-# fast-path-safe. Proves the clause flags only actually-emitted gates, not
-# every script under scripts/ (mirrors Pair B's PRECISION negative).
-assert_exit "PRECISION: scripts/zzz-not-emitted.sh never emitted -> fast-path-safe (exit 1)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-not-emitted.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# PIN (green on arrival): a COMMENTED-OUT add_tool line must not make its path
-# load-bearing. Pins the '^[[:space:]]*add(_tool)?' statement anchor -- the same
-# hardening clause 3's source-statement grep carries.
-assert_exit "PRECISION: scripts/zzz-comment-only-gate.sh in a '#' comment line -> fast-path-safe (exit 1)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-comment-only-gate.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# RED DRIVER (the genuine failure this sub-block exists for): an emitted
-# 'other/scripts/zzz-nested.sh' must NOT be mis-derived as the top-level
-# 'scripts/zzz-nested.sh'. The extraction has no LEFT path boundary yet, so
-# grep -o matches the 'scripts/…' tail of the nested path and wrongly promotes
-# an unrelated top-level script to load-bearing. Step-4 adds the boundary.
-# (Pair D's (j) unanchored-substring negative is this same property for the
-# infra-test glob clause.)
-assert_exit "PRECISION: other/scripts/zzz-nested.sh must NOT promote scripts/zzz-nested.sh (exit 1)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-nested.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# --- (c) AMENDMENT cases (reviewer_comprehensive) -------------------------
-# Five further EMISSION SHAPES the clause's regex either claims to handle or
-# must exclude, none of which the four lines above exercised. Each is injected
-# through the same synthetic verify.sh, so none depends on the live tree
-# happening to contain the shape today (which is exactly why sub-block (a)'s
-# hard-coded ground truth, pinned to today's ten gates, cannot cover them).
-
-# PIN (green on arrival): the BARE `add "..."` emission shape derives, not just
-# `add_tool "..."`. This is how scripts/ensure-gui-sidecar-placeholder.sh
-# actually reaches the plan (grep `ensure-gui-sidecar-placeholder.sh` in
-# scripts/verify.sh), so without this
-# case the '(_tool)?' optional group has no direct pin -- only the indirect
-# ground-truth entry in (a), which a future refactor of that one gate would
-# silently take with it.
-assert_exit "SELF-HEALING: bare add \"...\" shape (not add_tool) derives zzz-bare-add-gate.sh (exit 0)" 0 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-bare-add-gate.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# RED DRIVER: a SINGLE-QUOTED plan line must derive too. The first cut of the
-# statement anchor required a literal double quote
-# ('^[[:space:]]*add(_tool)?[[:space:]]+"'), so `add './scripts/x.sh'` was
-# invisible -- and single quotes are the natural spelling for a literal gate
-# invocation that needs no interpolation. verify.sh already emits that shape
-# today (grep -E "^\s*add(_tool)? '" scripts/verify.sh — `add 'wait
-# "$_VERIFY_NODE_BG_PID"'`), so this
-# is a live idiom, not a hypothetical one. The '#'-comment exclusion the clause
-# relies on comes from the '^[[:space:]]*add' anchor itself, NOT from the quote
-# character, so accepting either quote costs no precision (the comment-only
-# case below still passes).
-assert_exit "SELF-HEALING: single-quoted add '...' plan line derives zzz-singlequote-gate.sh (exit 0)" 0 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-singlequote-gate.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# RED DRIVER: the RIGHT path boundary, the mirror of the left one above. The
-# character class includes '.', so with no right anchor an emitted
-# 'scripts/zzz-right.sha256sums' backtracks to a 'scripts/zzz-right.sh' match
-# and promotes an unrelated same-stem script to load-bearing. Conservative in
-# polarity (a spurious full gate, never a skipped one) but it is precisely the
-# over-match asymmetry the left-boundary comment claims to have closed.
-assert_exit "PRECISION: emitted scripts/zzz-right.sha256sums must NOT promote scripts/zzz-right.sh (exit 1)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-right.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# RED DRIVER: an emitted gate OUTSIDE scripts/ is the same ambush class and
-# must derive as well. Live instance: tests/sync_comments_test.sh
-# (grep `sync_comments_test.sh` in scripts/verify.sh), covered by (a)'s ground
-# truth; this synthetic case
-# pins the prefix-agnostic property itself, so a future gate under any repo
-# directory is covered without another amendment.
-assert_exit "SELF-HEALING: non-scripts/ emitted gate tests/zzz-nonscripts-gate.sh derives (exit 0)" 0 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate tests/zzz-nonscripts-gate.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
-# PIN (green on arrival) — RESIDUAL LIMITATION of the source-text clause,
-# asserted rather than closed. Clause 4 reads verify.sh's SOURCE TEXT only, so
-# a plan line that names its path through a variable
-# (`_cmd="./scripts/x.sh"; add_tool "$_cmd"`) is invisible to it. A step of the
-# Python planner is covered another way: its emitter declares its gate path in
-# scripts/reify_verify/build.py EMITTERS, and the guard reads that through
-# --print-gates (Pair F). ζ deletes clause 4 together with this case.
-assert_exit "RESIDUAL LIMITATION: a variable-assembled plan line is invisible to the source-text clause (exit 1; documented, pinned)" 1 \
-    bash -c 'REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH="$1" bash "$2" requires-full-gate scripts/zzz-variable-assembled.sh' \
-    _ "$_SYNTH_VERIFY_E" "$GUARD_SH"
-
 # PIN — the 0/1/2 exit contract is CLOSED to new subcommands: whatever joins
 # the dispatch (is-registered at task 6857, whatever comes next), a genuinely unknown flag must still be a usage error.
 # This is the SINGLE home for that pin — do not add a per-subcommand copy of it
@@ -1186,9 +840,10 @@ assert "STDOUT CONTRACT: an exit-1 (fast-path-safe) classification prints NOTHIN
 # (d) MAP-WIRING: this guard's own oracle and static manifest must select this
 # test as a per-task fail-fast pole.
 #
-# MEASURED GAP this closes: select_infra_tests() (grep `^select_infra_tests() {`
-# in scripts/verify.sh)
-# matches artifact fields by EXACT repo-relative path, and at HEAD fee75336ca
+# MEASURED GAP this closes: the infra map's reader
+# (scripts/reify_verify/selection.py::select_infra; bash verify.sh's
+# select_infra_tests() when this was written) matches artifact fields by EXACT
+# repo-relative path, and at HEAD fee75336ca
 # scripts/verify-pipeline-infra-tests.txt had NO row for either
 # scripts/verify-pipeline-guard.sh or scripts/verify-pipeline-paths.txt. The
 # nearest row, 'scripts/verify.sh -> tests/infra/test_verify_*.sh', does not
@@ -1212,8 +867,8 @@ assert "STDOUT CONTRACT: an exit-1 (fast-path-safe) classification prints NOTHIN
 VP_INFRA_MAP="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
 _SELF_TEST_PATH="$SCRIPT_DIR/test_verify_pipeline_guard.sh"
 
-# _map_selects_this_test <artifact-path> — mirror select_infra_tests()'s parse
-# exactly (same active-row filter, same two-field `read`), then expand each
+# _map_selects_this_test <artifact-path> — mirror the planner's map parse
+# (same active-row filter, same two-field split), then expand each
 # matching row's glob under $REPO_ROOT and report success if the expansion
 # contains THIS file.
 _map_selects_this_test() {
@@ -1318,18 +973,20 @@ for _planner_input in scripts/reify_verify/plan.py scripts/verify.py scripts/rei
         run_guard requires-full-gate "$_planner_input"
 done
 
-# B3 — every path the planner lists is load-bearing. Same fd-3 / stdin-from-
-# /dev/null loop shape as the Pair E sweep, for the same reason; the capture is
-# Pair E's, pinned non-empty there.
+# B3 — every path the planner lists is load-bearing. The list is on fd 3 and
+# the body's stdin is /dev/null: `requires-full-gate` reads paths from stdin
+# when it gets no argument, so a body reading the list's pipe would drain it
+# and the loop would pass with silently fewer assertions. The capture is
+# Pair B's, pinned non-empty there.
 _PAIR_F_SWEEP_COUNT=0
 while IFS= read -r -u 3 _printed; do
     [ -z "$_printed" ] && continue
     _PAIR_F_SWEEP_COUNT=$((_PAIR_F_SWEEP_COUNT + 1))
     assert_exit "B3: $_printed (listed by verify.py --print-gates) is load-bearing (exit 0)" 0 \
         run_guard requires-full-gate "$_printed"
-done 3<<< "$_PAIR_E_GATES_CAPTURE" < /dev/null
-assert "NON-VACUITY: the B3 sweep iterated once per listed path ($(grep -c . <<< "$_PAIR_E_GATES_CAPTURE") expected, $_PAIR_F_SWEEP_COUNT seen)" \
-    test "$_PAIR_F_SWEEP_COUNT" -eq "$(grep -c . <<< "$_PAIR_E_GATES_CAPTURE")"
+done 3<<< "$_GATES_CAPTURE" < /dev/null
+assert "NON-VACUITY: the B3 sweep iterated once per listed path ($(grep -c . <<< "$_GATES_CAPTURE") expected, $_PAIR_F_SWEEP_COUNT seen)" \
+    test "$_PAIR_F_SWEEP_COUNT" -eq "$(grep -c . <<< "$_GATES_CAPTURE")"
 
 # FAIL CLOSED (PRD D12, fold-verifier V6) — a printer that fails, or prints no
 # path, must never make a path fast-path-safe: requires-full-gate answers
@@ -1378,8 +1035,8 @@ assert "TIMEOUT: stderr names the guard's own bound" \
 # file makes "did the guard fork it?" an observation, not a timing inference.
 _LAZY_MARKER="$_PRINTERS_DIR/lazy.marker"
 _LAZY_PRINTER="$(write_printer lazy ": > '$_LAZY_MARKER'; echo scripts/verify.sh")"
-run_captured "$_LAZY_PRINTER" requires-full-gate scripts/check-manifold-deps.sh
-assert "LAZY: a statically matched path is load-bearing (exit 0)" test "$_RC" -eq 0
+run_captured "$_LAZY_PRINTER" requires-full-gate .config/nextest.toml
+assert "LAZY: a statically matched path (a manifest row) is load-bearing (exit 0)" test "$_RC" -eq 0
 assert "LAZY: ...and the printer never ran (marker absent)" test ! -e "$_LAZY_MARKER"
 run_captured "$_LAZY_PRINTER" requires-full-gate docs/note.md
 assert "LAZY: a path every static clause misses is fast-path-safe (exit 1)" test "$_RC" -eq 1

@@ -5,12 +5,17 @@ copy_list_preflight_lib.sh's copy_verify_sandbox, and the inventory it copies
 (S18 ι, task 9108; PRD docs/prds/v0_6/verify-structured-plan-and-role-table.md
 §5 B4, §10 ι).
 
-- TestInventory: the inventory names verify.sh, its derived source closure
-  and the declared data files; copy_verify_sandbox copies exactly that set,
-  reds naming any path its checkout lacks without copying anything, refuses
-  an empty <dest>, and picks up a newly sourced lib with no list edit. Cases
-  that vary the checkout relocate a copy of the lib into a synthetic tree,
-  because the lib copies from the checkout it lives in.
+- TestInventory: the inventory is exactly the planner's declaration
+  (`verify.py --print-gates`), the source closure of every bash script it
+  lists, and the residual data files those libs read; copy_verify_sandbox
+  copies that set, reds naming any path its checkout lacks without copying
+  anything (or, when a planner module is the missing path, reds because
+  --print-gates cannot run), refuses an empty <dest>, and picks up a newly
+  sourced lib with no list edit. Every path it lists takes the full gate
+  (`verify-pipeline-guard.sh requires-full-gate` exits 0), since an edit to
+  any of them changes what the plan runs. Cases that vary the checkout
+  relocate a copy of the lib into a synthetic tree, because the lib copies
+  from the checkout it lives in.
 - TestPlanParity (B4): a sandbox renders a `--scope all` plan byte-identical
   to the checkout's own.
 - TestBuildersWired: every suite in SANDBOX_BUILDER_SUITES lays down its
@@ -25,11 +30,13 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_sandbox_inventory.sh.
 """
 
+import posixpath
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -44,18 +51,23 @@ REPO_LIB = REPO_ROOT / LIB_REL
 # phantom inventory path.
 SANDBOX_KNOBS = ("REIFY_AFFECTED_CRATES_OVERRIDE", "REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM")
 
+# Data files a bash lib reads that neither --print-gates nor a source
+# closure reaches.
 DECLARED_DATA = frozenset(
     {
         "scripts/occt-touching-crates.txt",
         "scripts/release-sensitive-crates.txt",
-        "scripts/verify-pipeline-infra-tests.txt",
-        "scripts/gen-nextest-config.sh",
-        "scripts/lib_clock_stop.sh",
-        "scripts/reify_path_attribution.py",
         ".config/nextest.toml",
-        "gui/src/__tests__/reifyGrammarCorpus.expected-clean.json",
     }
 )
+
+PRINT_GATES_ARGV = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py", "--print-gates")
+PRINT_GATES_FAILED = "copy_verify_sandbox: --print-gates failed"
+GUARD = "scripts/verify-pipeline-guard.sh"
+GUARD_PROBES = 8
+# A namespace-package import survives a missing __init__.py, so the planner
+# still runs without it and the copy reds it by name.
+PACKAGE_INIT = "scripts/reify_verify/__init__.py"
 
 PLAN_ARGV = (
     "bash",
@@ -126,6 +138,25 @@ def describe(proc):
     return f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
+# A tree module outside the package that the package imports (scope.py).
+IMPORTED_TREE_MODULES = frozenset({"scripts/reify_path_attribution.py"})
+
+
+def planner_modules(root):
+    """verify.py and every module of its package in the checkout at `root`."""
+    package = root / "scripts" / "reify_verify"
+    return {"scripts/verify.py"} | {
+        path.relative_to(root).as_posix() for path in package.glob("*.py")
+    }
+
+
+def unscoped_env():
+    """sandbox_env() without any REIFY_* or DF_* variable."""
+    return {
+        k: v for k, v in sandbox_env().items() if not k.startswith(("REIFY_", "DF_"))
+    }
+
+
 class SandboxTestCase(unittest.TestCase):
     def make_tmpdir(self):
         tmp = tempfile.TemporaryDirectory()
@@ -161,23 +192,57 @@ class TestInventory(SandboxTestCase):
             shutil.copyfile(REPO_ROOT / rel, target)
         return root
 
-    def test_inventory_names_closure_and_declared_data(self):
+    def source_closure(self, script):
+        """`<dir>/<lib>` for every lib derive_source_closure reaches from `script`."""
+        directory, entry = posixpath.split(script)
         closure = call_lib(
             REPO_LIB,
             "derive_source_closure",
-            str(REPO_ROOT / "scripts"),
-            "verify.sh",
+            str(REPO_ROOT / directory),
+            entry,
             cwd=self.make_tmpdir(),
         )
         self.assertEqual(closure.returncode, 0, describe(closure))
-        libs = closure.stdout.split()
-        self.assertTrue(libs, f"derive_source_closure found no lib\n{describe(closure)}")
-        expected = {"scripts/verify.sh"} | {f"scripts/{lib}" for lib in libs} | DECLARED_DATA
+        return {f"{directory}/{lib}" for lib in closure.stdout.split()}
+
+    def test_inventory_names_closure_and_declared_data(self):
+        gates = run(PRINT_GATES_ARGV, cwd=REPO_ROOT, env=unscoped_env())
+        self.assertEqual(gates.returncode, 0, describe(gates))
+        declared = {line for line in gates.stdout.splitlines() if line.strip()}
+        self.assertTrue(declared, f"--print-gates printed nothing\n{describe(gates)}")
+        closures = set()
+        for script in sorted(rel for rel in declared if rel.endswith(".sh")):
+            closures |= self.source_closure(script)
+        self.assertTrue(closures - declared, "no source closure reached a lib --print-gates omits")
+        expected = declared | closures | DECLARED_DATA
 
         listed = set(self.repo_inventory)
-        self.assertLessEqual(expected, listed, f"missing: {sorted(expected - listed)}")
+        self.assertEqual(
+            listed,
+            expected,
+            f"missing: {sorted(expected - listed)}; extra: {sorted(listed - expected)}",
+        )
+        for module in sorted(planner_modules(REPO_ROOT)):
+            with self.subTest(planner_module=module):
+                self.assertIn(module, listed)
         absent = sorted(rel for rel in listed if not (REPO_ROOT / rel).is_file())
         self.assertEqual(absent, [], "inventory paths absent from the checkout")
+
+    def test_every_inventory_path_takes_the_full_gate(self):
+        def verdict(rel):
+            return rel, run(["bash", GUARD, "requires-full-gate", rel], cwd=REPO_ROOT, env=unscoped_env())
+
+        with ThreadPoolExecutor(max_workers=GUARD_PROBES) as pool:
+            verdicts = dict(pool.map(verdict, self.repo_inventory))
+        for rel, proc in verdicts.items():
+            self.assertIn(proc.returncode, (0, 1), f"{GUARD} requires-full-gate {rel}\n{describe(proc)}")
+        fast_path = sorted(rel for rel, proc in verdicts.items() if proc.returncode == 1)
+        self.assertEqual(
+            fast_path,
+            [],
+            "the plan needs these files, yet an edit to one alone takes the config fast path; "
+            "give each a scripts/verify-pipeline-paths.txt row",
+        )
 
     def test_complete_root_copies_every_inventory_path(self):
         root = self.synthetic_root()
@@ -192,13 +257,20 @@ class TestInventory(SandboxTestCase):
         self.assertTrue(verify.stat().st_mode & 0o111, "scripts/verify.sh is not executable")
 
     def test_each_missing_inventory_path_reds_by_name_before_copying(self):
+        unimportable = (planner_modules(REPO_ROOT) | IMPORTED_TREE_MODULES) - {PACKAGE_INIT}
         for rel in self.repo_inventory:
             with self.subTest(path=rel):
                 root = self.synthetic_root(omit=rel)
                 dest = self.make_tmpdir() / "sandbox"
                 proc = self.copy_sandbox(root / LIB_REL, dest)
                 self.assertNotEqual(proc.returncode, 0, describe(proc))
-                self.assertIn(rel, proc.stderr, describe(proc))
+                if rel in unimportable:
+                    self.assertTrue(
+                        any(line.startswith(PRINT_GATES_FAILED) for line in proc.stderr.splitlines()),
+                        describe(proc),
+                    )
+                else:
+                    self.assertIn(rel, proc.stderr, describe(proc))
                 self.assertFalse(dest.exists(), f"a partial sandbox was copied\n{describe(proc)}")
 
     def test_empty_dest_is_a_usage_error(self):

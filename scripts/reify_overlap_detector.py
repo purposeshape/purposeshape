@@ -26,8 +26,8 @@ Deliberate divergence
 Attribution matches bash exactly; the detector differs from bash in two places.
 
 (A) Unattributed paths. Bash splits a path no rule attributes into skip
-    (``_is_noncrate``: ``reify_is_inert_path``'s docs/**, *.md, *.yaml,
-    *.yml, plus gui/src/** and tests/infra/**) versus C5 ALL for anything
+    (``_routed_record``'s NONE route: the ``inert`` fact's docs/**, *.md,
+    *.yaml, *.yml, plus gui/src/** and tests/infra/**) versus C5 ALL for anything
     else. The detector collapses both into a ``path:<p>`` member, making its
     footprint a superset of the ``DefaultPathOverlapDetector`` footprint.
 
