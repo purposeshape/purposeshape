@@ -72,14 +72,10 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
-use crate::solving::{entry_candidates, load, solving_host_and_kinds};
+use crate::solving::{SOLVE_KIND, entry_candidates, load, solving_host_and_kinds};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
-
-/// The kind of the test solver's solve, whose own body runs are not
-/// counted.
-const SOLVE: &str = "instances.test.solve";
 
 /// What asking one path gave.
 type Asked = Result<HostAnswer, DemandError>;
@@ -211,7 +207,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         let _ = host.answer(&loaded, &held_of(cell).second_place(cell));
     }
     let ring_runs = host.body_runs().since(&before);
-    checked.ring_through_a_solve = ring_runs.of_kind(SOLVE) != 0;
+    checked.ring_through_a_solve = ring_runs.of_kind(SOLVE_KIND) != 0;
     if !checked.ring_through_a_solve && ring_runs.total() != ring.len() as u64 {
         problems.push(problem(format!(
             "the {} ring cells cost {} body runs at the second place, {ring_runs:?}, where \
@@ -258,7 +254,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
 /// The body runs of `runs` that a counted path may not cost: all but a
 /// solve's own.
 fn counted_runs(runs: &BodyRuns) -> u64 {
-    runs.total() - runs.of_kind(SOLVE)
+    runs.total() - runs.of_kind(SOLVE_KIND)
 }
 
 /// The `problem` of the instance at `instance`.

@@ -3,15 +3,15 @@
 //! test solver of decision D8, driven through `Host` over sources the second
 //! output compiles.
 
-use reify_core::DimensionVector;
+use reify_core::{DefinitionName, DimensionVector};
 use reify_eval_instances::{
-    AnswerFailure, Host, HostAnswer, InstanceFailure, MemberKinds, Settings, TestCandidates,
-    Totals, Unbuilt, VerdictAnswer,
+    AnswerFailure, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
+    TestCandidates, Totals, Unbuilt, VerdictAnswer,
 };
 use reify_ir::Value;
 
 use crate::scenario_builders::{compiled, failed, in_entry, path};
-use crate::solving::load;
+use crate::solving::{SOLVE_KIND, load};
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -99,6 +99,33 @@ fn candidates(lists: &[(&str, &[Value])]) -> TestCandidates {
 /// The table of member kinds this crate builds, its solve the test solver.
 fn solving_kinds() -> MemberKinds {
     MemberKinds::built().with_test_solver()
+}
+
+/// A fresh host whose core evaluates the test solver, loaded with `source`
+/// at `roots` and the candidates `solving`.
+fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host, Loaded) {
+    let definitions = compiled(source);
+    let roots: Vec<DefinitionName> = roots.iter().map(|root| in_entry(root)).collect();
+    let mut host = Host::with_test_solver();
+    let loaded = load(
+        &mut host,
+        &definitions,
+        &solving_kinds(),
+        &roots,
+        &Settings::default(),
+        Some(solving),
+    );
+    (host, loaded)
+}
+
+/// What `at` answers, and how many times the test solver's solve ran on
+/// the host's core to answer it.
+fn answer_and_solve_runs(host: &mut Host, loaded: &Loaded, at: &str) -> (HostAnswer, u64) {
+    let before = host.body_runs();
+    let answer = host
+        .answer(loaded, &path(at))
+        .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"));
+    (answer, host.body_runs().since(&before).of_kind(SOLVE_KIND))
 }
 
 /// Scenario S7: with no solve supplied, `solves` answers no-kind-supplied,
@@ -295,6 +322,66 @@ fn scenario_s8() {
             summary_totals(answers.last().expect("the summary is asked")),
             Totals::default(),
             "asked {asked:?}"
+        );
+    }
+}
+
+/// A solve runs once for its owner, and its result is stored (contract 6):
+/// asking one unknown runs it, and the owner's constraint and its other
+/// unknown then read what it decided with no further run.
+#[test]
+fn a_solve_runs_once_for_every_reader_of_its_owner() {
+    const SOURCE: &str = "structure def Asm { let x : Length = auto   let y : Length = auto   \
+                          constraint x + y == 30mm   constraint x == 10mm }\n";
+    let solving = candidates(&[
+        ("Asm.x", &[mm(20.0), mm(10.0)]),
+        ("Asm.y", &[mm(10.0), mm(20.0)]),
+    ]);
+    let (mut host, loaded) = solving_host(SOURCE, &["Asm"], &solving);
+
+    assert_eq!(
+        answer_and_solve_runs(&mut host, &loaded, "Asm.x"),
+        (HostAnswer::Value(mm(10.0)), 1)
+    );
+    assert_eq!(
+        answer_and_solve_runs(&mut host, &loaded, "Asm/constraint[0]"),
+        (satisfied(), 0)
+    );
+    assert_eq!(
+        answer_and_solve_runs(&mut host, &loaded, "Asm.y"),
+        (HostAnswer::Value(mm(20.0)), 0)
+    );
+}
+
+/// A solve owned by a sub, whose trials walk nothing above that sub, is
+/// reused at a second place of its root (contract 5.3): each sub of the
+/// root's second place reads what the root's own sub reads, so its unknown
+/// costs no solve run there. Each Beam's solve runs once at the root, as
+/// in the entry `child-auto-decided-per-instance`.
+#[test]
+fn a_sub_s_solve_is_reused_at_a_second_place() {
+    const SOURCE: &str = "structure def Beam { param base : Length = 1mm   param len : Length = \
+                          auto   constraint len == base * 2 }\nstructure def Asm { sub a : Beam \
+                          { base = 1mm }   sub b : Beam { base = 2mm } }\nstructure def Holder { \
+                          sub r : Asm }\n";
+    let solving = candidates(&[
+        ("Asm.a.len", &[mm(4.0), mm(2.0)]),
+        ("Asm.b.len", &[mm(2.0), mm(4.0)]),
+    ]);
+    let (mut host, loaded) = solving_host(SOURCE, &["Asm", "Holder"], &solving);
+
+    for (sub, decided) in [("a", mm(2.0)), ("b", mm(4.0))] {
+        let at_root = format!("Asm.{sub}.len");
+        let at_second_place = format!("Holder.r.{sub}.len");
+        assert_eq!(
+            answer_and_solve_runs(&mut host, &loaded, &at_root),
+            (HostAnswer::Value(decided.clone()), 1),
+            "`{at_root}` runs its solve"
+        );
+        assert_eq!(
+            answer_and_solve_runs(&mut host, &loaded, &at_second_place),
+            (HostAnswer::Value(decided), 0),
+            "`{at_second_place}` reuses the solve `{at_root}` ran"
         );
     }
 }

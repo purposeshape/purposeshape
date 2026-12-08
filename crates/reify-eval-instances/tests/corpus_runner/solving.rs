@@ -17,6 +17,10 @@ use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::expected_value::ExpectedValue;
 use crate::value_match::in_si;
 
+/// The id text of the test solver's solve kind, whose body runs a host
+/// counts.
+pub const SOLVE_KIND: &str = "instances.test.solve";
+
 /// A fresh host whose core evaluates the test solver, and the table of
 /// member kinds this crate builds with its solve the test solver.
 pub fn solving_host_and_kinds() -> (Host, MemberKinds) {
