@@ -975,8 +975,8 @@ pub fn solve_elastic_static_trampoline(
         };
     // Execution-mode knobs (task 2926): `ElasticOptions.deterministic` + `threads`
     // (value_inputs[6]) select the assembly/CG SolverMode inside the helper via
-    // `resolve_execution_modes`. The flag is intentionally excluded from the FEA
-    // cache key (the trampoline does not hash ElasticOptions). The 6-param
+    // `resolve_execution_modes`. `deterministic` IS part of the persistent cache
+    // key; only `threads` is dropped (see `compute_options_hash`). The 6-param
     // Field overload requests nothing: the solver's own no-request state.
     let ExecutionParams {
         deterministic,
