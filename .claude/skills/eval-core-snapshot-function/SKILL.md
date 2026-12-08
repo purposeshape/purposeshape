@@ -1,6 +1,6 @@
 ---
 name: eval-core-snapshot-function
-description: "Check a change to how the new evaluation core (crates/reify-eval-core) serves requests and carries answers across edits against its first promise: an answer is a function of the snapshot and of nothing else. Use when a change touches src/host.rs, requests.rs, budget.rs, demand.rs, kept.rs, confirm.rs, confirming.rs, snapshot.rs, limit_check.rs, the keepers, inherit, unkeep or file of index.rs, or evaluate, inheriting, end, replace_demand, release, prune, demand, turn, wait, run, walk_on, recheck, answer_again, walk_ended, drop_unwanted_work, charge_resolution or tell of executor.rs, or tests/eval_core/snapshot_function/; when that test fails; or when asked whether the core can show a stale answer after an edit, or one that depends on the order of requests. NOT for: a core built on another core's store (use eval-core-store-validity), the order ready bodies run in, results that are not deterministic, trimming, the old engine (crates/reify-eval), or the instance layer."
+description: "Check a change to how the new evaluation core (crates/reify-eval-core) serves requests and carries answers across edits against its first promise: an answer is a function of the snapshot and of nothing else. Use when a change touches src/host.rs, requests.rs, budget.rs, demand.rs, kept.rs, confirm.rs, confirming.rs, snapshot.rs, limit_check.rs, waits.rs, in_progress.rs, the keepers, inherit, unkeep, file, prune or not_live of index.rs, or evaluate, inheriting, end, replace_demand, release, prune, awaited_work, demand, turn, wait, run, walk_on, recheck, answer_again, walk_ended, drop_unwanted_work, drop_work_beside, drop_work_on, charge_resolution or tell of executor.rs, or tests/eval_core/snapshot_function/; when that test fails; or when asked whether the core can show a stale answer after an edit, or one that depends on the order of requests. NOT for: a core built on another core's store (use eval-core-store-validity), the order ready bodies run in, results that are not deterministic, trimming, the old engine (crates/reify-eval), or the instance layer."
 ---
 
 # Answers are a function of the snapshot (the evaluation core)
@@ -67,6 +67,8 @@ A **walk** (`sessions.rs`) is a family, an alphabet, a setup (a fixed first few 
 
 Whether a request's snapshot inherited is not something a host is told. The driver keeps its own account of which snapshots have an index and of what a new index inherits from (`Driver::open`, `Driver::prune`). **It is a model of `Executor::prune`, `Executor::inheriting` and `kept::inherits` inside the test: a change to any of them must be mirrored there**, or the work checks and the counts judge the wrong steps.
 
+One rule of `Executor::prune` is not mirrored, because no walk reaches it. Since #10570 the core also keeps the index of a snapshot the host has let go of, with no live request on it, while a node of the work live requests wait on is on it: a run that a lookup on another snapshot joined. An edit back to that snapshot's inputs then re-opens the kept index where the account says it inherits. `Forget`, the only move that lets go of a snapshot, is offered by the branches alphabet alone, whose family, two cells, has no section, so that alphabet offers no `Turn` or `Wait`, and each `Run` ends with nothing in progress: no section, and no ring, since neither cell reads a node that reads it. A join is made only where a lookup is stepped, and only a turn steps one (`Executor::advance`; `look_up` and `resume_reader` only queue it), so no join outlives the `Run` that made it, and at every call that prunes, the work live requests wait on lies on snapshots they are on. A scratch census at #10570's step-7 commit confirmed it: the gate's and the wider branches walks join across snapshots, and in no session does `prune` keep an index the account drops. A walk that offers `Forget` together with `Turn` or `Wait`, or on a family with a ring, must mirror the rule in `Driver::prune` first.
+
 Each walk counts what it reached (`reached.rs`), and its gate test fails where a count it must reach is zero, so a walk that passes without reaching what it is for shows.
 
 ## Families and walks
@@ -92,7 +94,7 @@ A walk's counts say what it reached. Each gate test lists the ones its walk must
 
 ## Coverage record
 
-Confirmed on 2026-12-08 against the crate source of main `61a1b4ce4e`: every walk passed with its required counts above zero, and each variant under "Shown to fail" was applied to that source. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/t1-snapshot-function-check into main' main`. That probe prints nothing until the merge is on main, and the `git diff` below then fails on an empty revision.
+Last confirmed on 2026-12-08 against the code of `task/10570` at its commit "feat(eval-core): apply Leo's ruling of esc-10570-3: join across snapshots, prune keeps what a live request awaits (task 10570 step-7)", the last code commit of #10570, which lands on main with #10570 (#10570's sync commit): every walk passed with its required counts above zero, and the variant over the one function of "Shown to fail" that #10570 changed was applied again there. The record was first confirmed against the crate source of main `61a1b4ce4e` (the sync commit of `task/t1-snapshot-function-check`), where each variant under "Shown to fail" was applied; #10570 changed no line the other variants break. A task branch is rebased before it lands, so the record names the sync commit by its merge: `git log -1 --format=%H --grep='^Merge task/10570 into main' main`. That probe prints nothing until the merge is on main, and the `git diff` below then fails on an empty revision.
 
 The check describes these, in `crates/reify-eval-core/src/`:
 
@@ -100,28 +102,29 @@ The check describes these, in `crates/reify-eval-core/src/`:
 |---|---|
 | `host.rs` | `Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`, `wait`, `run`, `drain`: the calls the moves make |
 | `snapshot.rs` | `Snapshot::edit` (a snapshot edited to inputs the core has is that snapshot), `Edited`, the tokens by which a held value keeps its snapshot's index |
-| `executor.rs` | `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune`, `demand`, `needed`, `turn`, `wait`, `run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`, `answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`, `drop_unwanted_work`, `break_rings`, `refuse_stuck`, `charge_resolution`, `tell` |
+| `executor.rs` | `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a snapshot's index kept while it is held, while a live request is on it, or while a node of `awaited_work` is on it; the work on each snapshot it drops dropped first, `drop_work_on`), `demand`, `needed`, `awaited_work` (the one reach `drop_work_beside` keeps and `prune` keeps indexes for), `turn`, `wait`, `run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`, `answer_again`, `walk_on`, `walk_on_snapshot`, `walk_ended`, `drop_unwanted_work`, `drop_work_beside` (keeping what a ring breaker restarted), `break_rings`, `refuse_stuck`, `charge_resolution`, `tell` |
 | `kept.rs` | `inherits`, `take_over` |
 | `confirm.rs` | `Walk`: `start` (what it takes over of a source walk that had not ended), `behind`, `next`, `decide`, `as_it_was_before`, `as_it_was`, `defer`, `settled`, `passed_over`, `left_index`; `Change::between`; `Confirmer::check` |
 | `confirming.rs` | `Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`, `dropped`, `recheck`, `step` |
-| `index.rs` | `Indexes::inherit`, `keep_demand`, `release_keeper`, `remove_unconfirmed`, `prune`; `Index::add_keeper`, `remove_keeper`, `keep`, `unkeep`, `file`, `entry` (an inherited entry not yet confirmed is not served), `Order`, `kept_readers`, `left_out` |
+| `index.rs` | `Indexes::inherit`, `keep_demand`, `release_keeper`, `remove_unconfirmed`, `not_live`, `prune`; `Index::add_keeper`, `remove_keeper`, `keep`, `unkeep`, `file`, `entry` (an inherited entry not yet confirmed is not served), `Order`, `kept_readers`, `left_out` |
 | `requests.rs` | `Requests`: `open`, `demand`, `want`, `settle`, `replace_demand`, `end`, `charge`, `any_on`, `demands_on` |
 | `budget.rs`, `demand.rs` | `Budget`, `Allowance::spend_path`; `Demand`, a set of paths |
 | `limit_check.rs` | `changed_by_settings` |
-| `cycle.rs`, `waits.rs` | rings of waits broken at rest; what a live request waits on |
+| `cycle.rs`, `waits.rs` | rings of waits broken at rest; what a live request waits on; `Waits::reaches`, which keeps a lookup from joining a run that waits on it |
+| `in_progress.rs` | `InProgress`: the runs in flight a lookup at a key where nothing is filed follows (the request a run made there) or joins (a run standing there), on whichever snapshot: a join is a wait, lookup → run, released as the run makes its request there or ends |
 | `counters.rs` | `paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`, which the work checks and counts read |
 
 To see whether the covered code moved since the sync commit:
 
 ```
-git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t1-snapshot-function-check into main' main)" -- crates/reify-eval-core/src/{host,snapshot,executor,kept,confirm,confirming,index,requests,budget,demand,limit_check,cycle,waits,counters}.rs
+git diff --stat "$(git log -1 --format=%H --grep='^Merge task/10570 into main' main)" -- crates/reify-eval-core/src/{host,snapshot,executor,kept,confirm,confirming,index,requests,budget,demand,limit_check,cycle,waits,in_progress,counters}.rs
 ```
 
 If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the check passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
 
 ## Shown to fail
 
-Each of these was applied to the crate's source as a scratch change, the gate walks were run, and the change was dropped, on 2026-12-08 with the crate source of main `61a1b4ce4e`. There are 33 variants: 32 applied in one uniform pass, each built into a test binary of its own, and the `kept::take_over` row, applied by a reader who followed this skill cold. The gate catches 31. "Told" is what the printed session's last line says. Where several walks catch a variant, the ones named are the first to fail in the order of `gate.rs`, and the count is of all that fail.
+Each of these was applied to the crate's source as a scratch change, the gate walks were run, and the change was dropped, on 2026-12-08 with the crate source of main `61a1b4ce4e`. There are 33 variants: 32 applied in one uniform pass, each built into a test binary of its own, and the `kept::take_over` row, applied by a reader who followed this skill cold. The gate catches 31. The one row over a function #10570 changed, `awaited_work`'s, was applied again in its present form at #10570's step-7 commit; #10570 changed no line the other rows break. "Told" is what the printed session's last line says. Where several walks catch a variant, the ones named are the first to fail in the order of `gate.rs`, and the count is of all that fail.
 
 **What a new snapshot inherits, and how it is confirmed**
 
@@ -157,7 +160,7 @@ Each of these was applied to the crate's source as a scratch change, the gate wa
 | Broken variant | Caught by |
 |---|---|
 | `Requests::unwant` forgets a node for every request that wants it | every walk: after `open [x]; open [x]; end request 1` the core panics "at rest with no ring of waits left, live requests still want" |
-| `Executor::drop_unwanted_work` keeps only the nodes wanted themselves, not what they wait on | sixteen walks, by the same session and panic |
+| `Executor::awaited_work`, the one reach `drop_unwanted_work` keeps (through `drop_work_beside`) and `prune` keeps indexes for, holds only the nodes wanted themselves, not what they wait on | sixteen walks, by the same session and panic. Before #10570 the row broke `drop_unwanted_work` itself; in this form it was applied at #10570's step-7 commit, and every gate walk but the four-snapshots-deep chain failed |
 | `Index::remove_keeper` unkeeps a path at the first keeper released | sixteen walks: the core panics "a keeper taken from a path was added to it" as the probe of a session of no moves ends its request |
 | `Requests::end_id` leaves an ended request's wants | every walk, P3: `open [x]; end request 1`, then the run tells request 1, which is not live |
 | `Requests::replace_demand` counts every path of the new demand as added | two-cells requests and two more, P3: `open [x]; run; replace with [x, y]` tells x again |
@@ -213,7 +216,7 @@ The family "a picker leaving an arm over a shape" walks it: its walk counts the 
 
 - **Schedules.** One sequence of host calls is one schedule: `Executor::turn` runs every ready body in arrival order, and one resource serialises its sections. Which ready body runs first, which finished section is delivered first, and two resources racing are not varied; nothing builds the seam for it, and the gate for "everything demanded is eventually answered or reported" (task #10948) carries that choice.
 - **What is not built**: results that are not deterministic (task #10571; the property then reads "given the same non-deterministic results", and the check will need a seeded oracle); what was there last time (#10572); trimming the store (#10573); pending and intermediate answers (#10574); priorities and the time budget (#10575).
-- **Joining a run in flight** (task #10570, in progress on 2026-12-08): it adds a wait this walk has never seen. Re-sync this check when it lands.
+- **What joining a run in flight leaves behind** (#10570). The walks reach joins: a scratch census at #10570's step-7 commit found a lookup joined to a run on another snapshot in all seventeen gate walks, and to one on its own snapshot in nine, so what a joiner is told is judged as every other answer is. No walk lets go of a snapshot while a join keeps its index (see the driver's account above), so none reaches `prune` keeping an index for the work a live request waits on, or `drop_work_on` dropping a run its joiner has left on a snapshot nobody holds. `joining::a_lookup_joins_a_run_on_a_snapshot_the_host_let_go_of_whose_index_is_released_once_the_wait_ends` checks the first, and `joining::a_run_on_a_snapshot_the_host_let_go_of_that_its_joined_lookup_has_left_is_dropped_with_it` the second.
 - `Event::Progress` is never judged; when a section's note arrives depends on its thread.
 - A snapshot edited from one never asked on, and a second snapshot made whole by `Core::snapshot`: every snapshot the walk makes is asked on in the move that makes it, and only the first is made whole.
 - **Work**: reader-first more than one read deep (the finding above), and by anything but the side of a box; the work checks outside plain families, for a source that was unfinished, and for a step not run straight to rest; when a budget must end a request, beyond a session's first request; which answers a budget-ended request was told first; growth with a design's size (G1).
