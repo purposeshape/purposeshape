@@ -110,6 +110,144 @@ class DirectScan(GuardCase):
         self.assertEqual(audit(self.root, manifest), [])
 
 
+class CodeWalk(GuardCase):
+    def test_sourced_lib_of_declared_script_is_required(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/a.sh\n",
+                "scripts/a.sh": 'source "$SCRIPT_DIR/b.sh"\n',
+                "scripts/b.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts/a.sh\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_m.sh", "scripts/b.sh", "uncovered", "scripts/a.sh")],
+            describe(findings),
+        )
+
+    def test_py_sibling_is_direct_source(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_w.sh": 'python3 "$SCRIPT_DIR/test_w.py"\n',
+                "test_w.py": 'open("docs/x.md").read()\n',
+            },
+        )
+        manifest = write_manifest(self.root, "test_w.sh test_w.py\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings, [Finding("test_w.sh", "docs/x.md", "uncovered", None)], describe(findings)
+        )
+
+    def test_python_helper_import_is_walked(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_w.sh": 'python3 "$SCRIPT_DIR/test_w.py"\n',
+                "test_w.py": "from helper_mod import f\nf()\n",
+                "helper_mod.py": 'TOOL = "scripts/tool.sh"\n\ndef f():\n    return TOOL\n',
+                "scripts/tool.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_w.sh test_w.py helper_mod.py\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_w.sh", "scripts/tool.sh", "uncovered", "helper_mod.py")],
+            describe(findings),
+        )
+
+    def test_runner_code_deps_required_for_every_row(self):
+        fixture_repo(
+            self.root,
+            {
+                "run_all.sh": 'source "$REPO_ROOT/scripts/runner_lib.sh"\n',
+                "scripts/runner_lib.sh": "true\n",
+                "test_a.sh": "exit 0\n",
+                "test_b.sh": "exit 0\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_a.sh docs/u.md\ntest_b.sh docs/u.md\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [
+                Finding("test_a.sh", "scripts/runner_lib.sh", "uncovered", "run_all.sh"),
+                Finding("test_b.sh", "scripts/runner_lib.sh", "uncovered", "run_all.sh"),
+            ],
+            describe(findings),
+        )
+
+    def test_script_dir_parent_resolves_against_referencing_dir(self):
+        infra = self.root / "tests" / "infra"
+        fixture_repo(
+            self.root,
+            {
+                "tests/infra/test_m.sh": 'source "$SCRIPT_DIR/../../scripts/lib.sh"\n',
+                "scripts/lib.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(infra, "test_m.sh docs/u.md\n")
+        findings = audit(infra, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_m.sh", "scripts/lib.sh", "uncovered", "tests/infra/test_m.sh")],
+            describe(findings),
+        )
+
+    def test_walk_ignores_comments_and_data_tokens(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/walked.sh\n",
+                "scripts/walked.sh": "#!/usr/bin/env bash\n"
+                "  # the old version was scripts/c.sh\n"
+                "cat docs/y.md\n"
+                "bash crates/z/missing.sh\n",
+                "scripts/c.sh": "true\n",
+                "docs/y.md": "data\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts/walked.sh\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(findings, [], describe(findings))
+
+    def test_executable_without_extension_is_code(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/w.sh\n",
+                "scripts/w.sh": '"$REPO_ROOT/hooks/h"\ncat "$REPO_ROOT/hooks/notes"\n',
+                "hooks/h": "#!/usr/bin/env bash\ntrue\n",
+                "hooks/notes": "data\n",
+            },
+            executable=("hooks/h",),
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts/w.sh\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_m.sh", "hooks/h", "uncovered", "scripts/w.sh")],
+            describe(findings),
+        )
+
+    def test_cycle_terminates(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": "bash scripts/a.sh\n",
+                "scripts/a.sh": 'source "$SCRIPT_DIR/b.sh"\n',
+                "scripts/b.sh": 'source "${SCRIPT_DIR}/a.sh"\n',
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts/a.sh scripts/b.sh\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(findings, [], describe(findings))
+
+
 class RealManifest(unittest.TestCase):
     def test_real_manifest_has_no_findings(self):
         findings = audit(INFRA_DIR, INFRA_DIR / "run-all-skip-closures.manifest")
