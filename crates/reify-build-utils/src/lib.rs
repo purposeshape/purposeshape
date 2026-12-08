@@ -2,9 +2,13 @@
 //!
 //! Two responsibilities, consolidated here to prevent drift:
 //!
-//! 1. **Discovery** — locate the include/lib dirs for OCCT, Gmsh, and OpenVDB,
-//!    honouring environment overrides and falling back to each dep's ordered
-//!    candidate list. Each dep's discovery data is its row in
+//! 1. **Discovery** — [`require`] locates the include/lib dirs for OCCT, Gmsh
+//!    and OpenVDB, honouring each dep's environment overrides and falling back
+//!    to its ordered candidate list, and prints the directives that tie the
+//!    calling build script to them. It fails closed: a dep that does not
+//!    resolve panics the build script with a message naming the dep, its
+//!    overrides and `scripts/setup-dev.sh`, because there is no build without
+//!    it (kernel-interface PRD R5). Each dep's discovery data is its row in
 //!    `native-deps.toml`, decoded once.
 //!
 //! 2. **RPATH propagation to binary packages** — Cargo's `rustc-link-arg`
@@ -168,6 +172,15 @@ enum DirKind {
     Lib,
 }
 
+impl DirKind {
+    fn label(self) -> &'static str {
+        match self {
+            DirKind::Include => "include",
+            DirKind::Lib => "lib",
+        }
+    }
+}
+
 impl DepRow {
     fn env(&self, kind: DirKind) -> &str {
         match kind {
@@ -188,6 +201,26 @@ impl DepRow {
             DirKind::Include => &self.include_sentinel,
             DirKind::Lib => &self.lib_sentinel,
         }
+    }
+
+    /// Why `kind` did not resolve: its override was unset and nothing on its
+    /// search path held the sentinel.
+    fn unresolved_report(&self, kind: DirKind) -> String {
+        let mut searched = self.candidates(kind).to_vec();
+        if let Some(snap) = &self.snap {
+            searched.push(format!("{}/*/{}", snap.root, snap.subdir(kind)));
+        }
+        let searched = if searched.is_empty() {
+            "nothing to search".to_string()
+        } else {
+            format!("searched {}", searched.join(", "))
+        };
+        format!(
+            "{} dir: {} is unset or empty and no candidate holds {} ({searched})",
+            kind.label(),
+            self.env(kind),
+            self.sentinel(kind),
+        )
     }
 }
 
@@ -210,6 +243,79 @@ impl NativeDep {
     pub fn xde_toolkits(self) -> &'static [String] {
         &self.row().xde_toolkits
     }
+}
+
+/// Locate `dep`'s include and lib dirs for the calling build script, or panic:
+/// there is no build without a native dependency (kernel-interface PRD R5).
+///
+/// Each half honours its override env var (e.g. `OCCT_LIB_DIR`) when set and
+/// non-empty, and otherwise probes the row's candidates for its sentinel.
+/// Prints [`directives`] before the verdict, so the override env vars are
+/// declared rerun inputs whichever way it goes. The panic message names the
+/// dep, the half that did not resolve, both overrides and
+/// `scripts/setup-dev.sh`.
+pub fn require(dep: NativeDep) -> LibLoc {
+    let row = dep.row();
+    let include_override = env::var(&row.include_env).ok();
+    let lib_override = env::var(&row.lib_env).ok();
+    let located = locate(
+        dep.row_key(),
+        row,
+        include_override.as_deref(),
+        lib_override.as_deref(),
+    );
+    for directive in directives(row, located.is_ok()) {
+        println!("{directive}");
+    }
+    located.unwrap_or_else(|msg| panic!("{msg}"))
+}
+
+/// Resolution core of [`require`] with the overrides passed in as values, so
+/// the verdict is testable without `env::set_var` racing libtest's threads.
+/// Both halves resolved is present; anything less is absent.
+fn locate(
+    key: &str,
+    row: &DepRow,
+    include_override: Option<&str>,
+    lib_override: Option<&str>,
+) -> Result<LibLoc, String> {
+    let include_dir = resolve_dir(include_override, row, DirKind::Include);
+    let lib_dir = resolve_dir(lib_override, row, DirKind::Lib);
+    let unresolved: Vec<String> = [
+        (DirKind::Include, include_dir.is_none()),
+        (DirKind::Lib, lib_dir.is_none()),
+    ]
+    .into_iter()
+    .filter(|&(_, missing)| missing)
+    .map(|(kind, _)| format!("  - {}", row.unresolved_report(kind)))
+    .collect();
+    match (include_dir, lib_dir) {
+        (Some(include_dir), Some(lib_dir)) => Ok(LibLoc { lib_dir, include_dir }),
+        _ => Err(format!(
+            "native dependency `{key}` not found, and the build fails closed: \
+             there is no build without it (kernel-interface PRD R5).\n{}\n\
+             Provision it with scripts/setup-dev.sh, or point {} and {} at an \
+             existing install.",
+            unresolved.join("\n"),
+            row.include_env,
+            row.lib_env,
+        )),
+    }
+}
+
+/// The build-script directives [`require`] prints for `row`, in order: the
+/// check-cfg declaring the row's cfg, a rerun on each override env var, and
+/// the cfg itself only when the dep was located.
+fn directives(row: &DepRow, located: bool) -> Vec<String> {
+    let mut lines = vec![
+        format!("cargo::rustc-check-cfg=cfg({})", row.cfg),
+        format!("cargo:rerun-if-env-changed={}", row.include_env),
+        format!("cargo:rerun-if-env-changed={}", row.lib_env),
+    ];
+    if located {
+        lines.push(format!("cargo:rustc-cfg={}", row.cfg));
+    }
+    lines
 }
 
 /// Locate the include and lib dirs for `dep`. Honours the env-var override
@@ -325,9 +431,10 @@ fn tbb_pin_lib() -> PathBuf {
 
 /// Probe for the tbb-pin dir; if present, emit directives so the calling
 /// package's bin targets carry a DIRECT `NEEDED libtbb.so.12`, resolved via
-/// [`TBB_PIN_DIR`] prepended FIRST in RUNPATH. Fail-soft: no-op (returns
-/// `false`, the same posture as [`find`] returning `None`) when the pin dir
-/// is absent, so stub-only builds (no `/opt/reify-deps` host) still compile.
+/// [`TBB_PIN_DIR`] prepended FIRST in RUNPATH. Fail-soft: a no-op returning
+/// `false` when the pin dir is absent. The pin only orders which
+/// `libtbb.so.12` a binary loads; whether the native deps themselves are
+/// present is [`require`]'s verdict.
 ///
 /// Mechanism A″ (task #5192): a workspace binary's own RUNPATH can never
 /// redirect the *transitive* NEEDED `libtbb.so.12` pulled in by system
