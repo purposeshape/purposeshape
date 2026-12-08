@@ -842,9 +842,8 @@ mod tests {
     /// partial when the reading's cell made that value, and other when the
     /// value flowed through another cell. A read of a cell carries, beside a
     /// value the cell made, the class of the undefined parameters it was
-    /// made with. The field is read here in a function the unit calls, as a
-    /// field read inline is (the census once refused it there, until #10652
-    /// opened a value).
+    /// made with. The field is read in a function the unit calls, so the
+    /// class crosses a call.
     #[test]
     fn a_value_read_beside_the_class_it_was_made_with_gives_that_class() {
         let definitions = compiled(

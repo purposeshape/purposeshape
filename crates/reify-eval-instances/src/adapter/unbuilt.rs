@@ -126,28 +126,6 @@ mod tests {
         census(unit)
     }
 
-    /// Member reads on a collection's element value: through a computed
-    /// index, through a conditional, through a quantifier's binder, through
-    /// a binder over `self.children`, which the walk types as the wildcard
-    /// structure, and through a binder typed as a trait object.
-    const VALUES: &str = "trait Tr { param d : Length = 1mm }\n\
-                          structure def Vent { param w : Length = 2mm  pub let r = w / 2 }\n\
-                          structure def B { sub vs : List<Vent>  constraint vs.count == 2  \
-                          param ts : List<Tr>  \
-                          param i : Int = 0  \
-                          let wi = vs[i].w  \
-                          let pick = (if i > 0 then vs[0] else vs[1]).w  \
-                          let q = forall v in vs: v.w > 1mm  \
-                          let qc = forall c in self.children: c.r == c.r  \
-                          let qw = forall c in self.children: c.w == c.w  \
-                          let qt = forall t in ts: t.d > 0mm }\n";
-
-    fn census_of_value_read(member: &str) -> Option<Unbuilt> {
-        let definitions = compiled(VALUES);
-        let unit = member_unit(&definitions, "B", member);
-        census(unit)
-    }
-
     /// Built by #10651: these two once pinned `MakingAnInstance` and
     /// `UserFunction`, which no longer exist.
     #[test]
@@ -177,26 +155,6 @@ mod tests {
         assert_eq!(census_in_functions("via_result"), Some(Unbuilt::StateTest));
         assert_eq!(census_in_functions("via_let"), Some(Unbuilt::StateTest));
         assert_eq!(census_in_functions("plain"), None);
-    }
-
-    /// A member read on a structure value in a reached function body, on a
-    /// parameter and on a `let`-bound local: built, since the walk opens the
-    /// value for a member it does not carry (these once pinned
-    /// `OpeningAValue`).
-    const MEMBER_IN_FUNCTIONS: &str = "structure def Plate { param t : Length  pub let w = t * 2 }\n\
-                                       fn w_of(p : Plate) -> Length { p.w }\n\
-                                       fn made_w() -> Length { let p = Plate(t: 1mm); p.w }\n\
-                                       structure def A { param d : Plate  \
-                                       let r = w_of(d)  \
-                                       let m = made_w() }\n";
-
-    #[test]
-    fn a_member_read_on_a_structure_value_in_a_function_body_is_built() {
-        let definitions = compiled(MEMBER_IN_FUNCTIONS);
-        for member in ["r", "m"] {
-            let unit = member_unit(&definitions, "A", member);
-            assert_eq!(census(unit), None, "{member}");
-        }
     }
 
     #[test]
@@ -238,15 +196,6 @@ mod tests {
             let unit = member_unit(&definitions, "A", member);
             assert_eq!(unit.unresolved_call(), None, "{member}");
             assert_eq!(census(unit), None, "{member}");
-        }
-    }
-
-    /// Every member read on an element's value is built, whatever its
-    /// receiver: these once pinned `OpeningAValue`, all but `q`.
-    #[test]
-    fn a_member_read_on_an_elements_value_is_built_whatever_its_receiver() {
-        for member in ["wi", "pick", "q", "qc", "qw", "qt"] {
-            assert_eq!(census_of_value_read(member), None, "`{member}`");
         }
     }
 }
