@@ -830,8 +830,9 @@ mod tests {
     #[test]
     fn a_form_not_built_ends_the_rounds_before_any_read() {
         let definitions = compiled(
-            "structure def A { param t : Length = 1mm  \
-             let c = if t > 0mm then constrained(t) else false }\n",
+            "fn d(x : Length) -> Bool { determined(x) }\n\
+             structure def A { param t : Length = 1mm  \
+             let c = if t > 0mm then d(t) else false }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "c"), |_| Answered::Absent);
         assert!(needs.is_empty(), "nothing is read: {needs:?}");

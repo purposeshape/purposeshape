@@ -107,18 +107,23 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
 mod tests {
     use super::census;
     use crate::failure::Unbuilt;
-    use crate::test_support::{compiled, member_unit};
+    use crate::test_support::{compiled, in_entry, member_of, member_unit};
 
     const SOURCE: &str = "structure def Plate { param t : Length = 1mm }\n\
                           fn twice(x : Length) -> Length { x * 2 }\n\
                           structure def A { param t : Length = 1mm  sub s : Plate  \
+                          let e = self.s  \
                           let c = Plate()  \
                           let f = twice(t)  \
                           let k = constrained(t)  \
                           let pd = partially_determined(t)  \
                           let u = undetermined(t)  \
+                          let ks = constrained(self.s.t)  \
+                          let ke = constrained(self.e.t)  \
+                          let kv = constrained(self.s)  \
                           let plain = t * 2 + 1mm  \
-                          let d = if determined(self.s.t) then t else 0mm }\n";
+                          let d = if determined(self.s.t) then t else 0mm  \
+                          sub b : Plate { let w = t * 2  let kw = constrained(w) } }\n";
 
     fn census_of(member: &str) -> Option<Unbuilt> {
         let definitions = compiled(SOURCE);
@@ -157,11 +162,37 @@ mod tests {
         assert_eq!(census_in_functions("plain"), None);
     }
 
+    /// A state test of a member of an instance is built: of the instance's
+    /// own, of a sub's, and of an instance opened from a value.
     #[test]
-    fn the_state_tests_but_determined_are_not_built() {
-        for member in ["k", "pd", "u"] {
-            assert_eq!(census_of(member), Some(Unbuilt::StateTest), "`{member}`");
+    fn a_state_test_of_a_member_of_an_instance_is_built() {
+        for member in ["k", "pd", "u", "ks", "ke"] {
+            assert_eq!(census_of(member), None, "`{member}`");
         }
+    }
+
+    /// `constrained` answers for a member of an instance: an instance read
+    /// as a value, or a `let` of a sub's braces, is none.
+    #[test]
+    fn a_state_test_of_what_is_no_member_of_an_instance_is_not_built() {
+        assert_eq!(census_of("kv"), Some(Unbuilt::StateTest), "`self.s`");
+        let definitions = compiled(SOURCE);
+        let braces_let = member_of(&definitions, "A", "b")
+            .braces
+            .as_ref()
+            .and_then(|braces| {
+                braces
+                    .iter()
+                    .find(|member| member.name.as_ref().is_some_and(|n| n.as_str() == "kw"))
+            })
+            .and_then(|member| member.unit)
+            .expect("`b`'s braces write `kw` with a unit");
+        let unit = definitions
+            .get(&in_entry("A"))
+            .expect("SOURCE defines A")
+            .units
+            .get(braces_let);
+        assert_eq!(census(unit), Some(Unbuilt::StateTest), "a braces `let`");
     }
 
     #[test]
