@@ -114,3 +114,17 @@ kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/r
 jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
 # verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox; the one remaining hand copy is test_verify_pipeline_guard.sh's _SYNTH_VERIFY clause-3 fixture, and ζ #9112 lowers the ceiling to 0.
 verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 1 | ι #9108
+# native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
+# A build script that detects a native dep calls reify_build_utils::require,
+# the one entry: it emits the dep's check-cfg, the rerun on both override env
+# vars and the cfg, and fails closed when the dep is absent. So no build.rs
+# hand-emits any of them or calls the retired find. The engine skips only
+# '#' lines, so a '//' comment in a build.rs counts as a hit.
+native-cfg-hand-emit-crates | rustc-cfg=has_ | crates/*/build.rs | 0 | β₁ #8935
+native-cfg-hand-emit-gui | rustc-cfg=has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-crates | rustc-check-cfg=cfg[(]has_ | crates/*/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-gui | rustc-check-cfg=cfg[(]has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-crates | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | crates/*/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-gui | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-find-call-crates | reify_build_utils::find[(] | crates/*/build.rs | 0 | β₁ #8935
+native-find-call-gui | reify_build_utils::find[(] | gui/src-tauri/build.rs | 0 | β₁ #8935
