@@ -3,13 +3,11 @@
 //! and what the old engine's reader does with the same sources.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet as Set;
 use std::collections::{BTreeSet, HashMap};
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
 
-use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
@@ -48,6 +46,7 @@ structure def Probe {
     let siblings = Holder(ts: [x], o: some(p))
     let over_list = exists e in [1, 2]: Plate(t: e * 1mm).t >= 0mm
     let applied = generate(2, |k| Plate(t: k * 1mm))
+    let applied_two_sites = generate(2, |k| [Plate(t: 1mm), Plate(t: k * 1mm)])
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
     let set_literal = set{Plate(t: 1mm), Plate(t: 2mm)}
     let beside_map_or = [Plate(t: 1mm), map_or(some(2mm), Plate(t: 3mm), |v : Length| Plate(t: v))]
@@ -457,6 +456,22 @@ fn a_built_in_applying_a_lambda_asks_one_chain_per_application() {
     );
 }
 
+#[test]
+fn a_lambda_body_with_two_sites_keeps_their_numbers_at_every_application() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "applied_two_sites", &reader);
+    assert_eq!(
+        reader.places(),
+        vec![
+            MadeAt::Chain(vec![0, 0, 0]),
+            MadeAt::Chain(vec![0, 0, 1]),
+            MadeAt::Chain(vec![0, 1, 0]),
+            MadeAt::Chain(vec![0, 1, 1]),
+        ]
+    );
+}
+
 // ── (7) Q-I11: no index into a set ──────────────────────────────────────────
 
 #[test]
@@ -467,44 +482,6 @@ fn a_make_in_a_quantifier_over_a_set_is_asked_in_a_set_iteration() {
     assert_eq!(
         reader.places(),
         vec![MadeAt::InASetIteration, MadeAt::InASetIteration]
-    );
-}
-
-/// A constructor in the lambda of `generate`, whose site iterates
-/// `iterated`, as the walk's chain places it.
-fn made_in_generate_over(compiled: &Compiled, iterated: Value) -> MadeAt {
-    let call = compiled.cell("applied");
-    let CompiledExprKind::FunctionCall { args, .. } = &call.kind else {
-        panic!("`applied` is a call of `generate`");
-    };
-    let CompiledExprKind::Lambda { body, .. } = &args[1].kind else {
-        panic!("`generate`'s second argument is a lambda");
-    };
-    let lambda = Value::Lambda {
-        params: vec![],
-        body: body.clone(),
-        captures: ValueMap::new(),
-    };
-    let chain = Chain::new();
-    chain.enter_tree(call);
-    chain.enter_site(call, Some(iteration_order(&[iterated, lambda])));
-    chain.enter_index(chain.next_application());
-    chain.enter_tree(body);
-    chain.of_call(body)
-}
-
-#[test]
-fn a_lambda_applying_built_in_given_a_set_asks_in_a_set_iteration() {
-    let compiled = compiled();
-    let set = Value::Set(Set::from([Value::Int(1), Value::Int(2)]));
-    let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
-    assert_eq!(
-        made_in_generate_over(&compiled, set),
-        MadeAt::InASetIteration
-    );
-    assert_eq!(
-        made_in_generate_over(&compiled, list),
-        MadeAt::Chain(vec![0, 0, 0])
     );
 }
 

@@ -266,3 +266,6 @@ fn number_sites<'t>(
     }
     node.for_each_child(&mut |child| number_sites(child, next, found));
 }
+
+#[cfg(test)]
+mod tests;
