@@ -89,6 +89,11 @@ pub(crate) fn evaluate_arguments(args: &[CompiledExpr], ctx: &EvalContext) -> Ve
 /// origin of its argument. The call's arguments were the last evaluated by
 /// [`evaluate_arguments`]: between that and this, the caller only looks the
 /// function up.
+///
+/// # Panics
+///
+/// When the origins kept, `args` and `function`'s parameters differ in
+/// number.
 #[inline(never)]
 pub(crate) fn in_function_body(
     call: &CompiledExpr,
@@ -99,12 +104,16 @@ pub(crate) fn in_function_body(
     let round =
         round(ctx).expect("a function body is entered so under the new engine's reader only");
     let origins = round.origins.take_call_arguments();
-    assert_eq!(
+    assert!(
+        origins.len() == args.len() && args.len() == function.params.len(),
+        "a call of `{}` enters its body with {} kept origins, {} arguments and {} \
+         parameters: the origins `evaluate_arguments` kept must be this call's \
+         arguments' (nothing may be evaluated between it and `in_function_body`), \
+         and the function looked up must take the call's arity",
+        function.name,
         origins.len(),
         args.len(),
-        "the origins kept for a call of `{}` are not its arguments': nothing may be \
-         evaluated between `evaluate_arguments` and `in_function_body`",
-        function.name
+        function.params.len()
     );
     let parameters = function
         .params
