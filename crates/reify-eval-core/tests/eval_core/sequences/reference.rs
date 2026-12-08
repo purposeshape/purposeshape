@@ -734,17 +734,35 @@ impl Reference {
         let (Some(limit), Expect::Value(out)) = (self.children, &outcome) else {
             return outcome;
         };
+        if self.children_of(path, kind, out) > limit {
+            Expect::Failure(Failure::TooManyChildren { limit })
+        } else {
+            outcome
+        }
+    }
+
+    /// How many children a node of `kind` at `path`, whose value is `out`,
+    /// declares: by its value, or, for a call, by its run.
+    fn children_of(&self, path: &ModelPath, kind: ToyKind, out: &Out) -> u64 {
         let count = |count: usize| u64::try_from(count).expect("a count of children fits in a u64");
-        let children = match (kind, out) {
+        match (kind, out) {
             (ToyKind::Scope | ToyKind::Guard, Out::Members(members)) => count(members.len()),
             (ToyKind::Collection, Out::Elements { count, .. }) => *count,
             (ToyKind::Call, _) => count(self.steps_declared_by(path).len()),
             _ => 0,
+        }
+    }
+
+    /// How many children the node at `path` declares, as answering it
+    /// found, counted as the children setting counts them; none where it
+    /// answers no value.
+    pub fn children_declared(&self, path: &ModelPath) -> u64 {
+        let Some(Ok(answered)) = self.answers.get(path) else {
+            return 0;
         };
-        if children > limit {
-            Expect::Failure(Failure::TooManyChildren { limit })
-        } else {
-            outcome
+        match (answered.expected.node, &answered.expected.outcome) {
+            (Some(kind), Expect::Value(out)) => self.children_of(path, kind, out),
+            _ => 0,
         }
     }
 
