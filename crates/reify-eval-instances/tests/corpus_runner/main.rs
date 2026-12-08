@@ -26,6 +26,7 @@ mod scenario_builders;
 mod seeded;
 mod solve_scenarios;
 mod solving;
+mod state_test_scenarios;
 mod two_places;
 mod unit_content_scenarios;
 mod validity;

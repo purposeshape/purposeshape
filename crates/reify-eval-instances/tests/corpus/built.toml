@@ -14,6 +14,7 @@ built = [
     "roots",
     "solve-forced",
     "solve-infeasible",
+    "state-tests",
     "summary",
     "two-files",
     "unknown",
