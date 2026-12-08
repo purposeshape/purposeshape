@@ -755,7 +755,8 @@ impl GeometryKernel for OpenVdbKernel {
     ///
     /// - `Ok(GeometryHandle { id, repr: None })` — `repr` is `None` because
     ///   the Voxel kernel has no BRep sub-shape (mirrors the
-    ///   `GeometryHandle` contract at `geometry.rs:121-128`).
+    ///   `GeometryHandle` contract documented on `GeometryHandle::repr` in
+    ///   `crates/reify-ir/src/geometry/handle.rs`).
     /// - `Err(GeometryError::OperationFailed(_))` for:
     ///   - malformed flat buffers (`vertices.len()` or `indices.len()` not
     ///     a multiple of 3) — validated before deriving options so the

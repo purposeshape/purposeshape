@@ -221,7 +221,6 @@ crates/reify-core/src/field_calculus.rs :: calculus.rs:1542
 crates/reify-core/src/field_calculus.rs :: calculus.rs:1591
 crates/reify-core/src/field_calculus.rs :: calculus.rs:2102
 crates/reify-core/src/ty.rs :: conformance.rs:521
-crates/reify-core/src/ty.rs :: crates/reify-ir/src/geometry.rs:567
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:337
 crates/reify-doc/src/fmt_markdown.rs :: fmt_markdown.rs:610
 crates/reify-doc/src/fmt_markdown.rs :: tests/fmt_html_tests.rs:1101
@@ -505,7 +504,6 @@ crates/reify-kernel-occt/src/tessellate_options.rs :: crates/reify-types/src/has
 crates/reify-kernel-openvdb/src/ingest.rs :: engine_eval.rs:858
 crates/reify-kernel-openvdb/src/kernel.rs :: crates/reify-kernel-occt/src/stubs.rs:25
 crates/reify-kernel-openvdb/src/kernel_real.rs :: crates/reify-kernel-occt/src/lib.rs:2783
-crates/reify-kernel-openvdb/src/kernel_real.rs :: geometry.rs:121
 crates/reify-kernel-openvdb/src/marching_cubes_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-openvdb/src/mesh_to_voxel_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-openvdb/src/mesh_to_voxel_options.rs :: crates/reify-eval/tests/harness_kernel_realization/realization_read_api.rs:505

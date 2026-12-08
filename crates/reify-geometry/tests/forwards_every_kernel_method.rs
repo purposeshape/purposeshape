@@ -21,11 +21,11 @@ use reify_ir::{
     VoxelResolution,
 };
 
-const GEOMETRY_KERNEL_SOURCE: &str = include_str!("../../reify-ir/src/geometry/mod.rs");
+const GEOMETRY_KERNEL_SOURCE: &str = include_str!("../../reify-ir/src/geometry/kernel.rs");
 
 fn trait_method_names() -> BTreeSet<String> {
     let file = syn::parse_file(GEOMETRY_KERNEL_SOURCE)
-        .expect("crates/reify-ir/src/geometry/mod.rs must parse as Rust");
+        .expect("crates/reify-ir/src/geometry/kernel.rs must parse as Rust");
     let kernel_trait = file
         .items
         .iter()
@@ -34,7 +34,7 @@ fn trait_method_names() -> BTreeSet<String> {
             _ => None,
         })
         .expect(
-            "trait GeometryKernel is no longer defined in crates/reify-ir/src/geometry/mod.rs; \
+            "trait GeometryKernel is no longer defined in crates/reify-ir/src/geometry/kernel.rs; \
              point GEOMETRY_KERNEL_SOURCE at the file that now defines it",
         );
     let names: BTreeSet<String> = kernel_trait
