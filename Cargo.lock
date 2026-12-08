@@ -4654,7 +4654,6 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
- "syn 2.0.117",
  "workspace-feature-union",
 ]
 
