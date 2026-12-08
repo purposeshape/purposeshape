@@ -100,14 +100,15 @@
 //! collection, every other named member, and each guard and count cell; it
 //! reads the verdict on arguments, a fixed child, untold.
 
-use reify_core::{AutoSite, DefinitionName, PathName};
+use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
-    ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, InstanceQuery,
-    KeyedEntry, Member, MemberKind, MemberTable,
+    ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, InstanceQuery, KeyedEntry,
+    Member, MemberKind, MemberTable,
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declarations::{
@@ -765,8 +766,9 @@ fn declared_constraints(
 /// How the constraint `member`, written at `site` and `placement`, is
 /// evaluated: by the constraint kind where its row gives that kind and it
 /// has a unit; where its row gives the forall-block kind and it has a unit,
-/// by that kind when it ranges over a collection path, and by the
-/// forall-values kind when it ranges over the values of a unit.
+/// by what it is written as ([`ConstraintForm`]): by that kind when it
+/// ranges over a collection path, and by the forall-values kind when it
+/// ranges over the values of a unit.
 fn constraint_evaluation(
     member: &Member,
     placement: &Placement,
@@ -783,35 +785,34 @@ fn constraint_evaluation(
         (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
             ConstraintEvaluation::Failure(written_with_no_unit())
         }
-        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => match &member.collection {
-            Some(CollectionMember::Forall {
-                over: Some(ForallOver::Values(values)),
-            }) => ConstraintEvaluation::ForallValues {
-                body: site.constraint(unit),
-                values: site.unit(*values),
-            },
-            _ => match ranges_over(member) {
-                Some(over) => ConstraintEvaluation::ForallBlock {
+        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
+            match ConstraintForm::of(member) {
+                ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
                     body: site.constraint(unit),
-                    over,
+                    values: site.unit(values),
                 },
-                None => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
-            },
-        },
+                ConstraintForm::OverCollection(Some((root, steps))) => {
+                    match collection_at(root, steps) {
+                        Some(over) => ConstraintEvaluation::ForallBlock {
+                            body: site.constraint(unit),
+                            over,
+                        },
+                        None => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
+                    }
+                }
+                ConstraintForm::OverCollection(None) | ConstraintForm::Verdict => {
+                    ConstraintEvaluation::Failure(no_kind_supplied(member, false))
+                }
+            }
+        }
         _ => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
     }
 }
 
-/// Where the collection the forall block `member` ranges over is, below its
-/// instance or its writer; none where it ranges over no collection path, or
-/// one with a step no kind declares.
-fn ranges_over(member: &Member) -> Option<CollectionAt> {
-    let Some(CollectionMember::Forall {
-        over: Some(ForallOver::Collection { root, steps }),
-    }) = &member.collection
-    else {
-        return None;
-    };
+/// Where the collection a forall block reaches by `steps` from `root` is,
+/// below its instance or its writer; none where a step is one no kind
+/// declares.
+fn collection_at(root: CollectionRoot, steps: &[PathStep]) -> Option<CollectionAt> {
     let steps = step_map::core_steps(steps).ok()?;
     Some(match root {
         CollectionRoot::Instance => CollectionAt::Instance(steps),

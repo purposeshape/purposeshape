@@ -22,11 +22,10 @@
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::{
-    CollectionMember, DeclaredType, ForallOver, Member, MemberKind, MemberTable,
-};
+use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::constraint_form::ConstraintForm;
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
@@ -35,8 +34,8 @@ use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
 use crate::problem::{
-    ChildInstances, ConstraintShape, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild,
-    ProblemConstraint, ProblemObjective, ProblemUnknown, UnknownAt,
+    ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
+    ProblemObjective, ProblemUnknown, UnknownAt,
 };
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -175,7 +174,7 @@ impl Listing<'_> {
             self.problem.constraints.push(ProblemConstraint {
                 at,
                 guards: guards.clone(),
-                shape: shape(member),
+                shape: ConstraintForm::of(member).shape(),
             });
         }
         if let Some(sense) = member.objective {
@@ -293,22 +292,6 @@ impl Listing<'_> {
             instances,
         });
         Ok(())
-    }
-}
-
-/// What the constraint `member` gives, as the instance declares it: a
-/// forall block over values or over a collection by what it ranges over,
-/// any other constraint one verdict.
-fn shape(member: &Member) -> ConstraintShape {
-    match (member.kind, &member.collection) {
-        (
-            MemberKind::ForallConstraint,
-            Some(CollectionMember::Forall {
-                over: Some(ForallOver::Values(_)),
-            }),
-        ) => ConstraintShape::OverValues,
-        (MemberKind::ForallConstraint, _) => ConstraintShape::OverCollection,
-        _ => ConstraintShape::Verdict,
     }
 }
 
