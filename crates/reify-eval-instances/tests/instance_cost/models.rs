@@ -2,6 +2,7 @@
 //! subs, as a collection's elements, or as values.
 
 use reify_core::InstancePath;
+use reify_eval_instances::{DemandError, HostAnswer};
 
 const PART: &str =
     "structure def Part { param t : Length = 3mm  pub let area = t * t  constraint t > 1mm }\n";
@@ -46,16 +47,47 @@ impl Model {
     }
 
     /// The paths asked, each in a request of its own, before the root's
-    /// summary when the model is demanded one path after another.
-    pub fn one_after_another(self, n: usize) -> Vec<InstancePath> {
-        let texts: Vec<String> = match self {
-            Model::IdenticalSubs => (0..n).map(|i| format!("Asm.p{i}/summary")).collect(),
-            Model::Collection => (0..n).map(|i| format!("Asm.xs[{i}]/summary")).collect(),
+    /// summary when the model is demanded one path after another, and what
+    /// each answers.
+    pub fn one_after_another(self, n: usize) -> Vec<(InstancePath, Expected)> {
+        let asks: Vec<(String, Expected)> = match self {
+            Model::IdenticalSubs => (0..n)
+                .map(|i| (format!("Asm.p{i}/summary"), Expected::Summary))
+                .collect(),
+            Model::Collection => (0..n)
+                .map(|i| (format!("Asm.xs[{i}]/summary"), Expected::Summary))
+                .collect(),
             Model::MadeValues => (0..n)
-                .flat_map(|i| [format!("Asm.a{i}"), format!("Asm.v{i}/made[0]/summary")])
+                .flat_map(|i| {
+                    [
+                        (format!("Asm.a{i}"), Expected::Value),
+                        (format!("Asm.v{i}/made[0]/summary"), Expected::Summary),
+                    ]
+                })
                 .collect(),
         };
-        texts.iter().map(|text| path(text)).collect()
+        asks.iter()
+            .map(|(text, expected)| (path(text), *expected))
+            .collect()
+    }
+}
+
+/// What a path asked one after another answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expected {
+    /// An instance's summary.
+    Summary,
+    /// A cell's value.
+    Value,
+}
+
+impl Expected {
+    pub fn met_by(self, answer: &Result<HostAnswer, DemandError>) -> bool {
+        matches!(
+            (self, answer),
+            (Expected::Summary, Ok(HostAnswer::Summary(_)))
+                | (Expected::Value, Ok(HostAnswer::Value(_)))
+        )
     }
 }
 

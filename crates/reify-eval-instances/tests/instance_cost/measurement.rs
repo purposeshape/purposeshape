@@ -55,9 +55,13 @@ pub fn measure(model: Model, n: usize, asking: Asking) -> Measurement {
         &Settings::default(),
     );
     if asking == Asking::OneAfterAnother {
-        for at in model.one_after_another(n) {
-            host.answer(&loaded, &at)
-                .unwrap_or_else(|error| panic!("`{at}` names a node: {error}"));
+        for (at, expected) in model.one_after_another(n) {
+            let answer = host.answer(&loaded, &at);
+            assert!(
+                expected.met_by(&answer),
+                "{} at N={n}: `{at}` answers {answer:?}, not a {expected:?}",
+                model.name()
+            );
         }
     }
     let summary = host.answer(&loaded, &path("Asm/summary"));
