@@ -344,43 +344,13 @@ fn core_catches_unstable_extract() {
     });
 }
 
-/// Kernel that silently accepts any handle — including one it never
-/// produced via `execute` — instead of reporting it as invalid. Models
-/// a kernel that skips handle validation entirely.
-struct AcceptsDanglingKernel;
-
-impl GeometryKernel for AcceptsDanglingKernel {
-    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Ok(GeometryHandle {
-            id: GeometryHandleId(0),
-            repr: None,
-        })
-    }
-
-    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Ok(Value::Real(0.0))
-    }
-
-    fn export(
-        &self,
-        _handle: GeometryHandleId,
-        _format: ExportFormat,
-        _writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        Ok(())
-    }
-
-    fn tessellate(
-        &self,
-        _handle: GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<Mesh, TessError> {
-        Ok(Mesh {
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            normals: None,
-        })
-    }
+/// One of the four handle-taking methods every kernel implements: the
+/// single path a one-divergence fixture breaks the contract on.
+enum HandlePath {
+    Execute,
+    Query,
+    Export,
+    Tessellate,
 }
 
 #[test]
@@ -390,42 +360,28 @@ fn core_passes_dangling_is_err_on_all_error_kernel() {
     super::core::assert_dangling_handle_is_err(&mut TestStubKernel::new(), GeometryHandleId(999));
 }
 
-#[test]
-fn core_catches_dangling_accepted_on_execute() {
-    // AcceptsDanglingKernel returns Ok for a handle it never created — must panic.
-    assert_panic_contains("execute on a dangling handle", || {
-        super::core::assert_dangling_handle_is_err(&mut AcceptsDanglingKernel, GeometryHandleId(999));
-    });
-}
-
-/// Which single handle-taking method (besides `execute`, which always
-/// errors) [`AcceptsDanglingOnlyAt`] accepts a dangling handle on.
-enum DanglingAcceptPoint {
-    Query,
-    Export,
-    Tessellate,
-}
-
-/// Kernel that errors on `execute` and on every handle-taking method
-/// except the single one named by its [`DanglingAcceptPoint`], which
-/// it silently accepts (`Ok`) even for a dangling handle.
-/// `AcceptsDanglingKernel` above accepts on all four methods, so
-/// [`assert_dangling_handle_is_err`]'s negative self-test using it
-/// only ever reaches the `execute` panic arm — a bug in the
-/// query/export/tessellate detection would ship undetected. This
-/// fixture isolates each remaining branch: erroring everywhere but
-/// the one method under test forces
-/// [`assert_dangling_handle_is_err`] to walk past the earlier
-/// method(s) to reach it.
-struct AcceptsDanglingOnlyAt(DanglingAcceptPoint);
+/// Kernel that errors on every handle-taking method except the single one
+/// named by its [`HandlePath`], which it silently accepts (`Ok`) even for
+/// a dangling handle. Erroring everywhere but the one method under test
+/// forces [`assert_dangling_handle_is_err`] to walk past the earlier
+/// method(s) to reach it, so each of its four branches is pinned on its
+/// own.
+struct AcceptsDanglingOnlyAt(HandlePath);
 
 impl GeometryKernel for AcceptsDanglingOnlyAt {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(STUB_MSG.into()))
+        if matches!(self.0, HandlePath::Execute) {
+            Ok(GeometryHandle {
+                id: GeometryHandleId(0),
+                repr: None,
+            })
+        } else {
+            Err(GeometryError::OperationFailed(STUB_MSG.into()))
+        }
     }
 
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        if matches!(self.0, DanglingAcceptPoint::Query) {
+        if matches!(self.0, HandlePath::Query) {
             Ok(Value::Real(0.0))
         } else {
             Err(QueryError::QueryFailed(STUB_MSG.into()))
@@ -438,7 +394,7 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
         _format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        if matches!(self.0, DanglingAcceptPoint::Export) {
+        if matches!(self.0, HandlePath::Export) {
             Ok(())
         } else {
             Err(ExportError::FormatError(STUB_MSG.into()))
@@ -450,7 +406,7 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
         _handle: GeometryHandleId,
         _tolerance: f64,
     ) -> Result<Mesh, TessError> {
-        if matches!(self.0, DanglingAcceptPoint::Tessellate) {
+        if matches!(self.0, HandlePath::Tessellate) {
             Ok(Mesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
@@ -463,11 +419,22 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
 }
 
 #[test]
+fn core_catches_dangling_accepted_on_execute() {
+    // Isolate the `execute` branch: execute wrongly accepts a dangling operand.
+    assert_panic_contains("execute on a dangling handle", || {
+        super::core::assert_dangling_handle_is_err(
+            &mut AcceptsDanglingOnlyAt(HandlePath::Execute),
+            GeometryHandleId(999),
+        );
+    });
+}
+
+#[test]
 fn core_catches_dangling_accepted_on_query() {
     // Isolate the `query` branch: execute errors, query wrongly accepts.
     assert_panic_contains("query on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(
-            &mut AcceptsDanglingOnlyAt(DanglingAcceptPoint::Query),
+            &mut AcceptsDanglingOnlyAt(HandlePath::Query),
             GeometryHandleId(999),
         );
     });
@@ -478,7 +445,7 @@ fn core_catches_dangling_accepted_on_export() {
     // Isolate the `export` branch: execute/query error, export wrongly accepts.
     assert_panic_contains("export on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(
-            &mut AcceptsDanglingOnlyAt(DanglingAcceptPoint::Export),
+            &mut AcceptsDanglingOnlyAt(HandlePath::Export),
             GeometryHandleId(999),
         );
     });
@@ -490,7 +457,7 @@ fn core_catches_dangling_accepted_on_tessellate() {
     // tessellate wrongly accepts.
     assert_panic_contains("tessellate on a dangling handle", || {
         super::core::assert_dangling_handle_is_err(
-            &mut AcceptsDanglingOnlyAt(DanglingAcceptPoint::Tessellate),
+            &mut AcceptsDanglingOnlyAt(HandlePath::Tessellate),
             GeometryHandleId(999),
         );
     });
@@ -704,6 +671,90 @@ fn dangling_reference_taxonomy_helper_passes_real_and_catches_stub_divergence() 
     });
 }
 
+/// Kernel that knows no handle: each handle-taking method reports its
+/// strict invalid-handle variant, except on the one [`HandlePath`] it
+/// holds, where it reports that method's generic failure variant instead.
+struct GenericErrorOnlyAt(HandlePath);
+
+impl GeometryKernel for GenericErrorOnlyAt {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        if matches!(self.0, HandlePath::Execute) {
+            Err(GeometryError::OperationFailed(STUB_MSG.into()))
+        } else {
+            Err(GeometryError::InvalidReference(super::core::DANGLING_HANDLE))
+        }
+    }
+
+    fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
+        if matches!(self.0, HandlePath::Query) {
+            Err(QueryError::QueryFailed(STUB_MSG.into()))
+        } else {
+            Err(QueryError::InvalidHandle(super::core::DANGLING_HANDLE))
+        }
+    }
+
+    fn export(
+        &self,
+        handle: GeometryHandleId,
+        _format: ExportFormat,
+        _writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        if matches!(self.0, HandlePath::Export) {
+            Err(ExportError::FormatError(STUB_MSG.into()))
+        } else {
+            Err(ExportError::InvalidHandle(handle))
+        }
+    }
+
+    fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
+        if matches!(self.0, HandlePath::Tessellate) {
+            Err(TessError::TessellationFailed(STUB_MSG.into()))
+        } else {
+            Err(TessError::InvalidHandle(handle))
+        }
+    }
+}
+
+#[test]
+fn strict_taxonomy_catches_operation_failed_on_dangling_execute() {
+    assert_panic_contains("GeometryError::InvalidReference", || {
+        super::modes::assert_dangling_reference_taxonomy(
+            &mut GenericErrorOnlyAt(HandlePath::Execute),
+            super::core::DANGLING_HANDLE,
+        );
+    });
+}
+
+#[test]
+fn strict_taxonomy_catches_query_failed_on_dangling_query() {
+    assert_panic_contains("QueryError::InvalidHandle", || {
+        super::modes::assert_dangling_reference_taxonomy(
+            &mut GenericErrorOnlyAt(HandlePath::Query),
+            super::core::DANGLING_HANDLE,
+        );
+    });
+}
+
+#[test]
+fn strict_taxonomy_catches_format_error_on_dangling_export() {
+    assert_panic_contains("ExportError::InvalidHandle", || {
+        super::modes::assert_dangling_reference_taxonomy(
+            &mut GenericErrorOnlyAt(HandlePath::Export),
+            super::core::DANGLING_HANDLE,
+        );
+    });
+}
+
+#[test]
+fn strict_taxonomy_catches_tessellation_failed_on_dangling_tessellate() {
+    assert_panic_contains("TessError::InvalidHandle", || {
+        super::modes::assert_dangling_reference_taxonomy(
+            &mut GenericErrorOnlyAt(HandlePath::Tessellate),
+            super::core::DANGLING_HANDLE,
+        );
+    });
+}
+
 #[test]
 fn extract_succeeds_helper_passes_real_and_catches_broken_extraction() {
     let mut kernel = TestRealKernel::new();
@@ -753,4 +804,8 @@ mod core_without_fixture {
         fixture = none,
         probe = ::reify_ir::GeometryQuery::Volume,
     );
+}
+
+mod strict {
+    crate::assert_kernel_contract!(strict_taxonomy; super::TestRealKernel::new);
 }
