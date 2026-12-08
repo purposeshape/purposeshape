@@ -8,7 +8,8 @@ use reify_core::DiagnosticCode;
 use reify_ir::{GeometryHandleId, GeometryQuery, QueryCapability};
 
 /// Pin the §5.4 capability-kind mapping for every currently-existing
-/// `GeometryQuery` variant (23 variants as of geometry.rs:728–971).
+/// `GeometryQuery` variant (23 variants as of `GeometryQuery` in
+/// `crates/reify-ir/src/geometry/query.rs`).
 ///
 /// `EdgeLength` is the only extant BRepOnly variant per PRD §5.4; all others
 /// are `BRepAndMesh`. When KGQ-μ/KGQ-ν add CurveCurvatureAt/SurfaceCurvatureAt/
