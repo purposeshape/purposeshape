@@ -1111,6 +1111,20 @@ scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 
+# Task 11384: the cargo metadata replay; scope_record_harness.py imports it, so it selects every harness member.
+tests/infra/test_cargo_metadata_replay.py    tests/infra/test_cargo_metadata_replay.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_cargo_metadata_replay.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_scope_record.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_narrowing_selection.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_selector_copies.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_parity*.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_model.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_print_gates.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_contract.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_parity.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_parity_records.sh
+tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_structure.sh
+
 # S18 γ1 (#9098; PRD verify-structured-plan-and-role-table D13, D14): B1, the plan-parity members.
 # The core member, its per-action grid shards and the γ2 (#9099) test-region members share the
 # harness and the clone, so the shared modules select every member (the glob); each member's own
