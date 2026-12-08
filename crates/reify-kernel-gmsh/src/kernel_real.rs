@@ -437,6 +437,44 @@ impl GeometryKernel for GmshKernel {
         Err(TessError::TessellationFailed(TRAIT_DISPATCH_MSG.into()))
     }
 
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
+    }
+
+    fn mesh_surface_to_volume(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
+    }
+
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
+    }
+
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+        face_anchors: &[(GeometryHandleId, [f64; 3])],
+        match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
+            self,
+            surface,
+            element_order,
+            face_anchors,
+            match_tolerance,
+        )
+    }
+
+    fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
+        Some(self)
+    }
+}
+
+impl reify_ir::VolumeMeshing for GmshKernel {
     /// Read back a realized volume mesh by handle (realization-read task γ).
     ///
     /// Returns the stored clone for a handle previously minted by
@@ -532,9 +570,10 @@ impl GeometryKernel for GmshKernel {
     ///
     /// Gated additionally on `feature = "mesh-morph"` (the producer it wraps is
     /// `#[cfg(all(has_gmsh, feature = "mesh-morph"))]`; `kernel_real.rs` is
-    /// already `#[cfg(has_gmsh)]`). Without the feature this override is absent
-    /// and the trait default `Err(GeometryError::OperationFailed(_))` stands, so
-    /// the realization edge degrades to the plain
+    /// already `#[cfg(has_gmsh)]`). Without the feature the `cfg(not)` arm
+    /// below answers the trait default's
+    /// [`reify_ir::unsupported_attributed_volume_meshing`] error, so the
+    /// realization edge degrades to the plain
     /// [`Self::mesh_surface_to_volume`] path (boundary `None`).
     ///
     /// # Why `repair_cfg = None`
@@ -610,6 +649,17 @@ impl GeometryKernel for GmshKernel {
         let mut volume = report.volume;
         volume.boundary = Some(report.boundary);
         Ok(volume)
+    }
+
+    #[cfg(not(feature = "mesh-morph"))]
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+        _face_anchors: &[(GeometryHandleId, [f64; 3])],
+        _match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Err(reify_ir::unsupported_attributed_volume_meshing::<Self>())
     }
 }
 
