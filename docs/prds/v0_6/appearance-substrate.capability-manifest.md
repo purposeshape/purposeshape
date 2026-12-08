@@ -15,8 +15,8 @@ wiring greps = paths below; empty-value sentinel = `Value::Undef` / `None` / `(0
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| `enum Finish` / `structure def Color` (both-fields) / `Appearance` / `trait Visual` parse | grammar-fixture `docs/prds/v0_6/fixtures/appearance_surface.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR nodes** | **PASS** |
-| same surface type-checks (no `unresolved type`/`unresolved name`) | `reify check docs/prds/v0_6/fixtures/appearance_surface.ri` → exit 0, "All constraints satisfied." | **PASS** |
+| `enum Finish` / `structure def Color` (both-fields) / `Appearance` / `trait Visual` parse | grammar-fixture `tests/prd-gate/fixtures/appearance_surface.ri` → `tree-sitter parse --quiet` exit 0, **0 ERROR nodes** | **PASS** |
+| same surface type-checks (no `unresolved type`/`unresolved name`) | `reify check tests/prd-gate/fixtures/appearance_surface.ri` → exit 0, "All constraints satisfied." | **PASS** |
 | nested ctor defaults (`Appearance(color: Color(named:…, r:…))`) + qualified-enum default (`Finish.Satin`) + trait param default (`Visual{appearance=Appearance()}`) | same fixture exercises all; precedents `io.ri:131` (`STEPVersion.AP214`), `io_formats.ri:19` (`DisplayStyle()`), `materials_mechanical.ri:48` (`TemperatureDependent` trait default) | **PASS** |
 | new module loadable before materials_mechanical | `stdlib_loader.rs:56` registers materials_mechanical; α inserts `materials_appearance` registration earlier (producer:task-α, this leaf) | **PASS (self, wired by α)** |
 

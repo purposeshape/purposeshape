@@ -39,7 +39,7 @@ const CENSUS_LETS_READ_OUTSIDE_THE_STDLIB: [LetReadOutside; 7] = [
         let_name: "tap_drill",
         // At census time this fixture lacked `import std.ports.mechanical`, so the
         // census reached its read on a copy with the import added.
-        reader: "docs/prds/v0_6/fixtures/thread_spec_ctor_derived_lets.ri",
+        reader: "tests/prd-gate/fixtures/thread_spec_ctor_derived_lets.ri",
     },
     LetReadOutside {
         module: "std.tolerancing",

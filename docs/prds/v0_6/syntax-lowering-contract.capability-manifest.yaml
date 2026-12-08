@@ -13,7 +13,7 @@ tasks:
     binding: 'probe (scratch Rust prober on tree-sitter 0.24.7, the production runtime; debug reify built 2026-10-16 14:45) — 16 tracked .ri have root.has_error(); `reify check` rc 0 with no parse error on examples/m9_trait_conformance.ri, examples/integration_corner_cases.ri and tests/prd-gate/fixtures/decl_passes_purpose_body_sub_swallowed.ri; the other 13 already print a parse error.'
     verdict: PASS
   - name: clean-cst-errors-only-entry
-    binding: 'probe (decompose-verify workflow wf_0066c884-b8a, 2026-10-18) — of the 851 tracked .ri with a clean CST, exactly one prints a Parse error under reify check: docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri (the live #5482 interim rejection in lower_sub). It is declared as an ErrorsOnly entry (PRD §5 D12).'
+    binding: 'probe (decompose-verify workflow wf_0066c884-b8a, 2026-10-18) — of the 851 tracked .ri with a clean CST, exactly one prints a Parse error under reify check: tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri (the live #5482 interim rejection in lower_sub). It is declared as an ErrorsOnly entry (PRD §5 D12).'
     verdict: PASS
   - name: examples-corrected-upstream
     binding: 'producer:task-7809 upstream (pending; branch task/7809 removes the trait-body `port` lines per esc-7809-5). Wired as a real dependency because harness_milestone_integration/m9_trait_conformance.rs and harness_corpus_gates/eval_invariant_corpus_sweep.rs evaluate both examples.'

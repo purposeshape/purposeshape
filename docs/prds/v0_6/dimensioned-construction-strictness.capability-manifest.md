@@ -123,7 +123,7 @@ Evidence vocabulary: `grep:<file>:<line>` (wired on main) · `probe:<id>` (execu
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| **G3 grammar** — no novel syntax | `grammar-fixture:docs/prds/v0_6/fixtures/dimensioned_construction_strictness.ri` — `tree-sitter parse --quiet`, exit **0**, zero ERROR nodes (`probe:g3-grammar`) | PASS |
+| **G3 grammar** — no novel syntax | `grammar-fixture:tests/prd-gate/fixtures/dimensioned_construction_strictness.ri` — `tree-sitter parse --quiet`, exit **0**, zero ERROR nodes (`probe:g3-grammar`) | PASS |
 | **drift-guard registration** — no leaf adds a new gate-resident test **binary** or `tests/infra/test_*.sh` | γ/δ₁/δ₂/ε add tests to **existing** binaries (`struct_ctor_field_conformance_tests.rs`, `param_default_type_mismatch_tests.rs`, `let_annotation_type_mismatch_tests.rs`, `constraint_def_compile_tests.rs`, `type_compat.rs`'s `mod tests`, an existing `reify-eval` test target); ζ₂ is discovered by directory walk. No `run-all-classification.manifest` row, no `.config/nextest.toml` partition entry, no wall-clock bound. **If an implementer finds a NEW binary is needed, its registration lands same-diff — never a downstream sibling** (esc-4914-162). | PASS |
 | **no PRD-2 edge required** | §3.2 verified + `probe:gamma-rejection-mechanism`; PRD 2's own seam row reciprocally reads *"no seam today"* | PASS |
 | **no PRD-5-owned work filed** | the four `fea_multi_case.ri` load-struct fields are still `Real` at HEAD (`:315-317`, `:418-419`, `:446-448`, `:476-478`) — out of the dimensioned family, so γ changes nothing about them. α's ledger flags-and-excludes them. Candidate cross-batch edge (PRD 5 retyping **depends on** γ) is **named, not wired** — coordinator's. | PASS |
