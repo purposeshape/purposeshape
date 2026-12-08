@@ -47,31 +47,12 @@ pub enum GeometryError {
         /// What failed, naming the offending ordinals.
         error: TopologyBuildError,
     },
-    /// A resident handle whose stored shape is null or wraps empty topology.
-    /// Unlike [`InvalidReference`](GeometryError::InvalidReference), the
-    /// handle is known. `ShapeStore::get` returns this once #9306 lands.
+    /// See [`KernelFault::CorruptHandle`].
     CorruptHandle(GeometryHandleId),
-    /// A geometry-kernel contract was violated, in either direction: the
-    /// kernel refused its input, or it returned a value outside its contract
-    /// (e.g. an unrecognised shape kind). The FFI fault decoder produces this
-    /// for an `FfiFault` of kind `Contract` once #9304 lands. Not to be
-    /// confused with
-    /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
-    /// a kernel-emitted mesh breaks reify's own mesh contract.
-    ContractViolation {
-        /// What was violated, as user text.
-        detail: String,
-    },
-    /// A kernel operation failed natively. The FFI fault decoder (#9304) and
-    /// the kernel actor (#9306) produce this once they land.
-    KernelFailure {
-        /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
-        /// at runtime. Kept for debugging only: Display never shows it, and
-        /// DSL-op attribution is #5895's.
-        op: String,
-        /// What failed, as user text.
-        detail: String,
-    },
+    /// See [`KernelFault::ContractViolation`].
+    ContractViolation { detail: String },
+    /// See [`KernelFault::KernelFailure`]: Display never shows `op`.
+    KernelFailure { op: String, detail: String },
 }
 
 impl fmt::Display for GeometryError {
@@ -112,10 +93,9 @@ impl fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
-// The user text of the three kernel-fault classes, shared by `GeometryError`
-// and the error types its `From` impls target. `site` names where the fault
-// surfaced (e.g. `" during query"`), or is empty. `KernelFailure`'s `op` is
-// not a parameter, so no Display can show it.
+// `KernelFault`'s user text, shared with `GeometryError`'s namesake flat
+// arms. `site` names where the fault surfaced (e.g. `" during query"`), or is
+// empty. `KernelFailure`'s `op` is not a parameter, so no Display can show it.
 
 fn write_corrupt_handle(
     f: &mut fmt::Formatter<'_>,
@@ -135,6 +115,91 @@ fn write_contract_violation(f: &mut fmt::Formatter<'_>, site: &str, detail: &str
 fn write_kernel_failure(f: &mut fmt::Formatter<'_>, site: &str, detail: &str) -> fmt::Result {
     write!(f, "geometry kernel operation failed{site}: {detail}")
 }
+
+/// The kernel-fault class: a fault the geometry kernel itself raised, as
+/// opposed to a reify-side failure. `GeometryError` keeps these three as flat
+/// namesake variants (see its `From<KernelFault>` and
+/// `KernelFault::try_from`); the query, export and tessellation errors carry
+/// one as their `Kernel` variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelFault {
+    /// A resident handle whose stored shape is null or wraps empty topology.
+    /// Unlike [`InvalidReference`](GeometryError::InvalidReference), the
+    /// handle is known. `ShapeStore::get` returns this once #9306 lands.
+    CorruptHandle(GeometryHandleId),
+    /// A geometry-kernel contract was violated, in either direction: the
+    /// kernel refused its input, or it returned a value outside its contract
+    /// (e.g. an unrecognised shape kind). The FFI fault decoder produces this
+    /// for an `FfiFault` of kind `Contract` once #9304 lands. Not to be
+    /// confused with
+    /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
+    /// a kernel-emitted mesh breaks reify's own mesh contract.
+    ContractViolation {
+        /// What was violated, as user text.
+        detail: String,
+    },
+    /// A kernel operation failed natively. The FFI fault decoder (#9304) and
+    /// the kernel actor (#9306) produce this once they land.
+    KernelFailure {
+        /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
+        /// at runtime. Kept for debugging only: Display never shows it, and
+        /// DSL-op attribution is #5895's.
+        op: String,
+        /// What failed, as user text.
+        detail: String,
+    },
+}
+
+impl From<KernelFault> for GeometryError {
+    fn from(fault: KernelFault) -> Self {
+        match fault {
+            KernelFault::CorruptHandle(id) => GeometryError::CorruptHandle(id),
+            KernelFault::ContractViolation { detail } => {
+                GeometryError::ContractViolation { detail }
+            }
+            KernelFault::KernelFailure { op, detail } => {
+                GeometryError::KernelFailure { op, detail }
+            }
+        }
+    }
+}
+
+/// Splits the kernel-fault class off a `GeometryError`; any other error is
+/// handed back unchanged.
+impl TryFrom<GeometryError> for KernelFault {
+    type Error = GeometryError;
+
+    fn try_from(e: GeometryError) -> Result<Self, GeometryError> {
+        match e {
+            GeometryError::CorruptHandle(id) => Ok(KernelFault::CorruptHandle(id)),
+            GeometryError::ContractViolation { detail } => {
+                Ok(KernelFault::ContractViolation { detail })
+            }
+            GeometryError::KernelFailure { op, detail } => {
+                Ok(KernelFault::KernelFailure { op, detail })
+            }
+            other => Err(other),
+        }
+    }
+}
+
+impl KernelFault {
+    fn fmt_at(&self, f: &mut fmt::Formatter<'_>, site: &str) -> fmt::Result {
+        match self {
+            KernelFault::CorruptHandle(id) => write_corrupt_handle(f, site, *id),
+            KernelFault::ContractViolation { detail } => write_contract_violation(f, site, detail),
+            KernelFault::KernelFailure { op: _, detail } => write_kernel_failure(f, site, detail),
+        }
+    }
+}
+
+impl fmt::Display for KernelFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_at(f, "")
+    }
+}
+
+impl std::error::Error for KernelFault {}
 
 impl GeometryError {
     /// Attach the producing kernel's name to a kernel-agnostic
