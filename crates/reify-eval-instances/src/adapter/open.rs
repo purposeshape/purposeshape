@@ -58,7 +58,11 @@ fn opened(
         Some(Value::Map(decided)) if decided.is_empty() => {}
         Some(_) => return Err(Unbuilt::OpeningDecidedValues),
     }
-    let not_fields = [DECIDED_VALUES_FIELD, MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY];
+    let not_fields = [
+        DECIDED_VALUES_FIELD,
+        MATERIALIZED_ANNOTATIONS_KEY,
+        SOURCE_SPAN_KEY,
+    ];
     let mut fields: Vec<_> = data
         .fields
         .iter()
@@ -100,7 +104,11 @@ impl Open {
     /// structure value: the walk asks an open only at a member read the
     /// compile wrote, of a structure value, so either is an earlier stage's
     /// fault.
-    pub(crate) fn of_request(chain: &[u64], request: &OpenRequest, undefined_fields: Class) -> Self {
+    pub(crate) fn of_request(
+        chain: &[u64],
+        request: &OpenRequest,
+        undefined_fields: Class,
+    ) -> Self {
         let member = PathName::new(request.member)
             .unwrap_or_else(|_| panic!("a member read names a member, not `{}`", request.member));
         let declaration = declaration(request.value, undefined_fields).unwrap_or_else(|| {
@@ -144,8 +152,7 @@ pub(crate) fn opens(value: &Value) -> bool {
 mod tests {
     use reify_core::{DefinitionName, PathName};
     use reify_ir::{
-        MATERIALIZED_ANNOTATIONS_KEY, PersistentMap, SOURCE_SPAN_KEY, StructureInstanceData,
-        Value,
+        MATERIALIZED_ANNOTATIONS_KEY, PersistentMap, SOURCE_SPAN_KEY, StructureInstanceData, Value,
     };
 
     use super::declaration;
@@ -223,11 +230,13 @@ mod tests {
     /// than to nothing.
     #[test]
     fn a_value_no_instance_can_be_opened_from_opens_to_unsupplied() {
-        let unopenable = declarations::unsupplied(&InstanceFailure::NotBuilt(
-            Unbuilt::UnopenableValue,
-        ));
+        let unopenable =
+            declarations::unsupplied(&InstanceFailure::NotBuilt(Unbuilt::UnopenableValue));
         let of_a_member = minted("Plate.t", &[("t", Value::Int(1))]);
-        assert_eq!(declaration(&of_a_member, Class::Other), Some(unopenable.clone()));
+        assert_eq!(
+            declaration(&of_a_member, Class::Other),
+            Some(unopenable.clone())
+        );
         let odd_field = minted("Plate", &[("t", Value::Int(1)), ("@@other", Value::Int(2))]);
         assert_eq!(declaration(&odd_field, Class::Other), Some(unopenable));
     }

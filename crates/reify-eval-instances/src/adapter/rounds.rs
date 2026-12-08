@@ -528,7 +528,7 @@ mod tests {
         let plate = StructureValue::new(in_entry("Plate"))
             .with_field(t, length(1.0))
             .into_value();
-        let plates = Value::List(vec![plate].into());
+        let plates = Value::List(vec![plate]);
         let (end, _) = driven(member_unit(&definitions, "A", "s"), |_| {
             Answered::Value(plates.clone(), None)
         });
