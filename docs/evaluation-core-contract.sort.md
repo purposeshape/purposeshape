@@ -985,6 +985,8 @@ At commit `5fc6b35597`, 43 of the 79 entries of `docs/prds/evaluation-core.count
 
 Three more existed and are not fully literal: `rests_on_check_evaluates_members_as_ordinary_answers_of_the_snapshot`, `rests_on_check_that_waits_on_a_running_reader_misses_instead_of_cycling`, `scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing_below`. The first two compare part of their answers with a second core; the third asserts only counts of work.
 
+**Since 2026-12-08** the ruled examples, and the mark each of these tests received in Leo's sitting of that day, are recorded in `docs/evaluation-core-ruled-examples.md`. The list above is as it stood on 2026-12-07.
+
 ## 8. Notes that are not part of the sort
 
 Readers classed each rule as written and noted separately where they thought it wrong or in conflict with another. None of this was run. Task 11415 owns the triage, except the notes on section 6's last bullet, section 7.7 and the sentence "two solves never nest through the core", which are with the session on solves that need each other.
