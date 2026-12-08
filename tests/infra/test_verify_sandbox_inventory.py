@@ -133,6 +133,10 @@ def describe(proc):
     return f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
+# A tree module outside the package that the package imports (scope.py).
+IMPORTED_TREE_MODULES = frozenset({"scripts/reify_path_attribution.py"})
+
+
 def planner_modules(root):
     """verify.py and every module of its package in the checkout at `root`."""
     package = root / "scripts" / "reify_verify"
@@ -232,7 +236,7 @@ class TestInventory(SandboxTestCase):
         self.assertTrue(verify.stat().st_mode & 0o111, "scripts/verify.sh is not executable")
 
     def test_each_missing_inventory_path_reds_by_name_before_copying(self):
-        unimportable = planner_modules(REPO_ROOT) - {PACKAGE_INIT}
+        unimportable = (planner_modules(REPO_ROOT) | IMPORTED_TREE_MODULES) - {PACKAGE_INIT}
         for rel in self.repo_inventory:
             with self.subTest(path=rel):
                 root = self.synthetic_root(omit=rel)

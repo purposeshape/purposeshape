@@ -87,7 +87,9 @@ closure_terminates() {
 #
 # Plus decoys inside verify.sh that a naive "mentions the token" grep would
 # false-match on (task 4525 class): a comment-only source line, a
-# `# shellcheck source=` directive, and an echoed string literal.
+# `# shellcheck source=` directive, and an echoed string literal. And two
+# source lines reaching another directory (`$SCRIPT_DIR/../`, `$ROOT/sub/`),
+# which name no lib of the walked directory (task 9112).
 # ---------------------------------------------------------------------------
 SREPO="$(mktemp -d)"
 _TMPDIRS+=("$SREPO")
@@ -100,6 +102,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   source "$SCRIPT_DIR/comment_only.sh"
 # shellcheck source=scripts/sc_only.sh
 echo 'source "$X/echo_decoy.sh"'
+source "$SCRIPT_DIR/../tests/infra/up_dir.sh"
+source "$ROOT/tests/infra/sub_dir.sh"
 source "$SCRIPT_DIR/liba.sh"
 source "$SCRIPT_DIR/libb.sh"
 VERIFY_EOF
@@ -150,6 +154,10 @@ assert "closure excludes shellcheck-directive decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh sc_only.sh
 assert "closure excludes echoed-string decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh echo_decoy.sh
+assert "closure excludes a \$DIR/../ source into another directory" \
+    closure_lacks "$SREPO/scripts" verify.sh up_dir.sh
+assert "closure excludes a \$ROOT/sub/ source into another directory" \
+    closure_lacks "$SREPO/scripts" verify.sh sub_dir.sh
 assert "closure excludes libe.sh (pure-variable indirection, documented limitation)" \
     closure_lacks "$SREPO/scripts" verify.sh libe.sh
 assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \

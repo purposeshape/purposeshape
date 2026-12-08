@@ -1,30 +1,38 @@
 #!/usr/bin/env bash
-# tests/infra/copy_list_preflight_lib.sh — the verify.sh sandbox builder for
+# tests/infra/copy_list_preflight_lib.sh — the verify sandbox builder for
 # the `--print-plan` meta-tests, and the transitive source-closure walk that
-# decides which libs it copies (tasks #5154, #9108).
+# decides which bash libs it copies (tasks #5154, #9108, #9112).
 #
-# A sandbox is a throwaway tree holding a copy of scripts/verify.sh, every lib
-# it sources transitively, and the data files it reads, so a copied verify.sh
-# plans exactly as the checkout's does. A hand-maintained copy list silently
-# drifts the moment verify.sh's sourced-lib closure changes (copy-list-drift
-# class: tasks 4525/4626/4625): a copied verify.sh that sources a not-copied
-# lib fails as an opaque exit-1 (self-heal libs) or exit-127 (downstream
-# libs), not a clear message. copy_verify_sandbox copies the DERIVED closure
-# instead, so a newly sourced lib arrives with no list edit. The closure is
-# transitive: a lib sourced only by an already-copied lib (lib_slot_acquire.sh
-# via lib_test_semaphore.sh) is invisible to a direct-only grep of verify.sh.
+# A sandbox is a throwaway tree holding the planner's declared inputs (what
+# scripts/verify.py --print-gates prints: scripts/verify.sh, verify.py, the
+# reify_verify package, the gate scripts it emits and the bash libs and data
+# files it reads), every lib those bash scripts source transitively, and the
+# data files those libs read, so a sandbox plans exactly as the checkout
+# does. A hand-maintained copy list silently drifts the moment the planner's
+# inputs change (copy-list-drift class: tasks 4525/4626/4625), and a sandbox
+# missing one fails opaquely, not with a clear message. copy_verify_sandbox
+# copies the DECLARED set instead, so a new planner input or a newly sourced
+# lib arrives with no list edit. The closure is transitive: a lib sourced
+# only by another lib (lib_slot_acquire.sh via lib_test_semaphore.sh) is
+# reached even though the planner does not declare it.
 #
 # FUNCTIONS (defined when sourced):
 #   verify_sandbox_inventory
 #       Prints (sorted, unique, one per line) the repo-relative paths a
-#       sandbox holds: scripts/verify.sh, scripts/<lib> for every lib
-#       derive_source_closure finds from it, and each declared data file.
-#       Paths are read from the checkout this lib lives in. Never exits.
+#       sandbox holds: every path the checkout's `verify.py --print-gates`
+#       prints, <dir>/<lib> for every lib derive_source_closure finds from
+#       each listed *.sh, and each residual data file. The printer runs
+#       from the checkout this lib lives in, with every REIFY_* and DF_*
+#       variable unset (verify-pipeline-guard.sh::derive_print_gates's scrub)
+#       and stdin from /dev/null. Fails closed: when the printer exits
+#       non-zero or prints nothing, prints "copy_verify_sandbox: --print-gates
+#       failed (<reason>)" and the printer's stderr to stderr, and returns 1.
 #
 #   copy_verify_sandbox <dest>
 #       Copies every inventory path from this lib's checkout to <dest> and
-#       makes <dest>/scripts/verify.sh executable. Every path is checked
-#       first: if any is missing from the checkout, prints one
+#       makes <dest>/scripts/verify.sh executable. A failed inventory
+#       returns 1 before copying anything. Every path is then checked: if
+#       any is missing from the checkout, prints one
 #       "copy_verify_sandbox: missing inventory file <path> ..." line per
 #       path to stderr and returns 1 before copying anything. An empty or
 #       absent <dest> prints a usage line and returns 2. Does no git work:
@@ -45,10 +53,16 @@
 # optional leading whitespace) with `source` or `.` followed by whitespace —
 # this excludes `#`-comment lines (incl. `# shellcheck source=` directives)
 # and lines that merely mention the token in a string (task 4525 false-match
-# class). Of those, the LAST `/<name>.sh"` substring is captured — this
-# covers every real dir-idiom in scripts/ ($SCRIPT_DIR/, the nested-quote
-# $(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ idiom, and a bare $VAR_DIR/
-# idiom). The capture requires a literal `"` immediately after `.sh`, so
+# class). Of those, the LAST `/<name>.sh"` substring that directly follows
+# a directory idiom is captured: a `$VAR` or `${VAR}`, or the `)` closing a
+# command substitution — this covers every real dir-idiom in scripts/
+# ($SCRIPT_DIR/, the nested-quote $(cd "$(dirname "${BASH_SOURCE[0]}")" &&
+# pwd)/ idiom, and a bare $VAR_DIR/ idiom). A path reaching into another
+# directory (`$SCRIPT_DIR/../tests/infra/x.sh`, `$REPO_ROOT/tests/infra/x.sh`,
+# as emitted gate scripts such as test_pm_standardization.sh and
+# tests/sync_comments_test.sh do) names no lib of the walked directory, so
+# the same-directory walk skips it rather than invent a path that does not
+# exist. The capture requires a literal `"` immediately after `.sh`, so
 # ONLY double-quoted source paths are recognized, by design: every real
 # source statement in scripts/ today double-quotes its path, so this is
 # latent, not live. An unquoted (`source $DIR/foo.sh`) or single-quoted
@@ -60,8 +74,9 @@
 # lib_slot_acquire.sh and cpu-admit.sh to reach lib_clock_stop.sh)
 # has no capturable `/name.sh"` substring and is silently skipped — static
 # variable-assignment tracing is fragile, and both real call sites already
-# carry their own guarded existence check with a directed error message, so
-# lib_clock_stop.sh is a DECLARED data file of the sandbox inventory instead.
+# carry their own guarded existence check with a directed error message;
+# lib_clock_stop.sh reaches the sandbox inventory because --print-gates
+# declares it.
 #
 # TEST-ONLY FAULT-INJECTION SEAM: when REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM
 # is set (whitespace-separated basenames absent from scripts/),
@@ -88,21 +103,14 @@ _REIFY_COPY_LIST_PREFLIGHT_LIB_SH_SOURCED=1
 
 _REIFY_VERIFY_SANDBOX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# The sandbox files verify.sh's source closure does not reach:
-#   - lib_clock_stop.sh is sourced only through a variable (parser exclusion);
-#   - reify_path_attribution.py is run by occt-scope-lib and affected-crates-lib;
-#   - verify-pipeline-infra-tests.txt is read by select_infra_tests;
-#   - the GUI-pins JSON is read by reify_verify.scope.
-# The crate lists, the nextest generator and its config are read by verify.sh.
+# The residual data files: read by a bash lib or generator the planner runs
+# (occt-scope-lib.sh, release-scope-lib.sh, gen-nextest-config.sh), so
+# neither --print-gates, which declares only the planner's direct inputs, nor
+# a source closure reaches them.
 _REIFY_VERIFY_SANDBOX_DATA_FILES=(
     scripts/occt-touching-crates.txt
     scripts/release-sensitive-crates.txt
-    scripts/verify-pipeline-infra-tests.txt
-    scripts/gen-nextest-config.sh
-    scripts/lib_clock_stop.sh
-    scripts/reify_path_attribution.py
     .config/nextest.toml
-    gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
 )
 
 derive_source_closure() {
@@ -128,7 +136,8 @@ derive_source_closure() {
                 queue+=("$child")
             fi
         done < <(grep -E '^[[:space:]]*(source|\.)[[:space:]]' "$f" \
-                     | sed -n 's|.*/\([^"/]*\.sh\)".*|\1|p' || true)
+                     | sed -nE 's#.*(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\))/([^"/]*\.sh)".*#\2#p' \
+                     || true)
     done
 
     if [ "${#closure[@]}" -gt 0 ]; then
@@ -136,13 +145,51 @@ derive_source_closure() {
     fi
 }
 
+# _sandbox_declared_inputs — print the checkout's --print-gates paths, or
+# name the failure and return 1.
+_sandbox_declared_inputs() {
+    local root="$_REIFY_VERIFY_SANDBOX_ROOT" var err declared rc=0 reason
+    local -a scrub=()
+    while IFS= read -r var; do
+        scrub+=( -u "$var" )
+    done < <(compgen -e | grep -E '^(REIFY|DF)_' || true)
+    err="$(mktemp)" || {
+        echo "copy_verify_sandbox: --print-gates failed (could not create a capture file)" >&2
+        return 1
+    }
+    declared="$(env "${scrub[@]+"${scrub[@]}"}" \
+        /usr/bin/python3 -I -B "$root/scripts/verify.py" --print-gates \
+        2>"$err" </dev/null)" || rc=$?
+    declared="$(printf '%s\n' "$declared" | sed '/^[[:space:]]*$/d')"
+    if [ "$rc" -ne 0 ]; then
+        reason="exit $rc"
+    elif [ -z "$declared" ]; then
+        reason="printed no paths"
+    else
+        rm -f "$err"
+        printf '%s\n' "$declared"
+        return 0
+    fi
+    echo "copy_verify_sandbox: --print-gates failed ($reason)" >&2
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
+}
+
 verify_sandbox_inventory() {
-    local lib
+    local declared path dir lib
+    declared="$(_sandbox_declared_inputs)" || return 1
     {
-        printf '%s\n' scripts/verify.sh
-        while IFS= read -r lib; do
-            [ -n "$lib" ] && printf 'scripts/%s\n' "$lib"
-        done < <(derive_source_closure "$_REIFY_VERIFY_SANDBOX_ROOT/scripts" verify.sh)
+        printf '%s\n' "$declared"
+        while IFS= read -r path; do
+            case "$path" in
+                */*.sh) dir="${path%/*}" ;;
+                *) continue ;;
+            esac
+            while IFS= read -r lib; do
+                [ -n "$lib" ] && printf '%s/%s\n' "$dir" "$lib"
+            done < <(derive_source_closure "$_REIFY_VERIFY_SANDBOX_ROOT/$dir" "${path##*/}")
+        done <<< "$declared"
         printf '%s\n' "${_REIFY_VERIFY_SANDBOX_DATA_FILES[@]}"
     } | sort -u
 }
@@ -152,11 +199,12 @@ copy_verify_sandbox() {
     [ -n "$dest" ] || { echo "copy_verify_sandbox: usage: copy_verify_sandbox <dest>" >&2; return 2; }
     local -a inventory=() phantoms=()
     local -A parent_dirs=()
-    local path target missing=0
+    local listed path target missing=0
 
+    listed="$(verify_sandbox_inventory)" || return 1
     while IFS= read -r path; do
         inventory+=("$path")
-    done < <(verify_sandbox_inventory)
+    done <<< "$listed"
     read -r -a phantoms <<< "${REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM:-}"
 
     for path in "${inventory[@]}" "${phantoms[@]/#/scripts/}"; do
