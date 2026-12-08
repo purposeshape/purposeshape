@@ -533,7 +533,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
     for cell in ["seal", "same"] {
         assert_eq!(
             member_named(&specialised.members, cell).declared_type,
-            structure("GasketSeal"),
+            structure("::GasketSeal"),
             "`{cell}` is typed by the type argument"
         );
     }
@@ -542,7 +542,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
     assert!(n.unit.is_some(), "`n`'s default is a unit");
     assert_eq!(
         member_named(braces_of(&specialised.members, "inner"), "kept").declared_type,
-        structure("GasketSeal"),
+        structure("::GasketSeal"),
         "a braces `let` written with the type parameter is typed by the type argument"
     );
     assert_eq!(
@@ -566,7 +566,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
 
     assert_eq!(
         member_named(&top.members, "through").declared_type,
-        structure("GasketSeal"),
+        structure("::GasketSeal"),
         "the owner reads through the sub with the specialisation's types"
     );
     assert!(top.uses.contains(&holder_gasket), "{:?}", top.uses);
@@ -617,7 +617,7 @@ structure def Top {
     );
     assert_eq!(
         member_named(braces_of(&top.members, "o"), "s").declared_type,
-        structure("GasketSeal"),
+        structure("::GasketSeal"),
         "a braces read through the target's own sub is typed through its specialisation"
     );
 
@@ -629,7 +629,7 @@ structure def Top {
     );
     assert_eq!(
         member_named(&listed(&output, &defaulted).members, "seal").declared_type,
-        structure("GasketSeal")
+        structure("::GasketSeal")
     );
     assert_no_error(&output);
 }
@@ -907,6 +907,200 @@ structure def H<U: Seal> { sub y : A }
             "the cycle A -> B<C> -> H -> A reports {sub}: {recursions:#?}"
         );
     }
+}
+
+/// The program whose entry file `main.ri` writes `main` and whose module
+/// `lib.ri` writes `lib`, compiled through `main.ri`. The entry file's
+/// definitions have no module, whatever its `module` line says.
+fn two_modules(lib: &str, main: &str) -> SourceOutput {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(dir.path().join("lib.ri"), lib).expect("lib.ri written");
+    std::fs::write(dir.path().join("main.ri"), main).expect("main.ri written");
+    accepted(&dir.path().join("main.ri"), main)
+}
+
+/// The steps of the one reference the unit of `definition`'s member
+/// `member` holds.
+fn steps_of_only_reference(definition: &Definition, member: &str) -> Vec<PathStep> {
+    let unit = member_named(&definition.members, member)
+        .unit
+        .unwrap_or_else(|| panic!("`{member}` has a unit"));
+    let references: Vec<_> = definition.units.get(unit).references.iter().collect();
+    assert_eq!(
+        references.len(),
+        1,
+        "`{member}`'s unit holds one reference: {references:#?}"
+    );
+    references[0].steps.clone()
+}
+
+/// A value read of `seal`'s `thickness` through the members `through`.
+fn through_seal_to_thickness(through: &[&str]) -> Vec<PathStep> {
+    through
+        .iter()
+        .map(|member| PathStep::Member(name(member)))
+        .chain([
+            PathStep::Member(name("seal")),
+            PathStep::Open(None),
+            PathStep::Member(name("thickness")),
+        ])
+        .collect()
+}
+
+/// The declared type of the entry file's `MySeal`'s `thickness`.
+fn thickness_type(output: &SourceOutput) -> &DeclaredType {
+    &member_named(
+        &listed(output, &entry_definition("MySeal")).members,
+        "thickness",
+    )
+    .declared_type
+}
+
+/// The library's `Holder` specialised by the entry file's `MySeal`.
+fn lib_holder_of_user_seal() -> DefinitionName {
+    module_definition("lib", "Holder").with_type_arguments(vec![entry_definition("MySeal")])
+}
+
+const MAIN_TOP_READS_THROUGH_A_LIB_HOLDER: &str = "module main
+import lib
+structure def MySeal : Seal { param thickness : Real = 2.0 }
+structure def Top {
+    sub h : Holder<MySeal>
+    let deep = h.seal.thickness
+}
+";
+
+#[test]
+fn a_library_generic_reads_the_users_argument_not_a_private_namesake() {
+    let lib = "module lib
+pub trait Seal {}
+structure def MySeal : Seal { let thickness = 1 }
+pub structure def Holder<S: Seal> { param seal : S }
+";
+    let output = two_modules(lib, MAIN_TOP_READS_THROUGH_A_LIB_HOLDER);
+    let user = entry_definition("MySeal");
+    let libs = module_definition("lib", "MySeal");
+    let holder = lib_holder_of_user_seal();
+    let top = listed(&output, &entry_definition("Top"));
+    assert_eq!(
+        member_named(&top.members, "h").declared_type,
+        DeclaredType::Definition(holder.clone())
+    );
+    let uses = &listed(&output, &holder).uses;
+    assert!(
+        uses.contains(&user) && !uses.contains(&libs),
+        "the argument is the user's `MySeal`, not lib's private one: {uses:?}"
+    );
+
+    assert!(
+        coded(&output, DiagnosticCode::PrivateLetReadFromAnotherDefinition).is_empty(),
+        "`deep` reads the user's `param`, not lib's private `let`"
+    );
+    assert_no_error(&output);
+    assert_eq!(
+        steps_of_only_reference(top, "deep"),
+        through_seal_to_thickness(&["h"])
+    );
+    assert_eq!(
+        &member_named(&top.members, "deep").declared_type,
+        thickness_type(&output)
+    );
+}
+
+#[test]
+fn a_library_generic_specialised_by_a_user_type_reads_it_as_a_value() {
+    let lib = "module lib
+pub trait Seal {}
+pub structure def Holder<S: Seal> { param seal : S }
+";
+    let main = format!(
+        "{MAIN_TOP_READS_THROUGH_A_LIB_HOLDER}\
+         structure def Wrapper {{ sub g : Holder<MySeal> {{ let w = seal.thickness }} }}\n"
+    );
+    let output = two_modules(lib, &main);
+    let holder = lib_holder_of_user_seal();
+    let top = listed(&output, &entry_definition("Top"));
+    assert_eq!(
+        steps_of_only_reference(top, "deep"),
+        through_seal_to_thickness(&["h"]),
+        "`seal` is a value of the user's `MySeal`, not opaque"
+    );
+    let uses = &listed(&output, &holder).uses;
+    assert!(uses.contains(&entry_definition("MySeal")), "{uses:?}");
+
+    let thickness = thickness_type(&output);
+    assert_eq!(&member_named(&top.members, "deep").declared_type, thickness);
+    let wrapper = listed(&output, &entry_definition("Wrapper"));
+    assert_eq!(
+        &member_named(braces_of(&wrapper.members, "g"), "w").declared_type,
+        thickness,
+        "a braces scope over the specialisation types the argument too"
+    );
+    assert_no_error(&output);
+}
+
+#[test]
+fn a_name_a_library_generic_writes_stays_its_modules() {
+    let lib = "module lib
+pub trait Seal {}
+structure def MySeal : Seal { param thickness : Real = 1.0 }
+pub structure def Holder<S: Seal> {
+    param seal : S
+    param other : MySeal
+}
+";
+    let main = "module main
+import lib
+structure def MySeal : Seal { param thickness : Real = 2.0 }
+structure def Top { sub h : Holder<MySeal> }
+";
+    let output = two_modules(lib, main);
+    let user = entry_definition("MySeal");
+    let libs = module_definition("lib", "MySeal");
+    let uses = &listed(&output, &lib_holder_of_user_seal()).uses;
+    assert!(
+        uses.contains(&libs) && uses.contains(&user),
+        "`other` names lib's `MySeal` and `seal` the user's: {uses:?}"
+    );
+    let generic_uses = &listed(&output, &module_definition("lib", "Holder")).uses;
+    assert!(
+        generic_uses.contains(&libs) && !generic_uses.contains(&user),
+        "the generic's own entry names only what its text writes: {generic_uses:?}"
+    );
+    assert_no_error(&output);
+}
+
+#[test]
+fn a_library_generics_body_reads_its_argument_from_the_users_module() {
+    let lib = "module lib
+pub trait Seal { param thickness : Real }
+pub structure def Holder<S: Seal> {
+    param seal : S
+    let t = seal.thickness
+}
+";
+    let main = "module main
+import lib
+structure def MySeal : Seal { param thickness : Real = 2.0 }
+structure def Top { sub h = Holder<MySeal>(seal: MySeal()) }
+";
+    let output = two_modules(lib, main);
+    let holder = listed(&output, &lib_holder_of_user_seal());
+    assert_eq!(
+        steps_of_only_reference(holder, "t"),
+        through_seal_to_thickness(&[]),
+        "the specialisation's own unit reads `seal` as a value of the user's `MySeal`"
+    );
+    assert_eq!(
+        &member_named(&holder.members, "t").declared_type,
+        thickness_type(&output)
+    );
+    assert!(
+        holder.uses.contains(&entry_definition("MySeal")),
+        "{:?}",
+        holder.uses
+    );
+    assert_no_error(&output);
 }
 
 /// Reproduces defect `explore:20261201T132751:1`: a definition declared twice
