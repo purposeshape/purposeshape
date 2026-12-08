@@ -2968,4 +2968,41 @@ mod tests {
         let _taxonomy =
             [StateDisposition::Persist, StateDisposition::Clear, StateDisposition::Rebuild];
     }
+
+    #[test]
+    fn manifold_serves_exactly_the_capabilities_it_overrides() {
+        use reify_ir::KernelCapability;
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = ManifoldKernel::new();
+        assert_served_capabilities_match_source(&mut k, include_str!("kernel.rs"), "ManifoldKernel");
+        assert_eq!(
+            served_capabilities(&mut k),
+            std::collections::BTreeSet::from([
+                KernelCapability::TopologyExtraction,
+                KernelCapability::MeshIngest,
+                KernelCapability::OptionedExport,
+                KernelCapability::KernelAttributeHook,
+            ]),
+        );
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn extract_vertices_names_manifold_and_is_query_failed() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh fixture must be a valid manifold")
+            .id;
+        match kernel.extract_vertices(cube) {
+            Err(QueryError::QueryFailed(msg)) => assert!(
+                msg.contains("Manifold") && msg.contains("vertices"),
+                "the refusal must name Manifold and vertices: {msg}",
+            ),
+            other => panic!("expected Err(QueryFailed) naming Manifold, got {other:?}"),
+        }
+    }
 }
