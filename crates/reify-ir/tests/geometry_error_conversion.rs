@@ -146,6 +146,14 @@ fn kernel_faults() -> [KernelFault; 3] {
     ]
 }
 
+fn geometry_errors_with_their_kernel_faults() -> [(GeometryError, KernelFault); 3] {
+    [
+        (corrupt_handle(), corrupt_handle_fault()),
+        (contract_violation(), contract_violation_fault()),
+        (kernel_failure(), kernel_failure_fault()),
+    ]
+}
+
 #[test]
 fn geometry_error_from_kernel_fault_is_the_namesake_flat_variant() {
     fn is_corrupt_handle(e: &GeometryError) -> bool {
@@ -238,29 +246,12 @@ fn assert_corrupt_handle_display_names_the_handle_not_as_unknown(
 }
 
 #[test]
-fn query_error_from_corrupt_handle_keeps_the_class() {
-    match QueryError::from(corrupt_handle()) {
-        QueryError::CorruptHandle(id) => assert_eq!(id, GeometryHandleId(3)),
-        other => panic!("expected QueryError::CorruptHandle(3), got {other:?}"),
-    }
-}
-
-#[test]
-fn query_error_from_contract_violation_keeps_the_class() {
-    match QueryError::from(contract_violation()) {
-        QueryError::ContractViolation { detail } => assert_eq!(detail, SWEEP_DETAIL),
-        other => panic!("expected QueryError::ContractViolation, got {other:?}"),
-    }
-}
-
-#[test]
-fn query_error_from_kernel_failure_keeps_op_and_detail() {
-    match QueryError::from(kernel_failure()) {
-        QueryError::KernelFailure { op, detail } => {
-            assert_eq!(op, FFI_OP);
-            assert_eq!(detail, SWEEP_DETAIL);
+fn query_error_from_a_kernel_fault_is_kernel_with_the_same_fault() {
+    for (error, expected) in geometry_errors_with_their_kernel_faults() {
+        match QueryError::from(error) {
+            QueryError::Kernel(fault) => assert_eq!(fault, expected),
+            other => panic!("expected QueryError::Kernel(..), got {other:?}"),
         }
-        other => panic!("expected QueryError::KernelFailure, got {other:?}"),
     }
 }
 
@@ -285,29 +276,12 @@ fn query_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
 }
 
 #[test]
-fn export_error_from_corrupt_handle_keeps_the_class() {
-    match ExportError::from(corrupt_handle()) {
-        ExportError::CorruptHandle(id) => assert_eq!(id, GeometryHandleId(3)),
-        other => panic!("expected ExportError::CorruptHandle(3), got {other:?}"),
-    }
-}
-
-#[test]
-fn export_error_from_contract_violation_keeps_the_class() {
-    match ExportError::from(contract_violation()) {
-        ExportError::ContractViolation { detail } => assert_eq!(detail, SWEEP_DETAIL),
-        other => panic!("expected ExportError::ContractViolation, got {other:?}"),
-    }
-}
-
-#[test]
-fn export_error_from_kernel_failure_keeps_op_and_detail() {
-    match ExportError::from(kernel_failure()) {
-        ExportError::KernelFailure { op, detail } => {
-            assert_eq!(op, FFI_OP);
-            assert_eq!(detail, SWEEP_DETAIL);
+fn export_error_from_a_kernel_fault_is_kernel_with_the_same_fault() {
+    for (error, expected) in geometry_errors_with_their_kernel_faults() {
+        match ExportError::from(error) {
+            ExportError::Kernel(fault) => assert_eq!(fault, expected),
+            other => panic!("expected ExportError::Kernel(..), got {other:?}"),
         }
-        other => panic!("expected ExportError::KernelFailure, got {other:?}"),
     }
 }
 
@@ -332,29 +306,12 @@ fn export_error_corrupt_handle_display_names_the_handle_not_as_unknown() {
 }
 
 #[test]
-fn tess_error_from_corrupt_handle_keeps_the_class() {
-    match TessError::from(corrupt_handle()) {
-        TessError::CorruptHandle(id) => assert_eq!(id, GeometryHandleId(3)),
-        other => panic!("expected TessError::CorruptHandle(3), got {other:?}"),
-    }
-}
-
-#[test]
-fn tess_error_from_contract_violation_keeps_the_class() {
-    match TessError::from(contract_violation()) {
-        TessError::ContractViolation { detail } => assert_eq!(detail, SWEEP_DETAIL),
-        other => panic!("expected TessError::ContractViolation, got {other:?}"),
-    }
-}
-
-#[test]
-fn tess_error_from_kernel_failure_keeps_op_and_detail() {
-    match TessError::from(kernel_failure()) {
-        TessError::KernelFailure { op, detail } => {
-            assert_eq!(op, FFI_OP);
-            assert_eq!(detail, SWEEP_DETAIL);
+fn tess_error_from_a_kernel_fault_is_kernel_with_the_same_fault() {
+    for (error, expected) in geometry_errors_with_their_kernel_faults() {
+        match TessError::from(error) {
+            TessError::Kernel(fault) => assert_eq!(fault, expected),
+            other => panic!("expected TessError::Kernel(..), got {other:?}"),
         }
-        other => panic!("expected TessError::KernelFailure, got {other:?}"),
     }
 }
 
