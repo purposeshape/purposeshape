@@ -366,19 +366,20 @@ impl Executor {
         self.store.selected(keep)
     }
 
-    /// Drops each snapshot that is no longer live, with its index and the
-    /// work on it: the host holds it in no value and no live request is on
-    /// it (contract 4.4), and no node of the work live requests wait on
-    /// (`awaited_work`) is on it, since that work is not dropped (contract
-    /// 10) and a lookup may join a run on a snapshot the host has let go
-    /// of. That work is walked only when some index would otherwise be
-    /// dropped. A confirmation of a dropped snapshot's entries, paused, goes
-    /// with its index, so that it never outlives the index it confirms.
+    /// Drops each snapshot that is no longer live, with its index: the host
+    /// holds it in no value and no live request is on it (contract 4.4),
+    /// and no node of the work live requests wait on (`awaited_work`) is on
+    /// it, since that work is not dropped (contract 10) and a lookup may
+    /// join a run on a snapshot the host has let go of. That work is walked
+    /// only when some index would otherwise be dropped. A confirmation of a
+    /// dropped snapshot's entries, paused, goes with its index, so that it
+    /// never outlives the index it confirms.
     ///
     /// # Panics
     ///
-    /// If a node in progress is still on a dropped snapshot: work on a
-    /// snapshot keeps its index.
+    /// If a node in progress is still on a dropped snapshot: every place
+    /// where a node loses a waiter drops the work no live request waits on,
+    /// so work on a snapshot keeps its index.
     fn prune(&mut self) {
         let (requests, snapshots) = (&self.requests, &self.snapshots);
         snapshots.forget_unheld();
@@ -391,7 +392,6 @@ impl Executor {
         let awaited = self.awaited_work(Vec::new());
         let awaited_on: BTreeSet<_> = awaited.iter().map(|key| key.state.snapshot).collect();
         let unwanted: BTreeSet<_> = unused.difference(&awaited_on).copied().collect();
-        self.drop_work_on(&unwanted);
         let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
         if let Some(key) = self
             .nodes_in_progress()
@@ -400,24 +400,6 @@ impl Executor {
             index::lost(key.state);
         }
         self.confirming.forget(&dropped);
-    }
-
-    /// Drops every node in progress on one of `unwanted`, snapshots nobody
-    /// wants any more (contract 10), which no live request waits on: such
-    /// as a run on a snapshot the host has let go of, left by the lookup
-    /// that joined it to follow its request on its own snapshot, and what
-    /// that run waits on.
-    fn drop_work_on(&mut self, unwanted: &BTreeSet<SnapshotId>) {
-        let stranded: Vec<_> = self
-            .nodes_in_progress()
-            .filter(|key| unwanted.contains(&key.state.snapshot))
-            .copied()
-            .collect();
-        for key in stranded {
-            if let Some(task) = self.withdraw(key) {
-                task.abandon();
-            }
-        }
     }
 
     /// Tells the request the answer at `key`, which it demands, at once
@@ -608,8 +590,9 @@ impl Executor {
 
     /// Whether no live request wants `key`, nothing awaits it and no
     /// confirmation is working on it: a path its parent's answer released
-    /// after the reader that awaited it was dropped, or a reader whose last
-    /// waiter was a path it has just taken over by declaring it.
+    /// after the reader that awaited it was dropped, a reader whose last
+    /// waiter was a path it has just taken over by declaring it, or a run
+    /// whose last waiters were the lookups released at its request.
     fn unwanted(&self, key: NodeKey) -> bool {
         self.requests.wanting(&key).next().is_none()
             && !self.waits.is_awaited(key)
@@ -812,9 +795,7 @@ impl Executor {
         let took_over = self.resolving.remove(&key) || rechecking;
         if took_over {
             self.waits.forget(key);
-        }
-        if took_over && self.unwanted(reader) {
-            self.drop_unwanted_work();
+            self.drop_work_if_unwanted(reader);
         }
         if let Some(work) = self.work_out_declared_by_run(key, declared) {
             self.work(work);
@@ -862,10 +843,20 @@ impl Executor {
         if self.waits.awaits(key).any(|awaited| awaited == declarer) {
             self.waits.forget(key);
             self.queue(key);
-            if self.unwanted(declarer) {
-                self.drop_unwanted_work();
-            }
+            self.drop_work_if_unwanted(declarer);
         }
+    }
+
+    /// Drops the work no live request still waits on if the node at `key`,
+    /// which has just lost a waiter, is now among it (contract 10: a body
+    /// whose last waiter goes while it runs is dropped too); whether it
+    /// was.
+    fn drop_work_if_unwanted(&mut self, key: NodeKey) -> bool {
+        let unwanted = self.unwanted(key);
+        if unwanted {
+            self.drop_unwanted_work();
+        }
+        unwanted
     }
 
     /// The ancestors whose runs declared the way down to the path of the
@@ -1199,14 +1190,16 @@ impl Executor {
     /// Drops every node in progress that no live request still waits on,
     /// directly or through the wait relation (contract 10), in key order:
     /// once a request ends, a paths budget runs out, rings are broken, a
-    /// failure outside the inputs releases a wait, or a reader loses its
-    /// last waiter by declaring the child that waiter waited through. A
-    /// dropped body is abandoned, so a running section it started is told
-    /// through `cancelled`. Each run walks every node a live request waits
-    /// on, directly or through other waits, and every node in progress; the
-    /// last of those occasions comes once per reader dropped, so a demand
-    /// reached through d nested calls, each dropped as it declares the
-    /// next, costs on the order of d times the nodes in progress.
+    /// failure outside the inputs releases a wait, a reader loses its last
+    /// waiter by declaring the child that waiter waited through, or a run
+    /// loses its last waiter as the lookups joined to it are released at
+    /// its request. A dropped body is abandoned, so a running section it
+    /// started is told through `cancelled`. Each run walks every node a
+    /// live request waits on, directly or through other waits, and every
+    /// node in progress; the last two of those occasions come once per
+    /// reader dropped, so a demand reached through d nested calls, each
+    /// dropped as it declares the next, costs on the order of d times the
+    /// nodes in progress.
     fn drop_unwanted_work(&mut self) {
         self.drop_work_beside(Vec::new());
     }
@@ -1340,7 +1333,11 @@ impl Executor {
                 let wanted: Arc<[Wanted]> = wanted.into();
                 let (at, asked) = (task.filed_at(), Arc::clone(&wanted));
                 let joiners = self.in_progress.asks(key, at, asked);
+                let released = !joiners.is_empty();
                 self.release_joined(joiners);
+                if released && self.drop_work_if_unwanted(key) {
+                    return;
+                }
                 let task = self
                     .tasks
                     .get(&key)

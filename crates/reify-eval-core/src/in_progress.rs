@@ -11,7 +11,9 @@
 //! one. Before that request is made nothing says whether the run reads
 //! what the lookup reads next, so a lookup never waits on a run past it:
 //! two nodes whose contents differ are not served one after the other. It
-//! never takes the run's result on trust (PRD 12.1, rule 1).
+//! never takes the run's result on trust (PRD 12.1, rule 1). A lookup
+//! released at a run's request no longer waits on it, so a run left with
+//! no other waiter is dropped there (contract 10).
 //!
 //! A run started where its lookup missed stands from its start at the key
 //! the lookup missed at, though it begins at its recipe's: it is the same
