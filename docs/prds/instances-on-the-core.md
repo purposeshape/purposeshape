@@ -1284,7 +1284,7 @@ The project's invariants (`docs/legibility/design-invariants.md`), walked agains
 - **Whether an objective written in a definition reaches an unknown owned by another instance** (contract Example 11, forms (3) and (4): `Plate(t: auto)` and its constraint). Owner: task 10610.
 - **Whether the grammar takes `purpose Name(args)` without a conflict.** Settled by generating it, in leaf γ₁.
 - **How wide the public surface of `reify-compiler` has to be** for the second output to live outside it. Settled by leaf γ₃; the fallback is in decision D11.
-- **Cost.** Nothing in this area has been measured: no time, no memory, no count of index entries. Leaf υ's report is the first measurement. Measured by υ (#10664): docs/notes/instances-cost-report.md.
+- **Cost.** Counts are measured by υ (#10664), in `docs/notes/instances-cost-report.md`: body runs by kind, paths resolved, store lookups, index entries touched and stored results by kind, for N = 1, 100, 1,000 and 10,000 instances. Time and memory are not measured.
 - **Every observed behaviour of today's engine** came from a binary built on 2026-11-23, behind main.
 - **What the switch deletes that this PRD duplicates.** Any piece of `compile_entity` that a leaf copies is listed here by that leaf, with task 10551 as the owner of its removal.
   *δ₁ copied:* the always-Indeterminate `ConstraintChecker` the second output passes to the program compile (`IndeterminateChecker` in `crates/reify-eval-source/src/program_modules.rs`) is a copy of `compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker`, which reify-compiler keeps `pub(crate)`.

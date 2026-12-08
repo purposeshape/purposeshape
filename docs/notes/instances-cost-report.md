@@ -22,12 +22,15 @@ REIFY_INSTANCES_COST_SIZES=100,1000,10000 cargo test --release -p reify-eval-ins
 The rows are printed by the two tests in
 `crates/reify-eval-instances/tests/instance_cost/sharing.rs`. With the
 variable unset, the same tests run in the merge gate at N = 100 against
-N = 1, and assert what the gate claims below. Run it in release and on one
-thread: `--test-threads=1` keeps each test's rows together. The run these
-rows come from took 19 min 57 s of wall clock, with a largest resident set
-of 697 MB, on a host whose load average was about 120. That is guidance for
-running it again, not a measurement: time and memory are outside this
-report.
+N = 1, and assert what the first finding below says they assert. The
+tables below are the printed rows reformatted: a table per model in place
+of the model column, and thousands separators in the count columns. The
+per-added-instance tables are derived from them by hand. Run it in
+release and on one thread: `--test-threads=1` keeps each test's rows
+together. The run these rows come from took 19 min 57 s of wall clock,
+with a largest resident set of 697 MB, on a host whose load average was
+about 120. That is guidance for running it again, not a measurement:
+time and memory are outside this report.
 
 Each measurement loads its model on a host of its own, through the public
 `Host` of `reify-eval-instances`, so every count starts at zero.
@@ -172,17 +175,25 @@ Per added instance, (X(N) − X(1)) / (N − 1):
   summary, constraint and arguments-verdict kinds stay at their N = 1
   runs. Cells grow by exactly one per added value: each reader `a{i}`
   reads a different member, so each is a computation of its own. The
-  gate asserts this at N = 100 against N = 1.
+  gate asserts part of this, one after another at N = 100 against N = 1:
+  for identical subs and for a collection, every kind's body runs
+  (`n_identical_instances_asked_one_after_another_cost_the_body_runs_of_one`);
+  for made values, the body runs and the stored results of the instance,
+  as-value and made-list kinds
+  (`equal_values_made_at_n_sites_are_one_stored_result`). It also asserts
+  that each path asked before the root's answers a summary or a value.
+  The rest of this finding is read off the rows, not asserted.
 - **Together, body runs grow linearly with N.** Per added instance: 5 for
   identical subs and for a collection (an instance, its summary, its
   constraint and two cells), and 10 for made values. The stored results
-  do not grow: at every N they equal the one-after-another census, so the
-  repeated runs add no stored result. The summary reads its N children
-  in one batch, and the core does not yet join a run in flight: contract
-  section 10's "the same computation is not run twice at once", owned by
-  core ζ (#10570) and escalated as esc-10664-1. These rows go stale when
-  #10570 lands. The gate asserts only that the root's summary is the
-  same answer in both shapes.
+  do not grow beyond the one-after-another census: at every N they equal
+  it, so the repeated runs add no stored result. For made values that
+  census itself grows, by one cell per reader. The summary reads its N
+  children in one batch, and the core does not yet join a run in
+  flight: contract section 10's "the same computation is not run twice
+  at once", owned by core ζ (#10570) and escalated as esc-10664-1. These
+  rows go stale when #10570 lands. The gate asserts only that the root's
+  summary is the same answer in both shapes.
 - **Per-path bookkeeping grows by a constant per instance, at every N.**
   Paths resolved and index entries touched grow by exactly 9 per sub or
   element and by 17 per made value with its reader, in both shapes; the
@@ -213,6 +224,12 @@ Per added instance, (X(N) − X(1)) / (N − 1):
 - Every counter of `Counters` is reported: body runs by kind, sections,
   paths resolved, store lookups, index entries touched and answers
   re-derived.
+- Index entries touched is the core's count of touches of an index
+  entry, not a count of entries. These models are evaluated in one
+  snapshot with no edit, so nothing is inherited: no entry is confirmed,
+  or removed before it is confirmed. In every row it equals paths
+  resolved, so each touch here is one answer filed in an index, one per
+  path. That is the count of index entries design 15.2 asks for.
 - Stored results are not a counter. They are counted by walking the store
   with `Core::selected_store`, keeping none, through the host's
   `Host::stored_results`. They are a census of the store when read, not a
