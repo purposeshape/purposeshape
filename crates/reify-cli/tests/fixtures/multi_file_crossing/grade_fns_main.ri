@@ -1,0 +1,16 @@
+module grade_fns_main
+
+import grade_fns
+
+structure def Pad : Graded {
+    param thickness : Length = 2mm
+}
+
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Graded::grade)()
+    let w = match pad.(Graded::pick)() {
+        Soft => 1.0,
+        Hard => 2.0
+    }
+}

@@ -7,7 +7,9 @@
 //! declare `pub` C-style, data-carrying and generic enums; `hidden.ri` and
 //! `hidden_payload.ri` keep a C-style and a data-carrying enum non-pub behind a
 //! `pub structure def` that uses it; `timeunits.ri`, `aliases.ri` and
-//! `seals.ri` declare a `pub` unit, alias and trait.
+//! `seals.ri` declare a `pub` unit, alias and trait. `grade_fns.ri` and
+//! `grade_members.ri` keep an enum non-pub behind a `pub trait` whose default
+//! code uses it (esc-5525-9).
 
 use crate::common;
 
@@ -155,4 +157,37 @@ fn a_pub_trait_is_conformed_to_typed_with_and_bound_at_the_importer() {
 #[test]
 fn an_imported_traits_required_member_is_enforced() {
     Run::new("check", "trait_unmet_main.ri", 1).stderr_has("missing required member 'thickness'");
+}
+
+#[test]
+fn an_imported_traits_default_fns_name_their_own_modules_non_pub_enum() {
+    Run::new("check", "grade_fns_main.ri", 0);
+    Run::new("eval", "grade_fns_main.ri", 0)
+        .stdout_has("Entry.v = 2")
+        .stdout_has("Entry.w = 2");
+}
+
+#[test]
+fn an_imported_traits_default_members_name_their_own_modules_non_pub_enum() {
+    Run::new("check", "grade_members_main.ri", 0).stdout_has("OK Pad#constraint[0]");
+    Run::new("eval", "grade_members_main.ri", 0)
+        .stdout_has("Entry.c = 2")
+        .stdout_has("Entry.r = 10");
+}
+
+#[test]
+fn a_local_traits_default_cannot_name_an_imports_non_pub_enum() {
+    Run::new("check", "local_trait_main.ri", 1).stderr_has("unresolved name: Pick");
+}
+
+#[test]
+fn an_imported_traits_default_cannot_name_a_third_modules_non_pub_enum() {
+    Run::new("check", "chooser_main.ri", 1).stderr_has("unresolved name: Pick");
+}
+
+#[test]
+fn an_override_cannot_name_an_imports_non_pub_enum() {
+    Run::new("check", "grade_override_main.ri", 1)
+        .stderr_has("unresolved name: Pick")
+        .stderr_lacks("Grade");
 }
