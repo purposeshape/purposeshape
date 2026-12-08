@@ -312,6 +312,11 @@ assert "b10: branch-scope plan capture is complete (structural markers present)"
     plan_capture_complete "$BR_PLAN_OUT"
 assert "b10: gui/src-tauri branch-scope plan STILL emits the gui-feature test pass" \
     bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -E "cargo (test|nextest run)" | grep -F -- "-p reify-gui" | grep -qF -- "--features gui"'
+# The sandbox carries scripts/verify-pipeline-infra-tests.txt, whose row
+# gui/src-tauri/src/engine.rs -> test_compute_trampoline_registration_wired.sh
+# makes this branch plan select that member as a selective-infra leaf.
+assert "b10: the sandbox carries the infra map, so the gui/src-tauri/src/engine.rs branch plan selects its mapped selective-infra leaf (test_compute_trampoline_registration_wired.sh)" \
+    bash -c 'printf "%s\n" "$BR_PLAN_OUT" | grep -qF -- "for _vt in tests/infra/test_compute_trampoline_registration_wired.sh;"'
 
 # -- (b11): NARROWED on the affected-crate axis --------------------------------
 # b10 above exercises the NARROW_ACTIVE=0 path only (the workspace-less fixture
