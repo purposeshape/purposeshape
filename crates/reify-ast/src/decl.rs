@@ -1233,7 +1233,6 @@ impl MemberDecl {
     ///
     /// The member's own expressions are the complement:
     /// [`MemberDecl::for_each_direct_expr`].
-    // G-allow: consumers ψ₂ #9324 (reify-lsp references) and #7860 (reify-compiler lints) — see compiler-declaration-passes.md D12 R5
     pub fn child_scopes(&self) -> impl Iterator<Item = &[MemberDecl]> {
         self.child_scopes_in(MemberRecursionSet::EVERY_CHILD_SCOPE)
     }
