@@ -31,6 +31,7 @@ thin wrapper tests/infra/test_verify_plan_model.sh.
 """
 
 import dataclasses
+import json
 import shlex
 import shutil
 import subprocess
@@ -64,7 +65,7 @@ from reify_verify import (  # noqa: E402
     testregion,
 )
 from reify_verify.bashcall import BashCallError, SourcedFile  # noqa: E402
-from reify_verify.invocation import Action  # noqa: E402
+from reify_verify.invocation import Action, Scope  # noqa: E402
 from reify_verify.nextest import (  # noqa: E402
     ConfigOrigin,
     ConfirmPaths,
@@ -89,14 +90,17 @@ from reify_verify.plan import (  # noqa: E402
     NodeProject,
     Packages,
     Phase,
+    Plan,
+    PlanHeader,
     Refused,
     Script,
+    SemaphoreRelease,
     SlotFdClosed,
     Step,
     StepKind,
     Workspace,
 )
-from reify_verify.policy import HeavyPartition, Profile, Role  # noqa: E402
+from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
 
 LINT_ALL_INFRA = ["lint", "--scope", "all", "--include-infra", "--print-plan"]
 GUI_CRATE = Packages((narrowing.GUI_CRATE,))
@@ -809,6 +813,59 @@ class TestPassInvariants(unittest.TestCase):
                 self.assertEqual(len(gui), int(policy.ROLE_TABLE[role].gui_feature_test_pass))
                 for step in gui:
                     self.assertNotIn(CONFIRM_RECORDER, render.render_step(step))
+
+
+class TestDeferredFailure(unittest.TestCase):
+    """Only a CARGO step defers its failure, and a test pass does exactly when its runner runs --no-fail-fast;
+    the text plan notes that exception to stop-on-first-failure above each deferring step, and its JSON
+    step record carries the fact."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
+
+    def plan(self, steps) -> Plan:
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, True, Role.OFFLINE)
+        return Plan(
+            retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
+            narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
+        )
+
+    def test_only_a_cargo_step_defers_its_failure(self):
+        for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
+            with self.subTest(kind=kind.value):
+                with self.assertRaises(ValueError) as raised:
+                    Step(kind, Phase.OTHER, command, None, None, defers_failure=True)
+                message = str(raised.exception)
+                self.assertIn("Step", message)
+                self.assertIn(kind.value, message)
+
+    def test_a_pass_defers_exactly_when_its_runner_runs_no_fail_fast(self):
+        spec = PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m")
+        self.assertTrue(nextest.emit_pass(spec, recording_runner()).defers_failure)
+        fail_fast = recording_runner(confirm=None, no_fail_fast=False)
+        self.assertFalse(nextest.emit_pass(spec, fail_fast).defers_failure)
+
+    def test_the_plan_notes_each_deferring_step(self):
+        deferring = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()
+        )
+        plain = nextest.emit_pass(
+            PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"),
+            recording_runner(confirm=None, no_fail_fast=False),
+        )
+        plan = self.plan((deferring, plain))
+        lines = render.render_text(plan)
+        self.assertEqual(lines.count(render.DEFERRED_FAILURE_NOTE), 1)
+        self.assertEqual(lines[lines.index(render.render_step(deferring)) - 1], render.DEFERRED_FAILURE_NOTE)
+        self.assertNotEqual(lines[lines.index(render.render_step(plain)) - 1], render.DEFERRED_FAILURE_NOTE)
+        steps = [
+            record for record in map(json.loads, render.render_json(plan)) if record["record"] == "step"
+        ]
+        self.assertEqual([step["defers_failure"] for step in steps], [True, False])
+        self.assertEqual(
+            [step["render"] for step in steps], [render.render_step(deferring), render.render_step(plain)]
+        )
 
 
 class TestRunnerArm(unittest.TestCase):

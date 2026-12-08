@@ -27,6 +27,8 @@ holds a lock's one test-run slot from outside, for contention.
 
 confirm_state is the setup of a --confirm-failed run: a recorded debug
 manifest and its sidecar, and a nextest stub reporting two failures.
+nextest_reports_red_in reports those two failures in one profile's pass
+alone, and an all-pass report in the other's.
 
 Every outcome is normalised: pids, the side's scratch root, generated temp
 names, timestamps and the seconds a slot acquire waited are replaced by
@@ -757,6 +759,44 @@ def nextest_reports_two_failures(inputs: Path) -> dict[str, str]:
         + "exit 100\n",
     )
     return {cargo_knob("nextest", "EXEC"): str(stub)}
+
+
+ALL_PASS_JUNIT = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<testsuites name="nextest-run" tests="1" failures="0" errors="0" '
+    'uuid="00000000-0000-0000-0000-000000000002" timestamp="2026-09-18T06:40:07.301+01:00" time="0.010">\n'
+    '    <testsuite name="junitprobe" tests="1" disabled="0" errors="0" failures="0">\n'
+    f'        <testcase name="{NOW_PASSES}" classname="junitprobe" '
+    'timestamp="2026-09-18T06:40:07.302+01:00" time="0.010">\n'
+    "        </testcase>\n"
+    "    </testsuite>\n</testsuites>\n"
+)
+
+
+def nextest_reports_red_in(profile: str) -> Setup:
+    """A setup making the farm's `cargo nextest run` plant TWO_FAILURES_JUNIT at
+    REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the debug pass being the one
+    without --release, and plant ALL_PASS_JUNIT and exit 0 in the other profile's."""
+    if profile not in PROFILES:
+        raise ValueError(f"nextest_reports_red_in: profile {profile!r} is not one of {PROFILES}")
+
+    def setup(inputs: Path) -> dict[str, str]:
+        red, green = inputs / "two-failures.xml", inputs / "all-pass.xml"
+        red.write_text(TWO_FAILURES_JUNIT, encoding="utf-8")
+        green.write_text(ALL_PASS_JUNIT, encoding="utf-8")
+        stub = inputs / "nextest-run"
+        write_stub(
+            stub,
+            'case " $* " in *" --release "*) _profile=release ;; *) _profile=debug ;; esac\n'
+            f'if [ "$_profile" = {profile} ]; then _report={shlex.quote(str(red))}; _rc=100\n'
+            f"else _report={shlex.quote(str(green))}; _rc=0; fi\n"
+            'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            'cp "$_report" "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
+            'exit "$_rc"\n',
+        )
+        return {cargo_knob("nextest", "EXEC"): str(stub)}
+
+    return setup
 
 
 def head_tree(clone: Clone | None = None) -> str:
