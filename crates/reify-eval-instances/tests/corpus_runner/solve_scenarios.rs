@@ -260,3 +260,45 @@ fn scenario_s3() {
         ],
     );
 }
+
+/// Scenario S2: a trial's substitution at an unknown's cell reaches
+/// everything at and below its owner that reads it, the instances the
+/// owner's cells made included, while the state around the owner sees
+/// only the decided value.
+///
+/// With x the unknown: Asm's own bound is x <= 30 mm; the sub `p` needs
+/// x >= 15 mm; the Plate `d` makes needs 40 mm - x >= 15 mm, so x <= 25 mm;
+/// and Asm's constraint on `d` needs x <= 35 mm. So 10 mm is rejected only
+/// by `p`, below the owner; 28 mm only by the instance `d` made, which the
+/// constraint on `d` reads; 40 mm by Asm's own bound; and 20 mm is taken.
+#[test]
+fn scenario_s2() {
+    const SOURCE: &str = "structure def Plate { param t : Length   constraint t >= 15mm }\n\
+                          structure def Asm { pub let x : Length = auto   constraint x <= 30mm   \
+                          sub p : Plate { t = x }   let d = Plate(t: 40mm - x)   constraint d.t \
+                          >= 5mm }\nstructure def Outer { sub asm : Asm   let seen = self.asm.x \
+                          }\n";
+    let solving = candidates(&[("Outer.asm.x", &[mm(10.0), mm(28.0), mm(40.0), mm(20.0)])]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Outer",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Outer.asm.x", HostAnswer::Value(mm(20.0))),
+            ("Outer.seen", HostAnswer::Value(mm(20.0))),
+            ("Outer.asm.p/constraint[0]", satisfied()),
+            ("Outer.asm/constraint[0]", satisfied()),
+            ("Outer.asm/constraint[1]", satisfied()),
+        ],
+    );
+    for asked in [&["Outer/summary"][..], &["Outer.seen", "Outer/summary"][..]] {
+        let answers = answers(SOURCE, "Outer", &solving_kinds(), Some(&solving), asked);
+        assert_eq!(
+            summary_totals(answers.last().expect("the summary is asked")),
+            Totals::default(),
+            "asked {asked:?}"
+        );
+    }
+}
