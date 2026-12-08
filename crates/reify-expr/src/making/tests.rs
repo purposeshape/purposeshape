@@ -23,6 +23,8 @@ structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
+fn dbl(t : Length) -> Length { t * 2 }
+fn sum3(a : Length, b : Length) -> Plate { Plate(t: a + b + a) }
 structure def Probe {
     param x : Length
     param p : Length
@@ -40,6 +42,10 @@ structure def Probe {
     let wrapped_through_let = mk_let(x)
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
+    let through_a_function = Plate(t: dbl(x) + p)
+    let repeated_direct = Plate(t: x + p + x)
+    let repeated_through_parameters = sum3(x, p)
+    let siblings = Holder(ts: [x], o: some(p))
     let over_list = exists e in [1, 2]: Plate(t: e * 1mm).t >= 0mm
     let applied = generate(2, |k| Plate(t: k * 1mm))
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
@@ -369,6 +375,52 @@ fn the_literal_undef_is_a_literal_origin_and_inside_a_larger_expression_is_not()
         .map(|a| a.arguments[0].origin.clone())
         .collect();
     assert_eq!(origins, vec![ArgumentOrigin::Literal, computed(&[], false)]);
+}
+
+// ── (5b) the reads behind an argument ───────────────────────────────────────
+
+/// The origins of the arguments of the one make `member` asks, with `x` and
+/// `p` here.
+fn origins_of(compiled: &Compiled, member: &str) -> Vec<ArgumentOrigin> {
+    let reader = StubReader::new().with("x", mm(1.0)).with("p", mm(2.0));
+    pending_eval(compiled, member, &reader);
+    let asked = reader.asked();
+    assert_eq!(asked.len(), 1, "{member} asked {asked:?}");
+    asked[0]
+        .arguments
+        .iter()
+        .map(|a| a.origin.clone())
+        .collect()
+}
+
+#[test]
+fn a_function_called_in_an_argument_brings_the_reads_behind_its_parameter() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_a_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+#[test]
+fn a_read_repeated_in_an_argument_is_kept_once_in_the_order_first_read() {
+    let compiled = compiled();
+    for member in ["repeated_direct", "repeated_through_parameters"] {
+        assert_eq!(
+            origins_of(&compiled, member),
+            vec![computed(&["x", "p"], false)],
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_keeps_none_of_the_reads_behind_an_earlier_sibling() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "siblings"),
+        vec![computed(&["x"], false), computed(&["p"], false)]
+    );
 }
 
 // ── (6) iterations ──────────────────────────────────────────────────────────
