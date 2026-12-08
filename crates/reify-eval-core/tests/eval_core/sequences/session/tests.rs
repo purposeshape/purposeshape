@@ -72,6 +72,108 @@ fn answers_on_an_edited_snapshot_and_on_the_one_it_came_from_are_checked() {
     assert_eq!(reach.order_compared(), reach.answered(), "{reach:?}");
 }
 
+/// Model A of the catalogue (leaf ξ₂): root scope "r" with x = g + 1, a
+/// cell over the input g and the constant 1, and y = x * 2, a cell of two
+/// terms of x; nothing reads the input u.
+fn model_a() -> Inputs {
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (
+            named("r.m"),
+            members([
+                (step("x"), cell([input("g"), constant(int(1))])),
+                (
+                    step("y"),
+                    cell([declarer([step("x")]), declarer([step("x")])]),
+                ),
+            ]),
+        ),
+        (named("g"), int(1)),
+        (named("u"), int(0)),
+    ])
+}
+
+fn evaluate_on(on: usize, paths: Vec<ModelPath>, then: Then) -> HostEvent {
+    HostEvent::Evaluate {
+        on,
+        paths,
+        budget: None,
+        then,
+    }
+}
+
+fn set(from: usize, name: &str, value: i64) -> HostEvent {
+    HostEvent::Edit {
+        from,
+        changes: vec![(named(name), Some(int(value)))],
+    }
+}
+
+#[test]
+fn a_path_dropped_from_a_live_demand_and_edited_is_answered_afresh_and_checked() {
+    let case = Case {
+        inputs: model_a(),
+        events: vec![
+            evaluate_on(0, vec![r(&["x"]), r(&["y"])], Then::Leave),
+            HostEvent::Replace {
+                of: 0,
+                paths: vec![r(&["x"])],
+            },
+            set(0, "g", 5),
+            evaluate_on(1, vec![r(&["x"])], Then::Leave),
+            evaluate_on(1, vec![r(&["y"])], Then::Leave),
+            set(1, "u", 2),
+            evaluate_on(2, vec![r(&["y"])], Then::End),
+        ],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(reach.checked_on(1) > 0, "{reach:?}");
+    assert!(reach.checked_on(2) > 0, "{reach:?}");
+}
+
+/// Model A: a request for x left live, whose demand `replace` then
+/// replaces, as the Evaluate at event 0 ending as `then`.
+fn replaced_after(then: Then, replace: Vec<ModelPath>) -> Case {
+    Case {
+        inputs: model_a(),
+        events: vec![
+            evaluate_on(0, vec![r(&["x"])], then),
+            HostEvent::Replace {
+                of: 0,
+                paths: replace,
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_path_added_to_a_live_request_s_demand_is_told_and_checked() {
+    let unreplaced = Case {
+        inputs: model_a(),
+        events: vec![evaluate_on(0, vec![r(&["x"])], Then::Leave)],
+    };
+    let before = check(&unreplaced, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let case = replaced_after(Then::Leave, vec![r(&["x"]), r(&["y"])]);
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(
+        reach.answered(),
+        before.answered() + 1,
+        "y is told after the Replace and checked: {reach:?}"
+    );
+}
+
+#[test]
+fn replacing_the_demand_of_a_request_its_event_ended_does_nothing() {
+    let unreplaced = Case {
+        inputs: model_a(),
+        events: vec![evaluate_on(0, vec![r(&["x"])], Then::End)],
+    };
+    let before = check(&unreplaced, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let case = replaced_after(Then::End, vec![r(&["y"])]);
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(reach.answered(), before.answered(), "{reach:?}");
+}
+
 fn driven_then_edited(then: Then) -> Case {
     Case {
         inputs: design(),

@@ -395,7 +395,7 @@ mod tests {
     use super::super::generator::{GATE_SEEDS, gate_case, gate_cases};
     use super::super::reference::{Reference, first_invalid};
     use super::super::shrink::shrink;
-    use super::{candidates, size};
+    use super::{candidates, size, without_event};
 
     #[test]
     fn dropping_an_edit_moves_later_events_onto_the_snapshot_it_came_from() {
@@ -426,6 +426,97 @@ mod tests {
         };
         assert!(candidates(&case).contains(&without_second_edit));
         assert!(without_second_edit.names_made_snapshots());
+    }
+
+    fn left(on: usize, paths: &[&str]) -> HostEvent {
+        HostEvent::Evaluate {
+            on,
+            paths: paths.iter().map(|name| path(name, [])).collect(),
+            budget: None,
+            then: Then::Leave,
+        }
+    }
+
+    fn replace(of: usize, paths: &[&str]) -> HostEvent {
+        HostEvent::Replace {
+            of,
+            paths: paths.iter().map(|name| path(name, [])).collect(),
+        }
+    }
+
+    fn edit_x(from: usize) -> HostEvent {
+        HostEvent::Edit {
+            from,
+            changes: vec![(named("x"), Some(int(1)))],
+        }
+    }
+
+    fn of_events(events: Vec<HostEvent>) -> Case {
+        Case {
+            inputs: Inputs::new(),
+            events,
+        }
+    }
+
+    #[test]
+    fn dropping_the_request_a_replace_names_drops_the_replace() {
+        let case = of_events(vec![
+            left(0, &["c"]),
+            edit_x(0),
+            replace(0, &["c", "d"]),
+            left(1, &["c"]),
+        ]);
+        let without_request = of_events(vec![edit_x(0), left(1, &["c"])]);
+        assert_eq!(without_event(&case, 0), without_request);
+    }
+
+    #[test]
+    fn dropping_an_earlier_event_moves_a_later_replace_down_one() {
+        let case = of_events(vec![
+            edit_x(0),
+            left(1, &["c"]),
+            left(0, &["d"]),
+            replace(2, &["c"]),
+            replace(1, &["d"]),
+        ]);
+        let without_edit = of_events(vec![
+            left(0, &["c"]),
+            left(0, &["d"]),
+            replace(1, &["c"]),
+            replace(0, &["d"]),
+        ]);
+        assert_eq!(without_event(&case, 0), without_edit);
+    }
+
+    #[test]
+    fn every_candidate_of_a_case_holding_a_replace_is_smaller_and_names_what_it_made() {
+        let case = of_events(vec![
+            left(0, &["c", "d"]),
+            edit_x(0),
+            HostEvent::Drive {
+                on: 1,
+                paths: vec![path("c", [])],
+                turns: 1,
+                then: Then::Leave,
+            },
+            replace(0, &["d", "e"]),
+            replace(2, &["c", "e"]),
+        ]);
+        for candidate in candidates(&case) {
+            assert!(size(&candidate) < size(&case), "{candidate:?}");
+            assert!(candidate.names_made_snapshots(), "{candidate:?}");
+            assert!(candidate.names_opened_requests(), "{candidate:?}");
+        }
+    }
+
+    #[test]
+    fn dropping_one_of_a_replace_s_paths_is_a_candidate() {
+        let case = of_events(vec![left(0, &["c"]), replace(0, &["d", "e"])]);
+        let smaller = candidates(&case);
+        for kept in ["d", "e"] {
+            let fewer = of_events(vec![left(0, &["c"]), replace(0, &[kept])]);
+            assert!(smaller.contains(&fewer), "{kept}: {smaller:?}");
+        }
     }
 
     #[test]

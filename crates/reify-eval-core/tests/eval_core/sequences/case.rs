@@ -127,6 +127,13 @@ mod tests {
         }
     }
 
+    fn replace(of: usize) -> HostEvent {
+        HostEvent::Replace {
+            of,
+            paths: vec![path("d", [])],
+        }
+    }
+
     #[test]
     fn events_on_snapshots_made_before_them_name_made_snapshots() {
         let events = vec![
@@ -161,5 +168,34 @@ mod tests {
         let snapshots = started.snapshots();
         let seen: Vec<_> = snapshots.iter().map(x).collect();
         assert_eq!(seen, [Some(int(1)), Some(int(2)), None, Some(int(3))]);
+    }
+
+    #[test]
+    fn a_replace_naming_an_earlier_evaluate_or_drive_names_an_opened_request() {
+        assert!(case(vec![evaluate(0), replace(0)]).names_opened_requests());
+        let events = vec![
+            drive(0),
+            edit(0, Some(1)),
+            evaluate(1),
+            replace(0),
+            replace(2),
+        ];
+        assert!(case(events).names_opened_requests());
+    }
+
+    #[test]
+    fn a_replace_naming_a_later_event_itself_an_edit_or_a_replace_names_none() {
+        assert!(!case(vec![replace(1), evaluate(0)]).names_opened_requests());
+        assert!(!case(vec![replace(0)]).names_opened_requests());
+        assert!(!case(vec![edit(0, Some(1)), replace(0)]).names_opened_requests());
+        assert!(!case(vec![evaluate(0), replace(0), replace(1)]).names_opened_requests());
+    }
+
+    #[test]
+    fn a_replace_names_no_snapshot_and_demands_its_paths() {
+        let replaced = case(vec![evaluate(0), replace(0), edit(0, None), drive(1)]);
+        assert!(replaced.names_made_snapshots());
+        let demanded: Vec<_> = replaced.demanded().cloned().collect();
+        assert_eq!(demanded, [path("c", []), path("d", []), path("c", [])]);
     }
 }

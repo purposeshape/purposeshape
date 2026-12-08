@@ -495,6 +495,10 @@ mod tests {
                     turns: 2,
                     then: Then::End,
                 },
+                HostEvent::Replace {
+                    of: 1,
+                    paths: vec![path("g", []), path("r", [step("m1")])],
+                },
             ],
         }
     }
@@ -527,6 +531,7 @@ fn printed_case() {
             HostEvent::Edit { from: 0, changes: vec![(named("i"), Some(int(4))), (named("f"), None)] },
             HostEvent::Evaluate { on: 1, paths: vec![path("r", [step("m0")]), path("g", []), path("k", [call_step(&[1, 7], Some(0))]), path("k", [call_step(&[2], None)])], budget: Some(5), then: Then::Leave },
             HostEvent::Drive { on: 0, paths: vec![path("r", [step("m1"), index(3)]), path("r", [reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Index(0))])], turns: 2, then: Then::End },
+            HostEvent::Replace { of: 1, paths: vec![path("g", []), path("r", [step("m1")])] },
         ],
     };
 "##;
