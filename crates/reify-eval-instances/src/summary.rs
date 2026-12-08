@@ -21,11 +21,13 @@
 //! rule B): the list `made` of each constraint, forall block, other member
 //! and cell that is no member that answered, and the summary of each
 //! instance on those lists, merged below its maker's step and its own,
-//! group for group, or that instance failed, in the members group. A
-//! maker that failed, or whose presence is undetermined, is counted where
-//! it already is, and its list is skipped. Only the instance a node
-//! belongs to reads that node's list, so each made instance is counted
-//! once.
+//! group for group, or that instance counted once, failed or undetermined,
+//! in the members group. A node that failed, or whose presence is
+//! undetermined, is counted where it already is, and its list is not read.
+//! Two reads are invariants, and a breach panics: an answered node's list
+//! is declared, or absent where it made nothing, and every listed instance
+//! has a summary. Only the instance a node belongs to reads that node's
+//! list, so each made instance is counted once.
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref, Step};
 
@@ -191,15 +193,22 @@ async fn count_others(cx: &Cx, others: &[Step], cells: &[Step], members: &mut Gr
 /// summary of each instance listed in another, merged below its maker's
 /// step and its own; one that failed, or whose presence is undetermined,
 /// is counted once, in the members group.
+///
+/// # Panics
+///
+/// If a maker's list failed or is of undetermined presence, or a listed
+/// instance's summary is absent (see [`made_by`] and [`counted_at_maker`]):
+/// each is an earlier stage's fault.
 async fn count_made(cx: &Cx, makers: &[Step], summary: &mut SummaryResult) {
     let lists =
         core_seam::read_each::<MadeList>(cx, &of_instance(makers, &[step_map::made_list()])).await;
     let made: Vec<(&Step, Step)> = makers
         .iter()
         .zip(lists)
-        .flat_map(|(maker, list)| match list {
-            Read::Value(list) => list.0.iter().map(|step| (maker, step.clone())).collect(),
-            Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Vec::new(),
+        .flat_map(|(maker, list)| {
+            made_by(maker, list)
+                .into_iter()
+                .map(move |step| (maker, step))
         })
         .collect();
     if made.is_empty() {
@@ -216,15 +225,53 @@ async fn count_made(cx: &Cx, makers: &[Step], summary: &mut SummaryResult) {
         .collect();
     let read = core_seam::read_each::<SummaryResult>(cx, &at).await;
     for ((maker, step), read) in made.into_iter().zip(read) {
-        let mut at_maker = SummaryResult::default();
-        match read {
-            Read::Value(child) => at_maker.with_child(&step, &child),
-            Read::PresenceUndetermined(class) => {
-                at_maker.members.undetermined.push((Below::at(step), class));
-            }
-            Read::Failed => at_maker.members.failed.push(Below::at(step)),
-            Read::Absent => continue,
-        }
-        summary.with_child(maker, &at_maker);
+        summary.with_child(maker, &counted_at_maker(maker, step, read));
     }
+}
+
+/// The steps of the instances `maker` made, from `list`, its list `made`.
+/// An absent list means none: the maker made nothing, or its node is absent
+/// or of a kind that declares no `made`.
+///
+/// # Panics
+///
+/// If the list failed or is of undetermined presence: a maker answered, so
+/// the list of what it made is declared, or absent.
+fn made_by(maker: &Step, list: Read<MadeList>) -> Vec<Step> {
+    match list {
+        Read::Value(list) => list.0.clone(),
+        Read::Absent => Vec::new(),
+        Read::PresenceUndetermined(class) => panic!(
+            "the list of what {maker:?} made is of undetermined presence ({class:?}), but \
+             {maker:?} answered, so the list of what it made is declared or absent"
+        ),
+        Read::Failed => panic!(
+            "the list of what {maker:?} made failed, but {maker:?} answered, so the list of \
+             what it made is declared or absent"
+        ),
+    }
+}
+
+/// What the instance `made`, which `maker` made, counts at `maker`, its
+/// summary read as `read`: the summary merged below `made`'s step, or
+/// `made` counted once, failed or undetermined, in the members group.
+///
+/// # Panics
+///
+/// If the summary is absent: a made instance is declared by its maker's
+/// run, and every instance declares `/summary`.
+fn counted_at_maker(maker: &Step, made: Step, read: Read<SummaryResult>) -> SummaryResult {
+    let mut at_maker = SummaryResult::default();
+    match read {
+        Read::Value(child) => at_maker.with_child(&made, &child),
+        Read::PresenceUndetermined(class) => {
+            at_maker.members.undetermined.push((Below::at(made), class));
+        }
+        Read::Failed => at_maker.members.failed.push(Below::at(made)),
+        Read::Absent => panic!(
+            "the summary of the instance {made:?} that {maker:?} made is absent, but a made \
+             instance is declared by its maker's run and every instance declares `/summary`"
+        ),
+    }
+    at_maker
 }
