@@ -36,6 +36,12 @@ match patterns. They never excuse a token naming a tracked code file
 direct token (stale-literal) or belongs to no guarded row (orphan-literal)
 is itself a finding.
 
+EXCLUSION RECORDS (`# AUDITED-NO-ROW <member> E<1-4> <reason>` lines in the
+closures manifest) are checked too: a record naming a rowed member
+(rowed-and-excluded) or a member with no file (excluded-member-missing), and
+a line with the record prefix that does not parse (malformed-exclusion), are
+findings.
+
 What it cannot see: reads through variables, git objects or tools, and the
 binaries a member executes. A clean guard is a net, not a proof; adding a row
 needs the member's strace audit as well (see the closures manifest header).
@@ -88,6 +94,8 @@ FLOOR_FILES = (
 )
 GLOB_CHARS = frozenset("*?[")
 _TRAILING = re.compile(r"[./,:;)]+$")
+_EXCLUSION_PREFIX = "# AUDITED-NO-ROW "
+_EXCLUSION = re.compile(r"# AUDITED-NO-ROW (\S+) (E[1-4]) \S")
 _SCRIPT_DIR_REF = re.compile(r"\$\{?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
 _FROM_IMPORT = re.compile(r"^\s*from\s+([A-Za-z_]\w*)[\w.]*\s+import\b")
 _IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
@@ -99,6 +107,9 @@ class FindingKind(StrEnum):
     STALE_LITERAL = "stale-literal"
     ORPHAN_LITERAL = "orphan-literal"
     LITERAL_SHADOWS_CODE = "literal-shadows-code"
+    ROWED_AND_EXCLUDED = "rowed-and-excluded"
+    EXCLUDED_MEMBER_MISSING = "excluded-member-missing"
+    MALFORMED_EXCLUSION = "malformed-exclusion"
 
 
 @dataclass(frozen=True)
@@ -285,6 +296,25 @@ class RowAuditor:
         ]
 
 
+def _exclusion_findings(infra: Path, manifest_path, rows) -> list[Finding]:
+    found = []
+    lines = Path(manifest_path).read_text().splitlines()
+    for number, line in enumerate((raw.strip() for raw in lines), 1):
+        if not line.startswith(_EXCLUSION_PREFIX):
+            continue
+        if not (record := _EXCLUSION.match(line)):
+            fields = line.split()
+            where = f"{Path(manifest_path).name}:{number}"
+            found.append(Finding(fields[2], where, FindingKind.MALFORMED_EXCLUSION))
+            continue
+        member, rubric = record.groups()
+        if member in rows:
+            found.append(Finding(member, rubric, FindingKind.ROWED_AND_EXCLUDED))
+        if not (infra / member).is_file():
+            found.append(Finding(member, rubric, FindingKind.EXCLUDED_MEMBER_MISSING))
+    return found
+
+
 def _literal_rows(manifest_path, literals_path) -> dict[str, tuple[str, ...]]:
     if literals_path is not None:
         return read_rows(literals_path)
@@ -293,16 +323,19 @@ def _literal_rows(manifest_path, literals_path) -> dict[str, tuple[str, ...]]:
 
 
 def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
-    """Every finding for manifest_path's rows whose member exists in infra_dir, and for its literals.
+    """Every finding for manifest_path's rows whose member exists in infra_dir, its exclusion
+    records, and its literals.
 
     literals_path defaults to LITERALS_MANIFEST beside manifest_path, read when present.
     """
     infra = Path(infra_dir)
     auditor = RowAuditor(infra)
     literals = _literal_rows(manifest_path, literals_path)
-    guarded = {m: d for m, d in read_rows(manifest_path).items() if (infra / m).is_file()}
+    rows = read_rows(manifest_path)
+    guarded = {m: d for m, d in rows.items() if (infra / m).is_file()}
     return [
         *(f for m, d in guarded.items() for f in auditor.findings(m, d, literals.get(m, ()))),
+        *_exclusion_findings(infra, manifest_path, rows),
         *(
             Finding(member, pattern, FindingKind.ORPHAN_LITERAL)
             for member, patterns in literals.items()

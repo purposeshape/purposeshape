@@ -140,9 +140,14 @@
 #   puts on PATH in its own temp dirs are fixture code, not host tools.
 #   Excluding needs one cited line; adding a row needs the full audit.
 #
-# AUDITED-NO-ROW lines (end of file) record each audited exclusion as
-#   `# AUDITED-NO-ROW <member> E<n> <reason (file:line)>`, so it is not re-added
-#   without new evidence. Literal exemptions for the guard live in
+# EXCLUSION RECORDS (end of file) keep each audited exclusion from being
+#   re-added without new evidence. One line per member:
+#     # AUDITED-NO-ROW <member> E<1-4> <reason>
+#   The reason cites its evidence by file and function or named block, never
+#   by line number. The drift-guard reports a record whose member also has a
+#   row (rowed-and-excluded) or has no file (excluded-member-missing), and any
+#   line starting with the record prefix that does not parse
+#   (malformed-exclusion). Literal exemptions for the guard live in
 #   tests/infra/run-all-skip-literals.manifest.
 #
 # An edit here selects tests/infra/test_run_all_skip_closures.sh at task tier

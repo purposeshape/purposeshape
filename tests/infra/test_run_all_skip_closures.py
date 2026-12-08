@@ -406,6 +406,57 @@ class RowParsing(GuardCase):
         self.assertEqual(findings, [], describe(findings))
 
 
+class ExclusionRecords(GuardCase):
+    """`# AUDITED-NO-ROW <member> E<n> <reason>` lines in the closures manifest."""
+
+    def setUp(self):
+        super().setUp()
+        fixture_repo(self.root, {"test_m.sh": "exit 0\n", "test_x.sh": "exit 0\n"})
+
+    def test_well_formed_exclusion_of_unrowed_member_is_clean(self):
+        manifest = write_manifest(
+            self.root, "test_m.sh scripts\n# AUDITED-NO-ROW test_x.sh E2 runs the host curl\n"
+        )
+        findings = audit(self.root, manifest)
+        self.assertEqual(findings, [], describe(findings))
+
+    def test_rowed_and_excluded_reported(self):
+        manifest = write_manifest(
+            self.root, "test_m.sh scripts\n# AUDITED-NO-ROW test_m.sh E2 runs the host curl\n"
+        )
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings, [Finding("test_m.sh", "E2", FindingKind.ROWED_AND_EXCLUDED)], describe(findings)
+        )
+
+    def test_excluded_member_missing_reported(self):
+        manifest = write_manifest(self.root, "# AUDITED-NO-ROW test_gone.sh E4 sweeps crates/\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_gone.sh", "E4", FindingKind.EXCLUDED_MEMBER_MISSING)],
+            describe(findings),
+        )
+
+    def test_malformed_exclusion_reported(self):
+        manifest = write_manifest(
+            self.root,
+            "# AUDITED-NO-ROW lines (end of file) record each exclusion\n"
+            "# AUDITED-NO-ROW test_x.sh E9 not a rubric class\n"
+            "# AUDITED-NO-ROW test_m.sh E1\n",
+        )
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [
+                Finding("lines", "_closures.manifest:1", FindingKind.MALFORMED_EXCLUSION),
+                Finding("test_x.sh", "_closures.manifest:2", FindingKind.MALFORMED_EXCLUSION),
+                Finding("test_m.sh", "_closures.manifest:3", FindingKind.MALFORMED_EXCLUSION),
+            ],
+            describe(findings),
+        )
+
+
 class LiteralExemptions(GuardCase):
     FIXTURE_WRITER = (
         "#!/usr/bin/env bash\n"
