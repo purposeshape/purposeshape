@@ -14,7 +14,7 @@
 //!
 //! The unique signal here is cross-crate public usability — the dimension that L1's
 //! in-crate completeness test (`geometry_op_descriptors_table_is_complete` in
-//! `reify-ir/src/geometry.rs`) cannot cover.  Exhaustive per-variant coverage and
+//! `reify-ir/src/geometry/op/tests.rs`) cannot cover.  Exhaustive per-variant coverage and
 //! disc-uniqueness are left to L1, which already asserts exactly one row per
 //! discriminant and `len == COUNT`, together implying uniqueness.
 //! Behavioral equivalence (task point 3) is delivered by `scripts/verify.sh --scope
