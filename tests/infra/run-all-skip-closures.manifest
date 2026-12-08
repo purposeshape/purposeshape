@@ -2,7 +2,8 @@
 # for the content-addressed run_all.sh SKIP engine (task 5273, merge-gate-
 # riders PRD §4 rider γ). Read ONLY by run_all.sh's skip engine (via the
 # RUN_ALL_SKIP_CLOSURES_MANIFEST override) and by the under-declaration
-# drift-guard in tests/infra/test_run_all_content_skip.sh.
+# drift-guard tests/infra/skip_closures_guard.py, whose gate member is
+# tests/infra/test_run_all_skip_closures.sh.
 #
 # ---------------------------------------------------------------------------
 # ROW FORMAT
@@ -10,7 +11,7 @@
 #
 # The listed paths are REPO-RELATIVE (scripts/foo.sh, tests/infra/bar.sh,
 # gui/dist, .gitignore, ...). A glob (`scripts/*`, `gui/dist/*`) is matched
-# by the skip engine as a git pathspec and by the drift-guard with `[[ ==  ]]`
+# by the skip engine as a git pathspec and by the drift-guard with fnmatch
 # (where `*` spans `/`). Comment lines (^\s*#) and blank lines are ignored.
 #
 # ---------------------------------------------------------------------------
@@ -53,8 +54,9 @@
 #   correct — it simply never skips on any real delta). Real merge-time
 #   savings come from later narrowing individual rows; an over-broad row is
 #   never wrong, only un-optimized. The under-declaration drift-guard
-#   (test_run_all_content_skip.sh) is RED if any declared closure omits a
-#   repo-relative path token that the member's own source text references.
+#   (tests/infra/skip_closures_guard.py, run by test_run_all_skip_closures.sh)
+#   is RED if any declared closure omits a repo-relative path token that the
+#   member's own source text references.
 #
 # ---------------------------------------------------------------------------
 # THE DRIFT-GUARD IS BEST-EFFORT, NOT A COMPLETENESS PROOF (soundness caveat)
