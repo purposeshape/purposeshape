@@ -846,26 +846,32 @@ fn an_edit_to_an_input_no_kept_answer_read_costs_no_work() {
     }
 }
 
-/// PRD 12.2, μ₁: a snapshot whose limit settings differ from those of the
-/// snapshot it was edited from inherits nothing (leaf ξ₃ builds that
-/// case).
+/// PRD 12.2, ξ₃: a snapshot whose limit settings differ from those of the
+/// snapshot it was edited from inherits what the live request there kept
+/// (contract 4.4, 7.6). Where no kept path's check comes out otherwise,
+/// the edit costs the body runs, store lookups and paths resolved of the
+/// same edit with the settings left as they were; the entries touched are
+/// not compared, since looking for paths whose check changed touches each
+/// inherited entry.
 #[test]
-fn nothing_is_inherited_across_a_limit_setting_change() {
-    let mut core = toy::with_scope().build();
+fn a_limit_setting_change_inherits_what_its_check_leaves_alone() {
     let (mut inputs, names) = own_arguments(3);
     inputs.push(toy::limit(Limit::Depth, 10));
     let paths = members_of_r(&names);
     let changed = vec![toy::limit(Limit::Depth, 20), toy::named("a0", 7_i64)];
     let s2_inputs = with_changed(&inputs, &changed);
-    let (work, told, _) = edit_once(&mut core, inputs, &paths, changed, &paths);
+    let mut core = toy::with_scope().build();
+    let (work, told, _) = edit_once(&mut core, inputs.clone(), &paths, changed, &paths);
+    assert_eq!(told, fresh_i64(toy::with_scope(), s2_inputs, &paths));
 
+    let mut twin = toy::with_scope().build();
+    let argument_alone = vec![toy::named("a0", 7_i64)];
+    let (alone, _, _) = edit_once(&mut twin, inputs, &paths, argument_alone, &paths);
     assert_eq!(
-        told,
-        fresh_i64(toy::with_scope(), s2_inputs.clone(), &paths)
-    );
-    assert_eq!(
-        work.resolved,
-        toy::fresh_resolved(toy::with_scope(), s2_inputs, &paths)
+        (work.runs(), work.lookups, work.resolved),
+        (alone.runs(), alone.lookups, alone.resolved),
+        "body runs, store lookups and paths resolved, with the depth setting \
+         changed and without: {work:?}, {alone:?}"
     );
 }
 

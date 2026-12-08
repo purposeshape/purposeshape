@@ -79,15 +79,19 @@ closure_terminates() {
 # Build a synthetic authoritative "scripts/" tree covering every grammar case.
 #
 #   verify.sh --(direct $SCRIPT_DIR/)--> liba.sh, libb.sh
+#   verify.sh --($ROOT/scripts/, a root idiom naming the walked dir)--> libf.sh
 #   liba.sh   --(nested-quote $(dirname BASH_SOURCE) idiom)--> libc.sh
 #   libc.sh   --(bare $VAR_DIR/ idiom, depth-3)--> libd.sh
 #   libc.sh   --(pure-variable indirection; documented limitation)--> libe.sh   [NOT resolved]
 #   libd.sh   --(back-edge, cycle-safety)--> liba.sh
 #   libb.sh   is a leaf (no sources)
+#   libf.sh   is a leaf (no sources)
 #
 # Plus decoys inside verify.sh that a naive "mentions the token" grep would
 # false-match on (task 4525 class): a comment-only source line, a
-# `# shellcheck source=` directive, and an echoed string literal.
+# `# shellcheck source=` directive, and an echoed string literal. And two
+# source lines reaching another directory (`$SCRIPT_DIR/../`, `$ROOT/sub/`),
+# which name no lib of the walked directory (task 9112).
 # ---------------------------------------------------------------------------
 SREPO="$(mktemp -d)"
 _TMPDIRS+=("$SREPO")
@@ -100,9 +104,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   source "$SCRIPT_DIR/comment_only.sh"
 # shellcheck source=scripts/sc_only.sh
 echo 'source "$X/echo_decoy.sh"'
+source "$SCRIPT_DIR/../tests/infra/up_dir.sh"
+source "$ROOT/tests/infra/sub_dir.sh"
 source "$SCRIPT_DIR/liba.sh"
 source "$SCRIPT_DIR/libb.sh"
+source "$ROOT/scripts/libf.sh"
 VERIFY_EOF
+
+cat > "$SREPO/scripts/libf.sh" <<'LIBF_EOF'
+#!/usr/bin/env bash
+# synthetic libf.sh — leaf, sourced through a repo-root idiom naming scripts/.
+LIBF_EOF
 
 cat > "$SREPO/scripts/liba.sh" <<'LIBA_EOF'
 #!/usr/bin/env bash
@@ -142,14 +154,20 @@ LIBE_EOF
 
 echo ""
 echo "--- derive_source_closure: synthetic grammar coverage ---"
-assert "closure(verify.sh) == exactly {liba,libb,libc,libd}.sh" \
-    closure_equals "$SREPO/scripts" verify.sh "$(printf 'liba.sh\nlibb.sh\nlibc.sh\nlibd.sh')"
+assert "closure(verify.sh) == exactly {liba,libb,libc,libd,libf}.sh" \
+    closure_equals "$SREPO/scripts" verify.sh "$(printf 'liba.sh\nlibb.sh\nlibc.sh\nlibd.sh\nlibf.sh')"
+assert "closure includes a \$ROOT/scripts/ source from a scripts/ file (the walked directory)" \
+    closure_has "$SREPO/scripts" verify.sh libf.sh
 assert "closure excludes comment-only decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh comment_only.sh
 assert "closure excludes shellcheck-directive decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh sc_only.sh
 assert "closure excludes echoed-string decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh echo_decoy.sh
+assert "closure excludes a \$DIR/../ source into another directory" \
+    closure_lacks "$SREPO/scripts" verify.sh up_dir.sh
+assert "closure excludes a \$ROOT/sub/ source into another directory" \
+    closure_lacks "$SREPO/scripts" verify.sh sub_dir.sh
 assert "closure excludes libe.sh (pure-variable indirection, documented limitation)" \
     closure_lacks "$SREPO/scripts" verify.sh libe.sh
 assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
@@ -157,25 +175,20 @@ assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
 
 echo ""
 echo "--- derive_source_closure: REAL closure non-vacuity (live \$REPO_ROOT/scripts) ---"
-# Non-vacuity discriminator: lib_slot_acquire.sh is reached ONLY transitively
-# (verify.sh -> lib_test_semaphore.sh -> lib_slot_acquire.sh) — a direct-only
-# grep of verify.sh (the pre-task-5154 state of test_verify_throughput.sh's
-# inline preflight) would miss it entirely.
-assert "real closure(verify.sh) contains TRANSITIVE lib_slot_acquire.sh (non-vacuity)" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_slot_acquire.sh
-assert "real closure(verify.sh) contains direct occt-scope-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh occt-scope-lib.sh
-assert "real closure(verify.sh) contains direct release-scope-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh release-scope-lib.sh
-assert "real closure(verify.sh) contains direct affected-crates-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh affected-crates-lib.sh
-assert "real closure(verify.sh) contains direct lib_test_semaphore.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_test_semaphore.sh
-assert "real closure(verify.sh) contains direct cpu-admit.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh cpu-admit.sh
-assert "real closure(verify.sh) contains direct lib_proc_reaper.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_proc_reaper.sh
-assert "real closure(verify.sh) contains direct heavy-test-filter-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh heavy-test-filter-lib.sh
+# verify_sandbox_inventory walks the closure of each *.sh `verify.py
+# --print-gates` lists; scripts/verify.sh is the two-line shim and sources
+# nothing since the cutover (S18 ζ, task 9112), so the live entries here are two
+# listed libs with a real chain. Non-vacuity discriminator: lib_event_log.sh is
+# reached ONLY transitively (lib_test_semaphore.sh -> lib_slot_acquire.sh ->
+# lib_event_log.sh), and occt-scope-lib.sh likewise (release-scope-lib.sh ->
+# affected-crates-lib.sh -> occt-scope-lib.sh); a direct-only grep would miss both.
+assert "real closure(lib_test_semaphore.sh) contains TRANSITIVE lib_event_log.sh (non-vacuity)" \
+    closure_has "$REPO_ROOT/scripts" lib_test_semaphore.sh lib_event_log.sh
+assert "real closure(lib_test_semaphore.sh) contains direct lib_slot_acquire.sh" \
+    closure_has "$REPO_ROOT/scripts" lib_test_semaphore.sh lib_slot_acquire.sh
+assert "real closure(release-scope-lib.sh) contains TRANSITIVE occt-scope-lib.sh (non-vacuity)" \
+    closure_has "$REPO_ROOT/scripts" release-scope-lib.sh occt-scope-lib.sh
+assert "real closure(release-scope-lib.sh) contains direct affected-crates-lib.sh" \
+    closure_has "$REPO_ROOT/scripts" release-scope-lib.sh affected-crates-lib.sh
 
 test_summary

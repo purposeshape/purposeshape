@@ -4,21 +4,23 @@ use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
 
 use super::{CellRead, CellReader, PendingReader, RoundReader, UncalledFunction};
-use crate::{MadeAt, MakeRequest};
+use crate::{MadeAt, MakeRequest, OpenRequest};
 
 fn cell(member: &str) -> ValueCellId {
     ValueCellId::new("Probe", member)
 }
 
 /// A store with some cells here and some not here yet, which records every
-/// make it is asked and answers the chains in `makes_not_here_yet` not here
-/// yet and every other `Here(Undef)`.
+/// make and open it is asked and answers the chains in `makes_not_here_yet`
+/// and `opens_not_here_yet` not here yet and every other `Here(Undef)`.
 #[derive(Default)]
 struct StubStore {
     here: HashMap<ValueCellId, Value>,
     not_here_yet: BTreeSet<ValueCellId>,
     makes_not_here_yet: BTreeSet<Vec<u64>>,
     made: std::cell::RefCell<Vec<Vec<u64>>>,
+    opens_not_here_yet: BTreeSet<Vec<u64>>,
+    opened: std::cell::RefCell<Vec<Vec<u64>>>,
 }
 
 impl PendingReader for StubStore {
@@ -35,6 +37,18 @@ impl PendingReader for StubStore {
         };
         self.made.borrow_mut().push(chain.clone());
         if self.makes_not_here_yet.contains(chain) {
+            CellRead::NotHereYet
+        } else {
+            CellRead::Here(Value::Undef)
+        }
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        let MadeAt::Chain(chain) = request.at else {
+            panic!("this file asks named opens only: {request:?}");
+        };
+        self.opened.borrow_mut().push(chain.clone());
+        if self.opens_not_here_yet.contains(chain) {
             CellRead::NotHereYet
         } else {
             CellRead::Here(Value::Undef)
@@ -111,4 +125,23 @@ fn a_round_reader_asks_its_store_to_make_and_counts_a_make_not_here_yet_like_a_r
     assert_eq!(round.make(&request(&MadeAt::Chain(vec![1]))), Value::Undef);
     assert_eq!(round.not_here_yet_count(), 1);
     assert_eq!(*store.made.borrow(), vec![vec![0], vec![1]]);
+}
+
+#[test]
+fn a_round_reader_asks_its_store_to_open_and_counts_an_open_not_here_yet_like_a_read() {
+    let mut store = stub_store();
+    store.opens_not_here_yet.insert(vec![1]);
+    let round = RoundReader::new(&store);
+    let value = Value::Int(5);
+    let (here, not_here_yet) = (MadeAt::Chain(vec![0]), MadeAt::Chain(vec![1]));
+    let request = |at| OpenRequest {
+        value: &value,
+        member: "area",
+        at,
+    };
+    assert_eq!(round.open(&request(&here)), Value::Undef);
+    assert_eq!(round.not_here_yet_count(), 0);
+    assert_eq!(round.open(&request(&not_here_yet)), Value::Undef);
+    assert_eq!(round.not_here_yet_count(), 1);
+    assert_eq!(*store.opened.borrow(), vec![vec![0], vec![1]]);
 }

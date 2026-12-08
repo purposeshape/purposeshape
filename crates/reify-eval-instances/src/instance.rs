@@ -72,10 +72,20 @@
 //! declare forall blocks, numbered among the braces' constraints.
 //!
 //! Every instance declares `summary`, `arguments`, the built-in verdict on
-//! its arguments, `as-value`, itself read as a value, and `problem`, what
-//! it tells a solve, which the summary does not read. The verdict is
-//! given the parameters its declarer wrote an argument for, each with its
-//! argument's braces guard and whether the instance's table declares it.
+//! its arguments, `as-value`, itself read as a value, `problem`, what it
+//! tells a solve, and `solves`, the solve its unknowns read their decisions
+//! from ([`declarations::solves`]), neither of which the summary reads. It
+//! knows whether its declarer gave it that declarer's solve by a marker its
+//! declaration holds, never by reading that solve. A named unknown, a
+//! `param` whose default is `auto` given no argument or a typed `let` of
+//! `auto`, is a cell of the unknown kind ([`crate::unknown`]). So is each
+//! `auto` a table writes as an argument of a sub or a keyed entry, at
+//! `/auto[site]`, under the guards of the member it is written for and its
+//! own braces guard ([`crate::argument_unknowns`]); the parameter it is
+//! written for reads it there, and the summary counts it where it fails.
+//! The verdict is given the parameters its declarer wrote an argument
+//! for, each with its argument's braces guard and whether the instance's
+//! table declares it.
 //! The value is given the definition and each name of its table whose role
 //! is a parameter. Every instance also declares its member lists,
 //! `children`, `members` and `descendants`, each a list of member values
@@ -90,19 +100,22 @@
 //! collection, every other named member, and each guard and count cell; it
 //! reads the verdict on arguments, a fixed child, untold.
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
-    ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, InstanceQuery,
-    KeyedEntry, Member, MemberKind, MemberTable,
+    ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, InstanceQuery, KeyedEntry,
+    Member, MemberKind, MemberTable,
 };
 
+use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declarations::{
     self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, Collection, CollectionAt,
-    CollectionBy, ConstraintSource, DEFINITION, Given, Instantiation, MADE_ARGUMENTS, MEMBER_KINDS,
-    SummaryReads, TABLE, UnitPlace, WrittenEntry,
+    CollectionBy, ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, GuardedArgument,
+    GuardedDefault, Instantiation, MADE_ARGUMENTS, MEMBER_KINDS, SummaryReads, TABLE, UnitPlace,
+    WrittenEntry,
 };
 use crate::failure::{CountFailure, InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
@@ -115,7 +128,7 @@ use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::unit_key;
-use crate::written_arguments::{WrittenArgument, WrittenArguments};
+use crate::written_arguments::{WrittenArgument, WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
 
 pub(crate) struct InstanceKind;
@@ -123,7 +136,7 @@ pub(crate) struct InstanceKind;
 /// An instance: whether it is a root, what its definition's table
 /// declares, what the table written in its braces declares, the guard
 /// cells of its arguments among the braces', the parameters its declarer
-/// gave an argument, and what its value reads.
+/// gave an argument, what its value reads, and its solve.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     at_root: bool,
@@ -131,17 +144,29 @@ pub(crate) struct PresentInstance {
     braces: Declared,
     given: Vec<Given>,
     as_value: AsValueReads,
+    solve: Solve,
+}
+
+/// The instance's solve: the kind its row of the table of member kinds
+/// gives, none where that row is empty, and whether the instance's declarer
+/// gave it that declarer's own solve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Solve {
+    kind: Option<KindId>,
+    given: bool,
 }
 
 /// What one table declares: its members, its constraints, the `k`th at
 /// position `k`, the count cells of the list collections its count
-/// constraints give the count of, and its guard cells.
+/// constraints give the count of, its guard cells, and the unknowns it
+/// writes as arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
     constraints: Vec<DeclaredConstraint>,
     counts: Vec<DeclaredCount>,
     guards: Vec<DeclaredGuard>,
+    autos: Vec<ArgumentUnknown>,
 }
 
 /// A named member, how it is evaluated, the guard cells it is declared
@@ -194,6 +219,8 @@ enum Evaluation {
     Collection(Collection),
     /// By the cell kind, from `source`.
     Cell(CellSource),
+    /// By the unknown kind.
+    Unknown,
     /// By no kind: the member answers this failure.
     Failure(InstanceFailure),
 }
@@ -222,7 +249,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 15;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -251,6 +278,9 @@ impl Kind for InstanceKind {
         if *step == step_map::problem() {
             return Some(declarations::problem());
         }
+        if *step == step_map::solves() {
+            return Some(declarations::solves(out.solve.kind, out.solve.given));
+        }
         if let Some(query) = STRUCTURAL_QUERIES
             .into_iter()
             .find(|query| *step == step_map::structural_query(*query))
@@ -276,6 +306,12 @@ impl Kind for InstanceKind {
         if let Some(k) = step_map::braces_guard_index(step) {
             return out.braces.guard(k, &place);
         }
+        if let Some(site) = step_map::auto_site(step) {
+            return out
+                .own
+                .auto(&site, &place)
+                .or_else(|| out.braces.auto(&site, &place));
+        }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
         }
@@ -292,6 +328,7 @@ impl Kind for InstanceKind {
             step_map::arguments(),
             step_map::as_value(),
             step_map::problem(),
+            step_map::solves(),
         ];
         let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
         defs.into_iter()
@@ -299,6 +336,7 @@ impl Kind for InstanceKind {
             .chain(constraints)
             .chain(out.count_steps())
             .chain(out.guard_steps())
+            .chain(out.auto_steps())
             .chain(fixed)
             .chain(queries)
     }
@@ -324,7 +362,11 @@ impl PresentInstance {
             constraints: steps_of(constraints),
             instances: steps_of(instances),
             others: steps_of(others),
-            non_member_cells: self.guard_steps().chain(self.count_steps()).collect(),
+            non_member_cells: self
+                .guard_steps()
+                .chain(self.count_steps())
+                .chain(self.auto_steps())
+                .collect(),
             blocks: steps_of(blocks),
         }
     }
@@ -365,6 +407,16 @@ impl PresentInstance {
             .map(|count| step_map::count(&count.collection))
     }
 
+    /// The steps of the unknowns the instance writes as arguments, its
+    /// definition's, then those its braces write.
+    fn auto_steps(&self) -> impl Iterator<Item = Step> + '_ {
+        self.own
+            .autos
+            .iter()
+            .chain(&self.braces.autos)
+            .map(|auto| step_map::auto(&auto.site))
+    }
+
     /// The steps of the instance's guard cells, then of those written in
     /// its braces.
     fn guard_steps(&self) -> impl Iterator<Item = Step> + '_ {
@@ -391,9 +443,10 @@ impl Evaluation {
         match self {
             Evaluation::Kind { kind, sub: Some(_) } => *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) => true,
-            Evaluation::Kind { sub: None, .. } | Evaluation::Cell(_) | Evaluation::Failure(_) => {
-                false
-            }
+            Evaluation::Kind { sub: None, .. }
+            | Evaluation::Cell(_)
+            | Evaluation::Unknown
+            | Evaluation::Failure(_) => false,
         }
     }
 
@@ -407,6 +460,7 @@ impl Evaluation {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Cell(source) => declarations::cell(source, place),
+            Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
     }
@@ -440,7 +494,8 @@ impl ConstraintEvaluation {
 
 /// The instance the body reads, or what it answers instead: a sub under a
 /// guard that does not hold is not there. It is a root where its
-/// declaration binds the root marker, which only a root's does.
+/// declaration binds the root marker, which only a root's does, and is
+/// given its declarer's solve where its declaration binds that marker.
 async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>> {
     guards::hold(cx, InstanceKind::ID).await?;
     let at_root = core_seam::optional::<AtRoot, _>(cx, &Ref::binding(AT_ROOT))
@@ -453,23 +508,28 @@ async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>>
         core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
     let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
     let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
+    let given_solves = core_seam::optional::<GivenSolves, _>(cx, &Ref::binding(GIVEN_SOLVES))
+        .await?
+        .is_some();
     let written = Written {
         definition: &definition,
         table: &table,
         arguments: GivenArguments::of(written_arguments.as_deref(), made.as_deref()),
         braces: braces.as_deref(),
+        given_solves,
     };
     Ok(written.present(at_root, &member_kinds))
 }
 
 /// What an instance is made from: its definition and that definition's
 /// table, and what its declarer gave it, the arguments, written or made
-/// with, and the braces, which a root has none of.
+/// with, the braces, and its own solve, which a root has none of.
 struct Written<'w> {
     definition: &'w DefinitionName,
     table: &'w MemberTable,
     arguments: Option<GivenArguments<'w>>,
     braces: Option<&'w WrittenBraces>,
+    given_solves: bool,
 }
 
 impl Written<'_> {
@@ -532,6 +592,10 @@ impl Written<'_> {
                     .map(|member| member.name.clone())
                     .collect(),
             },
+            solve: Solve {
+                kind: member_kinds.solves(),
+                given: self.given_solves,
+            },
             own,
             braces,
         }
@@ -546,7 +610,16 @@ impl Declared {
             constraints: declared_constraints(table, member_kinds, scope.site),
             counts: declared_counts(table, member_kinds, scope.site),
             guards: declared_guards(table, scope.site),
+            autos: argument_unknowns::of_table(table, scope.site),
         }
+    }
+
+    /// The unknown written as an argument at `site`, at `place`, under the
+    /// guards of the member it is written for.
+    fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
+        let auto = self.autos.iter().find(|auto| auto.site == *site)?;
+        let declaration = declarations::unknown(place, auto.braces_guard_steps().as_deref());
+        Some(declarations::under_guards(declaration, &auto.guards))
     }
 
     /// The constraint at position `k`, at `place`, under its guards.
@@ -693,8 +766,9 @@ fn declared_constraints(
 /// How the constraint `member`, written at `site` and `placement`, is
 /// evaluated: by the constraint kind where its row gives that kind and it
 /// has a unit; where its row gives the forall-block kind and it has a unit,
-/// by that kind when it ranges over a collection path, and by the
-/// forall-values kind when it ranges over the values of a unit.
+/// by what it is written as ([`ConstraintForm`]): by that kind when it
+/// ranges over a collection path, and by the forall-values kind when it
+/// ranges over the values of a unit.
 fn constraint_evaluation(
     member: &Member,
     placement: &Placement,
@@ -711,35 +785,34 @@ fn constraint_evaluation(
         (Some(kind), None) if kind == kind_ids::CONSTRAINT && site.in_braces() => {
             ConstraintEvaluation::Failure(written_with_no_unit())
         }
-        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => match &member.collection {
-            Some(CollectionMember::Forall {
-                over: Some(ForallOver::Values(values)),
-            }) => ConstraintEvaluation::ForallValues {
-                body: site.constraint(unit),
-                values: site.unit(*values),
-            },
-            _ => match ranges_over(member) {
-                Some(over) => ConstraintEvaluation::ForallBlock {
+        (Some(kind), Some(unit)) if kind == kind_ids::FORALL_BLOCK => {
+            match ConstraintForm::of(member) {
+                ConstraintForm::OverValues(values) => ConstraintEvaluation::ForallValues {
                     body: site.constraint(unit),
-                    over,
+                    values: site.unit(values),
                 },
-                None => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
-            },
-        },
+                ConstraintForm::OverCollection(Some((root, steps))) => {
+                    match collection_at(root, steps) {
+                        Some(over) => ConstraintEvaluation::ForallBlock {
+                            body: site.constraint(unit),
+                            over,
+                        },
+                        None => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
+                    }
+                }
+                ConstraintForm::OverCollection(None) | ConstraintForm::Verdict => {
+                    ConstraintEvaluation::Failure(no_kind_supplied(member, false))
+                }
+            }
+        }
         _ => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
     }
 }
 
-/// Where the collection the forall block `member` ranges over is, below its
-/// instance or its writer; none where it ranges over no collection path, or
-/// one with a step no kind declares.
-fn ranges_over(member: &Member) -> Option<CollectionAt> {
-    let Some(CollectionMember::Forall {
-        over: Some(ForallOver::Collection { root, steps }),
-    }) = &member.collection
-    else {
-        return None;
-    };
+/// Where the collection a forall block reaches by `steps` from `root` is,
+/// below its instance or its writer; none where a step is one no kind
+/// declares.
+fn collection_at(root: CollectionRoot, steps: &[PathStep]) -> Option<CollectionAt> {
     let steps = step_map::core_steps(steps).ok()?;
     Some(match root {
         CollectionRoot::Instance => CollectionAt::Instance(steps),
@@ -936,7 +1009,14 @@ fn by_row(
     let sub = match &deciding.declared_type {
         DeclaredType::Definition(definition) => Some(Instantiation {
             definition: definition.clone(),
-            arguments: WrittenArguments::new(writer.clone(), deciding.arguments.clone()),
+            arguments: WrittenArguments::new(
+                writer.clone(),
+                WrittenFor {
+                    member: name.clone(),
+                    key: None,
+                },
+                deciding.arguments.clone(),
+            ),
             braces: written_braces(writer, deciding.braces.as_ref()),
         }),
         DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
@@ -976,18 +1056,27 @@ fn collection_by(
         CollectionMember::Keyed(entries) => Some(CollectionBy::Keys(
             entries
                 .iter()
-                .map(|entry| written_entry(writer, entry))
+                .map(|entry| written_entry(name, writer, entry))
                 .collect(),
         )),
         CollectionMember::Count { .. } | CollectionMember::Forall { .. } => None,
     }
 }
 
-/// The keyed collection's `entry` as the definition `writer` wrote it.
-fn written_entry(writer: &DefinitionName, entry: &KeyedEntry) -> WrittenEntry {
+/// The `entry` of the keyed collection `collection` as the definition
+/// `writer` wrote it.
+fn written_entry(
+    collection: &PathName,
+    writer: &DefinitionName,
+    entry: &KeyedEntry,
+) -> WrittenEntry {
+    let written_for = WrittenFor {
+        member: collection.clone(),
+        key: Some(entry.key.clone()),
+    };
     WrittenEntry {
         key: entry.key.clone(),
-        arguments: WrittenArguments::new(writer.clone(), entry.arguments.clone()),
+        arguments: WrittenArguments::new(writer.clone(), written_for, entry.arguments.clone()),
         braces: written_braces(writer, entry.braces.as_ref()),
     }
 }
@@ -1008,18 +1097,27 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
     };
     match arguments.for_parameter(name) {
         None => own_evaluation(member, scope.site),
-        Some(WrittenArgument::Guarded { guard, unit }) => {
-            Evaluation::Cell(CellSource::GuardedBraces {
-                unit: unit_key::of(arguments.writer(), unit),
-                guard: guard.index,
-                default: member.unit.map(|unit| scope.site.unit(unit)),
-            })
-        }
+        Some(WrittenArgument::Guarded { guard, unit }) => guarded(
+            member,
+            scope,
+            guard.index,
+            GuardedArgument::Unit(unit_key::of(arguments.writer(), unit)),
+        ),
         Some(WrittenArgument::SeveralGuarded) => {
             Evaluation::Failure(no_kind_supplied(member, true))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::Unknown { .. }) => Evaluation::Failure(an_unknown()),
+        Some(WrittenArgument::Unknown { guard: None }) => {
+            Evaluation::Cell(CellSource::WritersUnknown {
+                site: arguments.unknown_site(name),
+            })
+        }
+        Some(WrittenArgument::Unknown { guard: Some(guard) }) => guarded(
+            member,
+            scope,
+            guard.index,
+            GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
+        ),
         Some(WrittenArgument::Unit { written_in, unit }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
@@ -1030,15 +1128,29 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
     }
 }
 
+/// The cell `member` given `argument` under the braces guard `k`, in
+/// `scope`: its own default where the guard is false, which for an `auto`
+/// parameter is its solve's decision (scenario S8).
+fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument) -> Evaluation {
+    Evaluation::Cell(CellSource::GuardedBraces {
+        argument,
+        guard: k,
+        default: match member.unit {
+            Some(unit) => GuardedDefault::Unit(scope.site.unit(unit)),
+            None if member.unknown => GuardedDefault::Decision,
+            None => GuardedDefault::Nothing,
+        },
+    })
+}
+
 /// The cell `member`, written at `site`, from its own unit; else, for an
-/// unknown, the failure naming one until its node is built (#10655); else,
-/// in a definition, from nothing, a parameter with no default; else, in
-/// braces, where every member writes a value, the failure naming what has
-/// no unit.
+/// unknown, the unknown's cell; else, in a definition, from nothing, a
+/// parameter with no default; else, in braces, where every member writes a
+/// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
         Some(unit) => Evaluation::Cell(site.cell(unit)),
-        None if member.unknown => Evaluation::Failure(an_unknown()),
+        None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
     }
@@ -1056,15 +1168,10 @@ fn written_with_no_unit() -> InstanceFailure {
     InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit)
 }
 
-/// An `auto`, whose node is #10655's.
-fn an_unknown() -> InstanceFailure {
-    InstanceFailure::NotBuilt(Unbuilt::Unknown)
-}
-
 #[cfg(test)]
 mod tests {
     use reify_core::PathName;
-    use reify_eval_core::{Declaration, Kind, KindId, Step};
+    use reify_eval_core::{Binding, Declaration, Kind, KindId, Ref, Step};
     use reify_eval_source::{DefinitionList, InstanceQuery, MemberKind};
 
     use super::{InstanceKind, PresentInstance, Written};
@@ -1077,6 +1184,7 @@ mod tests {
     use crate::step_map;
     use crate::test_support::{compiled, declared_steps, in_entry, member_of, written_by};
     use crate::unit_key;
+    use crate::written_arguments::WrittenFor;
 
     /// A cell, a sub, a name declared in both branches of a `where` block,
     /// whose guard is the instance's one guard, a member with no name, and a
@@ -1114,6 +1222,7 @@ mod tests {
             table,
             arguments: None,
             braces: None,
+            given_solves: false,
         };
         written.present(at_root, &MemberKinds::built())
     }
@@ -1145,6 +1254,7 @@ mod tests {
                 .members,
             arguments: Some(GivenArguments::Written(&arguments)),
             braces: braces.as_ref(),
+            given_solves: true,
         };
         written.present(false, &MemberKinds::built())
     }
@@ -1178,6 +1288,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1203,6 +1314,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1229,6 +1341,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1266,6 +1379,7 @@ mod tests {
                 step_map::arguments(),
                 step_map::as_value(),
                 step_map::problem(),
+                step_map::solves(),
                 step_map::structural_query(InstanceQuery::Children),
                 step_map::structural_query(InstanceQuery::Members),
                 step_map::structural_query(InstanceQuery::Descendants)
@@ -1311,29 +1425,110 @@ mod tests {
                             Beam(len: auto)  sub c : Beam { len = 4mm }  sub d : Beam { t = \
                             3mm } }\n";
 
-    fn unknown() -> Option<Declaration> {
-        Some(declarations::unsupplied(&InstanceFailure::NotBuilt(
-            Unbuilt::Unknown,
-        )))
-    }
-
     #[test]
-    fn an_unknown_of_the_definition_answers_no_kind_supplied_naming_an_unknown() {
+    fn an_unknown_of_the_definition_is_a_cell_of_the_unknown_kind_reading_its_decision() {
         let beam = instance_of(&compiled(UNKNOWNS), "Beam", true);
-        assert_eq!(InstanceKind::declares(&beam, &member("t")), unknown());
-        assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNSUPPLIED);
+        assert_eq!(
+            InstanceKind::declares(&beam, &member("t")),
+            Some(declarations::unknown(
+                &UnitPlace {
+                    at_root: true,
+                    step: &member("t"),
+                },
+                None
+            ))
+        );
+        assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNKNOWN);
     }
 
     #[test]
-    fn an_argument_written_auto_in_either_form_answers_no_kind_supplied_naming_an_unknown() {
+    fn an_argument_written_auto_in_either_form_reads_the_writer_s_unknown_at_its_site() {
         for sub in ["a", "b"] {
             let instance = instance_of_sub(UNKNOWNS, sub, "Beam");
+            let site = WrittenFor {
+                member: name(sub),
+                key: None,
+            }
+            .unknown_site(&name("len"));
             assert_eq!(
                 InstanceKind::declares(&instance, &member("len")),
-                unknown(),
+                Some(declarations::cell(
+                    &CellSource::WritersUnknown { site },
+                    &UnitPlace {
+                        at_root: false,
+                        step: &member("len"),
+                    }
+                )),
                 "`{sub}`"
             );
         }
+    }
+
+    #[test]
+    fn the_writer_declares_each_auto_it_writes_as_an_unknown_its_summary_counts() {
+        let asm = instance_of(&compiled(UNKNOWNS), "Asm", true);
+        let sites: Vec<Step> = ["a", "b"]
+            .into_iter()
+            .map(|sub| {
+                let site = WrittenFor {
+                    member: name(sub),
+                    key: None,
+                }
+                .unknown_site(&name("len"));
+                step_map::auto(&site)
+            })
+            .collect();
+        let steps = declared_steps::<InstanceKind>(&asm);
+        for site in &sites {
+            assert!(steps.contains(site), "{site:?} among {steps:?}");
+            assert_eq!(kind_at(&asm, site), kind_ids::UNKNOWN);
+            assert!(
+                asm.summary_reads().non_member_cells.contains(site),
+                "{site:?}"
+            );
+        }
+        assert_eq!(steps.iter().filter(|step| sites.contains(step)).count(), 2);
+    }
+
+    #[test]
+    fn a_sub_s_solve_is_passed_its_declarer_s_solve_and_a_root_s_is_not() {
+        let solves_row = MemberKinds::built().with_test_solver();
+        let present = |given_solves: bool| {
+            let definitions = compiled(UNKNOWNS);
+            let name = in_entry("Beam");
+            Written {
+                definition: &name,
+                table: &definitions
+                    .get(&name)
+                    .expect("UNKNOWNS defines Beam")
+                    .members,
+                arguments: None,
+                braces: None,
+                given_solves,
+            }
+            .present(!given_solves, &solves_row)
+        };
+        let at_root = Declaration::new(kind_ids::TEST_SOLVE)
+            .bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
+        let passed = at_root.clone().bind(
+            declarations::DECLARER_SOLVES,
+            Binding::Passed(Ref::binding(declarations::DECLARER_SOLVES)),
+        );
+        assert_eq!(
+            InstanceKind::declares(&present(true), &step_map::solves()),
+            Some(passed)
+        );
+        assert_eq!(
+            InstanceKind::declares(&present(false), &step_map::solves()),
+            Some(at_root)
+        );
+        assert_eq!(
+            InstanceKind::declares(&instance_of_sub(UNKNOWNS, "c", "Beam"), &step_map::solves()),
+            Some(declarations::unsupplied(&InstanceFailure::NotBuilt(
+                Unbuilt::Solve
+            ))),
+            "with the solves row empty, a solve is unsupplied, naming the solve"
+        );
     }
 
     #[test]

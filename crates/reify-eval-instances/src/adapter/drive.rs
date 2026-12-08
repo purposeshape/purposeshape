@@ -1,14 +1,16 @@
 //! A unit driven to its end on the core (PRD 5.5): each need of its rounds
 //! is answered by one batched read of the cells it names, with the
-//! declarations of the instances it makes, whose values are then read
-//! below the unit's own place (`core_seam::read_and_make`). The cell kind,
-//! the constraint kind and the forall-values kind share it, and each
+//! declarations of the instances it makes and then of those it opens from
+//! values met in mid-expression, whose values, and opened members, are then
+//! read below the unit's own place (`core_seam::read_and_make`). The cell
+//! kind, the constraint kind and the forall-values kind share it, and each
 //! decides what its result is.
 //!
 //! Once the rounds end, however they end, a node whose rounds made
 //! anything declares the list of what it made, `/made`, each instance by
 //! its step in the order made (design 15.1, rule B); one that made nothing
-//! declares none.
+//! declares none. An opened instance is never in that list, so it is never
+//! counted.
 
 use reify_eval_core::{Cx, Ref, Step};
 use reify_eval_source::Unit;
@@ -48,16 +50,18 @@ async fn to_the_end(cx: &Cx, unit: &Unit, made: &mut Vec<Step>) -> Ended {
     loop {
         match rounds.next() {
             Next::Need(need) => {
-                let children: Vec<Declared> = need
-                    .makes
-                    .iter()
-                    .map(|make| Declared {
-                        step: make.step(),
-                        declaration: make.declaration(),
-                        value_at: make.value_at(),
-                    })
-                    .collect();
-                made.extend(children.iter().map(|child| child.step.clone()));
+                made.extend(need.makes.iter().map(|make| make.step()));
+                let makes = need.makes.iter().map(|make| Declared {
+                    step: make.step(),
+                    declaration: make.declaration(),
+                    value_at: make.value_at(),
+                });
+                let opens = need.opens.iter().map(|open| Declared {
+                    step: open.step(),
+                    declaration: open.declaration(),
+                    value_at: open.value_at(),
+                });
+                let children = makes.chain(opens).collect();
                 let (read, values) = core_seam::read_and_make(cx, &need.reads, children).await;
                 rounds.answer(read, values);
             }

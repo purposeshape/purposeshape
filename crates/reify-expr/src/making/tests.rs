@@ -12,7 +12,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
+    OpenRequest, PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -199,6 +199,10 @@ impl PendingReader for StubReader {
         } else {
             CellRead::Here(self.made.clone())
         }
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        panic!("a made value here is no structure value, so nothing opens: {request:?}")
     }
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {

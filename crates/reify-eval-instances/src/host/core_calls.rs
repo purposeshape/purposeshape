@@ -5,6 +5,13 @@
 //!
 //! What each helper promises:
 //! - `new`: a core built with every kind of this crate;
+//! - `with_kind`, in tests only: a core built with every kind `new`
+//!   registers, plus one kind a test defines, counted as they are (first
+//!   used by scenario G3, #10652);
+//! - `with_test_solver`, under the `test-solver` feature: a core built with
+//!   every kind `new` registers, plus the test solver's three kinds
+//!   (decision D8), each added through `Registered::kind`, so `body_runs`
+//!   and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -14,10 +21,18 @@
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
-//!   `.and_then(Registered::kind::<NewKind>)`.
+//!   `.and_then(Registered::kind::<NewKind>)`;
+//! - `counts`: every counter of the core's `Counters`, read at one moment;
+//!   `body_runs` as `body_runs` promises;
+//! - `stored_results`: how many results the core's store holds of each kind
+//!   `new` registers, counted by walking the store with
+//!   `Core::selected_store`, keeping none, since `Counters` has no count of
+//!   them; the core is left as it was.
 //!
 //! The claim of determinism: the same snapshot answers the same path alike,
 //! whatever was asked before.
+
+use std::collections::BTreeMap;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
@@ -35,6 +50,8 @@ use crate::forall_block::ForallBlockKind;
 use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
+use crate::host::core_counts::CoreCounts;
+use crate::host::stored_results::StoredResults;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
@@ -42,6 +59,7 @@ use crate::member_values::MemberValuesKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::summary::SummaryKind;
+use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
 
 pub(crate) struct OnCore {
@@ -69,25 +87,49 @@ impl Registered {
     }
 }
 
+/// Every kind of this crate, each added once.
+fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
+    Registered::default()
+        .kind::<ArgumentsVerdictKind>()
+        .and_then(Registered::kind::<AsValueKind>)
+        .and_then(Registered::kind::<CellKind>)
+        .and_then(Registered::kind::<CollectionKind>)
+        .and_then(Registered::kind::<ConstraintKind>)
+        .and_then(Registered::kind::<DefinitionTableKind>)
+        .and_then(Registered::kind::<ForallBlockKind>)
+        .and_then(Registered::kind::<ForallValuesKind>)
+        .and_then(Registered::kind::<InstanceKind>)
+        .and_then(Registered::kind::<MadeListKind>)
+        .and_then(Registered::kind::<MemberTableKind>)
+        .and_then(Registered::kind::<MemberValuesKind>)
+        .and_then(Registered::kind::<ProblemKind>)
+        .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<UnknownKind>)
+        .and_then(Registered::kind::<UnsuppliedKind>)
+}
+
 impl OnCore {
     pub(crate) fn new() -> Self {
-        let registered = Registered::default()
-            .kind::<ArgumentsVerdictKind>()
-            .and_then(Registered::kind::<AsValueKind>)
-            .and_then(Registered::kind::<CellKind>)
-            .and_then(Registered::kind::<CollectionKind>)
-            .and_then(Registered::kind::<ConstraintKind>)
-            .and_then(Registered::kind::<DefinitionTableKind>)
-            .and_then(Registered::kind::<ForallBlockKind>)
-            .and_then(Registered::kind::<ForallValuesKind>)
-            .and_then(Registered::kind::<InstanceKind>)
-            .and_then(Registered::kind::<MadeListKind>)
-            .and_then(Registered::kind::<MemberTableKind>)
-            .and_then(Registered::kind::<MemberValuesKind>)
-            .and_then(Registered::kind::<ProblemKind>)
-            .and_then(Registered::kind::<SummaryKind>)
-            .and_then(Registered::kind::<UnsuppliedKind>)
-            .expect("this crate's kind ids are distinct");
+        Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_kind<K: Kind>() -> Self {
+        let registered = this_crates_kinds().and_then(Registered::kind::<K>);
+        Self::built(registered.expect("a test's kind id is distinct from this crate's"))
+    }
+
+    #[cfg(any(test, feature = "test-solver"))]
+    pub(crate) fn with_test_solver() -> Self {
+        use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
+        let registered = this_crates_kinds()
+            .and_then(Registered::kind::<CandidatesKind>)
+            .and_then(Registered::kind::<DecisionKind>)
+            .and_then(Registered::kind::<TestSolveKind>);
+        Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
+    }
+
+    fn built(registered: Registered) -> Self {
         Self {
             core: registered.builder.build(),
             kinds: registered.kinds,
@@ -105,6 +147,28 @@ impl OnCore {
                 .iter()
                 .map(|kind| (kind.0, counters.body_runs(*kind))),
         )
+    }
+
+    pub(crate) fn counts(&self) -> CoreCounts {
+        let counters = self.core.counters();
+        CoreCounts {
+            body_runs: self.body_runs(),
+            sections: counters.sections(),
+            paths_resolved: counters.paths_resolved(),
+            store_lookups: counters.store_lookups(),
+            index_entries_touched: counters.index_entries_touched(),
+            answers_rederived: counters.answers_rederived(),
+        }
+    }
+
+    pub(crate) fn stored_results(&self) -> StoredResults {
+        let mut by_kind: BTreeMap<&'static str, u64> =
+            self.kinds.iter().map(|kind| (kind.0, 0)).collect();
+        let _kept_none = self.core.selected_store(|result| {
+            *by_kind.entry(result.kind().0).or_insert(0) += 1;
+            false
+        });
+        StoredResults::of(by_kind)
     }
 
     /// # Panics

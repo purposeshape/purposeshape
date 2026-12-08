@@ -74,6 +74,9 @@ pub(crate) struct ExecutionParams {
 }
 
 impl ExecutionParams {
+    /// The `ElasticOptions` field the thread count is read from.
+    pub(crate) const THREADS_FIELD: &'static str = "threads";
+
     /// The mode a solve runs in when its overload declares no options to ask
     /// for one: the solver's own choice. It is not the `.ri`'s
     /// `ElasticOptions()`, and never stands in for an options value that
@@ -181,7 +184,7 @@ fn shell_threshold(data: &StructureInstanceData) -> Result<f64, InputDecodeError
 /// refusal: it is this decoder's rule, where the old reader silently swapped
 /// a non-positive count for the host CPU count.
 fn thread_count(data: &StructureInstanceData) -> Result<Option<usize>, InputDecodeError> {
-    const KEY: &str = "threads";
+    const KEY: &str = ExecutionParams::THREADS_FIELD;
     match data.fields.get(KEY) {
         None | Some(Value::Option(None)) => Ok(None),
         Some(_) => required_positive_count(data, STRUCTURE, KEY).map(Some),

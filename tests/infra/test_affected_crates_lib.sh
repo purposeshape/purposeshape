@@ -237,7 +237,9 @@ assert "leaf crate cli -> itself" \
     test "$(affected_crates crates/reify-cli/src/main.rs)" = "reify-cli"
 
 _check_gui_maps_reify_gui() {
-    affected_crates gui/src-tauri/src/main.rs | grep -qx reify-gui
+    local out
+    out="$(affected_crates gui/src-tauri/src/main.rs)" || return 1
+    grep -qx reify-gui <<< "$out"
 }
 assert "gui/src-tauri maps to reify-gui" _check_gui_maps_reify_gui
 
@@ -259,8 +261,9 @@ assert "reify-core closure is NOT the ALL sentinel" _check_reify_core_not_ALL
 
 _check_contains() {
     # Usage: _check_contains <expected-crate> <input-file-path>
-    local expected="$1" input_path="$2"
-    affected_crates "$input_path" | grep -qx "$expected"
+    local expected="$1" input_path="$2" out
+    out="$(affected_crates "$input_path")" || return 1
+    grep -qx "$expected" <<< "$out"
 }
 assert "reify-core closure contains reify-ir"    _check_contains reify-ir    crates/reify-core/src/lib.rs
 assert "reify-core closure contains reify-eval"  _check_contains reify-eval  crates/reify-core/src/lib.rs
@@ -304,8 +307,9 @@ echo "--- Task 4938 Fix #1: dev-dep non-transitivity ---"
 
 _check_not_contains() {
     # Usage: _check_not_contains <unexpected-crate> <input-file-path>
-    local unexpected="$1" input_path="$2"
-    ! affected_crates "$input_path" | grep -qx "$unexpected"
+    local unexpected="$1" input_path="$2" out
+    out="$(affected_crates "$input_path")" || return 1
+    ! grep -qx "$unexpected" <<< "$out"
 }
 
 _check_occt_seed_not_ALL() {
@@ -372,7 +376,9 @@ assert "_reify_compile_closure(reify-kernel-occt) equals occt_touching_set" \
     _check_compile_closure_matches_occt
 
 _check_compile_closure_contains_seed() {
-    cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt | grep -qx reify-kernel-occt
+    local out
+    out="$(cargo metadata --format-version 1 2>/dev/null | _reify_compile_closure reify-kernel-occt)" || return 1
+    grep -qx reify-kernel-occt <<< "$out"
 }
 assert "_reify_compile_closure(reify-kernel-occt) contains reify-kernel-occt (seed itself)" \
     _check_compile_closure_contains_seed
@@ -394,7 +400,9 @@ _check_mixed_not_ALL() {
 assert "mixed tests/infra + crate diff is NOT the ALL sentinel" _check_mixed_not_ALL
 
 _check_mixed_contains_reify_doc() {
-    affected_crates tests/infra/test_cpu_load_governance.sh crates/reify-doc/src/lib.rs | grep -qx reify-doc
+    local out
+    out="$(affected_crates tests/infra/test_cpu_load_governance.sh crates/reify-doc/src/lib.rs)" || return 1
+    grep -qx reify-doc <<< "$out"
 }
 assert "mixed tests/infra + crate diff contains reify-doc" _check_mixed_contains_reify_doc
 
@@ -424,7 +432,9 @@ assert "examples/*.ri is NOT the ALL sentinel" _check_examples_ri_not_ALL
 
 _check_examples_ri_contains() {
     # Usage: _check_examples_ri_contains <expected-crate>
-    affected_crates examples/foo.ri | grep -qx "$1"
+    local out
+    out="$(affected_crates examples/foo.ri)" || return 1
+    grep -qx "$1" <<< "$out"
 }
 assert "examples/*.ri closure contains reify-eval"           _check_examples_ri_contains reify-eval
 assert "examples/*.ri closure contains reify-compiler"       _check_examples_ri_contains reify-compiler
@@ -916,7 +926,9 @@ assert "mixed docs + manifest diff is NOT the ALL sentinel (manifest rule compos
     _check_manifest_mixed_not_ALL
 
 _check_manifest_mixed_contains_gate() {
-    affected_crates docs/x.md crates/reify-expr/Cargo.toml | grep -qx reify-build-utils
+    local out
+    out="$(affected_crates docs/x.md crates/reify-expr/Cargo.toml)" || return 1
+    grep -qx reify-build-utils <<< "$out"
 }
 assert "mixed docs + manifest diff still contains reify-build-utils (the allowlist does not short-circuit the manifest rule)" \
     _check_manifest_mixed_contains_gate

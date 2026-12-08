@@ -26,6 +26,9 @@ from reify_verify.invocation import Invocation
 # The file scripts/verify.sh's shim execs (PRD D1). It runs as __main__, so the
 # package cannot find it among its own modules.
 ENTRY_POINT = "scripts/verify.py"
+# The package's own file. Without it Python imports reify_verify as a namespace
+# package, whose module has no __file__ for the census to find.
+PACKAGE_INIT = "scripts/reify_verify/__init__.py"
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,8 @@ def gates_report(repo_root: Path) -> QueryOutput:
     Two declarations, never a list: the step gate paths each of
     build.EMITTERS declares, and the planner's direct inputs, a census of the
     package — each module's file, the PlannerInput records among its globals
-    and the tree module each global comes from — plus ENTRY_POINT. A file one
+    and the tree module each global comes from — plus ENTRY_POINT and
+    PACKAGE_INIT. A file one
     of those inputs reads in turn (a data file a bash lib opens) is not
     listed; verify-pipeline-paths.txt covers it.
     """
@@ -120,6 +124,7 @@ def gates_report(repo_root: Path) -> QueryOutput:
 
 def _planner_inputs(repo_root: Path) -> Iterator[str]:
     yield ENTRY_POINT
+    yield PACKAGE_INIT
     for module in _package_modules():
         for value in (module, *vars(module).values()):
             yield from _tree_paths(value)
