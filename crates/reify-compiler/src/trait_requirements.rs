@@ -40,7 +40,7 @@ pub(crate) enum DefaultKindTag {
 /// `requirements` and `defaults` are `pub` because `check_trait_conformance`
 /// consumes them after the collection loop. Most tracking maps are private —
 /// only `collect_all_requirements` should mutate them. A few (`seen_fn_sigs`,
-/// `fn_default_trait_by_idx`, `seen_assoc_type_reqs`, `seen_assoc_type_default_traits`)
+/// `default_trait_by_idx`, `seen_assoc_type_reqs`, `seen_assoc_type_default_traits`)
 /// are `pub` so downstream phases can read the first-seen trait attribution.
 #[derive(Default)]
 pub(crate) struct MergeContext {
@@ -83,12 +83,10 @@ pub(crate) struct MergeContext {
     /// survive into `ctx.defaults`. Diamond paths are deduplicated by the full
     /// triple (same trait + same fn + same body → only one entry). (task ε #3943)
     seen_fn_default_keys: HashSet<(String, String, ContentHash)>,
-    /// Maps each index in `ctx.defaults` to the originating trait name for that
-    /// `DefaultKind::Fn` entry. Built in sync with `ctx.defaults` pushes in the
-    /// `DefaultKind::Fn` arm. `pub` so `check_phase_resolve_assoc_fns` can
-    /// attribute each compiled `CompiledAssocFn` to the correct trait without
-    /// `TraitDefault` carrying the trait name itself. (task ε #3943)
-    pub fn_default_trait_by_idx: HashMap<usize, String>,
+    /// Every default `collect_all_requirements` merges, by index into `defaults`, to the
+    /// trait that declares it. Defaults appended after the merge (ambient synthesis) have
+    /// no entry: they are the conformer's own.
+    pub default_trait_by_idx: HashMap<usize, String>,
     /// Assoc-type requirement names already collected: type name → first-seen trait.
     /// First-seen wins (dedup); identical re-declaration via diamond/refinement is
     /// silently dropped. `pub` because phase 5 reads it to name the declaring trait
@@ -109,6 +107,12 @@ pub(crate) struct MergeContext {
 impl MergeContext {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn push_default(&mut self, default: &TraitDefault, trait_name: &str) {
+        self.default_trait_by_idx
+            .insert(self.defaults.len(), trait_name.to_string());
+        self.defaults.push(default.clone());
     }
 }
 
@@ -286,7 +290,7 @@ pub(crate) fn collect_all_requirements(
             // Dedup is implicit: the `visited` set (checked above before recursing into
             // each trait) prevents re-processing the same trait, so each unnamed default
             // is encountered at most once regardless of how many paths lead to that trait.
-            ctx.defaults.push(default.clone());
+            ctx.push_default(default, trait_name);
         } else if let Some(name) = &default.name {
             // For let bindings: use content_hash comparison to distinguish same
             // expression (dedup) vs different expression (conflict).
@@ -344,7 +348,7 @@ pub(crate) fn collect_all_requirements(
                 // invalid-type-expr fallback after an error diagnostic" site to convert
                 // to Type::Error. The dimensionless_scalar() refs here (this note) and in
                 // the #[cfg(test)] fixtures below are not error-recovery poison sites.
-                ctx.defaults.push(default.clone());
+                ctx.push_default(default, trait_name);
                 continue;
             }
 
@@ -355,17 +359,15 @@ pub(crate) fn collect_all_requirements(
             //     distinct content_hash) to both survive,
             //   * two-trait same-name defaults (distinct trait_name) to both survive,
             //   * diamond paths (same triple via two refinement routes) to be deduped.
-            // Attribution (trait_name per surviving default) is recorded in
-            // `fn_default_trait_by_idx` (index into ctx.defaults → trait_name) because
-            // `TraitDefault` itself carries no originating-trait field.
+            // Attribution (trait_name per surviving default) is recorded by
+            // `push_default` in `default_trait_by_idx` (index into ctx.defaults →
+            // trait_name) because `TraitDefault` itself carries no originating-trait field.
             if let DefaultKind::Fn(fn_def) = &default.kind {
                 let dedup_key = (trait_name.to_string(), name.clone(), fn_def.content_hash);
                 if !ctx.seen_fn_default_keys.insert(dedup_key) {
                     continue; // diamond dedup: same (trait, fn, body) already collected
                 }
-                ctx.fn_default_trait_by_idx
-                    .insert(ctx.defaults.len(), trait_name.to_string());
-                ctx.defaults.push(default.clone());
+                ctx.push_default(default, trait_name);
                 continue;
             }
 
@@ -388,7 +390,7 @@ pub(crate) fn collect_all_requirements(
                     }
                     ctx.seen_assoc_type_default_traits
                         .insert(name.clone(), trait_name.to_string());
-                    ctx.defaults.push(default.clone());
+                    ctx.push_default(default, trait_name);
                 } else {
                     // No override — use try_dedup_or_conflict for conflict detection.
                     if try_dedup_or_conflict(
@@ -416,7 +418,7 @@ pub(crate) fn collect_all_requirements(
                     // First-seen: record originating trait and push.
                     ctx.seen_assoc_type_default_traits
                         .insert(name.clone(), trait_name.to_string());
-                    ctx.defaults.push(default.clone());
+                    ctx.push_default(default, trait_name);
                 }
                 continue;
             }
@@ -481,7 +483,7 @@ pub(crate) fn collect_all_requirements(
             }
             ctx.seen_defaults
                 .insert(key, (default_type, trait_name.to_string()));
-            ctx.defaults.push(default.clone());
+            ctx.push_default(default, trait_name);
         }
     }
 }

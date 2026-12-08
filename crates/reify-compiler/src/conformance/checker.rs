@@ -934,7 +934,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
 
     // Default-providing assoc fns: the structure override beats the default body.
     // Iterate with index so we can look up the originating trait via
-    // `fn_default_trait_by_idx` (which replaced the old name-keyed map). (ε #3943)
+    // `default_trait_by_idx` (which replaced the old name-keyed map). (ε #3943)
     // NO per-iteration dedup check here: each entry in `ctx.defaults` is already
     // unique per (trait_name, fn_name, content_hash) by the merge-level
     // `seen_fn_default_keys`, so iterating them all is safe.
@@ -956,7 +956,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
         );
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
         let trait_name = ctx
-            .fn_default_trait_by_idx
+            .default_trait_by_idx
             .get(&idx)
             .cloned()
             .unwrap_or_else(|| "<trait>".to_string());
