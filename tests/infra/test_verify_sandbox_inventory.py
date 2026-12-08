@@ -12,6 +12,9 @@ copy_list_preflight_lib.sh's copy_verify_sandbox, and the inventory it copies
   into a synthetic tree, because the lib copies from the checkout it lives in.
 - TestPlanParity (B4): a sandbox renders a `--scope all` plan byte-identical
   to the checkout's own.
+- TestBuildersWired: every suite in SANDBOX_BUILDER_SUITES lays down its
+  sandbox through copy_verify_sandbox, proven by a phantom closure member
+  (REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM) that reds the suite by name.
 
 The lib is reached only through its public functions, as `bash -c` children.
 Every child runs under hermetic_env() with the sandbox knobs below removed.
@@ -67,6 +70,21 @@ PLAN_ARGV = (
 # The merge role plans the run_all.sh leaf; a task-role plan carries only the
 # selective infra subset, which a --scope all run leaves empty.
 PLAN_ROLE = "merge"
+
+# Every suite that builds a verify sandbox; each must build it through
+# copy_verify_sandbox.
+SANDBOX_BUILDER_SUITES = (
+    "tests/infra/test_verify_scope.sh",
+    "tests/infra/test_verify_throughput.sh",
+    "tests/infra/test_scope_boundary.sh",
+    "tests/infra/test_verify_release_delta_skip.sh",
+    "tests/infra/test_run_all_tiering.sh",
+    "tests/infra/test_verify_gui_feature_check.sh",
+    "tests/infra/test_verify_gui_feature_test_pass.sh",
+)
+PHANTOM_LIB = "__never_copied__.sh"
+DRIFT_SIGNATURE = f"copy-list drift: missing {PHANTOM_LIB}"
+OUTPUT_TAIL_LINES = 30
 
 PROBE_LIB = "zzz_sandbox_probe.sh"
 PROBE_SOURCE_LINE = (
@@ -214,6 +232,42 @@ class TestPlanParity(SandboxTestCase):
             (repo.returncode, repo.stdout, repo.stderr),
             "the sandbox's plan differs from the checkout's",
         )
+
+
+class TestBuildersWired(unittest.TestCase):
+    """A phantom closure member reds every builder by name.
+
+    Exit-code-only is a weak proxy: an unrelated failure would also exit
+    non-zero, so the drift signature ties the red to the closure assert. An
+    unwired suite runs to completion and exits 0, failing the rc check.
+    """
+
+    def test_each_builder_builds_through_copy_verify_sandbox(self):
+        env = sandbox_env(REIFY_COPY_LIST_PREFLIGHT_INJECT_PHANTOM=PHANTOM_LIB)
+        for suite in SANDBOX_BUILDER_SUITES:
+            with self.subTest(suite=suite):
+                proc = subprocess.run(
+                    ["bash", str(REPO_ROOT / suite)],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                tail = "\n".join(proc.stdout.splitlines()[-OUTPUT_TAIL_LINES:])
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"{suite} exited 0 with {PHANTOM_LIB} injected: it does not build "
+                    f"its sandbox through copy_verify_sandbox\n{tail}",
+                )
+                self.assertIn(
+                    DRIFT_SIGNATURE,
+                    proc.stdout,
+                    f"{suite} exited {proc.returncode} but never printed "
+                    f"'{DRIFT_SIGNATURE}': the red did not come from the closure assert\n{tail}",
+                )
 
 
 if __name__ == "__main__":

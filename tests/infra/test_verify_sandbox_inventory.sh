@@ -8,8 +8,9 @@
 # `test_*.sh` only); the assertions live in the sibling .py, which drives the
 # lib's public functions and `scripts/verify.sh --print-plan` as subprocesses.
 #
-# CLASSIFIED `pool`: every sandbox is private to its own tempdir and every
-# verify.sh run is a print-only query.
+# CLASSIFIED `pool`: every sandbox is private to its own tempdir, every
+# verify.sh run is a print-only query, and every sandbox builder suite it runs
+# is itself a `pool` member.
 #
 # Verifies that:
 #   1. python3 is on PATH
