@@ -782,28 +782,54 @@ fn untyped_braces_lets_reading_each_other_are_a_compile_error() {
     compiled(&in_braces("let a : Length = b  let b = a * 1"));
 }
 
-/// A read through a braces `let` holding a structure value opens that value,
-/// as a read through a definition's `let` does: neither is built.
+/// A parameter read through a braces `let` holding a structure value is a
+/// field read of that value, as a read through a definition's `let` is.
 #[test]
-fn a_read_through_a_braces_let_opens_its_value_as_a_definitions_let_does() {
+fn a_parameter_read_through_a_braces_let_is_a_field_read_as_through_a_definitions_let() {
     let through_definition_let = answers(
         "structure def Plate { param t : Length = 3mm }\n\
-         structure def Asm { param v : Plate  let c = v  constraint c.t > 1mm }\n",
+         structure def Asm { param v : Plate = Plate(t: 3mm)  let c = v  \
+         constraint c.t > 1mm }\n",
         "Asm",
         &MemberKinds::built(),
         &["Asm/constraint[0]"],
     );
     let through_braces_let = answers(
         "structure def Plate { param t : Length = 3mm }\n\
-         structure def Asm { param v : Plate  sub p : Plate { let c = v  constraint c.t > 1mm } }\n",
+         structure def Asm { param v : Plate = Plate(t: 3mm)  \
+         sub p : Plate { let c = v  constraint c.t > 1mm } }\n",
         "Asm",
         &MemberKinds::built(),
         &["Asm.p/braces/constraint[0]"],
     );
-    assert_eq!(through_definition_let, [not_built(Unbuilt::OpeningAValue)]);
+    assert_eq!(
+        through_definition_let,
+        [HostAnswer::Verdict(VerdictAnswer::Satisfied)]
+    );
     assert_eq!(through_braces_let, through_definition_let);
-    if let HostAnswer::Failed(AnswerFailure::Instance(failure)) = &through_braces_let[0] {
-        assert_eq!(failure.code(), "no-kind-supplied");
+}
+
+/// A quantifier's binder reads a `let` of each element through that
+/// element's own value, so `exists` over the list answers as the unrolled
+/// reads of each element do, in both orders of request. Were every element
+/// given the first element's answer, `via_binder` would be false (the
+/// task's NOTE of 2026-11-30, claim B8).
+#[test]
+fn a_read_through_a_binder_opens_each_element_its_own() {
+    let source = "structure def Plate { param t : Length  pub let area = t * 40mm }\n\
+         structure def Asm { let ps = [Plate(t: 1mm), Plate(t: 2mm), Plate(t: 3mm)]  \
+         let via_binder = exists p in ps: p.area == 80mm^2  \
+         let unrolled = ps[0].area == 80mm^2 or ps[1].area == 80mm^2 \
+         or ps[2].area == 80mm^2 }\n";
+    let truth = HostAnswer::Value(reify_ir::Value::Bool(true));
+    for order in [
+        ["Asm.via_binder", "Asm.unrolled"],
+        ["Asm.unrolled", "Asm.via_binder"],
+    ] {
+        let answered = answers(source, "Asm", &MemberKinds::built(), &order);
+        for (at, answer) in order.iter().zip(&answered) {
+            assert_eq!(answer, &truth, "`{at}`, asked in the order {order:?}");
+        }
     }
 }
 

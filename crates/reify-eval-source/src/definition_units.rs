@@ -19,6 +19,7 @@ use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, 
 use crate::unit::{PendingUnit, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
+use crate::value_member_reads;
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
@@ -113,20 +114,10 @@ fn finished<'m>(
         span,
         diagnostics,
     };
-    let references = reference_table::typed(
-        &compiled.references,
-        &compiled.expr,
-        &roots,
-        index,
-        &mut reports,
-    );
-    reference_table::missing_reads(
-        &compiled.missing_members,
-        &compiled.expr,
-        &roots,
-        index,
-        &mut reports,
-    );
+    let (references, standings) =
+        reference_table::typed(&compiled.references, &roots, index, &mut reports);
+    reference_table::missing_reads(&compiled.missing_members, &roots, index, &mut reports);
+    value_member_reads::private_lets(&compiled.expr, &standings, &roots, index, &mut reports);
     let text = index
         .modules
         .module(frame.text.as_ref())

@@ -15,7 +15,7 @@
 //! instance receiving it (Leo's ruling of 2026-12-01); a parameter's default
 //! is its own definition's text, and runs only when no argument replaces it,
 //! so it reads the parameter's cell and never the argument that may give it.
-//! What a reference does not see into, a binder, a forall block's element, a
+//! What a reference does not see into, a forall block's element, a
 //! structural query, the instance itself, is read whole.
 
 use std::collections::{HashMap, HashSet};
@@ -556,12 +556,10 @@ impl<'d> Pass<'d> {
     /// braces `let`s already read, so a ring of them ends.
     fn unit_read(&self, frame: Frame<'d>, unit: UnitId, lets: &mut HashSet<PathName>) -> Readable {
         let unit = frame.units.get(unit);
-        let unseen = unit.references.iter().any(|reference| {
-            matches!(
-                reference.root,
-                ReferenceRoot::Binder(_) | ReferenceRoot::Element
-            )
-        });
+        let unseen = unit
+            .references
+            .iter()
+            .any(|reference| reference.root == ReferenceRoot::Element);
         let mut read = Readable::default();
         for reference in &unit.references {
             let whole = unseen || matches!(reference.read, ReferenceRead::Query(_));
@@ -583,7 +581,7 @@ impl<'d> Pass<'d> {
                         read.writer.absorb(&names);
                     }
                 }
-                (_, ReferenceRoot::Binder(_) | ReferenceRoot::Element, _) => {}
+                (_, ReferenceRoot::Element, _) => {}
             }
         }
         read

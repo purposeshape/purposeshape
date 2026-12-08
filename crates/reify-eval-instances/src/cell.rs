@@ -27,13 +27,19 @@
 //! A cell whose value is exactly one its unit's last round made answers,
 //! beside it, the class of the arguments that value was made with that had
 //! no value (D10(h), [`crate::cell_result`]).
+//!
+//! A cell whose value is a structure value declares, from that value, the
+//! instance opened from it, at `/open` below itself, however it came by the
+//! value ([`open::declaration`]): a child of its result, run only where
+//! something reads through it.
 
-use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::Unit;
 use reify_ir::Value;
 
 use crate::adapter::drive::{self, Ended};
-use crate::cause::Undefined;
+use crate::adapter::open;
+use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam;
 use crate::declarations::{
@@ -50,7 +56,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -72,6 +78,20 @@ impl Kind for CellKind {
 
     fn content(out: &CellResult) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    /// `/open`, the instance opened from the structure value `out` holds,
+    /// each field it holds undefined of the class its value was made with,
+    /// else other.
+    fn declares(out: &CellResult, step: &Step) -> Option<Declaration> {
+        if *step != step_map::open() {
+            return None;
+        }
+        open::declaration(&out.value, out.made_with.unwrap_or(Class::Other))
+    }
+
+    fn steps(out: &CellResult) -> impl Iterator<Item = Step> {
+        open::opens(&out.value).then(step_map::open).into_iter()
     }
 }
 

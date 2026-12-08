@@ -6,6 +6,8 @@ mod body_runs;
 mod core_calls;
 mod demand;
 mod load;
+#[cfg(test)]
+mod scenario_g3;
 
 use reify_core::{DefinitionName, InstancePath};
 use reify_eval_core::Snapshot;
@@ -51,6 +53,15 @@ impl Host {
     pub fn new() -> Self {
         Self {
             on_core: OnCore::new(),
+        }
+    }
+
+    /// A host whose core also evaluates the kind `K` a test defines, which a
+    /// row of the table of member kinds it loads with may name.
+    #[cfg(test)]
+    pub(crate) fn with_kind<K: reify_eval_core::Kind>() -> Self {
+        Self {
+            on_core: OnCore::with_kind::<K>(),
         }
     }
 

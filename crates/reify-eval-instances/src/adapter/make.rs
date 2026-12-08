@@ -13,9 +13,8 @@
 //! argument it was bound to (PRD 16's two points, settled by #10651).
 
 use std::collections::HashMap;
-use std::str::FromStr;
 
-use reify_core::{DefinitionName, InstancePath, PathName, ValueCellId};
+use reify_core::{DefinitionName, PathName, ValueCellId};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::{ArgumentOrigin, MakeRequest};
 use reify_ir::Value;
@@ -48,16 +47,12 @@ impl Make {
         request: &MakeRequest,
         classes: &HashMap<ValueCellId, Class>,
     ) -> Self {
-        let definition = InstancePath::from_str(request.definition)
-            .ok()
-            .filter(|path| path.steps().is_empty())
-            .map(|path| path.root().clone())
-            .unwrap_or_else(|| {
-                panic!(
-                    "a constructor node names its definition by its path text, not `{}`",
-                    request.definition
-                )
-            });
+        let definition = step_map::definition_of_text(request.definition).unwrap_or_else(|| {
+            panic!(
+                "a constructor node names its definition by its path text, not `{}`",
+                request.definition
+            )
+        });
         let arguments = request
             .arguments
             .iter()
@@ -100,6 +95,49 @@ impl Make {
         Ref::binding(PLACE)
             .step(self.step())
             .step(step_map::as_value())
+    }
+}
+
+/// The instances a unit's rounds made, by chain: each one's value, and the
+/// class of the arguments it was made with that had no value, where any had
+/// none.
+#[derive(Debug, Default)]
+pub(crate) struct Made {
+    values: HashMap<Vec<u64>, Value>,
+    classes: HashMap<Vec<u64>, Class>,
+}
+
+impl Made {
+    /// `make` made `value`.
+    pub(crate) fn insert(&mut self, make: Make, value: Value) {
+        if let Some(class) = make.made_with() {
+            self.classes.insert(make.chain.clone(), class);
+        }
+        self.values.insert(make.chain, value);
+    }
+
+    /// The value made at `chain`; none where nothing was.
+    pub(crate) fn value(&self, chain: &[u64]) -> Option<&Value> {
+        self.values.get(chain)
+    }
+
+    /// The chain of every instance made.
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &Vec<u64>> {
+        self.values.keys()
+    }
+
+    /// The class of the arguments that had no value of the makes at
+    /// `chains` that made `value`, taken together (D10(h)); none where no
+    /// such make had any.
+    pub(crate) fn class_of<'c>(
+        &self,
+        value: &Value,
+        chains: impl IntoIterator<Item = &'c Vec<u64>>,
+    ) -> Option<Class> {
+        let equal = chains
+            .into_iter()
+            .filter(|chain| self.values.get(*chain) == Some(value));
+        Class::of_all(equal.filter_map(|chain| self.classes.get(chain).copied()))
     }
 }
 

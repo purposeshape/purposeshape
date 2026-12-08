@@ -5,6 +5,9 @@
 //!
 //! What each helper promises:
 //! - `new`: a core built with every kind of this crate;
+//! - `with_kind`, in tests only: a core built with every kind `new`
+//!   registers, plus one kind a test defines, counted as they are (first
+//!   used by scenario G3, #10652);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -69,25 +72,38 @@ impl Registered {
     }
 }
 
+/// Every kind of this crate, each added once.
+fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
+    Registered::default()
+        .kind::<ArgumentsVerdictKind>()
+        .and_then(Registered::kind::<AsValueKind>)
+        .and_then(Registered::kind::<CellKind>)
+        .and_then(Registered::kind::<CollectionKind>)
+        .and_then(Registered::kind::<ConstraintKind>)
+        .and_then(Registered::kind::<DefinitionTableKind>)
+        .and_then(Registered::kind::<ForallBlockKind>)
+        .and_then(Registered::kind::<ForallValuesKind>)
+        .and_then(Registered::kind::<InstanceKind>)
+        .and_then(Registered::kind::<MadeListKind>)
+        .and_then(Registered::kind::<MemberTableKind>)
+        .and_then(Registered::kind::<MemberValuesKind>)
+        .and_then(Registered::kind::<ProblemKind>)
+        .and_then(Registered::kind::<SummaryKind>)
+        .and_then(Registered::kind::<UnsuppliedKind>)
+}
+
 impl OnCore {
     pub(crate) fn new() -> Self {
-        let registered = Registered::default()
-            .kind::<ArgumentsVerdictKind>()
-            .and_then(Registered::kind::<AsValueKind>)
-            .and_then(Registered::kind::<CellKind>)
-            .and_then(Registered::kind::<CollectionKind>)
-            .and_then(Registered::kind::<ConstraintKind>)
-            .and_then(Registered::kind::<DefinitionTableKind>)
-            .and_then(Registered::kind::<ForallBlockKind>)
-            .and_then(Registered::kind::<ForallValuesKind>)
-            .and_then(Registered::kind::<InstanceKind>)
-            .and_then(Registered::kind::<MadeListKind>)
-            .and_then(Registered::kind::<MemberTableKind>)
-            .and_then(Registered::kind::<MemberValuesKind>)
-            .and_then(Registered::kind::<ProblemKind>)
-            .and_then(Registered::kind::<SummaryKind>)
-            .and_then(Registered::kind::<UnsuppliedKind>)
-            .expect("this crate's kind ids are distinct");
+        Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_kind<K: Kind>() -> Self {
+        let registered = this_crates_kinds().and_then(Registered::kind::<K>);
+        Self::built(registered.expect("a test's kind id is distinct from this crate's"))
+    }
+
+    fn built(registered: Registered) -> Self {
         Self {
             core: registered.builder.build(),
             kinds: registered.kinds,

@@ -22,6 +22,7 @@ pub mod interp;
 pub mod kleene;
 mod making;
 mod non_differentiable;
+mod opening;
 mod option_recovery;
 mod reader;
 mod realized;
@@ -49,7 +50,9 @@ pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
-pub use reader::{CellRead, MadeArgument, MakeRequest, PendingReader, UncalledFunction};
+pub use reader::{
+    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 
@@ -1033,7 +1036,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             Value::Map(map)
         }
 
-        CompiledExprKind::IndexAccess { object, index } => eval_index_access(object, index, ctx),
+        CompiledExprKind::IndexAccess { object, index } => {
+            eval_index_access(expr, object, index, ctx)
+        }
 
         CompiledExprKind::MethodCall {
             object,
@@ -1637,8 +1642,16 @@ fn coerce_selector_in_world(
 /// `CompiledExpr::index_access` in `reify-compiler/src/expr.rs`.
 ///
 /// An index into a `Value::Selector` asks the realized world for that element.
+/// A member of a structure value that the value does not carry as a field is
+/// read by opening the value at `node` where `node` is a member read
+/// (`opening`), unless the object read a cell not here yet.
 #[inline(never)]
-fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalContext) -> Value {
+fn eval_index_access(
+    node: &CompiledExpr,
+    object: &CompiledExpr,
+    index: &CompiledExpr,
+    ctx: &EvalContext,
+) -> Value {
     let mark = ctx.pending_mark();
     let obj = eval_expr(object, ctx);
     let idx = eval_expr(index, ctx);
@@ -1661,9 +1674,11 @@ fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalCont
             items.get(i).cloned().unwrap_or(Value::Undef)
         }
         (Value::Map(entries), key) => entries.get(key).cloned().unwrap_or(Value::Undef),
-        (Value::StructureInstance(data), Value::String(k)) => {
-            data.fields.get(k).cloned().unwrap_or(Value::Undef)
-        }
+        (Value::StructureInstance(data), Value::String(k)) => match data.fields.get(k) {
+            Some(field) => field.clone(),
+            None if !ctx.pending_since(mark) => opening::open_member(node, &obj, k, ctx),
+            None => Value::Undef,
+        },
         _ => Value::Undef,
     }
 }

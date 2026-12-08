@@ -3,6 +3,7 @@
 
 pub(crate) mod drive;
 mod make;
+pub(crate) mod open;
 mod reader;
 mod rounds;
 mod state_tests;
