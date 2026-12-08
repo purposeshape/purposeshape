@@ -5,11 +5,11 @@
 //! asked for one after another or together (G2).
 
 use reify_eval_core::{
-    Answer, Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
-    Produced, Ref, Step, Wanted,
+    Answer, Binding, Budget, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    Path, Produced, Ref, Step, Turn, Wanted,
 };
 
-use crate::toy::{self, Cell, Collection, Contented, Scope, Solve};
+use crate::toy::{self, BoxShape, Cell, Collection, Contented, Scope, Solve, Watch};
 
 fn final_int(value: i64) -> Answer<i64> {
     Answer::Final(Outcome::of(value))
@@ -281,4 +281,237 @@ fn two_identical_solves_demanded_together_whose_places_differ_in_what_only_their
     assert_eq!(together, [final_int(3), final_int(5)]);
     let one_at_a_time = [p, q].map(|at| toy::fresh_i64(toy::with_solve(), inputs.clone(), &[at]));
     assert_eq!(one_at_a_time, [vec![3], vec![5]]);
+}
+
+/// Root scope R: a toy solve s owns w, with the one candidate 2, under
+/// the constraint c = w + m, where m measures the box b, a toy shape of
+/// the input side = 2. Neither m nor b reads anything of w, so under s's
+/// trial b's box is made in a section as it would be in the snapshot.
+fn a_trial_that_makes_a_box() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("side", 2_i64),
+        toy::named("problem", toy::ints([2], 1)),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("w", toy::solved_int(toy::sibling(&["s"]), 0)),
+            ("s", toy::solve_over(&["w"], &[&["c"]])),
+            (
+                "c",
+                toy::cell_over([toy::sibling(&["w"]), toy::sibling(&["m"])]),
+            ),
+            ("m", toy::measure(toy::sibling(&["b"]))),
+            ("b", toy::shape("side")),
+        ]),
+    ));
+    inputs
+}
+
+#[test]
+fn a_lookup_joined_to_a_run_under_a_trial_view_that_closes_resumes_its_own_lookup() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
+    let snapshot = core.snapshot(a_trial_that_makes_a_box());
+    let (w, b) = (toy::below("R", &["w"]), toy::below("R", &["b"]));
+    let trial = core.evaluate(&snapshot, toy::demand([&w]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "b's box, under s's trial"
+    );
+    keeper.entered();
+    let reader = core.evaluate(&snapshot, toy::demand([&b]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "b's lookup in the snapshot joins the run under the trial"
+    );
+
+    core.end(trial);
+    drop(keeper);
+    core.drain();
+
+    let events = core.take_events();
+    assert_eq!(toy::the_value::<BoxShape>(&events, &reader, &b).volume, 8);
+    assert_eq!(
+        core.counters().sections(),
+        2,
+        "closing the trial's view withdrew the run the lookup had joined, which then ran \
+         its own body"
+    );
+}
+
+/// Root scope R: an inner toy solve owns v, tried 0 to 9 under v - 2 >= 0;
+/// an outer toy solve owns w, tried -5 then -1 under v + w >= 0, which it
+/// reads through its view. The inner solve reads nothing of w, so under
+/// the outer's trials it defers to its answer in the snapshot: v = 2 and
+/// w = -1. Cells d1 to d`depth` beside them each read the one before, d1
+/// reading v, so the snapshot reaches the inner solve `depth` reads after
+/// R/d`depth` is asked for.
+fn an_inner_solve_beside_an_outer_one(depth: usize) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("v.problem", toy::ints(0..=9, 1)),
+        toy::named("w.problem", toy::ints([-5, -1], 1)),
+    ];
+    let names: Vec<String> = (0..=depth).map(reader_of_v).collect();
+    let mut members = toy::members([
+        ("v", toy::solved_int(toy::sibling(&["inner"]), 0)),
+        (
+            "inner",
+            toy::solve(
+                toy::input("v.problem"),
+                [toy::sibling(&["v"])],
+                [toy::sibling(&["cv"])],
+            ),
+        ),
+        (
+            "cv",
+            toy::cell_over([toy::sibling(&["v"]), toy::constant(-2)]),
+        ),
+        ("w", toy::solved_int(toy::sibling(&["outer"]), 0)),
+        (
+            "outer",
+            toy::solve(
+                toy::input("w.problem"),
+                [toy::sibling(&["w"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["v"]), toy::sibling(&["w"])]),
+        ),
+    ]);
+    let readers = names.windows(2).map(|pair| {
+        (
+            pair[1].as_str(),
+            toy::cell_over([toy::sibling(&[&pair[0]])]),
+        )
+    });
+    members.0.extend(toy::members(readers).0);
+    inputs.extend(toy::root_scope("R", members));
+    inputs
+}
+
+/// v at depth 0, otherwise the cell d`depth`.
+fn reader_of_v(depth: usize) -> String {
+    match depth {
+        0 => "v".to_owned(),
+        _ => format!("d{depth}"),
+    }
+}
+
+#[test]
+fn an_inner_solve_reached_under_an_outer_trial_and_in_the_snapshot_in_either_order_answers_as_a_fresh_core()
+ {
+    for depth in 0..12 {
+        let inputs = an_inner_solve_beside_an_outer_one(depth);
+        let reader = toy::below("R", &[&reader_of_v(depth)]);
+        let w = toy::below("R", &["w"]);
+        let fresh = toy::fresh_i64(
+            toy::with_solve(),
+            inputs.clone(),
+            &[reader.clone(), w.clone()],
+        );
+        assert_eq!(fresh, [2, -1], "depth {depth}");
+        for order in [[&reader, &w], [&w, &reader]] {
+            let mut core = toy::with_solve().build();
+            let snapshot = core.snapshot(inputs.clone());
+            let together: Vec<_> = toy::answers_to(&mut core, &snapshot, &order)
+                .into_iter()
+                .map(|answer| answer.downcast::<i64>())
+                .collect();
+            let expected = order.map(|path| final_int(if path == &w { -1 } else { 2 }));
+            assert_eq!(together, expected, "depth {depth}, {order:?}");
+        }
+    }
+}
+
+/// Root scope R: toy solves s1 and s2, each over its own unknown, tried 0
+/// to 9, with the same problem, so each reads the same before its view.
+/// s2's constraint is u2 - 3 >= 0; s1's is u2 + u1 - 5 >= 0, which reads
+/// u2 first. So u1 = 2 and u2 = 3, and under s1's trials s2 defers to its
+/// answer in the snapshot.
+fn a_solve_whose_trials_read_an_equal_solve() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("problem", toy::ints(0..=9, 1))];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("u1", toy::solved_int(toy::sibling(&["s1"]), 0)),
+            ("s1", toy::solve_over(&["u1"], &[&["c1"]])),
+            (
+                "c1",
+                toy::cell_over([
+                    toy::sibling(&["u2"]),
+                    toy::sibling(&["u1"]),
+                    toy::constant(-5),
+                ]),
+            ),
+            ("u2", toy::solved_int(toy::sibling(&["s2"]), 0)),
+            ("s2", toy::solve_over(&["u2"], &[&["c2"]])),
+            (
+                "c2",
+                toy::cell_over([toy::sibling(&["u2"]), toy::constant(-3)]),
+            ),
+        ]),
+    ));
+    inputs
+}
+
+#[test]
+fn a_ring_of_waits_through_a_join_is_broken_as_a_miss_not_a_cycle() {
+    let inputs = a_solve_whose_trials_read_an_equal_solve();
+    let (u1, u2) = (toy::below("R", &["u1"]), toy::below("R", &["u2"]));
+    let fresh = [&u1, &u2]
+        .map(|at| toy::fresh_i64(toy::with_solve(), inputs.clone(), std::slice::from_ref(at)));
+    assert_eq!(fresh, [vec![2], vec![3]]);
+    for order in [[&u1, &u2], [&u2, &u1]] {
+        let mut core = toy::with_solve().build();
+        let snapshot = core.snapshot(inputs.clone());
+        let together: Vec<_> = toy::answers_to(&mut core, &snapshot, &order)
+            .into_iter()
+            .map(|answer| answer.downcast::<i64>())
+            .collect();
+        let expected: Vec<_> = order
+            .iter()
+            .map(|path| final_int(if *path == &u1 { 2 } else { 3 }))
+            .collect();
+        assert_eq!(together, expected, "{order:?}");
+    }
+}
+
+#[test]
+fn ending_the_only_request_for_a_run_a_live_request_s_lookup_joined_drops_neither() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_toys(), &watch);
+    let snapshot = core.snapshot([
+        toy::named("side", 2_i64),
+        toy::root("x", toy::shape("side")),
+        toy::root("y", toy::shape("side")),
+    ]);
+    let first = core.evaluate(&snapshot, toy::roots(&["x"]), Budget::unlimited());
+    let second = core.evaluate(&snapshot, toy::roots(&["y"]), Budget::unlimited());
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "y's lookup joins x's run, held in its section"
+    );
+    keeper.entered();
+
+    core.end(first);
+    keeper.open();
+    core.drain();
+
+    let events = core.take_events();
+    assert_eq!(
+        toy::the_value::<BoxShape>(&events, &second, &toy::at("y")).volume,
+        8
+    );
+    assert_eq!(core.counters().sections(), 1);
+    core.end(second);
+    drop(snapshot);
+    drop(events);
+    drop(core);
+    assert_eq!(watch.live_boxes(), 0);
 }
