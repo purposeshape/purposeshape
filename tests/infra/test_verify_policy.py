@@ -514,14 +514,16 @@ D4_FIELDS = (
     "confirm_manifest",
     "confirm_sidecar",
     "retry_filter_env",
+    "confirm_id_suffix",
 )
 D4_KNOB_FIELDS = ("wall_knob", "confirm_manifest", "confirm_sidecar", "retry_filter_env")
 D4_ROWS = {
     "debug": ("", "REIFY_VERIFY_TEST_TIMEOUT", T, "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG",
-              "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG", "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG"),
+              "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG", "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG",
+              " (debug profile)"),
     "release": ("--release", "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", F,
                 "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE", "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE",
-                "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE"),
+                "REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE", ""),
 }
 
 

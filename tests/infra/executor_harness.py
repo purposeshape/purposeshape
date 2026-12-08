@@ -25,8 +25,9 @@ reads a running side's stderr up to a line it names. Admission stays off unless 
 knobs point at a non-FIFO, and the nextest probe never sleeps. hold_slot
 holds a lock's one test-run slot from outside, for contention.
 
-confirm_state is the setup of a --confirm-failed run: a recorded debug
-manifest and its sidecar, and a nextest stub reporting two failures.
+confirm_state is the setup of a --confirm-failed run: a recorded manifest
+of one profile (debug unless named) and its sidecar, and a nextest stub
+reporting two failures.
 nextest_reports_red_in reports those two failures in one profile's pass
 alone, and an all-pass report in the other's.
 
@@ -804,19 +805,27 @@ def head_tree(clone: Clone | None = None) -> str:
     return (the_clone() if clone is None else clone).git("rev-parse", "HEAD:")
 
 
-def confirm_state(manifest: tuple[str, ...] | None = RECORDED, tree_oid: str | None = None) -> Setup:
+def confirm_state(
+    manifest: tuple[str, ...] | None = RECORDED, tree_oid: str | None = None, profile: str = "debug"
+) -> Setup:
     """The setup of a --confirm-failed run: nextest_reports_two_failures, and unless `manifest` is
-    None a recorded debug manifest of its ids whose sidecar pins `tree_oid` (default: head_tree())."""
+    None a recorded `profile` manifest of its ids whose sidecar pins `tree_oid` (default: head_tree())."""
+    if profile not in PROFILES:
+        raise ValueError(f"confirm_state: profile {profile!r} is not one of {PROFILES}")
 
     def setup(inputs: Path) -> dict[str, str]:
         env = nextest_reports_two_failures(inputs)
         if manifest is None:
             return env
-        recorded = inputs / "recorded-debug.txt"
+        recorded = inputs / f"recorded-{profile}.txt"
         recorded.write_text("".join(f"{name}\n" for name in manifest), encoding="utf-8")
-        sidecar = inputs / "recorded-debug.json"
-        stamp = {"tree_oid": tree_oid or head_tree(), "profiles": "debug", "timestamp": "2026-09-18T00:00:00Z"}
+        sidecar = inputs / f"recorded-{profile}.json"
+        stamp = {"tree_oid": tree_oid or head_tree(), "profiles": profile, "timestamp": "2026-09-18T00:00:00Z"}
         sidecar.write_text(json.dumps(stamp, separators=(",", ":")) + "\n", encoding="utf-8")
-        return {**env, "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG": str(recorded), "REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG": str(sidecar)}
+        return {
+            **env,
+            f"REIFY_VERIFY_CONFIRM_MANIFEST_{profile.upper()}": str(recorded),
+            f"REIFY_VERIFY_CONFIRM_SIDECAR_{profile.upper()}": str(sidecar),
+        }
 
     return setup

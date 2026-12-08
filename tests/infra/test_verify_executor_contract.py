@@ -90,6 +90,8 @@ PROBE_MEMBER = "tests/infra/test_verify_zz_probe.sh"
 LINT_ALL = ("lint", "--scope", "all")
 LANE_JOIN = 'wait "$_VERIFY_NODE_BG_PID"'
 CONFIRM_DEBUG = ("test", "--profile", "debug", "--confirm-failed")
+CONFIRM_RELEASE = ("test", "--profile", "release", "--confirm-failed")
+DEBUG_ID_SUFFIX = " (debug profile)"
 OFFLINE = {"DF_VERIFY_ROLE": "offline"}
 OTHER_TREE = "1" * 40
 GENERATED_CONFIG = "<scratch>/tmp/reify-nextest-occt.<tmp>"
@@ -1073,6 +1075,10 @@ class TestConfirmPurity(unittest.TestCase):
 
     MERGED = {
         "confirmed": stubbed("two of three recorded ids still fail", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state()),
+        "confirmed in release": stubbed(
+            "two of three recorded release ids still fail", *CONFIRM_RELEASE, **OFFLINE,
+            setup=confirm_state(profile="release"),
+        ),
         "no manifest": stubbed("nothing recorded", *CONFIRM_DEBUG, **OFFLINE, setup=confirm_state(manifest=None)),
         "generator refuses": stubbed(
             "--test-threads above the derived pool",
@@ -1101,9 +1107,15 @@ class TestConfirmPurity(unittest.TestCase):
     def log(self, name) -> str:
         return self.runs[name][1]
 
-    def test_only_the_still_failing_ids_are_printed(self):
+    def test_only_the_still_failing_ids_are_printed_each_debug_id_naming_its_profile(self):
         returncode, output = self.merged("confirmed")
-        self.assertEqual((returncode, output), (100, "".join(f"{name}\n" for name in sorted(STILL_FAILING))), self.log("confirmed"))
+        expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed"))
+
+    def test_a_release_id_is_printed_bare(self):
+        returncode, output = self.merged("confirmed in release")
+        expected = "".join(f"{name}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((returncode, output), (100, expected), self.log("confirmed in release"))
 
     def test_the_log_holds_the_steps_output_and_no_echo(self):
         lines = self.log("confirmed").splitlines()
