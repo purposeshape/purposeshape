@@ -108,6 +108,7 @@ fn the_gate_runs_every_feature() {
         inherit: true,
         unfinished: true,
         probe: true,
+        on_trial: true,
         demand_changes: true,
         limit_changes: true,
     };
@@ -121,6 +122,7 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().inherit);
     assert!(!Features::structure().unfinished);
     assert!(!Features::structure().probe);
+    assert!(!Features::structure().on_trial);
     assert!(!Features::structure().demand_changes);
     assert!(!Features::structure().limit_changes);
     for seed in GATE_SEEDS {
@@ -140,7 +142,7 @@ fn allows(features: Features, kind: ToyKind) -> bool {
         ToyKind::Shape | ToyKind::Measure => features.kernel,
         ToyKind::Call => features.call || features.toggled_child,
         ToyKind::Solve | ToyKind::Solved(_) => features.solve,
-        ToyKind::Probe => features.probe,
+        ToyKind::Probe => features.probe || features.on_trial,
     }
 }
 
@@ -162,6 +164,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         inherit: false,
         unfinished: false,
         probe: false,
+        on_trial: false,
         demand_changes: false,
         limit_changes: false,
     };
@@ -195,6 +198,10 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
             probe: false,
             ..every
         },
+        Features {
+            on_trial: false,
+            ..every
+        },
     ];
     for features in some_off {
         for seed in GATE_SEEDS {
@@ -204,7 +211,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
                 .into_iter()
                 .any(|(_, value)| matches!(value, Val::Problem(_)));
             assert!(
-                features.solve || features.probe || !problems,
+                features.solve || features.probe || features.on_trial || !problems,
                 "seed {seed}, {features:?}: a problem"
             );
             let child_root = case

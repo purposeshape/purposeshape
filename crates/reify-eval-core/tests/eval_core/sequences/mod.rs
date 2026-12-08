@@ -23,6 +23,7 @@ mod limit_shapes;
 mod mismatch;
 mod nested_draws;
 mod nested_shapes;
+mod on_trial_draws;
 mod order;
 mod print;
 mod printed_faulty_cell;
