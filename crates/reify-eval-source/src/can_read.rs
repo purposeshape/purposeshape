@@ -70,6 +70,29 @@ impl Recorded {
     }
 }
 
+/// Each instance `table` writes, a single sub or a keyed entry, in the order
+/// of its [`TableReads::written`]: what it can read, and the braces it is
+/// written with, where it is.
+///
+/// # Panics
+///
+/// Where `table`'s reads list a written instance per member another way,
+/// which the pass that records them never does.
+pub fn written_with_braces(table: &MemberTable) -> Vec<(&WrittenReads, Option<&MemberTable>)> {
+    let mut braces = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        braces.extend(written_instances(member).into_iter().map(|written| written.braces));
+    });
+    let written = &table.reads().written;
+    assert!(
+        written.is_empty() || written.len() == braces.len(),
+        "a table's reads list each instance it writes once: {} of {}",
+        written.len(),
+        braces.len()
+    );
+    written.iter().zip(braces).collect()
+}
+
 /// Where an instance's sub, or one entry of its keyed collection, is
 /// declared: the instance's arguments for it are keyed by this.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

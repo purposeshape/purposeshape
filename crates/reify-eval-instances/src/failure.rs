@@ -137,6 +137,11 @@ pub enum Unbuilt {
     /// an unnumbered make is, so the opened instance would have no name
     /// (#11382).
     UnnumberedOpen,
+    /// `constrained` of a member that a unit of its holder's own text that
+    /// may make instances can read, where no other constraint counts:
+    /// whether the made instance's own constraints can read it is not built
+    /// (#11501).
+    ConstrainedThroughMake,
     /// A call of a function written in source that the unit's function
     /// table does not hold: the body of a lambda another cell made calls a
     /// function only that cell's unit reaches (#11399).
