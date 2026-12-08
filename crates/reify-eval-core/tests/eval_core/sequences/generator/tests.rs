@@ -276,6 +276,15 @@ fn without_demand_chain(seed: u64) -> Case {
     generate(seed, demand_off, GATE_EVENTS)
 }
 
+/// Where the demand chain of a gate case starts, if it holds one: at the
+/// request its Replace names, the case's last.
+fn demand_chain_start(case: &Case) -> Option<usize> {
+    case.events.iter().rev().find_map(|event| match event {
+        HostEvent::Replace { of, .. } => Some(*of),
+        _ => None,
+    })
+}
+
 /// With demand changes off a case is the gate's without its demand chain,
 /// which draws nothing until every other event is drawn. The chain opens a
 /// request left live on the latest snapshot, replaces its demand with one
@@ -743,7 +752,8 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                 HostEvent::Replace { .. } => replaced += 1,
             }
         }
-        let before_demand_chain = without_demand_chain(seed).events.len();
+        let before_demand_chain = demand_chain_start(&case)
+            .unwrap_or_else(|| panic!("seed {seed}: the case holds no demand chain"));
         if let Some(HostEvent::Evaluate { on, .. }) = case.events[..before_demand_chain].last() {
             let from = made_from[*on];
             let left_live = |event: &HostEvent| {
