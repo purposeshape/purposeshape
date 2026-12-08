@@ -326,6 +326,8 @@ pub struct Reference {
     /// The declarers each node's passed bindings were read through.
     read_through: BTreeMap<ModelPath, BTreeSet<ModelPath>>,
     work_outs: usize,
+    /// Each path answered "cycle" as a node on a ring.
+    on_rings: BTreeSet<ModelPath>,
     /// What this reference supposes, if it is a trial: what each trial it
     /// is inside supposes, the outermost first, then its own.
     suppositions: Vec<Rc<Supposition>>,
@@ -355,6 +357,7 @@ impl Reference {
             inputs_read: BTreeMap::new(),
             read_through: BTreeMap::new(),
             work_outs: 0,
+            on_rings: BTreeSet::new(),
             suppositions,
             trials: BTreeMap::new(),
         }
@@ -434,6 +437,7 @@ impl Reference {
             level: reached.min(self.level()),
         };
         self.answers.insert(path.clone(), Ok(on_ring.clone()));
+        self.on_rings.insert(path.clone());
         on_ring
     }
 
@@ -524,6 +528,12 @@ impl Reference {
     pub fn paths_resolved(&self) -> usize {
         let trials: usize = self.every_trial().map(Trial::paths_resolved).sum();
         self.declared.len() + trials
+    }
+
+    /// How many paths this reference answered "cycle" as nodes on a ring,
+    /// its trials' not counted.
+    pub fn paths_on_rings(&self) -> usize {
+        self.on_rings.len()
     }
 
     /// Whether a call's run declared a child at `path`, as answering it

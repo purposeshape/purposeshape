@@ -27,7 +27,6 @@ mod printed_faulty_cell;
 mod probe_draws;
 mod reach;
 mod reduce;
-mod scratch_949;
 mod reference;
 mod rng;
 pub mod seen;
