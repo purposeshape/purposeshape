@@ -912,13 +912,13 @@ fn build_surface_probe_is_clean_when_registered() {
 // Selection method, stated so bounded coverage never reads as full coverage:
 //
 //   1. Find every `examples/**/*.ri` that CALLS an `@optimized`-annotated stdlib
-//      fn — RECURSIVELY. `examples/` holds 147 top-level `.ri` files but 260 in
-//      all, and 13 of the callers live in subdirectories (dynamics/, flexures/,
-//      modal/, shells/, trajectory/), so a top-level-only grep sees barely half
-//      the surface. 32 caller files today, between them reaching 15 of the
-//      stdlib's 17 `@optimized` targets. The fn names are NOT listed here: they
-//      are read from the compiled stdlib at test time (see step 5), so this
-//      comment cannot fall behind a newly-annotated fn.
+//      fn — RECURSIVELY. Callers live in subdirectories too (dynamics/,
+//      flexures/, modal/, shells/, trajectory/), and a top-level-only grep misses
+//      every one of them. Neither the fn names nor the counts (files scanned,
+//      caller files, distinct `@optimized` targets) are written here: they are
+//      read from the tree and the compiled stdlib at test time and printed by
+//      `build_surface_survey_is_exhaustive` on every run (see step 5), so this
+//      comment cannot fall behind a newly-annotated fn or a new example.
 //   2. Reduce to a DISTINCT-TARGET covering set — one file per `@optimized`
 //      dispatch target, choosing the cheapest measured file for each. That is
 //      the cost trim the sweep's own purpose licenses: it guards the dispatch
@@ -964,9 +964,9 @@ fn build_surface_probe_is_clean_when_registered() {
 // runs); they are recorded to justify a RANKING — cheapest caller per target —
 // not as a budget anything asserts against.
 //
-// Two of the 17 targets have no `examples/**/*.ri` caller. `solver::tensegrity_load`
-// is covered by a probe built from its only `.ri` caller, the committed BT12
-// prd-gate fixture. `fdm::slice` is genuinely uncovered here: it is listed with
+// Targets with no `examples/**/*.ri` caller: `solver::tensegrity_load` is
+// covered by a probe built from the committed BT12 prd-gate fixture that calls
+// it. `fdm::slice` is genuinely uncovered here: it is listed with
 // its reason, and with where it IS guarded instead, in
 // `BUILD_SURFACE_UNCOVERED_TARGETS`; the survey requires every target the
 // covering set does not credit to be accounted for there, so "uncovered" is now
@@ -1386,10 +1386,8 @@ const BUILD_SURFACE_KNOWN_RESIDUALS: &[(&str, &str, &str)] = &[(
 /// NON-recursive grep).
 const BUILD_SURFACE_UNCOVERED_TARGETS: &[(&str, &str)] = &[(
     "fdm::slice",
-    "no `examples/**/*.ri` calls `fdm_slice(` — one of the two of the stdlib's 17 \
-     @optimized targets for which that is true (the other, solver::tensegrity_load, \
-     is covered by the s5_tensegrity_load_eval fixture probe), and the only survivor \
-     of the eight targets the section comment once claimed had no example caller. Not a \
+    "no `examples/**/*.ri` calls `fdm_slice(` — the only survivor of the eight \
+     targets the section comment once claimed had no example caller. Not a \
      cost drop: there is nothing here to admit, and `build_surface_survey_is_exhaustive` \
      re-checks it recursively on every run (printing this target's caller list, so \
      the entry stops excusing anything the moment an example calls it). The target \
