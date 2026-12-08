@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn, Wanted,
+    Outcome, OutsideFailure, Path, Produced, Ref, Turn,
 };
 
+use crate::fold::{self, Element};
 use crate::toy::{self, BoxShape, Cell, Collection, Contented, Scope, Solve, ToyKernel, Watch};
 
 fn final_int(value: i64) -> Answer<i64> {
@@ -91,43 +92,15 @@ fn n_identical_cells_demanded_together_cost_the_body_runs_of_one() {
     }
 }
 
-/// Reads the i64 count at "count", then, in ONE read, the i64 at
-/// "holes"/[i]/"area" for each i below it, and answers their sum: the
-/// first outcome that is not a value is its answer.
-struct Total;
+/// Each hole's "area".
+struct Areas;
 
-impl Kind for Total {
-    type Out = i64;
+impl Element for Areas {
     const ID: KindId = KindId("joining.total");
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let count = match cx.read::<i64>(&Ref::binding("count")).await {
-            Outcome::Value(count) => u64::try_from(*count).unwrap_or(0),
-            other => return Produced::Outcome(other),
-        };
-        let areas: Vec<Wanted> = (0..count)
-            .map(|index| {
-                let area = Ref::binding("holes")
-                    .step(Step::index(index))
-                    .step(Step::named("area"));
-                Wanted::from(area)
-            })
-            .collect();
-        let mut sum = 0;
-        for read in cx.read_all::<i64>(&areas).await {
-            match read {
-                Outcome::Value(area) => sum += *area,
-                other => return Produced::Outcome(other),
-            }
-        }
-        Produced::Outcome(Outcome::of(sum))
-    }
-
-    fn content(out: &i64) -> Option<Hash128> {
-        Some(out.content())
-    }
+    const AFTER: &'static [&'static str] = &["area"];
 }
+
+type Total = fold::Total<Areas>;
 
 /// What the first evaluation of `total` costs on a fresh core, `n` being
 /// the count of the collection `holes` it folds over: each element a
@@ -142,7 +115,7 @@ fn first_fold_over(n: i64) -> ([u64; 4], u64, u64) {
     let hole = toy::scope("hole.members");
     let total = Declaration::new(Total::ID)
         .bind("count", toy::input("n"))
-        .bind("holes", toy::sibling(&["holes"]));
+        .bind("over", toy::sibling(&["holes"]));
     let mut inputs = vec![
         toy::named("n", n),
         toy::named("a", 3_i64),
@@ -462,7 +435,7 @@ fn a_solve_whose_trials_read_an_equal_solve() -> Vec<(InputKey, Input)> {
 }
 
 #[test]
-fn a_ring_of_waits_through_a_join_is_broken_as_a_miss_not_a_cycle() {
+fn two_solves_whose_trials_read_an_equal_solve_answer_as_a_fresh_core_in_either_demand_order() {
     let inputs = a_solve_whose_trials_read_an_equal_solve();
     let (u1, u2) = (toy::below("R", &["u1"]), toy::below("R", &["u2"]));
     let fresh = [&u1, &u2]

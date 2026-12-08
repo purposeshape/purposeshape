@@ -2,11 +2,9 @@
 //! (contract 11, G3), and a body runs once however many reads it makes
 //! (G4).
 
-use reify_eval_core::{
-    Answer, Binding, Budget, Cx, Declaration, Kind, KindId, Outcome, Produced, Ref, Step, Turn,
-    Wanted,
-};
+use reify_eval_core::{Answer, Binding, Budget, Declaration, Kind, KindId, Outcome, Step, Turn};
 
+use crate::fold::{self, Element};
 use crate::toy::{self, Call, Calls, Cell, Scope};
 
 /// The bodies of each kind run, and the paths worked out, when one member
@@ -124,33 +122,15 @@ fn a_body_that_makes_n_reads_runs_once() {
     }
 }
 
-/// Reads the i64 count n at "count", then the i64s at "over"/[0] ..
-/// "over"/[n-1] in one read, and adds them.
-struct Total;
+/// The parts "over"/[i] themselves.
+struct Parts;
 
-impl Kind for Total {
-    type Out = i64;
+impl Element for Parts {
     const ID: KindId = KindId("toy.total");
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let count = match cx.read::<i64>(&Ref::binding("count")).await {
-            Outcome::Value(count) => u64::try_from(*count).unwrap_or(0),
-            other => return Produced::Outcome(other),
-        };
-        let refs: Vec<_> = (0..count)
-            .map(|i| Wanted::from(Ref::binding("over").step(Step::index(i))))
-            .collect();
-        let mut sum = 0;
-        for read in cx.read_all::<i64>(&refs).await {
-            match read {
-                Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
-            }
-        }
-        Produced::Outcome(Outcome::of(sum))
-    }
+    const AFTER: &'static [&'static str] = &[];
 }
+
+type Total = fold::Total<Parts>;
 
 #[test]
 fn a_body_that_reads_n_nodes_with_one_read_all_runs_once() {
