@@ -49,6 +49,9 @@ pub enum Shape {
     /// A supposed place whose supposed value is not of the type its node's
     /// kind answers.
     EditedTrialSupposedOtherType,
+    /// A read the probe flagged as not depending on its view, which
+    /// `edited_trials` finds from the probe's log.
+    EditedTrialReadDidNotDepend,
 }
 
 /// A read the opener made through the view: which constraint, and the
