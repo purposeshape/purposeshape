@@ -9,8 +9,8 @@ use super::super::expected::{Expect, Invalid};
 use super::super::reference::{Reference, first_invalid};
 use super::super::trials_rested_on::at_sibling_instances;
 use super::{
-    BLOCKED_PAIR_ZERO, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS, UNFINISHED_EVENTS,
-    gate_case, gate_cases, generate, is_group_step, is_instances_root,
+    BLOCKED_PAIR_ZERO, DEMAND_EVENTS, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS,
+    UNFINISHED_EVENTS, gate_case, gate_cases, generate, is_group_step, is_instances_root,
 };
 
 /// Every input value a case sets, initially or by an edit.
@@ -59,13 +59,14 @@ fn a_seed_gives_one_case_and_another_seed_another() {
 #[test]
 fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
     for (seed, case) in gate_cases() {
-        let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS;
+        let tail = GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS;
         assert!(
-            (tail..=tail + 3).contains(&case.events.len()),
+            (tail..=tail + 5).contains(&case.events.len()),
             "seed {seed}: {} events",
             case.events.len()
         );
         assert!(case.names_made_snapshots(), "seed {seed}: {case:?}");
+        assert!(case.names_opened_requests(), "seed {seed}: {case:?}");
         let mut made = 1;
         for (at, event) in case.events.iter().enumerate() {
             if let HostEvent::Drive { on, .. } = event
@@ -105,6 +106,7 @@ fn the_gate_runs_every_feature() {
         inherit: true,
         unfinished: true,
         probe: true,
+        demand_changes: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -116,6 +118,7 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().inherit);
     assert!(!Features::structure().unfinished);
     assert!(!Features::structure().probe);
+    assert!(!Features::structure().demand_changes);
     for seed in GATE_SEEDS {
         let case = generate(seed, every, GATE_EVENTS);
         assert_eq!(gate_case(seed), case, "seed {seed}");
@@ -155,6 +158,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         inherit: false,
         unfinished: false,
         probe: false,
+        demand_changes: false,
     };
     let every = Features::every();
     let some_off = [
@@ -256,6 +260,78 @@ fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws(
             _ => panic!("seed {seed}: {triple:?} is not the inheriting triple"),
         };
         assert_eq!(edit, kept_on + 1, "seed {seed}: {triple:?}");
+    }
+}
+
+/// The gate case at `seed` drawn with demand changes off: what precedes
+/// its demand chain.
+fn without_demand_chain(seed: u64) -> Case {
+    let demand_off = Features {
+        demand_changes: false,
+        ..Features::every()
+    };
+    generate(seed, demand_off, GATE_EVENTS)
+}
+
+/// With demand changes off a case is the gate's without its demand chain,
+/// which draws nothing until every other event is drawn. The chain opens a
+/// request left live on the latest snapshot, replaces its demand with one
+/// that drops a path, edits from that snapshot, and evaluates on the edit
+/// a demand holding the dropped path, left live; at times it then edits
+/// from that and evaluates the dropped path there, ended.
+#[test]
+fn with_demand_changes_off_a_case_is_the_gate_case_without_its_demand_chain() {
+    for (seed, case) in gate_cases() {
+        let before = without_demand_chain(seed);
+        assert_eq!(before.inputs, case.inputs, "seed {seed}");
+        let drawn = before.events.len();
+        assert_eq!(before.events, case.events[..drawn], "seed {seed}");
+        let latest = before.snapshots().len() - 1;
+        let chain = &case.events[drawn..];
+        let (kept, dropped_with, edited, demanded_again, after) = match chain {
+            [
+                HostEvent::Evaluate {
+                    on,
+                    paths,
+                    budget: None,
+                    then: Then::Leave,
+                },
+                HostEvent::Replace { of, paths: kept },
+                HostEvent::Edit { from, .. },
+                HostEvent::Evaluate {
+                    on: edited,
+                    paths: again,
+                    budget: None,
+                    then: Then::Leave,
+                },
+                after @ ..,
+            ] if *on == latest && *of == drawn && *from == latest => {
+                (kept, paths, *edited, again, after)
+            }
+            _ => panic!("seed {seed}: {chain:?} is not the demand chain"),
+        };
+        assert_eq!(edited, latest + 1, "seed {seed}: {chain:?}");
+        let dropped: Vec<&ModelPath> = dropped_with
+            .iter()
+            .filter(|path| !kept.contains(path))
+            .collect();
+        assert!(!dropped.is_empty(), "seed {seed}: {chain:?} drops nothing");
+        let again = |paths: &[ModelPath]| dropped.iter().any(|path| paths.contains(path));
+        assert!(again(demanded_again), "seed {seed}: {chain:?}");
+        match after {
+            [] => {}
+            [
+                HostEvent::Edit { from, .. },
+                HostEvent::Evaluate {
+                    on,
+                    paths,
+                    budget: None,
+                    then: Then::End,
+                },
+            ] if *from == edited && *on == edited + 1 && again(paths) => {}
+            _ => panic!("seed {seed}: {after:?} does not end the demand chain"),
+        }
+        assert_eq!(chain.len(), DEMAND_EVENTS + after.len(), "seed {seed}");
     }
 }
 
@@ -636,7 +712,8 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
     let (mut edits_off_latest, mut evaluations_off_latest) = (0, 0);
     let (mut zero_left, mut zero_ended) = (0, 0);
     let (mut budgeted, mut unfinished_chains) = (0, 0);
-    for (_, case) in gate_cases() {
+    let mut replaced = 0;
+    for (seed, case) in gate_cases() {
         budgeted += budgets(&case).filter(Option::is_some).count();
         for decl in decls(&case) {
             kinds.insert(decl.kind);
@@ -676,10 +753,12 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                     then: Then::End,
                     ..
                 } => zero_ended += 1,
-                HostEvent::Drive { .. } | HostEvent::Replace { .. } => {}
+                HostEvent::Drive { .. } => {}
+                HostEvent::Replace { .. } => replaced += 1,
             }
         }
-        if let Some(HostEvent::Evaluate { on, .. }) = case.events.last() {
+        let before_demand_chain = without_demand_chain(seed).events.len();
+        if let Some(HostEvent::Evaluate { on, .. }) = case.events[..before_demand_chain].last() {
             let from = made_from[*on];
             let left_live = |event: &HostEvent| {
                 matches!(event, HostEvent::Drive { on: driven, then: Then::Leave, .. }
@@ -716,6 +795,7 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
         ("drives of no turns ended", zero_ended),
         ("evaluations with a budget", budgeted),
         ("unfinished chains", unfinished_chains),
+        ("demand replacements", replaced),
     ];
     for (shape, count) in counts {
         assert!(count > 0, "the gate cases hold no {shape}");

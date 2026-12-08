@@ -201,6 +201,15 @@ shapes! {
     /// reads (PRD 13.1 point 3, leaf ν). The solve's re-check must not wait
     /// on that node.
     InheritedSolveRestedOnCameToReadItsUnknown,
+    /// The first request on a snapshot edited from one where a live request
+    /// had been told a path and then had it dropped from its demand, the
+    /// edit having changed an input that path's answer read there, demands
+    /// that path: it was not kept, so it is answered afresh, never
+    /// inherited as it was (contract 4.4, sixth bullet).
+    DroppedEditedDemandedAgain,
+    /// A replacement of a request's demand demanding a path the request did
+    /// not demand, told after it.
+    ReplacedDemandGainedPath,
     /// A final answer the debug mode re-derived from its snapshot's index
     /// (check 3 of PRD 5.5), so a run shows check 3 ran.
     AnswerRederived,
