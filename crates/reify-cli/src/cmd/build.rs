@@ -124,9 +124,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     // non-zero. Mirrors cmd_check's `module_has_thickness_dfm_rule` →
     // `ensure_openvdb_kernel()` gate: a static pre-eval detector keeps every
     // non-isosurface build byte-identical and preserves the single-pick
-    // OCCT alloc-cost posture (engine_admin.rs). cfg(not(has_openvdb)) →
-    // registry lacks "openvdb" → returns false → no-op (an isosurface build
-    // would still degrade in that configuration).
+    // OCCT alloc-cost posture (engine_admin.rs). A registry that lacks
+    // "openvdb" (the kernel is not linked into this binary) → returns false →
+    // no-op (an isosurface build would still degrade in that configuration).
     if module_has_isosurface(&evaluated) {
         engine.ensure_openvdb_kernel();
     }
