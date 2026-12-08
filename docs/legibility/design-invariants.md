@@ -625,24 +625,19 @@ declared field set; a written-but-undeclared field is itself a
 finding. A degraded field holds `Undef` (with an `UndefCause` where
 the channel exists, INV-SF-1) — never a plausible well-formed fake.
 
-**Enforcement**: two halves. Static: `audit: PVAC`
-(`reify-audit --pattern PVAC`, #7102; `planned:#7102`), which also reds
-on dead/absent owners and stays the PVAC gate. Runtime key set, for the
-Rust-written builders: `crates/reify-test-support/src/result_parity.rs`
-`key_set_parity` asserts written fields equal declared fields against
-the Engine's registry, and each builder is pinned by its parity test —
-`test: reify-eval compute_targets::elastic_result::tests::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields`,
-`compute_targets::buckling::tests::rehydrated_pre_stress_writes_every_declared_elastic_result_field`,
-`compute_targets::modal_result::tests::built_modal_results_write_exactly_the_declared_fields`,
-`modal_ops::tests::free_vibration_modal_result_writes_exactly_the_declared_fields`,
-`modal_ops::tests::mechanism_modal_result_writes_exactly_the_declared_fields`,
-and `harness_dynamics::mass_properties_parity::mass_properties_written_equals_declared`
-(the `reify-eval/tests/harness_dynamics` integration target). **LIVE**:
-`key_set_parity` plus its interim list `UNDECLARED_WRITES` (admits
-`ModalResult.topology` under #7097, and reds on an entry that has gone
-stale). **AS-AUTHORED**: PVAC's registry is the one undeclared-write
-home; `UNDECLARED_WRITES` is interim until PVAC β (#7100,
-`planned:#7100`) replaces it, so there is no second list.
+**Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; planned:#7100
+
+The static half is PVAC (`reify-audit --pattern PVAC`, #7102), which
+also reds on dead or absent owners and stays the PVAC gate. The runtime
+half covers the Rust-written builders: each test above asserts, through
+`key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
+that the fields its Rust builder writes equal the fields the Engine's
+registry declares. **LIVE**: `key_set_parity` admits an undeclared
+write only from its interim list `UNDECLARED_WRITES` (today
+`ModalResult.topology`, under #7097), and it reds on an entry that has
+gone stale. **AS-AUTHORED**: PVAC's registry is the one undeclared-write
+home, and `UNDECLARED_WRITES` is interim until PVAC β (#7100) replaces
+it, so there is no second list.
 
 **Checkable design question(s)**: Does this feature declare a result
 field its producer leaves empty or sentinel — and if so, which bucket,
