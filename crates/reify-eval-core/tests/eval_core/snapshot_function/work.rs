@@ -1,0 +1,363 @@
+//! The work checks over one session of a family whose design is plain
+//! (`family::Design`; contract 4.4, 11 G1):
+//!
+//! - P7, no box for a reader that left, as the core applies reader-first,
+//!   one read deep: at the rest that opens the closing probe, before the
+//!   probe asks anything, every box the kernel made has the side of a box
+//!   the reference makes for a demand some request of the session held on
+//!   its snapshot during a turn, a wait or a run.
+//! - P8, work follows the change, for a finished parent: an `Open` that
+//!   inherits from a source while the core is known idle and every live
+//!   request has been told all it demands, followed at once by a run,
+//!   resolves no more paths than `meaning::Rework::bound`.
+//! - Nothing read changed, nothing done: on such a step, where the source's
+//!   live demands keep each path the new demand names and nothing it
+//!   reaches read anything that changed, no path is resolved, no body runs
+//!   and the store is not probed.
+//! - The index entries touched and store lookups of each such step are
+//!   measured beside its bound, and asserted on nowhere.
+//!
+//! The bound does not hold where a node reads a shape or a measure and then
+//! another node: an entry the walk deferred and passed over while such a
+//! reader waits on a section across the walk's end is removed, and the
+//! reader resolves it afresh, as the contract allows. No family whose walks
+//! are judged has such a node. Where a plain design has a node more than
+//! one read below a reader that can leave it, the boxes no demand needed
+//! are counted instead.
+
+use std::collections::BTreeSet;
+
+use super::driver::{Driver, Played, Work};
+use super::family::{Asks, Design, SnapshotNo, shown};
+use super::judge::Fault;
+use super::meaning::Meaning;
+use super::moves::{Move, RequestNo, Step, in_words};
+use super::reached::{Count, Measure, Reached};
+use crate::sequences::design::ModelPath;
+use crate::sequences::seen::Seen;
+
+/// One session's work checks, given each step as it is played.
+#[derive(Default)]
+pub struct WorkCheck {
+    /// Each demand a request of the session held on its snapshot during a
+    /// turn, a wait or a run.
+    held: BTreeSet<(SnapshotNo, Asks)>,
+    /// Each `Open` of the session that inherited.
+    inherited: Vec<Inherited>,
+    /// Whether, after the last step, the core was known idle and each live
+    /// request had been told all it demands.
+    settled: bool,
+    /// An `Open` that inherited from a settled core, until the next step.
+    opened_settled: Option<Inherited>,
+}
+
+/// An `Open` that inherited: its request and what it asked, the snapshot
+/// it is on and the one it inherited from, what the live requests there
+/// demanded, and the core's counters before it.
+#[derive(Clone)]
+struct Inherited {
+    request: RequestNo,
+    asks: Asks,
+    on: SnapshotNo,
+    from: SnapshotNo,
+    kept_by: BTreeSet<ModelPath>,
+    before: Work,
+}
+
+impl WorkCheck {
+    /// Takes in `played`, the last of `steps`, made on `driver`: judges
+    /// P8 and nothing done at a run that follows at once an `Open` that
+    /// inherited from a settled core.
+    pub fn step(
+        &mut self,
+        played: &Played,
+        driver: &Driver,
+        meaning: &mut Meaning,
+        reached: &mut Reached,
+        steps: &[Step],
+    ) -> Result<(), Fault> {
+        if !driver.family().design.is_plain() {
+            return Ok(());
+        }
+        if let Step::Move(Move::Turn | Move::Wait | Move::Run) = played.step {
+            let held = played.live.iter().map(|live| (live.on, live.asks));
+            self.held.extend(held);
+        }
+        let judged = match (self.opened_settled.take(), played.step) {
+            (Some(opened), Step::Move(Move::Run)) if driver.family().design == Design::Plain => {
+                let mut judging = Judging {
+                    driver,
+                    meaning,
+                    reached,
+                };
+                judging.reworked(&opened, played, steps)
+            }
+            _ => Ok(()),
+        };
+        if let Some(inherited) = inherited_in(played, driver) {
+            if self.settled {
+                self.opened_settled = Some(inherited.clone());
+            }
+            self.inherited.push(inherited);
+        }
+        let mut live = driver.live();
+        let all_told = live.all(|live| driver.answered_in_full(live.request));
+        self.settled = driver.known_idle() && all_told;
+        judged
+    }
+
+    /// At the rest that opens the closing probe, on `driver`: P7 where the
+    /// family's walks are judged, and the boxes no demand needed counted
+    /// where they are not.
+    pub fn at_rest_before_the_probe(
+        &self,
+        driver: &Driver,
+        meaning: &mut Meaning,
+        reached: &mut Reached,
+    ) -> Result<(), Fault> {
+        let family = driver.family();
+        if !family.design.is_plain() {
+            return Ok(());
+        }
+        let mut judging = Judging {
+            driver,
+            meaning,
+            reached,
+        };
+        let needed = judging.volumes_needed(&self.held);
+        for inherited in &self.inherited {
+            let careless = judging.careless_box_possible(inherited, &needed);
+            judging.reached.add_if(Count::CarelessBoxPossible, careless);
+        }
+        let sides = driver.watch().sides_in_order().into_iter();
+        let unneeded: Vec<i64> = sides
+            .filter(|side| !needed.contains(&side.pow(3)))
+            .collect();
+        if family.design == Design::PlainWithADeepBranch {
+            let count = u64::try_from(unneeded.len()).expect("a count fits u64");
+            judging.reached.add(Count::BoxesNoDemandNeeded, count);
+            return Ok(());
+        }
+        match unneeded.first() {
+            Some(side) => Err(Fault::UnneededBox {
+                side: *side,
+                needed_volumes: needed.into_iter().collect(),
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The `Open` `played` made, if it inherited.
+fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
+    let Step::Move(Move::Open { .. }) = played.step else {
+        return None;
+    };
+    let opened = played.opened?;
+    let from = opened.inherited_from?;
+    let family = driver.family();
+    let on_source = played.live.iter().filter(|live| live.on == from);
+    let kept_by = on_source.flat_map(|live| family.paths(live.asks));
+    Some(Inherited {
+        request: opened.request,
+        asks: driver.request(opened.request).asks,
+        on: opened.on,
+        from,
+        kept_by: kept_by.cloned().collect(),
+        before: played.before,
+    })
+}
+
+/// A session's steps judged on the snapshots of a driver, counted into a
+/// walk's counts.
+struct Judging<'a, 'f> {
+    driver: &'a Driver<'f>,
+    meaning: &'a mut Meaning,
+    reached: &'a mut Reached,
+}
+
+impl Judging<'_, '_> {
+    /// P8 and nothing done over the run `run`, the last of `steps`, which
+    /// followed at once `opened`.
+    fn reworked(&mut self, opened: &Inherited, run: &Played, steps: &[Step]) -> Result<(), Fault> {
+        let family = self.driver.family();
+        let (source, edited) = (
+            self.driver.inputs(opened.from),
+            self.driver.inputs(opened.on),
+        );
+        let demand = family.paths(opened.asks);
+        let rework = self.meaning.rework(source, &opened.kept_by, edited, demand);
+        let bound = rework.bound();
+        let downstream = u64::try_from(rework.downstream.len()).expect("a count fits u64");
+        self.reached
+            .add_if(Count::BoundBelowDownstream, bound < downstream);
+        self.reached.add_if(Count::BoundOfNothing, bound == 0);
+        let spent = run.after.since(&opened.before);
+        let measures = [
+            (Measure::IndexEntriesTouched, spent.index_entries_touched),
+            (Measure::StoreLookups, spent.store_lookups),
+        ];
+        for (measure, measured) in measures {
+            let session = || in_words(family, steps).steps;
+            self.reached.measured(measure, measured, bound, session);
+        }
+        let request = opened.request;
+        if spent.paths_resolved > bound {
+            return Err(Fault::PastTheBound {
+                request,
+                resolved: spent.paths_resolved,
+                unreached: rework.unreached.iter().map(shown).collect(),
+                changed: rework.changed.iter().map(shown).collect(),
+            });
+        }
+        let nothing_done =
+            spent.paths_resolved == 0 && spent.body_runs == 0 && spent.store_lookups == 0;
+        if rework.nothing_changed() && !nothing_done {
+            return Err(Fault::WorkWhereNothingChanged { request, spent });
+        }
+        Ok(())
+    }
+
+    /// The volume of each box the reference makes for a demand of `held`
+    /// on its snapshot.
+    fn volumes_needed(&mut self, held: &BTreeSet<(SnapshotNo, Asks)>) -> BTreeSet<i64> {
+        let mut needed = BTreeSet::new();
+        for (on, asks) in held {
+            let demand = self.driver.family().paths(*asks);
+            let boxes = self.meaning.boxes_for(self.driver.inputs(*on), demand);
+            needed.extend(boxes.values().copied());
+        }
+        needed
+    }
+
+    /// Whether `inherited` gave a box its source's live demands needed a
+    /// volume its own demand needs no box of, and nor does any demand of
+    /// the session (`needed`): one a careless core would make.
+    fn careless_box_possible(&mut self, inherited: &Inherited, needed: &BTreeSet<i64>) -> bool {
+        let family = self.driver.family();
+        let source = self.driver.inputs(inherited.from);
+        let edited = self.driver.inputs(inherited.on);
+        let demand = family.paths(inherited.asks);
+        let wanted: BTreeSet<i64> = self
+            .meaning
+            .boxes_for(edited, demand)
+            .values()
+            .copied()
+            .collect();
+        let left = self.meaning.boxes_for(source, &inherited.kept_by);
+        let left: Vec<ModelPath> = left.keys().cloned().collect();
+        left.iter().any(|path| {
+            let before = self.meaning.answer(source, path);
+            match self.meaning.answer(edited, path) {
+                Seen::Shape { volume } if Seen::Shape { volume } != before => {
+                    !wanted.contains(&volume) && !needed.contains(&volume)
+                }
+                _ => false,
+            }
+        })
+    }
+}
+
+mod tests {
+    use super::WorkCheck;
+    use crate::snapshot_function::driver::{Driver, Played, Work};
+    use crate::snapshot_function::families::two_cells_one_reading_the_other;
+    use crate::snapshot_function::family::SnapshotNo;
+    use crate::snapshot_function::judge::Fault;
+    use crate::snapshot_function::meaning::Meaning;
+    use crate::snapshot_function::moves::{Move, On, RequestNo, Step};
+    use crate::snapshot_function::reached::Reached;
+    use crate::toy;
+
+    const NO_WORK: Work = Work {
+        paths_resolved: 0,
+        store_lookups: 0,
+        index_entries_touched: 0,
+        body_runs: 0,
+    };
+
+    /// What the work checks find at a run to rest whose record shows
+    /// `spent`, after a request for [x] run to rest and one for [x] on the
+    /// edit of u, which nothing reads, played on a core.
+    fn run_after_an_edit_nothing_reads(spent: Work) -> Result<(), Fault> {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        let (mut meaning, mut reached) = (Meaning::default(), Reached::default());
+        let mut work = WorkCheck::default();
+        let x = family.demand_labelled("[x]");
+        let on = |on| Move::Open {
+            on,
+            demand: x,
+            budget: None,
+        };
+        let on_u = On::Edited {
+            from: SnapshotNo(0),
+            edit: family.edit_labelled("u := 1"),
+        };
+        let mut steps = Vec::new();
+        let mut opened = None;
+        for step in [on(On::Held(SnapshotNo(0))), Move::Run, on(on_u)].map(Step::Move) {
+            let played = driver.play(step);
+            steps.push(step);
+            let worked = work.step(&played, &driver, &mut meaning, &mut reached, &steps);
+            worked.expect("nothing is judged before the run");
+            opened = Some(played);
+        }
+        let opened = opened.expect("three steps were played");
+        let before = opened.after;
+        let run = Played {
+            step: Step::Move(Move::Run),
+            told: Vec::new(),
+            disagreed: Vec::new(),
+            turned: None,
+            before,
+            after: Work {
+                paths_resolved: before.paths_resolved + spent.paths_resolved,
+                store_lookups: before.store_lookups + spent.store_lookups,
+                index_entries_touched: before.index_entries_touched + spent.index_entries_touched,
+                body_runs: before.body_runs + spent.body_runs,
+            },
+            live: opened.live.clone(),
+            opened: None,
+        };
+        steps.push(run.step);
+        work.step(&run, &driver, &mut meaning, &mut reached, &steps)
+    }
+
+    #[test]
+    fn no_work_where_nothing_read_changed_passes() {
+        let touched = Work {
+            index_entries_touched: 3,
+            ..NO_WORK
+        };
+        assert_eq!(run_after_an_edit_nothing_reads(touched), Ok(()));
+    }
+
+    #[test]
+    fn a_path_resolved_where_the_edit_changed_nothing_read_breaks_p7c() {
+        let resolved = Work {
+            paths_resolved: 1,
+            ..NO_WORK
+        };
+        let expected = Fault::PastTheBound {
+            request: RequestNo(1),
+            resolved: 1,
+            unreached: Vec::new(),
+            changed: Vec::new(),
+        };
+        assert_eq!(run_after_an_edit_nothing_reads(resolved), Err(expected));
+    }
+
+    #[test]
+    fn a_store_probe_where_nothing_read_changed_breaks_nothing_done() {
+        let looked_up = Work {
+            store_lookups: 1,
+            ..NO_WORK
+        };
+        let expected = Fault::WorkWhereNothingChanged {
+            request: RequestNo(1),
+            spent: looked_up,
+        };
+        assert_eq!(run_after_an_edit_nothing_reads(looked_up), Err(expected));
+    }
+}
