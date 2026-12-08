@@ -7,6 +7,7 @@ mod charge;
 mod child_draws;
 mod dependence;
 mod design;
+mod dropped_shapes;
 mod expected;
 mod faulty;
 mod faulty_probe;

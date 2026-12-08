@@ -538,6 +538,10 @@ mod tests {
                     turns: *turns,
                     then: *then,
                 },
+                HostEvent::Replace { of, paths } => HostEvent::Replace {
+                    of: *of,
+                    paths: outside(paths),
+                },
             })
             .collect();
         Case { inputs, events }
