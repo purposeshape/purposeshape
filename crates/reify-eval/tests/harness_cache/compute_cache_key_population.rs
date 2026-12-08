@@ -36,6 +36,8 @@ struct NodeFacts {
     computed_key: ContentHash,
     /// `node.value_inputs` verbatim, as emitted by the `@optimized` lowering.
     value_inputs: Vec<ValueCellId>,
+    /// `node.options_hash` as set by the `@optimized` lowering.
+    options_hash: ContentHash,
 }
 
 /// Eval `source` through the @optimized lowering path and read the facts above
@@ -70,6 +72,7 @@ fn eval_and_extract_node_facts(source: &str) -> NodeFacts {
         stored_key: node_data.cache_key,
         computed_key: compute_cache_key(node_data, &snapshot.graph),
         value_inputs: node_data.value_inputs.clone(),
+        options_hash: node_data.options_hash,
     }
 }
 
@@ -336,4 +339,65 @@ fn stored_cache_key_still_distinguishes_argument_position() {
         "the bare compute_cache_key is order-invariant by design (3503); if this ever \
          differs, the value bucket has grown a position signal it is not supposed to have",
     );
+}
+
+// ── Assertion 7: options reach options_hash, threads reaches no key ──────────
+
+const DEFAULT_OPTIONS_CALL: &str = "ElasticOptions()";
+
+/// The cantilever with its `ElasticOptions()` call replaced by `options_call`.
+fn cantilever_with_options(options_call: &str) -> String {
+    let source = CANTILEVER_SRC.replace(DEFAULT_OPTIONS_CALL, options_call);
+    assert_ne!(
+        source, CANTILEVER_SRC,
+        "fixture must contain `{DEFAULT_OPTIONS_CALL}` for this test to vary it",
+    );
+    source
+}
+
+#[test]
+fn options_hash_is_populated_from_the_options_argument() {
+    let facts = eval_and_extract_node_facts(CANTILEVER_SRC);
+    assert_ne!(
+        facts.options_hash,
+        reify_eval::NO_OPTIONS,
+        "a call passing ElasticOptions() must carry a real options_hash",
+    );
+}
+
+#[test]
+fn options_hash_changes_with_every_result_affecting_option() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC).options_hash;
+    for options_call in [
+        "ElasticOptions(element_order: ElementOrder.P2)",
+        "ElasticOptions(shell_force: ShellForce.Off)",
+        "ElasticOptions(deterministic: true)",
+    ] {
+        let facts = eval_and_extract_node_facts(&cantilever_with_options(options_call));
+        assert_ne!(facts.options_hash, base, "{options_call}");
+    }
+}
+
+/// Rulings 2026-09-14 and 2026-10-08: the thread count is not in any key.
+#[test]
+fn threads_changes_neither_options_hash_nor_stored_key() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC);
+    let threaded =
+        eval_and_extract_node_facts(&cantilever_with_options("ElasticOptions(threads: some(3))"));
+    assert_eq!(threaded.options_hash, base.options_hash);
+    assert_eq!(threaded.stored_key, base.stored_key);
+}
+
+/// Pins the 2026-09-14 ruling's element_order criterion and the C9
+/// `deterministic` inclusion on the @optimized lowering path.
+#[test]
+fn stored_key_changes_with_element_order_and_deterministic() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC).stored_key;
+    for options_call in [
+        "ElasticOptions(element_order: ElementOrder.P2)",
+        "ElasticOptions(deterministic: true)",
+    ] {
+        let facts = eval_and_extract_node_facts(&cantilever_with_options(options_call));
+        assert_ne!(facts.stored_key, base, "{options_call}");
+    }
 }
