@@ -23,6 +23,7 @@ mod inheritance;
 mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
+mod joining;
 mod last_waiter;
 mod limit_changes;
 mod limits;
