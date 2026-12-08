@@ -23,6 +23,7 @@ mod path_text;
 mod problem_scenarios;
 mod ready;
 mod seeded;
+mod solve_scenarios;
 mod two_places;
 mod unit_content_scenarios;
 mod validity;
