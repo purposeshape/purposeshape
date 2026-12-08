@@ -302,3 +302,36 @@ fn scenario_s2() {
         );
     }
 }
+
+/// Scenario S8: a parameter whose default is `auto`, given an argument
+/// under a guard, is that argument where the guard holds, with no solve
+/// deciding it, and an unknown its instance's solve decides where the
+/// guard is false.
+#[test]
+fn scenario_s8() {
+    const SOURCE: &str = "structure def Plate { param t : Length = auto   constraint t >= 3mm }\n\
+                          structure def Asm { param thick : Bool = true   param thin : Bool = \
+                          false   sub a : Plate { t = 6mm where thick }   sub b : Plate { t = \
+                          6mm where thin   constraint t <= 3mm } }\n";
+    let solving = candidates(&[("Asm.b.t", &[mm(6.0), mm(3.0)])]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Asm",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Asm.a.t", HostAnswer::Value(mm(6.0))),
+            ("Asm.b.t", HostAnswer::Value(mm(3.0))),
+            ("Asm.b/braces/constraint[0]", satisfied()),
+        ],
+    );
+    for asked in [&["Asm/summary"][..], &["Asm.b.t", "Asm/summary"][..]] {
+        let answers = answers(SOURCE, "Asm", &solving_kinds(), Some(&solving), asked);
+        assert_eq!(
+            summary_totals(answers.last().expect("the summary is asked")),
+            Totals::default(),
+            "asked {asked:?}"
+        );
+    }
+}
