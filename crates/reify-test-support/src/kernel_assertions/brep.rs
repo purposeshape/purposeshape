@@ -28,19 +28,20 @@ pub fn assert_extract_succeeds<K: GeometryKernel + ?Sized>(kernel: &mut K, handl
     }
 }
 
-/// Body of [`crate::assert_kernel_contract!`]'s extract-succeeds test on a
-/// fixture-minted handle, parameterised by the generated fn's name. Not
-/// part of the public API; use [`crate::assert_kernel_contract!`] instead.
+/// Body of [`crate::assert_kernel_contract!`]'s extract-succeeds test on
+/// the handle a `($label, $fixture)` labelled closure mints, parameterised
+/// by the generated fn's name. Not part of the public API; use
+/// [`crate::assert_kernel_contract!`] instead.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __kernel_contract_extract_succeeds_test {
-    ($test_name:ident, $factory:expr, $fixture:expr) => {
+    ($test_name:ident, $factory:expr, ($label:literal, $fixture:expr)) => {
         /// See [`$crate::kernel_assertions::brep::assert_extract_succeeds`].
         #[test]
         fn $test_name() {
             let mut kernel = ($factory)();
             let handle =
-                $crate::kernel_assertions::core::mint_fixture_handle(&mut kernel, $fixture);
+                $crate::kernel_assertions::core::mint_fixture_handle(&mut kernel, $label, $fixture);
             $crate::kernel_assertions::brep::assert_extract_succeeds(&mut kernel, handle);
         }
     };

@@ -263,8 +263,8 @@ fn core_catches_query_many_err_on_the_declared_probe() {
 
 #[test]
 fn core_catches_fixture_mint_failure() {
-    assert_panic_contains("fixture must mint a live handle on a fresh kernel", || {
-        super::core::mint_fixture_handle(&mut TestRealKernel::new(), |_| {
+    assert_panic_contains("valid_op must mint a live handle on a fresh kernel", || {
+        super::core::mint_fixture_handle(&mut TestRealKernel::new(), "valid_op", |_| {
             Err(GeometryError::OperationFailed("fixture refused".into()))
         });
     });
@@ -273,7 +273,8 @@ fn core_catches_fixture_mint_failure() {
 #[test]
 fn core_catches_probe_unanswered_on_fixture_handle() {
     let mut kernel = TestRealKernel::new();
-    let handle = super::core::mint_fixture_handle(&mut kernel, |k| k.execute(&ten_unit_box()));
+    let handle =
+        super::core::mint_fixture_handle(&mut kernel, "fixture", |k| k.execute(&ten_unit_box()));
     // TestRealKernel models only Volume and SurfaceArea, so a Centroid
     // probe errs on a handle it did mint.
     assert_panic_contains("must answer Ok on the fixture handle", || {

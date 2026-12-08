@@ -120,7 +120,7 @@ macro_rules! assert_kernel_contract {
     (core; $factory:expr, fixture = $fixture:expr, probe = $probe:expr $(,)?) => {
         $crate::__kernel_contract_core_suite!(
             factory = $factory,
-            fixture = ($fixture),
+            fixture = ("fixture", $fixture),
             probe = $probe,
             send_sync_and_box_upcast = kernel_contract_core_send_sync_and_box_upcast,
             dangling_handle_is_err = kernel_contract_core_dangling_handle_is_err,
@@ -143,9 +143,15 @@ macro_rules! assert_kernel_contract {
         );
     };
     (real; $factory:expr, valid_op = $op:expr $(,)?) => {
+        $crate::assert_kernel_contract!(
+            @real $factory,
+            ("valid_op", |kernel| ::reify_ir::GeometryKernel::execute(kernel, &($op)))
+        );
+    };
+    (@real $factory:expr, $fixture:tt) => {
         $crate::__kernel_contract_core_suite!(
             factory = $factory,
-            fixture = (|kernel| ::reify_ir::GeometryKernel::execute(kernel, &($op))),
+            fixture = $fixture,
             probe = ::reify_ir::GeometryQuery::Volume,
             send_sync_and_box_upcast = kernel_contract_real_send_sync_and_box_upcast,
             dangling_handle_is_err = kernel_contract_real_dangling_handle_is_err,
@@ -162,7 +168,7 @@ macro_rules! assert_kernel_contract {
         $crate::__kernel_contract_extract_succeeds_test!(
             kernel_contract_real_extract_succeeds,
             $factory,
-            |kernel| ::reify_ir::GeometryKernel::execute(kernel, &($op))
+            $fixture
         );
     };
 }

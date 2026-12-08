@@ -17,16 +17,21 @@ pub const DANGLING_HANDLE: GeometryHandleId = GeometryHandleId(u64::MAX);
 
 /// Run `fixture` on `kernel` and return the id of the handle it minted.
 ///
+/// `label` names the fixture in the caller's own words (`"fixture"` for
+/// the `core;` arm, `"valid_op"` for `real;`), so a failure names what the
+/// caller wrote.
+///
 /// Panics if the fixture fails: every fixture-driven core check needs a
 /// live handle, so a failing fixture is reported here rather than as a
 /// confusing failure of whichever check ran first.
 pub fn mint_fixture_handle<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
+    label: &str,
     fixture: impl FnOnce(&mut K) -> Result<GeometryHandle, GeometryError>,
 ) -> GeometryHandleId {
     match fixture(kernel) {
         Ok(handle) => handle.id,
-        Err(e) => panic!("fixture must mint a live handle on a fresh kernel, got Err({e:?})"),
+        Err(e) => panic!("{label} must mint a live handle on a fresh kernel, got Err({e:?})"),
     }
 }
 
@@ -272,8 +277,8 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
 
 /// A fresh kernel from `$factory` paired with the handle a core check
 /// probes and extracts on: the one [`DANGLING_HANDLE`] for `(none)`, or
-/// the handle the `($fixture)` closure mints. Not part of the public API;
-/// use [`crate::assert_kernel_contract!`] instead.
+/// the handle a `($label, $fixture)` labelled closure mints. Not part of
+/// the public API; use [`crate::assert_kernel_contract!`] instead.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __kernel_contract_core_subject {
@@ -283,47 +288,84 @@ macro_rules! __kernel_contract_core_subject {
             $crate::kernel_assertions::core::DANGLING_HANDLE,
         )
     };
-    ($factory:expr, ($fixture:expr)) => {{
+    ($factory:expr, ($label:literal, $fixture:expr)) => {{
         let mut kernel = ($factory)();
-        let handle = $crate::kernel_assertions::core::mint_fixture_handle(&mut kernel, $fixture);
+        let handle =
+            $crate::kernel_assertions::core::mint_fixture_handle(&mut kernel, $label, $fixture);
         (kernel, handle)
     }};
 }
 
 /// The core suite's test list, shared by the `core;` and `real;` arms of
 /// [`crate::assert_kernel_contract!`], which pass the generated test names.
-/// `fixture` is `(none)` or a parenthesised fixture closure; the
-/// fixture-answers-probe test is generated only when its name is given,
-/// which the dispatcher does for the fixture form alone. Not part of the
-/// public API; use [`crate::assert_kernel_contract!`] instead.
+/// `fixture` is `(none)` or a `($label, $fixture)` labelled closure, and
+/// the grammar pairs each with its own test list: a labelled closure
+/// requires a `fixture_answers_probe` test (without it the
+/// `query_many_length_invariant` check would go vacuous on a probe the
+/// kernel never answers), and `(none)` admits none (a dangling handle
+/// answers no probe). Either other pairing fails to compile. Not part of
+/// the public API; use [`crate::assert_kernel_contract!`] instead.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __kernel_contract_core_suite {
     (
         factory = $factory:expr,
-        fixture = $fixture:tt,
+        fixture = (none),
         probe = $probe:expr,
         send_sync_and_box_upcast = $send_sync:ident,
         dangling_handle_is_err = $dangling:ident,
-        $(fixture_answers_probe = $answers:ident,)?
         query_many_length_invariant = $query_many:ident,
         extract_determinism = $determinism:ident $(,)?
+    ) => {
+        $crate::__kernel_contract_core_suite!(
+            @shared $factory, (none), $probe, $send_sync, $dangling, $query_many, $determinism
+        );
+    };
+    (
+        factory = $factory:expr,
+        fixture = ($label:literal, $fixture:expr),
+        probe = $probe:expr,
+        send_sync_and_box_upcast = $send_sync:ident,
+        dangling_handle_is_err = $dangling:ident,
+        fixture_answers_probe = $answers:ident,
+        query_many_length_invariant = $query_many:ident,
+        extract_determinism = $determinism:ident $(,)?
+    ) => {
+        /// See [`$crate::kernel_assertions::core::assert_fixture_answers_probe`].
+        #[test]
+        fn $answers() {
+            let (kernel, handle) =
+                $crate::__kernel_contract_core_subject!($factory, ($label, $fixture));
+            $crate::kernel_assertions::core::assert_fixture_answers_probe(
+                &kernel,
+                &($probe)(handle),
+            );
+        }
+
+        $crate::__kernel_contract_core_suite!(
+            @shared
+            $factory,
+            ($label, $fixture),
+            $probe,
+            $send_sync,
+            $dangling,
+            $query_many,
+            $determinism
+        );
+    };
+    (
+        @shared
+        $factory:expr,
+        $fixture:tt,
+        $probe:expr,
+        $send_sync:ident,
+        $dangling:ident,
+        $query_many:ident,
+        $determinism:ident
     ) => {
         $crate::__kernel_contract_send_sync_and_box_upcast_test!($send_sync, $factory);
 
         $crate::__kernel_contract_dangling_handle_is_err_test!($dangling, $factory);
-
-        $(
-            /// See [`$crate::kernel_assertions::core::assert_fixture_answers_probe`].
-            #[test]
-            fn $answers() {
-                let (kernel, handle) = $crate::__kernel_contract_core_subject!($factory, $fixture);
-                $crate::kernel_assertions::core::assert_fixture_answers_probe(
-                    &kernel,
-                    &($probe)(handle),
-                );
-            }
-        )?
 
         /// See [`$crate::kernel_assertions::core::assert_query_many_length_invariant`].
         #[test]
