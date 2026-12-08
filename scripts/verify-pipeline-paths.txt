@@ -1,13 +1,13 @@
-# verify-pipeline-paths.txt — static manifest of NON-source-derivable
+# verify-pipeline-paths.txt — static manifest of NON-declared
 # verify-pipeline load-bearing paths.
 #
 # Purpose:
 #   Lists repo-relative paths that load-bear the --scope all verify pipeline
-#   but are NOT auto-derived live by scripts/verify-pipeline-guard.sh — neither
-#   from verify.sh's 'source "$SCRIPT_DIR/..."' lines, nor from the *.sh paths
-#   its add() / add_tool() plan lines invoke literally, nor from the paths the
-#   Python planner prints with `python3 -I -B scripts/verify.py --print-gates`
-#   (its step emitters' declared gate paths and its own declared inputs).
+#   but are NOT auto-derived live by scripts/verify-pipeline-guard.sh from the
+#   paths the Python planner prints with
+#   `python3 -I -B scripts/verify.py --print-gates` (its step emitters'
+#   declared gate paths and its own declared inputs): a file a declared bash
+#   lib or gate script reads or sources in turn, or a harness data file.
 #   This manifest is ONE clause of the canonical load-bearing set consulted by
 #   the drift-guard oracle; see that script's header for the full union.
 #
@@ -20,15 +20,16 @@
 #   - scripts/occt-touching-crates.txt: read by occt-scope-lib.sh to determine
 #     the OCCT-touching crate set; changes shift the plan shape.
 #   - scripts/release-sensitive-crates.txt: read by release-scope-lib.sh; same.
-#   - scripts/verify-pipeline-infra-tests.txt: read by verify.sh's
-#     select_infra_tests(); changes shift which infra tests are pulled in.
+#   - scripts/verify-pipeline-infra-tests.txt: read by the planner's infra
+#     selection (scripts/reify_verify/selection.py::select_infra); changes
+#     shift which infra tests are pulled in.
 #   - scripts/gen-nextest-config.sh: generates .config/nextest.toml profile
 #     content; changing it changes the nextest config used by all test passes.
 #   - .config/nextest.toml: nextest configuration; profile changes alter which
 #     tests are run and how.
-#   - scripts/verify-ledger.py: invoked (not sourced) by verify.sh's executor
-#     at run-begin, cargo step boundaries and _verify_cleanup, so neither the
-#     source-line nor the emitted-gate auto-derivation covers it.
+#   - scripts/verify-ledger.py: run (not imported) by the executor's journal
+#     (scripts/reify_verify/journal.py::VERIFY_LEDGER) at run-begin, cargo step
+#     boundaries and teardown.
 #   - scripts/canon_run.py: the canonical-build-path primitive (task 10229).
 #     It decides at which path a build runs, and the PRD's design routes verify
 #     legs and their cargo through it. Invoked, not sourced: no auto-derivation
@@ -44,25 +45,15 @@
 #   - scripts/canon-bin/guard/sccache: the compile guard every cached compile
 #     passes through (task 10232). A file row, for the same reason.
 #
-# NOTE: The sourced libs (occt-scope-lib.sh, release-scope-lib.sh,
-# affected-crates-lib.sh, lib_test_semaphore.sh, cpu-admit.sh) are NOT listed
-# here — they are auto-derived live from verify.sh's 'source "$SCRIPT_DIR/..."'
-# lines by scripts/verify-pipeline-guard.sh, and auto-coverage is self-healing
-# for future additions.  Listing them here too would be harmless but redundant.
-#
-# NOTE: The EMITTED GATE SCRIPTS are likewise NOT listed here (task 6320).
-# Any repo-relative *.sh path invoked by an add() / add_tool() plan line in
-# verify.sh is auto-derived live by scripts/verify-pipeline-guard.sh's
-# emitted-gate clause, exactly as the sourced libs are by its source-line
-# clause. The clause is NOT scripts/-only: it derives any directory-qualified
-# *.sh, which is what covers tests/sync_comments_test.sh (grep
-# `sync_comments_test.sh` in scripts/verify.sh). A NEW lint/gate script wired
-# into the plan therefore needs NO row here: do not add one. This is the
-# self-healing property the per-script alternative lacks — task 6243's
-# hand-registration approach covered 2 of the 10 gates emitted AT THAT TIME,
-# its follow-up ticket named 6 more, and two others
-# (scripts/test_pm_standardization.sh, tests/sync_comments_test.sh) were in
-# neither list.
+# NOTE: The planner's own inputs (its modules, the bash libs it sources, the
+# data files it declares) and its EMITTED GATE SCRIPTS are NOT listed here:
+# the guard's planner clause derives them live from --print-gates. A step of
+# the Python planner names its gate path on its emitter in
+# scripts/reify_verify/build.py EMITTERS (build_steps refuses a step whose
+# gate path its emitter did not declare), so a NEW lint/gate script wired into
+# the plan needs NO row here: do not add one. Before task 6320 a gate script
+# needed a hand row, and task 6243's hand registration covered 2 of the 10
+# gates emitted at that time.
 #
 #   FOR THE CURRENT SET, ASK THE ORACLE — do not read a list here:
 #
@@ -72,26 +63,11 @@
 #   This note used to enumerate the emitted gates by name, and that enumeration
 #   went stale exactly the way a hand-maintained list does: it never gained
 #   scripts/tree-sitter-freshness.sh, which became a plan leaf with task #5629.
-#   Naming them here bought nothing the oracle does not answer live, while
-#   quietly reintroducing the drift surface this whole clause exists to remove.
 #   Replaced with the query by task 6296; please do not re-expand it.
 #
-# NO PLAN STEP NEEDS A ROW HERE. A step of the Python planner names its gate
-# path on its emitter in scripts/reify_verify/build.py EMITTERS (build_steps
-# refuses a step whose gate path its emitter did not declare), and the guard
-# reads those declarations through --print-gates (S18 κ #9100). The B1
-# plan-parity members hold the bash plan equal to the Python one until the
-# cutover, and the COMPLETENESS SWEEP in tests/infra/test_verify_pipeline_guard.sh
-# Pair E (a-bis) pins every bash plan leaf as covered. The bash source-text
-# clause's blind spot — a plan line that names its path through a variable —
-# ends with that clause at the cutover (ζ).
-#
-# cpu-admit.sh (task α, #4630) is intentionally omitted: verify.sh sources it
-# directly (`source "$SCRIPT_DIR/cpu-admit.sh"`), so verify-pipeline-guard.sh
-# already auto-derives it as load-bearing (requires-full-gate → EXIT 0;
-# appears in `--list` output).  test_verify_throughput.sh:50 copies it into
-# its hermetic fixture and test_verify_pipeline_guard.sh Pair B covers it via
-# its live sourced-lib loop — no manifest entry is needed.
+# Some rows below predate the planner clause and are now ALSO declared by it
+# (each says so). They stay as belt-and-braces: the static manifest needs no
+# planner fork and does not fail closed.
 #
 scripts/occt-touching-crates.txt
 scripts/release-sensitive-crates.txt
@@ -101,8 +77,8 @@ scripts/verify-ledger.py
 #
 # scripts/verify_events_lib.py (task 9309): the C2 event-record parser that
 #   scripts/verify-ledger.py imports to fold each plan step's
-#   step-<i>.run-all.jsonl into the record's run_all block. verify.sh invokes
-#   verify-ledger.py rather than sourcing it, and a Python import is invisible
+#   step-<i>.run-all.jsonl into the record's run_all block. The executor runs
+#   verify-ledger.py as a process, and a Python import is invisible
 #   to every verify-pipeline-guard.sh auto-derivation clause, so an edit
 #   here would otherwise take the config fast-path while changing what every
 #   ledger record says about run_all. verify-ledger.py imports it at module
@@ -115,58 +91,46 @@ scripts/verify_events_lib.py
 #   the recording pass's inline manifest write (fused into emit_nextest_pass's
 #   own PLAN command) and the confirm run's own derivation — and an edit here
 #   changes which test IDs the offline lane reports as confirmed-still-failing,
-#   i.e. what dark-factory files a fix task against. It is neither sourced by
-#   verify.sh nor named as a standalone add()/add_tool() plan leaf (it appears
-#   only WITHIN a larger mixed shell+cargo command string), so neither of the
-#   guard's verify.sh source-text clauses reaches it. The Python planner's
-#   --print-gates lists it too (its test-region emitter declares it), so the
-#   row is redundant with the planner clause; it stays until the cutover (ζ)
-#   re-baselines this manifest around --print-gates.
+#   i.e. what dark-factory files a fix task against. It appears only WITHIN a
+#   larger mixed shell+cargo command string. The planner's --print-gates lists
+#   it too (its test-region emitter declares it).
 scripts/confirm-failed-manifest.sh
 .config/nextest.toml
 #
 # scripts/lib_slot_acquire.sh: shared slot-acquire core sourced TRANSITIVELY
-#   (verify.sh → lib_test_semaphore.sh → lib_slot_acquire.sh).  Not derivable
-#   from verify.sh's direct 'source "$SCRIPT_DIR/..."' lines, so
-#   verify-pipeline-guard.sh's auto-derivation misses it.  An edit to this lib
+#   (lib_test_semaphore.sh → lib_slot_acquire.sh). The planner's --print-gates
+#   declares it too.  An edit to this lib
 #   alone would otherwise take the merge-worker config fast-path and ambush the
 #   next Rust task (the #4618/#4624→#4288 class; see CLAUDE.md).
 scripts/lib_slot_acquire.sh
 #
 # scripts/lib_event_log.sh: the REIFY_VERIFY_EVENT_LOG JSON-lines encoder
-#   (task 8685), sourced TRANSITIVELY (verify.sh → lib_test_semaphore.sh →
+#   (task 8685), sourced TRANSITIVELY (lib_test_semaphore.sh →
 #   lib_slot_acquire.sh → lib_event_log.sh) and by tests/infra/run_all.sh.
-#   Not derivable from verify.sh's direct 'source "$SCRIPT_DIR/..."' lines, so
-#   verify-pipeline-guard.sh's auto-derivation misses it.  An edit to this lib
+#   The planner's --print-gates declares it too.  An edit to this lib
 #   alone would otherwise take the merge-worker config fast-path and ambush the
 #   next Rust task (the #4618/#4624→#4288 class; see CLAUDE.md).
 scripts/lib_event_log.sh
 #
 # scripts/lib_lane_x_flock.sh: sibling lock-acquire lib sourced TRANSITIVELY
-#   by tests/infra/run_all.sh (--scope host-infra), same non-derivable
-#   property as scripts/lib_slot_acquire.sh above. Not derivable from
-#   verify.sh's direct 'source "$SCRIPT_DIR/..."' lines, so
-#   verify-pipeline-guard.sh's auto-derivation misses it. An edit to this lib
+#   by tests/infra/run_all.sh (--scope host-infra). The planner does not
+#   declare it, so no auto-derivation reaches it. An edit to this lib
 #   alone would otherwise take the merge-worker config fast-path and ambush
 #   the next task that needs the lock (task 5672).
 scripts/lib_lane_x_flock.sh
 #
 # scripts/lib_clock_stop.sh: shared @@REIFY_CLOCK_*@@ emitter sourced TRANSITIVELY
-#   (verify.sh → lib_test_semaphore.sh → lib_slot_acquire.sh → lib_clock_stop.sh,
-#   AND verify.sh → cpu-admit.sh → lib_clock_stop.sh).  Not derivable from
-#   verify.sh's direct 'source "$SCRIPT_DIR/..."' lines, so
-#   verify-pipeline-guard.sh's auto-derivation misses it.  An edit to this lib
+#   (lib_slot_acquire.sh → lib_clock_stop.sh, AND cpu-admit.sh →
+#   lib_clock_stop.sh). The planner's --print-gates declares it too.  An edit to this lib
 #   alone would otherwise take the merge-worker config fast-path and ambush the
 #   next Rust task (the #4618/#4624→#4288 class; see CLAUDE.md).
 scripts/lib_clock_stop.sh
 #
-# tests/infra/run_all.sh: the infra-test runner every verify invocation drives
-#   (verify.sh: bash run_all.sh).  It is not sourced by verify.sh, so the
-#   guard's source-line clause misses it, and when this row was added no other
-#   clause covered it either.  It is now DOUBLY redundant — the task-5256
-#   in-code tests/infra/*.sh glob covers it, and as of task 6320 so does the
-#   emitted-gate clause (grep `run_all.sh` in scripts/verify.sh — an
-#   add_tool() plan line invokes it).  The row is kept as belt-and-braces on
+# tests/infra/run_all.sh: the infra-test runner the merge-tier plan drives.
+#   When this row was added no other clause covered it.  It is now DOUBLY
+#   redundant — the task-5256 in-code tests/infra/*.sh glob covers it, and the
+#   planner's --print-gates declares it (the infra emitter's gate path).
+#   The row is kept as belt-and-braces on
 #   the same terms as the two task-6243 rows below, and for the incident
 #   rationale it records: a run_all.sh-only diff (e.g. H2's concurrent
 #   hermetic pool, task 4924) could otherwise take the merge-worker config
@@ -181,11 +145,10 @@ tests/infra/run_all.sh
 #
 # tests/infra/run-all-ambient-vars.manifest: the checked-in ledger of every
 #   env var ambiently injected into the run_all.sh pool (task 5152), cross-
-#   checked for SET EQUALITY against the LIVE set derived from verify.sh's
-#   run_all.sh plan line and dark-factory-orchestrator.yaml's verify_env block by
-#   tests/infra/test_run_all_ambient_isolation.sh. It is neither sourced by
-#   verify.sh nor otherwise listed, so verify-pipeline-guard.sh's
-#   auto-derivation misses it. A ledger-only edit (e.g. adding a newly
+#   checked for SET EQUALITY against the LIVE set derived from the plan's
+#   run_all.sh line and dark-factory-orchestrator.yaml's verify_env block by
+#   tests/infra/test_run_all_ambient_isolation.sh. The planner does not declare
+#   it, so no auto-derivation reaches it. A ledger-only edit (e.g. adding a newly
 #   injected var) must route to the full --scope all gate so the drift
 #   guard actually re-runs against the change, mirroring the run_all.sh
 #   entry immediately above.
@@ -214,37 +177,31 @@ tests/infra/compiler-namespace-ratchet-baseline.txt
 #
 # scripts/check-nan-safe-ordering.sh / scripts/check-compute-trampoline-
 #   registration.sh (task 6243): the two INV-FEA lint gates, hand-registered
-#   here before the emitted-gate clause existed. Both are emitted-not-sourced
-#   by verify.sh's lint plan, so the guard's live 'source' derivation misses
-#   them and, without a row, an edit to either was fast-path eligible rather
-#   than routed through the full --scope all gate (measured via
+#   here before any emitted-gate derivation existed (measured via
 #   `requires-full-gate` at HEAD 19f0307f30 — both exited 1).
 #
-#   As of task 6320 these two rows are REDUNDANT: the guard's emitted-gate
-#   clause auto-derives them along with their seven siblings. They are KEPT
-#   deliberately as belt-and-braces for the two INV-FEA gates specifically —
-#   if a future verify.sh plan-emission refactor breaks the derivation, these
-#   two stay covered by the static manifest while the rest go RED in
-#   tests/infra/test_verify_pipeline_guard.sh Pair E. The redundancy is
+#   These two rows are REDUNDANT: the planner's --print-gates declares them
+#   along with their siblings. They are KEPT deliberately as belt-and-braces
+#   for the two INV-FEA gates specifically — if the planner's declaration
+#   breaks, these two stay covered by the static manifest while the rest go
+#   RED in tests/infra/test_verify_pipeline_guard.sh Pair E. The redundancy is
 #   intentional and bounded: do NOT add rows for further emitted gates (see
-#   the EMITTED GATE SCRIPTS note in the header). Per-task fail-fast coverage
+#   the NOTE in the header). Per-task fail-fast coverage
 #   for each is separately wired via scripts/verify-pipeline-infra-tests.txt.
 scripts/check-nan-safe-ordering.sh
 scripts/check-compute-trampoline-registration.sh
 #
 # scripts/lib_rust_production_view.sh (task 6202): the shared Rust
 #   literal/comment lexer sourced TRANSITIVELY by the two INV-FEA lint gates
-#   above (verify.sh → check-nan-safe-ordering.sh /
-#   check-compute-trampoline-registration.sh → lib_rust_production_view.sh).
-#   Not derivable from verify.sh's direct 'source "$SCRIPT_DIR/..."' lines nor
-#   from its emitted-gate paths, so verify-pipeline-guard.sh's auto-derivation
-#   misses it — same non-derivable property as scripts/lib_slot_acquire.sh. A
+#   above (check-nan-safe-ordering.sh / check-compute-trampoline-registration.sh
+#   → lib_rust_production_view.sh). The planner does not declare it, so no
+#   auto-derivation reaches it. A
 #   lib-only edit changes what both gates can see, so it must route to the full
 #   --scope all gate rather than the merge-worker config fast-path.
 scripts/lib_rust_production_view.sh
 #
 # task-6243-followup (tkt_0RSKSDAK6WDWWR3N29RQ804T1B): CLOSED by task 6320 via
-#   auto-derivation (see the EMITTED GATE SCRIPTS note in the header) — all six
+#   auto-derivation (see the NOTE in the header) — all six
 #   gate scripts the ticket enumerated are now load-bearing, as are two
 #   siblings it did not list: scripts/test_pm_standardization.sh and
 #   tests/sync_comments_test.sh (the latter found in review, and the reason the
@@ -253,15 +210,20 @@ scripts/lib_rust_production_view.sh
 #
 # gui/src/__tests__/reifyGrammarCorpus.expected-clean.json (task #9096, S18
 #   PRD D6): the GUI grammar drift ledger's pin set. It is read by
-#   gui/src/__tests__/reifyGrammarCorpusLedger.test.ts and by
-#   tests/infra/test_verify_scope.sh's PG-DRIFT-GUI today, and by the S18
-#   Python planner (β) to classify tests/prd-gate/fixtures/*.ri edits. It is
-#   data that changes scope decisions, neither sourced by nor named in a
-#   verify.sh plan line, so neither auto-derivation clause covers it and a
-#   JSON-only diff would otherwise take the merge-worker config fast path.
+#   gui/src/__tests__/reifyGrammarCorpusLedger.test.ts and by the Python
+#   planner to classify tests/prd-gate/fixtures/*.ri edits. It is data that
+#   changes scope decisions; the planner's --print-gates declares it too.
 gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
 scripts/canon_run.py
 scripts/canon-bin/cargo
 scripts/canon_cache.py
 scripts/canon_store.py
 scripts/canon-bin/guard/sccache
+#
+# crates/reify-build-utils/native-deps.toml and scripts/native_deps_table.py
+#   (S18 ζ #9112): the native-dep table and its stdlib reader, which the
+#   emitted gate scripts/check-manifold-deps.sh runs to dispatch each row to
+#   its preflight arm. Neither is a planner input --print-gates can declare,
+#   and an edit to either changes what that gate checks.
+crates/reify-build-utils/native-deps.toml
+scripts/native_deps_table.py

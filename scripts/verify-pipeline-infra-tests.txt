@@ -397,14 +397,13 @@ tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classifi
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
 # a tests/infra/test_*.sh has no run-all-classification.manifest row (or a row
-# has no file). scripts/check-infra-classification-manifest.sh is
-# emitted-not-sourced by verify.sh (like scripts/check-manifold-deps.sh), so it
-# still has no manual row in scripts/verify-pipeline-paths.txt — but as of task
-# 6320 that is no longer a coverage gap: the guard's emitted-gate clause
-# auto-derives every repo-relative *.sh path invoked LITERALLY by an
-# add()/add_tool() plan line, so this script IS load-bearing and an edit to it
-# routes through the full --scope all gate. It needs no manual row precisely BECAUSE it is
-# auto-derived (the same reason the sourced libs have none).
+# has no file). scripts/check-infra-classification-manifest.sh is an emitted
+# gate script (like scripts/check-manifold-deps.sh), so it has no manual row in
+# scripts/verify-pipeline-paths.txt, and that is no coverage gap: the guard's
+# planner clause reads every emitter's declared gate path from
+# verify.py --print-gates, so this script IS load-bearing and an edit to it
+# routes through the full --scope all gate. It needs no manual row precisely
+# BECAUSE it is declared (the same reason the planner's libs have none).
 # These rows are therefore the cheap per-task fail-fast complement to that
 # full-gate route, not a substitute for it (one-artifact-multiple-rows pattern,
 # like scripts/seed-warm-lane.sh above): the lib row guards the accessors, and
@@ -631,8 +630,8 @@ scripts/verify-pipeline-paths.txt    tests/infra/test_verify_pipeline_guard.sh
 #   - scripts/setup-dev.sh                  (its dpkg OCCT expectation must be
 #     a member of OCCT_ACCEPTED_SONAMES)
 # check-manifold-deps.sh needs no scripts/verify-pipeline-paths.txt row: it is
-# emitted-not-sourced by verify.sh, so the guard's emitted-gate clause already
-# auto-derives it as load-bearing. These rows are the cheap per-task fail-fast
+# an emitted gate script, so the guard's planner clause already derives it as
+# load-bearing from verify.py --print-gates. These rows are the cheap per-task fail-fast
 # complement to that full-gate route. Under-declaration here would only lose
 # fail-fast, never soundness — the merge-tier --scope all run executes the test
 # regardless.
