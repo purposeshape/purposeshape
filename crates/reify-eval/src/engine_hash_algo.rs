@@ -43,7 +43,7 @@ use xxhash_rust::xxh3::xxh3_128;
 /// # Hashing boundary
 ///
 /// The persistent key already folds the content hash of each evaluated
-/// argument `Value` (`engine_eval.rs` `persistent_cache_key`). What it does not
+/// argument `Value` (`compute_cache_key::persistent_cache_key`). What it does not
 /// see is the code that turns those arguments into the persisted payload: the
 /// code that runs inside a persisted target's dispatch (its trampoline and
 /// everything that trampoline calls). That code must be hashed here (PRD:
@@ -269,7 +269,7 @@ pub(crate) enum Coverage {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum NotHashedBecause {
     /// The crate only shapes a persisted target's evaluated argument `Value`s,
-    /// and `engine_eval.rs` `persistent_cache_key` folds their content hashes
+    /// and `compute_cache_key::persistent_cache_key` folds their content hashes
     /// into the persistent key, so a change re-keys rather than serving stale.
     UpstreamOfPersistentKey,
     /// The crate's output reaches a trampoline only through a

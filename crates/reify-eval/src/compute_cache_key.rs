@@ -2,10 +2,12 @@
 //!
 //! Exposes [`compute_cache_key`], which composes a canonical deterministic
 //! cache key over a [`ComputeNodeData`]'s inputs per
-//! `docs/prds/v0_3/compute-node-infrastructure.md` §"Cache key".
+//! `docs/prds/v0_3/compute-node-infrastructure.md` §"Cache key", and
+//! [`persistent_cache_key`], the one producer of every persistent-cache key.
 
 use crate::graph::{ComputeNodeData, EvaluationGraph};
 use reify_core::ContentHash;
+use reify_ir::Value;
 
 /// Compose a deterministic cache key over a `ComputeNode`'s inputs.
 ///
@@ -52,22 +54,23 @@ use reify_core::ContentHash;
 ///
 /// # Exclusion contract
 ///
-/// Thread count, determinism mode, and any future "execution profile" flags
-/// MUST be filtered out by the **upstream `options_hash` producer** before
-/// they reach this function.  `compute_cache_key` treats `options_hash` as
-/// a fully opaque `ContentHash` and passes it through unchanged.
+/// Execution-profile option fields — those that change how a solve runs, not
+/// what it computes — are filtered out by the **upstream producer**,
+/// `compute_options_hash`, before they reach any key. `compute_cache_key`
+/// treats `options_hash` as a fully opaque `ContentHash` and passes it
+/// through unchanged, and [`persistent_cache_key`] folds options args through
+/// the same producer.
 ///
-/// The canonical producer for FEA nodes is `ElasticOptions::cacheable_hash`
-/// (to be implemented in P3.4 / `docs/prds/v0_3/structural-analysis-fea.md`
-/// task #4).  Any struct intended to feed a `ComputeNode.options_hash` must
-/// implement an equivalent "cacheable hash" that omits non-cacheable fields.
+/// For `ElasticOptions` the producer removes `threads` only. `deterministic`
+/// is INCLUDED: a deterministic request must never be served a result
+/// computed without it (PRD `docs/prds/v0_6/elastic-static-solver-performance.md`
+/// C9 / Q-H, ruled 2026-10-08).
 ///
 /// The behavioural contract is verified indirectly by
 /// `compute_cache_key_changes_when_options_hash_changes`: if two solver
-/// invocations produce the same `options_hash` (e.g. because threads was
-/// filtered upstream), the composer produces the same cache key — it cannot
-/// smuggle in any non-opaque fields.  The filtering itself belongs in the
-/// upstream producer's tests (e.g. `ElasticOptions::cacheable_hash`).
+/// invocations produce the same `options_hash`, the composer produces the
+/// same cache key — it cannot smuggle in any non-opaque fields. The filtering
+/// itself is tested in `compute_options_hash`.
 ///
 /// # Missing-input and duplicate-input policy
 ///
@@ -100,10 +103,9 @@ use reify_core::ContentHash;
 /// No arity/position signal is lost, and a future reader must not "restore"
 /// multiplicity here to recover it: this bucket has been position-blind since
 /// 3503 (see `compute_cache_key_is_invariant_under_value_input_reordering`),
-/// and the ordered signal lives in `Engine::persistent_cache_key`
-/// (`engine_eval.rs`), which folds `combine_all` over the ORDERED full
-/// `arg_values` list and is what both production `@optimized` dispatch sites
-/// actually store in `node.cache_key`.  `ContentHash::combine` is
+/// and the ordered signal lives in [`persistent_cache_key`], which folds
+/// `combine_all` over the ORDERED full `arg_values` list and is what every
+/// production dispatch site stores in `node.cache_key`.  `ContentHash::combine` is
 /// order-dependent, so `f(a, b)`, `f(b, a)`, `f(a, a)` and `f(a)` all keep
 /// distinct at-rest keys.
 ///
@@ -120,7 +122,8 @@ use reify_core::ContentHash;
 /// - `docs/prds/v0_3/compute-node-infrastructure.md` §"Cache key" — primary spec.
 /// - `docs/prds/v0_3/compute-node-infrastructure.md` §"Resolved design decisions"
 ///   — exclusion contract rationale.
-/// - `docs/prds/v0_3/structural-analysis-fea.md` task #4 — upstream producer.
+/// - `docs/prds/v0_3/structural-analysis-fea.md` task #4 — upstream producer,
+///   implemented as `compute_options_hash`.
 pub fn compute_cache_key(node: &ComputeNodeData, ctx: &EvaluationGraph) -> ContentHash {
     // Collect value-input cell content_hashes sorted by ValueCellId (derived Ord
     // on (entity, member) lexicographic order) so the bucket is invariant under
@@ -188,6 +191,32 @@ pub fn compute_cache_key(node: &ComputeNodeData, ctx: &EvaluationGraph) -> Conte
         realization_bucket_hash,
         node.options_hash,
     ])
+}
+
+/// Persistent-cache key for a solver `ComputeNode`: the structural
+/// [`compute_cache_key`] (value / realization inputs + target + `options_hash`)
+/// COMBINED with a content hash of the fully-evaluated `arg_values`.
+///
+/// The structural key ALONE is incomplete for persistent caching. The shallow
+/// walk that builds `value_inputs` keeps only *direct* `ValueRef` args, so the
+/// boundary conditions — `loads`/`supports` passed as list literals
+/// (`[tip_load]` / `[mount]`) — plus the options ctor are dropped. All of these
+/// change the FEA result, so a structural-only key produces FALSE
+/// persistent-cache HITS (two solves differing only in load magnitude
+/// collide). Folding a content hash of the evaluated `arg_values` captures
+/// every result-affecting input regardless of how it is expressed. Each arg is
+/// hashed through `compute_options_hash::cacheable_arg_hash`, so `threads` is
+/// excluded here too and a thread-count change still hits.
+pub fn persistent_cache_key(
+    node: &ComputeNodeData,
+    graph: &EvaluationGraph,
+    arg_values: &[Value],
+) -> ContentHash {
+    compute_cache_key(node, graph).combine(ContentHash::combine_all(
+        arg_values
+            .iter()
+            .map(crate::compute_options_hash::cacheable_arg_hash),
+    ))
 }
 
 #[cfg(test)]
