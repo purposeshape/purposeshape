@@ -44,11 +44,14 @@ from scope_record_harness import (  # noqa: E402
     Outcome,
     base_env,
     discard_clone,
+    header_fields,
     run_command,
 )
 from verify_scenarios import (  # noqa: E402
     CHANGED_PATH_FIXTURES,
+    GRID_ROLES,
     NEXTEST_ABSENT_PROBE,
+    PLAN_HEADER,
     Scenario,
     nextest_env,
     path_farm,
@@ -58,7 +61,6 @@ from verify_scenarios import (  # noqa: E402
     toolchain_env,
 )
 
-ROLES = (None, "merge", "offline", "background")
 PLAN_ACTIONS = ("lint", "typecheck")
 TEST_ACTIONS = ("test", "all")
 PROFILE_ARGS = ((), ("--profile", "debug"), ("--profile", "release"), ("--profile", "both"))
@@ -66,7 +68,6 @@ RUST_CHANGE = "crates/reify-doc/src/lib.rs"
 GUI_CHANGE = "gui/src/editor/foo.ts"
 DOCS_CHANGE = "docs/note.md"
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
-PLAN_HEADER = "# verify.sh plan — "
 ENVIRONMENT_MARKER = "# --- environment"
 COMMANDS_MARKER = "# --- commands"
 LINT_ALL = ("lint", "--scope", "all", "--print-plan")
@@ -81,6 +82,24 @@ def tearDownModule():
 
 def role_label(role) -> str:
     return role or "task"
+
+
+# The profile each role plans when no --profile is given.
+ROLE_DEFAULT_PROFILE = {None: "debug", "merge": "both", "offline": "release", "background": "both"}
+WALL = re.compile(r"^timeout --kill-after=60 (\S+) ")
+
+
+def wall_of(stdout: str, command: str) -> str:
+    """The outer wall of the one plan line that starts `command`'s run."""
+    walls = [
+        match.group(1)
+        for line in stdout.splitlines()
+        if command in line
+        for match in [WALL.match(line)]
+        if match
+    ]
+    assert len(walls) == 1, f"{len(walls)} plan lines run {command!r}:\n{stdout}"
+    return walls[0]
 
 
 def plan(label: str, *argv: str, env=None, cwd=None) -> Scenario:
@@ -286,12 +305,18 @@ class TestCommands(PlanCases):
     """Lint and typecheck plans: scope, narrowing and the changed path decide the commands."""
 
     def test_scope_all_under_each_role(self):
+        """Each role's header names the role, scope all and the role's default profile."""
         self.check(*(
             case
-            for role in ROLES
+            for role in GRID_ROLES
             for case in self.each_action(
                 f"--scope all role={role_label(role)}", ("--scope", "all", "--include-infra"), PLAN_ACTIONS,
                 {"DF_VERIFY_ROLE": role},
+                first_line=PLAN_HEADER,
+                stdout=(
+                    f" profile={ROLE_DEFAULT_PROFILE[role]} scope=all include_infra=1 ",
+                    f" role={role_label(role)}\n",
+                ),
             )
         ))
 
@@ -331,11 +356,14 @@ class TestCommands(PlanCases):
         self.clone.stage(DOCS_CHANGE)
         self.check(*self.each_action("docs-only change", ("--scope", "staged"), PLAN_ACTIONS, stdout=(EMPTY_PLAN,)))
 
-    def test_valid_timeout_knobs(self):
-        self.check(*self.each_action(
+    def test_valid_timeout_knobs_reach_their_walls(self):
+        lint, typecheck = self.check(*self.each_action(
             "valid timeout knobs", ("--scope", "all"), PLAN_ACTIONS,
             {"REIFY_VERIFY_CLIPPY_TIMEOUT": "7m", "REIFY_VERIFY_CHECK_TIMEOUT": "11m"},
+            stderr_absent=("WARNING",),
         ))
+        self.assertEqual(wall_of(lint.stdout, "cargo clippy --workspace"), "7m")
+        self.assertEqual(wall_of(typecheck.stdout, "cargo check --workspace --tests"), "11m")
 
     def test_test_only_knobs_leave_lint_unchanged(self):
         plain, heavy, threads = self.check(
@@ -346,15 +374,20 @@ class TestCommands(PlanCases):
         self.assertEqual(heavy.stdout, plain.stdout, "the heavy knob leaves lint alone")
         self.assertEqual(threads.stdout, plain.stdout, "--test-threads leaves lint alone")
 
-    def test_changed_path_fixtures(self):
-        """Each S22 B14 changed path, staged alone, plans under lint and test."""
+    def test_each_changed_path_plans_one_staged_decision(self):
+        """Each S22 B14 changed path, staged alone, plans scope=staged, and lint and test share its scope decision.
+
+        What each path decides is test_verify_scope.sh's to pin, in its hermetic fixture.
+        """
         for path in CHANGED_PATH_FIXTURES:
             self.clone.reset()
             stage_written(self.clone, path)
-            self.check(*(
-                Case(plan(f"{action} staged {path}", action, "--scope", "staged", "--include-infra"))
+            lint, test = self.check(*(
+                Case(plan(f"{action} staged {path}", action, "--scope", "staged", "--include-infra"),
+                     first_line=PLAN_HEADER, stdout=(" scope=staged ",))
                 for action in ("lint", "test")
             ))
+            self.assertEqual(header_fields(lint.stdout), header_fields(test.stdout), f"scope decision [{path}]")
 
 
 # --- test and all plans that hold no test region (RUN_RUST=0) ---
@@ -446,8 +479,18 @@ def slot_acquire_refusal(lib):
     return lib, 1, f"lib_slot_acquire.sh: required lib not found next to script: {{root}}/{lib}"
 
 
-# The libs the gate's load needs, transitive ones included, in the order they are checked:
+def bashcall_refusal(lib, function):
+    """The planner's refusal when its call of `lib`'s `function` finds no `lib`."""
+    return lib, 1, (
+        f"verify.sh: ERROR — {lib}::{function} exited 1 "
+        f"(bashcall: line 1: {{root}}/{lib}: No such file or directory"
+    )
+
+
+ENTRY_SCRIPT = "scripts/verify.sh"
+# Each *.sh the planner declares (--print-gates) whose absence refuses the plan, transitive libs included:
 # (deleted path, the exit code, the refusal line, with {root} the clone's physical root).
+# Every other declared *.sh but the entry script, deleted, leaves the plan planning.
 MISSING_LIB_REFUSALS = (
     not_found_next_to("scripts/occt-scope-lib.sh"),
     not_found_next_to("scripts/release-scope-lib.sh"),
@@ -460,6 +503,7 @@ MISSING_LIB_REFUSALS = (
     not_found_next_to("scripts/lib_proc_reaper.sh"),
     not_found_next_to("scripts/heavy-test-filter-lib.sh"),
     not_found_next_to("scripts/lib_git_env_scrub.sh"),
+    bashcall_refusal("scripts/lib_native_ld_path.sh", "native_ld_path_dirs"),
 )
 HEAVY_FILTER_LIB = "scripts/heavy-test-filter-lib.sh"
 HEAVY_FILTER_EXPORT = re.compile(r"^export REIFY_HEAVY_NEXTEST_FILTER=.*$", re.MULTILINE)
@@ -506,7 +550,7 @@ class TestStartup(PlanCases):
     def test_priority_without_ionice_or_nice(self):
         farms = {True: path_farm(self.scratch, "ionice"), False: path_farm(self.scratch, "ionice", "nice")}
         cases = []
-        for role, has_nice in itertools.product(ROLES, (True, False)):
+        for role, has_nice in itertools.product(GRID_ROLES, (True, False)):
             named = role_label(role)
             warning = prio_warning(named, has_nice)
             cases.append(Case(
@@ -573,12 +617,23 @@ class TestStartup(PlanCases):
         )
         self.assertEqual(counter.read_text(encoding="utf-8").strip(), "3", "the flaky probe ran three times, failing twice")
 
-    def test_missing_lib_is_refused(self):
+    def test_a_missing_declared_script_refuses_only_with_its_row(self):
+        """A declared *.sh deleted refuses the plan as its MISSING_LIB_REFUSALS row says, or, rowless, does not.
+
+        So a lib the planner starts to need at load reds here until it gains its row.
+        """
         root = self.clone.root.resolve()
-        for lib, exit_code, refusal in MISSING_LIB_REFUSALS:
+        (gates,) = self.outcomes([Scenario("print gates", ("--print-gates",))])
+        self.assertEqual(gates.returncode, 0, gates.stderr)
+        declared = [path for path in gates.stdout.split() if path.endswith(".sh") and path != ENTRY_SCRIPT]
+        refusals = {lib: (exit_code, refusal) for lib, exit_code, refusal in MISSING_LIB_REFUSALS}
+        self.assertLessEqual(refusals.keys(), set(declared), "every refusal row names a declared script")
+        for path in declared:
             self.clone.reset()
-            (self.clone.root / lib).unlink()
-            self.check(Case(lint_all(f"{lib} deleted"), exit_code=exit_code, stderr=(refusal.format(root=root),)))
+            (self.clone.root / path).unlink()
+            exit_code, refusal = refusals.get(path, (0, None))
+            stderr = () if refusal is None else (refusal.format(root=root),)
+            self.check(Case(lint_all(f"{path} deleted"), exit_code=exit_code, stderr=stderr))
 
     def test_internal_error_traceback_only_under_debug(self):
         """PRD D8: an internal error prints its one line, after its traceback only when REIFY_VERIFY_DEBUG=1."""
@@ -599,10 +654,13 @@ class TestStartup(PlanCases):
         self.check(Case(lint_all("empty heavy filter"), exit_code=1, stderr=(EMPTY_HEAVY_FILTER,)))
 
     def test_c_locale_and_empty_role(self):
-        self.check(
+        c_locale, utf8_locale, _ = self.check(
             Case(lint_all("LC_ALL=C", {"LC_ALL": "C"})),
+            Case(lint_all("LC_ALL=C.UTF-8", {"LC_ALL": "C.UTF-8"})),
             Case(lint_all("DF_VERIFY_ROLE=''", {"DF_VERIFY_ROLE": ""}), stdout=(" role=task",)),
         )
+        self.assertEqual((c_locale.stdout, c_locale.stderr), (utf8_locale.stdout, utf8_locale.stderr),
+                         "the C locale plans what a UTF-8 locale plans")
 
     def test_offline_warns_once_for_a_malformed_knob(self):
         """A PRD D8 listed divergence, the gate's contract since the cutover: one warning per malformed knob."""
@@ -662,7 +720,7 @@ class TestRegionKnobs(PlanCases):
                      env={"DF_VERIFY_ROLE": role, "REIFY_GATE_EXCLUDE_HEAVY": "1"}),
                 stdout=(f"{HEAVY_HEADER}{HEAVY_EXCLUDED_BY_ROLE[role]}",),
             )
-            for action, role in itertools.product(TEST_ACTIONS, ROLES)
+            for action, role in itertools.product(TEST_ACTIONS, GRID_ROLES)
         ))
 
     def test_the_heavy_flag_is_the_exact_string_one(self):
@@ -814,7 +872,7 @@ class TestRegionToolchain(PlanCases):
                      env={**env, "DF_VERIFY_ROLE": role}),
                 stdout=(NEXTEST_ABSENT, "cargo test ", f"{HEAVY_HEADER}included"),
             )
-            for action, role in itertools.product(TEST_ACTIONS, ROLES)
+            for action, role in itertools.product(TEST_ACTIONS, GRID_ROLES)
         ]
         cases.append(Case(
             plan("test nextest absent --test-threads=2", "test", "--scope", "all", "--test-threads=2", env=env),

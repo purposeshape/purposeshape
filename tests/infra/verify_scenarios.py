@@ -57,6 +57,8 @@ CHANGED_PATH_FIXTURES = (
     "tests/prd-gate/fixtures/Probe.RI",
 )
 GRID_ROLES = (None, "merge", "offline", "background")
+# The first line of every text plan starts so.
+PLAN_HEADER = "# verify.sh plan — "
 GRID_SCOPES = ("all", "staged", "branch")
 GRID_CRATE_CHANGE = "crates/reify-doc/src/lib.rs"
 
@@ -119,15 +121,22 @@ def write_stub(path: Path, body: str):
     path.chmod(0o755)
 
 
-def path_farm(scratch: Path, *without: str) -> str:
-    """A PATH directory under `scratch` linking every /usr/bin and /bin entry except `without`."""
+def path_farm(scratch: Path, *without: str, source_dirs=SYSTEM_BIN_DIRS) -> str:
+    """A PATH directory under `scratch` linking every executable in `source_dirs` except `without`.
+
+    An earlier directory's executable shadows a later one's, as on a PATH.
+    """
     farm = scratch / "-".join(("farm-without", *without))
     farm.mkdir()
-    for directory in SYSTEM_BIN_DIRS:
-        for entry in directory.iterdir():
+    for directory in map(Path, source_dirs):
+        if not directory.is_dir():
+            continue
+        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
             link = farm / entry.name
-            if entry.name not in without and not os.path.lexists(link):
-                link.symlink_to(entry)
+            if entry.name in without or os.path.lexists(link):
+                continue
+            if entry.is_file() and os.access(entry.path, os.X_OK):
+                link.symlink_to(entry.path)
     for tool in without:
         if shutil.which(tool, path=str(farm)) is not None:
             raise AssertionError(f"premise: {tool} is off the farm")

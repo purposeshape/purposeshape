@@ -33,8 +33,9 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from scope_record_harness import base_env  # noqa: E402
 from tree_under_test import shared_clone  # noqa: E402
-from verify_ledger_env import hermetic_env  # noqa: E402
+from verify_scenarios import PLAN_HEADER, path_farm  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_PY = REPO_ROOT / "scripts" / "verify.py"
@@ -43,17 +44,6 @@ HANG_GUARD_SECS = 300
 ERROR_PREFIX = "verify.sh: ERROR — "
 WALL_RE = re.compile(r"timeout --kill-after=60 (\S+) ")
 BASH = shutil.which("bash") or "/bin/bash"
-
-
-def base_env(**overrides):
-    """hermetic_env() without any REIFY_* or DF_* key, then `overrides`."""
-    env = {
-        k: v
-        for k, v in hermetic_env().items()
-        if not k.startswith(("REIFY_", "DF_"))
-    }
-    env.update(overrides)
-    return env
 
 
 @dataclass(frozen=True)
@@ -646,7 +636,6 @@ class TestRolePolicyTable(unittest.TestCase):
         self.assertEqual((shim.stdout, shim.stderr), (self.outcome.stdout, ""))
 
 
-PLAN_HEADER_PREFIX = "# verify.sh plan — "
 HEAVY_HEADER_PREFIX = "# heavy partition — HEAVY="
 CARGO_LINE_RE = re.compile(r"timeout --kill-after=60 (\S+) (.*?)cargo (.*)")
 MAKEFLAGS_EXPORT = "export CARGO_MAKEFLAGS=--jobserver-auth=fifo:"
@@ -671,8 +660,8 @@ class TextPlan:
         self.lines = stdout.splitlines()
 
     def header(self):
-        line = next(line for line in self.lines if line.startswith(PLAN_HEADER_PREFIX))
-        return dict(token.split("=", 1) for token in line[len(PLAN_HEADER_PREFIX):].split())
+        line = next(line for line in self.lines if line.startswith(PLAN_HEADER))
+        return dict(token.split("=", 1) for token in line[len(PLAN_HEADER):].split())
 
     def heavy_partition(self):
         return next(
@@ -882,21 +871,6 @@ class TestForcedScopeInTreeUnderTestClone(unittest.TestCase):
                 self.assertEqual(notice in stderr.splitlines(), forced)
 
 
-def path_farm(dest, excluded):
-    """A PATH directory linking every executable on PATH except `excluded`."""
-    dest.mkdir()
-    linked = set(excluded)
-    for directory in base_env()["PATH"].split(os.pathsep):
-        if not os.path.isdir(directory):
-            continue
-        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
-            if entry.name in linked or not entry.is_file() or not os.access(entry.path, os.X_OK):
-                continue
-            (dest / entry.name).symlink_to(entry.path)
-            linked.add(entry.name)
-    return dest
-
-
 class TestPrioDegradedTools(unittest.TestCase):
     """Without ionice, or without nice, the prio prefix and warning degrade as the shim's plan shows."""
 
@@ -905,8 +879,9 @@ class TestPrioDegradedTools(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._scratch = tempfile.TemporaryDirectory()
+        on_path = base_env()["PATH"].split(os.pathsep)
         cls.farms = {
-            name: path_farm(Path(cls._scratch.name) / name, excluded)
+            name: path_farm(Path(cls._scratch.name), *excluded, source_dirs=on_path)
             for name, excluded in cls.FARMS.items()
         }
 
