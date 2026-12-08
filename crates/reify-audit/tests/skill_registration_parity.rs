@@ -262,9 +262,33 @@ fn named_subject_tags(cell: &str) -> BTreeSet<String> {
 }
 
 /// Whether `kind` is the dispatcher's record of a detector that examined
-/// nothing, which §0's intro states once for every pattern.
+/// nothing, which the registry gives one row of its own for every pattern.
 fn is_dispatcher_unexamined(kind: &Kind) -> bool {
     matches!(kind, Kind::Unexamined { .. })
+}
+
+fn dispatcher_unexamined() -> Kind {
+    Kind::all()
+        .find(is_dispatcher_unexamined)
+        .expect("some pattern has a dispatcher unexamined kind")
+}
+
+/// Whether a registry row's Token cell keys it by the dispatcher's unexamined
+/// kind, named as a whole backtick span, rather than by a `--pattern` token.
+fn keys_dispatcher_unexamined(token_cell: &str) -> bool {
+    let token = dispatcher_unexamined().token();
+    backtick_spans(token_cell).any(|span| span == token)
+}
+
+/// The subject tags a registry row's findings take: the dispatcher's
+/// unexamined kind's for the row it keys, otherwise those of the detector
+/// kinds of the patterns `values` names.
+fn row_subject_tags(token_cell: &str, values: &str) -> BTreeSet<String> {
+    if keys_dispatcher_unexamined(token_cell) {
+        BTreeSet::from([subject_tag(dispatcher_unexamined().locus())])
+    } else {
+        detector_subject_tags(values)
+    }
 }
 
 /// The subject tags the detector kinds of the patterns `values` names take.
@@ -282,14 +306,6 @@ fn detector_subject_tags(values: &str) -> BTreeSet<String> {
         })
         .map(|kind| subject_tag(kind.locus()))
         .collect()
-}
-
-/// The text of the routing registry's section before its first table.
-fn registry_intro(text: &str) -> String {
-    text.lines()
-        .take_while(|line| !line.starts_with('|'))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// `names` not named in any cell of the routing registry's `heading` column.
@@ -392,10 +408,11 @@ fn every_finding_pattern_value_is_in_a_routing_registry_row() {
 
 /// The skill routes a finding on its subject: a task subject mints an
 /// escalation id, anything else files under "audit". So each registry row's
-/// subject cell names exactly the subjects its patterns' detector kinds take,
-/// derived from `Kind::locus` and the wire's own `Subject` tags.
+/// subject cell names exactly the subjects its kinds take: its patterns'
+/// detector kinds, or the dispatcher's unexamined kind for the row keyed by
+/// it, derived from `Kind::locus` and the wire's own `Subject` tags.
 #[test]
-fn every_registry_row_names_exactly_the_subjects_its_detectors_findings_take() {
+fn every_registry_row_names_exactly_the_subjects_its_kinds_findings_take() {
     let surface = &ROUTING_REGISTRY;
     let text = scope_text(surface).unwrap_or_else(|gap| panic!("{gap}"));
     let rows = table_cells(
@@ -413,44 +430,56 @@ fn every_registry_row_names_exactly_the_subjects_its_detectors_findings_take() {
             let [token, values, subjects] = row[..] else {
                 unreachable!("table_cells returns one cell per heading")
             };
-            let expected = detector_subject_tags(values);
+            let expected = row_subject_tags(token, values);
             let named = named_subject_tags(subjects);
             (named != expected).then(|| {
-                format!("{token}: names {named:?}, but its detectors' findings take {expected:?}")
+                format!("{token}: names {named:?}, but its kinds' findings take {expected:?}")
             })
         })
         .collect();
     assert!(
         gaps.is_empty(),
         "each row of {surface} must name, as backticked tags in its {SUBJECT_COLUMN} column, \
-         exactly the subjects its patterns' detector kinds take. {} gap(s):\n  {}",
+         exactly the subjects its kinds take. {} gap(s):\n  {}",
         gaps.len(),
         gaps.join("\n  ")
     );
 }
 
 /// The dispatcher's record of an unexamined detector is one axis across every
-/// pattern, so the registry states its kind and subject once, in its intro,
-/// rather than in each row.
+/// pattern, so the registry gives it one row of its own, keyed by its kind,
+/// rather than a subject in each detector's row.
 #[test]
-fn the_registry_intro_names_the_dispatchers_unexamined_kind_and_its_subject() {
+fn the_registry_has_one_row_keyed_by_the_dispatchers_unexamined_kind() {
     let surface = &ROUTING_REGISTRY;
     let text = scope_text(surface).unwrap_or_else(|gap| panic!("{gap}"));
-    let unexamined = Kind::all()
-        .find(is_dispatcher_unexamined)
-        .expect("some pattern has a dispatcher unexamined kind");
-    let intro = registry_intro(&text);
-    let spans: BTreeSet<&str> = backtick_spans(&intro).collect();
-    for name in [
-        unexamined.token().to_string(),
-        subject_tag(unexamined.locus()),
-    ] {
-        assert!(
-            spans.contains(name.as_str()),
-            "the intro of {surface} must name `{name}` (the dispatcher's unexamined kind and \
-             its subject) as a backticked span; it names {spans:?}"
-        );
-    }
+    let tokens = table_column(&text, TOKEN_COLUMN)
+        .unwrap_or_else(|| panic!("{surface}: no table column headed {TOKEN_COLUMN}"));
+    let keyed: Vec<&str> = tokens
+        .into_iter()
+        .filter(|cell| keys_dispatcher_unexamined(cell))
+        .collect();
+    assert_eq!(
+        keyed.len(),
+        1,
+        "{surface} must have exactly one row whose {TOKEN_COLUMN} cell names `{}` (the \
+         dispatcher's unexamined kind) as a backticked span; rows keyed by it: {keyed:?}",
+        dispatcher_unexamined().token()
+    );
+}
+
+#[test]
+fn the_row_keyed_by_the_dispatchers_kind_takes_its_subject_whatever_patterns_it_names() {
+    let unexamined = dispatcher_unexamined();
+    let token_cell = format!("none: kind `{}`", unexamined.token());
+    assert_eq!(
+        row_subject_tags(&token_cell, "`PTodo`, `P2ConsumerStub`"),
+        BTreeSet::from([subject_tag(unexamined.locus())])
+    );
+    assert_eq!(
+        row_subject_tags("`P2`", "`P2ConsumerStub`"),
+        BTreeSet::from([subject_tag(Locus::Task)])
+    );
 }
 
 #[test]
