@@ -23,9 +23,19 @@
 //! evaluated wherever it is written, under a guard or in a then-branch,
 //! except at or below an else branch or a match arm, which answers
 //! no-kind-supplied (θ₂, #10648). A path is counted unless it is the root
-//! itself, whose node is asked once beforehand with the holder's
-//! machinery, or its root answer is `cycle`, `limit` or `blocked`. An
-//! excluded path's answers are compared alone.
+//! itself, or its root answer is `cycle`, `limit` or `blocked`. An
+//! excluded path's answers are compared alone. The root's node and its
+//! `problem` are asked once beforehand with the holder's machinery: each
+//! reads what the root was declared with, and a root is given no
+//! arguments or braces.
+//!
+//! A solve's own body run is not counted. A solve opens views, and its
+//! result is found again only where the record of what its trials rested
+//! on holds (contract 6). That record pins the declaration of each
+//! declarer its trials walk through: its instance's, and the writer's
+//! above where a braces constraint reads the writer's scope. Where one of
+//! them is the root, it differs at the second place, and the solve runs
+//! again there. Everything its trials read is counted all the same.
 //!
 //! A ring's nodes are answered `cycle` by no body, so they have no stored
 //! result to reuse, and each cell of a ring runs its body once at every new
@@ -44,10 +54,14 @@
 //! whose nodes are no member cells, a guard or count cell, a collection, an
 //! instance or a member list, is not looked for: no typed path names a
 //! member list, so its nodes cannot be counted, and its paths that answer
-//! `cycle` are excluded and compared alone.
+//! `cycle` are excluded and compared alone. Nor is a ring through a solve
+//! counted, which the ring cells' asks show by running one: its nodes are
+//! the solve, and nodes no member path names or the cells looked for
+//! miss, such as a braces guard, an `/auto[...]` cell, and an unknown
+//! deeper than the rows.
 
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep};
-use reify_eval_instances::{AnswerFailure, DemandError, HostAnswer, Settings};
+use reify_eval_instances::{AnswerFailure, BodyRuns, DemandError, HostAnswer, Settings};
 use reify_eval_source::{
     DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
 };
@@ -62,6 +76,10 @@ use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
+
+/// The kind of the test solver's solve, whose own body runs are not
+/// counted.
+const SOLVE: &str = "instances.test.solve";
 
 /// What asking one path gave.
 type Asked = Result<HostAnswer, DemandError>;
@@ -86,11 +104,13 @@ fn second_place_name() -> PathName {
     PathName::new(SECOND_PLACE).expect("an identifier")
 }
 
-/// The paths of one entry asked at their second places, and the ring cells
-/// asked there first.
+/// The paths of one entry asked at their second places, the ring cells
+/// asked there first, and whether a ring through a solve left their cost
+/// unchecked.
 #[derive(Default)]
 struct Checked {
     ring: Vec<String>,
+    ring_through_a_solve: bool,
     counted: Vec<String>,
     excluded: Vec<String>,
 }
@@ -165,10 +185,10 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         .map(|path| (*path, host.answer(&loaded, path)))
         .collect();
     for held in &held {
-        let _ = host.answer(
-            &loaded,
-            &held.second_place(&InstancePath::new(held.root.clone())),
-        );
+        let root = InstancePath::new(held.root.clone());
+        for asked in [root.clone(), problem_of(&root)] {
+            let _ = host.answer(&loaded, &held.second_place(&asked));
+        }
     }
 
     let mut checked = Checked::default();
@@ -190,13 +210,15 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     for cell in &ring {
         let _ = host.answer(&loaded, &held_of(cell).second_place(cell));
     }
-    let ring_runs = host.body_runs().since(&before).total();
-    if ring_runs != ring.len() as u64 {
+    let ring_runs = host.body_runs().since(&before);
+    checked.ring_through_a_solve = ring_runs.of_kind(SOLVE) != 0;
+    if !checked.ring_through_a_solve && ring_runs.total() != ring.len() as u64 {
         problems.push(problem(format!(
-            "the {} ring cells cost {ring_runs} body runs at the second place, where each \
-             runs once and nothing else runs: a node a ring cell reads was not reused, or \
-             a ring cell lies deeper than the cells looked for",
-            ring.len()
+            "the {} ring cells cost {} body runs at the second place, {ring_runs:?}, where \
+             each runs once and nothing else runs: a node a ring cell reads was not reused, \
+             or a ring cell lies deeper than the cells looked for",
+            ring.len(),
+            ring_runs.total()
         )));
     }
     checked.ring = ring.iter().map(ToString::to_string).collect();
@@ -218,7 +240,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
                 "`{path}` is answered {answer:?}, but `{second}` {again:?}"
             )));
         }
-        if counts_runs && runs.total() != 0 {
+        if counts_runs && counted_runs(&runs) != 0 {
             problems.push(problem(format!(
                 "`{second}` cost body runs {runs:?}, where `{path}` was answered before"
             )));
@@ -231,6 +253,20 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         list.push(path.to_string());
     }
     Some((checked, problems))
+}
+
+/// The body runs of `runs` that a counted path may not cost: all but a
+/// solve's own.
+fn counted_runs(runs: &BodyRuns) -> u64 {
+    runs.total() - runs.of_kind(SOLVE)
+}
+
+/// The `problem` of the instance at `instance`.
+fn problem_of(instance: &InstancePath) -> InstancePath {
+    let mut steps = instance.steps().to_vec();
+    steps.push(PathStep::Problem);
+    InstancePath::from_steps(instance.root().clone(), steps)
+        .unwrap_or_else(|error| panic!("an instance's problem is a path: {error}"))
 }
 
 /// Whether `root` is a definition of the entry module whose evaluated
@@ -391,8 +427,16 @@ fn scenario_h6() {
         };
         checked_entries += 1;
         println!(
-            "{}: ring {:?}; counted {:?}; excluded {:?}",
-            entry.id, checked.ring, checked.counted, checked.excluded
+            "{}: ring {:?}{}; counted {:?}; excluded {:?}",
+            entry.id,
+            checked.ring,
+            if checked.ring_through_a_solve {
+                " (through a solve, cost unchecked)"
+            } else {
+                ""
+            },
+            checked.counted,
+            checked.excluded
         );
         problems.extend(found);
     }

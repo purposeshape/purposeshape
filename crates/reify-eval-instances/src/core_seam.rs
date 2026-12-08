@@ -17,6 +17,10 @@
 //!   where the ref names nothing, blocked by the ref where it failed;
 //! - `optional`: the value at a ref, or none where the ref names nothing;
 //!   blocked by the ref where it failed;
+//! - `optional_sharing_cycle`, for an unknown reading its decision: as
+//!   `optional`, but where what it read is on a ring of waits the body
+//!   answers that ring's cycle as its own, which the core files as any
+//!   other result (first used by μ₁, #10655);
 //! - `value` and `passed_on`: the body answers a value it made, or one it
 //!   read, unchanged;
 //! - `read_cells`: what each of a batch of refs gave, read as cells in one
@@ -114,6 +118,20 @@ pub(crate) async fn optional<T: Value, Out: Value>(
     match cx.read::<T>(at).await {
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
+        Outcome::Failure(_) => Err(blocked_by(at.clone())),
+    }
+}
+
+pub(crate) async fn optional_sharing_cycle<T: Value, Out: Value>(
+    cx: &Cx,
+    at: &Ref,
+) -> Result<Option<Arc<T>>, Produced<Out>> {
+    match cx.read::<T>(at).await {
+        Outcome::Value(value) => Ok(Some(value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(Failure::Cycle) => {
+            Err(Produced::Outcome(Outcome::Failure(Failure::Cycle)))
+        }
         Outcome::Failure(_) => Err(blocked_by(at.clone())),
     }
 }
