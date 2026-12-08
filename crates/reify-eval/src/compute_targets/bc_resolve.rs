@@ -134,8 +134,8 @@ mod tests {
     use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
     use reify_ir::{
         BoundaryAssociation, ExportError, ExportFormat, GeometryError, GeometryHandle,
-        GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, NodeAttachment,
-        QueryError, TessError, Value,
+        GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh,
+        NodeAttachment, QueryError, TessError, Value,
     };
     use std::collections::HashMap;
 
@@ -325,10 +325,10 @@ mod tests {
     const KERNEL_DETAIL: &str = "face has no valid surface";
 
     fn kernel_failure() -> QueryError {
-        QueryError::KernelFailure {
+        QueryError::Kernel(KernelFault::KernelFailure {
             op: FFI_OP.into(),
             detail: KERNEL_DETAIL.into(),
-        }
+        })
     }
 
     fn assert_one_warning_with_detail_not_op(diags: &[Diagnostic]) {
