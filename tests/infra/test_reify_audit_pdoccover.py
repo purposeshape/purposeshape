@@ -117,13 +117,20 @@ class GateCase(unittest.TestCase):
                 break
         return result
 
-    def assert_gate(self, exit_code, kind=None, name=None):
+    def run_gate(self, exit_code):
+        """Runs the gate, asserts its exact exit code, and returns its stderr
+        with the tail every failure message carries."""
         result = self.audit()
         tail = f"reify-audit stderr tail:\n{result.stderr[-3000:]}"
         self.assertEqual(result.returncode, exit_code, tail)
-        if kind is None:
-            return
-        findings = parse_findings(result.stderr)
+        return result.stderr, tail
+
+    def assert_gate_passes(self):
+        self.run_gate(0)
+
+    def assert_gate_reds(self, exit_code, kind, name):
+        stderr, tail = self.run_gate(exit_code)
+        findings = parse_findings(stderr)
         self.assertIsNotNone(findings, tail)
         self.assertTrue(
             any(f.get("kind") == kind and f.get("detail", "").startswith(name + " ")
@@ -136,7 +143,7 @@ class StalenessStable(GateCase):
 
     def test_an_undocumented_registry_name_reds_the_gate(self):
         self.stage({UNITS: registry("lonely_op"), CHUNK: DOCUMENTED_CHUNK})
-        self.assert_gate(1, "undocumented-name", "lonely_op")
+        self.assert_gate_reds(1, "undocumented-name", "lonely_op")
 
     def test_a_bare_row_absorbs_its_omission(self):
         self.stage({
@@ -144,7 +151,7 @@ class StalenessStable(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "lonely_op\n",
         })
-        self.assert_gate(0)
+        self.assert_gate_passes()
 
     def test_a_bare_row_for_a_documented_name_is_stale(self):
         self.stage({
@@ -152,11 +159,11 @@ class StalenessStable(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "documented_op\n",
         })
-        self.assert_gate(1, "stale-baseline-entry", "documented_op")
+        self.assert_gate_reds(1, "stale-baseline-entry", "documented_op")
 
     def test_a_fabricated_chunk_claim_reds_the_gate(self):
         self.stage({UNITS: registry("documented_op"), CHUNK: GHOST_CHUNK})
-        self.assert_gate(1, "fabricated-name", "ghost_op")
+        self.assert_gate_reds(1, "fabricated-name", "ghost_op")
 
 
 @unittest.skipIf(BIN_MAY_BE_STALE,
@@ -169,7 +176,7 @@ class LedgerGrammar(GateCase):
             CHUNK: GHOST_CHUNK,
             BASELINE: f"{GHOST_ROW}\n",
         })
-        self.assert_gate(0)
+        self.assert_gate_passes()
 
     def test_a_path_name_row_whose_mention_is_gone_is_stale(self):
         self.stage({
@@ -177,7 +184,7 @@ class LedgerGrammar(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: f"{GHOST_ROW}\n",
         })
-        self.assert_gate(1, "stale-baseline-entry", GHOST_ROW)
+        self.assert_gate_reds(1, "stale-baseline-entry", GHOST_ROW)
 
     def test_a_bare_row_for_an_undeclared_name_is_stale(self):
         self.stage({
@@ -185,7 +192,7 @@ class LedgerGrammar(GateCase):
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "vanished_op\n",
         })
-        self.assert_gate(1, "stale-baseline-entry", "vanished_op")
+        self.assert_gate_reds(1, "stale-baseline-entry", "vanished_op")
 
 
 if __name__ == "__main__":
