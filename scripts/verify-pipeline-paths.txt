@@ -200,6 +200,17 @@ scripts/check-compute-trampoline-registration.sh
 #   --scope all gate rather than the merge-worker config fast-path.
 scripts/lib_rust_production_view.sh
 #
+# scripts/lib.sh and scripts/lib_portable.sh (S18 ζ #9112 review): sourced
+#   TRANSITIVELY by two emitted gates (tree-sitter-generate.sh and
+#   tree-sitter-freshness.sh → lib.sh → lib_portable.sh). The planner does not
+#   declare them, so no auto-derivation reaches them, and a lib-only edit would
+#   take the config fast-path while changing what two plan steps do (the
+#   #4618/#4624→#4288 class). tests/infra/test_verify_sandbox_inventory.py
+#   holds every path the verify sandbox copies, these two included, to the
+#   full gate, so the next transitive lib reds there until it gains a row.
+scripts/lib.sh
+scripts/lib_portable.sh
+#
 # task-6243-followup (tkt_0RSKSDAK6WDWWR3N29RQ804T1B): CLOSED by task 6320 via
 #   auto-derivation (see the NOTE in the header) — all six
 #   gate scripts the ticket enumerated are now load-bearing, as are two

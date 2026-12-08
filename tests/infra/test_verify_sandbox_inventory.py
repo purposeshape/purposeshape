@@ -11,9 +11,11 @@ copy_list_preflight_lib.sh's copy_verify_sandbox, and the inventory it copies
   copies that set, reds naming any path its checkout lacks without copying
   anything (or, when a planner module is the missing path, reds because
   --print-gates cannot run), refuses an empty <dest>, and picks up a newly
-  sourced lib with no list edit. Cases that vary the checkout relocate a copy
-  of the lib into a synthetic tree, because the lib copies from the checkout
-  it lives in.
+  sourced lib with no list edit. Every path it lists takes the full gate
+  (`verify-pipeline-guard.sh requires-full-gate` exits 0), since an edit to
+  any of them changes what the plan runs. Cases that vary the checkout
+  relocate a copy of the lib into a synthetic tree, because the lib copies
+  from the checkout it lives in.
 - TestPlanParity (B4): a sandbox renders a `--scope all` plan byte-identical
   to the checkout's own.
 - TestBuildersWired: every suite in SANDBOX_BUILDER_SUITES lays down its
@@ -34,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -60,6 +63,8 @@ DECLARED_DATA = frozenset(
 
 PRINT_GATES_ARGV = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py", "--print-gates")
 PRINT_GATES_FAILED = "copy_verify_sandbox: --print-gates failed"
+GUARD = "scripts/verify-pipeline-guard.sh"
+GUARD_PROBES = 8
 # A namespace-package import survives a missing __init__.py, so the planner
 # still runs without it and the copy reds it by name.
 PACKAGE_INIT = "scripts/reify_verify/__init__.py"
@@ -222,6 +227,22 @@ class TestInventory(SandboxTestCase):
                 self.assertIn(module, listed)
         absent = sorted(rel for rel in listed if not (REPO_ROOT / rel).is_file())
         self.assertEqual(absent, [], "inventory paths absent from the checkout")
+
+    def test_every_inventory_path_takes_the_full_gate(self):
+        def verdict(rel):
+            return rel, run(["bash", GUARD, "requires-full-gate", rel], cwd=REPO_ROOT, env=unscoped_env())
+
+        with ThreadPoolExecutor(max_workers=GUARD_PROBES) as pool:
+            verdicts = dict(pool.map(verdict, self.repo_inventory))
+        for rel, proc in verdicts.items():
+            self.assertIn(proc.returncode, (0, 1), f"{GUARD} requires-full-gate {rel}\n{describe(proc)}")
+        fast_path = sorted(rel for rel, proc in verdicts.items() if proc.returncode == 1)
+        self.assertEqual(
+            fast_path,
+            [],
+            "the plan needs these files, yet an edit to one alone takes the config fast path; "
+            "give each a scripts/verify-pipeline-paths.txt row",
+        )
 
     def test_complete_root_copies_every_inventory_path(self):
         root = self.synthetic_root()

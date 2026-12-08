@@ -1268,6 +1268,9 @@ tests/infra/test_verify_sandbox_inventory.py    tests/infra/test_verify_sandbox_
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
+# It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
+scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
+scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_corpus.sh
