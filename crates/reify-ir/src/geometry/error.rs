@@ -129,8 +129,8 @@ pub enum KernelFault {
     CorruptHandle(GeometryHandleId),
     /// A geometry-kernel contract was violated, in either direction: the
     /// kernel refused its input, or it returned a value outside its contract
-    /// (e.g. an unrecognised shape kind). The FFI fault decoder produces this
-    /// for an `FfiFault` of kind `Contract` once #9304 lands. Not to be
+    /// (e.g. an unrecognised shape kind). `From<FfiFault>` maps an `FfiFault`
+    /// of kind `Contract` to this once #9306 lands. Not to be
     /// confused with
     /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
     /// a kernel-emitted mesh breaks reify's own mesh contract.
@@ -138,8 +138,8 @@ pub enum KernelFault {
         /// What was violated, as user text.
         detail: String,
     },
-    /// A kernel operation failed natively. The FFI fault decoder (#9304) and
-    /// the kernel actor (#9306) produce this once they land.
+    /// A kernel operation failed natively. `From<FfiFault>` and the kernel
+    /// actor produce this once #9306 lands.
     KernelFailure {
         /// The kernel-side operation name (e.g. the OCCT FFI symbol), decoded
         /// at runtime. Kept for debugging only: Display never shows it, and
