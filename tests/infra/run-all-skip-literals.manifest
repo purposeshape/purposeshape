@@ -47,24 +47,29 @@ test_refresh_warm_base.sh docs/prds/infra-test-wallclock-deflake.warm-lane-audit
 # audit opens nothing under docs/.
 test_seed_warm_lane.sh docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-cow-seeding.md
 
-# test_warm_lane_audit.sh: PRD and design-doc citations in comments (:5, :197,
-# :3159); its strace audit opens nothing under docs/.
-test_warm_lane_audit.sh docs/design/merge-verify-lane-dispatch-seam.md docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-sizing-lifecycle.md
+# test_warm_lane_audit.sh: PRD, design-doc and CLAUDE.md citations in
+# comments, and the README.md its fixture lanes commit and dirty; its strace
+# audit opens README.md only relative to those fixture lanes, and neither
+# CLAUDE.md nor anything under docs/ in the lane.
+test_warm_lane_audit.sh CLAUDE.md README.md docs/design/merge-verify-lane-dispatch-seam.md docs/prds/infra-test-wallclock-deflake.md docs/prds/warm-lane-pool-sizing-lifecycle.md
 
 # test_warm_lane_source_integrity.sh: a source citation in a comment (:126);
 # its strace audit opens nothing under crates/.
 test_warm_lane_source_integrity.sh crates/reify-git-env/src/lib.rs
 
-# test_git_rerere_guard.sh: a design-note citation in a header comment (:10);
-# its strace audit opens nothing under docs/.
-test_git_rerere_guard.sh docs/notes/git-rerere-shared-worktree-hazard.md
+# test_git_rerere_guard.sh: a design-note citation in the header comment, and
+# CLAUDE.md "Landing on main" citations in comments; its strace audit opens
+# neither CLAUDE.md nor anything under docs/.
+test_git_rerere_guard.sh CLAUDE.md docs/notes/git-rerere-shared-worktree-hazard.md
 
 # test_verify_pipeline_guard.sh: path arguments handed to
-# verify-pipeline-guard.sh as strings (a bare `docs`, docs/x.md, docs/zzz-*.md,
-# the real docs notes it classifies) and doc citations in comments. The
-# guard's directory matcher makes the `docs` pattern exempt every docs/ token
-# of this member; its strace audit opens nothing under docs/, crates/ or gui/.
-test_verify_pipeline_guard.sh docs crates/reify-build-utils/native-deps.toml gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
+# verify-pipeline-guard.sh as strings (README.md, a bare `docs`, docs/x.md,
+# docs/zzz-*.md, the real docs notes it classifies) and doc citations in
+# comments (CLAUDE.md among them). The guard's directory matcher makes the
+# `docs` pattern exempt every docs/ token of this member; its strace audit
+# opens neither CLAUDE.md nor README.md, and nothing under docs/, crates/ or
+# gui/.
+test_verify_pipeline_guard.sh CLAUDE.md README.md docs crates/reify-build-utils/native-deps.toml gui/src/__tests__/reifyGrammarCorpus.expected-clean.json
 
 # test_verify_role_policy.sh: doc citations in comments; its strace audit
 # opens nothing under docs/.
@@ -76,6 +81,17 @@ test_verify_role_policy.sh docs/notes/heavy-test-per-test-duration-measurement.m
 test_release_alpha.sh docs/prds/alpha-spine.md docs/releases
 
 # test_review_readme.sh: the doc and source paths its fixture main checkout
-# holds (review-readme.sh edits docs/getting-started.md THERE); its strace
-# audit opens nothing under docs/ or crates/ in the lane.
-test_review_readme.sh crates/reify-cli/src/main.rs docs/getting-started.md
+# holds (review-readme.sh edits README.md and docs/getting-started.md THERE,
+# and guards the build inputs under crates/ and tree-sitter-reify/); its
+# strace audit opens these paths only relative to that fixture checkout, and
+# none of them in the lane.
+test_review_readme.sh README.md crates/reify-cli/src/main.rs docs/getting-started.md tree-sitter-reify/src/parser.c
+
+# test_agent_cache_redirect.sh: a comment citing the inline comments on the
+# deploy/systemd/ unit files; its strace audit opens nothing under deploy/.
+test_agent_cache_redirect.sh deploy/systemd
+
+# test_docs_truth_sweep.sh: the .mcp.json its sibling .py writes into its
+# fixture project roots (write_mcp_config, project_root); its strace audit
+# opens no lane .mcp.json.
+test_docs_truth_sweep.sh .mcp.json

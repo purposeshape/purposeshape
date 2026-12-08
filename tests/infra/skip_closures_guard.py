@@ -13,7 +13,10 @@ A member's closure is its declared row plus the engine's implicit closure
 (IMPLICIT, prefixed by the infra dir's repo-relative path). Two rules decide
 what that closure must cover:
 - DIRECT: every anchored repo path token in the member's direct source (its
-  own file and a tracked same-basename .py sibling), comments included.
+  own file and a tracked same-basename .py sibling), comments included. A
+  token is anchored by a top-level entry of the tracked tree (a path under a
+  top-level dir, or a top-level file's name), by FLOOR_DIRS / FLOOR_FILES, or
+  is any `*.toml` name.
 - CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
   from the direct files or from the implicit code files (the runner's own
   code). A walked file references another code file through an anchored
@@ -72,13 +75,16 @@ IMPLICIT = (
     "run-all-ambient-vars.manifest",
 )
 
-_TOKEN = re.compile(
-    r"(?:scripts|tests|crates|hooks|docs|gui|\.config|\.github)/[A-Za-z0-9_./*-]+"
-    r"|dark-factory-orchestrator\.yaml"
-    r"|Cargo\.(?:toml|lock)"
-    r"|rust-toolchain(?:\.toml)?"
-    r"|[A-Za-z0-9_.-]+\.toml"
-    r"|\.gitignore"
+# Anchors even a tree that does not track them tokenizes with (a fixture repo);
+# Repo.of adds every top-level entry of the tracked tree to these.
+FLOOR_DIRS = ("scripts", "tests", "crates", "hooks", "docs", "gui", ".config", ".github")
+FLOOR_FILES = (
+    "dark-factory-orchestrator.yaml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".gitignore",
 )
 GLOB_CHARS = frozenset("*?[")
 _TRAILING = re.compile(r"[./,:;)]+$")
@@ -117,10 +123,13 @@ def read_rows(path) -> dict[str, tuple[str, ...]]:
     return rows
 
 
-def path_tokens(text: str) -> list[str]:
-    """The anchored repo path tokens in text, trailing punctuation stripped, sorted and unique."""
-    stripped = (_TRAILING.sub("", m.group(0)) for m in _TOKEN.finditer(text))
-    return sorted({t for t in stripped if t})
+def _token_pattern(top_dirs, top_files) -> re.Pattern:
+    def alternation(names):
+        return "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+
+    dirs = alternation({*FLOOR_DIRS, *top_dirs})
+    files = alternation({*FLOOR_FILES, *top_files})
+    return re.compile(rf"(?:{dirs})/[A-Za-z0-9_./*-]+|(?:{files})|[A-Za-z0-9_.-]+\.toml")
 
 
 def _is_glob(path: str) -> bool:
@@ -148,6 +157,7 @@ class Repo:
     prefix: str
     tracked: frozenset[str]
     code: frozenset[str]
+    token_pattern: re.Pattern
 
     @classmethod
     def of(cls, infra_dir) -> Repo:
@@ -164,11 +174,24 @@ class Repo:
             tracked.add(path)
             if path.endswith((".sh", ".py")) or meta.split(" ", 1)[0] == "100755":
                 code.add(path)
-        return cls(Path(toplevel), prefix.strip(), frozenset(tracked), frozenset(code))
+        top_dirs = {path.split("/", 1)[0] for path in tracked if "/" in path}
+        top_files = {path for path in tracked if "/" not in path}
+        return cls(
+            Path(toplevel),
+            prefix.strip(),
+            frozenset(tracked),
+            frozenset(code),
+            _token_pattern(top_dirs, top_files),
+        )
 
     def text(self, path: str) -> str:
         file = self.toplevel / path
         return file.read_text(errors="replace") if file.is_file() else ""
+
+    def tokens(self, text: str) -> list[str]:
+        """The anchored repo path tokens in text, trailing punctuation stripped, sorted and unique."""
+        stripped = (_TRAILING.sub("", m.group(0)) for m in self.token_pattern.finditer(text))
+        return sorted({t for t in stripped if t})
 
 
 class CodeGraph:
@@ -184,7 +207,7 @@ class CodeGraph:
         for line in self.repo.text(path).splitlines():
             if line.lstrip().startswith("#"):
                 continue
-            for candidate in (*path_tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
+            for candidate in (*self.repo.tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
                 if candidate in self.repo.code and candidate != path:
                     found[candidate] = None
         return tuple(found)
@@ -240,7 +263,7 @@ class RowAuditor:
         own = self.repo.prefix + member
         closure = (*declared, own, *self.implicit)
         direct = _direct_files(self.repo, own)
-        tokens = sorted({token for path in direct for token in path_tokens(self.repo.text(path))})
+        tokens = sorted({token for path in direct for token in self.repo.tokens(self.repo.text(path))})
         code_tokens = [token for token in tokens if token in self.repo.code]
         exempt = {t for t in tokens if t not in self.repo.code and covered(t, literals)}
         missed = [t for t in tokens if t not in exempt and not covered(t, closure)]

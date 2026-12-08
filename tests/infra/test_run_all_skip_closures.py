@@ -90,6 +90,43 @@ class DirectScan(GuardCase):
             audit(self.root, manifest),
         )
 
+    def test_dot_dir_path_keeps_its_directory(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_c.sh": 'cat "$REPO_ROOT/.cargo/config.toml"\n',
+                ".cargo/config.toml": "[build]\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_c.sh config.toml\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [Finding("test_c.sh", ".cargo/config.toml", FindingKind.UNCOVERED)],
+            describe(findings),
+        )
+
+    def test_every_tracked_top_level_entry_anchors(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_t.sh": 'cc -c "$REPO_ROOT/tree-sitter-reify/src/parser.c"\n'
+                'grep -q x "$REPO_ROOT/CLAUDE.md"\n',
+                "tree-sitter-reify/src/parser.c": "int x;\n",
+                "CLAUDE.md": "x\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_t.sh docs/u.md\n")
+        findings = audit(self.root, manifest)
+        self.assertEqual(
+            findings,
+            [
+                Finding("test_t.sh", "CLAUDE.md", FindingKind.UNCOVERED),
+                Finding("test_t.sh", "tree-sitter-reify/src/parser.c", FindingKind.UNCOVERED),
+            ],
+            describe(findings),
+        )
+
     def test_declared_dirs_cover(self):
         fixture_repo(
             self.root,
@@ -278,15 +315,19 @@ class CodeWalk(GuardCase):
         fixture_repo(
             self.root,
             {
-                "tests/infra/test_m.sh": 'source "$SCRIPT_DIR/../../lib/x.sh"\n',
-                "lib/x.sh": "true\n",
+                "tests/infra/test_m.sh": 'source "$SCRIPT_DIR/../helpers/x.sh"\n',
+                "tests/helpers/x.sh": "true\n",
             },
         )
         manifest = write_manifest(infra, "test_m.sh docs/u.md\n")
         findings = audit(infra, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "lib/x.sh", FindingKind.UNCOVERED, "tests/infra/test_m.sh")],
+            [
+                Finding(
+                    "test_m.sh", "tests/helpers/x.sh", FindingKind.UNCOVERED, "tests/infra/test_m.sh"
+                )
+            ],
             describe(findings),
         )
 

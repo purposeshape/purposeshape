@@ -87,9 +87,11 @@
 # ---------------------------------------------------------------------------
 # THE DRIFT-GUARD IS BEST-EFFORT, NOT A COMPLETENESS PROOF (soundness caveat)
 #   The drift-guard requires a row to cover two things:
-#   - DIRECT tokens: every anchored repo path (known top-level dirs + a fixed
-#     list of repo-root artifacts) in the member's own file and its tracked
-#     same-basename .py sibling, comments included;
+#   - DIRECT tokens: every anchored repo path in the member's own file and
+#     its tracked same-basename .py sibling, comments included. A path is
+#     anchored by any top-level entry of the tracked tree (a path under a
+#     top-level dir, or a top-level file's name), by the guard's fixed floor
+#     of anchors, or is any `*.toml` name;
 #   - the CODE WALK: every tracked code file (*.sh, *.py, mode 100755) the
 #     member's direct files or the runner's implicit code files reach through
 #     anchored tokens, `$SCRIPT_DIR/<f>` and Python imports, transitively.
@@ -158,14 +160,14 @@ test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo
 test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_refresh_warm_base.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_release_alpha.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
-test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore config.toml crates/reify-cli/src/scratch.rs gui/sidecar/build-sidecar.sh
+test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-cli/src/scratch.rs gui/sidecar/build-sidecar.sh
 test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
+test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
 test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-expr/src crates/reify-stdlib/src tests/sync_comments_test.sh gui/sidecar/build-sidecar.sh
 test_verify_pipeline_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh tests/sync_comments_test.sh
 test_verify_role_policy.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore nextest.toml
-test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue
 test_warm_lane_degenerate_ref.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 
