@@ -3,9 +3,10 @@ scope_record_harness.py — the shared clone and the side-by-side runner the
 --print-scope members drive (S18 β, task 9097; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md D13).
 
-Its second consumer is the plan-parity harness, tests/infra/plan_parity_harness.py
-(S18 γ1, task 9098), which builds B1 on this module's Clone, base_env and
-run_command rather than keeping a clone of its own.
+Its other consumers are the scenario corpus, tests/infra/verify_scenarios.py,
+and the members built on it (test_verify_plan_cases.py, the executor members),
+which use this module's Clone, base_env and run_command rather than keeping a
+clone of their own.
 
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the members import it via the sys.path idiom. It imports nothing from them.
@@ -132,7 +133,7 @@ def is_subsequence(lines, of):
 
 
 class Clone:
-    """B1's shared clone of the tree under test (PRD D13), reset between tests."""
+    """The shared clone of the tree under test (PRD D13), reset between tests."""
 
     def __init__(self, root: Path, cargo_replay: CargoMetadataReplay | None = None):
         self.root = root
