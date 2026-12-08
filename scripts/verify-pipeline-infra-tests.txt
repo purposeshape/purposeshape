@@ -405,6 +405,12 @@ tests/infra/run-all-member-tmpdir-lib.sh    tests/infra/test_run_all*.sh
 # runs its pool through it.
 tests/infra/run-all-spawn-order-lib.sh    tests/infra/test_run_all*.sh
 tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_order.sh
+# Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
+# the guard and its suite select the closure-completeness guard's wrapper.
+tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
+tests/infra/run-all-skip-literals.manifest    tests/infra/test_run_all_skip_closures.sh
+tests/infra/skip_closures_guard.py    tests/infra/test_run_all_skip_closures.sh
+tests/infra/test_run_all_skip_closures.py    tests/infra/test_run_all_skip_closures.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
