@@ -248,9 +248,106 @@ class CodeWalk(GuardCase):
         self.assertEqual(findings, [], describe(findings))
 
 
+class LiteralExemptions(GuardCase):
+    FIXTURE_WRITER = (
+        "#!/usr/bin/env bash\n"
+        'fx="$(mktemp -d)"\n'
+        'mkdir -p "$fx/crates/reify-eval/src"\n'
+        'echo "fn f() {}" > "$fx/crates/reify-eval/src/lib.rs"\n'
+    )
+
+    def literals(self, rows: str) -> Path:
+        return write_manifest(self.root, "# fixture strings\n\n" + rows, "_literals.manifest")
+
+    def test_literal_suppresses_matching_direct_token(self):
+        fixture_repo(self.root, {"test_m.sh": self.FIXTURE_WRITER})
+        manifest = write_manifest(self.root, "test_m.sh scripts\n")
+        literals = self.literals("test_m.sh crates/reify-eval/*\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(findings, [], describe(findings))
+
+    def test_unmatched_token_still_reported_with_literals(self):
+        fixture_repo(self.root, {"test_m.sh": self.FIXTURE_WRITER + "cat docs/real.md\n"})
+        manifest = write_manifest(self.root, "test_m.sh scripts\n")
+        literals = self.literals("test_m.sh crates/reify-eval/*\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(
+            findings, [Finding("test_m.sh", "docs/real.md", "uncovered", None)], describe(findings)
+        )
+
+    def test_stale_literal_reported(self):
+        fixture_repo(self.root, {"test_m.sh": self.FIXTURE_WRITER})
+        manifest = write_manifest(self.root, "test_m.sh scripts\n")
+        literals = self.literals("test_m.sh crates/reify-eval/* gui/old/*\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(
+            findings, [Finding("test_m.sh", "gui/old/*", "stale-literal", None)], describe(findings)
+        )
+
+    def test_orphan_literal_reported(self):
+        fixture_repo(self.root, {"test_m.sh": self.FIXTURE_WRITER})
+        manifest = write_manifest(self.root, "test_m.sh scripts\ntest_gone.sh scripts\n")
+        literals = self.literals(
+            "test_m.sh crates/reify-eval/*\n"
+            "test_unrowed.sh crates/a/*\n"
+            "test_gone.sh crates/b/*\n"
+        )
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(
+            findings,
+            [
+                Finding("test_unrowed.sh", "crates/a/*", "orphan-literal", None),
+                Finding("test_gone.sh", "crates/b/*", "orphan-literal", None),
+            ],
+            describe(findings),
+        )
+
+    def test_literal_cannot_shadow_code_file(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": 'bash "$REPO_ROOT/scripts/real.sh"\n',
+                "scripts/real.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh docs/u.md\n")
+        literals = self.literals("test_m.sh scripts/real.sh\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertIn(
+            Finding("test_m.sh", "scripts/real.sh", "literal-shadows-code", None), findings
+        )
+        self.assertIn(Finding("test_m.sh", "scripts/real.sh", "uncovered", None), findings)
+
+    def test_literals_do_not_apply_to_walked_code(self):
+        fixture_repo(
+            self.root,
+            {
+                "test_m.sh": self.FIXTURE_WRITER + "bash scripts/a.sh\n",
+                "scripts/a.sh": 'bash "$REPO_ROOT/crates/reify-eval/gen.sh"\n',
+                "crates/reify-eval/gen.sh": "true\n",
+            },
+        )
+        manifest = write_manifest(self.root, "test_m.sh scripts\n")
+        literals = self.literals("test_m.sh crates/reify-eval/*\n")
+        findings = audit(self.root, manifest, literals)
+        self.assertEqual(
+            findings,
+            [Finding("test_m.sh", "crates/reify-eval/gen.sh", "uncovered", "scripts/a.sh")],
+            describe(findings),
+        )
+
+
 class RealManifest(unittest.TestCase):
+    CLOSURES = INFRA_DIR / "run-all-skip-closures.manifest"
+    LITERALS = INFRA_DIR / "run-all-skip-literals.manifest"
+
     def test_real_manifest_has_no_findings(self):
-        findings = audit(INFRA_DIR, INFRA_DIR / "run-all-skip-closures.manifest")
+        findings = audit(INFRA_DIR, self.CLOSURES)
+        self.assertEqual(findings, [], "UNDER-DECLARED:\n" + describe(findings))
+
+    def test_real_literals_manifest_clean(self):
+        self.assertTrue(self.LITERALS.is_file(), f"{self.LITERALS} is missing")
+        findings = audit(INFRA_DIR, self.CLOSURES, self.LITERALS)
         self.assertEqual(findings, [], "UNDER-DECLARED:\n" + describe(findings))
 
 
