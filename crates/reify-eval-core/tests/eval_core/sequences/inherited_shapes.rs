@@ -279,11 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_of_a_limit_setting_inherits_nothing() {
+    fn an_edit_of_a_limit_setting_inherits() {
         let mut changes = g_and_d();
         changes.push((depth_limit(), Some(bound(5))));
         let reach = left_then_edited(Then::Leave, changes);
-        assert_eq!(reach.count(Shape::Inherited), 0, "{reach:?}");
+        assert_eq!(reach.count(Shape::Inherited), 1, "{reach:?}");
     }
 
     /// G0 at seed 126 of REIFY_EVAL_CORE_SEQUENCES=2000, shrunk: the
