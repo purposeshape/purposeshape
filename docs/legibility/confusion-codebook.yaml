@@ -1261,6 +1261,13 @@ entries:
     manifested_phase: unknown
     note: A background-wait call was issued with task IDs that are no longer in the live background registry, the same mechanism as the TaskOutput entry. The tool here is mcp__t3-code__t3_background_wait, not TaskOutput.
     evidence_quote: None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now.
+  - date: '2026-12-07'
+    project: reify
+    session: 44d9e4d1-190c-4b7e-8968-7d1f123742e2
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'The agent called a background-wait tool with a task ID that is no longer in the live registry, and the tool returned that none of the IDs is running background work. This is the mechanism the entry names: polling a background task ID that is no longer live.'
+    evidence_quote: None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now.
   last_seen_runs:
   - census-reify-20261106
 - id: entry-cand-20260731-1
@@ -5156,6 +5163,20 @@ entries:
     manifested_phase: ops
     note: The same watcher-rearm.sh bounded wait with --timeout 3600 hit its own ceiling (CEILING exit=124) and was re-issued with an identical command, with no change to the wait.
     evidence_quote: 'Bash x5 (2 designed-outcome results: [exit 124] [watcher-rearm-declared]): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "timeout": 3660000}'
+  - date: '2026-12-07'
+    project: reify
+    session: f4abb7d2-6dce-4896-ab42-ad13daa1ffb2
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The same watcher-rearm.sh bounded wait (--timeout 3600) is re-issued unchanged after each CEILING exit=124. A fourth attempt lowers the timeout to 2000 but keeps the same command, so the re-issue after hitting the ceiling is the mechanism this entry names.
+    evidence_quote: 'WATCHER_REARM_OUTCOME: CEILING exit=124'
+  - date: '2026-12-07'
+    project: reify
+    session: e213f664-6923-44f1-8992-f102dcbcd329
+    origin_phase: ops
+    manifested_phase: ops
+    note: 'The watcher session re-issued the same bounded watcher-rearm wait after each CEILING (exit 124) outcome. Record 158 only prepended a cosmetic `date -u`, and record 167 shortened the timeout, but the mechanism is the same: re-arming the identical bounded wait after it hit its own ceiling.'
+    evidence_quote: 'Bash x4 (2 designed-outcome results: [exit 124] [watcher-rearm-declared]): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600"'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -9402,6 +9423,13 @@ entries:
     manifested_phase: verify
     note: The agent's attempt to read the per-lane task-meta iterations file at its expected path fails with no such file, while the agent is polling background test runs during verification.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-07'
+    project: reify
+    session: 6ebed2ae-a88e-46fe-bf20-be2ca487d1a3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows an iterations.jsonl lookup in a warm-lane worktree failing with no such file. The path is .task/iterations.jsonl rather than the .task-meta/<lane>/ path the entry names, so this is a partial match, and no phase is supported by the evidence.
+    evidence_quote: 'wc: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -9690,6 +9718,13 @@ entries:
     manifested_phase: unknown
     note: The agent chained a sleep with a poll loop over spawned-agent output files (sk-*.stdout). The guard blocked it and pointed to Monitor with an until-loop or run_in_background.
     evidence_quote: 'Blocked: sleep 100 followed by: cd /home/leo/.claude/spawn-briefs/reify-design-model-checks/inheritance/skeptic/out for f in sk-*.stdout; do echo "=== $f"; ... done. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.'
+  - date: '2026-12-07'
+    project: reify
+    session: 34b8a3f6-baea-40b2-8cd9-ba202ed00541
+    origin_phase: verify
+    manifested_phase: verify
+    note: Agent chained sleep 240 with log reads to wait on a running test job, and the anti-chaining guard blocked the call. The digest shows the guard's 'Do not chain shorter sleeps' response.
+    evidence_quote: 'Blocked: sleep 240 followed by: cat /tmp/rev8693_parity.log tail -25 tail -5 /tmp/rev8693_eval.log. To wait for a condition, use Monitor with an until-loop'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -10171,6 +10206,13 @@ entries:
     manifested_phase: unknown
     note: The agent chained sleep 100 with ls and cat to wait for a rerun, and the sandbox blocked it, directing the agent to Monitor or run_in_background instead.
     evidence_quote: '(record 296) Bash({"command": "sleep 100; ls -la /home/leo/.claude/spawn-briefs/reify-design-model-checks/solve-ownership/out/ ; cat /tmp/so-run-a.txt", "description": "Check rerun progress", "timeout": 300000}) -> <tool_use_error>Blocked: sleep 100 followed by: ls -la /home/leo/.claude/spawn-briefs/reify-design-model-checks/solve-ownership/out/ cat /tmp/so-run-a.txt. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>'
+  - date: '2026-12-07'
+    project: reify
+    session: 792e6c09-6d4c-4569-a116-d97c9d3777f5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The sandbox guard blocked a `sleep 60` chained with a log read. The digest shows the anti-chaining block on a naive sleep+check poll, which is the mechanism this entry names.
+    evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/vps-run-9104.log tail -25. To wait for a condition, use Monitor with an until-loop'
 - id: entry-cand-20260801-5
   title: Bash `rg` invocation fails — ripgrep binary absent from worktree environment
   severity: medium
@@ -12214,6 +12256,13 @@ entries:
     manifested_phase: unknown
     note: Two injected T3 Code messages, which the digest itself says were not from the user, are listed under '## User Turns' as user turns (records 176 and 240). This is the same mislabeling of injected escalation content as a user correction that the entry names.
     evidence_quote: '[T3 Code: the agent in T3 thread "mcp:launch:f3efd572da543664b72fa04be3aaa2b37f78a733439086c91ddacf3b85849fa2" sent this message, not the user.]'
+  - date: '2026-12-07'
+    project: reify
+    session: 44d9e4d1-190c-4b7e-8968-7d1f123742e2
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Injected peer-session messages, which the digest itself marks as sent by an agent and not by the user, are listed under User Turns. This is the same digest mislabeling of injected non-user messages as user input that the entry names, though the entry's specific label is User Correction and this item is an agent-to-agent message.
+    evidence_quote: '[T3 Code: the agent in T3 thread "mcp:launch:2500a6abcd856e2dce855f47d8f4ff75ac4997be4568e6bfb73faf5fb10a7c2b" sent this message, not the user.]'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -34532,6 +34581,32 @@ candidates:
     origin_phase: prd
     manifested_phase: decompose
     evidence_quote: 'As authored, this paragraph said the harness "does NOT exist yet", which was true then and became false when #5521 merged.'
+- id: cand-20261207-1
+  title: Spec contract uses an undefined term ('its opener') and states the cycle rule inconsistently, so the requirement cannot be applied as written
+  cause: A design contract introduces 'opener' without defining it, and its first cycle-rule statement omits the condition that each unknown reads its opener, which a later statement includes. A reader cannot tell which rule governs, and an implementer following the first statement would classify a non-cycle as a cycle.
+  area: spec-contract
+  first_seen: '2026-12-07'
+  disposition: pending
+  sightings:
+  - date: '2026-12-07'
+    project: reify
+    session: 0aae7423-7c23-46c4-be11-2e933b580b8a
+    origin_phase: prd
+    manifested_phase: prd
+    evidence_quote: The first statement of the cycle rule ("If neither of two view-openers took in anything the other decides ... that is a cycle") has no condition that each unknown reads its opener.
+- id: cand-20261207-2
+  title: run_all emits per-member 'No such file or directory' FAILED lines that the dark-factory classifier counts as test failures when the infra tree is missing
+  cause: run_all has no self-check for its infrastructure directory between members or on member-127 exits, so a missing tree is reported per member as ordinary test failures and misclassified, which misdirects the next fix attempt.
+  area: test-harness
+  first_seen: '2026-12-07'
+  disposition: pending
+  sightings:
+  - date: '2026-12-07'
+    project: reify
+    session: c73217d2-1551-47d5-921a-239f8780c742
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: run_all currently emits N per-member `No such file or directory` FAILED lines that DF classifies as test failures. Add a cheap self-check (INFRA_DIR/run_all.sh still present) between members and on member-127 exits
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
