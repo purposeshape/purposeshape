@@ -85,14 +85,11 @@ fn std_tensegrity_module_loads_with_no_errors() {
     );
 }
 
-/// The std/tensegrity module must declare exactly eight top-level structures:
+/// The std/tensegrity module must declare exactly nine top-level structures:
 /// Strut, Cable, Membrane, Tensegrity, TensegrityWire, TensegritySurface,
-/// FormFindResult, MembraneLoadResult.
-///
-/// Updated from seven to eight in task θ/#4419 when `structure def
-/// MembraneLoadResult` was added to tensegrity.ri.
+/// FormFindResult, MembraneLoadResult, TensegrityLoadResult.
 #[test]
-fn std_tensegrity_module_has_eight_structures() {
+fn std_tensegrity_module_has_nine_structures() {
     let module = load_stdlib_module();
 
     let structures: Vec<&str> = module
@@ -111,6 +108,7 @@ fn std_tensegrity_module_has_eight_structures() {
         "TensegritySurface",
         "FormFindResult",
         "MembraneLoadResult",
+        "TensegrityLoadResult",
     ];
     assert_eq!(
         structures.len(),
@@ -1020,4 +1018,108 @@ structure def LoadCheck {
              (declared in stdlib); got {other:?} — step-2 not yet implemented"
         ),
     }
+}
+
+// ─── tensegrity_load stdlib declaration (analysis-stratum ι / #8990) ─────────
+
+fn scalar_of(dimension: DimensionVector) -> Type {
+    Type::Scalar { dimension }
+}
+
+fn vector3_of(dimension: DimensionVector) -> Type {
+    Type::Vector {
+        n: 3,
+        quantity: Box::new(scalar_of(dimension)),
+    }
+}
+
+fn list_of(element: Type) -> Type {
+    Type::List(Box::new(element))
+}
+
+/// `TensegrityLoadResult` declares exactly the five fields the
+/// `solver::tensegrity_load` trampoline's builder writes, none defaulted.
+#[test]
+fn tensegrity_load_result_declares_the_builder_fields() {
+    let template = find_structure("TensegrityLoadResult");
+    let params = param_cells(template);
+
+    let expected: &[(&str, Type)] = &[
+        ("displacements", list_of(vector3_of(DimensionVector::LENGTH))),
+        ("member_forces", list_of(scalar_of(DimensionVector::FORCE))),
+        (
+            "member_force_deltas",
+            list_of(scalar_of(DimensionVector::FORCE)),
+        ),
+        ("slack", list_of(Type::Bool)),
+        ("converged", Type::Bool),
+    ];
+
+    let got: Vec<(&str, &Type)> = params
+        .iter()
+        .map(|vc| (vc.id.member.as_str(), &vc.cell_type))
+        .collect();
+    let want: Vec<(&str, &Type)> = expected.iter().map(|(n, t)| (*n, t)).collect();
+    assert_eq!(got, want, "TensegrityLoadResult fields");
+
+    for cell in &params {
+        assert!(
+            cell.default_expr.is_none(),
+            "TensegrityLoadResult.{} should have no default (trampoline-built only)",
+            cell.id.member
+        );
+    }
+}
+
+/// Look up `tensegrity_load` in the `std/tensegrity` module's `functions` vec.
+fn find_tensegrity_load_fn() -> &'static CompiledFunction {
+    let module = load_stdlib_module();
+    module
+        .functions
+        .iter()
+        .find(|f| f.name == "tensegrity_load")
+        .unwrap_or_else(|| {
+            panic!(
+                "fn tensegrity_load not found in std/tensegrity; \
+                 available functions: {:?}",
+                module
+                    .functions
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+/// `fn tensegrity_load` dispatches to `solver::tensegrity_load` with the six
+/// inputs, in the order, the trampoline reads them, and returns
+/// `TensegrityLoadResult`.
+#[test]
+fn tensegrity_load_declares_the_trampoline_contract() {
+    let f = find_tensegrity_load_fn();
+
+    assert_eq!(
+        f.optimized_target,
+        Some("solver::tensegrity_load".to_string()),
+        "fn tensegrity_load must be annotated @optimized(\"solver::tensegrity_load\")"
+    );
+
+    let expected: Vec<(String, Type)> = [
+        ("structure", Type::StructureRef("Tensegrity".to_string())),
+        ("prestress", list_of(scalar_of(DimensionVector::FORCE))),
+        ("youngs_modulus", scalar_of(DimensionVector::PRESSURE)),
+        ("area", scalar_of(DimensionVector::AREA)),
+        ("loads", list_of(vector3_of(DimensionVector::FORCE))),
+        ("supports", list_of(Type::Int)),
+    ]
+    .into_iter()
+    .map(|(name, ty)| (name.to_string(), ty))
+    .collect();
+    assert_eq!(f.params, expected, "tensegrity_load params");
+
+    assert_eq!(
+        f.return_type,
+        Type::StructureRef("TensegrityLoadResult".to_string()),
+        "fn tensegrity_load must return TensegrityLoadResult"
+    );
 }

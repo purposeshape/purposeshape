@@ -31,6 +31,7 @@ use reify_ir::{OpaqueState, Value};
 // `StructureInstance` header and the nodes/struts/cables field map — has ONE
 // definition, in `reify_test_support::tensegrity_fixtures`. The two fixtures
 // below are not the triplex, but they are that same structure shape.
+use reify_test_support::result_parity::key_set_parity;
 use reify_test_support::tensegrity_fixtures::tensegrity;
 use reify_test_support::{
     make_simple_engine, meters, point3, read_real_or_scalar, read_real_or_scalar3,
@@ -100,6 +101,31 @@ fn call_tensegrity_load(value_inputs: &[Value]) -> ComputeOutcome {
 
 // ── step-9: happy path (no-slack transverse load) ────────────────────────────
 
+/// Span `L` of each cable in the no-slack transverse-load string.
+const NO_SLACK_L: f64 = 2.0;
+/// Cable prestress `N0`.
+const NO_SLACK_N0: f64 = 5_000.0;
+/// Transverse tip load `P_t` on the free node.
+const NO_SLACK_P_T: f64 = 50.0;
+
+/// The six trampoline inputs of the no-slack transverse-load string: the
+/// two-cable string, prestress `N0` per cable, `E` = 200 GPa, `A` = 1 cm², a
+/// transverse `P_t` on the free node, and both ends supported.
+fn no_slack_transverse_load_inputs() -> Vec<Value> {
+    vec![
+        two_cable_string(NO_SLACK_L),
+        Value::List(vec![force(NO_SLACK_N0), force(NO_SLACK_N0)]),
+        pressure(200.0e9),
+        area(1.0e-4),
+        Value::List(vec![
+            force_vec(0.0, 0.0, 0.0),          // node 0 (anchor) — no load
+            force_vec(0.0, NO_SLACK_P_T, 0.0), // node 1 — transverse tip load
+            force_vec(0.0, 0.0, 0.0),          // node 2 (anchor) — no load
+        ]),
+        Value::List(vec![Value::Int(0), Value::Int(2)]),
+    ]
+}
+
 /// Happy path: the trampoline cracks the Tensegrity / prestress / section /
 /// loads / supports Values, calls the kernel, and returns `Completed` with a
 /// `TensegrityLoadResult` whose `displacements` / `member_forces` /
@@ -112,26 +138,9 @@ fn call_tensegrity_load(value_inputs: &[Value]) -> ComputeOutcome {
 /// by `P_t·L/(2·N0)` with both member forces unchanged (`≈ N0`) and no slack.
 #[test]
 fn trampoline_no_slack_transverse_load_solves() {
-    let l = 2.0_f64;
-    let e = 200.0e9_f64;
-    let a = 1.0e-4_f64;
-    let n0 = 5_000.0_f64;
-    let p_t = 50.0_f64;
+    let (l, n0, p_t) = (NO_SLACK_L, NO_SLACK_N0, NO_SLACK_P_T);
 
-    let value_inputs = vec![
-        two_cable_string(l),
-        Value::List(vec![force(n0), force(n0)]), // prestress per cable
-        pressure(e),
-        area(a),
-        Value::List(vec![
-            force_vec(0.0, 0.0, 0.0), // node 0 (anchor) — no load
-            force_vec(0.0, p_t, 0.0), // node 1 — transverse tip load
-            force_vec(0.0, 0.0, 0.0), // node 2 (anchor) — no load
-        ]),
-        Value::List(vec![Value::Int(0), Value::Int(2)]), // supports
-    ];
-
-    let fields = match call_tensegrity_load(&value_inputs) {
+    let fields = match call_tensegrity_load(&no_slack_transverse_load_inputs()) {
         ComputeOutcome::Completed { result, .. } => match result {
             Value::StructureInstance(d) => {
                 assert_eq!(
@@ -214,6 +223,20 @@ fn trampoline_no_slack_transverse_load_solves() {
         Some(&Value::Bool(true)),
         "a well-posed solve must report converged == true",
     );
+}
+
+/// PRD `trampoline-decode-and-result-build.md` §4 C4: the
+/// `TensegrityLoadResult` the trampoline returns writes exactly the fields
+/// `std.tensegrity` declares, the layout read from the Engine's structure
+/// registry.
+#[test]
+fn tensegrity_load_result_written_equals_declared() {
+    let result = match call_tensegrity_load(&no_slack_transverse_load_inputs()) {
+        ComputeOutcome::Completed { result, .. } => result,
+        other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
+    };
+    let engine = reify_test_support::make_engine();
+    assert_eq!(key_set_parity(engine.structure_registry(), &result), Ok(()));
 }
 
 // ── step-11: slack-mask encoding + failure-path coverage ─────────────────────
