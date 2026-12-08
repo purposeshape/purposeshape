@@ -2100,7 +2100,7 @@ pub(crate) fn has_usable_realized_solver_mesh(
 ///   design_decision[6]). A side with NO `target` (`None`) emits nothing.
 ///
 /// The face handles are resolved at BUILD time
-/// (`bc_resolve::resolve_selector_faces`, live kernel) and threaded onto the
+/// (`topology_selectors::resolve`, live kernel) and threaded onto the
 /// Load/Support `target` field; this helper runs in the kernel-less trampoline
 /// and only maps already-resolved handles → node indices (design_decision[3]).
 pub(crate) fn loads_supports_to_bc_node_sets(
