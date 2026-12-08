@@ -633,6 +633,7 @@ impl Executor {
     /// A path no live request needs once its resolution is charged is not
     /// worked out.
     fn work_out(&mut self, key: NodeKey, declared: Declared<Outcome<Declaration>>) -> Option<Work> {
+        eprintln!("TRACE work_out {:?} {:?}", key, self.paths.path(key.path));
         if !self.charge_resolution(key) {
             return None;
         }
@@ -852,6 +853,7 @@ impl Executor {
             .iter()
             .flat_map(|node| self.requests.wanting(node))
             .collect();
+        eprintln!("TRACE charge {:?} needing {:?}", self.paths.path(key.path), needing);
         let exhausted = self.requests.charge(&needing);
         if exhausted.is_empty() {
             return true;
