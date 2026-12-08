@@ -6,7 +6,7 @@
 //! compile pipeline), so they exercise the Value-cracking + result-building seam
 //! in isolation from the lowering machinery.
 //!
-//! # Trampoline input contract (the future `tensegrity_load` stdlib signature)
+//! # Trampoline input contract (the declared `std.tensegrity` `tensegrity_load` signature)
 //!
 //! ```text
 //! [0] structure       : Tensegrity              (Value::StructureInstance)
