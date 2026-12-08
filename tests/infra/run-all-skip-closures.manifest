@@ -10,9 +10,18 @@
 #   <test_basename> <path-or-glob> [<path-or-glob> ...]
 #
 # The listed paths are REPO-RELATIVE (scripts/foo.sh, tests/infra/bar.sh,
-# gui/dist, .gitignore, ...). A glob (`scripts/*`, `gui/dist/*`) is matched
-# by the skip engine as a git pathspec and by the drift-guard with fnmatch
-# (where `*` spans `/`). Comment lines (^\s*#) and blank lines are ignored.
+# gui/dist, .gitignore, ...). A DIRECTORY path covers everything under it,
+# recursively: the engine hands it to git as a pathspec, and the drift-guard
+# treats a token under it as covered. Comment lines (^\s*#) and blank lines
+# are ignored.
+#
+# NEVER WRITE A GLOB (`scripts/*`) — write the directory (`scripts`). The
+# engine word-splits a row UNQUOTED (run_all.sh _ra_skip_closure_specs), so
+# bash pathname-expands a glob against run_all.sh's cwd before git sees it;
+# in the gate that cwd is the repo root. The expansion lists only files on
+# disk at HEAD, so a file DELETED since the green sha (and any dotfile) drops
+# out of the pathspec and its change cannot invalidate the skip — a wrong
+# skip. A directory path has no glob character and reaches git unexpanded.
 #
 # ---------------------------------------------------------------------------
 # THE COMPLETE closure (soundness INVERSION vs verify-pipeline-infra-tests.txt)
@@ -41,6 +50,20 @@
 #   fixtures and the real merge both work — see run_all.sh's skip engine.)
 #
 # ---------------------------------------------------------------------------
+# THE INFRA TEMPLATE (every row starts from it; task 9780)
+#   scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock
+#   rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+# Every row is this template plus the member's specific extras (`gui/dist`
+# for test_gui_dist_gitignored.sh). Every member's code — the runner and the
+# libs it sources, helpers, .py siblings, and the scripts a member exercises,
+# such as verify.sh and its libs — lives under scripts/, tests/infra/ or
+# hooks/, so the template covers every code dependency by construction,
+# including the runner libs the engine's implicit set omits. Over the 979
+# first-parent main commits of the 30 days to 2026-12-02 the template was
+# touched by 28.5% of them, so a template row skips on ~70% of merges.
+# Narrowing a row below the template is a later, separate optimization.
+#
+# ---------------------------------------------------------------------------
 # FAIL-OPEN
 #   A member with NO row here is UNMAPPED and NEVER skips (the engine logs
 #   `RUN (unmapped): <m>` and runs it). A missing/empty manifest degrades to
@@ -55,20 +78,26 @@
 #   savings come from later narrowing individual rows; an over-broad row is
 #   never wrong, only un-optimized. The under-declaration drift-guard
 #   (tests/infra/skip_closures_guard.py, run by test_run_all_skip_closures.sh)
-#   is RED if any declared closure omits a repo-relative path token that the
-#   member's own source text references.
+#   is RED if any declared closure omits a path it can see the member depend
+#   on (rules below).
 #
 # ---------------------------------------------------------------------------
 # THE DRIFT-GUARD IS BEST-EFFORT, NOT A COMPLETENESS PROOF (soundness caveat)
-#   The under-declaration drift-guard can only catch a closure that omits a
-#   tracked path referenced *literally* in the member's SOURCE TEXT and
-#   matching its anchor set (known top-level dirs + a fixed list of repo-root
-#   artifacts). It CANNOT prove a closure is complete. A dependency reached
-#   indirectly — invoked via a shell variable, read at runtime, produced by a
-#   build step, or living at an un-anchored repo-root path — is invisible to
-#   it, yet omitting such a path is exactly the under-declaration that causes a
-#   wrongly-SKIPPED member (a silent loss of test coverage — the one true bug
-#   of this file). THEREFORE treat a green guard as a net, not a proof:
+#   The drift-guard requires a row to cover two things:
+#   - DIRECT tokens: every anchored repo path (known top-level dirs + a fixed
+#     list of repo-root artifacts) in the member's own file and its tracked
+#     same-basename .py sibling, comments included;
+#   - the CODE WALK: every tracked code file (*.sh, *.py, mode 100755) the
+#     member's direct files or the runner's implicit code files reach through
+#     anchored tokens, `$SCRIPT_DIR/<f>` and Python imports, transitively.
+#     Full-line comments and data paths in walked files are not required.
+#   It CANNOT prove a closure is complete. A read through a variable, a git
+#   object or a tool, a path built at runtime, and every binary the member
+#   executes are invisible to it, yet omitting such an input is exactly the
+#   under-declaration that causes a wrongly-SKIPPED member (a silent loss of
+#   test coverage — the one true bug of this file). Adding a row therefore
+#   needs the member's strace evidence (openat and execve) as well as a clean
+#   guard. THEREFORE treat a green guard as a net, not a proof:
 #   NARROWING a row (removing/tightening paths) REQUIRES human review of the
 #   member's ACTUAL runtime inputs, not merely a green guard run. Over-
 #   declaration is always sound; when in doubt keep the row broad (CONSERVATIVE-
@@ -79,8 +108,8 @@
 # This file is a LOAD-BEARING verify-pipeline artifact (an edit routes the
 # task through the full --scope all gate; see scripts/verify-pipeline-guard.sh).
 
-# --- seed rows (clearly-hermetic pool members; complete closures) -----------
-test_portable_sha256.sh scripts/lib_portable.sh
-test_portable_mtime.sh scripts/lib_portable.sh tests/infra/test_portable_sha256.sh
-test_pycache_gitignored.sh .gitignore
-test_gui_dist_gitignored.sh gui/dist .gitignore
+# --- seed rows (clearly-hermetic pool members; the infra template) ----------
+test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_pycache_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist

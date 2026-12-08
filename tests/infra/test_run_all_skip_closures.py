@@ -186,15 +186,15 @@ class CodeWalk(GuardCase):
         fixture_repo(
             self.root,
             {
-                "tests/infra/test_m.sh": 'source "$SCRIPT_DIR/../../scripts/lib.sh"\n',
-                "scripts/lib.sh": "true\n",
+                "tests/infra/test_m.sh": 'source "$SCRIPT_DIR/../../lib/x.sh"\n',
+                "lib/x.sh": "true\n",
             },
         )
         manifest = write_manifest(infra, "test_m.sh docs/u.md\n")
         findings = audit(infra, manifest)
         self.assertEqual(
             findings,
-            [Finding("test_m.sh", "scripts/lib.sh", "uncovered", "tests/infra/test_m.sh")],
+            [Finding("test_m.sh", "lib/x.sh", "uncovered", "tests/infra/test_m.sh")],
             describe(findings),
         )
 

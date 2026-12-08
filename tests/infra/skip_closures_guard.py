@@ -9,9 +9,19 @@ path the member depends on is unsound: a change to that path leaves the
 closure byte-identical and the member is wrongly skipped. This module reports
 every omission it can see.
 
-What it sees: every anchored repo path token in a member's own source must be
-covered by the member's closure, which is its declared row plus the engine's
-implicit closure (IMPLICIT, prefixed by the infra dir's repo-relative path).
+A member's closure is its declared row plus the engine's implicit closure
+(IMPLICIT, prefixed by the infra dir's repo-relative path). Two rules decide
+what that closure must cover:
+- DIRECT: every anchored repo path token in the member's direct source (its
+  own file and a tracked same-basename .py sibling), comments included.
+- CODE WALK: every tracked code file (*.sh, *.py, or mode 100755) reachable
+  from the direct files or from the implicit code files (the runner's own
+  code). A walked file references another code file through an anchored
+  token, `$SCRIPT_DIR/<f>` or `${SCRIPT_DIR}/<f>` resolved against its own
+  dir, or a Python `import X` / `from X import` resolved to X.py or
+  X/__init__.py beside it. Full-line comments are skipped, and data or
+  nonexistent paths in walked files are not required: a walked production
+  script's pattern strings and doc citations are not reads.
 
 What it cannot see: reads through variables, git objects or tools, and the
 binaries a member executes. A clean guard is a net, not a proof; adding a row
@@ -26,9 +36,12 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import posixpath
 import re
 import sys
+from collections import deque
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -56,6 +69,9 @@ _TOKEN = re.compile(
     r"|\.gitignore"
 )
 _TRAILING = re.compile(r"[./,:;)]+$")
+_SCRIPT_DIR_REF = re.compile(r"\$\{?SCRIPT_DIR\}?/([A-Za-z0-9_./-]+)")
+_FROM_IMPORT = re.compile(r"^\s*from\s+([A-Za-z_]\w*)[\w.]*\s+import\b")
+_IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)")
 
 
 @dataclass(frozen=True)
@@ -102,26 +118,115 @@ def covered(token: str, patterns) -> bool:
     return False
 
 
-def repo_prefix(infra_dir) -> str:
-    """infra_dir relative to its repo's toplevel, with a trailing slash, or ''."""
-    return scratch_git(infra_dir, "rev-parse", "--show-prefix").decode().strip()
+@dataclass(frozen=True)
+class Repo:
+    """The tracked tree an audit reads; every path in it is toplevel-relative."""
+
+    toplevel: Path
+    prefix: str
+    tracked: frozenset[str]
+    code: frozenset[str]
+
+    @classmethod
+    def of(cls, infra_dir) -> Repo:
+        toplevel, _, prefix = (
+            scratch_git(infra_dir, "rev-parse", "--show-toplevel", "--show-prefix")
+            .decode()
+            .partition("\n")
+        )
+        tracked, code = set(), set()
+        for entry in scratch_git(toplevel, "ls-files", "-s", "-z").decode().split("\0"):
+            meta, _, path = entry.partition("\t")
+            if not path:
+                continue
+            tracked.add(path)
+            if path.endswith((".sh", ".py")) or meta.split(" ", 1)[0] == "100755":
+                code.add(path)
+        return cls(Path(toplevel), prefix.strip(), frozenset(tracked), frozenset(code))
+
+    def text(self, path: str) -> str:
+        file = self.toplevel / path
+        return file.read_text(errors="replace") if file.is_file() else ""
+
+
+class CodeGraph:
+    """References between a Repo's code files, extracted once per file."""
+
+    def __init__(self, repo: Repo):
+        self.repo = repo
+        self.refs = cache(self._refs)
+
+    def _refs(self, path: str) -> tuple[str, ...]:
+        here = posixpath.dirname(path)
+        found: dict[str, None] = {}
+        for line in self.repo.text(path).splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            for candidate in (*path_tokens(line), *_script_dir_refs(here, line), *_imports(here, line)):
+                if candidate in self.repo.code and candidate != path:
+                    found[candidate] = None
+        return tuple(found)
+
+    def reach(self, roots) -> dict[str, str]:
+        """Each code file reachable from roots (roots excluded), mapped to the file referencing it."""
+        via: dict[str, str] = {}
+        seen = set(roots)
+        queue = deque(roots)
+        while queue:
+            source = queue.popleft()
+            for target in self.refs(source):
+                if target not in seen:
+                    seen.add(target)
+                    via[target] = source
+                    queue.append(target)
+        return via
+
+
+def _script_dir_refs(here: str, line: str):
+    for match in _SCRIPT_DIR_REF.finditer(line):
+        rel = _TRAILING.sub("", match.group(1))
+        if rel:
+            yield posixpath.normpath(posixpath.join(here, rel))
+
+
+def _imports(here: str, line: str):
+    modules = []
+    if match := _FROM_IMPORT.match(line):
+        modules.append(match.group(1))
+    elif match := _IMPORT.match(line):
+        modules.extend(item.split()[0].split(".")[0] for item in match.group(1).split(","))
+    for module in modules:
+        yield posixpath.join(here, module + ".py")
+        yield posixpath.join(here, module, "__init__.py")
+
+
+def _direct_files(repo: Repo, own: str) -> tuple[str, ...]:
+    sibling = own.removesuffix(".sh") + ".py"
+    return (own, sibling) if own.endswith(".sh") and sibling in repo.tracked else (own,)
 
 
 def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
     """Every finding for the rows of manifest_path whose member exists in infra_dir."""
     infra = Path(infra_dir)
-    prefix = repo_prefix(infra)
-    implicit = tuple(prefix + name for name in IMPLICIT)
+    repo = Repo.of(infra)
+    graph = CodeGraph(repo)
+    implicit = tuple(repo.prefix + name for name in IMPLICIT)
+    runner_reach = graph.reach([path for path in implicit if path in repo.code])
     findings: list[Finding] = []
     for member, declared in read_rows(manifest_path).items():
-        source = infra / member
-        if not source.is_file():
+        if not (infra / member).is_file():
             continue
-        closure = (*declared, prefix + member, *implicit)
+        own = repo.prefix + member
+        closure = (*declared, own, *implicit)
+        direct = _direct_files(repo, own)
+        tokens = sorted({token for path in direct for token in path_tokens(repo.text(path))})
+        missed = [token for token in tokens if not covered(token, closure)]
+        findings.extend(Finding(member, token, "uncovered") for token in missed)
+        reached = {**runner_reach, **{path: own for path in direct[1:]}, **graph.reach(direct)}
         findings.extend(
-            Finding(member, token, "uncovered")
-            for token in path_tokens(source.read_text(errors="replace"))
-            if not covered(token, closure)
+            Finding(member, path, "uncovered", via)
+            for path, via in sorted(reached.items())
+            if path not in missed and not covered(path, closure)
         )
     return findings
 
