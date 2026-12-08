@@ -36,6 +36,8 @@ REPO_ROOT = INFRA_DIR.parents[1]
 HANG_GUARD_SECS = 300
 METADATA = ("metadata", "--format-version", "1", "--locked", "--offline")
 CAPTURED, SERVED, UNCAPTURED = CallOutcome.CAPTURED, CallOutcome.SERVED, CallOutcome.UNCAPTURED
+KEY_FAILED = CallOutcome.KEY_FAILED
+FAKE_STDERR = b"fake cargo stderr\n"
 TOY_FILES = {
     "Cargo.toml": '[package]\nname = "toy"\nversion = "0.1.0"\nedition = "2021"\n',
     "Cargo.lock": (
@@ -168,7 +170,7 @@ class FakeCargoCase(unittest.TestCase):
 class TestServing(FakeCargoCase):
     def test_the_first_call_runs_the_real_cargo_and_is_captured(self):
         answer = self.metadata()
-        self.assertEqual(answer, Answer(0, fake_answer(0), b"fake cargo stderr\n"))
+        self.assertEqual(answer, Answer(0, fake_answer(0), FAKE_STDERR))
         self.assertEqual(self.replay.outcomes(), (CAPTURED,))
         [call] = self.fake.calls()
         self.assertEqual(call["argv"], list(METADATA))
@@ -189,13 +191,23 @@ class TestServing(FakeCargoCase):
         self.assertEqual(self.replay.outcomes(), (CAPTURED, SERVED))
         self.assertEqual(second, first)
 
+    def test_feature_and_format_flags_in_either_spelling_are_servable(self):
+        argv = (
+            "metadata", "--format-version=1", "--features", "probe", "-F", "other",
+            "--features=third", "--no-default-features", "--all-features", "--locked", "--offline",
+        )
+        first = self.cargo(*argv)
+        second = self.cargo(*argv)
+        self.assertEqual(self.replay.outcomes(), (CAPTURED, SERVED))
+        self.assertEqual(second, first)
+
     def test_the_summary_counts_the_outcomes(self):
         self.metadata()
         self.metadata()
         self.metadata("--no-deps")
         self.assertEqual(
             self.replay.summary(),
-            "cargo metadata replay: 3 calls, 2 real (2 captured, 0 uncaptured), 1 served",
+            "cargo metadata replay: 3 calls, 2 real (2 captured, 0 uncaptured, 0 key-failed), 1 served",
         )
 
 
@@ -212,15 +224,33 @@ class TestMisses(FakeCargoCase):
         self.assertEqual(second.stdout, fake_answer(1))
         self.assertNotEqual(second.stdout, first.stdout)
 
-    def append(self, relative, text):
-        with open(self.tree / relative, "a", encoding="utf-8") as handle:
+    @staticmethod
+    def append(path: Path, text):
+        with open(path, "a", encoding="utf-8") as handle:
             handle.write(text)
 
+    def assert_editing_a_cargo_config_misses(self, config: Path):
+        """`config` exists before the first call, so only its bytes differ between the two calls."""
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("[net]\noffline = true\n", encoding="utf-8")
+        self.assert_second_call_misses(lambda: self.append(config, "retry = 1\n"))
+
     def test_editing_cargo_toml_misses(self):
-        self.assert_second_call_misses(lambda: self.append("Cargo.toml", 'description = "probe"\n'))
+        self.assert_second_call_misses(lambda: self.append(self.tree / "Cargo.toml", 'description = "probe"\n'))
 
     def test_editing_cargo_lock_misses(self):
-        self.assert_second_call_misses(lambda: self.append("Cargo.lock", "\n"))
+        self.assert_second_call_misses(lambda: self.append(self.tree / "Cargo.lock", "\n"))
+
+    def test_editing_the_trees_cargo_config_misses(self):
+        self.assert_editing_a_cargo_config_misses(self.tree / ".cargo" / "config.toml")
+
+    def test_editing_an_ancestors_cargo_config_misses(self):
+        self.assert_editing_a_cargo_config_misses(self.scratch / ".cargo" / "config.toml")
+
+    def test_editing_cargo_homes_config_misses(self):
+        cargo_home = self.scratch / "cargo-home"
+        self.env["CARGO_HOME"] = str(cargo_home)
+        self.assert_editing_a_cargo_config_misses(cargo_home / "config.toml")
 
     def test_adding_a_file_misses(self):
         def add():
@@ -256,6 +286,16 @@ class TestNeverCaptured(FakeCargoCase):
     def test_an_online_metadata_argv(self):
         self.assert_always_real(("metadata", "--format-version", "1", "--locked"))
 
+    def test_a_metadata_argv_naming_a_config_file(self):
+        (self.tree / "extra.toml").write_text("", encoding="utf-8")
+        self.assert_always_real((*METADATA, "--config", "extra.toml"))
+
+    def test_a_metadata_argv_naming_a_manifest_path(self):
+        self.assert_always_real((*METADATA, "--manifest-path", str(self.tree / "Cargo.toml")))
+
+    def test_a_feature_flag_missing_its_value(self):
+        self.assert_always_real((*METADATA, "--features"))
+
     def test_a_cwd_outside_the_tree(self):
         elsewhere = self.scratch / "elsewhere"
         elsewhere.mkdir()
@@ -265,12 +305,12 @@ class TestNeverCaptured(FakeCargoCase):
     def test_a_failing_real_call_passes_through_and_a_later_success_is_real(self):
         self.fake.exit_with(3)
         failed = self.metadata()
-        self.assertEqual(failed, Answer(3, fake_answer(0), b"fake cargo stderr\n"))
+        self.assertEqual(failed, Answer(3, fake_answer(0), FAKE_STDERR))
         self.metadata()
         self.fake.exit_with(0)
         recovered = self.metadata()
         self.assertEqual(self.replay.outcomes(), (UNCAPTURED, UNCAPTURED, CAPTURED))
-        self.assertEqual(recovered, Answer(0, fake_answer(2), b"fake cargo stderr\n"))
+        self.assertEqual(recovered, Answer(0, fake_answer(2), FAKE_STDERR))
 
     def test_a_fresh_root_over_the_same_tree_starts_empty(self):
         self.metadata()
@@ -286,6 +326,57 @@ class TestNeverCaptured(FakeCargoCase):
         [call] = self.fake.calls()
         self.assertEqual(call["argv"], ["--version"])
         self.assertEqual(call["path"], self.env["PATH"])
+
+
+class TestKeyFailures(FakeCargoCase):
+    """An environmental error while keying runs the real cargo and is logged apart from unservable calls."""
+
+    def test_an_unreadable_directory_in_the_tree_runs_the_real_cargo_and_logs_why(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a mode-000 directory")
+        unreadable = self.tree / "unreadable"
+        unreadable.mkdir()
+        unreadable.chmod(0)
+        self.addCleanup(unreadable.chmod, 0o755)
+        answer = self.metadata()
+        self.assertEqual(
+            answer, Answer(0, fake_answer(0), FAKE_STDERR), "the failure never reaches cargo's stderr"
+        )
+        [call] = self.replay.calls()
+        self.assertEqual((call.outcome, call.key, call.error_type), (KEY_FAILED, None, "PermissionError"))
+        self.assertIn(str(unreadable), call.error_message)
+        self.assertEqual(
+            self.replay.summary(),
+            "cargo metadata replay: 1 calls, 1 real (0 captured, 0 uncaptured, 1 key-failed), 0 served",
+        )
+
+
+class TestFarmRefusals(FakeCargoCase):
+    """The farm's wrapper refuses, never recursing, when the caller's PATH offers no real cargo past the farm."""
+
+    def shell_only(self) -> Path:
+        """A directory holding bash alone, so the wrapper's shebang resolves while no cargo does."""
+        directory = self.scratch / "shell"
+        directory.mkdir()
+        (directory / "bash").symlink_to(shutil.which("bash", path=INHERITED_PATH))
+        return directory
+
+    def assert_refused(self, caller_path: str, stderr: bytes):
+        answer = self.metadata(env={**self.env, "PATH": caller_path})
+        self.assertEqual(answer, Answer(127, b"", stderr))
+        self.assertEqual(self.replay.outcomes(), ())
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_a_path_without_cargo(self):
+        self.assert_refused(str(self.shell_only()), b"cargo metadata replay: no cargo on PATH\n")
+
+    def test_a_path_resolving_cargo_back_into_the_farm_through_an_alias(self):
+        alias = self.scratch / "farm-alias"
+        alias.symlink_to(self.replay.farm)
+        self.assert_refused(
+            f"{alias}{os.pathsep}{self.shell_only()}",
+            b"cargo metadata replay: PATH resolves cargo back into the farm (%s)\n" % os.fsencode(alias / "cargo"),
+        )
 
 
 class TestAudit(FakeCargoCase):

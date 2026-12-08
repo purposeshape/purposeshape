@@ -7,19 +7,23 @@ builds a replay and reads its outcomes. Run by the farm's own `cargo` wrapper
 as the shim that answers each `cargo metadata` call. Not a test module, stdlib
 only, and it imports nothing from tests/infra.
 
-A call is served only when it carries (--locked or --frozen) and (--offline or
---frozen), runs inside the tree, and its key matches a capture. The key covers
-the argv, the cwd, the cargo-relevant environment, the tree's full path listing
-(.git excluded) and the bytes of every manifest, lock, toolchain and
-cargo-config file in the tree, its ancestors and CARGO_HOME. A capture is the
-verbatim answer of a real exit-0 call under the same key; failures are never
-captured, and any error while keying or reading the store runs the real cargo.
-AUDIT mode always runs the real cargo and records whether (status, stdout)
-matched the capture it would have served.
+A call is served only when its argv is `metadata` plus flags that name no file
+(the format version, lock and offline flags, --no-deps and feature selection)
+including (--locked or --frozen) and (--offline or --frozen), it runs inside
+the tree, and its key matches a capture. The key covers the argv, the cwd, the
+cargo-relevant environment, the tree's full path listing (.git excluded) and
+the bytes of every manifest, lock, toolchain and cargo-config file in the tree,
+its ancestors and CARGO_HOME. A capture is the verbatim answer of a real exit-0
+call under the same key; failures are never captured. An OSError or ValueError
+while keying or reading the store runs the real cargo and is logged as
+key-failed; any other error is a bug and fails the call. AUDIT mode always runs
+the real cargo and records whether (status, stdout) matched the capture it
+would have served.
 """
 
 import base64
 import collections
+import dataclasses
 import enum
 import hashlib
 import json
@@ -28,6 +32,7 @@ import pwd
 import shlex
 import subprocess
 import sys
+import typing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +50,8 @@ KEYED_ENV_PREFIXES = ("CARGO", "__CARGO", "RUST", "SCCACHE")
 KEYED_ENV_NAMES = frozenset({"HOME", "PATH", "LD_LIBRARY_PATH", "LD_PRELOAD"})
 LOCKED_FLAGS = frozenset({"--locked", "--frozen"})
 OFFLINE_FLAGS = frozenset({"--offline", "--frozen"})
+SERVABLE_SWITCHES = LOCKED_FLAGS | OFFLINE_FLAGS | {"--no-deps", "--all-features", "--no-default-features"}
+SERVABLE_VALUED = frozenset({"--format-version", "--features", "-F"})
 NOT_PRESENT = (FileNotFoundError, NotADirectoryError)
 
 WRAPPER = """#!/usr/bin/env bash
@@ -75,6 +82,7 @@ class CallOutcome(enum.StrEnum):
     SERVED = "served"
     CAPTURED = "captured"
     UNCAPTURED = "uncaptured"
+    KEY_FAILED = "key-failed"
     AUDIT_MATCH = "audit-match"
     AUDIT_MISMATCH = "audit-mismatch"
 
@@ -89,6 +97,25 @@ class Answer:
     status: int
     stdout: bytes
     stderr: bytes
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """One call-log line; the error fields name a KEY_FAILED call's exception."""
+
+    outcome: CallOutcome
+    key: str | None = None
+    error_type: str | None = None
+    error_message: str | None = None
+
+    @classmethod
+    def failed(cls, error: Exception) -> "CallRecord":
+        return cls(CallOutcome.KEY_FAILED, None, type(error).__name__, str(error))
+
+    @classmethod
+    def from_json(cls, line: str) -> "CallRecord":
+        fields = json.loads(line)
+        return cls(**{**fields, "outcome": CallOutcome(fields["outcome"])})
 
 
 @dataclass(frozen=True)
@@ -131,12 +158,14 @@ class CargoMetadataReplay:
         """A new dict: `env` with the farm first on PATH."""
         return {**env, "PATH": f"{self.farm}{os.pathsep}{env.get('PATH', os.defpath)}"}
 
-    def outcomes(self) -> tuple:
+    def calls(self) -> tuple:
         log = self.root / CALL_LOG
         if not log.exists():
             return ()
-        lines = log.read_text(encoding="utf-8").splitlines()
-        return tuple(CallOutcome(json.loads(line)["outcome"]) for line in lines)
+        return tuple(CallRecord.from_json(line) for line in log.read_text(encoding="utf-8").splitlines())
+
+    def outcomes(self) -> tuple:
+        return tuple(call.outcome for call in self.calls())
 
     def summary(self) -> str:
         counts = collections.Counter(self.outcomes())
@@ -144,8 +173,8 @@ class CargoMetadataReplay:
         served = counts[CallOutcome.SERVED]
         line = (
             f"cargo metadata replay: {total} calls, {total - served} real "
-            f"({counts[CallOutcome.CAPTURED]} captured, {counts[CallOutcome.UNCAPTURED]} uncaptured), "
-            f"{served} served"
+            f"({counts[CallOutcome.CAPTURED]} captured, {counts[CallOutcome.UNCAPTURED]} uncaptured, "
+            f"{counts[CallOutcome.KEY_FAILED]} key-failed), {served} served"
         )
         if self.mode is ReplayMode.AUDIT:
             match, mismatch = counts[CallOutcome.AUDIT_MATCH], counts[CallOutcome.AUDIT_MISMATCH]
@@ -207,8 +236,22 @@ class CargoMetadataReplay:
 
 
 def servable(argv) -> bool:
-    flags = set(argv)
-    return bool(argv) and argv[0] == "metadata" and bool(flags & LOCKED_FLAGS) and bool(flags & OFFLINE_FLAGS)
+    """`metadata` plus allowlisted flags only, none naming a file, with a lock flag and an offline flag."""
+    if not argv or argv[0] != "metadata":
+        return False
+    switches = set()
+    tokens = iter(argv[1:])
+    for token in tokens:
+        name, equals, _ = token.partition("=")
+        if token in SERVABLE_SWITCHES:
+            switches.add(token)
+        elif token in SERVABLE_VALUED:
+            value = next(tokens, None)
+            if value is None or value.startswith("-"):
+                return False
+        elif not (equals and name.startswith("--") and name in SERVABLE_VALUED):
+            return False
+    return bool(switches & LOCKED_FLAGS) and bool(switches & OFFLINE_FLAGS)
 
 
 def is_keyed(name: str) -> bool:
@@ -294,9 +337,9 @@ def emit(answer: Answer) -> int:
     return answer.status
 
 
-def record(root, outcome: CallOutcome, key):
+def record(root, call: CallRecord):
     """Append one line for this call to the root's call log; a failed write never fails the call."""
-    line = json.dumps({"outcome": outcome.value, "key": key}) + "\n"
+    line = json.dumps(dataclasses.asdict(call)) + "\n"
     try:
         fd = os.open(Path(root) / CALL_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
@@ -307,6 +350,11 @@ def record(root, outcome: CallOutcome, key):
         print(f"cargo metadata replay: call log not written ({error})", file=sys.stderr)
 
 
+def pass_through(root, call: CallRecord, real: str, argv, environ) -> typing.NoReturn:
+    record(root, call)
+    os.execve(real, [real, *argv], environ)
+
+
 def main(argv) -> int:
     """The shim: argv is the replay root, the real cargo, then cargo's own argv."""
     root, real, *cargo_argv = argv
@@ -315,16 +363,15 @@ def main(argv) -> int:
         replay = CargoMetadataReplay.load(root)
         key = replay.key(cargo_argv, environ, Path.cwd())
         capture = None if key is None else replay.read_capture(key)
-    except (OSError, ValueError, KeyError, TypeError):
-        key = None
+    except (OSError, ValueError) as error:
+        pass_through(root, CallRecord.failed(error), real, cargo_argv, environ)
     if key is None:
-        record(root, CallOutcome.UNCAPTURED, None)
-        os.execve(real, [real, *cargo_argv], environ)
+        pass_through(root, CallRecord(CallOutcome.UNCAPTURED), real, cargo_argv, environ)
     if capture is not None and replay.mode is ReplayMode.SERVE:
-        record(root, CallOutcome.SERVED, key)
+        record(root, CallRecord(CallOutcome.SERVED, key))
         return emit(capture)
     answer = run_real(real, cargo_argv, environ)
-    record(root, replay.settle(key, capture, answer), key)
+    record(root, CallRecord(replay.settle(key, capture, answer), key))
     return emit(answer)
 
 
