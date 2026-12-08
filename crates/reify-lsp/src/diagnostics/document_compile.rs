@@ -1,8 +1,8 @@
 //! Compile one LSP document under strict stdlib visibility (stdlib-namespace
 //! NS-V1, κ #5503), as the CLI and the GUI compile it: a file-backed entry
 //! that follows an import as a program, a file-backed one that follows none
-//! single-file, and a document with no file as a detached entry, which
-//! follows its `std.*` imports and no user import.
+//! single-file with the module-header check, and a document with no file as
+//! a detached entry, which follows its `std.*` imports and no user import.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -110,16 +110,23 @@ pub(super) fn compile_document(
                 &SimpleConstraintChecker,
             ),
         ),
-        Ok(_) => CompiledDocument::single_file(program::compile_single_file(
-            parsed,
-            cfg,
-            &SimpleConstraintChecker,
-        )),
+        Ok(_) => CompiledDocument::single_file(compile_import_free_file(parsed, cfg)),
         Err(()) => CompiledDocument::program(
             parsed,
             program::compile_detached_entry(parsed, cfg, &SimpleConstraintChecker),
         ),
     }
+}
+
+/// A file-backed document that follows no import, compiled single-file with
+/// the module-header check a file entry carries: what `program::compile_program`
+/// reports for it (I1).
+pub(super) fn compile_import_free_file(parsed: &ParsedModule, cfg: &CfgSet) -> CompiledModule {
+    let mut module = program::compile_single_file(parsed, cfg, &SimpleConstraintChecker);
+    module
+        .diagnostics
+        .extend(reify_compiler::check_module_path_decl(parsed));
+    module
 }
 
 /// The entry's content hash covers its own text and its import paths only, so
