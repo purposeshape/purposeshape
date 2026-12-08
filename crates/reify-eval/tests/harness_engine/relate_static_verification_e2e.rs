@@ -58,11 +58,12 @@ const OK_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/dic_relate_static_ok.ri";
 
 /// Read one of this module's PRD fixtures from disk.
 ///
-/// Both fixtures live under `tests/prd-gate/fixtures/` and their basenames are
-/// registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`, so an edit
-/// to either escalates the pre-commit hook to the Rust suite;
-/// `tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario keeps that
-/// registration honest.
+/// Both fixtures live under `tests/prd-gate/fixtures/`. The verify planner
+/// derives their Rust coupling from the full paths in `VIOLATED_FIXTURE_PATH`
+/// and `OK_FIXTURE_PATH` (`scripts/reify_verify/scope.py::derive_fixture_coupling`),
+/// so an edit to either escalates the pre-commit hook to the Rust suite;
+/// `tests/infra/test_verify_scope_record.py`'s `TestDerivedFixtureCoupling`
+/// holds that derivation.
 ///
 /// # MEMOIZED
 ///
@@ -80,8 +81,9 @@ fn fixture_source(rel_path: &'static str, cache: &'static std::sync::OnceLock<St
                  This test reads `{rel_path}` from disk on purpose, so that it \
                  tracks the PRD's literal artifact instead of pinning a stale \
                  paraphrase. Repair by restoring the path, or — if the move \
-                 was intended — update the path constant AND keep the basename \
-                 registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`. \
+                 was intended — update the path constant, keeping it a full \
+                 `tests/prd-gate/fixtures/<name>.ri` path so the verify planner \
+                 still derives the coupling. \
                  Do NOT paper over it by inlining a copy of the source: the \
                  whole point of this read is that the PRD and the acceptance \
                  test cannot diverge.",

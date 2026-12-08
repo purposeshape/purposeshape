@@ -49,11 +49,12 @@ const ALPHA_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/discrete_let_cont.ri";
 
 /// The PRD α fixture source, read from disk.
 ///
-/// The fixture lives under `tests/prd-gate/fixtures/` and its basename is
-/// registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`, so an edit
-/// to it escalates the pre-commit hook to the Rust suite;
-/// `tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario keeps that
-/// registration honest.
+/// The fixture lives under `tests/prd-gate/fixtures/`. The verify planner
+/// derives its Rust coupling from the full path in `ALPHA_FIXTURE_PATH`
+/// (`scripts/reify_verify/scope.py::derive_fixture_coupling`), so an edit to it
+/// escalates the pre-commit hook to the Rust suite;
+/// `tests/infra/test_verify_scope_record.py`'s `TestDerivedFixtureCoupling`
+/// holds that derivation.
 ///
 /// # MEMOIZED
 ///
@@ -72,8 +73,9 @@ fn alpha_fixture_source() -> &'static str {
              This test reads `{ALPHA_FIXTURE_PATH}` from disk on purpose, so \
              that it tracks the PRD's literal artifact instead of pinning a \
              stale paraphrase. Repair by restoring the path, or — if the move \
-             was intended — update `ALPHA_FIXTURE_PATH` AND keep the basename \
-             registered in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`. \
+             was intended — update `ALPHA_FIXTURE_PATH`, keeping it a full \
+             `tests/prd-gate/fixtures/<name>.ri` path so the verify planner \
+             still derives the coupling. \
              Do NOT paper over it by inlining a copy of the source: the whole \
              point of this read is that the PRD and the acceptance test cannot \
              diverge.",

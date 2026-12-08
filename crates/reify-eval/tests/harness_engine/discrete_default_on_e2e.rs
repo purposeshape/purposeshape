@@ -23,9 +23,9 @@ fn balance_fixture_source() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "the PRD2 fixture must be readable at {} ({e}). It is read from disk \
-             on purpose. Restore the path, or update `BALANCE_FIXTURE_PATH` AND keep \
-             the basename registered in `scripts/verify.sh`'s \
-             `_RUST_COUPLED_RI_FIXTURES` — do not inline a copy.",
+             on purpose. Restore the path, or update `BALANCE_FIXTURE_PATH`, keeping \
+             it a full `tests/prd-gate/fixtures/<name>.ri` path so the verify \
+             planner still derives the coupling — do not inline a copy.",
             path.display()
         )
     })
