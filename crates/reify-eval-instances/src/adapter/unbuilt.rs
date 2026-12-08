@@ -16,10 +16,11 @@
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. Outside one, `determined` is
 //! built, and so are `constrained`, `partially_determined` and
-//! `undetermined` of a member of an instance: a reference of the unit whose
-//! steps end in a member step no `/braces` step precedes, since only an
-//! instance declares the `constrained` node they read. Of anything else, an
-//! instance read as a value or a `let` of a sub's braces, they are refused.
+//! `undetermined` of a value read of a member of an instance: a reference
+//! of the unit whose steps end in a member step no `/braces` step precedes,
+//! since only an instance declares the `constrained` node they read. Of
+//! anything else, an instance read as a value, a structural query or
+//! presence test of one, or a `let` of a sub's braces, they are refused.
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
@@ -27,8 +28,8 @@
 
 use std::ops::ControlFlow;
 
-use reify_core::{PathStep, Type, ValueCellId};
-use reify_eval_source::{ReferenceTable, Unit};
+use reify_core::{PathStep, Type};
+use reify_eval_source::{Reference, ReferenceRead, ReferenceTable, Unit};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::failure::Unbuilt;
@@ -92,7 +93,10 @@ fn unbuilt_form(
             DeterminacyPredicateKind::Undetermined
             | DeterminacyPredicateKind::Constrained
             | DeterminacyPredicateKind::PartiallyDetermined => {
-                (!names_a_member_of_an_instance(references, cell)).then_some(Unbuilt::StateTest)
+                let admitted = references
+                    .get(cell)
+                    .is_some_and(names_a_member_of_an_instance);
+                (!admitted).then_some(Unbuilt::StateTest)
             }
         },
         CompiledExprKind::AdHocSelector { .. }
@@ -124,12 +128,14 @@ fn unbuilt_form(
     }
 }
 
-/// Whether `cell` is a reference of the unit whose steps end in a member
-/// step that no `/braces` step precedes: a member of an instance.
-fn names_a_member_of_an_instance(references: &ReferenceTable, cell: &ValueCellId) -> bool {
-    let Some(reference) = references.get(cell) else {
+/// Whether `reference`, a reference of a unit, is a value read of a member
+/// of an instance: its steps end in a member step no `/braces` step
+/// precedes. A structural query, a presence test or an argument's unknown
+/// of that path is none.
+pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
+    if reference.read != ReferenceRead::Value {
         return false;
-    };
+    }
     match reference.steps.as_slice() {
         [.., PathStep::Braces, PathStep::Member(_)] => false,
         [.., PathStep::Member(_)] => true,

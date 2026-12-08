@@ -78,9 +78,10 @@ pub enum CountFailure {
 pub enum Unbuilt {
     /// Any state test, `determined` included, in the body of a function
     /// written in source, where no determinacy map is; or `undetermined`,
-    /// `constrained` or `partially_determined` of what is no member of an
-    /// instance, which declares no `constrained` node: an instance read as a
-    /// value, or a `let` of a sub's braces.
+    /// `constrained` or `partially_determined` of what is no value read of a
+    /// member of an instance, which declares no `constrained` node: an
+    /// instance read as a value, a structural query or presence test of one,
+    /// or a `let` of a sub's braces.
     StateTest,
     /// A selector, or a node typed geometry, feature or selector, a
     /// parameter read into its instance's value included (#10611).

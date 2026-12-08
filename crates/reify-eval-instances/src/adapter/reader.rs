@@ -40,6 +40,7 @@ use reify_ir::Value;
 use super::make::{Made, Make};
 use super::open::Open;
 use super::state_tests::{StandIn, StateTests};
+use super::unbuilt::names_a_member_of_an_instance;
 use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
 use crate::failure::Unbuilt;
@@ -257,8 +258,17 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
 ///
 /// # Panics
 ///
-/// Where `subject` ends in no member's step, which the census refuses.
+/// Where `subject` is no value read of a member of an instance (it ends in
+/// no member's step, or reads a structural query, a presence or an
+/// argument's unknown there), which the census refuses.
 fn node_ref(subject: &Reference) -> Ref {
+    assert!(
+        names_a_member_of_an_instance(subject),
+        "the census admits a state test of a value read of a member of an instance alone, \
+         not of {:?} read as {:?}",
+        subject.steps,
+        subject.read
+    );
     let Some((PathStep::Member(name), holder)) = subject.steps.split_last() else {
         panic!(
             "the census admits a state test of a member of an instance alone, not of {:?}",
