@@ -993,21 +993,22 @@ impl Executor {
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        self.start(key, lookup.miss());
+        let reached = lookup.key();
+        self.start(key, lookup.miss(), reached);
     }
 
     /// Starts the body of the node at `key`, `declared` so, whose lookup
-    /// found nothing.
-    fn start(&mut self, key: NodeKey, declared: Declared) {
+    /// found nothing at `reached`, where the run stands from its start
+    /// (`InProgress`).
+    fn start(&mut self, key: NodeKey, declared: Declared, reached: Key) {
         let kind_id = declared.declaration.kind();
         let kind = self
             .kinds
             .get(kind_id)
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
-        let task = Task::start(kind, declared);
-        self.in_progress.stands(key, task.filed_at());
-        self.tasks.insert(key, task);
+        self.in_progress.stands(key, reached);
+        self.tasks.insert(key, Task::start(kind, declared));
         self.queue(key);
     }
 
@@ -1168,7 +1169,14 @@ impl Executor {
     /// reached through d nested calls, each dropped as it declares the
     /// next, costs on the order of d times the nodes in progress.
     fn drop_unwanted_work(&mut self) {
-        let kept = self.waits.reach(self.needed());
+        self.drop_work_beside(Vec::new());
+    }
+
+    /// `drop_unwanted_work`, keeping also `restarted` and what each waits
+    /// on: nodes a ring breaker has just started again, which by O2 wait
+    /// again on what they waited on before and are wanted as they were.
+    fn drop_work_beside(&mut self, restarted: Vec<NodeKey>) {
+        let kept = self.waits.reach(self.needed().into_iter().chain(restarted));
         let unwanted: BTreeSet<_> = self
             .nodes_in_progress()
             .filter(|key| !kept.contains(key))
@@ -1184,7 +1192,8 @@ impl Executor {
     /// At rest, breaks every ring of waits a live request needs (contract
     /// 7.7): each lookup on a ring that holds one misses and its body
     /// starts; each node of a ring that holds none answers "cycle". Then
-    /// drops the work no live request still waits on; whether it broke any.
+    /// drops the work no live request still waits on, but for the nodes
+    /// started again, which wait on nothing yet; whether it broke any.
     /// Every node that answers leaves the nodes in progress before any
     /// answers, so no answer on a ring resumes a node on it or works out a
     /// path on it. Withdrawing a view's opener closes the view, whose nodes
@@ -1199,6 +1208,7 @@ impl Executor {
         if broken.is_empty() {
             return false;
         }
+        let restarted = broken.missed.clone();
         for key in broken.missed {
             if self.lookups.contains_key(&key) {
                 self.miss(key);
@@ -1223,7 +1233,7 @@ impl Executor {
         for (key, entry) in cycles {
             self.work(Work::Answered(key, entry));
         }
-        self.drop_unwanted_work();
+        self.drop_work_beside(restarted);
         true
     }
 
@@ -1460,9 +1470,9 @@ impl Executor {
     /// every child item of the requests on the way to it, so those requests
     /// are one run's, and that run met no conflict among them. Where nothing
     /// is filed, a request a run in flight made there is followed as if it
-    /// were filed, and a run in flight that stands there or where the lookup
-    /// passed is joined (`join_or_miss`, contract 10); only with neither
-    /// does the lookup miss. At records
+    /// were filed, and a run in flight that stands there is joined
+    /// (`join_or_miss`, contract 10); only with neither does the lookup
+    /// miss. At records
     /// of what a view-opener's trials rested on it checks them
     /// (`step_check`), and a lookup in a view misses there (contract 6): its
     /// body then decides whether it follows the view. A lookup checking a
@@ -1546,14 +1556,13 @@ impl Executor {
     }
 
     /// Makes the lookup at `key`, at a key where nothing it can follow or
-    /// apply is filed, wait on a run in flight that stands there, or where
-    /// it passed, and that it may join (`InProgress::joinable`): once that
-    /// run ends it resumes its own lookup from its own key. With no such
-    /// run, it misses.
+    /// apply is filed, wait on a run in flight that stands there and that
+    /// it may join (`InProgress::joinable`): once that run makes its
+    /// request there or ends, it resumes its own lookup from its own key.
+    /// With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
-        let lookup = &self.lookups[&key];
-        let (at, passed) = (lookup.key(), lookup.passed());
-        let Some(run) = self.in_progress.joinable(at, passed, key, &self.waits) else {
+        let at = self.lookups[&key].key();
+        let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
             return self.miss(key);
         };
         self.waits.add(key, run);

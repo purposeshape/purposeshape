@@ -29,8 +29,6 @@ pub(crate) struct Lookup {
     /// moved past read.
     dependence: Dependence,
     key: Key,
-    /// The keys it moved past, in order, from its recipe's.
-    passed: Vec<Key>,
     /// The children the requests it moved past declared.
     children: DeclaredChildren,
     /// What the answer it finds read so far, in order: its own
@@ -92,7 +90,6 @@ impl Lookup {
             reads: vec![(Place::OwnDeclaration, declared.read)],
             declared,
             key,
-            passed: Vec::new(),
             children: DeclaredChildren::default(),
             queued: false,
             check: None,
@@ -157,18 +154,12 @@ impl Lookup {
         self.key
     }
 
-    /// The keys it moved past, in order, from its recipe's.
-    pub fn passed(&self) -> &[Key] {
-        &self.passed
-    }
-
     /// Moves on past the request stored at its key, given what it read in
     /// its own state, whose index is `own`.
     pub fn advance(&mut self, mut answers: Answers, own: &Index) {
         self.dependence = self.dependence.max(answers.dependence());
         answers.record_children(&mut self.children);
         self.reads.extend(answers.places(own));
-        self.passed.push(self.key);
         self.key = self.key.then(answers.wanted(), answers.contents());
     }
 

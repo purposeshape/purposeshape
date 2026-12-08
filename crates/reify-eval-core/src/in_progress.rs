@@ -6,12 +6,18 @@
 //! A lookup that reaches a key where nothing applies follows a request a
 //! run in flight made there, as it would one the store holds, or joins a
 //! run that stands there: it waits on that run until the run makes its
-//! next request or ends, however it ends, then resumes its own lookup
+//! request there or ends, however it ends, then resumes its own lookup
 //! from its own key, following that request itself where the run made
-//! one. Before a run's next request is made nothing says whether it reads
-//! what the lookup read, so a lookup never waits on a run past it: two
-//! nodes whose contents differ are not served one after the other. It
+//! one. Before that request is made nothing says whether the run reads
+//! what the lookup reads next, so a lookup never waits on a run past it:
+//! two nodes whose contents differ are not served one after the other. It
 //! never takes the run's result on trust (PRD 12.1, rule 1).
+//!
+//! A run started where its lookup missed stands from its start at the key
+//! the lookup missed at, though it begins at its recipe's: it is the same
+//! node in the same state, so it reads what the lookup read and, its body
+//! repeating itself (O2), makes the requests the lookup followed, passing
+//! the keys the lookup passed until it reaches that key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -43,27 +49,29 @@ struct Run {
 }
 
 impl InProgress {
-    /// Records that `run` stands at `at`, where it is filed, with no
-    /// request outstanding there.
+    /// Records that `run`, filed at `at` with no request outstanding
+    /// there, stands at `at`, unless it still stands at a key it has yet to
+    /// reach.
     pub fn stands(&mut self, run: NodeKey, at: Key) {
         let entry = self.runs.entry(run).or_default();
-        if let Some(was) = entry.stands_at.replace(at) {
-            remove_from(&mut self.standing, was, &run);
+        if entry.stands_at.is_none() {
+            entry.stands_at = Some(at);
+            self.standing.entry(at).or_default().insert(run);
         }
-        self.standing.entry(at).or_default().insert(run);
     }
 
-    /// Records that `run`, standing at `at`, made the read request
-    /// `wanted` there, returning the lookups joined to it, which are no
-    /// longer joined.
+    /// Records that `run`, filed at `at`, made the read request `wanted`
+    /// there. Where it stood there, it stands nowhere now, and the lookups
+    /// joined to it are returned, no longer joined.
     pub fn asks(&mut self, run: NodeKey, at: Key, wanted: Arc<[Wanted]>) -> Vec<NodeKey> {
         let entry = self.runs.entry(run).or_default();
-        if entry.stands_at == Some(at) {
-            entry.stands_at = None;
-            remove_from(&mut self.standing, at, &run);
-        }
         entry.asked_at.push(at);
         self.asked.entry(at).or_default().insert(run, wanted);
+        if entry.stands_at != Some(at) {
+            return Vec::new();
+        }
+        entry.stands_at = None;
+        remove_from(&mut self.standing, at, &run);
         let joiners = std::mem::take(&mut entry.joiners);
         for joiner in &joiners {
             self.joined.remove(joiner);
@@ -101,25 +109,15 @@ impl InProgress {
         Some(Arc::clone(wanted))
     }
 
-    /// A run the lookup at `lookup`, standing at `at` having moved past
-    /// `passed`, may join: one standing, with no request outstanding, at
-    /// `at` or at a key it moved past, so that what the run has read so far
-    /// has the contents the lookup read, the furthest on first and the
-    /// least at a key. A run that has a request outstanding where the
-    /// lookup moved past is not waited on: the lookup has read further
-    /// than it. Nor is one that waits on the lookup, directly or through
-    /// other waits (contract 10, "unless that run is waiting on it"), or
+    /// A run the lookup at `lookup`, standing at `at`, may join: the least
+    /// that stands at `at`, whose reads so far have the contents the
+    /// lookup's have. Not one that waits on the lookup, directly or through
+    /// other waits (contract 10, "unless that run is waiting on it"), nor
     /// one `may_wait_across` refuses.
-    pub fn joinable(
-        &self,
-        at: Key,
-        passed: &[Key],
-        lookup: NodeKey,
-        waits: &Waits,
-    ) -> Option<NodeKey> {
-        let keys = std::iter::once(&at).chain(passed.iter().rev());
-        keys.filter_map(|key| self.standing.get(key))
-            .flatten()
+    pub fn joinable(&self, at: Key, lookup: NodeKey, waits: &Waits) -> Option<NodeKey> {
+        self.standing
+            .get(&at)?
+            .iter()
             .copied()
             .find(|run| may_wait_across(*run, lookup) && !waits.reaches(*run, lookup))
     }
