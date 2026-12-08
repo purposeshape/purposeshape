@@ -35,7 +35,6 @@ use crate::kept::{self, Source};
 use crate::key::Key;
 use crate::kinds::Kinds;
 use crate::limit_check;
-use crate::limits::Limits;
 use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
 use crate::outcome::{Erased, Outcome};
@@ -198,6 +197,7 @@ impl Executor {
                 &self.requests,
                 &mut self.indexes,
                 &self.paths,
+                &self.kinds,
                 &mut self.counters,
             );
         }
@@ -231,8 +231,7 @@ impl Executor {
             index: self.indexes.is_open(from).then(|| self.indexes.of(from)),
             live: self.requests.any_on(edited.from),
         };
-        let limits = Limits::of(snapshot.inputs());
-        kept::inherits(&source, &limits).then(|| edited.clone())
+        kept::inherits(&source).then(|| edited.clone())
     }
 
     /// Ends `request`, letting go of what only its demand kept, then drops

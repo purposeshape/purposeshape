@@ -13,6 +13,7 @@ use crate::counters::Counters;
 use crate::index::{Entry, Indexes, NodeKey, StateId};
 use crate::kept;
 use crate::kinds::Kinds;
+use crate::limit_check;
 use crate::path_table::{PathId, PathTable};
 use crate::requests::Requests;
 use crate::snapshot::{Edited, SnapshotId};
@@ -59,11 +60,13 @@ pub(crate) enum WalkOn {
 impl Confirming {
     /// Starts confirming what the index of `state` inherited from the
     /// snapshot `edited` names, the new snapshot's demand being kept: what
-    /// the source's live requests kept is taken over, and the kept readers
-    /// of each place that changed are dirty, and so is each entry whose
-    /// back-read node was not inherited with it. Where the source's own
-    /// walk has not ended, the new walk takes over what it still had to
-    /// check (`Walk::start`).
+    /// the source's live requests kept is taken over, less each entry
+    /// whose limit check may come out otherwise where the two snapshots'
+    /// settings differ (`limit_check::changed_by_settings`, each entry it
+    /// looks at touched), and the kept readers of each place that changed
+    /// are dirty, and so is each entry whose back-read node was not
+    /// inherited with it. Where the source's own walk has not ended, the
+    /// new walk takes over what it still had to check (`Walk::start`).
     ///
     /// # Panics
     ///
@@ -76,12 +79,17 @@ impl Confirming {
         requests: &Requests,
         indexes: &mut Indexes,
         paths: &PathTable,
+        kinds: &Kinds,
         counters: &mut Counters,
     ) {
         self.assert_walk_matches_index(edited.from, indexes);
         let outstanding = self.walks.get(&edited.from);
         let source_demand = requests.demands_on(edited.from);
-        let taken = kept::take_over(indexes, state, edited, source_demand, paths);
+        let from = *indexes.of(StateId::of(edited.from)).limits();
+        let (changed_checks, looked) =
+            limit_check::changed_by_settings(indexes.of(state), &from, paths, kinds);
+        counters.count_index_entries_touched(looked);
+        let taken = kept::take_over(indexes, state, edited, source_demand, changed_checks, paths);
         counters.count_index_entries_touched(taken.removed);
         let walk = Walk::start(
             Arc::clone(&edited.changed),

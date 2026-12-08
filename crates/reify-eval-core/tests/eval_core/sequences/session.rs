@@ -571,7 +571,7 @@ impl Session {
     /// What the first request on snapshot `on`, demanding `paths`,
     /// inherits, read from the session's own record: from the snapshot it
     /// was edited from, when a live request is on that one, answered in
-    /// full or not, and the two hold equal limit settings. It takes over
+    /// full or not, whatever limit settings the two hold. It takes over
     /// the paths told by then to the live requests there: a demand not yet
     /// answered keeps nothing, and a path dropped from one is not kept.
     /// These are exactly the inheritances the core makes, its source's own
@@ -585,15 +585,7 @@ impl Session {
             .filter(|opened| opened.handle.is_some())
             .filter(|opened| self.snapshots[opened.snapshot].id() == source)
             .collect();
-        let limits = |inputs: &Inputs| -> Vec<(Key, Val)> {
-            let limits = inputs
-                .iter()
-                .filter(|(key, _)| matches!(key, Key::Limit(_)));
-            limits
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        };
-        let inherits = !live.is_empty() && limits(&self.models[from]) == limits(&self.models[on]);
+        let inherits = !live.is_empty();
         let kept = live.iter().flat_map(|opened| {
             let told = opened.told.iter();
             told.map(|path| opened.demanded[path].clone())

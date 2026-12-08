@@ -138,7 +138,9 @@ impl Walk {
     /// The walk over the index `index`, just inherited, from the sites
     /// `changed_sites`: the inputs in `changed_inputs`, which the edit
     /// changed, and the nodes, declarations and declared children of the
-    /// entries left out; each of `orphans` starts dirty. Where the snapshot
+    /// entries left out and of those whose limit check may come out
+    /// otherwise under the new snapshot's settings; each of `orphans`
+    /// starts dirty. Where the snapshot
     /// it was inherited from was still being confirmed, `outstanding` is
     /// that walk, and the new one takes over what it still had to check:
     /// its changed inputs and altered nodes, and, dirty again, each entry
