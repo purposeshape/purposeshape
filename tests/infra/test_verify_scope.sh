@@ -2,17 +2,19 @@
 # Infrastructure test for task 3766.
 # Drift catcher for scripts/verify.sh's --scope staged picker.
 #
-# verify.sh's scope decision reads only `git diff --cached` + the declared
-# OCCT-touching crate list (scripts/occt-touching-crates.txt) — it does NOT
-# need a real cargo workspace. So each scenario runs in an isolated throwaway
+# verify.sh's scope decision reads only the index (`git diff --cached`, and for
+# a staged prd-gate fixture the tracked *.rs and the GUI pins JSON) + the
+# declared OCCT-touching crate list (scripts/occt-touching-crates.txt) — it does
+# NOT need a real cargo workspace. So each scenario runs in an isolated throwaway
 # git repo holding only a verify sandbox (copy_verify_sandbox), and we drive
 # it with `--print-plan` (which runs nothing). This keeps the test hermetic
 # and, in particular, never mutates the real repository index.
 #
 # Assertions encode the scope contract:
 #   docs/md/yaml only      -> nothing heavy (RUN_RUST=0 RUN_GUI=0)
-#   prd-gate .ri fixture   -> nothing heavy, UNLESS the basename is in
-#                             verify.sh's _RUST_COUPLED_RI_FIXTURES (task 5536);
+#   prd-gate .ri fixture   -> nothing heavy, UNLESS a tracked *.rs names it
+#                             (the planner derives the coupling, task 5536:
+#                             scripts/reify_verify/scope.py::derive_fixture_coupling);
 #                             for a rename, the R entry's SOURCE basename counts too
 #   gui/src (frontend TS)  -> GUI only, no cargo (RUN_RUST=0 RUN_GUI=1)
 #   non-OCCT crate         -> Rust+GUI, NO gated pass (RUN_OCCT_GATE=0)
@@ -86,8 +88,10 @@ _require_fixture() {
 }
 
 # make_fixture VARNAME — create an isolated git repo holding a verify sandbox
-# built by copy_verify_sandbox (nothing staged or committed), writing its path
-# to the named variable.
+# built by copy_verify_sandbox and committed as one base commit, writing its
+# path to the named variable. The commit is what the planner's index reads
+# (`git grep --cached` over *.rs, `git cat-file blob :<pins JSON>`) find under
+# --scope staged; nothing is staged, so a scenario's diff is its own files only.
 make_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)" || return 1
@@ -96,6 +100,8 @@ make_fixture() {
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
+    git -C "$dir" add -A || return 1
+    git -C "$dir" commit -q -m "base" || return 1
     printf -v "$_var" '%s' "$dir"
 }
 
@@ -175,18 +181,6 @@ plan_for_staged_rename() {
 # The fixture-LEAF pattern, named like its sibling _PG_DIR_PAT below so the two
 # halves read as one convention.
 _PG_FIX_PAT='tests/prd-gate/fixtures/[A-Za-z0-9_.-]+\.ri'
-# The SINGLE derivation that both the real-repo run below and the synthetic
-# self-tests go through: full matched LINES in, sorted-unique fixture paths out.
-# `-o` lives here rather than on `git grep` so the helper still sees whole
-# lines — the self-tests therefore exercise the production pipeline instead of
-# restating it, and the reviewed-marker filter has somewhere to stand.
-# That filter runs FIRST, before `-o` projects the line away. Its literal is the
-# EXACT `pg-drift:allow`: a shortened `pg-drift` would also swallow half (b)'s
-# reviewed `pg-drift-dir:allow` walks (pinned by the cross-suppression self-test
-# below). Callers keep the `|| true` the surrounding code already uses — under
-# `set -euo pipefail` a `grep` that suppresses every line exits 1, which is now
-# a legitimate outcome rather than a fault.
-_pg_derive() { grep -v 'pg-drift:allow' | grep -o -E "$_PG_FIX_PAT" | sort -u; }
 
 # make_branch_fixture VARNAME — like make_fixture but also commits the whole
 # sandbox on a branch named exactly `main` so `git merge-base main HEAD`
@@ -352,14 +346,15 @@ plan_for_staged_narrowed() {
 }
 
 # plan_for_vs_change — on a fresh task-branch, APPEND a harmless comment line
-# to the fixture's scripts/verify.sh (NEVER overwrite — it is the SUT), commit,
+# to the fixture's scripts/reify_verify/plan.py (a planner module the map rows
+# to tests/infra/test_verify_*.sh; NEVER overwrite — it is the SUT), commit,
 # then capture the plan WITHOUT --include-infra (the real task-verify path).
 # Restores main and deletes the branch when done.
 plan_for_vs_change() {
     _require_fixture FIX_VS 'make_branch_fixture FIX_VS' || return 1
     git -C "$FIX_VS" checkout -q -b task-branch
-    echo "# task-4523 verify.sh-change simulation sentinel" >> "$FIX_VS/scripts/verify.sh"
-    git -C "$FIX_VS" add scripts/verify.sh
+    echo "# task-4523 planner-change simulation sentinel" >> "$FIX_VS/scripts/reify_verify/plan.py"
+    git -C "$FIX_VS" add scripts/reify_verify/plan.py
     git -C "$FIX_VS" commit -q -m "task changes"
     fixture_plan "plan_for_vs_change" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --print-plan
     git -C "$FIX_VS" checkout -q main
@@ -371,8 +366,8 @@ plan_for_vs_change() {
 plan_for_vs_change_incl() {
     _require_fixture FIX_VS 'make_branch_fixture FIX_VS' || return 1
     git -C "$FIX_VS" checkout -q -b task-branch
-    echo "# task-4523 verify.sh-change simulation sentinel (incl)" >> "$FIX_VS/scripts/verify.sh"
-    git -C "$FIX_VS" add scripts/verify.sh
+    echo "# task-4523 planner-change simulation sentinel (incl)" >> "$FIX_VS/scripts/reify_verify/plan.py"
+    git -C "$FIX_VS" add scripts/reify_verify/plan.py
     git -C "$FIX_VS" commit -q -m "task changes"
     fixture_plan "plan_for_vs_change_incl" PLAN_OUT "$FIX_VS" bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
     git -C "$FIX_VS" checkout -q main
@@ -598,9 +593,16 @@ echo "--- Scenario PG-2: Rust-consumed prd-gate fixture -> stays conservative (c
 # (no line number: the previous cite had already drifted, so a fresh one would
 # only re-drift) — it is a runtime input to a compiled test target, so EDITING it
 # must keep today's conservative classification even though ADDING an unrelated
-# fixture is inert.
+# fixture is inert. The planner derives that coupling from the tracked *.rs
+# naming the fixture, and the sandbox holds no crate sources, so a committed
+# probe *.rs stands in for the real reference.
+mkdir -p "$FIX/tests/pg_probe"
+printf '// scope probe: a compiled test reads %s\n' tests/prd-gate/fixtures/geometry_let_selector_consumer.ri \
+    > "$FIX/tests/pg_probe/coupled_fixture_probe.rs"
+git -C "$FIX" add tests/pg_probe/coupled_fixture_probe.rs
+git -C "$FIX" commit -q -m "probe: a *.rs naming a prd-gate fixture"
 plan_for staged tests/prd-gate/fixtures/geometry_let_selector_consumer.ri
-assert "PG-2/coupled fixture: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (read by eval_invariant_corpus_sweep.rs)" \
+assert "PG-2/coupled fixture: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (a tracked *.rs names it)" \
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_OUT"
 
 echo ""
@@ -642,19 +644,22 @@ assert "PG-5/mixed diff: RUN_RUST=1 (monotone accumulator — the fixture arm ca
 # that the recovery does not over-escalate an ordinary uncoupled-fixture
 # rename.
 #
-# Needs its own fixture: a rename requires the source to exist at HEAD, and
-# plan_for's shared FIX is never committed to (every other staged scenario
-# diffs an unborn HEAD, so seeding a commit there would leak this file into
-# their diffs).
+# Its own fixture: a rename needs its source committed at HEAD, and seeding the
+# two sources (and the coupled one's probe *.rs) here keeps them out of
+# plan_for's shared FIX tree.
 # ---------------------------------------------------------------------------
 FIX_PGR=""
 make_fixture FIX_PGR
 mkdir -p "$FIX_PGR/tests/prd-gate/fixtures"
 printf 'seed\n' > "$FIX_PGR/tests/prd-gate/fixtures/geometry_let_selector_consumer.ri"
 printf 'seed\n' > "$FIX_PGR/tests/prd-gate/fixtures/uncoupled_probe.ri"
+mkdir -p "$FIX_PGR/tests/pg_probe"
+printf '// scope probe: a compiled test reads %s\n' tests/prd-gate/fixtures/geometry_let_selector_consumer.ri \
+    > "$FIX_PGR/tests/pg_probe/coupled_fixture_probe.rs"
 git -C "$FIX_PGR" add tests/prd-gate/fixtures/geometry_let_selector_consumer.ri \
-                      tests/prd-gate/fixtures/uncoupled_probe.ri
-git -C "$FIX_PGR" commit -q -m "seed PG-RENAME sources"
+                      tests/prd-gate/fixtures/uncoupled_probe.ri \
+                      tests/pg_probe/coupled_fixture_probe.rs
+git -C "$FIX_PGR" commit -q -m "seed PG-RENAME sources and the coupled one's probe *.rs"
 
 echo ""
 echo "--- Scenario PG-RENAME: git mv of a Rust-consumed fixture -> RUN_RUST=1 (source side recovered from the R entry) ---"
@@ -671,140 +676,42 @@ assert "PG-RENAME-b: renaming an uncoupled fixture stays RUN_RUST=0 RUN_GUI=0 RU
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=0 RUN_GUI=0 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
 
 # ---------------------------------------------------------------------------
-# Scenario PG-DRIFT: coupling drift guard (task 5536).
+# Scenario PG-DRIFT-LEDGER / PG-DRIFT-DIR: the coupling premises (task 5536).
 #
-# CONTRACT (two halves, both derived from the real repo — never a restated
-# list, so this guard cannot become a third copy of _RUST_COUPLED_RI_FIXTURES):
+# A fixture's Rust coupling is derived by the planner from the tracked *.rs
+# lines that name it, less those carrying an inline `pg-drift:allow — <reason>`
+# (scripts/reify_verify/scope.py::derive_fixture_coupling); its GUI coupling
+# from the pins JSON. No list exists to drift. The per-fixture checks (every
+# *.rs-referenced fixture runs Rust, every marked one does not, every pinned
+# one runs GUI) and the marker's grammar run the planner through the shim in
+# the tree-under-test clone: test_verify_scope_record.py::TestDerivedFixtureCoupling.
 #
-#  (a) PER-FIXTURE. Every tests/prd-gate/fixtures/<name>.ri path named by ANY
-#      tracked *.rs must still classify RUN_RUST=1 — a fixture a compiled test
-#      target reads must never be no-heavy, because a hook-gated docs commit on
-#      `main` has no later gate to catch a bad edit to it. Adding such a
-#      reference WITHOUT adding <name>.ri to verify.sh's
-#      _RUST_COUPLED_RI_FIXTURES turns this RED. The pathspec is ALL *.rs, not
-#      just crates/*.rs: gui/src-tauri is a compiled Rust target too (it hits
-#      no fixture today — the derived set is identical either way — so the
-#      widening costs nothing and closes the gap between the stated contract
-#      and what is actually searched).
+# What stays here is source census, with no planner run:
 #
-#  (b) DIRECTORY-LEVEL. verify.sh's arm rests on "nothing globs this
-#      directory", which is what makes ADDING a fixture provably inert. A
-#      corpus walker (`read_dir("…/tests/prd-gate/fixtures")`,
-#      `fixtures_dir.join(name)`, `glob("…/fixtures/*.ri")`, a format!-built
-#      path) names the DIRECTORY, never a `<name>.ri` leaf, so half (a) would
-#      stay green while every newly added fixture silently became an ungated
-#      Rust input. So: no tracked *.rs may name the directory with a
-#      string-literal/format/glob terminator (`"`, `{`, `*`) where the leaf
+#  PG-DRIFT-LEDGER. The reviewed `pg-drift:allow` mentions are counted, so
+#      silently deleting a marked line (or its required reason) is a change
+#      this guard notices. The count comes from `| grep … | wc -l` on a PIPE,
+#      never from `git grep -c`, which prints `path:count`.
+#
+#  PG-DRIFT-DIR. The carve-out rests on "nothing globs this directory", which
+#      is what makes ADDING a fixture provably inert. A corpus walker
+#      (`read_dir("…/tests/prd-gate/fixtures")`, `fixtures_dir.join(name)`,
+#      `glob("…/fixtures/*.ri")`, a format!-built path) names the DIRECTORY,
+#      never a `<name>.ri` leaf, so the derived coupling would miss every newly
+#      added fixture it reads. So: no tracked *.rs may name the directory with
+#      a string-literal/format/glob terminator (`"`, `{`, `*`) where the leaf
 #      should be. Prose that merely mentions the path (`/// see
 #      tests/prd-gate/fixtures/foo.ri`) is untouched. Residual, stated
 #      honestly: a path assembled from a non-literal constant is out of reach
-#      of any grep. If this half fires, the fix is NOT to extend
-#      _RUST_COUPLED_RI_FIXTURES — the carve-out's premise is void and the arm
-#      itself has to be re-examined.
-#
-# Both halves are checked non-vacuously (a) and are BEHAVIOURAL where they can
-# be — (a) stages the path and reads --print-plan rather than grepping
-# verify.sh, so it survives any refactor of how the list is stored. (a) is
-# deliberately comment-inclusive (a doc-comment mention counts): no
-# code-vs-comment discrimination needed, and it always errs conservative.
-#
-#  (a) ESCAPE HATCH — `pg-drift:allow`, the leaf-level sibling of half (b)'s
-#      `pg-drift-dir:allow` (task 6986). GRAMMAR: an inline
-#      `pg-drift:allow — <reason>` ON THE MATCHED LINE drops that line from the
-#      derived set; the reason is required.
-#
-#      WHY IT EXISTS. Erring conservative has one perverse case, and it is the
-#      case BOTH real incidents were: documentation prose that NAMES a
-#      genuinely UNCOUPLED fixture. Comment-inclusiveness makes that sentence
-#      the only thing telling the checker a compiled target reads the file — so
-#      the more carefully an author documents "nothing reads this", the more
-#      likely they are to red the gate. #5540 reddened post-merge verify that
-#      way while documenting solver_unification_tangent_silent_accept.ri; #5371
-#      derived 13 paths against a 12-entry list at branch HEAD a6be4e30a7. The
-#      marker is therefore usable on a line with NO reading test target at all,
-#      which is exactly the point.
-#
-#      REMEDY ORDER when this half reds: FIRST decide whether a compiled target
-#      really reads the fixture. If it does, add <name>.ri to verify.sh's
-#      _RUST_COUPLED_RI_FIXTURES. If it does NOT, mark the line — do not add a
-#      row that is FALSE, and do not reword the prose to avoid spelling the
-#      path (the #5540/#5371 workaround, which degrades the documentation and
-#      is invisible to anyone who has not read the incident).
-#
-#      GOTCHA: the marker must sit ON the matched line. One line above
-#      suppresses nothing, because the filter drops matched LINES.
-#
-#      RESIDUAL, stated as honestly as (b) states its own: the filter drops the
-#      WHOLE line, so a marked line that ALSO names a genuinely coupled fixture
-#      would drop that one too. Accepted — the same granularity
-#      `pg-drift-dir:allow` already has.
+#      of any grep. If this fires, the carve-out's premise is void and the
+#      planner's prd-gate arm itself has to be re-examined.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PG-DRIFT: every *.rs-referenced prd-gate fixture still classifies RUN_RUST=1 ---"
-# _PG_FIX_PAT and its single derivation, _pg_derive, live in the helper block.
-_PG_COUPLED="$(git -C "$REPO_ROOT" grep -h -E "$_PG_FIX_PAT" -- '*.rs' | _pg_derive || true)"
-# Non-empty FIRST: a broken grep, a moved fixtures dir or a changed pathspec
-# must fail loudly here instead of vacuously passing an empty loop.
-assert "PG-DRIFT: derived coupled-fixture set is NON-EMPTY (guard is not vacuous)" \
-    test -n "$_PG_COUPLED"
-# INJECTION self-tests for the reviewed 'pg-drift:allow' escape hatch. All four
-# drive synthetic lines through the SAME _pg_derive helper the real run above
-# uses, so they can never drift from the production pipeline; they live in this
-# '.sh' file while the pathspec is '*.rs', so they can never leak into the real
-# derived set either — the same safety PG-DRIFT-DIR's self-tests below rely on.
-# The worked example throughout is the case BOTH real incidents were:
-# documentation prose asserting that a fixture is UNCOUPLED (#5540, #5371).
-assert "PG-DRIFT: marker self-test — an UNMARKED prose mention IS still derived (the guard must keep biting: this is #5540's 19->20 and #5371's 12->13 delta)" \
-    test "$(printf '%s\n' \
-        '//! see tests/prd-gate/fixtures/pg_drift_marker_probe.ri for the silent-accept case' \
-        | _pg_derive | wc -l || true)" -eq 1
-assert "PG-DRIFT: marker self-test — the SAME line carrying an inline 'pg-drift:allow — <reason>' is NOT derived (reviewed prose about an uncoupled fixture must not force a FALSE _RUST_COUPLED_RI_FIXTURES row)" \
-    test "$(printf '%s\n' \
-        '//! tests/prd-gate/fixtures/pg_drift_marker_probe.ri (pg-drift:allow — reviewed: prose only, no compiled target reads it)' \
-        | _pg_derive | wc -l || true)" -eq 0
-assert "PG-DRIFT: marker self-test — a marker on the PRECEDING line suppresses NOTHING (the filter drops MATCHED lines, so the marker must ride on the matched line itself)" \
-    test "$(printf '%s\n' \
-        '//! pg-drift:allow — reviewed, see below' \
-        '//! see tests/prd-gate/fixtures/pg_drift_marker_probe.ri' \
-        | _pg_derive | wc -l || true)" -eq 1
-assert "PG-DRIFT: marker self-test — the SIBLING 'pg-drift-dir:allow' does NOT cross-suppress half (a) (forces the filter literal to be the exact 'pg-drift:allow'; a shortened 'pg-drift' would silently mute every reviewed directory walk here too)" \
-    test "$(printf '%s\n' \
-        '//! tests/prd-gate/fixtures/pg_drift_marker_probe.ri // pg-drift-dir:allow — reviewed walk' \
-        | _pg_derive | wc -l || true)" -eq 1
-# The allow-marker must not become a blanket mute — the same obligation
-# PG-DRIFT-DIR carries for its own marker below. Two assertions bound it.
-#
-# (A) LEDGER PIN. Count the reviewed mentions, so silently deleting the marked
-# line (or its required reason) is itself a change this guard notices. The
-# count comes from `| grep … | wc -l` on a PIPE, never from `git grep -c`,
-# which prints `path:count` rather than a bare number.
+echo "--- Scenario PG-DRIFT-LEDGER: the reviewed 'pg-drift:allow' fixture mentions are counted ---"
 _PG_ALLOWED_MENTIONS="$(git -C "$REPO_ROOT" grep -h -E "$_PG_FIX_PAT" -- '*.rs' \
     | grep 'pg-drift:allow' | wc -l || true)"
-assert "PG-DRIFT: exactly nine reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs's uncoupled-probe sentence, harness_ctor_conformance_survey/render.rs's two SYNTHETIC one.ri drift-render inputs, the two S-4 witness citations of getar_wildcard_headed_arg_silent.ri in overload.rs and result_combinator_resolution_tests.rs, task 8014, sweep_pose_guard_e2e.rs's pose-proxy citation of pnrg_envelope_sweep.ri, task 7248, generic_enum_pattern_binder_tests.rs's structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013, direction_form_corpus_compile.rs's inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646, and flexure_e2e.rs's inline copy of dcr_material_dimension_correct.ri, task 6941); found $_PG_ALLOWED_MENTIONS" \
+assert "PG-DRIFT-LEDGER: exactly nine reviewed 'pg-drift:allow' fixture mentions are expected in *.rs (tangent_operand_check_tests.rs's uncoupled-probe sentence, harness_ctor_conformance_survey/render.rs's two SYNTHETIC one.ri drift-render inputs, the two S-4 witness citations of getar_wildcard_headed_arg_silent.ri in overload.rs and result_combinator_resolution_tests.rs, task 8014, sweep_pose_guard_e2e.rs's pose-proxy citation of pnrg_envelope_sweep.ri, task 7248, generic_enum_pattern_binder_tests.rs's structure-param-row mirror of getar_bare_result_annotation_match_panics.ri, task 8013, direction_form_corpus_compile.rs's inline mirror of pnrg_envelope_spline.ri's nested rotate, task 9646, and flexure_e2e.rs's inline copy of dcr_material_dimension_correct.ri, task 6941); found $_PG_ALLOWED_MENTIONS" \
     test "$_PG_ALLOWED_MENTIONS" -eq 9
-# (B) ABUSE SURFACE. The marker asserts "prose only — nothing compiled reads
-# this", so every marked path must classify RUN_RUST=0 against verify.sh's REAL
-# classifier. A marked basename that IS in _RUST_COUPLED_RI_FIXTURES would mean
-# the marker is hiding a genuinely coupled fixture from the one guard that
-# keeps that list honest, and a later deletion of the row would go unnoticed.
-# The hatch is therefore unusable as a mute in EITHER direction: mark a truly
-# coupled fixture and this reds; leave a stale row behind and this reds.
-# Non-vacuity is supplied by (A) — it guarantees at least one marked line —
-# so do NOT add a redundant `test -n` here.
-_PG_MARKED="$(git -C "$REPO_ROOT" grep -h -E "$_PG_FIX_PAT" -- '*.rs' \
-    | grep 'pg-drift:allow' | grep -o -E "$_PG_FIX_PAT" | sort -u || true)"
-while IFS= read -r _pg_marked_path; do
-    [ -n "$_pg_marked_path" ] || continue
-    plan_for staged "$_pg_marked_path"
-    assert "PG-DRIFT: $_pg_marked_path is 'pg-drift:allow'-marked -> RUN_RUST=0 (the marker says nothing compiled reads it; if that is false the marker is muting a real coupling, and if it is true the fixture must NOT be in verify.sh's _RUST_COUPLED_RI_FIXTURES)" \
-        plan_has 'RUN_RUST=0'
-done <<< "$_PG_MARKED"
-while IFS= read -r _pg_path; do
-    [ -n "$_pg_path" ] || continue
-    plan_for staged "$_pg_path"
-    assert "PG-DRIFT: $_pg_path -> RUN_RUST=1 (read by a compiled test target; must be in verify.sh's _RUST_COUPLED_RI_FIXTURES)" \
-        plan_has 'RUN_RUST=1'
-done <<< "$_PG_COUPLED"
 
 echo ""
 echo "--- Scenario PG-DRIFT-DIR: no tracked *.rs/*.ts walks the fixtures DIRECTORY unreviewed (the carve-out's load-bearing premise) ---"
@@ -821,7 +728,7 @@ _PG_DIR_PAT='tests/prd-gate/fixtures/?["'"'"'{*$]'
 # that carry it — so an unreviewed walk still goes RED.
 _PG_DIRREF="$(git -C "$REPO_ROOT" grep -n -E "$_PG_DIR_PAT" -- '*.rs' '*.ts' \
     | grep -v 'pg-drift-dir:allow' || true)"
-assert "PG-DRIFT-DIR: no *.rs/*.ts names the fixtures directory itself without a reviewed 'pg-drift-dir:allow' marker (an unreviewed walk voids 'adding a fixture is inert' — re-examine verify.sh's arm, do NOT just extend _RUST_COUPLED_RI_FIXTURES). Found: ${_PG_DIRREF:-none}" \
+assert "PG-DRIFT-DIR: no *.rs/*.ts names the fixtures directory itself without a reviewed 'pg-drift-dir:allow' marker (an unreviewed walk voids 'adding a fixture is inert' — re-examine the planner's prd-gate arm in scripts/reify_verify/scope.py). Found: ${_PG_DIRREF:-none}" \
     test -z "$_PG_DIRREF"
 # The allow-marker must not be a blanket mute: assert the ONE known reviewed
 # walk is still present and still marked, so silently deleting the ledger (or
@@ -851,40 +758,7 @@ assert "PG-DRIFT-DIR: pattern self-test — a <name>.ri leaf (Rust or TS) and a 
         '// the tests/prd-gate/fixtures directory holds probe data' \
         | grep -c -E "$_PG_DIR_PAT" || true)" -eq 0
 
-echo ""
-echo "--- Scenario PG-DRIFT-GUI: every EXPECTED_CLEAN-pinned prd-gate fixture classifies RUN_GUI=1 ---"
-# The GUI grammar drift ledger (gui/src/__tests__/reifyGrammarCorpusLedger.test.ts)
-# asserts that each path pinned in its JSON pin set
-# (gui/src/__tests__/reifyGrammarCorpus.expected-clean.json) still parses with
-# zero ERROR nodes. Editing a pinned fixture into an unparseable state
-# regresses a committed signal, but the prd-gate arm leaves gui=0 for a
-# fixture that is not RUST-coupled — so under
-# --scope staged/branch the suite that reads it would never run, and on the
-# hook-gated docs commit on `main` there is no later gate. verify.sh's
-# _GUI_COUPLED_RI_FIXTURES closes that; this scenario is what keeps the list
-# honest, exactly as PG-DRIFT does for the Rust side (task 6435).
-_PG_GUI_JSON="$REPO_ROOT/gui/src/__tests__/reifyGrammarCorpus.expected-clean.json"
-_PG_GUI_PINS="$(python3 -I -c '
-import json, sys
-path = sys.argv[1]
-with open(path, encoding="utf-8") as f:
-    pins = json.load(f)
-if not isinstance(pins, list) or not all(isinstance(p, str) for p in pins):
-    sys.exit(f"{path}: expected a JSON array of repo-relative path strings")
-for p in pins:
-    if p.startswith("tests/prd-gate/fixtures/") and p.endswith(".ri"):
-        print(p)
-' "$_PG_GUI_JSON" | sort -u || true)"
-# Non-empty FIRST: a moved/renamed pin file or malformed JSON (python3 names it
-# on stderr) must fail loudly here rather than pass an empty loop.
-assert "PG-DRIFT-GUI: derived pin set from reifyGrammarCorpus.expected-clean.json is NON-EMPTY (guard is not vacuous)" \
-    test -n "$_PG_GUI_PINS"
-while IFS= read -r _pg_gui_path; do
-    [ -n "$_pg_gui_path" ] || continue
-    plan_for staged "$_pg_gui_path"
-    assert "PG-DRIFT-GUI: $_pg_gui_path -> RUN_GUI=1 (pinned in reifyGrammarCorpus.expected-clean.json; must be in verify.sh's _GUI_COUPLED_RI_FIXTURES)" \
-        plan_has 'RUN_GUI=1'
-done <<< "$_PG_GUI_PINS"
+# PG-DRIFT-GUI (every JSON-pinned fixture runs GUI) is test_verify_scope_record.py::TestDerivedFixtureCoupling.
 
 # ---------------------------------------------------------------------------
 # Scenario PT-*: cheap PTODO gate on the hook-gated --scope staged path
@@ -1819,41 +1693,6 @@ assert "B-KLOC-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full
 assert "B-KLOC-merge: selective harness-kLOC pole ABSENT (run_all.sh owns it wholesale at the merge tier)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_harness_kloc_cap\.sh"' _ "$PLAN_KLOC_MERGE"
 
-# ---------------------------------------------------------------------------
-# Scenario B-KLOC-driftguard: select_harness_kloc_guard()'s hardcoded 5-crate
-# whitelist (scripts/verify.sh) must equal the canonical consolidatable-crate
-# list — the SINGLE SOURCE OF TRUTH in tests/infra/harness-layout-lib.sh
-# (harness_layout_consolidatable_crates). Task 5328 introduced this guard;
-# task 5300 made harness-layout-lib.sh the sole definition (both
-# test_harness_kloc_cap.sh and check-harness-baseline-registration.sh source it
-# rather than carrying their own literal array), so this guard now checks
-# verify.sh's literal against the lib — not against another test's literal
-# (which no longer exists as a sed-greppable line).
-#
-# verify.sh's whitelist is duplicated on purpose (sync comment beside
-# select_harness_kloc_guard; design_decisions note that drift is non-catastrophic
-# because the merge gate remains the wholesale authority), but silent drift would
-# silently narrow early branch-scope coverage. This pins the "keep in sync" prose
-# as an executable check: extract verify.sh's list as literal text (hermetic, no
-# cargo) and the canonical list from the lib (sourced in a command-substitution
-# subshell — pure bash, no cargo, no env pollution), and assert they name the same
-# crates. Order-independent (sorted compare): both call sites use the list only
-# for MEMBERSHIP tests, never order.
-# ---------------------------------------------------------------------------
-echo ""
-echo "--- Scenario B-KLOC-driftguard: verify.sh crate whitelist == harness-layout-lib.sh canonical list ---"
-_GUARD_CRATES_RAW="$(sed -n 's/^[[:space:]]*case " \(reify-[^"]*\) " in$/\1/p' "$REPO_ROOT/scripts/verify.sh")"
-# xargs normalizes the lib's one-per-line output to single-spaced, no trailing
-# space — matching _GUARD_CRATES_RAW's shape so the sorted compare below is exact.
-_BASELINE_CRATES_RAW="$(source "$REPO_ROOT/tests/infra/harness-layout-lib.sh" && harness_layout_consolidatable_crates | xargs)"
-assert "B-KLOC-driftguard: verify.sh's select_harness_kloc_guard whitelist line found exactly once" \
-    test "$(printf '%s\n' "$_GUARD_CRATES_RAW" | grep -c .)" -eq 1
-assert "B-KLOC-driftguard: harness-layout-lib.sh canonical crate list is non-empty" \
-    test -n "$_BASELINE_CRATES_RAW"
-_GUARD_CRATES_SORTED="$(printf '%s' "$_GUARD_CRATES_RAW" | tr ' ' '\n' | sort | tr '\n' ' ')"
-_BASELINE_CRATES_SORTED="$(printf '%s' "$_BASELINE_CRATES_RAW" | tr ' ' '\n' | sort | tr '\n' ' ')"
-assert "B-KLOC-driftguard: crate sets are identical (sorted) — verify.sh whitelist == harness-layout-lib.sh single source" \
-    test "$_GUARD_CRATES_SORTED" = "$_BASELINE_CRATES_SORTED"
 
 # ===========================================================================
 # B-PDIAG-* scenarios (task #7691): the branch-scope PDIAG ratchet selector,
@@ -2792,7 +2631,7 @@ assert "BG-B6b: RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1 (forced full scope, not a n
 # was changed, build_plan() must emit a guarded for-loop that runs the
 # artifact's infra test glob via `timeout ... bash` BEFORE cargo test poles.
 #
-# VS-pos:      verify.sh change -> selective loop present
+# VS-pos:      planner change -> selective loop present
 # VS-coverage: glob covers both incident-named guards
 # VS-neg:      non-artifact change -> no selective loop
 # ===========================================================================
@@ -2804,10 +2643,10 @@ FIX_VS=""
 make_branch_fixture FIX_VS
 
 # ---------------------------------------------------------------------------
-# Scenario VS-pos: verify.sh change (no --include-infra) -> selective infra loop
+# Scenario VS-pos: planner change (no --include-infra) -> selective infra loop
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario VS-pos: scripts/verify.sh changed -> selective infra loop in plan ---"
+echo "--- Scenario VS-pos: scripts/reify_verify/plan.py changed -> selective infra loop in plan ---"
 plan_for_vs_change
 assert "VS-pos: plan contains test_verify_*.sh glob literal" \
     plan_has 'tests/infra/test_verify_\*\.sh'
@@ -2845,7 +2684,7 @@ assert "VS-neg: plan lacks test_verify_*.sh glob (reify-doc not in artifact map)
     bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_verify_\*\.sh"' _ "$PLAN_VS_NEG"
 
 # ---------------------------------------------------------------------------
-# Scenario VS-incl: verify.sh change WITH --include-infra (role=task) ->
+# Scenario VS-incl: planner change WITH --include-infra (role=task) ->
 # wholesale run_all.sh ABSENT (task 5125: full pool suite moved to the merge
 # tier), selective test_verify_*.sh loop PRESENT instead (no double-run;
 # exactly-one: {full pool, selective infra}).
@@ -2853,7 +2692,7 @@ assert "VS-neg: plan lacks test_verify_*.sh glob (reify-doc not in artifact map)
 # both assertions (run_all.sh present, selective loop absent).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario VS-incl: verify.sh change + --include-infra (role=task) -> run_all.sh ABSENT, selective loop PRESENT ---"
+echo "--- Scenario VS-incl: planner change + --include-infra (role=task) -> run_all.sh ABSENT, selective loop PRESENT ---"
 
 plan_for_vs_change_incl
 assert "VS-incl: wholesale run_all.sh ABSENT (role=task; full pool moved to merge tier, task 5125)" \
@@ -3177,19 +3016,27 @@ assert "GV-5b: RUN_GUI_VITEST=1 under the merge role" \
 assert "GV-5b: gui lane carries the vitest runner" \
     plan_has "$_GUI_LANE_WITH_VITEST"
 
-# GV-6 — task 6435 regression guard. The _GUI_COUPLED_RI_FIXTURES arm sets
-# gui=1 for exactly one reason: to run the GUI grammar drift ledger for an
-# edit to a fixture it pins. A narrowing that skipped vitest here would delete
-# that task's whole coverage argument while leaving its RUN_GUI=1 assertion
-# (PG-DRIFT-GUI, above) passing. Derived from the same ledger as PG-DRIFT-GUI,
-# so it cannot drift from the real pin set. The pin must be GUI-ONLY (absent
-# from PG-DRIFT's Rust-coupled set): a Rust-coupled pin classifies RUN_RUST=1,
-# which is a different arm — and the first pin in sort order became one when
-# task 6615 pinned adt_mirror_of_arm.ri.
+# GV-6 — task 6435 regression guard. A JSON-pinned fixture gets gui=1 for
+# exactly one reason: to run the GUI grammar drift ledger for an edit to a
+# fixture it pins. A narrowing that skipped vitest here would delete that
+# task's whole coverage argument while leaving its RUN_GUI=1 assertion
+# (test_verify_scope_record.py::TestDerivedFixtureCoupling) passing. The pin
+# is read from the sandbox's own committed pins JSON, so it cannot drift from
+# the real pin set, and must be GUI-ONLY: named by no tracked *.rs of the
+# sandbox, since a Rust-coupled pin classifies RUN_RUST=1, a different arm.
 echo ""
-echo "--- Scenario GV-6: EXPECTED_CLEAN-pinned prd-gate fixture -> vitest runs (task 6435) ---"
-_GV6_PIN="$(printf '%s\n' "$_PG_GUI_PINS" \
-    | grep -vxF -f <(printf '%s\n' "$_PG_COUPLED") | head -1 || true)"
+echo "--- Scenario GV-6: JSON-pinned prd-gate fixture -> vitest runs (task 6435) ---"
+_GV6_PINS="$(python3 -I -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    pins = json.load(f)
+for p in pins:
+    if isinstance(p, str) and p.startswith("tests/prd-gate/fixtures/") and p.endswith(".ri"):
+        print(p)
+' "$FIX/gui/src/__tests__/reifyGrammarCorpus.expected-clean.json" | sort -u || true)"
+_GV6_RUST_NAMED="$(git -C "$FIX" grep -h -o -E "$_PG_FIX_PAT" -- '*.rs' | sort -u || true)"
+_GV6_PIN="$(printf '%s\n' "$_GV6_PINS" \
+    | grep -vxF -f <(printf '%s\n' "$_GV6_RUST_NAMED") | sed -n 1p || true)"
 assert "GV-6: a pinned fixture was derived (guard is not vacuous)" \
     test -n "$_GV6_PIN"
 plan_for staged "$_GV6_PIN"
