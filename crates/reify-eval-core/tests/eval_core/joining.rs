@@ -703,11 +703,12 @@ fn a_box_then_a_shape_of(other: i64) -> Vec<(InputKey, Input)> {
 /// p's run then asks for o where R2's lookup joined it, which releases
 /// that lookup to follow the request itself, on S2: o there is another
 /// node than the o p's run reads on S1, the edit having changed its input.
-/// p's run is then work for a snapshot nobody wants any more, which no
-/// live request waits on, and it is dropped with that snapshot's index
-/// (contract 10).
+/// p's run has then lost its last waiter, and it is dropped at its
+/// request, as its joined lookup leaves it (contract 10), before o on S1
+/// starts; the next prune releases S1's index.
 #[test]
-fn a_run_on_a_snapshot_the_host_let_go_of_that_its_joined_lookup_has_left_is_dropped_with_it() {
+fn a_run_on_a_snapshot_the_host_let_go_of_is_dropped_at_the_request_its_joined_lookup_leaves_it_at()
+{
     let watch = Watch::default();
     let (mut core, keeper) = toy::gated(with_box_then_read(), &watch);
     let p = toy::below("R", &["p"]);
@@ -737,10 +738,131 @@ fn a_run_on_a_snapshot_the_host_let_go_of_that_its_joined_lookup_has_left_is_dro
     assert_eq!(fresh, [8 + 64]);
     let told = toy::answer_at(&events, &later, &p).downcast::<i64>();
     assert_eq!(told, final_int(fresh[0]));
+    let dropped_at_its_request = "p's run on S1 lost its last waiter as R2's lookup was \
+                                  released at its request, and was dropped there (contract \
+                                  10), so o on S1 never starts";
+    assert_eq!(core.counters().sections(), 3, "{dropped_at_its_request}");
+    assert_eq!(
+        core.counters().body_runs(toy::Shape::ID),
+        1,
+        "{dropped_at_its_request}"
+    );
     core.end(later);
     core.drain();
     drop(second);
     drop(events);
     drop(core);
     assert_eq!(watch.live_boxes(), 0);
+}
+
+/// Root scope R: p and q are each a `BoxThenRead` of the input side = 2,
+/// p then of o1 and q then of the sibling `then_q`; o1 and o2 are toy
+/// shapes of the inputs other1 = 3 and other2 = 4.
+fn two_boxes_then_a_shape(then_q: &str) -> Vec<(InputKey, Input)> {
+    let box_then = |then: &str| {
+        Declaration::new(BoxThenRead::ID)
+            .bind("side", toy::input("side"))
+            .bind("then", toy::sibling(&[then]))
+    };
+    let mut inputs = vec![
+        toy::named("side", 2_i64),
+        toy::named("other1", 3_i64),
+        toy::named("other2", 4_i64),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("p", box_then("o1")),
+            ("q", box_then(then_q)),
+            ("o1", toy::shape("other1")),
+            ("o2", toy::shape("other2")),
+        ]),
+    ));
+    inputs
+}
+
+/// What R2 was told at R/q, and what it cost.
+struct LeftAtRequest {
+    told: Answer<i64>,
+    sections: u64,
+    shape_runs: u64,
+    box_then_read_runs: u64,
+}
+
+/// On one snapshot of `model`, held throughout, R1 demands R/p, whose box
+/// is held in its section; R2 then demands R/q, whose lookup joins p's
+/// run. R1 ends before p's run makes its request at the key where q's
+/// lookup joined it, which releases that lookup.
+fn joined_then_left_at_the_request(model: Vec<(InputKey, Input)>) -> LeftAtRequest {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(with_box_then_read(), &watch);
+    let (p, q) = (toy::below("R", &["p"]), toy::below("R", &["q"]));
+    let snapshot = core.snapshot(model);
+    let earlier = core.evaluate(&snapshot, toy::demand([&p]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "p's box");
+    keeper.entered();
+    let later = core.evaluate(&snapshot, toy::demand([&q]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    assert_eq!(core.counters().sections(), 1, "q's lookup joins p's run");
+
+    core.end(earlier);
+    keeper.open();
+    core.wait();
+    drop(keeper);
+    core.drain();
+
+    let events = core.take_events();
+    let counters = core.counters();
+    let left = LeftAtRequest {
+        told: toy::answer_at(&events, &later, &q).downcast::<i64>(),
+        sections: counters.sections(),
+        shape_runs: counters.body_runs(toy::Shape::ID),
+        box_then_read_runs: counters.body_runs(BoxThenRead::ID),
+    };
+    core.end(later);
+    core.drain();
+    drop(snapshot);
+    drop(events);
+    drop(core);
+    assert_eq!(watch.live_boxes(), 0);
+    left
+}
+
+/// The i64 a fresh core gives at R/q on a snapshot of `model`.
+fn fresh_q(model: Vec<(InputKey, Input)>) -> i64 {
+    let q = toy::below("R", &["q"]);
+    let (fresh, _) = toy::fresh_on_kernel(with_box_then_read(), model, &[q]);
+    fresh[0]
+}
+
+#[test]
+fn a_run_whose_last_joiner_leaves_at_its_request_is_dropped_there() {
+    let fresh = fresh_q(two_boxes_then_a_shape("o2"));
+    assert_eq!(fresh, 8 + 64);
+    let left = joined_then_left_at_the_request(two_boxes_then_a_shape("o2"));
+    assert_eq!(left.told, final_int(fresh));
+    let dropped_there = "p's run lost its last waiter as q's lookup was released at its \
+                         request, and a body whose last waiter goes while it runs is \
+                         dropped (contract 10)";
+    assert_eq!(
+        left.sections, 3,
+        "p's box, q's own and o2's: {dropped_there}"
+    );
+    assert_eq!(left.shape_runs, 1, "o1 never starts: {dropped_there}");
+}
+
+#[test]
+fn an_identical_joiner_left_at_the_request_of_a_run_nothing_else_awaits_runs_its_own_body() {
+    let fresh = fresh_q(two_boxes_then_a_shape("o1"));
+    assert_eq!(fresh, 8 + 27);
+    let left = joined_then_left_at_the_request(two_boxes_then_a_shape("o1"));
+    assert_eq!(left.told, final_int(fresh));
+    let dropped_there = "p's run lost its last waiter when q's lookup, joined to it, was \
+                         released at its request, and was dropped there (contract 10), so \
+                         q runs its own body";
+    assert_eq!(left.box_then_read_runs, 2, "{dropped_there}");
+    assert_eq!(
+        left.sections, 3,
+        "p's box, o1's and q's own: {dropped_there}"
+    );
 }
