@@ -617,7 +617,6 @@ crates/reify-test-support/src/compile.rs :: reify-expr/src/lib.rs:1625
 crates/reify-test-support/src/compile.rs :: traits_phase.rs:194
 crates/reify-test-support/src/ctor_conformance_debt.rs :: trajectory/printer_print_envelope.ri:154
 crates/reify-test-support/src/fixtures.rs :: crates/reify-compiler/tests/port_compile_tests.rs:101
-crates/reify-test-support/src/kernel_assertions.rs :: mocks.rs:830
 crates/reify-test-support/src/rust_fixture_scan.rs :: crates/reify-builtins/tests/common/seed_name_scan.rs:112
 crates/reify-test-support/src/rust_fixture_scan.rs :: crates/reify-builtins/tests/common/seed_name_scan.rs:137
 crates/reify-test-support/src/rust_fixture_scan.rs :: crates/reify-compiler/tests/harness_diagnostics_robustness/ambient_default_injection_tests.rs:136
