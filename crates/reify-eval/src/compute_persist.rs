@@ -625,6 +625,80 @@ mod tests {
         );
     }
 
+    /// `max_von_mises` of a real `solver::elastic_static` dispatch of `inputs`
+    /// under `cache_key`, into its own fresh output cell `member` / node `index`.
+    fn dispatch_elastic_static_max_von_mises(
+        engine: &mut Engine,
+        member: &str,
+        index: u32,
+        inputs: &[Value],
+        cache_key: ContentHash,
+    ) -> f64 {
+        let cell = ValueCellId::new("T", member);
+        engine.cache_store_mut().put(
+            NodeId::Value(cell.clone()),
+            NodeCache::new(
+                CachedResult::Value(Value::Undef, DeterminacyState::Determined),
+                Freshness::Final,
+                DependencyTrace::default(),
+                VersionId(1),
+            ),
+        );
+        let (value, _, _) = engine
+            .run_compute_dispatch(
+                &ComputeNodeId::new("T", index),
+                std::slice::from_ref(&cell),
+                "solver::elastic_static",
+                inputs,
+                &[],
+                &Value::Undef,
+                &CancellationHandle::new(),
+                VersionId(2),
+                cache_key,
+            )
+            .expect("elastic_static dispatch must succeed");
+        match &value {
+            Value::StructureInstance(data) => match data.fields.get(&"max_von_mises".to_string()) {
+                Some(Value::Scalar { si_value, .. }) => *si_value,
+                other => panic!("max_von_mises must be a Scalar, got: {other:?}"),
+            },
+            other => panic!("result must be a StructureInstance, got: {other:?}"),
+        }
+    }
+
+    /// The `ContentHash(0)` placeholder never names a persistent entry: two
+    /// dispatches of different inputs under it are both solved fresh.
+    #[test]
+    fn the_zero_cache_key_is_never_persisted_or_served() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+        let zero = ContentHash(0);
+
+        let inputs = cantilever_inputs();
+        let first = dispatch_elastic_static_max_von_mises(&mut engine, "zero_a", 0, &inputs, zero);
+        let bin_path = entry_bin_path(tmp.path(), ENGINE_VERSION_HASH, &format!("{zero}"));
+        assert!(
+            !bin_path.exists(),
+            "the zero key must not name a .bin: {bin_path:?}"
+        );
+
+        let mut doubled = cantilever_inputs();
+        doubled[4] = make_point_loads(2000.0);
+        let second =
+            dispatch_elastic_static_max_von_mises(&mut engine, "zero_b", 1, &doubled, zero);
+        assert_eq!(engine.persistent_hit_count(), 0);
+        assert_ne!(
+            first, second,
+            "a doubled load under the zero key must be solved, not served the first result"
+        );
+    }
+
     /// (2) Non-persistable target: a `test::identity_cp5b` dispatch with a
     /// configured cache dir must write NO `.bin` (allowlist gating).
     ///
