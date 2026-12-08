@@ -519,9 +519,9 @@ class TestDerivedFixtureCoupling(InClone):
     def test_staged_reads_pins_from_the_index(self):
         self.commit_pin(self.PINNED)
         (self.clone.root / GUI_PINS).write_text("[]\n", encoding="utf-8")
-        scope, py = self.staged_alone_on_top(fixture(self.PINNED))
+        scope, shim = self.staged_alone_on_top(fixture(self.PINNED))
         self.assertEqual(flags(scope), (0, 1, 0), "an unstaged unpin does not uncouple")
-        self.assertEqual(py.stderr, "")
+        self.assertEqual(shim.stderr, "")
 
     def commit_pin(self, name):
         pins_path = self.clone.root / GUI_PINS
@@ -531,10 +531,10 @@ class TestDerivedFixtureCoupling(InClone):
         self.clone.commit("scope-record probe: pin a fixture")
 
     def staged_alone_on_top(self, path):
-        """Stage `path` over whatever the test committed (no reset)."""
+        """(the scope record, the shim's outcome) with `path` staged over whatever the test committed (no reset)."""
         self.clone.stage(path)
-        py = self.clone.shim(STAGED_SCOPE, base_env())
-        return scope_record(py)["scope"], py
+        shim = self.clone.shim(STAGED_SCOPE, base_env())
+        return scope_record(shim)["scope"], shim
 
     def test_a_renamed_rust_fixture_still_runs_rust(self):
         source = fixture(self.rust_on_disk[0])
@@ -556,9 +556,9 @@ class TestDerivedFixtureCoupling(InClone):
         )
         self.clone.stage(fixture(self.UNREFERENCED))
         with tempfile.TemporaryDirectory() as scratch:
-            py = self.clone.shim(STAGED_SCOPE, grep.env(Path(scratch)))
-        self.assertEqual(flags(scope_record(py)["scope"]), (1, 1, 1))
-        self.assertIn(warning, py.stderr.splitlines())
+            shim = self.clone.shim(STAGED_SCOPE, grep.env(Path(scratch)))
+        self.assertEqual(flags(scope_record(shim)["scope"]), (1, 1, 1))
+        self.assertIn(warning, shim.stderr.splitlines())
 
     def test_a_failing_staged_pins_read_fails_wide(self):
         read = FailingGit("pins read", "cat-file blob")
@@ -568,9 +568,9 @@ class TestDerivedFixtureCoupling(InClone):
         )
         self.clone.stage(fixture(self.UNREFERENCED))
         with tempfile.TemporaryDirectory() as scratch:
-            py = self.clone.shim(STAGED_SCOPE, read.env(Path(scratch)))
-        self.assertEqual(scope_record(py)["scope"]["run_gui"], 1, "an unreadable pins blob fails wide")
-        self.assertIn(warning, py.stderr.splitlines())
+            shim = self.clone.shim(STAGED_SCOPE, read.env(Path(scratch)))
+        self.assertEqual(scope_record(shim)["scope"]["run_gui"], 1, "an unreadable pins blob fails wide")
+        self.assertIn(warning, shim.stderr.splitlines())
 
     def test_the_derivation_is_lazy_and_fails_wide(self):
         (self.clone.root / GUI_PINS).write_text("{ not json\n", encoding="utf-8")
@@ -580,9 +580,9 @@ class TestDerivedFixtureCoupling(InClone):
         self.assertEqual(flags(docs_scope), (0, 0, 0))
         self.assertNotIn(GUI_PINS, docs.stderr, "the derivation ran for a non-fixture change")
         self.clone.git("reset", "-q", "--", DOCS_PATH)
-        scope, py = self.staged_alone_on_top(fixture(self.UNREFERENCED))
+        scope, shim = self.staged_alone_on_top(fixture(self.UNREFERENCED))
         self.assertEqual(scope["run_gui"], 1, "an unreadable pins file fails wide")
-        self.assertEqual(len([line for line in py.stderr.splitlines() if GUI_PINS in line]), 1, py.stderr)
+        self.assertEqual(len([line for line in shim.stderr.splitlines() if GUI_PINS in line]), 1, shim.stderr)
 
 
 class TestBashCallFailureEndsTheQuery(InClone):
