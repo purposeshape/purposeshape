@@ -220,6 +220,9 @@ enum Tried {
 pub struct Trial {
     reference: Reference,
     demand: Vec<ModelPath>,
+    /// The place each constraint the opener read named, in order; none for
+    /// a ref settled without a node.
+    read_places: Vec<Option<ModelPath>>,
     deferrals: Vec<Deferral>,
     /// How many paths the reference the opener runs in resolved answering
     /// the paths the trial deferred.
@@ -244,6 +247,23 @@ impl Trial {
     /// what the trial was demanded.
     pub fn demand(&self) -> &[ModelPath] {
         &self.demand
+    }
+
+    /// The place each constraint the opener read through the view named,
+    /// in order: none for a ref settled without a node (nothing, an input
+    /// or a constant).
+    pub fn read_places(&self) -> &[Option<ModelPath>] {
+        &self.read_places
+    }
+
+    /// Each place the trial's own view substitutes, not those of a trial
+    /// it is inside, with the outcome supposed there, in place order.
+    pub fn supposing(&self) -> impl Iterator<Item = (&ModelPath, &Expect)> {
+        self.reference
+            .suppositions
+            .last()
+            .into_iter()
+            .flat_map(|supposition| supposition.supposed.iter())
     }
 
     /// The places the trial's own view substitutes, not those of a trial it
@@ -586,6 +606,16 @@ impl Reference {
             .iter()
             .filter(|(_, answer)| answer.is_ok())
             .map(|(path, _)| path)
+    }
+
+    /// The declaration memoised for the node at `path`, worked out by
+    /// nothing: none where answering never resolved the path, or resolved
+    /// it to an outcome without a node.
+    pub fn declared(&self, path: &ModelPath) -> Option<&Decl> {
+        match self.declared.get(path)? {
+            (Declared::Node(decl), _) => Some(decl),
+            (Declared::Settled(_), _) => None,
+        }
     }
 
     /// Whether a node is declared at `path` here, as far as answering found.
@@ -1199,6 +1229,7 @@ impl Reference {
         Ok(Ok(Trial {
             reference: Reference::supposing(Rc::clone(&self.inputs), suppositions),
             demand: Vec::new(),
+            read_places: Vec::new(),
             deferrals: Vec::new(),
             resolved_deferring: 0,
         }))
@@ -1272,9 +1303,13 @@ impl Reference {
         index: u64,
     ) -> Result<(Option<ModelPath>, Expect), Halt> {
         Ok(match self.target(at, decl, &bare(&constraint(index)))? {
-            Target::Settled(outcome) => (None, outcome),
+            Target::Settled(outcome) => {
+                trial.read_places.push(None);
+                (None, outcome)
+            }
             Target::Path(path) => {
                 trial.demand.push(path.clone());
+                trial.read_places.push(Some(path.clone()));
                 let outcome = self.read_in(at, trial, &path)?.expected.outcome.clone();
                 (Some(path), outcome)
             }
