@@ -3,7 +3,10 @@
 //! the first that does not hold. A false guard makes the member absent, an
 //! undefined one leaves its presence undetermined of the guard's class, and
 //! a failed one blocks it (D13 item 17). Reading one guard per request
-//! keeps an inner guard unread under a false outer one.
+//! keeps an inner guard unread under a false outer one. That reading,
+//! [`read_list`], is the one every reader of guards follows: a member for
+//! its own presence, and the `constrained` node for whether a constraint
+//! that can read its subject is present.
 //!
 //! A member's guards are bound as the steps of their cells, of the instance
 //! that declares the member: a guard written in the definition's text at
@@ -125,7 +128,10 @@ pub(crate) async fn hold<T: Value>(cx: &Cx, kind: KindId) -> Result<(), Produced
     let Some(guards) = core_seam::optional::<Vec<Step>, T>(cx, &Ref::binding(GUARDS)).await? else {
         return Ok(());
     };
-    present(kind, read_list(cx, below(&Ref::binding(DECLARER), &guards)).await)
+    present(
+        kind,
+        read_list(cx, below(&Ref::binding(DECLARER), &guards)).await,
+    )
 }
 
 /// Whether the member whose kind is `kind` is present under the one guard,

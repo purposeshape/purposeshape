@@ -43,6 +43,7 @@ use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
 use crate::cell::CellKind;
 use crate::collection::CollectionKind;
+use crate::constrained::ConstrainedKind;
 use crate::constraint::ConstraintKind;
 use crate::definition_table::DefinitionTableKind;
 use crate::failure::InstanceFailure;
@@ -94,6 +95,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<AsValueKind>)
         .and_then(Registered::kind::<CellKind>)
         .and_then(Registered::kind::<CollectionKind>)
+        .and_then(Registered::kind::<ConstrainedKind>)
         .and_then(Registered::kind::<ConstraintKind>)
         .and_then(Registered::kind::<DefinitionTableKind>)
         .and_then(Registered::kind::<ForallBlockKind>)

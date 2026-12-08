@@ -9,7 +9,7 @@ use std::path::Path;
 use reify_core::PathKey;
 use reify_eval_source::{
     ArgumentRead, Definition, MemberTable, Names, Readable, SourceOutput, UnlistedUnknown,
-    WrittenReads,
+    WrittenReads, written_with_braces,
 };
 
 use crate::common::{accepted, entry_definition};
@@ -334,6 +334,25 @@ fn each_instance_a_table_writes_records_what_its_arguments_and_braces_constraint
 
     let braces_reads = braces(a, "b").reads();
     assert!(braces_reads.written.is_empty() && braces_reads.making.is_empty());
+}
+
+/// Each instance a table writes is paired with the braces it is written
+/// with, where it is, in the order of the table's `written`.
+#[test]
+fn each_written_instance_is_paired_with_the_braces_it_is_written_with() {
+    let output = clean(
+        "structure def P { param x : Length = 1mm }\n\
+         structure def A {\n    param t : Length = 1mm\n    sub a = P(x: t)\n    \
+         sub b : P { constraint x >= 1mm }\n    sub ks : Keyed<P> {\n        \
+         \"k\" => { x = self.t }\n    }\n}\n",
+    );
+    let a = definition(&output, "A");
+    let paired: Vec<(&str, bool)> = written_with_braces(&a.members)
+        .into_iter()
+        .map(|(written, braces)| (written.sub.as_str(), braces.is_some()))
+        .collect();
+    assert_eq!(paired, [("a", false), ("b", true), ("ks", true)]);
+    assert!(written_with_braces(braces(a, "b")).is_empty());
 }
 
 /// What the units of a table's own text that may make instances read, a

@@ -81,7 +81,11 @@ impl Recorded {
 pub fn written_with_braces(table: &MemberTable) -> Vec<(&WrittenReads, Option<&MemberTable>)> {
     let mut braces = Vec::new();
     walk(table, &mut Vec::new(), &mut |member, _| {
-        braces.extend(written_instances(member).into_iter().map(|written| written.braces));
+        braces.extend(
+            written_instances(member)
+                .into_iter()
+                .map(|written| written.braces),
+        );
     });
     let written = &table.reads().written;
     assert!(
