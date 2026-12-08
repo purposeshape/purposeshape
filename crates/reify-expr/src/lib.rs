@@ -22,6 +22,7 @@ pub mod interp;
 pub mod kleene;
 mod making;
 mod non_differentiable;
+mod opening;
 mod option_recovery;
 mod reader;
 mod realized;
