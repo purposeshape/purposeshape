@@ -64,6 +64,29 @@ mod self_tests;
 /// ```
 #[macro_export]
 macro_rules! assert_kernel_contract {
+    (core; $factory:expr, fixture = none, probe = $probe:expr $(,)?) => {
+        $crate::__kernel_contract_core_suite!(
+            factory = $factory,
+            fixture = (none),
+            probe = $probe,
+            send_sync_and_box_upcast = kernel_contract_core_send_sync_and_box_upcast,
+            dangling_handle_is_err = kernel_contract_core_dangling_handle_is_err,
+            query_many_length_invariant = kernel_contract_core_query_many_length_invariant,
+            extract_determinism = kernel_contract_core_extract_determinism,
+        );
+    };
+    (core; $factory:expr, fixture = $fixture:expr, probe = $probe:expr $(,)?) => {
+        $crate::__kernel_contract_core_suite!(
+            factory = $factory,
+            fixture = ($fixture),
+            probe = $probe,
+            send_sync_and_box_upcast = kernel_contract_core_send_sync_and_box_upcast,
+            dangling_handle_is_err = kernel_contract_core_dangling_handle_is_err,
+            fixture_answers_probe = kernel_contract_core_fixture_answers_probe,
+            query_many_length_invariant = kernel_contract_core_query_many_length_invariant,
+            extract_determinism = kernel_contract_core_extract_determinism,
+        );
+    };
     (real; $factory:expr, valid_op = $op:expr $(,)?) => {
         $crate::__kernel_contract_send_sync_and_box_upcast_test!(
             kernel_contract_real_send_sync_and_box_upcast,
@@ -76,7 +99,7 @@ macro_rules! assert_kernel_contract {
             let mut kernel = ($factory)();
             $crate::kernel_assertions::modes::assert_dangling_reference_taxonomy(
                 &mut kernel,
-                ::reify_ir::GeometryHandleId(u64::MAX),
+                $crate::kernel_assertions::core::DANGLING_HANDLE,
             );
         }
 
@@ -103,7 +126,10 @@ macro_rules! assert_kernel_contract {
             let mut kernel = ($factory)();
             let handle = ::reify_ir::GeometryKernel::execute(&mut kernel, &($op))
                 .expect("valid_op must execute Ok to produce a probe handle");
-            $crate::kernel_assertions::core::assert_query_many_length_invariant(&kernel, handle.id);
+            $crate::kernel_assertions::core::assert_query_many_length_invariant(
+                &kernel,
+                &::reify_ir::GeometryQuery::Volume(handle.id),
+            );
         }
 
         /// See [`$crate::kernel_assertions::core::assert_extract_determinism`].

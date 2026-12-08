@@ -5,25 +5,61 @@
 // (`assert_kernel_contract!`'s generators) use
 // fully-qualified `::reify_ir::` paths instead, since macro-generated code
 // expands in the caller's scope.
-use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError};
+use reify_ir::{
+    ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, QueryError,
+};
+
+/// The one never-minted handle id every contract check passes as a
+/// dangling handle, and the subject of a `fixture = none` core suite's
+/// probe and extract checks.
+pub const DANGLING_HANDLE: GeometryHandleId = GeometryHandleId(u64::MAX);
+
+/// Run `fixture` on `kernel` and return the id of the handle it minted.
+///
+/// Panics if the fixture fails: every fixture-driven core check needs a
+/// live handle, so a failing fixture is reported here rather than as a
+/// confusing failure of whichever check ran first.
+pub fn mint_fixture_handle<K: GeometryKernel + ?Sized>(
+    kernel: &mut K,
+    fixture: impl FnOnce(&mut K) -> Result<GeometryHandle, GeometryError>,
+) -> GeometryHandleId {
+    match fixture(kernel) {
+        Ok(handle) => handle.id,
+        Err(e) => panic!("fixture must mint a live handle on a fresh kernel, got Err({e:?})"),
+    }
+}
+
+/// Assert that `probe`, a query on a fixture-minted handle, answers `Ok`.
+///
+/// [`assert_query_many_length_invariant`] tolerates a batch `Err` when the
+/// probe itself errs, so a probe the kernel does not answer would leave
+/// that check vacuous. This makes "the kernel answers the probe" a checked
+/// precondition of a fixture-driven suite.
+pub fn assert_fixture_answers_probe<K: GeometryKernel + ?Sized>(kernel: &K, probe: &GeometryQuery) {
+    if let Err(e) = kernel.query(probe) {
+        panic!("probe query {probe:?} must answer Ok on the fixture handle, got Err({e:?})");
+    }
+}
 
 /// Assert the `query_many` length invariant documented on
 /// [`::reify_ir::GeometryKernel::query_many`]: the output length must
 /// track the input length, and a single-element batch must agree with
 /// the equivalent [`GeometryKernel::query`] call.
 ///
+/// `probe` is the caller's probe query: one the kernel answers, built on a
+/// fixture-minted handle, or one built on [`DANGLING_HANDLE`] for a kernel
+/// with no fixture.
+///
 /// Panics with a descriptive message if any of the following fail:
 /// - `query_many(&[])` returns `Ok(v)` with `v.is_empty()`.
-/// - `query_many` on a homogeneous 2-element `Volume` batch, when `probe`
-///   is a handle the per-element `Volume` query succeeds on, returns
-///   `Ok(v)` with `v.len() == 2` — a conforming kernel's `query_many`
-///   must not error on a batch it would accept element-by-element. The
-///   batch intentionally repeats a single query kind (`Volume`) instead
-///   of mixing in `SurfaceArea`, so this is exercised for any kernel that
-///   supports at least one query kind, independent of whether it has
-///   wired up `SurfaceArea`. `Err(_)` is only tolerated when `probe` is
-///   itself invalid (e.g. a dangling probe on an all-error kernel, where
-///   every query errors).
+/// - `query_many` on a 2-element batch repeating `probe`, when `probe`
+///   itself answers `Ok`, returns `Ok(v)` with `v.len() == 2` — a
+///   conforming kernel's `query_many` must not error on a batch it would
+///   accept element-by-element. The batch repeats the one probe query, so
+///   the check needs only the query kind the kernel answers. `Err(_)` is
+///   only tolerated when `probe` itself errs (e.g. a dangling probe on an
+///   all-error kernel, where every query errors).
 /// - `query_many` on a 1-element input is `Debug`-equal to the
 ///   corresponding single `query` call (both `Err` with the same debug
 ///   representation, or both `Ok` with the same single value). Debug
@@ -34,7 +70,7 @@ use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, Geome
 ///   content-complete.
 pub fn assert_query_many_length_invariant<K: GeometryKernel + ?Sized>(
     kernel: &K,
-    probe: GeometryHandleId,
+    probe: &GeometryQuery,
 ) {
     match kernel.query_many(&[]) {
         Ok(v) if v.is_empty() => {}
@@ -44,25 +80,20 @@ pub fn assert_query_many_length_invariant<K: GeometryKernel + ?Sized>(
         ),
     }
 
-    // Determine whether `probe` is a handle this kernel considers valid
-    // by observing the per-element `query` outcome for the query kind
-    // used in the batch below. `volume_result` is also reused for the
+    // Determine whether this kernel answers `probe` by observing its
+    // per-element `query` outcome. `probe_result` is also reused for the
     // single-vs-many agreement check further down, rather than issuing a
     // second, redundant `query` call for the same input.
-    let volume_result = kernel.query(&GeometryQuery::Volume(probe));
-    let probe_queries_succeed = volume_result.is_ok();
+    let probe_result = kernel.query(probe);
+    let probe_queries_succeed = probe_result.is_ok();
 
-    // Homogeneous batch (both elements the same query kind) so the length
-    // invariant is exercised for any kernel that supports at least
-    // `Volume`, independent of `SurfaceArea` support — the invariant
-    // itself has no dependency on batch heterogeneity.
-    let two = [GeometryQuery::Volume(probe), GeometryQuery::Volume(probe)];
+    let two = [probe.clone(), probe.clone()];
     match kernel.query_many(&two) {
         Ok(v) if v.len() == two.len() => {}
-        // Only tolerated when the probe itself is invalid: callers always
-        // pass a probe the kernel considers canonical for its mode (a
-        // dangling id for an all-error kernel, a freshly-executed handle for
-        // the REAL arm), so unconditionally accepting `Err(_)` here would let
+        // Only tolerated when the probe itself errs: callers pass either a
+        // probe on a fixture-minted handle the kernel answers, or one on
+        // `DANGLING_HANDLE` for a kernel with no fixture, so
+        // unconditionally accepting `Err(_)` here would let
         // a kernel that unexpectedly errors on a valid batch pass this
         // check unexercised.
         Err(_) if !probe_queries_succeed => {}
@@ -70,7 +101,7 @@ pub fn assert_query_many_length_invariant<K: GeometryKernel + ?Sized>(
             "query_many on {} queries must return {}, got {:?}",
             two.len(),
             if probe_queries_succeed {
-                "Ok(v) with v.len() == queries.len(), since the per-element Volume query on probe succeeds"
+                "Ok(v) with v.len() == queries.len(), since the per-element probe query succeeds"
             } else {
                 "Err(_) or Ok(v) with v.len() == queries.len()"
             },
@@ -78,20 +109,20 @@ pub fn assert_query_many_length_invariant<K: GeometryKernel + ?Sized>(
         ),
     }
 
-    let many_result = kernel.query_many(&[GeometryQuery::Volume(probe)]);
+    let many_result = kernel.query_many(std::slice::from_ref(probe));
     let many_desc = match &many_result {
         Ok(v) if v.len() == 1 => format!("Ok({:?})", v[0]),
         Ok(v) => format!("Ok(<wrong length {}>: {:?})", v.len(), v),
         Err(e) => format!("Err({:?})", e),
     };
-    let single_desc = match &volume_result {
+    let single_desc = match &probe_result {
         Ok(v) => format!("Ok({:?})", v),
         Err(e) => format!("Err({:?})", e),
     };
     assert_eq!(
         many_desc, single_desc,
         "query_many(&[q]) must agree with query(&q): query_many gave {:?}, query gave {:?}",
-        many_result, volume_result
+        many_result, probe_result
     );
 }
 
@@ -233,8 +264,79 @@ macro_rules! __kernel_contract_dangling_handle_is_err_test {
             let mut kernel = ($factory)();
             $crate::kernel_assertions::core::assert_dangling_handle_is_err(
                 &mut kernel,
-                ::reify_ir::GeometryHandleId(u64::MAX),
+                $crate::kernel_assertions::core::DANGLING_HANDLE,
             );
+        }
+    };
+}
+
+/// A fresh kernel from `$factory` paired with the handle a core check
+/// probes and extracts on: the one [`DANGLING_HANDLE`] for `(none)`, or
+/// the handle the `($fixture)` closure mints. Not part of the public API;
+/// use [`crate::assert_kernel_contract!`] instead.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kernel_contract_core_subject {
+    ($factory:expr, (none)) => {
+        (($factory)(), $crate::kernel_assertions::core::DANGLING_HANDLE)
+    };
+    ($factory:expr, ($fixture:expr)) => {{
+        let mut kernel = ($factory)();
+        let handle = $crate::kernel_assertions::core::mint_fixture_handle(&mut kernel, $fixture);
+        (kernel, handle)
+    }};
+}
+
+/// The core suite's test list, shared by the `core;` and `real;` arms of
+/// [`crate::assert_kernel_contract!`], which pass the generated test names.
+/// `fixture` is `(none)` or a parenthesised fixture closure; the
+/// fixture-answers-probe test is generated only when its name is given,
+/// which the dispatcher does for the fixture form alone. Not part of the
+/// public API; use [`crate::assert_kernel_contract!`] instead.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kernel_contract_core_suite {
+    (
+        factory = $factory:expr,
+        fixture = $fixture:tt,
+        probe = $probe:expr,
+        send_sync_and_box_upcast = $send_sync:ident,
+        dangling_handle_is_err = $dangling:ident,
+        $(fixture_answers_probe = $answers:ident,)?
+        query_many_length_invariant = $query_many:ident,
+        extract_determinism = $determinism:ident $(,)?
+    ) => {
+        $crate::__kernel_contract_send_sync_and_box_upcast_test!($send_sync, $factory);
+
+        $crate::__kernel_contract_dangling_handle_is_err_test!($dangling, $factory);
+
+        $(
+            /// See [`$crate::kernel_assertions::core::assert_fixture_answers_probe`].
+            #[test]
+            fn $answers() {
+                let (kernel, handle) = $crate::__kernel_contract_core_subject!($factory, $fixture);
+                $crate::kernel_assertions::core::assert_fixture_answers_probe(
+                    &kernel,
+                    &($probe)(handle),
+                );
+            }
+        )?
+
+        /// See [`$crate::kernel_assertions::core::assert_query_many_length_invariant`].
+        #[test]
+        fn $query_many() {
+            let (kernel, handle) = $crate::__kernel_contract_core_subject!($factory, $fixture);
+            $crate::kernel_assertions::core::assert_query_many_length_invariant(
+                &kernel,
+                &($probe)(handle),
+            );
+        }
+
+        /// See [`$crate::kernel_assertions::core::assert_extract_determinism`].
+        #[test]
+        fn $determinism() {
+            let (mut kernel, handle) = $crate::__kernel_contract_core_subject!($factory, $fixture);
+            $crate::kernel_assertions::core::assert_extract_determinism(&mut kernel, handle);
         }
     };
 }
