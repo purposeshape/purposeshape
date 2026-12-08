@@ -413,6 +413,7 @@
   "tests/prd-gate/fixtures/stdlib_ns_std_nonexistent_import.ri",
   "tests/prd-gate/fixtures/stdlib_units_import_resolves.ri",
   "tests/prd-gate/fixtures/subbody_objective_ignored.ri",
+  "tests/prd-gate/fixtures/thread_spec_ctor_derived_lets.ri",
   "tests/prd-gate/fixtures/transform3_unresolved.ri",
   "tests/prd-gate/fixtures/typeparam_member_access.ri",
   "tests/prd-gate/fixtures/uncons_box_no_error.ri",
