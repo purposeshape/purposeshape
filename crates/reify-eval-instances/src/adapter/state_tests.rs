@@ -1,12 +1,19 @@
 //! The tests of state a cell's unit asks of what it reads (PRD 5.5).
 //!
-//! `determined(x)`: the evaluator answers a state test from a map of
-//! determinacy states, never through its reader, so each `determined` is
-//! rewritten into a read of a stand-in id, which the adapter's reader
-//! answers whether `x` is defined once `x` is answered. The walk reaches the
-//! stand-in exactly where it would reach the predicate, so a predicate in an
-//! untaken arm is never read (rule A). The other state tests are left in the
-//! tree, for the census of what is not built.
+//! The evaluator answers a state test from a map of determinacy states,
+//! never through its reader, so each is rewritten into a read of a stand-in
+//! id ([`rewritten`]), which the adapter's reader answers. The walk reaches
+//! the stand-in exactly where it would reach the predicate, so a predicate
+//! in an untaken arm is never read (rule A).
+//!
+//! `determined(x)` is whether `x` is defined once `x` is answered.
+//! `constrained(x)` is what the `constrained` node of `x`'s holder answers
+//! for `x` (D3, [`crate::constrained`]), read by a node read id, one per
+//! subject, which [`constrained`] maps; it never reads `x`.
+//! `partially_determined(x)` is constrained and not determined, and
+//! `undetermined(x)` neither determined nor constrained (the spec's "undef
+//! with no constraints"), each from both reads, asked in one round, in
+//! three-valued logic: only the node's answer can be undefined.
 //!
 //! `present(x)`: compiled as a read of its own, which [`presence`] answers
 //! from what the read of `x` gave (D13 item 18).
@@ -33,56 +40,149 @@ pub(crate) fn presence(answered: &Answered) -> Option<(Value, Option<Class>)> {
     }
 }
 
-/// Each stand-in of a rewritten tree, with the cell it stands in for.
-#[derive(Debug, Default)]
-pub(crate) struct DeterminedReads {
-    stand_ins: Vec<(ValueCellId, ValueCellId)>,
+/// What a read of a `constrained` node gave: its `Bool` as is; undefined of
+/// its class; false where the holder is absent, since no constraint of it is
+/// present; undefined of the guard's class where the holder's presence is
+/// undetermined. `None` where the node failed, which blocks the reader.
+///
+/// # Panics
+///
+/// On any other answer: the node answers a `Bool` cell or fails.
+pub(crate) fn constrained(answered: &Answered) -> Option<(Value, Option<Class>)> {
+    match answered {
+        Answered::Value(Value::Bool(holds), _) => Some((Value::Bool(*holds), None)),
+        Answered::Value(Value::Undef, _) => Some((Value::Undef, Some(Class::Other))),
+        Answered::Undefined(undefined) => Some((Value::Undef, Some(undefined.class()))),
+        Answered::Absent => Some((Value::Bool(false), None)),
+        Answered::PresenceUndetermined(class) => Some((Value::Undef, Some(*class))),
+        Answered::Failed => None,
+        Answered::Value(..) | Answered::NotACell => {
+            panic!("a `constrained` node answers a Bool cell or fails, not {answered:?}")
+        }
+    }
 }
 
-impl DeterminedReads {
-    /// The cell `id` stands in for; none where `id` is no stand-in.
-    pub(crate) fn cell_of(&self, id: &ValueCellId) -> Option<&ValueCellId> {
+/// The state test a stand-in reads: what it asks, the cell it is about,
+/// and, for every test but `determined`, the id that reads the `constrained`
+/// node of that cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StandIn {
+    pub(crate) test: DeterminacyPredicateKind,
+    pub(crate) subject: ValueCellId,
+    pub(crate) node: Option<ValueCellId>,
+}
+
+impl StandIn {
+    /// What the stand-in reads, from `subject`, the subject's value, and
+    /// `node`, what its node gave; `None` while one it needs is not here.
+    pub(crate) fn value(&self, subject: Option<&Value>, node: Option<&Value>) -> Option<Value> {
+        let determined = || subject.map(|value| !value.is_undef());
+        match self.test {
+            DeterminacyPredicateKind::Determined => determined().map(Value::Bool),
+            DeterminacyPredicateKind::Constrained => node.cloned(),
+            DeterminacyPredicateKind::PartiallyDetermined => {
+                let (determined, node) = (determined()?, node?);
+                Some(if determined {
+                    Value::Bool(false)
+                } else {
+                    node.clone()
+                })
+            }
+            DeterminacyPredicateKind::Undetermined => {
+                let (determined, node) = (determined()?, node?);
+                Some(match (determined, node) {
+                    (true, _) => Value::Bool(false),
+                    (false, Value::Bool(constrained)) => Value::Bool(!constrained),
+                    (false, _) => Value::Undef,
+                })
+            }
+        }
+    }
+
+    /// Whether the stand-in reads its subject's value.
+    pub(crate) fn reads_subject(&self) -> bool {
+        self.test != DeterminacyPredicateKind::Constrained
+    }
+}
+
+/// Each stand-in of a rewritten tree, and each node read, with the subject
+/// whose `constrained` node it reads.
+#[derive(Debug, Default)]
+pub(crate) struct StateTests {
+    stand_ins: Vec<(ValueCellId, StandIn)>,
+    nodes: Vec<(ValueCellId, ValueCellId)>,
+}
+
+impl StateTests {
+    /// The state test `id` stands in for; none where `id` is no stand-in.
+    pub(crate) fn stand_in(&self, id: &ValueCellId) -> Option<&StandIn> {
         self.stand_ins
             .iter()
             .find(|(stand_in, _)| stand_in == id)
-            .map(|(_, cell)| cell)
+            .map(|(_, test)| test)
     }
 
-    /// The stand-in for `cell`, one per cell.
-    fn stand_in_for(&mut self, cell: &ValueCellId) -> ValueCellId {
-        if let Some((stand_in, _)) = self.stand_ins.iter().find(|(_, known)| known == cell) {
+    /// The subject whose `constrained` node `id` reads; none where `id` is
+    /// no node read.
+    pub(crate) fn node_subject(&self, id: &ValueCellId) -> Option<&ValueCellId> {
+        self.nodes
+            .iter()
+            .find(|(node, _)| node == id)
+            .map(|(_, subject)| subject)
+    }
+
+    /// The stand-in for `test` of `cell`, one per test and cell.
+    fn stand_in_for(&mut self, test: DeterminacyPredicateKind, cell: &ValueCellId) -> ValueCellId {
+        if let Some((stand_in, _)) = self
+            .stand_ins
+            .iter()
+            .find(|(_, known)| known.test == test && known.subject == *cell)
+        {
             return stand_in.clone();
         }
+        let node = (test != DeterminacyPredicateKind::Determined).then(|| self.node_for(cell));
         let stand_in = ValueCellId::new(STAND_IN_ENTITY, self.stand_ins.len().to_string());
-        self.stand_ins.push((stand_in.clone(), cell.clone()));
+        let test = StandIn {
+            test,
+            subject: cell.clone(),
+            node,
+        };
+        self.stand_ins.push((stand_in.clone(), test));
         stand_in
     }
+
+    /// The read of the `constrained` node of `cell`, one per cell.
+    fn node_for(&mut self, cell: &ValueCellId) -> ValueCellId {
+        if let Some((node, _)) = self.nodes.iter().find(|(_, known)| known == cell) {
+            return node.clone();
+        }
+        let node = ValueCellId::new(NODE_ENTITY, self.nodes.len().to_string());
+        self.nodes.push((node.clone(), cell.clone()));
+        node
+    }
 }
 
-/// The entity of every stand-in: no reference of a unit and no binder is
-/// minted under it.
-const STAND_IN_ENTITY: &str = "$determined";
+/// The entity of every stand-in, and of every node read: no reference of a
+/// unit and no binder is minted under either.
+const STAND_IN_ENTITY: &str = "$state-test";
+const NODE_ENTITY: &str = "$constrained";
 
-/// `tree` with each `determined` predicate read through a stand-in. The
-/// rewritten tree is only evaluated: the content hashes above a stand-in are
-/// the unit's own.
-pub(crate) fn rewritten(tree: &CompiledExpr) -> (CompiledExpr, DeterminedReads) {
+/// `tree` with each state test read through a stand-in. The rewritten tree
+/// is only evaluated: the content hashes above a stand-in are the unit's
+/// own.
+pub(crate) fn rewritten(tree: &CompiledExpr) -> (CompiledExpr, StateTests) {
     let mut tree = tree.clone();
-    let mut determined = DeterminedReads::default();
-    rewrite(&mut tree, &mut determined);
-    (tree, determined)
+    let mut tests = StateTests::default();
+    rewrite(&mut tree, &mut tests);
+    (tree, tests)
 }
 
-fn rewrite(node: &mut CompiledExpr, determined: &mut DeterminedReads) {
-    if let CompiledExprKind::DeterminacyPredicate {
-        kind: DeterminacyPredicateKind::Determined,
-        cell,
-    } = &node.kind
-    {
-        *node = CompiledExpr::value_ref(determined.stand_in_for(cell), Type::Bool);
+fn rewrite(node: &mut CompiledExpr, tests: &mut StateTests) {
+    if let CompiledExprKind::DeterminacyPredicate { kind, cell } = &node.kind {
+        *node = CompiledExpr::value_ref(tests.stand_in_for(*kind, cell), Type::Bool);
         return;
     }
-    node.for_each_child_mut(&mut |child| rewrite(child, determined));
+    node.for_each_child_mut(&mut |child| rewrite(child, tests));
 }
 
 #[cfg(test)]

@@ -60,7 +60,9 @@
 //! failure a reader turns into a value), its cause the ref read, whose
 //! failure names the guard; only a value read of a node that is no cell
 //! ends the rounds. A `present` read is answered by
-//! [`presence`](super::state_tests::presence).
+//! [`presence`](super::state_tests::presence), and a read of a
+//! `constrained` node by [`constrained`](super::state_tests::constrained),
+//! an undefined one recorded among the undefined reads with its class.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -74,7 +76,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use super::make::{Made, Make};
 use super::open::Open;
 use super::reader::{Answers, Reader};
-use super::state_tests::{DeterminedReads, presence, rewritten};
+use super::state_tests::{StateTests, constrained, presence, rewritten};
 use super::unbuilt::census;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
@@ -83,7 +85,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
     tree: CompiledExpr,
-    determined: DeterminedReads,
+    tests: StateTests,
     answers: HashMap<ValueCellId, Value>,
     /// Each reference answered undefined, with its class.
     classes: HashMap<ValueCellId, Class>,
@@ -149,11 +151,11 @@ pub(crate) struct UnitEnd {
 
 impl<'u> Rounds<'u> {
     pub(crate) fn new(unit: &'u Unit) -> Self {
-        let (tree, determined) = rewritten(&unit.tree);
+        let (tree, tests) = rewritten(&unit.tree);
         Self {
             unit,
             tree,
-            determined,
+            tests,
             answers: HashMap::new(),
             classes: HashMap::new(),
             made: Made::default(),
@@ -188,7 +190,7 @@ impl<'u> Rounds<'u> {
             opened: &self.opened,
             classes: &self.classes,
         };
-        let reader = Reader::new(&self.unit.references, &self.determined, answers);
+        let reader = Reader::new(&self.unit.references, &self.tests, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
         if asked.made_in_set_iteration {
@@ -276,7 +278,10 @@ impl<'u> Rounds<'u> {
                     .references
                     .get(&reference)
                     .is_some_and(|read| read.read == ReferenceRead::Presence);
-                let reading = if presence_read {
+                let node_read = self.tests.node_subject(&reference).is_some();
+                let reading = if node_read {
+                    constrained(&answered).ok_or(NoValue::Blocked)
+                } else if presence_read {
                     presence(&answered).ok_or(NoValue::Blocked)
                 } else {
                     if let Answered::Value(_, Some(class)) = answered
