@@ -4,10 +4,11 @@
 //! each walk's counts, and the most the work checks measured.
 
 use super::families::{
-    a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting, a_measure_over_a_shape,
-    a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
+    a_call_declaring_its_child, a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting,
+    a_measure_over_a_shape, a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
     a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
-    two_cells_apart, two_cells_one_reading_the_other,
+    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
+    two_cells_one_reading_the_other,
 };
 use super::family::{DemandId, Family, SnapshotNo};
 use super::moves::{Alphabet, Move, On, RequestNo};
@@ -687,4 +688,215 @@ fn the_cutoff_chain_edits_what_x_read_and_leaves_its_answer() {
         Move::Run,
     ];
     assert!(walk_of.enumerates(&cut_off));
+}
+
+/// Edits in a row from the latest snapshot, each request for [m] or its
+/// child: the call turned off and on again, given more, and u, which
+/// nothing reads. No section, no budget, no `Forget`. The family is not
+/// plain: no work is judged.
+fn a_call_declaring_its_child_as_a_chain() -> Walk {
+    let family = a_call_declaring_its_child();
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_call_declaring_its_child_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::EditOntoIndexedSnapshot,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+    ];
+    let walk_of = a_call_declaring_its_child_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// m answered, then asked on the edit of i, which m reads before it
+/// declares its child, so the child it declared is answered again; and m
+/// answered, then asked on the edit of on, which m reads alike, and its
+/// child asked beside it, no longer declared.
+#[test]
+fn the_call_chain_answers_a_declared_child_again_and_asks_one_no_longer_declared() {
+    let walk_of = a_call_declaring_its_child_as_a_chain();
+    let family = &walk_of.family;
+    let (m, child) = (
+        family.demand_labelled("[m]"),
+        family.demand_labelled("[m's child]"),
+    );
+    let edited = |label| On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled(label),
+    };
+    let given_more = [
+        open(On::Held(FIRST), m),
+        Move::Run,
+        open(edited("i := 2"), m),
+    ];
+    let turned_off = [
+        open(On::Held(FIRST), m),
+        Move::Run,
+        open(edited("on := false"), m),
+        open(On::Held(SECOND), child),
+    ];
+    assert!(walk_of.enumerates(&given_more));
+    assert!(walk_of.enumerates(&turned_off));
+}
+
+/// Edits in a row from the latest snapshot, each request for the solve,
+/// its solved part or the probe: k, which the constraint and both the
+/// probe's reads read, and u, which nothing reads. No section, no budget,
+/// no `Forget`; neither edit is ever undone, so none lands on an index.
+fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> Walk {
+    let family = a_solve_its_solved_part_and_a_probe();
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_solve_its_solved_part_and_a_probe_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::LogWithReadsThatDependedAndDidNot,
+        Count::LogToldWithNoBodyRun,
+    ];
+    let walk_of = a_solve_its_solved_part_and_a_probe_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// The solve, or its solved part, answered and then asked on the edit of
+/// k, which only the solve's view reads; and the probe answered and asked
+/// on the edit of u, which nothing reads, so its log is inherited.
+#[test]
+fn the_solve_chain_edits_what_the_views_read_and_inherits_the_probe_s_log() {
+    let walk_of = a_solve_its_solved_part_and_a_probe_as_a_chain();
+    let family = &walk_of.family;
+    let edited = |label| On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled(label),
+    };
+    for label in ["[s]", "[t]"] {
+        let asked = family.demand_labelled(label);
+        let on_k = [
+            open(On::Held(FIRST), asked),
+            Move::Run,
+            open(edited("k := -2"), asked),
+        ];
+        assert!(walk_of.enumerates(&on_k), "{label}");
+    }
+    let probe = family.demand_labelled("[probe]");
+    let inherited = [
+        open(On::Held(FIRST), probe),
+        Move::Run,
+        open(edited("u := 1"), probe),
+        Move::Run,
+    ];
+    assert!(walk_of.enumerates(&inherited));
+}
+
+/// Edits in a row from the latest snapshot, each request for p, q or r:
+/// g removed, which opens the ring, set again, which closes it, and a,
+/// which q reads. No section, no budget, no `Forget`.
+fn a_ring_that_an_input_opens_as_a_chain() -> Walk {
+    let family = a_ring_that_an_input_opens();
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[p]", "[q]", "[r]"]),
+        ..Alphabet::chain(&family)
+    };
+    Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_ring_that_an_input_opens_walked_as_a_chain() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::EndThatMattered,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::RingEnteredAtTheEarlierPath,
+        Count::RingEnteredAtTheLaterPath,
+    ];
+    let walk_of = a_ring_that_an_input_opens_as_a_chain();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// Requests for p, q, both and nothing, on the initial snapshot and on the
+/// one g removed makes, at most two live; any request ended, any demand
+/// replaced. No section, no budget, no `Forget`.
+fn a_ring_that_an_input_opens_as_requests() -> Walk {
+    let family = a_ring_that_an_input_opens();
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[p]", "[q]", "[p, q]", "[]"]),
+        most_live: 2,
+        ..Alphabet::requests(&family)
+    };
+    Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    }
+}
+
+#[test]
+fn a_ring_that_an_input_opens_walked_as_requests() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::RingEnteredAtTheEarlierPath,
+        Count::RingEnteredAtTheLaterPath,
+    ];
+    let walk_of = a_ring_that_an_input_opens_as_requests();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// The ring entered at p and then asked at q, and the other way round,
+/// each in two requests and in one, and with the second request opened
+/// before the first was run.
+#[test]
+fn the_ring_requests_walk_enters_the_ring_at_either_path_and_splits_it_either_way() {
+    let walk_of = a_ring_that_an_input_opens_as_requests();
+    let family = &walk_of.family;
+    let [p, q, both] = ["[p]", "[q]", "[p, q]"].map(|label| family.demand_labelled(label));
+    for (first, second) in [(p, q), (q, p)] {
+        let after = [
+            open(On::Held(FIRST), first),
+            Move::Run,
+            open(On::Held(FIRST), second),
+        ];
+        let before = [
+            open(On::Held(FIRST), first),
+            open(On::Held(FIRST), second),
+            Move::Run,
+        ];
+        assert!(walk_of.enumerates(&after));
+        assert!(walk_of.enumerates(&before));
+    }
+    assert!(walk_of.enumerates(&[open(On::Held(FIRST), both), Move::Run]));
 }
