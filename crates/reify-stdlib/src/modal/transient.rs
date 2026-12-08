@@ -761,6 +761,19 @@ mod tests {
         decay * (xi0 * (omega_d * t).cos() + ((v0 + zeta * omega * xi0) / omega_d) * (omega_d * t).sin())
     }
 
+    /// Uniform-step Duhamel integration through the production pair
+    /// [`duhamel_coefficients`] + [`duhamel_solve_with_coeffs`].
+    fn duhamel_solve(
+        omega: f64,
+        zeta: f64,
+        dt: f64,
+        forcing: &[f64],
+        xi0: f64,
+        v0: f64,
+    ) -> Vec<f64> {
+        duhamel_solve_with_coeffs(&duhamel_coefficients(omega, zeta, dt), forcing, xi0, v0)
+    }
+
     // ─── closed-form analytic helpers ────────────────────────────────────────
 
     /// Analytic constant-force step response from rest (Chopra Table 5.2.1).
@@ -1413,12 +1426,6 @@ mod tests {
     ///
     /// (b) `prepare_modal_integrator` selects DuhamelUniform vs Newmark
     /// identically to `solve_modal_response`'s dispatcher.
-    ///
-    /// (c) `duhamel_solve_with_coeffs(&duhamel_coefficients(ω,ζ,dt), &forcing,
-    /// xi0, v0)` equals `duhamel_solve(ω,ζ,dt,&forcing,xi0,v0)` bit-for-bit.
-    ///
-    /// RED: `prepare_modal_integrator`, `integrate_prepared`, and
-    /// `duhamel_solve_with_coeffs` are absent — fails to compile.
     #[test]
     fn prepare_integrate_split_matches_solve_modal_response() {
         let n = 60_usize;
@@ -1511,35 +1518,6 @@ mod tests {
                     "Newmark (ω≈0) step {j}: integrate_prepared {g:.6e} != solve_modal_response {r:.6e}",
                 );
             }
-        }
-    }
-
-    /// (c) `duhamel_solve_with_coeffs(&duhamel_coefficients(ω,ζ,dt), &forcing,
-    /// xi0, v0)` returns the SAME bits as `duhamel_solve(ω,ζ,dt,&forcing,xi0,v0)`.
-    ///
-    /// RED: `duhamel_solve_with_coeffs` is absent — fails to compile.
-    #[test]
-    fn duhamel_solve_with_coeffs_equals_duhamel_solve_bit_for_bit() {
-        let omega = 50.0_f64;
-        let zeta  = 0.05_f64;
-        let dt    = 0.001_f64;
-        let n     = 60_usize;
-        let p0    = 3.0_f64;
-        let xi0   = 1.0_f64;
-        let v0    = 0.5_f64;
-
-        let forcing: Vec<f64> = (0..n).map(|i| p0 * (i as f64 * dt)).collect();
-        let reference = duhamel_solve(omega, zeta, dt, &forcing, xi0, v0);
-        let coeffs    = duhamel_coefficients(omega, zeta, dt);
-        let got       = duhamel_solve_with_coeffs(&coeffs, &forcing, xi0, v0);
-
-        assert_eq!(got.len(), reference.len());
-        for (j, (&g, &r)) in got.iter().zip(reference.iter()).enumerate() {
-            assert_eq!(
-                g.to_bits(),
-                r.to_bits(),
-                "step {j}: duhamel_solve_with_coeffs {g:.6e} != duhamel_solve {r:.6e}",
-            );
         }
     }
 
