@@ -92,7 +92,7 @@ mod tests {
 
     use reify_ir::Value;
 
-    use super::{presence, rewritten};
+    use super::{StandIn, presence, rewritten};
     use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::test_support::{compiled, member_unit};
@@ -126,7 +126,8 @@ mod tests {
                           structure def S { param t : Length = 1mm  sub a : Node  \
                           let z = if determined(self.a.out) then 1 else 2  \
                           let y = t * 2  \
-                          let u = undetermined(t) }\n";
+                          let u = undetermined(t)  \
+                          let both = constrained(t) or partially_determined(t) }\n";
 
     fn predicates(tree: &CompiledExpr) -> Vec<DeterminacyPredicateKind> {
         let mut kinds = Vec::new();
@@ -157,30 +158,27 @@ mod tests {
             panic!("`z` holds one predicate: {cells:?}");
         };
 
-        let (tree, determined) = rewritten(&unit.tree);
+        let (tree, tests) = rewritten(&unit.tree);
 
         assert!(predicates(&tree).is_empty(), "no predicate is left");
         let read = reads(&tree);
-        let stand_ins: Vec<&ValueCellId> = read
-            .iter()
-            .filter_map(|id| determined.cell_of(id))
-            .collect();
+        let stand_ins: Vec<&StandIn> = read.iter().filter_map(|id| tests.stand_in(id)).collect();
         assert_eq!(
             stand_ins,
-            [cell],
-            "the read stands in for the predicate's cell"
+            [&StandIn {
+                test: DeterminacyPredicateKind::Determined,
+                subject: cell.clone(),
+                node: None,
+            }],
+            "the read stands in for the predicate's cell, and reads no node"
         );
         for id in read {
             assert!(
                 unit.references.get(&id).is_none(),
                 "a stand-in is no reference of the unit: {id:?}"
             );
-            assert_eq!(determined.cell_of(&id), Some(cell));
         }
-        assert!(
-            determined.cell_of(cell).is_none(),
-            "a reference is no stand-in"
-        );
+        assert!(tests.stand_in(cell).is_none(), "a reference is no stand-in");
     }
 
     fn predicate_cells(tree: &CompiledExpr) -> Vec<ValueCellId> {
@@ -202,11 +200,43 @@ mod tests {
         assert_eq!(reads(&tree), reads(&unit.tree));
     }
 
+    /// Every state test is read through a stand-in, and the tests of one
+    /// subject that read its `constrained` node share one node read, which
+    /// is no reference of the unit and no stand-in.
     #[test]
-    fn the_other_state_tests_are_left_for_the_census() {
+    fn every_state_test_is_read_through_a_stand_in_and_a_subject_s_node_is_read_once() {
         let definitions = compiled(SOURCE);
-        let unit = member_unit(&definitions, "S", "u");
-        let (tree, _) = rewritten(&unit.tree);
-        assert_eq!(predicates(&tree), [DeterminacyPredicateKind::Undetermined]);
+        let unit = member_unit(&definitions, "S", "both");
+        let cells = predicate_cells(&unit.tree);
+        let [cell, again] = &cells[..] else {
+            panic!("`both` holds two predicates: {cells:?}");
+        };
+        assert_eq!(cell, again, "both are of `t`");
+
+        let (tree, tests) = rewritten(&unit.tree);
+
+        assert!(predicates(&tree).is_empty(), "no predicate is left");
+        let stand_ins: Vec<&StandIn> = reads(&tree)
+            .iter()
+            .filter_map(|id| tests.stand_in(id))
+            .collect();
+        let kinds: Vec<DeterminacyPredicateKind> =
+            stand_ins.iter().map(|stand_in| stand_in.test).collect();
+        assert_eq!(
+            kinds,
+            [
+                DeterminacyPredicateKind::Constrained,
+                DeterminacyPredicateKind::PartiallyDetermined
+            ]
+        );
+        let nodes: Vec<&ValueCellId> = stand_ins
+            .iter()
+            .map(|stand_in| stand_in.node.as_ref().expect("each reads a node"))
+            .collect();
+        assert_eq!(nodes[0], nodes[1], "one node read for `t`");
+        assert_eq!(tests.node_subject(nodes[0]), Some(cell));
+        assert!(unit.references.get(nodes[0]).is_none());
+        assert!(tests.stand_in(nodes[0]).is_none());
+        assert!(tests.node_subject(cell).is_none());
     }
 }
