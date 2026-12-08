@@ -477,10 +477,10 @@ mod tests {
 
     use super::{
         arguments, as_value, auto, auto_site, braces_constraint, braces_constraint_index,
-        braces_guard, braces_guard_index, braces_member, braces_member_name, constraint,
-        constraint_index, core_steps, count, count_name, definition, definition_name, defs,
-        element, element_of, guard, guard_index, made, made_list, member, member_name, open,
-        open_chain, problem, root, solves, summary, typed,
+        braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
+        constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
+        definition_name, defs, element, element_of, guard, guard_index, made, made_list, member,
+        member_name, open, open_chain, problem, root, solves, summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -554,6 +554,21 @@ mod tests {
     fn a_member_step_reads_back_as_its_name() {
         for n in member_names() {
             assert_eq!(member_name(&member(&n)), Some(n.clone()), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_constrained_step_reads_back_as_its_name_in_a_space_of_its_own() {
+        for n in member_names() {
+            let step = constrained(&n);
+            assert_eq!(constrained_name(&step), Some(n.clone()), "{n:?}");
+            assert_ne!(step, member(&n), "{n:?}");
+            assert_ne!(step, braces_member(&n), "{n:?}");
+            assert_eq!(member_name(&step), None, "{n:?}");
+            assert_eq!(braces_member_name(&step), None, "{n:?}");
+            assert_eq!(count_name(&step), None, "{n:?}");
+            assert_eq!(constrained_name(&member(&n)), None, "{n:?}");
+            assert_eq!(constrained_name(&count(&n)), None, "{n:?}");
         }
     }
 
