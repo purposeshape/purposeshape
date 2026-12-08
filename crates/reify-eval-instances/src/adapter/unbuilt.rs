@@ -14,15 +14,21 @@
 //! the value carries and opens the value for any other member (#10652).
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
-//! would answer undefined rather than refuse. A call the existing compile
+//! would answer undefined rather than refuse. Outside one, `determined` is
+//! built, and so are `constrained`, `partially_determined` and
+//! `undetermined` of a member of an instance: a reference of the unit whose
+//! steps end in a member step no `/braces` step precedes, since only an
+//! instance declares the `constrained` node they read. Of anything else, an
+//! instance read as a value or a `let` of a sub's braces, they are refused.
+//! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
 //! every form: evaluated, it would answer undefined.
 
 use std::ops::ControlFlow;
 
-use reify_core::Type;
-use reify_eval_source::Unit;
+use reify_core::{PathStep, Type, ValueCellId};
+use reify_eval_source::{ReferenceTable, Unit};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::failure::Unbuilt;
@@ -31,17 +37,15 @@ use crate::failure::Unbuilt;
 /// reached functions' parameter defaults, `let`s and result in turn, that no
 /// kind evaluates yet; failing that, a call the compile left unresolved.
 pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
-    forms(&unit.tree, &unit.functions)
+    forms(&unit.tree, &unit.functions, &unit.references)
         .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
 }
 
-fn forms(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt> {
-    fn visit(node: &CompiledExpr, in_function: bool) -> ControlFlow<Unbuilt> {
-        if let Some(unbuilt) = unbuilt_form(node, in_function) {
-            return ControlFlow::Break(unbuilt);
-        }
-        node.try_for_each_child(&mut |child| visit(child, in_function))
-    }
+fn forms(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
     let bodies = functions.iter().flat_map(|function| {
         let defaults = function.param_defaults.iter().flatten();
         let lets = function.body.let_bindings.iter().map(|(_, value)| value);
@@ -51,12 +55,27 @@ fn forms(tree: &CompiledExpr, functions: &[CompiledFunction]) -> Option<Unbuilt>
     });
     let tree = std::iter::once((tree, false));
     tree.chain(bodies.map(|body| (body, true)))
-        .find_map(|(node, in_function)| visit(node, in_function).break_value())
+        .find_map(|(node, in_function)| visit(node, in_function, references).break_value())
+}
+
+fn visit(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> ControlFlow<Unbuilt> {
+    if let Some(unbuilt) = unbuilt_form(node, in_function, references) {
+        return ControlFlow::Break(unbuilt);
+    }
+    node.try_for_each_child(&mut |child| visit(child, in_function, references))
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
 /// geometry member no kind supplies is blocked (scenario G1).
-fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
+fn unbuilt_form(
+    node: &CompiledExpr,
+    in_function: bool,
+    references: &ReferenceTable,
+) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
         && matches!(
@@ -68,11 +87,13 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     }
     match &node.kind {
         CompiledExprKind::DeterminacyPredicate { .. } if in_function => Some(Unbuilt::StateTest),
-        CompiledExprKind::DeterminacyPredicate { kind, .. } => match kind {
+        CompiledExprKind::DeterminacyPredicate { kind, cell } => match kind {
             DeterminacyPredicateKind::Determined => None,
             DeterminacyPredicateKind::Undetermined
             | DeterminacyPredicateKind::Constrained
-            | DeterminacyPredicateKind::PartiallyDetermined => Some(Unbuilt::StateTest),
+            | DeterminacyPredicateKind::PartiallyDetermined => {
+                (!names_a_member_of_an_instance(references, cell)).then_some(Unbuilt::StateTest)
+            }
         },
         CompiledExprKind::AdHocSelector { .. }
         | CompiledExprKind::ResolveSelector { .. }
@@ -100,6 +121,19 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
         | CompiledExprKind::OptionNone
         | CompiledExprKind::RangeConstructor { .. }
         | CompiledExprKind::VariantCtor { .. } => None,
+    }
+}
+
+/// Whether `cell` is a reference of the unit whose steps end in a member
+/// step that no `/braces` step precedes: a member of an instance.
+fn names_a_member_of_an_instance(references: &ReferenceTable, cell: &ValueCellId) -> bool {
+    let Some(reference) = references.get(cell) else {
+        return false;
+    };
+    match reference.steps.as_slice() {
+        [.., PathStep::Braces, PathStep::Member(_)] => false,
+        [.., PathStep::Member(_)] => true,
+        _ => false,
     }
 }
 

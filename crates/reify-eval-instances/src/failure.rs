@@ -76,9 +76,11 @@ pub enum CountFailure {
 /// the second output built no unit for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// `undetermined`, `constrained` or `partially_determined` (#10661);
-    /// or any state test, `determined` included, in the body of a function
-    /// written in source, where no determinacy map is.
+    /// Any state test, `determined` included, in the body of a function
+    /// written in source, where no determinacy map is; or `undetermined`,
+    /// `constrained` or `partially_determined` of what is no member of an
+    /// instance, which declares no `constrained` node: an instance read as a
+    /// value, or a `let` of a sub's braces.
     StateTest,
     /// A selector, or a node typed geometry, feature or selector, a
     /// parameter read into its instance's value included (#10611).
