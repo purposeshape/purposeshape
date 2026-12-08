@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type,
     ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledFunction, Value};
+use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
 use crate::entity::trait_satisfies;
 use crate::expr::{compile_expr, extract_auto_free};
@@ -929,42 +929,9 @@ pub(crate) fn compile_connection(
         port_mappings.to_vec()
     };
 
-    // Generate frame constraint when both sides use ad-hoc selectors.
-    // Each side's ad-hoc expression compiles to a Frame(3); the constraint
-    // records the pair so the evaluator can align them.
     let frame_constraint =
         if is_ad_hoc_selector(input.left_expr) && is_ad_hoc_selector(input.right_expr) {
-            let left_frame = compile_expr(
-                input.left_expr,
-                ctx.scope,
-                ctx.enum_defs,
-                ctx.functions,
-                diagnostics,
-            );
-            let right_frame = compile_expr(
-                input.right_expr,
-                ctx.scope,
-                ctx.enum_defs,
-                ctx.functions,
-                diagnostics,
-            );
-
-            // Frame alignment constraint: the two frames should coincide.
-            let frame_eq =
-                CompiledExpr::binop(reify_ir::BinOp::Eq, left_frame, right_frame, Type::Bool);
-
-            let fc_id = ConstraintNodeId::new(ctx.entity_name, *acc.constraint_index);
-            acc.constraints.push(CompiledConstraint {
-                id: fc_id.clone(),
-                label: Some(format!("frame_align_{}_{}", left_port, right_port)),
-                expr: frame_eq,
-                domain: None,
-                optimized_target: None,
-                span,
-                arg_bindings: Vec::new(),
-            });
-            *acc.constraint_index += 1;
-            Some(fc_id)
+            compile_frame_alignment(ctx, input, &left_port, &right_port, diagnostics, acc)
         } else {
             None
         };
@@ -979,4 +946,63 @@ pub(crate) fn compile_connection(
         frame_constraint,
         span,
     });
+}
+
+/// The frame alignment of a connect with ad-hoc selectors on both sides: each
+/// selector compiles to a Frame(3), and the constraint asks that they coincide.
+/// An alignment [`StructuralReason::prove`] shows can never be verified is
+/// refused with `E_CONSTRAINT_INERT` instead of generated.
+fn compile_frame_alignment(
+    ctx: &ConnectContext,
+    input: &ConnectInput,
+    left_port: &str,
+    right_port: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    acc: &mut ConnectAccumulator,
+) -> Option<ConstraintNodeId> {
+    let left_frame = compile_expr(
+        input.left_expr,
+        ctx.scope,
+        ctx.enum_defs,
+        ctx.functions,
+        diagnostics,
+    );
+    let right_frame = compile_expr(
+        input.right_expr,
+        ctx.scope,
+        ctx.enum_defs,
+        ctx.functions,
+        diagnostics,
+    );
+    let frame_eq = CompiledExpr::binop(reify_ir::BinOp::Eq, left_frame, right_frame, Type::Bool);
+    let label = format!("frame_align_{left_port}_{right_port}");
+
+    if let Some(reason) = StructuralReason::prove(&frame_eq) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "E_CONSTRAINT_INERT: the frame alignment `{label}` this connect would generate \
+                 can never be verified, so it is not generated: {reason}; write the connect \
+                 without its @face/@edge selectors"
+            ))
+            .with_code(DiagnosticCode::ConstraintInert)
+            .with_label(DiagnosticLabel::new(
+                input.span,
+                "this frame alignment can never be verified",
+            )),
+        );
+        return None;
+    }
+
+    let fc_id = ConstraintNodeId::new(ctx.entity_name, *acc.constraint_index);
+    acc.constraints.push(CompiledConstraint {
+        id: fc_id.clone(),
+        label: Some(label),
+        expr: frame_eq,
+        domain: None,
+        optimized_target: None,
+        span: input.span,
+        arg_bindings: Vec::new(),
+    });
+    *acc.constraint_index += 1;
+    Some(fc_id)
 }

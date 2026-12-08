@@ -17,10 +17,10 @@
 //! bare `mod <file>;` would resolve to the sibling `tests/<file>.rs`, not the
 //! `harness_milestone_integration/` subdir.
 //!
-//! Whole-unit size — this root plus every `harness_milestone_integration/*.rs` module
-//! below — is measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a).
-//! Re-measure with that guard's `harness_layout_unit_lines` rather than trusting a number
-//! pinned here.
+//! Whole-unit size — this root plus every `harness_milestone_integration/*.rs`
+//! module below — is measured and capped by rule (a) of
+//! `docs/contributor/harness-layout-contract.md`. Re-measure with the measure
+//! that doc names rather than trusting a number pinned here.
 //!
 //! Module order: alphabetical by stem; no module here uses another.
 #[path = "harness_milestone_integration/m8_3_stdlib_integration.rs"]

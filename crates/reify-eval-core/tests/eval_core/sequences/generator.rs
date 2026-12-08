@@ -45,14 +45,21 @@
 //! what the first did, so the new snapshot inherits what the first request
 //! keeps (contract 4.4); its edit flips the toggled child's flag. The
 //! triple is drawn after every other event, so the drawn events are those
-//! of the same features with inherit off. With probe on, every case also
+//! of the same features with inherit off. With unfinished on as well, the
+//! triple is followed by the unfinished chain (`unfinished`), drawn after
+//! it, so that a snapshot inherits from one whose demand is unanswered and
+//! whose own inheritance may be unconfirmed. With probe on, every case also
 //! declares, under a root of its own, a probe whose reads reach each kind
 //! of dependence flag (`probe_draws`); demands and edits, the inheriting
 //! triple's included, may reach it. It draws from a stream of its own and
 //! names its inputs apart, so with it on the other features draw as they
-//! do with it off.
+//! do with it off. With demand changes on, every other event is followed
+//! by the demand chain (`demand_chain`), drawn after it, so that a request
+//! has a path it was told dropped from its demand, an edit changes what
+//! that path read, and the first request on the edit demands it again
+//! (contract 4.4, sixth bullet, leaf ξ₂).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::ops::RangeInclusive;
 
@@ -79,6 +86,13 @@ pub const GATE_EVENTS: usize = 16;
 /// How many host events the inheriting triple adds after the drawn ones,
 /// besides the edit a trailing Drive is owed.
 pub const INHERITING_EVENTS: usize = 3;
+
+/// How many host events the unfinished chain adds, at the least.
+pub const UNFINISHED_EVENTS: usize = 4;
+
+/// How many host events the demand chain adds, besides the edit a
+/// trailing Drive is owed.
+pub const DEMAND_EVENTS: usize = 4;
 
 /// The case G0 runs for `seed`: every feature, and `GATE_EVENTS` drawn
 /// host events.
@@ -121,8 +135,13 @@ pub struct Features {
     pub toggled_child: bool,
     /// The inheriting triple after the drawn events.
     pub inherit: bool,
+    /// The unfinished chain after the inheriting triple.
+    pub unfinished: bool,
     /// The probe root, whose probe's reads reach each kind of flag.
     pub probe: bool,
+    /// The demand chain after every other event: a request's demand
+    /// replaced, dropping a path an edit then changes the reads of.
+    pub demand_changes: bool,
 }
 
 impl Features {
@@ -142,7 +161,9 @@ impl Features {
             nested: false,
             toggled_child: false,
             inherit: false,
+            unfinished: false,
             probe: false,
+            demand_changes: false,
         }
     }
 
@@ -159,14 +180,17 @@ impl Features {
             nested: true,
             toggled_child: true,
             inherit: true,
+            unfinished: true,
             probe: true,
+            demand_changes: true,
             ..Self::structure()
         }
     }
 }
 
 /// The case `seed` gives: a design using `features` and `events` drawn
-/// host events on it, then, with inherit on, the inheriting triple.
+/// host events on it, then, with inherit on, the inheriting triple, and
+/// with demand changes on, the demand chain.
 pub fn generate(seed: u64, features: Features, events: usize) -> Case {
     let mut generator = Generator {
         rng: XorShift64Star::new(seed),
@@ -179,6 +203,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         calls: Vec::new(),
         call_steps: BTreeMap::new(),
         paths: Vec::new(),
+        kernel_paths: Vec::new(),
         named: 0,
         solve: SolveDraws::new(seed, features.cycles, features.call),
         nested: NestedDraws::new(seed, features.cycles),
@@ -291,6 +316,8 @@ struct Generator {
     call_steps: BTreeMap<ModelPath, Vec<Step>>,
     /// Every path the design has declared, and a few it never declares.
     paths: Vec<ModelPath>,
+    /// The paths of the members drawn on the kernel.
+    kernel_paths: Vec<ModelPath>,
     named: usize,
     /// The solve feature's draws, from a stream of their own.
     solve: SolveDraws,
@@ -422,6 +449,7 @@ impl Generator {
         }
         match *self.rng.choose(&kinds) {
             ToyKind::Cell if self.features.kernel && self.rng.chance(1, 3) => {
+                self.kernel_paths.push(at);
                 self.on_kernel(earlier)
             }
             ToyKind::Cell => self.member_cell(&at, level, earlier, needed),
@@ -850,32 +878,48 @@ impl Generator {
             push(&mut snapshots, &mut events, event);
         }
         if self.features.inherit {
-            if let Some(&HostEvent::Drive { on, .. }) = events.last() {
-                let owed = self.edit(on, &snapshots[on]);
-                push(&mut snapshots, &mut events, owed);
-            }
-            for event in self.inheriting(&snapshots) {
+            self.owed_edit(&mut snapshots, &mut events);
+            let (live, triple) = self.inheriting(&snapshots);
+            for event in triple {
                 push(&mut snapshots, &mut events, event);
             }
+            if self.features.unfinished {
+                self.unfinished(live, &mut snapshots, &mut events);
+            }
+        }
+        if self.features.demand_changes {
+            self.demand_chain(&mut snapshots, &mut events);
         }
         events
     }
 
-    /// The inheriting triple, after the events that made `snapshots`: an
-    /// Evaluate left live on the latest, an Edit from it, and an Evaluate
-    /// or a Drive on the edit demanding what the first did, and at times
-    /// more. The first demands drawn paths and, mostly, a reader: a path
-    /// whose work reads a place. The edit then changes inputs that first
-    /// place reads, and at times removes an input the reader reads itself,
-    /// which reads absent and stops a cell at that term, so the reader may
-    /// leave a place it read; or else it changes inputs the drawn paths
-    /// read. It also makes the solve, nested, toggled child and probe
-    /// features' changes, and keeps what their demands draw. Each Evaluate
-    /// also demands the solve of a sibling instance, as every unbudgeted
-    /// one does. The solve feature's draws come from its own streams, and its
-    /// nodes, which no other node reads, do not bias the edit, so with it
-    /// on the generator's own stream draws as it does with it off.
-    fn inheriting(&mut self, snapshots: &[Inputs]) -> [HostEvent; INHERITING_EVENTS] {
+    /// The edit from its snapshot that a trailing Drive is owed.
+    fn owed_edit(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        if let Some(&HostEvent::Drive { on, .. }) = events.last() {
+            let owed = self.edit(on, &snapshots[on]);
+            push(snapshots, events, owed);
+        }
+    }
+
+    /// The snapshot and paths of the inheriting triple's first event, and
+    /// the triple, after the events that made `snapshots`: an Evaluate left
+    /// live on the latest, an Edit from it, and an Evaluate or a Drive on
+    /// the edit demanding what the first did, and at times more. The first
+    /// demands drawn paths and, mostly, a reader: a path whose work reads a
+    /// place. The edit then changes inputs that first place reads, and at
+    /// times removes an input the reader reads itself, which reads absent
+    /// and stops a cell at that term, so the reader may leave a place it
+    /// read; or else it changes inputs the drawn paths read. It also makes
+    /// the solve, nested, toggled child and probe features' changes, and
+    /// keeps what their demands draw. Each Evaluate also demands the solve
+    /// of a sibling instance, as every unbudgeted one does. The solve
+    /// feature's draws come from its own streams, and its nodes, which no
+    /// other node reads, do not bias the edit, so with it on the
+    /// generator's own stream draws as it does with it off.
+    fn inheriting(
+        &mut self,
+        snapshots: &[Inputs],
+    ) -> ((usize, Vec<ModelPath>), [HostEvent; INHERITING_EVENTS]) {
         let on = snapshots.len() - 1;
         let mut reference = unlimited(&snapshots[on]);
         let mut drawn = self.drawn_paths();
@@ -924,11 +968,141 @@ impl Generator {
         };
         let earlier = HostEvent::Evaluate {
             on,
-            paths: kept,
+            paths: kept.clone(),
             budget: None,
             then: Then::Leave,
         };
-        [earlier, HostEvent::Edit { from: on, changes }, later]
+        let triple = [earlier, HostEvent::Edit { from: on, changes }, later];
+        ((on, kept), triple)
+    }
+
+    /// The unfinished chain, after the triple and the edit its Drive is
+    /// owed, from X and the paths of the triple's live Evaluate on it: an
+    /// Edit from X of inputs those paths read, making Z; a Drive left live
+    /// on Z, inheriting from X, of those paths and a kernel path, if any;
+    /// at times a drawn Edit from Z; an Edit from Z of inputs the Drive
+    /// reads; and on it an Evaluate of the Drive's paths, at times more,
+    /// inheriting from Z while Z's own inheriting request is unfinished
+    /// (contract 4.4).
+    fn unfinished(
+        &mut self,
+        (x, mut paths): (usize, Vec<ModelPath>),
+        snapshots: &mut Vec<Inputs>,
+        events: &mut Vec<HostEvent>,
+    ) {
+        self.owed_edit(snapshots, events);
+        let changes = self.read_changes(&snapshots[x], &mut unlimited(&snapshots[x]), &paths);
+        push(snapshots, events, HostEvent::Edit { from: x, changes });
+        let z = snapshots.len() - 1;
+        if !self.kernel_paths.is_empty() {
+            paths.push(self.rng.choose(&self.kernel_paths).clone());
+        }
+        let drive = HostEvent::Drive {
+            on: z,
+            paths: paths.clone(),
+            turns: self.rng.below(3) as u8,
+            then: Then::Leave,
+        };
+        push(snapshots, events, drive);
+        if self.rng.chance(1, 2) {
+            let drawn = self.edit(z, &snapshots[z]);
+            push(snapshots, events, drawn);
+        }
+        let changes = self.read_changes(&snapshots[z], &mut unlimited(&snapshots[z]), &paths);
+        push(snapshots, events, HostEvent::Edit { from: z, changes });
+        if self.rng.chance(1, 2) {
+            paths.extend(self.demand());
+        }
+        paths.extend(self.solve.instance_demand());
+        let evaluate = HostEvent::Evaluate {
+            on: snapshots.len() - 1,
+            paths,
+            budget: None,
+            then: *self.rng.choose(&[Then::Leave, Then::End]),
+        };
+        push(snapshots, events, evaluate);
+    }
+
+    /// The demand chain, after every other event and the edit a trailing
+    /// Drive is owed: on the latest snapshot L, an Evaluate left live of
+    /// drawn paths and a path P whose answer reads an int or flag input
+    /// outside the features'; a Replace of its demand without P, at times
+    /// with a drawn path more; an Edit from L of inputs P reads; on it an
+    /// Evaluate left live of the replaced demand and P, which inherits from
+    /// L what the replaced demand keeps, P not among it (contract 4.4,
+    /// sixth bullet). Each Evaluate also demands the solve of a sibling
+    /// instance, as every unbudgeted one does. The chain stays this short
+    /// because every event of a gate case adds to what the reduce gate
+    /// shards check.
+    fn demand_chain(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        self.owed_edit(snapshots, events);
+        let latest = snapshots.len() - 1;
+        let mut reference = unlimited(&snapshots[latest]);
+        let dropped = self.dropped_path(&snapshots[latest], &mut reference);
+        let not_dropped = |path: &ModelPath| *path != dropped;
+        let drawn = self.drawn_paths().into_iter().filter(not_dropped);
+        let mut replaced: Vec<ModelPath> = drawn.collect();
+        replaced.extend(self.solve.instance_demand());
+        let opened = HostEvent::Evaluate {
+            on: latest,
+            paths: replaced.iter().chain([&dropped]).cloned().collect(),
+            budget: None,
+            then: Then::Leave,
+        };
+        let of = events.len();
+        push(snapshots, events, opened);
+        if self.rng.chance(1, 2) {
+            let more = self.rng.choose(&self.paths).clone();
+            replaced.extend(Some(more).filter(not_dropped));
+        }
+        let replace = HostEvent::Replace {
+            of,
+            paths: replaced.clone(),
+        };
+        push(snapshots, events, replace);
+        let changes = self.read_changes(
+            &snapshots[latest],
+            &mut reference,
+            std::slice::from_ref(&dropped),
+        );
+        push(
+            snapshots,
+            events,
+            HostEvent::Edit {
+                from: latest,
+                changes,
+            },
+        );
+        let edited = snapshots.len() - 1;
+        let again = HostEvent::Evaluate {
+            on: edited,
+            paths: replaced
+                .into_iter()
+                .chain([dropped])
+                .chain(self.solve.instance_demand())
+                .collect(),
+            budget: None,
+            then: Then::Leave,
+        };
+        push(snapshots, events, again);
+    }
+
+    /// A path of the design whose answer in `reference`, of `current`,
+    /// reads an int or flag input outside the features'; any path where
+    /// none does.
+    fn dropped_path(&mut self, current: &Inputs, reference: &mut Reference) -> ModelPath {
+        let distinct: BTreeSet<ModelPath> = self.paths.iter().cloned().collect();
+        let readers: Vec<ModelPath> = distinct
+            .into_iter()
+            .filter(|path| {
+                let read = self.drawn_values_read(current, reference, std::slice::from_ref(path));
+                !read.is_empty()
+            })
+            .collect();
+        match readers.is_empty() {
+            true => self.rng.choose(&self.paths).clone(),
+            false => self.rng.choose(&readers).clone(),
+        }
     }
 
     /// At times, the removal of an input outside the solve feature's that
@@ -969,14 +1143,7 @@ impl Generator {
         reference: &mut Reference,
         through: &[ModelPath],
     ) -> Vec<(Key, Option<Val>)> {
-        let read: Vec<(Key, Val)> = inputs_read(reference, through)
-            .into_iter()
-            .filter(|key| matches!(key, Key::Named(name) if !self.feature_owns(name)))
-            .filter_map(|key| match current.get(&key) {
-                Some(value @ (Val::Int(_) | Val::Bool(_))) => Some((key, value.clone())),
-                _ => None,
-            })
-            .collect();
+        let read = self.drawn_values_read(current, reference, through);
         if read.is_empty() {
             return self.change(current);
         }
@@ -1000,6 +1167,24 @@ impl Generator {
             changes.push((key, Some(changed)));
         }
         changes
+    }
+
+    /// The int and flag inputs of `current`, outside the features', that
+    /// the answers at `through` read in `reference`, with their values.
+    fn drawn_values_read(
+        &self,
+        current: &Inputs,
+        reference: &mut Reference,
+        through: &[ModelPath],
+    ) -> Vec<(Key, Val)> {
+        inputs_read(reference, through)
+            .into_iter()
+            .filter(|key| matches!(key, Key::Named(name) if !self.feature_owns(name)))
+            .filter_map(|key| match current.get(&key) {
+                Some(value @ (Val::Int(_) | Val::Bool(_))) => Some((key, value.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A snapshot index below `made`, mostly the latest.
@@ -1227,707 +1412,4 @@ fn of_kind(siblings: &[Sibling], kind: ToyKind) -> Vec<usize> {
         .collect()
 }
 
-mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use reify_eval_core::Failure;
-
-    use super::super::case::{Case, HostEvent, Then};
-    use super::super::child_draws::ChildDraws;
-    use super::super::design::{Bind, Decl, Key, ModelPath, PartType, ToyKind, Val};
-    use super::super::expected::{Expect, Invalid};
-    use super::super::reference::{Reference, first_invalid};
-    use super::super::trials_rested_on::at_sibling_instances;
-    use super::{
-        BLOCKED_PAIR_ZERO, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS, gate_case,
-        gate_cases, generate, is_group_step, is_instances_root,
-    };
-
-    /// Every input value a case sets, initially or by an edit.
-    fn values(case: &Case) -> Vec<(&Key, &Val)> {
-        let edited = case.events.iter().flat_map(|event| match event {
-            HostEvent::Edit { changes, .. } => changes
-                .iter()
-                .filter_map(|(key, value)| value.as_ref().map(|value| (key, value)))
-                .collect(),
-            _ => Vec::new(),
-        });
-        case.inputs.iter().chain(edited).collect()
-    }
-
-    /// The declarations `value` holds directly.
-    fn within(value: &Val) -> Vec<&Decl> {
-        match value {
-            Val::Decl(decl) => vec![decl],
-            Val::Members(members) => members.values().collect(),
-            Val::Calls(sites) => sites.iter().map(|site| &site.callee).collect(),
-            Val::Int(_) | Val::Bool(_) | Val::Bound(_) | Val::Problem(_) => Vec::new(),
-        }
-    }
-
-    /// Every declaration a case holds, members' members included.
-    fn decls(case: &Case) -> Vec<&Decl> {
-        values(case)
-            .into_iter()
-            .flat_map(|(_, value)| within(value))
-            .collect()
-    }
-
-    #[test]
-    fn a_seed_gives_one_case_and_another_seed_another() {
-        let features = Features::structure();
-        assert_eq!(
-            generate(7, features, GATE_EVENTS),
-            generate(7, features, GATE_EVENTS)
-        );
-        assert_ne!(
-            generate(7, features, GATE_EVENTS),
-            generate(8, features, GATE_EVENTS)
-        );
-    }
-
-    #[test]
-    fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
-        for (seed, case) in gate_cases() {
-            let tail = GATE_EVENTS + INHERITING_EVENTS;
-            assert!(
-                (tail..=tail + 1).contains(&case.events.len()),
-                "seed {seed}: {} events",
-                case.events.len()
-            );
-            assert!(case.names_made_snapshots(), "seed {seed}: {case:?}");
-            let mut made = 1;
-            for (at, event) in case.events.iter().enumerate() {
-                if let HostEvent::Drive { on, .. } = event
-                    && at + 1 < case.events.len()
-                {
-                    let next = &case.events[at + 1];
-                    let edits_driven = matches!(next, HostEvent::Edit { from, .. } if from == on);
-                    assert!(
-                        edits_driven,
-                        "seed {seed}: event {at} is a Drive on {on}, then {next:?}"
-                    );
-                }
-                if let HostEvent::Edit { .. } = event {
-                    made += 1;
-                }
-            }
-            assert!(made > 1, "seed {seed} edits nothing");
-            assert_eq!(first_invalid(&case), None, "seed {seed}");
-        }
-    }
-
-    #[test]
-    fn the_gate_runs_every_feature() {
-        let every = Features {
-            scope: true,
-            guard: true,
-            collection: true,
-            divide: true,
-            kernel: true,
-            cycles: true,
-            limits: true,
-            budgets: true,
-            call: true,
-            solve: true,
-            nested: true,
-            toggled_child: true,
-            inherit: true,
-            probe: true,
-        };
-        assert_eq!(Features::every(), every);
-        assert!(!Features::structure().cycles);
-        assert!(!Features::structure().limits);
-        assert!(!Features::structure().budgets);
-        assert!(!Features::structure().call);
-        assert!(!Features::structure().solve);
-        assert!(!Features::structure().toggled_child);
-        assert!(!Features::structure().inherit);
-        assert!(!Features::structure().probe);
-        for seed in GATE_SEEDS {
-            let case = generate(seed, every, GATE_EVENTS);
-            assert_eq!(gate_case(seed), case, "seed {seed}");
-        }
-    }
-
-    /// Whether `features` lets a design hold a declaration of `kind`: the
-    /// toggled child declares a call.
-    fn allows(features: Features, kind: ToyKind) -> bool {
-        match kind {
-            ToyKind::Cell => true,
-            ToyKind::Scope => features.scope,
-            ToyKind::Guard => features.guard,
-            ToyKind::Collection => features.collection,
-            ToyKind::Shape | ToyKind::Measure => features.kernel,
-            ToyKind::Call => features.call || features.toggled_child,
-            ToyKind::Solve | ToyKind::Solved(_) => features.solve,
-            ToyKind::Probe => features.probe,
-        }
-    }
-
-    #[test]
-    fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
-        let cells_only = Features {
-            scope: false,
-            guard: false,
-            collection: false,
-            divide: false,
-            kernel: false,
-            cycles: false,
-            limits: false,
-            budgets: false,
-            call: false,
-            solve: false,
-            nested: false,
-            toggled_child: false,
-            inherit: false,
-            probe: false,
-        };
-        let every = Features::every();
-        let some_off = [
-            cells_only,
-            Features::structure(),
-            Features {
-                divide: false,
-                toggled_child: false,
-                ..every
-            },
-            Features {
-                kernel: false,
-                ..every
-            },
-            Features {
-                call: false,
-                toggled_child: false,
-                ..every
-            },
-            Features {
-                solve: false,
-                ..every
-            },
-            Features {
-                toggled_child: false,
-                ..every
-            },
-            Features {
-                probe: false,
-                ..every
-            },
-        ];
-        for features in some_off {
-            for seed in GATE_SEEDS {
-                let case = generate(seed, features, GATE_EVENTS);
-                assert!(!case.events.is_empty(), "seed {seed}");
-                let problems = values(&case)
-                    .into_iter()
-                    .any(|(_, value)| matches!(value, Val::Problem(_)));
-                assert!(
-                    features.solve || features.probe || !problems,
-                    "seed {seed}, {features:?}: a problem"
-                );
-                let child_root = case
-                    .inputs
-                    .keys()
-                    .any(|key| matches!(key, Key::Root(name) if ChildDraws::is_root(name)));
-                assert!(
-                    features.toggled_child || !child_root,
-                    "seed {seed}, {features:?}: the toggled child's root"
-                );
-                for decl in decls(&case) {
-                    assert!(
-                        allows(features, decl.kind),
-                        "seed {seed}, {features:?}: {decl:?}"
-                    );
-                    let divides = decl.bindings.contains_key("divisor");
-                    assert!(
-                        features.divide || features.toggled_child || !divides,
-                        "seed {seed}, {features:?}: {decl:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// With inherit off a case is the gate's without what follows its
-    /// drawn events: the feature draws nothing until they are drawn.
-    /// With it on, those that follow are the inheriting triple, after the
-    /// edit a trailing Drive is owed.
-    #[test]
-    fn with_inherit_off_a_case_is_the_gate_case_without_its_inheriting_triple() {
-        let inherit_off = Features {
-            inherit: false,
-            ..Features::every()
-        };
-        for (seed, case) in gate_cases() {
-            let drawn = generate(seed, inherit_off, GATE_EVENTS);
-            assert_eq!(drawn.inputs, case.inputs, "seed {seed}");
-            assert_eq!(drawn.events, case.events[..GATE_EVENTS], "seed {seed}");
-            let triple = &case.events[case.events.len() - INHERITING_EVENTS..];
-            let (kept_on, edit) = match triple {
-                [
-                    HostEvent::Evaluate {
-                        on,
-                        budget: None,
-                        then: Then::Leave,
-                        ..
-                    },
-                    HostEvent::Edit { from, .. },
-                    HostEvent::Evaluate { on: later, .. } | HostEvent::Drive { on: later, .. },
-                ] if from == on => (*on, *later),
-                _ => panic!("seed {seed}: {triple:?} is not the inheriting triple"),
-            };
-            assert_eq!(edit, kept_on + 1, "seed {seed}: {triple:?}");
-        }
-    }
-
-    /// The solve group each members value of `case` holds.
-    fn groups(case: &Case) -> Vec<&Decl> {
-        values(case)
-            .into_iter()
-            .flat_map(|(_, value)| match value {
-                Val::Members(members) => members
-                    .iter()
-                    .filter(|(at, _)| is_group_step(at))
-                    .map(|(_, group)| group)
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect()
-    }
-
-    /// The names of the inputs the solve groups of `case` and the root of
-    /// its sibling instances reach, through their bindings and the values
-    /// of the inputs those name: the inputs the solve feature drew.
-    fn solve_inputs(case: &Case) -> BTreeSet<String> {
-        let mut named: BTreeMap<&str, Vec<&Val>> = BTreeMap::new();
-        for (key, value) in values(case) {
-            if let Key::Named(name) = key {
-                named.entry(name).or_default().push(value);
-            }
-        }
-        let mut unvisited = groups(case);
-        for (key, value) in values(case) {
-            if matches!(key, Key::Root(name) if is_instances_root(name)) {
-                unvisited.extend(within(value));
-            }
-        }
-        let mut reached = BTreeSet::new();
-        while let Some(decl) = unvisited.pop() {
-            for bind in decl.bindings.values() {
-                match bind {
-                    Bind::Input(name) if reached.insert(name.clone()) => {
-                        let held = named.get(name.as_str()).into_iter().flatten();
-                        unvisited.extend(held.flat_map(|value| within(value)));
-                    }
-                    Bind::Constant(value) => unvisited.extend(within(value)),
-                    _ => {}
-                }
-            }
-        }
-        reached
-    }
-
-    /// `case` with what the solve feature drew taken out: each solve group,
-    /// a member at its own step of a members value; the root of the
-    /// sibling instances; the inputs the groups and that root reach, and
-    /// every change to one; and each demanded path at or below a group or
-    /// that root.
-    fn without_solve(case: &Case) -> Case {
-        let drawn = solve_inputs(case);
-        let kept = |key: &Key| match key {
-            Key::Named(name) => !drawn.contains(name),
-            Key::Root(name) => !is_instances_root(name),
-            Key::Limit(_) => true,
-        };
-        let strip = |value: &Val| match value {
-            Val::Members(members) => {
-                let outside = members.iter().filter(|(at, _)| !is_group_step(at));
-                let outside = outside.map(|(at, decl)| (at.clone(), decl.clone()));
-                Val::Members(outside.collect())
-            }
-            other => other.clone(),
-        };
-        let outside = |paths: &[ModelPath]| -> Vec<ModelPath> {
-            let outside = |path: &&ModelPath| {
-                !is_instances_root(&path.root) && !path.steps.iter().any(is_group_step)
-            };
-            paths.iter().filter(outside).cloned().collect()
-        };
-        let inputs = case
-            .inputs
-            .iter()
-            .filter(|(key, _)| kept(key))
-            .map(|(key, value)| (key.clone(), strip(value)))
-            .collect();
-        let events = case
-            .events
-            .iter()
-            .map(|event| match event {
-                HostEvent::Edit { from, changes } => HostEvent::Edit {
-                    from: *from,
-                    changes: changes
-                        .iter()
-                        .filter(|(key, _)| kept(key))
-                        .map(|(key, value)| (key.clone(), value.as_ref().map(strip)))
-                        .collect(),
-                },
-                HostEvent::Evaluate {
-                    on,
-                    paths,
-                    budget,
-                    then,
-                } => HostEvent::Evaluate {
-                    on: *on,
-                    paths: outside(paths),
-                    budget: *budget,
-                    then: *then,
-                },
-                HostEvent::Drive {
-                    on,
-                    paths,
-                    turns,
-                    then,
-                } => HostEvent::Drive {
-                    on: *on,
-                    paths: outside(paths),
-                    turns: *turns,
-                    then: *then,
-                },
-            })
-            .collect();
-        Case { inputs, events }
-    }
-
-    /// The solve feature draws from a stream of its own and names its
-    /// inputs apart, so a case drawn with it on, its draws taken out, is
-    /// the case drawn with it off: turning it on shifts no other feature's
-    /// draws, which would lose a shape the gate reached.
-    #[test]
-    fn with_solve_on_the_other_features_draw_as_they_do_with_it_off() {
-        let solve_off = Features {
-            solve: false,
-            ..Features::every()
-        };
-        let mut with_a_group = 0;
-        for seed in GATE_SEEDS {
-            let case = generate(seed, Features::every(), GATE_EVENTS);
-            with_a_group += usize::from(!groups(&case).is_empty());
-            assert_eq!(
-                without_solve(&case),
-                generate(seed, solve_off, GATE_EVENTS),
-                "seed {seed}"
-            );
-        }
-        assert!(with_a_group > 0, "no gate case draws a solve group");
-    }
-
-    /// Whether the instances declared `a` and `b` bind the same members.
-    fn same_members(a: &Option<Decl>, b: &Option<Decl>) -> bool {
-        let members = |instance: &Option<Decl>| {
-            let decl = instance.as_ref()?;
-            decl.bindings.get("members").cloned()
-        };
-        members(a).is_some() && members(a) == members(b)
-    }
-
-    /// The route the sibling-instance census needs, core-free: a solve
-    /// demanded by an unbudgeted Evaluate at a sibling instance of one an
-    /// earlier unbudgeted Evaluate demanded, the instances binding the same
-    /// members but declared otherwise. The route is there by construction,
-    /// so every gate case reaches it but one with fewer than two
-    /// unbudgeted Evaluates, or one whose depth setting of 1 cuts an
-    /// instance's solve, two steps below its root, where it answers "too
-    /// deep" and runs no trial.
-    #[test]
-    fn the_gate_cases_demand_the_solves_of_sibling_instances_declared_otherwise_in_evaluations_of_their_own()
-     {
-        let mut counted = 0;
-        let (mut too_few, mut cut, mut missed) = (Vec::new(), Vec::new(), Vec::new());
-        for (seed, case) in gate_cases() {
-            let snapshots = case.snapshots();
-            let mut earlier: Vec<(ModelPath, Option<Decl>)> = Vec::new();
-            let (mut reached, mut unbudgeted, mut too_deep) = (false, 0, false);
-            for event in &case.events {
-                let HostEvent::Evaluate {
-                    on,
-                    paths,
-                    budget: None,
-                    ..
-                } = event
-                else {
-                    continue;
-                };
-                unbudgeted += 1;
-                let mut reference = Reference::new(snapshots[*on].clone());
-                let mut solves = Vec::new();
-                for path in paths {
-                    let answer = reference.answer(path).expect("the case is valid");
-                    too_deep |= is_instances_root(&path.root)
-                        && matches!(answer.outcome, Expect::Failure(Failure::TooDeep { .. }));
-                    let Some((instance, _)) = path.parent() else {
-                        continue;
-                    };
-                    if answer.node == Some(ToyKind::Solve) {
-                        let declared = reference.declaration_at(&instance);
-                        solves.push((path.clone(), declared.expect("the case is valid")));
-                    }
-                }
-                reached |= solves.iter().any(|(later, later_instance)| {
-                    earlier.iter().any(|(earlier, earlier_instance)| {
-                        at_sibling_instances(earlier, later)
-                            && earlier_instance != later_instance
-                            && same_members(earlier_instance, later_instance)
-                    })
-                });
-                earlier.extend(solves);
-            }
-            match (reached, unbudgeted, too_deep) {
-                (true, _, _) => counted += 1,
-                (false, 0 | 1, _) => too_few.push(seed),
-                (false, _, true) => cut.push(seed),
-                (false, _, false) => missed.push(seed),
-            }
-        }
-        assert!(
-            counted > 0 && missed.is_empty(),
-            "the gate cases at seeds {missed:?} hold two unbudgeted Evaluates, but none demands, \
-             after another's, the solve of a sibling instance over one members source declared \
-             otherwise, and no depth setting cuts them: the sibling-instance route is lost \
-             ({counted} cases counted; excused: fewer than two unbudgeted Evaluates at {too_few:?}, \
-             an instance's solve too deep at {cut:?})"
-        );
-    }
-
-    #[test]
-    fn with_nested_off_every_view_opener_the_gate_seeds_draw_is_one_view_deep() {
-        let nested_off = Features {
-            nested: false,
-            ..Features::every()
-        };
-        let mut trials = 0;
-        for seed in GATE_SEEDS {
-            let case = generate(seed, nested_off, GATE_EVENTS);
-            assert_eq!(first_invalid(&case), None, "seed {seed}");
-            let demanded: BTreeSet<_> = case.demanded().collect();
-            for (snapshot, inputs) in case.snapshots().into_iter().enumerate() {
-                let mut reference = Reference::new(inputs);
-                for path in &demanded {
-                    reference.answer(path).expect("the case is valid");
-                }
-                for trial in reference.every_trial() {
-                    trials += 1;
-                    let opener = trial.answers().find(|(_, answer)| {
-                        matches!(answer.node, Some(ToyKind::Solve | ToyKind::Probe))
-                    });
-                    assert!(
-                        opener.is_none(),
-                        "seed {seed}, snapshot {snapshot}: a trial answered {opener:?}"
-                    );
-                }
-            }
-        }
-        assert!(trials > 0, "no gate case runs a trial");
-    }
-
-    #[test]
-    fn with_cycles_off_no_case_answers_cycle() {
-        let cycles_off = [
-            Features::structure(),
-            Features {
-                cycles: false,
-                ..Features::every()
-            },
-        ];
-        for features in cycles_off {
-            for seed in GATE_SEEDS {
-                let case = generate(seed, features, GATE_EVENTS);
-                let demanded: BTreeSet<_> = case.demanded().collect();
-                for inputs in case.snapshots() {
-                    let mut reference = Reference::new(inputs);
-                    for path in &demanded {
-                        let outcome = reference.answer(path).map(|answer| answer.outcome);
-                        assert_ne!(
-                            outcome,
-                            Ok(Expect::Failure(Failure::Cycle)),
-                            "seed {seed}, {features:?}: {path:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// Every key an edit of `case` sets or removes.
-    fn edited_keys(case: &Case) -> impl Iterator<Item = &Key> {
-        case.events.iter().flat_map(|event| match event {
-            HostEvent::Edit { changes, .. } => changes.iter().map(|(key, _)| key).collect(),
-            _ => Vec::new(),
-        })
-    }
-
-    fn is_limit(key: &&Key) -> bool {
-        matches!(key, Key::Limit(_))
-    }
-
-    fn is_limit_failure(outcome: &Result<Expect, Invalid>) -> bool {
-        matches!(
-            outcome,
-            Ok(Expect::Failure(
-                Failure::TooDeep { .. } | Failure::TooManyChildren { .. }
-            ))
-        )
-    }
-
-    #[test]
-    fn with_limits_off_no_case_holds_a_limit_key_or_answers_a_limit_failure() {
-        let limits_off = [
-            Features::structure(),
-            Features {
-                limits: false,
-                ..Features::every()
-            },
-        ];
-        for features in limits_off {
-            for seed in GATE_SEEDS {
-                let case = generate(seed, features, GATE_EVENTS);
-                let mut keys = case.inputs.keys().chain(edited_keys(&case));
-                let limit = keys.find(is_limit);
-                assert_eq!(limit, None, "seed {seed}, {features:?}");
-                let demanded: BTreeSet<_> = case.demanded().collect();
-                for inputs in case.snapshots() {
-                    let mut reference = Reference::new(inputs);
-                    for path in &demanded {
-                        let outcome = reference.answer(path).map(|answer| answer.outcome);
-                        assert!(
-                            !is_limit_failure(&outcome),
-                            "seed {seed}, {features:?}: {path:?} answers {outcome:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// The budget of each Evaluate of `case`.
-    fn budgets(case: &Case) -> impl Iterator<Item = Option<u64>> {
-        case.events.iter().filter_map(|event| match event {
-            HostEvent::Evaluate { budget, .. } => Some(*budget),
-            HostEvent::Edit { .. } | HostEvent::Drive { .. } => None,
-        })
-    }
-
-    #[test]
-    fn with_budgets_off_no_evaluate_has_a_budget() {
-        let budgets_off = [
-            Features::structure(),
-            Features {
-                budgets: false,
-                ..Features::every()
-            },
-        ];
-        for features in budgets_off {
-            for seed in GATE_SEEDS {
-                let case = generate(seed, features, GATE_EVENTS);
-                let budgeted = budgets(&case).find(Option::is_some);
-                assert_eq!(budgeted, None, "seed {seed}, {features:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_gate_cases_set_limits_initially_and_by_edits() {
-        let (mut initial, mut edited) = (0, 0);
-        for (_, case) in gate_cases() {
-            initial += case.inputs.keys().filter(is_limit).count();
-            edited += edited_keys(&case).filter(is_limit).count();
-        }
-        assert!(initial > 0, "no gate case starts with a limit setting");
-        assert!(edited > 0, "no gate case edits a limit setting");
-    }
-
-    #[test]
-    fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
-        let mut kinds = BTreeSet::new();
-        let (mut pickers, mut passed) = (0, 0);
-        let (mut drawn_divisors, mut blocked_pairs) = (0, 0);
-        let (mut edits_off_latest, mut evaluations_off_latest) = (0, 0);
-        let (mut zero_left, mut zero_ended) = (0, 0);
-        let mut budgeted = 0;
-        for (_, case) in gate_cases() {
-            budgeted += budgets(&case).filter(Option::is_some).count();
-            for decl in decls(&case) {
-                kinds.insert(decl.kind);
-                pickers +=
-                    usize::from(decl.kind == ToyKind::Cell && decl.bindings.contains_key("pick"));
-                match (decl.kind, decl.bindings.get("divisor")) {
-                    (ToyKind::Cell, Some(Bind::Input(name)))
-                        if name.starts_with(BLOCKED_PAIR_ZERO) =>
-                    {
-                        blocked_pairs += 1
-                    }
-                    (ToyKind::Cell, Some(_)) => drawn_divisors += 1,
-                    _ => {}
-                }
-                passed += decl
-                    .bindings
-                    .values()
-                    .filter(|bind| matches!(bind, Bind::Passed(_)))
-                    .count();
-            }
-            let mut latest = 0;
-            for event in &case.events {
-                match event {
-                    HostEvent::Edit { from, .. } => {
-                        edits_off_latest += usize::from(*from != latest);
-                        latest += 1;
-                    }
-                    HostEvent::Evaluate { on, .. } => {
-                        evaluations_off_latest += usize::from(*on != latest)
-                    }
-                    HostEvent::Drive {
-                        turns: 0,
-                        then: Then::Leave,
-                        ..
-                    } => zero_left += 1,
-                    HostEvent::Drive {
-                        turns: 0,
-                        then: Then::End,
-                        ..
-                    } => zero_ended += 1,
-                    HostEvent::Drive { .. } => {}
-                }
-            }
-        }
-        let all = [
-            ToyKind::Cell,
-            ToyKind::Scope,
-            ToyKind::Guard,
-            ToyKind::Collection,
-            ToyKind::Shape,
-            ToyKind::Measure,
-            ToyKind::Call,
-            ToyKind::Solve,
-            ToyKind::Solved(PartType::Int),
-            ToyKind::Solved(PartType::Flag),
-            ToyKind::Probe,
-        ];
-        assert_eq!(kinds, BTreeSet::from(all));
-        let counts = [
-            ("pickers", pickers),
-            ("drawn divisors", drawn_divisors),
-            ("blocked pairs", blocked_pairs),
-            ("passed bindings", passed),
-            ("edits off the latest snapshot", edits_off_latest),
-            (
-                "evaluations off the latest snapshot",
-                evaluations_off_latest,
-            ),
-            ("drives of no turns left live", zero_left),
-            ("drives of no turns ended", zero_ended),
-            ("evaluations with a budget", budgeted),
-        ];
-        for (shape, count) in counts {
-            assert!(count > 0, "the gate cases hold no {shape}");
-        }
-    }
-}
+mod tests;

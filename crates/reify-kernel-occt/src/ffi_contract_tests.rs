@@ -2,73 +2,200 @@
 //! (which kernel tests live here, in `tests/`, or in `lib.rs`: the doc on `lib.rs`'s `mod tests`).
 
 use crate::ffi;
+use crate::ffi_fault::{FfiFault, FfiFaultKind};
+
+// --- FFI fault envelope ---
+
+/// The decoded fault of a bridge call that must fail.
+fn fault_of<T>(r: Result<T, cxx::Exception>) -> FfiFault {
+    r.err().map(FfiFault::from).expect("bridge call must fail")
+}
+
+/// A throw that bypasses `wrap_occt_call` carries no envelope: it decodes as an
+/// op-less Internal fault whose text is the raw `what()`, byte for byte.
+#[test]
+fn unenveloped_bridge_exception_decodes_to_internal_with_raw_text() {
+    let fault = fault_of(ffi::ffi::raise_fault_for_test(
+        ffi::ffi::FfiFaultInjection::Unenveloped,
+    ));
+    assert!(matches!(fault.kind, FfiFaultKind::Internal), "{fault:?}");
+    assert_eq!(fault.op, None);
+    assert_eq!(fault.detail, "raise_fault_for_test: unenveloped fault");
+    assert_eq!(fault.to_string(), "raise_fault_for_test: unenveloped fault");
+}
+
+/// Each class `wrap_occt_call` catches decodes to its kind, the wrapped op and
+/// the detail, and renders as that class's user-visible text.
+#[test]
+fn wrap_occt_call_envelope_decodes_each_fault_kind() {
+    use ffi::ffi::FfiFaultInjection as Injection;
+    let op = Some("raise_fault_for_test".to_owned());
+    let cases = [
+        (
+            Injection::Contract,
+            FfiFaultKind::Contract,
+            "injected contract violation",
+            "raise_fault_for_test: injected contract violation",
+        ),
+        (
+            Injection::Native,
+            FfiFaultKind::Native,
+            "injected native failure",
+            "OCCT raise_fault_for_test: injected native failure",
+        ),
+        (
+            Injection::NativeEmptyMessage,
+            FfiFaultKind::Native,
+            "Standard_ConstructionError (no message)",
+            "OCCT raise_fault_for_test: Standard_ConstructionError (no message)",
+        ),
+        (
+            Injection::Internal,
+            FfiFaultKind::Internal,
+            "unexpected: injected internal failure",
+            "OCCT raise_fault_for_test: unexpected: injected internal failure",
+        ),
+        (
+            Injection::Unknown,
+            FfiFaultKind::Internal,
+            "unknown C++ exception",
+            "OCCT raise_fault_for_test: unknown C++ exception",
+        ),
+    ];
+    for (injection, kind, detail, text) in cases {
+        let fault = fault_of(ffi::ffi::raise_fault_for_test(injection));
+        let expected = FfiFault {
+            kind,
+            op: op.clone(),
+            detail: detail.to_owned(),
+        };
+        assert_eq!(fault, expected);
+        assert_eq!(fault.to_string(), text);
+    }
+}
+
+/// A fault raised inside a `wrap_occt_call` nested in another crosses with the
+/// innermost op's envelope: the enclosing wrap rethrows it unchanged, so it is
+/// neither re-classified nor rendered with a second tag byte inside its text.
+#[test]
+fn nested_wrap_occt_call_fault_keeps_the_innermost_envelope() {
+    let fault = fault_of(ffi::ffi::raise_fault_for_test(
+        ffi::ffi::FfiFaultInjection::Nested,
+    ));
+    let expected = FfiFault {
+        kind: FfiFaultKind::Contract,
+        op: Some("inner_op".to_owned()),
+        detail: "injected nested contract violation".to_owned(),
+    };
+    assert_eq!(fault, expected);
+    assert_eq!(
+        fault.to_string(),
+        "inner_op: injected nested contract violation"
+    );
+}
+
+/// The index-range checks of `adjacent_faces`, `shared_edges` and
+/// `ancestor_faces_of_edge`, and the tolerance prechecks of `point_on_shape`,
+/// `contains_solid` and `geo_equiv_topo_sample`, cross as Contract faults
+/// naming their op, rendered exactly as their raw text read when these throws
+/// still escaped `wrap_occt_call`.
+#[test]
+fn index_range_and_tolerance_prechecks_cross_as_contract_faults() {
+    let b = ffi::ffi::make_box(10.0, 10.0, 10.0).expect("box");
+    let cases = [
+        (
+            "adjacent_faces",
+            fault_of(ffi::ffi::adjacent_faces(&b, 6)),
+            "adjacent_faces: face index 6 out of range; shape has 6 faces",
+        ),
+        (
+            "shared_edges",
+            fault_of(ffi::ffi::shared_edges(&b, 0, 6)),
+            "shared_edges: face index 6 out of range; shape has 6 faces",
+        ),
+        (
+            "ancestor_faces_of_edge",
+            fault_of(ffi::ffi::ancestor_faces_of_edge(&b, 12)),
+            "ancestor_faces_of_edge: edge index 12 out of range; shape has 12 edges",
+        ),
+        (
+            "point_on_shape",
+            fault_of(ffi::ffi::point_on_shape(&b, 0.0, 0.0, 0.0, -1.0)),
+            "point_on_shape: tolerance must be a non-negative finite value",
+        ),
+        (
+            "contains_solid",
+            fault_of(ffi::ffi::contains_solid(&b, 0.0, 0.0, 0.0, f64::NAN)),
+            "contains_solid: tolerance must be a non-negative finite value",
+        ),
+        (
+            "geo_equiv_topo_sample",
+            fault_of(ffi::ffi::geo_equiv_topo_sample(&b, &b, 0.0, 8)),
+            "geo_equiv_topo_sample: tolerance must be a strictly positive finite value",
+        ),
+    ];
+    for (op, fault, text) in cases {
+        assert!(
+            matches!(fault.kind, FfiFaultKind::Contract),
+            "{op}: {fault:?}"
+        );
+        assert_eq!(fault.op.as_deref(), Some(op), "{fault:?}");
+        assert_eq!(fault.to_string(), text);
+    }
+}
 
 // --- Query FFI null-topology guards ---
 
-/// Defense-in-depth: each OCCT geometry-query FFI entry point must reject a
-/// null-topology shape with a catchable `Err` — never a hardware SIGSEGV —
-/// even when called DIRECTLY, bypassing the `get_shape` boundary guard.
-/// This pins the C++ IsNull guards independently of the Rust chokepoint, so
-/// any future or direct-FFI path that skips `get_shape` still fails safely.
-/// Covers the mass-property queries (volume/volume_measurement/centroid/
-/// bbox/inertia) plus the surface/linear-property queries
-/// (face_centroid/area/edge_length);
-/// `query_face_centroid` is the one reached from the production `Centroid`
-/// dispatch for Face-repr handles, so its direct-FFI guard closes the last
-/// gap the get_shape chokepoint already covers.
+/// Each OCCT geometry-query FFI entry point rejects a null-topology shape with
+/// a Contract fault raised by `live_topology` (cpp/occt_wrapper.cpp) — never a
+/// hardware SIGSEGV — even when called DIRECTLY, bypassing the `get_shape`
+/// boundary guard. This pins the C++ precondition independently of the Rust
+/// chokepoint, so any future or direct-FFI path that skips `get_shape` still
+/// fails safely.
 ///
-/// Without its guard, `query_volume` dereferences `ShapeType()` on null
+/// Without the precondition, `query_volume` dereferences `ShapeType()` on null
 /// topology → SIGSEGV, while `query_centroid`, `query_face_centroid`,
-/// `query_area` and `query_edge_length` return `Ok` (origin / mass 0.0).
-/// With the guards, each throws `std::runtime_error`, which cxx maps to a
-/// catchable `Err`.
+/// `query_area` and `query_edge_length` return `Ok` (origin / mass 0.0), so a
+/// missing guard there is silent. `query_face_centroid` is the one reached
+/// from the production `Centroid` dispatch for Face-repr handles.
 ///
 /// MUST run under `cargo nextest run` (process-per-test isolation) so a
 /// missing guard's crash is contained as one failing test, not a suite abort.
 #[test]
 fn occt_query_ffi_rejects_null_topology_shape() {
     let null_shape = ffi::ffi::make_null_shape_for_test();
-
-    // query_volume is the crash vector an unguarded path hits (ShapeType()
-    // fallback over null topology).
-    assert!(
-        ffi::ffi::query_volume(&null_shape).is_err(),
-        "query_volume on null-topology shape must return Err, not crash"
-    );
-    // Same crash vector, second entry point: both delegate to
-    // compute_volume_arm, which is where the IsNull guard lives.
-    assert!(
-        ffi::ffi::query_volume_measurement(&null_shape).is_err(),
-        "query_volume_measurement on null-topology shape must return Err, not crash"
-    );
-    assert!(
-        ffi::ffi::query_centroid(&null_shape).is_err(),
-        "query_centroid on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_bbox(&null_shape).is_err(),
-        "query_bbox on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_inertia_tensor(&null_shape, 1000.0).is_err(),
-        "query_inertia_tensor on null-topology shape must return Err"
-    );
-    // Surface/linear-property queries: unguarded, these return Ok (origin /
-    // mass 0.0) on null topology rather than crashing, so a missing guard
-    // here is silent. query_face_centroid is reached from the production Centroid
-    // dispatch for Face-repr handles (see GeometryQuery::Centroid dispatch).
-    assert!(
-        ffi::ffi::query_face_centroid(&null_shape).is_err(),
-        "query_face_centroid on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_area(&null_shape).is_err(),
-        "query_area on null-topology shape must return Err"
-    );
-    assert!(
-        ffi::ffi::query_edge_length(&null_shape).is_err(),
-        "query_edge_length on null-topology shape must return Err"
-    );
+    let s = &null_shape;
+    let cases = [
+        ("query_volume", fault_of(ffi::ffi::query_volume(s))),
+        (
+            "query_volume_measurement",
+            fault_of(ffi::ffi::query_volume_measurement(s)),
+        ),
+        ("query_area", fault_of(ffi::ffi::query_area(s))),
+        (
+            "query_edge_length",
+            fault_of(ffi::ffi::query_edge_length(s)),
+        ),
+        ("query_centroid", fault_of(ffi::ffi::query_centroid(s))),
+        (
+            "query_face_centroid",
+            fault_of(ffi::ffi::query_face_centroid(s)),
+        ),
+        ("query_bbox", fault_of(ffi::ffi::query_bbox(s))),
+        (
+            "query_inertia_tensor",
+            fault_of(ffi::ffi::query_inertia_tensor(s, 1000.0)),
+        ),
+        ("body_shape_kind", fault_of(ffi::ffi::body_shape_kind(s))),
+    ];
+    for (op, fault) in cases {
+        assert!(
+            matches!(fault.kind, FfiFaultKind::Contract),
+            "{op}: {fault:?}"
+        );
+        assert_eq!(fault.op.as_deref(), Some(op), "{fault:?}");
+        assert_eq!(fault.detail, "shape has null/empty topology", "{op}");
+    }
 }
 
 // --- Offset solid / offset surface tests ---
@@ -880,10 +1007,11 @@ fn gtransform_shape_singular_linear_returns_error() {
     );
     match result {
         Err(e) => {
-            let msg = e.to_string().to_lowercase();
+            let fault = FfiFault::from(e);
+            let msg = fault.to_string().to_lowercase();
             assert!(
                 msg.contains("singular"),
-                "expected error containing 'singular', got: {e}"
+                "expected error containing 'singular', got: {fault}"
             );
         }
         Ok(_) => panic!("expected Err for singular linear part (det=0), got Ok"),

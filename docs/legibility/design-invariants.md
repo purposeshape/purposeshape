@@ -68,6 +68,8 @@ requires a census row in the same change.**
 |---|---|---|
 | trampoline-consumed `structure_def` params | PDROP (`trampoline-param-drop-closure.md`) | chartered |
 | result fields + engine-attached undeclared fields | PVAC (`result-field-vacuity-closure.md`) | chartered |
+| Rust-written result key sets of the C3 builders (ElasticResult, ModalResult/Mode, MassProperties: the fields each builder writes into its `.ri`-declared result structure; parity tests per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
+| Rust-written result key sets of every Rust-minted result structure outside the C3 builders (the PVAC producer family; census handle and owner: `docs/prds/v0_6/result-field-vacuity-closure.md` §2.5; MultiCaseResult / MultiCaseBucklingResult join the C3 builders with τ #9291) | convention | unenforced |
 | placeholder-typed public signatures | PTYPE (`placeholder-type-eradication-ratchet.md`) | chartered |
 | TODO/stub/ignore owners | PTODO | shipped |
 | dead public symbols | PDEAD | shipped |
@@ -453,7 +455,7 @@ status:
 | geometry `curvature` query | return type (dθ/ds primitive) | angle-dimension-completion leaf α | shipped (α, #6179) |
 | `ElasticResult.rotation` = curl/2 | named channel | #6164 | shipped |
 | `ElasticResult.shear_angles` | named channel | angle-dimension-completion leaf σ | shipped (σ, #6183) |
-| MOI kernel seam (∫ρr²dV → rotational inertia) | deliberate rad⁻² tag at `dispatch_inertia_tensor` | #5825 ruling, #5844 implementation | ruled, pending |
+| MOI kernel seam (∫ρr²dV → rotational inertia) | deliberate rad⁻² tag at `dispatch_inertia_tensor`; also `body_mass_props` (`eval_body_mass_props_core` → `MassProperties::to_value`), whose bare-Real kernel cells take the same tag | #5825 ruling, #5844 implementation | shipped (#5844) |
 | joint-DOF unwrap; unit literals (`45deg`, `1rad`) | literal/decode sites | unit-literal lowering + joint-DOF decode sites | shipped |
 | hand-rolled `.ri` crossings | `expr * 1rad` (and `expr / 1rad` to leave) | unit arithmetic (probed) | shipped, undocumented (corpus example → leaf γ) |
 | frequency ↔ angular frequency | 2π rad/cycle — a distinct constant, not η (see below) | FREQUENCY ≠ ANGULAR_VELOCITY forces it in `.ri`; Rust marshalling boundaries stay f64 with declared comments | shipped (typed layer), declaration chartered as leaf ι |
@@ -623,8 +625,24 @@ sets are disjoint and their union equals the `structure_def`'s
 declared field set; a written-but-undeclared field is itself a
 finding. A degraded field holds `Undef` (with an `UndefCause` where
 the channel exists, INV-SF-1) — never a plausible well-formed fake.
-Enforcement: `reify-audit --pattern PVAC`, which also reds on
-dead/absent owners.
+
+**Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; planned:#7100
+
+The static half is PVAC (#7102, chartered; not yet a `reify-audit`
+pattern), which will also red on dead or absent owners; per the S15 OQ1
+ruling (`plans/review-all-program-reify-20261012.md`, §Resolved
+decisions — pass 1 open questions), PVAC, not the parity tests, is
+INV-PD-2's static gate. The runtime half
+covers the C3 builders only: each test above asserts, through
+`key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
+that the fields its Rust builder writes equal the fields the Engine's
+registry declares. **LIVE**: `key_set_parity` admits an undeclared
+write only from its interim list `UNDECLARED_WRITES` (today
+`ModalResult.topology`, under #7097), and it reds on an entry that has
+gone stale; no check covers an entry's owner liveness until #7102
+lands. **AS-AUTHORED**: PVAC's registry is the one undeclared-write
+home, and `UNDECLARED_WRITES` is interim until PVAC β (#7100) replaces
+it, so there is no second list.
 
 **Checkable design question(s)**: Does this feature declare a result
 field its producer leaves empty or sentinel — and if so, which bucket,

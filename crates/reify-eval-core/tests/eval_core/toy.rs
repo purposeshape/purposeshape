@@ -186,6 +186,28 @@ impl Kind for Cell {
     }
 }
 
+/// The toy cell one version on, with another meaning: the cell's body,
+/// its value negated. It shares the cell's id, so it is in no list of toy
+/// kinds: a core registers it in place of the cell.
+pub struct NegatedCell;
+
+impl Kind for NegatedCell {
+    type Out = i64;
+    const ID: KindId = Cell::ID;
+    const VERSION: u32 = Cell::VERSION + 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match <Cell as Kind>::run(cx).await {
+            Produced::Outcome(Outcome::Value(value)) => Produced::Outcome(Outcome::of(-*value)),
+            other => other,
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
 /// Adds the i64s at "0" and "1", read in one read.
 pub struct Pair;
 
@@ -480,6 +502,55 @@ pub fn scope(members: &str) -> Declaration {
     Declaration::new(Scope::ID).bind("members", input(members))
 }
 
+/// A scope whose run also declares a child (contract 7.1): it reads the
+/// i64 at "u" and, unless u is zero, declares the toy cell "c" over the
+/// constant twice u; then it answers the members it reads at binding
+/// "members", which its result declares as a scope's does. Its answer is
+/// the same whatever u is, while the children its run declared are not.
+/// Absent at "u" is its answer, and a failure there makes it blocked by
+/// the ref. It is in no list of toy kinds: a core that needs it registers
+/// it.
+pub struct ScopeDeclaringByRun;
+
+impl Kind for ScopeDeclaringByRun {
+    type Out = Members;
+    const ID: KindId = KindId("toy.scope_declaring_by_run");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        let u = match read_term(cx, &Ref::binding("u")).await {
+            Ok(Some(u)) => u,
+            Ok(None) => return Produced::Outcome(Outcome::Absent),
+            Err(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        if u != 0 {
+            let c = cell_over([constant(2 * u)]);
+            let _ = cx.child::<i64>(Step::named("c"), c).await;
+        }
+        Produced::Outcome(read_members(cx).await)
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+}
+
+/// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
+/// input `members`.
+pub fn scope_declaring_by_run(u: Binding, members: &str) -> Declaration {
+    Declaration::new(ScopeDeclaringByRun::ID)
+        .bind("u", u)
+        .bind("members", input(members))
+}
+
 /// Reads the bool at "condition" first: false makes it absent, true makes
 /// it declare as a scope does; any other outcome is its answer.
 pub struct Guard;
@@ -765,6 +836,16 @@ pub fn solve(
     solve_shaped(Solve::ID, problem, unknowns, constraints)
 }
 
+/// A toy solve of the problem at input "problem" over the unknown at
+/// sibling `unknown`, whose constraints are the siblings `constraints`.
+pub fn solve_over(unknown: &[&str], constraints: &[&[&str]]) -> Declaration {
+    solve(
+        input("problem"),
+        [sibling(unknown)],
+        constraints.iter().map(|steps| sibling(steps)),
+    )
+}
+
 /// A declaration of `kind` bound as a toy solve is: "problem", the unknowns
 /// "u0", "u1", … and the constraints "c0", "c1", … in order.
 pub fn solve_shaped(
@@ -890,6 +971,63 @@ pub fn with_solve() -> Builder {
         .expect("toy kind ids are distinct")
 }
 
+/// What a kind's read of the i64 at `name` gives it: the value, or none
+/// where it reads absent; a failure makes it blocked by the ref.
+pub async fn read_int(cx: &Cx, name: &str) -> Result<Option<i64>, Failure> {
+    let r = Ref::binding(name);
+    match cx.read::<i64>(&r).await {
+        Outcome::Value(value) => Ok(Some(*value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(_) => Err(Failure::BlockedBy { at: r }),
+    }
+}
+
+/// An i64 answer as a kind gives it: none is absent.
+pub fn produced_int(read: Result<Option<i64>, Failure>) -> Produced<i64> {
+    Produced::Outcome(match read {
+        Ok(Some(value)) => Outcome::of(value),
+        Ok(None) => Outcome::Absent,
+        Err(failure) => Outcome::Failure(failure),
+    })
+}
+
+/// Reads the bool at "flag", then the i64 at "then" where it holds and at
+/// "else" where it does not, and answers what that read gave. Absent at
+/// "flag" is its answer, and a failed read makes it blocked by its ref.
+pub struct Choose;
+
+async fn chosen(cx: &Cx) -> Result<Option<i64>, Failure> {
+    let flag = Ref::binding("flag");
+    let holds = match cx.read::<bool>(&flag).await {
+        Outcome::Value(holds) => *holds,
+        Outcome::Absent => return Ok(None),
+        Outcome::Failure(_) => return Err(Failure::BlockedBy { at: flag }),
+    };
+    read_int(cx, if holds { "then" } else { "else" }).await
+}
+
+impl Kind for Choose {
+    type Out = i64;
+    const ID: KindId = KindId("toy.choose");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        produced_int(chosen(cx).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// `if flag then then_ else else_`.
+pub fn choose(flag: Binding, then_: Binding, else_: Binding) -> Declaration {
+    Declaration::new(Choose::ID)
+        .bind("flag", flag)
+        .bind("then", then_)
+        .bind("else", else_)
+}
+
 /// A box the toy kernel made, by the number it handed out.
 #[derive(Debug, PartialEq)]
 pub struct BoxHandle(pub u32);
@@ -1005,9 +1143,18 @@ pub const TOY_KINDS: [(KindId, Register); 10] = [
 ];
 
 pub fn with_every_kind() -> Builder {
-    TOY_KINDS
-        .iter()
-        .try_fold(Builder::new(), |builder, (_, register)| register(builder))
+    with_registered(TOY_KINDS.map(|(_, register)| register))
+}
+
+/// Every toy kind, but the kind under `id` registered by `register`.
+pub fn with_every_kind_but(id: KindId, register: Register) -> Builder {
+    with_registered(TOY_KINDS.map(|(kind, toy)| if kind == id { register } else { toy }))
+}
+
+fn with_registered(registers: impl IntoIterator<Item = Register>) -> Builder {
+    registers
+        .into_iter()
+        .try_fold(Builder::new(), |builder, register| register(builder))
         .expect("toy kind ids are distinct")
 }
 
@@ -1353,6 +1500,75 @@ pub fn fresh_i64(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path
     told_i64(&events, &request, paths)
 }
 
+/// How many paths a fresh core built by `builder` resolves answering
+/// `paths` on a snapshot of `inputs`.
+pub fn fresh_resolved(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> u64 {
+    let mut fresh = builder.build();
+    let snapshot = fresh.snapshot(inputs);
+    let demanded: Vec<&Path> = paths.iter().collect();
+    answers_to(&mut fresh, &snapshot, &demanded);
+    fresh.counters().paths_resolved()
+}
+
+/// The i64 answers a fresh core built by `builder`, on an ungated toy
+/// kernel, gives at `paths` on a snapshot of `inputs`, and how many paths
+/// it resolved.
+pub fn fresh_on_kernel(
+    builder: Builder,
+    inputs: Vec<(InputKey, Input)>,
+    paths: &[Path],
+) -> (Vec<i64>, u64) {
+    let mut fresh = ungated(builder, &Watch::default());
+    let snapshot = fresh.snapshot(inputs);
+    let request = fresh.evaluate(&snapshot, demand(paths), Budget::unlimited());
+    fresh.run();
+    let told = told_i64(&fresh.take_events(), &request, paths);
+    fresh.end(request);
+    fresh.drain();
+    (told, fresh.counters().paths_resolved())
+}
+
+/// Every disagreement the debug mode found among `events`.
+pub fn disagreements(events: &[Event]) -> Vec<&Event> {
+    let disagreed = |event: &&Event| matches!(event, Event::Disagreed { .. });
+    events.iter().filter(disagreed).collect()
+}
+
+/// An answer of an i64 or a toy solution, rendered so that two cores'
+/// answers compare.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Got {
+    Int(i64),
+    Solved(Vec<Part>),
+    Absent,
+    Failed(Failure),
+    Pending(OutsideFailure),
+}
+
+impl Got {
+    /// A solution of one int, `value`.
+    pub fn solution(value: i64) -> Got {
+        Got::Solved(vec![Part::Int(value)])
+    }
+}
+
+/// `answer` rendered as a `Got`.
+pub fn got(answer: Answer<Erased>) -> Got {
+    let value = match answer {
+        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Final(Outcome::Absent) => return Got::Absent,
+        Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
+        Answer::Final(value) => value,
+    };
+    if let Outcome::Value(int) = value.clone().downcast::<i64>() {
+        return Got::Int(*int);
+    }
+    match value.downcast::<Solution>() {
+        Outcome::Value(solution) => Got::Solved(solution.0.clone()),
+        other => panic!("an int or a solution, not {other:?}"),
+    }
+}
+
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
 /// touched and paths resolved.
@@ -1406,6 +1622,24 @@ impl Work {
     }
 }
 
+/// The sizes of model G1 is asserted at.
+pub const SIZES: [usize; 3] = [100, 1000, 10_000];
+
+/// Each of `works`, one at each of `sizes`, but the first, compared with
+/// the first by `part`: the part must not grow with N.
+pub fn assert_same_at_every_size(
+    sizes: &[usize],
+    works: &[Work],
+    part: fn(&Work) -> u64,
+    what: &str,
+) {
+    let at_each: Vec<_> = works.iter().map(part).collect();
+    assert!(
+        at_each.iter().all(|at| *at == at_each[0]),
+        "{what} grows with N: {at_each:?} at N = {sizes:?}"
+    );
+}
+
 /// The work of the first request on S2 demanding `demand`, on a core
 /// built by `builder` that first answered `demand` on S1, counting the
 /// body runs of `kinds`; and the answer that request was told at each path
@@ -1447,10 +1681,41 @@ pub fn after_an_unrelated_edit(
     (work, told)
 }
 
+/// The body runs of the toy solve, and the answer told at `solve`, on S2
+/// of `after_an_unrelated_edit` of `inputs` with every toy kind, S1's
+/// request ended first: none where S1 filed the solve and S2 found it.
+pub fn solve_after_an_unrelated_edit(
+    inputs: Vec<(InputKey, Input)>,
+    solve: &Path,
+) -> (u64, Answer<Erased>) {
+    let demand = [solve.clone()];
+    let (work, mut told) =
+        after_an_unrelated_edit(with_every_kind(), inputs, &[Solve::ID], &demand, false);
+    (work.runs_of(Solve::ID), told.remove(0))
+}
+
+/// The problem of one int unknown, tried at each of `values` in order,
+/// with `constraints` constraints.
+pub fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> Problem {
+    problem(
+        values.into_iter().map(|value| vec![Part::Int(value)]),
+        constraints,
+    )
+}
+
 /// The answer at `at` to a fresh request for it alone on `snapshot`.
 pub fn answer_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
     let (request, events) = evaluate_to_idle(core, snapshot, &[at]);
     the_answer(&events, &request, at)
+}
+
+/// The answer at `at` to a fresh request for it alone on `snapshot`, the
+/// request ended once at rest.
+pub fn answer_alone_and_end(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+    let (request, events) = evaluate_to_idle(core, snapshot, &[at]);
+    let answer = the_answer(&events, &request, at);
+    core.end(request);
+    answer
 }
 
 /// The answers to a fresh request for `paths` on `snapshot`, one for each

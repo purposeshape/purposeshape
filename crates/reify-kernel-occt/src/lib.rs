@@ -47,6 +47,8 @@ mod ffi;
 #[cfg(all(test, has_occt))]
 mod ffi_contract_tests;
 #[cfg(has_occt)]
+mod ffi_fault;
+#[cfg(has_occt)]
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -98,6 +100,12 @@ pub fn reset_boolean_pass_count() {}
 #[cfg(not(has_occt))]
 pub fn boolean_pass_count() -> u64 {
     0
+}
+
+/// The OCCT SONAME version this build links (`libTKernel.so.<version>`, e.g.
+/// `"7.8"`), as build.rs pinned it; `None` in a build without OCCT.
+pub fn occt_soname() -> Option<&'static str> {
+    option_env!("REIFY_OCCT_SONAME")
 }
 
 #[cfg(all(has_occt, feature = "test-fixtures"))]
@@ -193,9 +201,11 @@ mod fixtures;
 #[cfg(has_occt)]
 mod handle;
 #[cfg(has_occt)]
-pub use handle::{ChannelDied, OcctKernelHandle};
+pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 #[cfg(has_occt)]
 mod shape_store;
+#[cfg(has_occt)]
+use ffi_fault::FfiFault;
 #[cfg(has_occt)]
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 #[cfg(has_occt)]
@@ -265,18 +275,18 @@ impl OcctKernel {
     }
 
     /// Return the [`BRepKind`] `id` was stored under, or `None` iff `id` is
-    /// not resident (unknown, or freed by `reset`).
+    /// not resident (unknown, or freed by `release` or `reset`).
     pub fn repr_of(&self, id: GeometryHandleId) -> Option<BRepKind> {
         self.store.repr_of(id).ok()
     }
 
     /// Number of native shapes currently resident in this kernel.
     ///
-    /// One shape is resident per minted handle until [`Self::reset`] frees
-    /// them, so the count lets callers (and the boundedness regression test)
-    /// verify that a reset genuinely frees the resident shapes and that
-    /// repeated execute-batch→reset cycles stay bounded rather than
-    /// accumulating.
+    /// One shape is resident per minted handle until [`Self::release`] frees
+    /// it or [`Self::reset`] frees them all, so the count lets callers (and
+    /// the boundedness regression tests) verify that a release or reset
+    /// genuinely frees resident shapes and that execute-batch→reset cycles
+    /// stay bounded rather than accumulating.
     pub fn shape_count(&self) -> usize {
         self.store.len()
     }
@@ -288,6 +298,11 @@ impl OcctKernel {
     /// bounded across a long GUI session.
     pub fn reset(&mut self) {
         self.store.clear()
+    }
+
+    /// Free one shape; the contract is [`reify_ir::GeometryKernel::release`].
+    pub fn release(&mut self, id: GeometryHandleId) -> Result<(), GeometryError> {
+        self.store.release(id)
     }
 
     /// Return the topology-map cache build counts for the shape identified by
@@ -1278,6 +1293,11 @@ impl OcctKernel {
             })
     }
 
+    /// The axis-aligned bounding box of `id` in metres, `[min, max]`.
+    pub fn bounds(&self, id: GeometryHandleId) -> Result<[[f64; 3]; 2], QueryError> {
+        query::bounds(&self.store, id)
+    }
+
     /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.
     ///
     /// 0.1 mm: a reasonable general-purpose tessellation default for the
@@ -1301,6 +1321,7 @@ impl OcctKernel {
                 // process-global schema into this one. AP214 never falls back,
                 // so `ap242_fell_back` is unread here.
                 let result = ffi::ffi::export_step(shape, StepSchema::default().as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1350,6 +1371,7 @@ impl OcctKernel {
         match format {
             ExportFormat::Step => {
                 let result = ffi::ffi::export_step(shape, options.step_schema.as_str())
+                    .map_err(FfiFault::from)
                     .map_err(|e| ExportError::FormatError(e.to_string()))?;
                 writer
                     .write_all(result.content.as_bytes())
@@ -1406,6 +1428,7 @@ impl OcctKernel {
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
         let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
+            .map_err(FfiFault::from)
             .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
         topological_weld::tessellated_body(raw)
     }

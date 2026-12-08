@@ -6,17 +6,17 @@
 //! bit-identical 3D position. The seam fan triangle whose two non-ring
 //! corners are duplicate pole nodes therefore has two coincident corners —
 //! literally zero area (this shows up directly on the RAW, unwelded vertex
-//! buffer: `Mesh::validate`'s `NonDegenerate` obligation computes the
+//! buffer: `Mesh::check_mesh_contract`'s `NonDegenerate` obligation computes the
 //! `(b-a) × (c-a)` cross product from raw `Mesh.vertices` positions indexed
 //! by raw `Mesh.indices` — see `reify_ir::geometry::Mesh::check_contract`,
-//! `crates/reify-ir/src/geometry.rs:2838-2880` — so no welding is needed for
+//! `crates/reify-ir/src/geometry/mesh.rs` — so no welding is needed for
 //! two coincident raw positions to zero out the cross product).
 //!
 //! Exercised at TWO deflections (1e-4 and 1e-3) to prove the artifact is
 //! topological — a pole always produces coincident nodes regardless of mesh
 //! resolution — not a resolution/tolerance workaround.
 //!
-//! RED on base: `mesh.validate(0.0)` returns
+//! RED on base: `mesh.check_mesh_contract(0.0)` returns
 //! `MeshContractViolation { invariant: NonDegenerate, counts.degenerate_tris: 2, .. }`
 //! (one degenerate seam triangle per pole) at both deflections. GREEN after
 //! task #5164's `tessellate_shape` fix (skip zero-area triangle emission at
@@ -50,7 +50,7 @@ fn tessellate_sphere(tol: f64) -> reify_ir::Mesh {
 
 /// A full sphere is a periodic surface with two poles. Real OCCT
 /// tessellation must not leave zero-area pole-seam triangles behind:
-/// `validate(0.0)` must be Ok (which transitively requires every emitted
+/// `check_mesh_contract(0.0)` must be Ok (which transitively requires every emitted
 /// triangle to have strictly-positive twice-area — see
 /// `Mesh::check_contract`'s `NonDegenerate` obligation), and the mesh must
 /// retain a tight, near-exact expected triangle count (see the band check
@@ -66,7 +66,7 @@ fn tessellated_sphere_has_no_zero_area_pole_triangles() {
     for (deflection, min_expected_tris) in [(1.0e-4, 700_usize), (1.0e-3, 260_usize)] {
         let mesh = tessellate_sphere(deflection);
 
-        mesh.validate(0.0).unwrap_or_else(|e| {
+        mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
             panic!(
                 "real OCCT sphere tessellation at deflection {deflection} must satisfy \
                  the mesh contract (NonDegenerate obligation on periodic-surface pole \

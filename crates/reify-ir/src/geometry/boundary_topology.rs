@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::geometry::Mesh;
+use super::mesh::Mesh;
 
 /// A topologically welded mesh together with the B-rep identity of its parts.
 #[derive(Debug, Clone)]
@@ -212,7 +212,7 @@ impl BoundaryTopology {
     }
 
     /// The faces of the triangles touching each node of `mesh`. Out-of-range
-    /// mesh indices are `Mesh::validate`'s concern and are skipped.
+    /// mesh indices are `Mesh::check_mesh_contract`'s concern and are skipped.
     fn faces_touching_each_node(&self, mesh: &Mesh) -> NodeFaceIncidence {
         let nodes = node_count(mesh) as usize;
         let incidences = mesh

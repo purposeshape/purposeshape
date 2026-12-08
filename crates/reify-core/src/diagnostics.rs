@@ -4825,6 +4825,23 @@ pub enum DiagnosticCode {
     /// (severity convention: `E_*` → Error). Registered in task #3556
     /// (annotation-args ε, PRD §4 Phase 2 LEAF).
     AnnotationEvalFailed,
+    /// Origin: `crates/reify-compiler/src/annotations/schema.rs::check_allow_indeterminate_args`
+    /// (task #6793, driver-contract λ).
+    ///
+    /// Emitted when `@allow_indeterminate`, a bare marker, is written with
+    /// arguments. The arguments are ignored and the marker still applies, so
+    /// an argument such as `(false)` cannot opt out silently.
+    ///
+    /// Not yet uniform: `@solid`'s equivalent "takes no arguments" warning
+    /// (`check_solid_args`) and the `@shell` / `@display` "extra arguments will
+    /// be ignored" warnings are still uncoded, so a filter on this code misses
+    /// them.
+    ///
+    /// Canonical message: `"@allow_indeterminate takes no arguments; the
+    /// arguments are ignored and the Indeterminate tolerance applies"`.
+    ///
+    /// Severity: Warning.
+    AnnotationArgsIgnored,
     /// Origin: `crates/reify-compiler/src/variant_construct.rs` — generic-variant
     ///          construction type-argument inference (task γ #4031).
     /// Severity: `Error` (set at the construction site in the variant checker).
@@ -5237,6 +5254,19 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
+    /// (introduced by #5419, DIC ε; INV-SF-4).
+    ///
+    /// A connect's frame alignment is refused, and not generated, only when
+    /// `reify_ir::StructuralReason::prove` proves it undefined on every run;
+    /// the proven class is stated there.
+    ///
+    /// Canonical message prefix: `"E_CONSTRAINT_INERT: the frame alignment
+    /// <label> this connect would generate can never be verified"`.
+    ///
+    /// PRD-prose mnemonic: `E_CONSTRAINT_INERT` (severity convention:
+    /// `E_*` → Error).
+    ConstraintInert,
     /// Origin: `crates/reify-compiler/src/geometry_list.rs::push_element_cap_error`
     /// (task #5385, geometry-list lets). One code for both emitters of the cap:
     /// the declaring geometry-list let, and an inline list passed straight to
@@ -5842,6 +5872,15 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     ConstraintExpressionNotBool,
+    /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
+    /// lowering reported with no more specific kind.
+    ParseSyntaxError,
+    /// Origin: `reify_ast::ParseErrorKind::MemberContinuationAmbiguity` (task #8742). A
+    /// member-list line the grammar joined onto the previous member's expression.
+    MemberContinuationAmbiguity,
+    /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
+    /// lowering error touched, reported by the module-level backstop.
+    UnattributedParseFault,
 }
 
 /// A diagnostic message with location and optional labels.

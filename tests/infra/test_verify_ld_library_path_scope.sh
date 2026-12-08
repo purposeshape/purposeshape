@@ -360,33 +360,11 @@ expect_scrubbed "$PLAN_ALL" 'test_pm_standardization.sh'              'all+infra
 expect_scrubbed "$PLAN_ALL" 'check_event_inventory.sh'                'all+infra'
 expect_scrubbed "$PLAN_ALL" 'check-nan-safe-ordering.sh'              'all+infra'
 
-# The selective per-artifact infra loop (verify.sh's `( for _vt in <glob>; ...`)
-# is emitted only under --scope branch/staged with a changed verify-pipeline
-# artifact, which no hermetic --scope all capture can reach; building a branch
-# fixture for it would duplicate tests/infra/test_verify_scope.sh's machinery.
-# It is asserted at SOURCE level instead: the emission site must call add_tool.
-# The occurrence count is asserted too, so a second emission site (or a rename)
-# fails here rather than slipping through unscrubbed.
-_SEL_TOTAL=0
-_SEL_TOOL=0
-while IFS= read -r _line; do
-    case "$_line" in
-        *'for _vt in '*)
-            case "$_line" in
-                *'add '*|*'add_tool '*) _SEL_TOTAL=$((_SEL_TOTAL + 1)) ;;
-                *) continue ;;
-            esac
-            case "$_line" in
-                *'add_tool '*) _SEL_TOOL=$((_SEL_TOOL + 1)) ;;
-            esac
-            ;;
-    esac
-done < "$REPO_ROOT/scripts/verify.sh"
-
-assert "non-vacuity: scripts/verify.sh has exactly one selective-infra ('for _vt in') plan emission site" \
-    test "$_SEL_TOTAL" -eq 1
-assert "selective-infra emission site uses add_tool() (source-level: this line is unreachable from any hermetic --scope all capture, so the plan oracle above cannot cover it)" \
-    test "$_SEL_TOOL" -eq "$_SEL_TOTAL"
+# The selective per-artifact infra loops are emitted only under --scope
+# branch/staged with a changed verify-pipeline artifact, which no --scope all
+# capture here reaches: tests/infra/test_verify_plan_structure.py's
+# TestSelectiveInfraSteps plans a branch fixture and asserts each selected leaf
+# is its own scrubbed TOOL step.
 
 echo ""
 echo "--- Section D: CARGO plan lines keep the OCCT export ---"
@@ -421,89 +399,17 @@ expect_unscrubbed "$PLAN_ALL" 'cargo check -p reify-gui' \
 expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
     'all+infra / MIXED shell+cargo gui-feature test pass (task 5076), untouched by design'
 
-echo ""
-echo "--- Section E: every plain-add() site is accounted for (enumerating) ---"
-
-# THE STRUCTURAL GUARD PROPER. Sections C/D above needle SPECIFIC plan lines by
-# name, which cannot catch what it has never heard of: task 5076 added the
-# INV-FEA-1 trampoline line with plain add() and no needle named it, so it rode
-# unscrubbed through a guard that claimed to prevent exactly that. This section
-# closes that class by ENUMERATING every plain-`add` call site in verify.sh and
-# requiring each to fall into a documented neutral bucket.
-#
-# Source-level rather than plan-level on purpose: several sites are unreachable
-# from any hermetic capture (scope-gated, role-gated, or host-gated), so a plan
-# oracle can never enumerate them. Reading the emitter is the only exhaustive
-# view. Fork-free, matching the selective-infra check above.
-#
-# MARKER-BASED, NOT TEXT-INFERRING. An earlier draft of this section inferred
-# neutrality from the payload text (exempt anything matching *cargo*, the
-# sentinels, the builtins). Review demonstrated five bypasses of that form, all
-# realistic, and the first is fatal on its own: `*cargo*` is a substring test
-# over the whole line, so a pure-shell tool line merely NAMING cargo —
-# `add "bash scripts/check-cargo-lock-freshness.sh"`, an obvious future
-# addition given .cargo/config.toml is a verify-pipeline artifact — was
-# exempted and rode through unscrubbed. That is the very class this section
-# exists to catch, so text inference is abandoned here.
-#
-# The rule is now explicit and local: EVERY plain-`add` call site must carry a
-# trailing `# ld-ok: <reason>` marker. No text is interpreted, so no payload
-# can talk its way out. It also forces the author of a new line to state why
-# the line does not need the scrub, which is the judgement the reviewer needs
-# to check — and it puts that rationale at the call site, where the previous
-# design left the neutral cases documented only inside this test.
-#
-# Also closed here, each a demonstrated bypass of the earlier draft:
-#   - `add` is matched ANYWHERE on the line, not only at statement start, so
-#     `if [ ... ]; then add "..."; fi` on one physical line is counted.
-#   - `PLAN+=` is pinned to exactly the two emitter definitions, so neither a
-#     direct array push nor a third emitter (`add_shell() { PLAN+=("$1"); }`)
-#     can bypass the enumeration.
-_ADD_TOTAL=0
-_ADD_UNMARKED=0
-_ADD_UNMARKED_TEXT=""
-_PLAN_PUSH_TOTAL=0
-while IFS= read -r _line; do
-    _t="${_line#"${_line%%[![:space:]]*}"}"
-    # Comment lines describe the emitters; they are not call sites.
-    case "$_t" in '#'*) continue ;; esac
-
-    case "$_t" in
-        *'PLAN+=('*) _PLAN_PUSH_TOTAL=$((_PLAN_PUSH_TOTAL + 1)) ;;
-    esac
-
-    # add_tool lines are the scrubbed emitter — always fine, never marked.
-    case "$_t" in *'add_tool '*) continue ;; esac
-
-    # Any plain `add "` / `add '` invocation, wherever it sits on the line.
-    case "$_t" in
-        *'add "'*|*"add '"*) ;;
-        *) continue ;;
-    esac
-    _ADD_TOTAL=$((_ADD_TOTAL + 1))
-
-    case "$_t" in
-        *'# ld-ok:'*) continue ;;
-    esac
-    _ADD_UNMARKED=$((_ADD_UNMARKED + 1))
-    _ADD_UNMARKED_TEXT="$_ADD_UNMARKED_TEXT
-    $_t"
-done < "$REPO_ROOT/scripts/verify.sh"
-
-assert "non-vacuity: found plain add() call sites to enumerate in scripts/verify.sh (a rename of add() must fail HERE, not silently pass an empty enumeration)" \
-    test "$_ADD_TOTAL" -ge 10
-
-assert "PLAN+= appears at exactly the two emitter definitions (add/add_tool) — a third emitter or a direct array push would route around this whole enumeration; got $_PLAN_PUSH_TOTAL" \
-    test "$_PLAN_PUSH_TOTAL" -eq 2
-
-assert "every plain add() site carries a '# ld-ok: <reason>' marker — an unmarked site is presumed a TOOL line and must either use add_tool() or state why it does not need the scrub:$_ADD_UNMARKED_TEXT" \
-    test "$_ADD_UNMARKED" -eq 0
+# The needles above can only catch plan lines they know by name. The
+# exhaustive half is tests/infra/test_verify_plan_structure.py's
+# TestStepKindDecidesTheScrub: every step of verify.py's JSON plan, for every
+# role and action, carries the scrub exactly when its kind is TOOL, and its kind
+# is cargo exactly when its typed command reaches cargo.
 
 # ---------------------------------------------------------------------------
 # Section F: verify.sh's OWN main-shell subprocesses run on the AMBIENT loader
 # path (task 6392).
 #
-# Sections A-E are entirely about PLAN LINES. They say nothing about what
+# Sections A-D are entirely about PLAN LINES. They say nothing about what
 # verify.sh forks for ITSELF while deciding scope and building the plan — the
 # `git -C "$REPO_ROOT" diff` scope calls, gen-nextest-config.sh, the count-only
 # run_all.sh subset probe, the nextest-availability probe, and the
@@ -519,7 +425,7 @@ assert "every plain add() site carries a '# ld-ok: <reason>' marker — an unmar
 echo ""
 echo "--- Section F: verify.sh's own subprocesses run on the ambient loader path ---"
 
-# F-1, BEHAVIOURAL. A PATH shim of recording wrappers. Each appends
+# BEHAVIOURAL. A PATH shim of recording wrappers. Each appends
 # "<tool><TAB><inherited LD_LIBRARY_PATH>" to a log, then execs the REAL binary
 # through $SHIM_DIR/real/<tool> — a symlink resolved HERE, before the shim dir
 # joins PATH, so the exec can never recurse into the wrapper. `bash` and `env`
@@ -599,111 +505,10 @@ assert "non-vacuity: the shim reached the post-apply_env() phase — every 'grep
 assert "every subprocess verify.sh forks during scope decision and plan construction inherits EXACTLY the ambient loader path — none carries $DEPS_OCCT_LIB or $SNAP_OCCT_LIB ($_SHIM_HOSTILE/$_SHIM_TOTAL hostile):$_SHIM_SAMPLE" \
     test "$_SHIM_HOSTILE" -eq 0
 
-# F-2, STRUCTURAL. The probe above observes one host, one role, one scope; this
-# half pins the structure that makes the invariant hold everywhere — exactly
-# ONE `export LD_LIBRARY_PATH=` statement, sited at the phase boundary, reading
-# the same variable --print-plan advertises. A second export, or this one
-# drifting back into apply_env(), fails here even on a host the probe cannot
-# exercise.
-#
-# The RHS is pinned because splitting the old single statement into a computed
-# value + a deferred export split what used to be one guarantee into two: what
-# ENV_LINES ADVERTISES (scripts/verify.sh apply_env) and what the plan loop
-# actually RUNS UNDER. Nothing else here binds them — Section A reads ENV_LINES,
-# Section D reads plan TEXT, and F-1 runs under --print-plan, which exits before
-# the export ever executes. So an export retargeted to any other DEFINED
-# variable (`set -u` catches only a typo, never a real name) would drop the OCCT
-# path from every cargo plan line with the whole suite green.
-#
-# Head-anchored on the whitespace-STRIPPED line, never matched as a substring:
-# _LD_SCRUB (scripts/verify.sh:2066) ASSIGNS plan TEXT carrying that same
-# substring, so counting it would make "exactly one" unsatisfiable and couple
-# this census to an emitter it is not policing. That line starts with
-# `_LD_SCRUB=`, so the head anchor excludes it; comments are skipped likewise.
-_EXPORT_COUNT=0
-_EXPORT_LINE=0
-_EXPORT_LINES=""
-_EXPORT_RHS=""
-_ADVERT_COUNT=0
-_ADVERT_RHS=""
-_ADVERT_PREFIX='ENV_LINES+=("export LD_LIBRARY_PATH='
-_ADVERT_SUFFIX='")'
-_BUILD_PLAN_COUNT=0
-_BUILD_PLAN_LINE=0
-_PLAN_LOOP_COUNT=0
-_PLAN_LOOP_LINE=0
-_SRC_LINENO=0
-while IFS= read -r _line; do
-    _SRC_LINENO=$((_SRC_LINENO + 1))
-    _t="${_line#"${_line%%[![:space:]]*}"}"
-    case "$_t" in '#'*) continue ;; esac
-    case "$_t" in
-        'export LD_LIBRARY_PATH='*)
-            _EXPORT_COUNT=$((_EXPORT_COUNT + 1))
-            _EXPORT_LINE=$_SRC_LINENO
-            _EXPORT_RHS="${_t#export LD_LIBRARY_PATH=}"
-            _EXPORT_LINES="${_EXPORT_LINES:+$_EXPORT_LINES,}$_SRC_LINENO"
-            ;;
-        "$_ADVERT_PREFIX"*)
-            _ADVERT_COUNT=$((_ADVERT_COUNT + 1))
-            _ADVERT_RHS="${_t#"$_ADVERT_PREFIX"}"
-            _ADVERT_RHS="${_ADVERT_RHS%"$_ADVERT_SUFFIX"}"
-            ;;
-        'build_plan')
-            _BUILD_PLAN_COUNT=$((_BUILD_PLAN_COUNT + 1))
-            _BUILD_PLAN_LINE=$_SRC_LINENO
-            ;;
-        'for _cmd in "${PLAN[@]}"; do')
-            _PLAN_LOOP_COUNT=$((_PLAN_LOOP_COUNT + 1))
-            _PLAN_LOOP_LINE=$_SRC_LINENO
-            ;;
-    esac
-done < "$REPO_ROOT/scripts/verify.sh"
-
-_export_at_phase_boundary() {
-    [ "$_EXPORT_LINE" -gt "$_BUILD_PLAN_LINE" ] && [ "$_EXPORT_LINE" -lt "$_PLAN_LOOP_LINE" ]
-}
-
-# Reduce a right-hand side to the single variable it references —
-# "$X" / "${X}" / "${X:-}" / $X all yield X. Anything that is NOT exactly one
-# bare reference (a literal, a concatenation like "$X:/extra") yields "", so it
-# cannot satisfy the SPOT assertion below. Matching by reference rather than by
-# literal text is what keeps this a claim about the two sites AGREEING: a
-# consistent rename of _PLAN_LD_LIBRARY_PATH stays green, retargeting one site
-# alone does not.
-_LD_REF_NAME=""
-_ld_ref_name() {
-    local _r="$1"
-    _LD_REF_NAME=""
-    _r="${_r#\"}"
-    _r="${_r%\"}"
-    case "$_r" in '$'*) _r="${_r#\$}" ;; *) return 0 ;; esac
-    case "$_r" in '{'*'}') _r="${_r#\{}"; _r="${_r%\}}"; _r="${_r%%[-:+=?]*}" ;; esac
-    case "$_r" in '' | *[!A-Za-z0-9_]*) return 0 ;; esac
-    _LD_REF_NAME="$_r"
-}
-_ld_ref_name "$_EXPORT_RHS"
-_EXPORT_REF="$_LD_REF_NAME"
-_ld_ref_name "$_ADVERT_RHS"
-_ADVERT_REF="$_LD_REF_NAME"
-
-# Both anchors asserted before the placement they bound, so a rename fails HERE
-# rather than silently vacuifying the comparison.
-assert "non-vacuity: the 'build_plan' invocation appears exactly once in scripts/verify.sh (a rename must fail HERE, not vacuify the placement assertion); got $_BUILD_PLAN_COUNT" \
-    test "$_BUILD_PLAN_COUNT" -eq 1
-assert "non-vacuity: the plan-execution loop header 'for _cmd in \"\${PLAN[@]}\"; do' appears exactly once in scripts/verify.sh (the --print-plan printer's loop uses the \${PLAN[@]+…} form, so it is not miscounted); got $_PLAN_LOOP_COUNT" \
-    test "$_PLAN_LOOP_COUNT" -eq 1
-assert "scripts/verify.sh carries exactly ONE 'export LD_LIBRARY_PATH=' statement — apply_env() must COMPUTE the OCCT path, not export it; got $_EXPORT_COUNT at line(s) ${_EXPORT_LINES:-<none>}" \
-    test "$_EXPORT_COUNT" -eq 1
-assert "the single export sits at the PHASE BOUNDARY — after build_plan (line $_BUILD_PLAN_LINE) and before the plan-execution loop (line $_PLAN_LOOP_LINE) — so scope decision and plan construction fork on the ambient loader path; got line $_EXPORT_LINE" \
-    _export_at_phase_boundary
-
-assert "non-vacuity: apply_env() advertises the plan's loader path to --print-plan via exactly one 'ENV_LINES+=(\"export LD_LIBRARY_PATH=' line (a rename or removal must fail HERE, not vacuify the SPOT assertion below); got $_ADVERT_COUNT" \
-    test "$_ADVERT_COUNT" -eq 1
-assert "the phase-boundary export's right-hand side is a SINGLE bare variable reference, not a literal or a concatenation — anything else cannot be bound to what --print-plan advertises; got '${_EXPORT_RHS:-<none>}'" \
-    test -n "$_EXPORT_REF"
-assert "SPOT: the phase-boundary export and the ENV_LINES advertisement read the SAME variable, so what --print-plan promises is what the plan loop actually runs under — retargeting the export at any other DEFINED variable (set -u catches a typo, never a real name) would drop OCCT from every cargo plan line while every other section stayed green; export reads '\$${_EXPORT_REF:-<none>}', ENV_LINES advertises '\$${_ADVERT_REF:-<none>}'" \
-    test "$_EXPORT_REF" = "$_ADVERT_REF"
+# The probe above runs under --print-plan, which exits before any step runs.
+# What the steps themselves run under is tests/infra/test_verify_plan_structure.py's
+# TestStepEnvironment: on the executor's stub farm, cargo steps see exactly the
+# LD_LIBRARY_PATH the plan advertises and TOOL steps' programs the ambient one.
 
 # ---------------------------------------------------------------------------
 # Section G: the shared loader-path helper scripts/lib_native_ld_path.sh

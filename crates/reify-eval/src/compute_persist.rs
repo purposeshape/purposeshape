@@ -21,6 +21,11 @@
 
 // ── Production code (task #3428 step-6 / step-8) ─────────────────────────────
 
+use crate::compute_targets::elastic_result::{build_elastic_result, elastic_result_from_value};
+use crate::compute_targets::elastic_static::{
+    elastic_result_parts_from_persisted, persisted_elastic_result,
+};
+
 /// The persistent-cache write/lookup allowlist.
 ///
 /// Listed targets: `"solver::elastic_static"` (task #3428),
@@ -89,7 +94,7 @@ pub(crate) fn persistent_lookup(
                 &input_hash,
             ) {
                 Ok(Some(entry)) => Some(entry.map_value(|er| {
-                    crate::compute_targets::elastic_static::value_from_elastic_result(&er)
+                    build_elastic_result(&elastic_result_parts_from_persisted(&er))
                 })),
                 Ok(None) => None,
                 Err(e) => {
@@ -207,12 +212,13 @@ pub(crate) fn persistent_write(
     match target {
         "solver::elastic_static" => {
             let Some(er) =
-                crate::compute_targets::elastic_static::elastic_result_from_value(entry.value)
+                elastic_result_from_value(entry.value).map(|parts| persisted_elastic_result(&parts))
             else {
                 tracing::warn!(
                     %cache_key,
-                    "persistent_write: elastic_result_from_value returned None \
-                     for solver::elastic_static; skipping write",
+                    "persistent_write: elastic_result_from_value found no builder-shaped \
+                     ElasticResult for solver::elastic_static, so persisted_elastic_result \
+                     had nothing to persist; skipping write",
                 );
                 return;
             };
@@ -311,6 +317,8 @@ mod tests {
 
     use crate::Engine;
     use crate::cache::{CachedResult, NodeCache, NodeId};
+    use crate::compute_targets::elastic_result::build_elastic_result;
+    use crate::compute_targets::elastic_static::elastic_result_parts_from_persisted;
     use crate::deps::DependencyTrace;
     use crate::engine_compute::{ComputeOutcome, RealizationReadHandle};
     use crate::graph::CancellationHandle;
@@ -1304,11 +1312,10 @@ mod tests {
             .with_candidates(["tet", "hex"])
     }
 
-    /// A `solver::elastic_static` result `Value` in the shape the bridge's
-    /// `elastic_result_from_value` reader expects.
+    /// A `solver::elastic_static` result `Value` as the builder writes it.
     fn elastic_static_cache_value() -> Value {
-        crate::compute_targets::elastic_static::value_from_elastic_result(&minimal_elastic_result(
-            42.0,
+        build_elastic_result(&elastic_result_parts_from_persisted(
+            &minimal_elastic_result(42.0),
         ))
     }
 
@@ -1795,9 +1802,9 @@ mod tests {
         // an empty list rather than a decode failure.
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0003_7245_0003_7245_0003_7245_0003_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(7.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),
@@ -1853,9 +1860,9 @@ mod tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         let cache_key = ContentHash(0x7245_0004_7245_0004_7245_0004_7245_0004_u128);
-        let value = crate::compute_targets::elastic_static::value_from_elastic_result(
+        let value = build_elastic_result(&elastic_result_parts_from_persisted(
             &minimal_elastic_result(13.0),
-        );
+        ));
 
         super::persistent_write(
             tmp.path(),

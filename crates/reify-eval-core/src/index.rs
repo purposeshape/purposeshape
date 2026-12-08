@@ -21,7 +21,7 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
-use crate::rested_on::Read;
+use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 
 /// A view, numbered in the order the core opened it.
@@ -83,14 +83,24 @@ pub(crate) struct Order {
     pub seq: u64,
 }
 
+/// Whether the run that produced an answer opened a view, or the lookup
+/// that found it checked what a view-opener's trials rested on; and, where
+/// it did, what its views read outside them, none where its trials could
+/// not be recorded.
+#[derive(Clone)]
+pub(crate) enum Views {
+    NoneOpened,
+    Opened(Option<Outside>),
+}
+
 /// A path's final answer: its outcome, its content and, when a body
 /// produced it, the declaration of the node that body ran for and each
 /// child that run declared, with its declaration (contract 7.1); the level
 /// of the deepest substitution it depended on, which is never above its
-/// state's own; what it read; where it stands in its index; what keeps a
-/// new snapshot from inheriting it; and which of its ancestors' runs
-/// declared the way down to it, which says which of its reads are back
-/// reads.
+/// state's own; what it read, and what any views it opened read outside
+/// them; where it stands in its index; what keeps a new snapshot from
+/// inheriting it; and which of its ancestors' runs declared the way down
+/// to it, which says which of its reads are back reads.
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub outcome: Outcome<Erased>,
@@ -107,9 +117,7 @@ pub(crate) struct Entry {
     /// given when it is filed, and raised as what it read comes to lie
     /// higher.
     pub height: u64,
-    /// Whether the run that produced it opened a view, or the lookup that
-    /// found it checked what a view-opener's trials rested on.
-    pub opened_view: bool,
+    pub views: Views,
     pub run_declarers: RunDeclarers,
 }
 
@@ -128,7 +136,7 @@ impl Entry {
             reads: Arc::new([]),
             seq: 0,
             height: 0,
-            opened_view: false,
+            views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
         }
     }
@@ -141,12 +149,33 @@ impl Entry {
     }
 
     /// Whether a new snapshot may inherit it (contract 4.4, 7.1, PRD
-    /// 12.2): not if it opened a view, nor if it read nothing, being a fact
-    /// about paths found on the waits, a ring's "cycle", which nothing
-    /// confirms. A node whose run declared children is inherited, and so is
-    /// what lies at and under those children.
+    /// 12.2): not if it read nothing, being a fact about paths found on the
+    /// waits, a ring's "cycle", which nothing confirms; nor if it opened a
+    /// view without a record of what its views read outside them, which a
+    /// confirmation reads after its own reads. A node whose run declared
+    /// children is inherited, and so is what lies at and under those
+    /// children.
     pub fn is_inheritable(&self) -> bool {
-        !self.reads.is_empty() && !self.opened_view
+        let recorded = match &self.views {
+            Views::NoneOpened => true,
+            Views::Opened(outside) => outside.is_some(),
+        };
+        !self.reads.is_empty() && recorded
+    }
+
+    /// Whether the run that produced it opened a view, or the lookup that
+    /// found it checked what a view-opener's trials rested on.
+    pub fn opened_view(&self) -> bool {
+        matches!(self.views, Views::Opened(_))
+    }
+
+    /// What its views read outside them, if it opened any and that was
+    /// recorded; nothing otherwise.
+    pub fn outside(&self) -> &[(Site, Content)] {
+        match &self.views {
+            Views::Opened(Some(outside)) => outside,
+            Views::NoneOpened | Views::Opened(None) => &[],
+        }
     }
 
     /// The answer of the node declared `declaration` at a path its view
@@ -223,11 +252,11 @@ struct Kept {
     /// own entries hold it. Only `Index::put`, `amend`, `keep` and
     /// `unkeep` write either copy, and each writes both alike.
     entries: OrdMap<PathId, Entry>,
-    /// Which kept entries read each place, back reads apart.
-    readers: OrdMap<Read, OrdSet<PathId>>,
-    /// Which kept entries back-read each place: they keep nothing, and are
+    /// Which kept entries read each site, back reads apart.
+    readers: OrdMap<Site, OrdSet<PathId>>,
+    /// Which kept entries back-read each site: they keep nothing, and are
     /// made dirty through it, never decided on through it.
-    back_readers: OrdMap<Read, OrdSet<PathId>>,
+    back_readers: OrdMap<Site, OrdSet<PathId>>,
     /// The paths some kept entry back-reads that have no kept entry: whose
     /// back readers a new snapshot cannot confirm through them.
     unkept_targets: OrdSet<PathId>,
@@ -235,10 +264,26 @@ struct Kept {
     left_out: OrdSet<PathId>,
 }
 
-/// The place each read of `entry`, the answer at `path`, names: its own
-/// declaration is a read of its parent's answer, or of a root's snapshot
-/// input.
+/// The site each read of `entry`, the answer at `path`, names, then each
+/// site its views read outside them: its own declaration is a read of its
+/// parent's answer, or of a root's snapshot input.
 pub(crate) fn read_keys<'a>(
+    path: PathId,
+    entry: &'a Entry,
+    paths: &'a PathTable,
+) -> impl Iterator<Item = Site> + 'a {
+    let own = own_read_keys(path, entry, paths).map(Site::Read);
+    own.chain(outside_read_keys(entry))
+}
+
+/// Each site `entry`'s views read outside them.
+fn outside_read_keys(entry: &Entry) -> impl Iterator<Item = Site> + '_ {
+    entry.outside().iter().map(|(site, _)| site.clone())
+}
+
+/// The place each read of `entry`, the answer at `path`, names, as
+/// `read_keys` gives it, but for what its views read outside them.
+fn own_read_keys<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
@@ -263,16 +308,18 @@ pub(crate) fn read_keys<'a>(
 /// declared the next step down toward it. A run reads the child it
 /// declares, so a back read is the one way a read can lead back to a
 /// reader of the entry; it keeps nothing and links the entry as no reader.
+/// What its views read outside them is a back read where it is such an
+/// ancestor or its declaration.
 fn classified_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = (Read, bool)> + 'a {
+) -> impl Iterator<Item = (Site, bool)> + 'a {
     let parent = paths.parent(path).map(|(parent, _)| parent);
     let declarers = &entry.run_declarers;
     let places = entry.reads.iter().map(|(place, _)| place);
-    places
-        .zip(read_keys(path, entry, paths))
+    let own = places
+        .zip(own_read_keys(path, entry, paths))
         .map(move |(place, read)| {
             let back = match (place, &read) {
                 (Place::OwnDeclaration, _) => {
@@ -281,8 +328,13 @@ fn classified_reads<'a>(
                 (Place::Read(_), Read::Declaration(declarer)) => declarers.contains(*declarer),
                 (Place::Read(_), Read::Node(_) | Read::Input(_)) => false,
             };
-            (read, back)
-        })
+            (Site::Read(read), back)
+        });
+    let outside = outside_read_keys(entry).map(move |site| {
+        let back = kept_path(&site).is_some_and(|node| declarers.contains(node));
+        (site, back)
+    });
+    own.chain(outside)
 }
 
 /// The reads of `entry`, the answer at `path`, that link it: every one but
@@ -291,7 +343,7 @@ fn linked_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
+) -> impl Iterator<Item = Site> + 'a {
     classified_reads(path, entry, paths).filter_map(|(read, back)| (!back).then_some(read))
 }
 
@@ -300,16 +352,19 @@ fn back_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = Read> + 'a {
+) -> impl Iterator<Item = Site> + 'a {
     classified_reads(path, entry, paths).filter_map(|(read, back)| back.then_some(read))
 }
 
-/// The path a read of `read` keeps: the node read, or the declarer whose
-/// declaration was read; a snapshot input is no path.
-fn kept_path(read: &Read) -> Option<PathId> {
-    match read {
-        Read::Node(path) | Read::Declaration(path) => Some(*path),
-        Read::Input(_) => None,
+/// The path a read of `site` keeps: the node read, the declarer whose
+/// declaration was read, or the node whose run's children were read; a
+/// snapshot input is no path.
+fn kept_path(site: &Site) -> Option<PathId> {
+    match site {
+        Site::Read(Read::Node(path) | Read::Declaration(path)) | Site::Children(path) => {
+            Some(*path)
+        }
+        Site::Read(Read::Input(_)) => None,
     }
 }
 
@@ -334,7 +389,7 @@ pub(crate) struct Index {
     /// What a snapshot's live requests keep; nothing in a view's.
     kept: Kept,
     /// While a new snapshot's inherited entries are being confirmed
-    /// (contract 4.4), or after that was abandoned: the paths whose entries
+    /// (contract 4.4), its walk going on or paused: the paths whose entries
     /// count as answered, each confirmed, answered again or answered
     /// afresh. Until then a read of an inherited entry waits. None once
     /// every entry counts.
@@ -372,8 +427,8 @@ impl Index {
             .is_none_or(|settled| settled.contains(&path))
     }
 
-    /// Whether some of its entries are inherited and not yet confirmed, or
-    /// were when their confirmation was abandoned.
+    /// Whether some of its entries are inherited and not yet confirmed: its
+    /// snapshot's walk goes on or is paused.
     pub fn is_confirming(&self) -> bool {
         self.settled.is_some()
     }
@@ -418,16 +473,16 @@ impl Index {
         self.declared_by_run.get(&path)
     }
 
-    /// The kept entries that read `read`, back reads apart, by path.
-    pub fn kept_readers(&self, read: &Read) -> impl Iterator<Item = PathId> + '_ {
-        self.kept.readers.get(read).into_iter().flatten().copied()
+    /// The kept entries that read `site`, back reads apart, by path.
+    pub fn kept_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
+        self.kept.readers.get(site).into_iter().flatten().copied()
     }
 
-    /// The kept entries that back-read `read`, by path.
-    pub fn back_readers(&self, read: &Read) -> impl Iterator<Item = PathId> + '_ {
+    /// The kept entries that back-read `site`, by path.
+    pub fn back_readers(&self, site: &Site) -> impl Iterator<Item = PathId> + '_ {
         self.kept
             .back_readers
-            .get(read)
+            .get(site)
             .into_iter()
             .flatten()
             .copied()
@@ -439,6 +494,7 @@ impl Index {
     pub fn orphans(&self) -> BTreeSet<PathId> {
         let targets = self.kept.unkept_targets.iter();
         let reads = targets.flat_map(|path| [Read::Node(*path), Read::Declaration(*path)]);
+        let reads = reads.map(Site::Read);
         reads
             .flat_map(|read| self.back_readers(&read).collect::<Vec<_>>())
             .collect()
@@ -553,7 +609,7 @@ impl Index {
         }
     }
 
-    fn forget_reader(&mut self, read: &Read, reader: PathId) {
+    fn forget_reader(&mut self, read: &Site, reader: PathId) {
         if let Some(readers) = self.kept.readers.get_mut(read) {
             readers.remove(&reader);
             if readers.is_empty() {
@@ -564,7 +620,7 @@ impl Index {
 
     /// Notes the kept entry at `reader` as a back reader of `read`, whose
     /// path is an unkept target while it has no kept entry.
-    fn add_back_reader(&mut self, read: Read, reader: PathId) {
+    fn add_back_reader(&mut self, read: Site, reader: PathId) {
         let target = kept_path(&read).expect("a back read is of a node or a declaration");
         self.kept
             .back_readers
@@ -578,7 +634,7 @@ impl Index {
 
     /// Forgets `reader` as a back reader of `read`; a path no kept entry
     /// back-reads any more is no unkept target.
-    fn forget_back_reader(&mut self, read: &Read, reader: PathId) {
+    fn forget_back_reader(&mut self, read: &Site, reader: PathId) {
         if let Some(readers) = self.kept.back_readers.get_mut(read) {
             readers.remove(&reader);
             if readers.is_empty() {
@@ -594,7 +650,7 @@ impl Index {
     /// Whether some kept entry back-reads the node at `path` or its
     /// declaration.
     fn is_back_read(&self, path: PathId) -> bool {
-        let back_read = |read: Read| self.kept.back_readers.contains_key(&read);
+        let back_read = |read: Read| self.kept.back_readers.contains_key(&Site::Read(read));
         back_read(Read::Node(path)) || back_read(Read::Declaration(path))
     }
 
@@ -623,8 +679,8 @@ impl Index {
         while let Some(read) = risen.pop() {
             let height = self.entries.get(&read).map_or(0, |entry| entry.height);
             let readers: Vec<_> = self
-                .kept_readers(&Read::Node(read))
-                .chain(self.kept_readers(&Read::Declaration(read)))
+                .kept_readers(&Site::Read(Read::Node(read)))
+                .chain(self.kept_readers(&Site::Read(Read::Declaration(read))))
                 .collect();
             for reader in readers {
                 let rises = self

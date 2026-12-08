@@ -80,9 +80,9 @@
 # mirrors the sibling guard's `#`-comment escape and the PTODO detector's
 # `// ptodo:allow`.
 #
-# ALLOWLIST: exactly ONE escape exists in tree -- `far_future_stamp()` in
-# watcher_tests.rs, argued at the site in its own doc comment. That count is
-# CHECKED, not merely asserted here: Section 3 counts escape-annotated lines
+# ALLOWLIST: NO escape exists in tree. The last one, `far_future_stamp()` in
+# watcher_tests.rs, was removed by #9285 when FileWatcher gained an injectable
+# clock. That count is CHECKED, not merely asserted here: Section 3 counts escape-annotated lines
 # across ALL of `_LIVE_ROOTS`, recursively, and compares them against
 # `_ESC_ALLOWLIST_SIZE`, because the detector skips an escaped line without
 # counting it and so returns 0 for one escape and for twenty alike. Since #6597
@@ -93,8 +93,8 @@
 # this guard spelled that site with `checked_add` specifically BECAUSE Rule A
 # did not match it. That was a documented bypass masquerading as house style:
 # it made the one site invisible AND blessed an undetectable spelling for
-# every future one. Rule A now matches both spellings and the site takes the
-# escape instead.) A second escape should be argued for on its own merits, in
+# every future one. Rule A now matches both spellings and the site took the
+# escape instead.) A new escape should be argued for on its own merits, in
 # a review, not added quietly.
 #
 # KNOWN LIMITS, stated rather than hidden -- this is a lexical guard, not a
@@ -142,8 +142,8 @@
 # escape comment are DIFFERENT CLAIMS, and conflating them is the one way this
 # design fails quietly:
 #   * an ESCAPE says "this site is LEGITIMATE, and here is the argument, at the
-#     site". There is exactly one, far_future_stamp() in watcher_tests.rs, and
-#     adding a second also takes a diff to _ESC_ALLOWLIST_SIZE.
+#     site". There is none today (#9285 removed the last, far_future_stamp() in
+#     watcher_tests.rs), and adding one also takes a diff to _ESC_ALLOWLIST_SIZE.
 #   * a ROW says "PRE-EXISTING DEBT that MUST NOT GROW". Nothing in that file is
 #     blessed. Annotating those sites with escapes instead was considered and
 #     rejected: it would have edited six files across five crates plus
@@ -481,9 +481,10 @@ _wallclock_files_scanned() {
 #           not the property being guarded, and leaving it out meant
 #           `Instant::now().checked_add(Duration::from_secs(5)).unwrap()` was
 #           a completely invisible way to write the very deadline this rule
-#           exists to catch. It is now matched, and the one legitimate site in
-#           tree (far_future_stamp in watcher_tests.rs) carries an escape that
-#           argues its case at the site -- which is the reviewable outcome, and
+#           exists to catch. It is now matched, and the one legitimate site it
+#           then found (far_future_stamp in watcher_tests.rs, since removed by
+#           #9285) carried an escape that argued its case at the site -- the
+#           reviewable outcome, and
 #           strictly better than a spelling nobody can see.
 #           The rule deliberately spares:
 #             * `let t0 = Instant::now();`          -- a synthetic-clock seed
@@ -670,9 +671,10 @@ _wallclock_remediation_hint() {
     echo "  3. Only if the site is genuinely legitimate, annotate it on the same line with" >&2
     echo "     '// ${_esc_re} -- <reason>' AND raise _ESC_ALLOWLIST_SIZE in this file." >&2
     echo "     Both halves are required: Section 3 checks that count for EQUALITY, so an" >&2
-    echo "     escape without the bump reds this gate again. Exactly ONE escape exists in" >&2
-    echo "     tree today (far_future_stamp in watcher_tests.rs, argued at the site); yours" >&2
-    echo "     would be the second, so state the argument where the next reader will find it." >&2
+    echo "     escape without the bump reds this gate again. No escape exists in tree today" >&2
+    echo "     (the last, far_future_stamp in watcher_tests.rs, was removed by #9285 when" >&2
+    echo "     FileWatcher gained an injectable clock), so state the argument for yours where" >&2
+    echo "     the next reader will find it." >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -1269,7 +1271,8 @@ assert "2n: Instant::now().checked_add(..) deadline is flagged too (returns 1)" 
 # 2o: Rule A escape on the CHECKED_ADD form -- NOT flagged. Asserted alongside
 #     2i/2j for the same reason 2j exists: the escape must apply uniformly to
 #     every alternative, not just the one it was first written against. This
-#     is the shape the single in-tree escape (far_future_stamp) uses.
+#     is the shape the last in-tree escape (far_future_stamp, removed by #9285)
+#     used.
 # ---------------------------------------------------------------------------
 _s2o_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s2o_tmpdir")
 _fixture "$_s2o_tmpdir" "fixture.rs" \
@@ -1785,12 +1788,13 @@ _s3_rows="$(_wallclock_baseline_rows "$_BASELINE_FILE" 2>/dev/null | grep -c . |
 echo "  scanned: ${#_LIVE_ROOTS[@]} roots (${_s3_gt_n} named tests/benches/examples in tree, ${_s3_decl_n} Cargo-declared target dirs), ${_s3_files:-0} .rs files, ${_s3_rows} baselined rows"
 
 # --- (4) the escape allowlist ----------------------------------------------
-# The allowlist as a NUMBER rather than as prose. One escape:
-# `far_future_stamp()` in watcher_tests.rs, argued in its own doc comment.
+# The allowlist as a NUMBER rather than as prose. No escape: the last one,
+# `far_future_stamp()` in watcher_tests.rs, was removed by #9285 when
+# FileWatcher gained an injectable clock, and this was lowered to match.
 # Changing this line is the reviewable act; see the header's ALLOWLIST
 # paragraph before you do. Widening the scan did NOT raise it: the
 # pre-existing sites went into the baseline, not into escapes.
-_ESC_ALLOWLIST_SIZE=1
+_ESC_ALLOWLIST_SIZE=0
 
 _s3_esc_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s3_esc_tmpdir")
 
@@ -1800,8 +1804,8 @@ _s3_esc_count="$(_count_rust_wallclock_escapes "${_LIVE_ROOTS[@]}" \
     2>"$_s3_esc_tmpdir/escapes.txt")" || _s3_esc_rc=$?
 assert "live scan: the escape counter runs -- every root was scannable (returns 0)" \
     test "$_s3_esc_rc" -eq 0
-# -1 rather than 0 as the broken-scan default: 0 is a legitimate answer this
-# assertion could one day be asked to accept, and a sentinel that could never
+# -1 rather than 0 as the broken-scan default: 0 is a legitimate answer, and
+# the one this assertion accepts today, and a sentinel that could never
 # be right is the honest stand-in for "there is no answer".
 _s3_esc_count="${_s3_esc_count:--1}"
 
@@ -1813,7 +1817,7 @@ if [ "$_s3_esc_count" != "$_ESC_ALLOWLIST_SIZE" ]; then
     echo "" >&2
     echo "An escape suppresses BOTH rules on its line, so each one is a hole in this guard." >&2
     echo "If the new site is genuinely legitimate, argue it where the next reader will find" >&2
-    echo "it -- in a doc comment at the site, as far_future_stamp() does -- and raise" >&2
+    echo "it -- in a doc comment at the site -- and raise" >&2
     echo "_ESC_ALLOWLIST_SIZE in this file so the change is visible in review. If a site was" >&2
     echo "REMOVED, lower it. Do not delete this assertion: it is the only thing standing" >&2
     echo "between one argued escape and an allowlist nobody reads." >&2

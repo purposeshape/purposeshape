@@ -1,12 +1,14 @@
 //! How a case shrinks: the candidates one step smaller than it, largest
 //! reductions first, and a size each candidate strictly lowers. Every
-//! candidate still names only snapshots made before each event.
+//! candidate still names only snapshots made before each event, and each
+//! Replace in it names a request an event before it opened.
 
 use super::case::{Case, HostEvent, Then};
 use super::design::{Bind, Decl, ModelPath, ModelRef, Part, ToyKind, Val, decl};
 
 /// The cases one step smaller than `case`, largest reductions first: an
-/// event dropped, a demanded path dropped or shortened, a Drive made an
+/// event dropped, with each Replace naming it, a demanded or replacing
+/// path dropped or shortened, a Drive made an
 /// Evaluate, a request ended rather than left, an Evaluate's budget
 /// dropped, an edit's change dropped, an initial input dropped, then one
 /// value made smaller.
@@ -145,10 +147,10 @@ pub fn size(case: &Case) -> u64 {
 }
 
 fn event_size(event: &HostEvent) -> u64 {
-    let request = |paths: &[ModelPath], then: &Then| {
-        let paths: u64 = paths.iter().map(|path| 1 + path.steps.len() as u64).sum();
-        paths + u64::from(*then == Then::Leave)
-    };
+    let paths_size =
+        |paths: &[ModelPath]| -> u64 { paths.iter().map(|path| 1 + path.steps.len() as u64).sum() };
+    let request =
+        |paths: &[ModelPath], then: &Then| paths_size(paths) + u64::from(*then == Then::Leave);
     match event {
         HostEvent::Edit { changes, .. } => {
             let change = |value: &Option<Val>| 1 + value.as_ref().map_or(0, value_size);
@@ -161,6 +163,7 @@ fn event_size(event: &HostEvent) -> u64 {
             ..
         } => 2 + u64::from(budget.is_some()) + request(paths, then),
         HostEvent::Drive { paths, then, .. } => 3 + request(paths, then),
+        HostEvent::Replace { paths, .. } => 1 + paths_size(paths),
     }
 }
 
@@ -212,19 +215,21 @@ fn bind_steps(bind: &Bind) -> u64 {
 
 /// `case` without event `at`. Dropping an Edit drops the snapshot it
 /// made: later events on that snapshot act on the one it came from, and
-/// later snapshots move down one.
+/// later snapshots move down one. Dropping the event that opened a request
+/// drops each Replace naming it, and every Replace left names the event it
+/// named where that event now stands.
 fn without_event(case: &Case, at: usize) -> Case {
     let mut events = case.events.clone();
-    let dropped = events.remove(at);
-    if let HostEvent::Edit { from, .. } = dropped {
+    if let &HostEvent::Edit { from, .. } = &events[at] {
         let made = 1 + case.events[..at]
             .iter()
             .filter(|event| matches!(event, HostEvent::Edit { .. }))
             .count();
-        for event in &mut events[at..] {
+        for event in &mut events[at + 1..] {
             let named = match event {
                 HostEvent::Edit { from, .. } => from,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => on,
+                HostEvent::Replace { .. } => continue,
             };
             if *named == made {
                 *named = from;
@@ -235,8 +240,30 @@ fn without_event(case: &Case, at: usize) -> Case {
     }
     Case {
         inputs: case.inputs.clone(),
-        events,
+        events: without_event_and_its_replaces(events, at),
     }
+}
+
+/// `events` without event `at` and each Replace naming it, each Replace
+/// left renamed to where the event it names now stands.
+fn without_event_and_its_replaces(events: Vec<HostEvent>, at: usize) -> Vec<HostEvent> {
+    let mut now_at = Vec::with_capacity(events.len());
+    let mut kept = Vec::with_capacity(events.len());
+    for (index, event) in events.into_iter().enumerate() {
+        let names_dropped = matches!(event, HostEvent::Replace { of, .. } if of == at);
+        if index == at || names_dropped {
+            now_at.push(None);
+        } else {
+            now_at.push(Some(kept.len()));
+            kept.push(event);
+        }
+    }
+    for event in &mut kept {
+        if let HostEvent::Replace { of, .. } = event {
+            *of = now_at[*of].expect("a Replace names an event that opened a request, kept");
+        }
+    }
+    kept
 }
 
 /// `case` with one event replaced by each smaller form `smaller` gives.
@@ -254,7 +281,9 @@ fn each_event(case: &Case, smaller: impl Fn(&HostEvent) -> Vec<HostEvent>) -> Ve
 
 fn demanded(event: &HostEvent) -> Option<&Vec<ModelPath>> {
     match event {
-        HostEvent::Evaluate { paths, .. } | HostEvent::Drive { paths, .. } => Some(paths),
+        HostEvent::Evaluate { paths, .. }
+        | HostEvent::Drive { paths, .. }
+        | HostEvent::Replace { paths, .. } => Some(paths),
         HostEvent::Edit { .. } => None,
     }
 }
@@ -277,6 +306,7 @@ fn with_paths(event: &HostEvent, paths: Vec<ModelPath>) -> HostEvent {
             turns: *turns,
             then: *then,
         },
+        HostEvent::Replace { of, .. } => HostEvent::Replace { of: *of, paths },
         HostEvent::Edit { .. } => unreachable!("only a request demands paths"),
     }
 }
@@ -395,7 +425,7 @@ mod tests {
     use super::super::generator::{GATE_SEEDS, gate_case, gate_cases};
     use super::super::reference::{Reference, first_invalid};
     use super::super::shrink::shrink;
-    use super::{candidates, size};
+    use super::{candidates, size, without_event};
 
     #[test]
     fn dropping_an_edit_moves_later_events_onto_the_snapshot_it_came_from() {
@@ -426,6 +456,97 @@ mod tests {
         };
         assert!(candidates(&case).contains(&without_second_edit));
         assert!(without_second_edit.names_made_snapshots());
+    }
+
+    fn left(on: usize, paths: &[&str]) -> HostEvent {
+        HostEvent::Evaluate {
+            on,
+            paths: paths.iter().map(|name| path(name, [])).collect(),
+            budget: None,
+            then: Then::Leave,
+        }
+    }
+
+    fn replace(of: usize, paths: &[&str]) -> HostEvent {
+        HostEvent::Replace {
+            of,
+            paths: paths.iter().map(|name| path(name, [])).collect(),
+        }
+    }
+
+    fn edit_x(from: usize) -> HostEvent {
+        HostEvent::Edit {
+            from,
+            changes: vec![(named("x"), Some(int(1)))],
+        }
+    }
+
+    fn of_events(events: Vec<HostEvent>) -> Case {
+        Case {
+            inputs: Inputs::new(),
+            events,
+        }
+    }
+
+    #[test]
+    fn dropping_the_request_a_replace_names_drops_the_replace() {
+        let case = of_events(vec![
+            left(0, &["c"]),
+            edit_x(0),
+            replace(0, &["c", "d"]),
+            left(1, &["c"]),
+        ]);
+        let without_request = of_events(vec![edit_x(0), left(1, &["c"])]);
+        assert_eq!(without_event(&case, 0), without_request);
+    }
+
+    #[test]
+    fn dropping_an_earlier_event_moves_a_later_replace_down_one() {
+        let case = of_events(vec![
+            edit_x(0),
+            left(1, &["c"]),
+            left(0, &["d"]),
+            replace(2, &["c"]),
+            replace(1, &["d"]),
+        ]);
+        let without_edit = of_events(vec![
+            left(0, &["c"]),
+            left(0, &["d"]),
+            replace(1, &["c"]),
+            replace(0, &["d"]),
+        ]);
+        assert_eq!(without_event(&case, 0), without_edit);
+    }
+
+    #[test]
+    fn every_candidate_of_a_case_holding_a_replace_is_smaller_and_names_what_it_made() {
+        let case = of_events(vec![
+            left(0, &["c", "d"]),
+            edit_x(0),
+            HostEvent::Drive {
+                on: 1,
+                paths: vec![path("c", [])],
+                turns: 1,
+                then: Then::Leave,
+            },
+            replace(0, &["d", "e"]),
+            replace(2, &["c", "e"]),
+        ]);
+        for candidate in candidates(&case) {
+            assert!(size(&candidate) < size(&case), "{candidate:?}");
+            assert!(candidate.names_made_snapshots(), "{candidate:?}");
+            assert!(candidate.names_opened_requests(), "{candidate:?}");
+        }
+    }
+
+    #[test]
+    fn dropping_one_of_a_replace_s_paths_is_a_candidate() {
+        let case = of_events(vec![left(0, &["c"]), replace(0, &["d", "e"])]);
+        let smaller = candidates(&case);
+        for kept in ["d", "e"] {
+            let fewer = of_events(vec![left(0, &["c"]), replace(0, &[kept])]);
+            assert!(smaller.contains(&fewer), "{kept}: {smaller:?}");
+        }
     }
 
     #[test]
@@ -475,7 +596,8 @@ mod tests {
     }
 
     /// Every candidate the gate case of each of `seeds` shrinks to is
-    /// smaller than the case, names only snapshots it makes, and is valid.
+    /// smaller than the case, names only snapshots it makes and requests
+    /// it opens, and is valid.
     fn every_candidate_is_smaller_and_well_formed(seeds: impl Iterator<Item = u64>) {
         for seed in seeds {
             let case = gate_case(seed);
@@ -485,6 +607,10 @@ mod tests {
                 assert!(size(&candidate) < size(&case), "seed {seed}: {candidate:?}");
                 assert!(
                     candidate.names_made_snapshots(),
+                    "seed {seed}: {candidate:?}"
+                );
+                assert!(
+                    candidate.names_opened_requests(),
                     "seed {seed}: {candidate:?}"
                 );
                 assert_eq!(
@@ -517,7 +643,7 @@ mod tests {
                 let mut reference = Reference::new(snapshots[*on].clone());
                 paths.iter().any(|path| below_a_guard(&mut reference, path))
             }
-            HostEvent::Edit { .. } | HostEvent::Drive { .. } => false,
+            HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => false,
         })
     }
 

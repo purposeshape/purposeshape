@@ -3,7 +3,8 @@
 #   reaper_kill_pgroup  — TERM->grace->KILL escalation for a process group
 #   reaper_run_in_pgroup / reaper_teardown — run-in-pgroup + tracked teardown
 #   reap-orphans subcommand  — host-wide orphan scan
-# And for verify.sh wiring and the end-to-end scripts/reap-orphaned-test-binaries.sh.
+# And for verify.sh's plan staying reaper-free and the end-to-end
+# scripts/reap-orphaned-test-binaries.sh.
 #
 # Auto-discovered by tests/infra/run_all.sh.
 
@@ -15,6 +16,8 @@ LIB_REAPER="$REPO_ROOT/scripts/lib_proc_reaper.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
@@ -816,46 +819,41 @@ assert "a representative wired load-scaled poll (_poll_pid_gone) emits a HEARTBE
     '
 
 # ===========================================================================
-# Part 4 — verify.sh wiring (structural, hermetic)
+# Part 4 — NO-PLAN-CHURN: verify.sh's plan carries no reaper (hermetic)
 # ===========================================================================
+# That verify's executor runs each step in a session of its own and tears it
+# down on TERM is pinned behaviourally by tests/infra/test_verify_plan_structure.py
+# TestExecutorTeardown; the full signal matrix is
+# tests/infra/test_verify_executor_contract.py TestSignals.
 
 echo ""
-echo "--- Part 4: verify.sh wiring (structural) ---"
+echo "--- Part 4: NO-PLAN-CHURN (verify.sh --print-plan carries no reaper) ---"
 
-_VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
-
-assert "verify.sh sources lib_proc_reaper.sh" \
-    grep -qE '^[[:space:]]*source "\$SCRIPT_DIR/lib_proc_reaper\.sh"' "$_VERIFY_SH"
-
-assert "verify.sh executor routes non-node-lane commands through reaper_run_in_pgroup" \
-    bash -c 'grep -qF "reaper_run_in_pgroup" "$1"' _ "$_VERIFY_SH"
-
-assert "verify.sh installs TERM trap that calls _verify_cleanup (which invokes reaper_teardown)" \
-    bash -c 'grep -qE "trap.*_verify_cleanup.*TERM" "$1"' _ "$_VERIFY_SH"
-
-assert "_verify_cleanup calls reaper_teardown" \
-    bash -c 'grep -A 30 "_verify_cleanup()" "$1" | grep -q "reaper_teardown"' _ "$_VERIFY_SH"
-
-# -- NO-PLAN-CHURN guard --
 # reaper_run_in_pgroup / reaper_teardown must NOT appear in any plan line
 # (they live in the executor and traps, below the --print-plan early-exit).
-assert "NO-PLAN-CHURN: 'reaper' absent from verify.sh --print-plan output (test scope)" \
-    env REPO_ROOT="$REPO_ROOT" bash -c '
-        cd "$REPO_ROOT"
-        REIFY_TEST_SEMAPHORE_DISABLE=1 \
-        bash scripts/verify.sh test --scope all --print-plan 2>/dev/null \
-            | grep -v "^#" \
-            | grep -qF "reaper" && exit 1 || exit 0
-    '
+_NPC_TEST_PLAN=""
+_NPC_ALL_PLAN=""
+capture_print_plan _NPC_TEST_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
+    bash scripts/verify.sh test --scope all --print-plan 2>/dev/null || true
+capture_print_plan _NPC_ALL_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
+    bash scripts/verify.sh all --scope all --include-infra --print-plan 2>/dev/null || true
 
+# _plan_cmds_lack <plan> <needle> — 0 iff no command line of <plan> contains <needle>.
+_plan_cmds_lack() {
+    case "$(plan_strip_comments "$1")" in *"$2"*) return 1 ;; *) return 0 ;; esac
+}
+
+assert "NO-PLAN-CHURN: test-scope plan capture is complete" \
+    plan_capture_complete "$_NPC_TEST_PLAN"
+assert "NO-PLAN-CHURN: 'reaper' absent from verify.sh --print-plan output (test scope)" \
+    _plan_cmds_lack "$_NPC_TEST_PLAN" reaper
+
+assert "NO-PLAN-CHURN: all-scope plan capture is complete" \
+    plan_capture_complete "$_NPC_ALL_PLAN"
 assert "NO-PLAN-CHURN: 'lib_proc_reaper' absent from verify.sh --print-plan (all scope)" \
-    env REPO_ROOT="$REPO_ROOT" bash -c '
-        cd "$REPO_ROOT"
-        REIFY_TEST_SEMAPHORE_DISABLE=1 \
-        bash scripts/verify.sh all --scope all --include-infra --print-plan 2>/dev/null \
-            | grep -v "^#" \
-            | grep -qF "lib_proc_reaper" && exit 1 || exit 0
-    '
+    _plan_cmds_lack "$_NPC_ALL_PLAN" lib_proc_reaper
 
 # ===========================================================================
 # Part 5 — end-to-end SIGKILL verification via reap-orphaned-test-binaries.sh

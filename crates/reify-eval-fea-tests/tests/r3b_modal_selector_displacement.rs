@@ -149,12 +149,14 @@ fn make_modal_result(carried: &CarriedTopology) -> Value {
 fn make_modal_result_with_topology(topology: Value) -> Value {
     let mode_fields: PersistentMap<String, Value> = [
         ("shape".to_string(), mode0_shape_value()),
-        // Dynamics for the transient forcing solve (step-08). Harmless to
-        // displacement_at, which reads only `shape`: a 1 Hz lightly-damped mode.
+        // Dynamics for the transient forcing solve (step-08): a 1 Hz
+        // lightly-damped mode. Every declared Mode field is written, since both
+        // modal readers decode the whole Mode.
         (
             "frequency".to_string(),
             scalar(1.0, DimensionVector::FREQUENCY),
         ),
+        ("participation_mass".to_string(), Value::Undef),
         ("damping_ratio".to_string(), Value::Real(0.05)),
     ]
     .into_iter()

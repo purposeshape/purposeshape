@@ -9,8 +9,8 @@
 //!
 //! The layout contract those `#[path]` lines below obey — mandatory `#[path]`,
 //! stem-named modules, and per-including-unit charging of an include that escapes
-//! the module dir — is stated ONCE, in `tests/infra/test_harness_kloc_cap.sh`'s
-//! C1/C2 header, and mechanically enforced by that guard's §6/§7. Deliberately not
+//! the module dir — is stated ONCE, in `docs/contributor/harness-layout-contract.md`
+//! (C1/C2), which names the guard enforcing each rule. Deliberately not
 //! restated here.
 //!
 //! The one fact specific to THIS unit: it declares NO `common`, by design rather

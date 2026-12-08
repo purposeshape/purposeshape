@@ -5,9 +5,9 @@
 //! and pins what it declares.
 //!
 //! Split out of `harness_modules_ports` by task #9503, when that unit crossed the
-//! advisory warn line of `tests/infra/test_harness_kloc_cap.sh`. The layout contract
-//! the `#[path]` lines below obey is that guard's C1/C2 header; it is kept there, not
-//! restated here.
+//! advisory warn line of rule (a) of `docs/contributor/harness-layout-contract.md`.
+//! The layout contract the `#[path]` lines below obey is that doc's C1/C2; it is kept
+//! there, not restated here.
 //!
 //! This root declares no `common`, because no member uses `tests/common/`. That include
 //! is compiled only into `harness_modules_ports`, so a std-module test that needs

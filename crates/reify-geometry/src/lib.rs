@@ -94,6 +94,14 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
+    /// The `None` arm answers as the trait default does, per this impl's INVARIANT.
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.release(handle),
+            None => Err(reify_ir::unsupported_release::<Self>()),
+        }
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         match self.kernel.as_ref() {
             Some(k) => k.query(query),
@@ -588,7 +596,7 @@ mod tests {
 
         // MockGeometryKernel returns `mocks::minimal_valid_mesh(true)`: a
         // closed unit tetrahedron. It used to be a single open triangle, which
-        // `Mesh::validate` rejects under `MeshInvariant::Closed` — see task
+        // `Mesh::check_mesh_contract` rejects under `MeshInvariant::Closed` — see task
         // #5105 (INV-GEO-1) for why the fixture had to become contract-valid.
         // This test only asserts the delegation reaches the registered kernel,
         // so the counts are re-grounded on the tetra rather than pinned to the

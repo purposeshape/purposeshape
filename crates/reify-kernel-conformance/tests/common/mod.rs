@@ -14,15 +14,15 @@ use reify_kernel_occt::OcctKernel;
 //
 // Every fixture is a REAL OCCT-tessellated `reify_ir::Mesh` (dimensions in SI
 // metres — mirrors `tessellation_winding_integration.rs`'s scale, which
-// proves real OCCT box tessellation satisfies `validate(0.0)` post-#4336).
+// proves real OCCT box tessellation satisfies `check_mesh_contract(0.0)` post-#4336).
 //
 // `OCCT_TESS_TOL` is the `BRepMesh_IncrementalMesh` linear-deflection
 // parameter passed to `OcctKernel::tessellate` — NOT the same tolerance as
-// `Mesh::validate(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
+// `Mesh::check_mesh_contract(0.0)`'s `NonDegenerate` epsilon used downstream. OCCT
 // rejects a deflection of exactly `0.0` outright
 // (`BRepMesh_IncrementalMesh::initParameters: invalid parameter value`), so
 // the producer step needs a small positive deflection (0.1 mm, well under
-// the 2 mm fillet radius); the *separate* `validate(0.0)` call each test
+// the 2 mm fillet radius); the *separate* `check_mesh_contract(0.0)` call each test
 // makes afterward is the real, non-tolerant mesh-contract check (§5).
 #[cfg(has_occt)]
 const OCCT_TESS_TOL: f64 = 1.0e-4;
@@ -47,7 +47,7 @@ pub fn occt_box() -> reify_ir::Mesh {
 /// (`crates/reify-kernel-occt/cpp/occt_wrapper.cpp`): the per-face
 /// index-emission loop now drops any triangle whose corners are coincident
 /// (exactly zero `(b-a) × (c-a)` cross product), so real OCCT sphere
-/// tessellation now satisfies `Mesh::validate`'s `NonDegenerate` producer
+/// tessellation now satisfies `Mesh::check_mesh_contract`'s `NonDegenerate` producer
 /// obligation. Exercised on its own by the dedicated arm in
 /// `occt_manifold_ingest_conformance.rs`
 /// (`occt_sphere_ingests_and_revalidates_through_manifold`, no longer

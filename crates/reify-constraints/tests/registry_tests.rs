@@ -2,8 +2,8 @@
 
 use reify_constraints::{DimensionalSolver, SolveSpaceSolver, SolverRegistry};
 use reify_test_support::*;
-use reify_core::{ContentHash, DimensionVector, Type};
-use reify_ir::{AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, RankedSolveResult, ResolutionProblem, ResolvedFunction, SolveResult, Value, ValueMap};
+use reify_core::{DimensionVector, Type};
+use reify_ir::{AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, RankedSolveResult, ResolutionProblem, SolveResult, Value, ValueMap};
 
 /// The box `lo <= Part.x <= hi` (metres) written the way a model states one: two
 /// length constraints, numbered `first` and `first + 1`, which the domain
@@ -1053,79 +1053,24 @@ fn solve_ranked_registry_empty_problem_maps_through_unchanged() {
 
 // === SolveSpace geometric solver integration via registry ===
 
-/// Build a geometry function call expression (e.g., std::geo::pt_pt_distance).
-fn geo_fn(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
-    CompiledExpr {
-        kind: CompiledExprKind::FunctionCall {
-            function: ResolvedFunction {
-                name: name.to_string(),
-                qualified_name: format!("std::geo::{}", name),
-            },
-            args,
-        },
-        result_type,
-        content_hash: ContentHash::of(format!("geo_{}", name).as_bytes()),
-    }
-}
-
-/// Returns `(x_id, y_id, problem)` for a `pt_pt_distance == 10mm` geometric problem.
+/// Returns `(x_id, y_id, problem)` for the compiled template `P` constraining the
+/// point `(x, y, 0)` to lie 10mm from the origin: the compiler's `std::distance`
+/// over two `std::point3`s.
 ///
 /// Both `registry_dispatches_geometric_to_solvespace` and
 /// `production_registry_routes_geometric_to_solvespace` use this fixture — only the
 /// registry construction differs between the two.  If the geometric fixture changes,
 /// edit here once.
 fn pt_pt_distance_problem() -> (reify_core::ValueCellId, reify_core::ValueCellId, ResolutionProblem) {
-    let x_id = vcid("Point", "x");
-    let y_id = vcid("Point", "y");
-
-    let zero = literal(Value::Scalar {
-        si_value: 0.0,
-        dimension: DimensionVector::LENGTH,
-    });
-
-    // point3d(x, y, 0) — auto params for x, y
-    let pt = geo_fn(
-        "point3d",
-        vec![
-            value_ref_typed("Point", "x", Type::length()),
-            value_ref_typed("Point", "y", Type::length()),
-            zero.clone(),
-        ],
-        Type::dimensionless_scalar(),
+    let problem = compiled_resolution_problem(
+        r#"structure def P {
+    let x : Length = auto
+    let y : Length = auto
+    constraint distance(point3(x, y, 0mm), point3(0mm, 0mm, 0mm)) == 10mm
+}"#,
+        "P",
     );
-
-    // origin at (0, 0, 0)
-    let origin = geo_fn(
-        "point3d",
-        vec![zero.clone(), zero.clone(), zero],
-        Type::dimensionless_scalar(),
-    );
-
-    // distance(pt, origin) == 10mm
-    let dist_call = geo_fn("pt_pt_distance", vec![pt, origin], Type::length());
-    let constraint_expr = eq(dist_call, literal(mm(10.0)));
-
-    let problem = ResolutionProblem {
-        dependent_cells: Vec::new(),
-        auto_params: vec![
-            AutoParam {
-                id: x_id.clone(),
-                param_type: Type::length(),
-                free: false,
-            },
-            AutoParam {
-                id: y_id.clone(),
-                param_type: Type::length(),
-                free: false,
-            },
-        ],
-        constraints: vec![(cnid("Point", 0), constraint_expr)],
-        current_values: ValueMap::new(),
-        objective: None,
-        functions: vec![].into(),
-    };
-
-    (x_id, y_id, problem)
+    (vcid("P", "x"), vcid("P", "y"), problem)
 }
 
 /// Asserts `result` is `SolveResult::Solved` and `sqrt(x²+y²) ≈ 0.01 m` (10 mm) within 1e-6 m.
@@ -1152,8 +1097,8 @@ fn assert_solved_distance_10mm(
 /// SolverRegistry dispatches geometric constraints to SolveSpaceSolver.
 ///
 /// Creates a registry with DimensionalSolver + SolveSpaceSolver, then sends
-/// a geometric constraint (pt_pt_distance via std::geo::*). The classifier
-/// identifies it as Geometric, and the registry dispatches to SolveSpaceSolver.
+/// the compiler's `std::distance` constraint. The classifier identifies it as
+/// Geometric, and the registry dispatches to SolveSpaceSolver.
 #[test]
 fn registry_dispatches_geometric_to_solvespace() {
     let registry = SolverRegistry::with_solvers(
@@ -1163,13 +1108,17 @@ fn registry_dispatches_geometric_to_solvespace() {
         None,
     );
     let (x_id, y_id, problem) = pt_pt_distance_problem();
+    assert_eq!(
+        sole_component_domain(&problem),
+        reify_ir::ConstraintDomain::Geometric
+    );
     assert_solved_distance_10mm(registry.solve(&problem), &x_id, &y_id);
 }
 
 /// `SolverRegistry::production()` dispatches geometric constraints to SolveSpaceSolver.
 ///
 /// Proves that the production factory installs SolveSpaceSolver as the geometric
-/// slot: feeds the same `pt_pt_distance` geometric ResolutionProblem used by
+/// slot: feeds the same compiled distance ResolutionProblem used by
 /// `registry_dispatches_geometric_to_solvespace` but constructs the registry via
 /// `SolverRegistry::production()`.  This is the single source of truth that both
 /// the CLI and GUI engines install.
@@ -1177,6 +1126,10 @@ fn registry_dispatches_geometric_to_solvespace() {
 fn production_registry_routes_geometric_to_solvespace() {
     let registry = SolverRegistry::production();
     let (x_id, y_id, problem) = pt_pt_distance_problem();
+    assert_eq!(
+        sole_component_domain(&problem),
+        reify_ir::ConstraintDomain::Geometric
+    );
     assert_solved_distance_10mm(registry.solve(&problem), &x_id, &y_id);
 }
 
@@ -1278,12 +1231,7 @@ fn assert_balanced(ups: [bool; 6]) {
 /// The domain of the problem's single component — the non-vacuity check that
 /// a test really exercises the registry slot it names.
 fn sole_component_domain(problem: &ResolutionProblem) -> reify_ir::ConstraintDomain {
-    let components = reify_constraints::decompose_into_components(
-        &problem.auto_params,
-        &problem.constraints,
-        None,
-        &problem.dependent_cells,
-    );
+    let components = reify_constraints::decompose_problem(problem);
     assert_eq!(components.len(), 1, "expected exactly one component");
     components[0].domain
 }
@@ -1476,7 +1424,7 @@ fn production_registry_resolves_a_multi_model_bool_component_identically_every_t
 ///
 /// Two independent sub-problems:
 /// 1. Dimensional: thickness > 2mm AND thickness < 20mm (handled by DimensionalSolver)
-/// 2. Geometric: distance(point, origin) == 10mm (handled by SolveSpaceSolver)
+/// 2. Geometric: distance(point3(x, y, 0mm), origin) == 15mm (handled by SolveSpaceSolver)
 ///
 /// The registry decomposes them, dispatches each to the appropriate solver,
 /// and merges the results.
@@ -1489,67 +1437,32 @@ fn registry_mixed_dimensional_and_geometric() {
         None,
     );
 
-    // --- Dimensional sub-problem ---
-    let thickness_id = vcid("Bracket", "thickness");
-    let gt_expr = gt(value_ref("Bracket", "thickness"), literal(mm(2.0)));
-    let lt_expr = lt(value_ref("Bracket", "thickness"), literal(mm(20.0)));
-
-    // --- Geometric sub-problem ---
-    let x_id = vcid("Point", "x");
-    let y_id = vcid("Point", "y");
-
-    let zero = literal(Value::Scalar {
-        si_value: 0.0,
-        dimension: DimensionVector::LENGTH,
-    });
-
-    let pt = geo_fn(
-        "point3d",
-        vec![
-            value_ref_typed("Point", "x", Type::length()),
-            value_ref_typed("Point", "y", Type::length()),
-            zero.clone(),
-        ],
-        Type::dimensionless_scalar(),
+    let problem = compiled_resolution_problem(
+        r#"structure def M {
+    let thickness : Length = auto
+    let x : Length = auto
+    let y : Length = auto
+    constraint thickness > 2mm
+    constraint thickness < 20mm
+    constraint distance(point3(x, y, 0mm), point3(0mm, 0mm, 0mm)) == 15mm
+}"#,
+        "M",
     );
+    let thickness_id = vcid("M", "thickness");
+    let x_id = vcid("M", "x");
+    let y_id = vcid("M", "y");
 
-    let origin = geo_fn(
-        "point3d",
-        vec![zero.clone(), zero.clone(), zero],
-        Type::dimensionless_scalar(),
+    let components = reify_constraints::decompose_problem(&problem);
+    let domains: std::collections::HashSet<reify_ir::ConstraintDomain> =
+        components.iter().map(|c| c.domain).collect();
+    assert_eq!(
+        domains,
+        std::collections::HashSet::from([
+            reify_ir::ConstraintDomain::Dimensional,
+            reify_ir::ConstraintDomain::Geometric,
+        ]),
+        "the compiled template must split into a Dimensional and a Geometric component"
     );
-
-    let dist_call = geo_fn("pt_pt_distance", vec![pt, origin], Type::length());
-    let geo_expr = eq(dist_call, literal(mm(15.0)));
-
-    let problem = ResolutionProblem {
-        dependent_cells: Vec::new(),
-        auto_params: vec![
-            AutoParam {
-                id: thickness_id.clone(),
-                param_type: Type::length(),
-                free: false,
-            },
-            AutoParam {
-                id: x_id.clone(),
-                param_type: Type::length(),
-                free: false,
-            },
-            AutoParam {
-                id: y_id.clone(),
-                param_type: Type::length(),
-                free: false,
-            },
-        ],
-        constraints: vec![
-            (cnid("Bracket", 0), gt_expr),
-            (cnid("Bracket", 1), lt_expr),
-            (cnid("Point", 0), geo_expr),
-        ],
-        current_values: ValueMap::new(),
-        objective: None,
-        functions: vec![].into(),
-    };
 
     let result = registry.solve(&problem);
     match result {
@@ -2228,114 +2141,22 @@ fn lexicographic_preserves_rank1_within_epsilon_and_improves_rank2() {
 // inherits the `ConstraintSolver` trait DEFAULTS for `solve_with_dispatch` /
 // `solve_ranked_with_dispatch` (task #4880 step-2), which discard `dispatch` and
 // re-enter `solve`/`solve_inner` with no hook. This mirrors the DimensionalSolver
-// fixture in `solver.rs`'s `dispatch_hook_steers_convergence_to_fea_binding_point`
-// (step-5) but drives it through the registry's per-component decomposition.
+// fixture in `tests/solver_integration/compute_dispatch.rs`'s
+// `dispatch_hook_steers_convergence_to_fea_binding_point` (step-5) but drives it
+// through the registry's per-component decomposition.
 //
 // This gap is REAL for the production path: the CLI/GUI `configured_eval_engine`
 // wires `SolverRegistry::production()`, so without the override FEA-in-the-loop
 // would work only for callers that use `DimensionalSolver` directly.
 
-/// A [`reify_ir::ComputeDispatch`] that resolves exactly `"test::stress"` to
-/// `K / t` (reading trial `t` from `args[0]`), counting how many times it was
-/// asked to resolve that target. Every other target is `Unregistered`.
-struct CountingDispatch {
-    calls: std::sync::atomic::AtomicUsize,
-    k: f64,
-}
-
-impl reify_ir::ComputeDispatch for CountingDispatch {
-    fn dispatch(&self, target: &str, args: &[Value]) -> reify_ir::ComputeDispatchOutcome {
-        if target != "test::stress" {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        }
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Some(t) = args.first().and_then(Value::as_f64) else {
-            return reify_ir::ComputeDispatchOutcome::Unregistered;
-        };
-        reify_ir::ComputeDispatchOutcome::Resolved(Value::Scalar {
-            si_value: self.k / t,
-            dimension: DimensionVector::DIMENSIONLESS,
-        })
-    }
-}
-
-/// Builds the shared `stress(t) < LIMIT`, `minimize t` fixture. `K` / `LIMIT` are
-/// chosen so the binding point `t* = K / LIMIT = 0.25` sits strictly inside the
-/// box `1mm <= t <= 1m` its two box constraints declare (and away from the box's
-/// `0.5005` midpoint, the seed, so a pass that actually reaches the optimum is
-/// distinguishable from one that merely reports the unmoved initial guess). Mirrors `solver.rs`'s in-crate step-5
-/// fixture, duplicated here because that one is private to the crate's `mod tests`.
-fn fea_binding_problem() -> (reify_core::ValueCellId, ResolutionProblem) {
-    use reify_core::{ConstraintNodeId, ValueCellId};
-    use reify_ir::{CompiledFnBody, CompiledFunction};
-
-    let params = vec![("t".to_string(), Type::length())];
-    let stress_fn = CompiledFunction {
-        name: "stress".to_string(),
-        doc: None,
-        is_pub: false,
-        param_defaults: CompiledFunction::no_defaults_for(&params),
-        params,
-        return_type: Type::dimensionless_scalar(),
-        body: CompiledFnBody {
-            let_bindings: vec![],
-            result_expr: CompiledExpr::literal(Value::Undef, Type::dimensionless_scalar()),
-        },
-        content_hash: ContentHash::of(b"step11_registry_fea_binding_stress_stub"),
-        annotations: vec![],
-        optimized_target: Some("test::stress".to_string()),
-        type_params: vec![],
-    };
-
-    let t_id = ValueCellId::new("Bracket", "t");
-    let t_ref = CompiledExpr::value_ref(t_id.clone(), Type::length());
-    let stress_call = CompiledExpr::user_function_call(
-        "stress".to_string(),
-        vec![t_ref.clone()],
-        Type::dimensionless_scalar(),
-    );
-    let limit_lit = CompiledExpr::literal(
-        Value::Scalar {
-            si_value: 4.0, // LIMIT; with K = 1.0 below, t* = K / LIMIT = 0.25
-            dimension: DimensionVector::DIMENSIONLESS,
-        },
-        Type::dimensionless_scalar(),
-    );
-    let lt_expr = CompiledExpr::binop(BinOp::Lt, stress_call, limit_lit, Type::Bool);
-    let objective = ObjectiveSet::single(ObjectiveSense::Minimize, t_ref.clone());
-    let box_row = |op: BinOp, metres: f64| {
-        let bound = CompiledExpr::literal(Value::length(metres), Type::length());
-        CompiledExpr::binop(op, t_ref.clone(), bound, Type::Bool)
-    };
-
-    let problem = ResolutionProblem {
-        auto_params: vec![AutoParam {
-            id: t_id.clone(),
-            param_type: Type::length(),
-            free: false,
-        }],
-        constraints: vec![
-            (ConstraintNodeId::new("Bracket", 0), lt_expr),
-            (
-                ConstraintNodeId::new("Bracket", 1),
-                box_row(BinOp::Ge, 0.001),
-            ),
-            (ConstraintNodeId::new("Bracket", 2), box_row(BinOp::Le, 1.0)),
-        ],
-        current_values: ValueMap::new(),
-        objective: Some(objective),
-        functions: vec![stress_fn].into(),
-        dependent_cells: Vec::new(),
-    };
-    (t_id, problem)
-}
+#[path = "common/fea_binding.rs"]
+mod fea_binding;
+use fea_binding::{CountingDispatch, fea_binding_problem};
 
 /// RED before task #4880 step-12: `SolverRegistry` must FORWARD the compute-dispatch
 /// hook to its inner solver rather than swallowing it in the trait default.
 #[test]
 fn registry_forwards_compute_dispatch_to_inner_solver() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (t_id, problem) = fea_binding_problem();
     let (lo, hi) = (0.001, 1.0);
     let registry = SolverRegistry::new(Box::new(DimensionalSolver));
@@ -2343,10 +2164,7 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
     // (a) WITH the hook, routed through the registry: `stress(t)` resolves to a real,
     // t-varying value inside the inner solver's cost loop, so the constraint binds at
     // the interior optimum t* = K / LIMIT.
-    let mock = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock = CountingDispatch::new(1.0);
     match registry.solve_with_dispatch(&problem, Some(&mock)) {
         SolveResult::Solved { values, .. } => {
             let t = values
@@ -2366,15 +2184,12 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
         ),
     }
     assert!(
-        mock.calls.load(Ordering::SeqCst) > 0,
+        mock.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the inner solver's \
          cost loop (registry path)"
     );
 
-    let mock_ranked = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock_ranked = CountingDispatch::new(1.0);
     match registry.solve_ranked_with_dispatch(&problem, Some(&mock_ranked)) {
         RankedSolveResult::Ranked { candidates, .. } => {
             let t = candidates
@@ -2397,7 +2212,7 @@ fn registry_forwards_compute_dispatch_to_inner_solver() {
         ),
     }
     assert!(
-        mock_ranked.calls.load(Ordering::SeqCst) > 0,
+        mock_ranked.calls() > 0,
         "expected the dispatch hook to have been invoked from inside the inner solver's \
          cost loop (registry ranked path)"
     );
@@ -2463,8 +2278,6 @@ fn registry_ranked_reports_not_attempted() {
 /// cannot descend.
 #[test]
 fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallback() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (t_id, mut problem) = fea_binding_problem();
     let (id, stress_below_limit) = problem.constraints.pop().expect("one constraint");
     problem
@@ -2484,10 +2297,7 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         );
     };
 
-    let mock = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock = CountingDispatch::new(1.0);
     match registry.solve_with_dispatch(&problem, Some(&mock)) {
         SolveResult::Solved { values, .. } => assert_interior(
             values.get(&t_id).and_then(Value::as_f64),
@@ -2495,15 +2305,9 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         ),
         other => panic!("expected Solved with the dispatch hook forwarded; got {other:?}"),
     }
-    assert!(
-        mock.calls.load(Ordering::SeqCst) > 0,
-        "the hook must be reached"
-    );
+    assert!(mock.calls() > 0, "the hook must be reached");
 
-    let mock_ranked = CountingDispatch {
-        calls: AtomicUsize::new(0),
-        k: 1.0,
-    };
+    let mock_ranked = CountingDispatch::new(1.0);
     match registry.solve_ranked_with_dispatch(&problem, Some(&mock_ranked)) {
         RankedSolveResult::Ranked { candidates, .. } => assert_interior(
             candidates[0].values.get(&t_id).and_then(Value::as_f64),
@@ -2512,7 +2316,7 @@ fn production_registry_forwards_compute_dispatch_through_the_cross_domain_fallba
         other => panic!("expected Ranked with the dispatch hook forwarded; got {other:?}"),
     }
     assert!(
-        mock_ranked.calls.load(Ordering::SeqCst) > 0,
+        mock_ranked.calls() > 0,
         "the hook must be reached on the ranked path"
     );
 }

@@ -19,6 +19,16 @@
 //!   request: a cell's defined value, its undefined value's cause, absent,
 //!   a node that is no cell, a node whose presence is undetermined with its
 //!   class, or failed;
+//! - `read_and_make`: what each of a batch of refs gave, read as
+//!   `read_cells` reads it, and the value of each of a batch of children
+//!   the body declares (first used by κ₂, #10651): the refs and the
+//!   children's declarations in one request, then each child's value, read
+//!   as a cell at its ref, in a second, so that read never rests on how the
+//!   core orders the items of one request; with no child to declare, the
+//!   one request;
+//! - `declare`: the body declares a child, and goes on whatever the child
+//!   answers (first used by κ₂, #10651, for a node's list of what it
+//!   made);
 //! - `read_each`: what each of a batch of refs gave, read as `T` in one
 //!   request: a value, absent, presence undetermined with its class, or
 //!   failed, a value of another type included;
@@ -33,14 +43,17 @@
 //!   there is undetermined, described (first used by θ₁, #10647).
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
-//! defined value, an undefined one with its cause, nothing there, a node
+//! defined value, with the class a value the cell made was made with where
+//! it is one, an undefined one with its cause, nothing there, a node
 //! whose presence is undetermined, a failure the reader is blocked by, or a
 //! node that is no cell. Presence undetermined is decoded here, once, for
 //! every batched read.
 
 use std::sync::Arc;
 
-use reify_eval_core::{Cx, Description, Failure, KindId, Outcome, Produced, Ref, Value, Wanted};
+use reify_eval_core::{
+    Cx, Declaration, Description, Failure, KindId, Outcome, Produced, Ref, Step, Value, Wanted,
+};
 
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
@@ -58,7 +71,9 @@ pub(crate) enum Read<T> {
 /// What one read of a cell gave.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Answered {
-    Value(reify_ir::Value),
+    /// A defined value, and, where it is one the cell made, the class of
+    /// the arguments it was made with that had no value (D10(h)).
+    Value(reify_ir::Value, Option<Class>),
     Undefined(Undefined),
     Absent,
     PresenceUndetermined(Class),
@@ -96,19 +111,60 @@ pub(crate) async fn read_cells(cx: &Cx, at: &[Ref]) -> Vec<Answered> {
     cx.read_all::<CellResult>(&wanted(at))
         .await
         .into_iter()
-        .map(|outcome| match outcome {
-            Outcome::Value(cell) => match &cell.undefined {
-                Some(undefined) => Answered::Undefined(undefined.clone()),
-                None => Answered::Value(cell.value.clone()),
-            },
-            Outcome::Absent => Answered::Absent,
-            Outcome::Failure(Failure::WrongType { .. }) => Answered::NotACell,
-            Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
-                Some(class) => Answered::PresenceUndetermined(class),
-                None => Answered::Failed,
-            },
-        })
+        .map(answered)
         .collect()
+}
+
+/// A child the body declares at `step` as `declaration` says, whose value
+/// it reads as a cell at `value_at`.
+pub(crate) struct Declared {
+    pub(crate) step: Step,
+    pub(crate) declaration: Declaration,
+    pub(crate) value_at: Ref,
+}
+
+/// What `reads` gave, read as cells, then what the value of each of
+/// `children`, declared, gave.
+pub(crate) async fn read_and_make(
+    cx: &Cx,
+    reads: &[Ref],
+    children: Vec<Declared>,
+) -> (Vec<Answered>, Vec<Answered>) {
+    if children.is_empty() {
+        return (read_cells(cx, reads).await, Vec::new());
+    }
+    let mut asked = wanted(reads);
+    let mut values = Vec::with_capacity(children.len());
+    for child in children {
+        asked.push(Wanted::child(child.step, child.declaration));
+        values.push(child.value_at);
+    }
+    let mut outcomes = cx.read_all::<CellResult>(&asked).await;
+    outcomes.truncate(reads.len());
+    let read = outcomes.into_iter().map(answered).collect();
+    (read, read_cells(cx, &values).await)
+}
+
+/// Declares the child at `step` as `declaration` says, a `T`; what it
+/// answers is not looked at.
+pub(crate) async fn declare<T: Value>(cx: &Cx, step: Step, declaration: Declaration) {
+    let _answered: Outcome<T> = cx.child(step, declaration).await;
+}
+
+/// What one read of a cell gave, by its outcome.
+fn answered(outcome: Outcome<CellResult>) -> Answered {
+    match outcome {
+        Outcome::Value(cell) => match &cell.undefined {
+            Some(undefined) => Answered::Undefined(undefined.clone()),
+            None => Answered::Value(cell.value.clone(), cell.made_with),
+        },
+        Outcome::Absent => Answered::Absent,
+        Outcome::Failure(Failure::WrongType { .. }) => Answered::NotACell,
+        Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
+            Some(class) => Answered::PresenceUndetermined(class),
+            None => Answered::Failed,
+        },
+    }
 }
 
 pub(crate) async fn read_each<T: Value>(cx: &Cx, at: &[Ref]) -> Vec<Read<T>> {

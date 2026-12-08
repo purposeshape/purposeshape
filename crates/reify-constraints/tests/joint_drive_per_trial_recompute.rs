@@ -298,7 +298,7 @@ fn rank_single_objective_score_is_the_folded_objective() {
 // `solve_cost_robustness_tradeoff` materialises its two ANCHOR-SCORING maps
 // inline (`problem.current_values.clone()` + the solved autos from `x_cost` /
 // `x_rob`) and never folds `dependent_cells`. The two anchor SOLVES do fold —
-// they go through `solve_core_with_sd_tolerance`, and `..problem.clone()`
+// they go through `solve_core`, and `..problem.clone()`
 // inherits `dependent_cells` — so the anchors genuinely move; but `cost_expr`
 // and `min_slack_expr` are then evaluated at both anchors against STALE maps.
 //

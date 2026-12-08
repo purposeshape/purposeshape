@@ -72,3 +72,18 @@ fn a_core_refuses_to_end_a_request_another_core_opened() {
     let message = refusal(refused);
     assert!(message.contains("a request made by core "), "{message}");
 }
+
+#[test]
+fn a_core_refuses_to_replace_the_demand_of_a_request_another_core_opened() {
+    let mut maker = toy::core();
+    let mut other = toy::core();
+    let snapshot = maker.snapshot([]);
+    let request = maker.evaluate(&snapshot, toy::roots(&["missing"]), Budget::unlimited());
+
+    let refused = catch_unwind(AssertUnwindSafe(|| {
+        other.replace_demand(&request, toy::roots(&["elsewhere"]));
+    }));
+    let message = refusal(refused);
+    assert!(message.contains("a request made by core "), "{message}");
+    maker.end(request);
+}

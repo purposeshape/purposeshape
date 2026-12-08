@@ -510,7 +510,8 @@ pub fn force_density_spec() -> ArgSpec {
 }
 
 /// Returns the [`ArgSpec`] for a MOMENT-OF-INERTIA-semantic reader position
-/// (kg·m²).
+/// (kg·m²/rad², #5825; the accepted si_value is the f64 magnitude, rad = 1 at
+/// this f64 boundary).
 ///
 /// PRD §3 Leg B routes the rigid-body inertia tensor cells here.
 ///

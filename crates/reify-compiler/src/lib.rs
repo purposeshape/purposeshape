@@ -61,7 +61,9 @@ mod member_path;
 pub mod module_dag;
 mod module_pragmas;
 pub mod name_env;
+mod operator_typing;
 mod orientation_signatures;
+mod overload_resolution;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
@@ -87,6 +89,9 @@ mod trajectory_signatures;
 mod type_acceptance;
 mod type_compat;
 mod type_resolution;
+#[cfg(test)]
+mod type_test_fixtures;
+mod type_unification;
 mod types;
 mod units;
 mod unresolved_function;
@@ -242,7 +247,7 @@ pub fn __infer_mul_div_result_for_parity_test(
     left: &reify_core::Type,
     right: &reify_core::Type,
 ) -> Option<reify_core::Type> {
-    type_compat::infer_mul_div_result(op, left, right).ok()
+    operator_typing::infer_mul_div_result(op, left, right).ok()
 }
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
@@ -301,16 +306,18 @@ pub fn __resolve_function_overload_for_parity_test(
     arg_types: &[reify_core::Type],
     functions: &[reify_ir::CompiledFunction],
 ) -> ParityOverloadVerdict {
-    match type_compat::resolve_function_overload(name, arg_types, functions) {
-        type_compat::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
+    match overload_resolution::resolve_function_overload(name, arg_types, functions) {
+        overload_resolution::OverloadResolution::Resolved(f) => ParityOverloadVerdict::Resolved {
             index: functions
                 .iter()
                 .position(|c| std::ptr::eq(c, f))
                 .expect("resolved candidate must be an element of `functions`"),
         },
-        type_compat::OverloadResolution::NoUserFunctions => ParityOverloadVerdict::NoUserFunctions,
-        type_compat::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
-        type_compat::OverloadResolution::Ambiguous(v) => {
+        overload_resolution::OverloadResolution::NoUserFunctions => {
+            ParityOverloadVerdict::NoUserFunctions
+        }
+        overload_resolution::OverloadResolution::NoMatch(_) => ParityOverloadVerdict::NoMatch,
+        overload_resolution::OverloadResolution::Ambiguous(v) => {
             ParityOverloadVerdict::Ambiguous { count: v.len() }
         }
     }

@@ -19,7 +19,13 @@
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
-//! inherits what is kept there (contract 4.4), at the gate's fixed seeds,
+//! inherits what is kept there (contract 4.4), among them a request left
+//! unfinished on a snapshot that itself inherited, so that a later snapshot
+//! inherits from one whose demand is unanswered and whose own confirmation
+//! may be outstanding (leaf ξ₁), and requests whose demand is replaced,
+//! dropping a path they were told whose reads an edit then changes, which
+//! the first request on that edit demands again (leaf ξ₂), at the gate's
+//! fixed seeds,
 //! pass check 1, check 2, check 3 (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
 //! the budget check, and together reach every shape the census names, so

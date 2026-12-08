@@ -486,21 +486,19 @@ fn combined_explicit_analytic_q_converges_across_sigma_and_perturbation() {
 const SEARCHED_Q_REL_TOL: f64 = 1e-9;
 
 /// Regression lock: the GroupRatios combined form-find converges in every
-/// cell of this table, the measured envelope from the [`sigma_table_guesses`].
-/// The next decade of σ stalls instead, see
+/// cell of this table, the measured envelope from the [`sigma_table_guesses`]
+/// from σ = 0.01 up. The next decade of σ stalls instead, see
 /// `combined_group_ratios_membrane_dominated_stall_is_reported_as_one`.
 ///
 /// Unlike the Explicit table's echo, the densities here are a solver output,
-/// so each cell checks them against the closed form. The table starts at
-/// σ = 0.2 because the ×10 and ×50 guesses at σ = 0.05 stall at the stop
-/// tolerance's floor, a separate gap.
+/// so each cell checks them against the closed form.
 #[test]
 fn combined_group_ratios_converges_across_sigma_and_perturbation() {
     let (members, kinds) = triplex_topology();
     let surfaces = prism_surfaces();
     let spec = delta_group_ratios_spec();
 
-    for &sigma in &[0.2_f64, 2.0, 10.0, 50.0] {
+    for &sigma in &[0.01_f64, 0.05, 0.2, 2.0, 10.0, 50.0] {
         let sigmas = vec![sigma; 2];
         let analytic_q = analytic_combined_q(sigma);
 

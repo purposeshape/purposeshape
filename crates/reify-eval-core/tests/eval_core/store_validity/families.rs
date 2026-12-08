@@ -4,25 +4,13 @@
 use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, Step};
 
 use super::family::{Family, Holds, Varied};
+use crate::probe;
 use crate::toy;
 
-/// The problem of one int unknown tried at each of `values` in order,
-/// with `constraints` constraints.
+/// The input of `toy::ints`: one int unknown tried at each of `values` in
+/// order, with `constraints` constraints.
 fn ints(values: impl IntoIterator<Item = i64>, constraints: u64) -> Input {
-    let candidates = values.into_iter().map(|value| vec![toy::Part::Int(value)]);
-    toy::input_of(toy::problem(candidates, constraints))
-}
-
-/// A toy solve of the problem at input "problem" over the sibling
-/// `unknown`, whose constraints are the siblings `constraints`.
-fn solve_over(unknown: &str, constraints: &[&str]) -> Declaration {
-    toy::solve(
-        toy::input("problem"),
-        [toy::sibling(&[unknown])],
-        constraints
-            .iter()
-            .map(|constraint| toy::sibling(&[constraint])),
-    )
+    toy::input_of(toy::ints(values, constraints))
 }
 
 /// The input `name`, taking each of `values` under its label.
@@ -55,12 +43,12 @@ fn child_at(site: u64) -> Step {
 /// each trial that c0 holds in.
 fn members_over_a_call_s_child(and_the_call: bool) -> toy::Members {
     let child = Binding::Declarer(vec![Step::named("call"), child_at(1)]);
-    let constraints: &[&str] = match and_the_call {
-        true => &["c0", "c1"],
-        false => &["c0"],
+    let constraints: &[&[&str]] = match and_the_call {
+        true => &[&["c0"], &["c1"]],
+        false => &[&["c0"]],
     };
     toy::members([
-        ("solve", solve_over("k", constraints)),
+        ("solve", toy::solve_over(&["k"], constraints)),
         ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
         (
             "call",
@@ -122,11 +110,14 @@ fn limit(limit: Limit, bound: u64) -> Varied {
     }
 }
 
-/// A solve over a call and its child one scope down, the call declaring
-/// five children: a depth setting of 2 makes each child too deep, and a
-/// children setting of 4 gives the call too many, so each changes what
-/// the trials read of a node that depended (contract 6, 7.6). The two
-/// settings and the unrelated input vary.
+/// A solve over a call and its child one scope down, in the scope
+/// root/inner of five members, the call declaring five children. A depth
+/// setting of 2 makes each child too deep, which changes what the trials
+/// read of a node that depended (contract 6, 7.6). A children setting of 4
+/// gives the scope itself too many, so the solve answers `TooManyChildren`
+/// before any trial runs; `a_call_with_too_many_children_under_a_trial`
+/// has a children setting that a trial meets. The two settings and the
+/// unrelated input vary.
 pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
     let inner = |name: &str| toy::below("root", &["inner", name]);
     Family {
@@ -148,6 +139,35 @@ pub fn limits_on_a_call_and_its_child_under_a_trial() -> Family {
         ],
         asked: vec![inner("solve")],
         never_asked: vec![inner("k"), inner("call"), inner("call").child(child_at(1))],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve over a call and its child in root, whose five members are
+/// those of the limits family's scope, the call declaring six children: a
+/// children setting of 5, which root's members meet, gives the call too
+/// many under each trial, so that no candidate holds, where with it unset
+/// the solve answers 3. A record of the solve filed with the setting unset
+/// applies only with it unset (contract 6, "What else the step holds").
+/// The children setting and the unrelated input vary.
+pub fn a_call_with_too_many_children_under_a_trial() -> Family {
+    let [members, root] = toy::root_scope("root", members_over_a_call_s_child(true));
+    Family {
+        name: "a call with too many children under a trial",
+        fixed: vec![
+            members,
+            root,
+            (InputKey::named("problem"), ints(1..=4, 2)),
+            (InputKey::named("calls"), calls(6, 0).expect("a value")),
+        ],
+        varied: vec![limit(Limit::ChildrenPerNode, 5), unrelated()],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![
+            toy::member("k"),
+            toy::member("call"),
+            toy::member("call").child(child_at(1)),
+        ],
         places: Vec::new(),
         holds: Holds::ASolve,
     }
@@ -192,6 +212,68 @@ pub fn a_solve_over_a_call_s_child_at_two_depths() -> Family {
     }
 }
 
+/// A solve over a call's grandchild, instantiated at two depths: its
+/// solve at root/p/a/solve, depth 3, and one scope down at
+/// root/p/deep/a/solve, depth 4. The call over k declares at its site 1 a
+/// call given k, which declares at its own site 1 a cell given k, so the
+/// grandchild is k, two steps below the solve, and c0 = grandchild - 3.
+/// Under a depth setting of 5 the grandchild answers at depth 5 and is too
+/// deep at 6: a result stored at the shallow place applies at the deep one
+/// only where every node its trials reached, as far below the solve as the
+/// grandchild, is within the setting there too (contract 6, 7.6). Its
+/// fault class: a record whose reach understates how far below its solve
+/// a node that depended lay. The depth setting and the unrelated input
+/// vary.
+pub fn a_solve_over_a_call_s_grandchild_at_two_depths() -> Family {
+    let grandchild = Binding::Declarer(vec![Step::named("call"), child_at(1), child_at(1)]);
+    let instance = || toy::scope("instance.members");
+    let depth = |bound: u64| Some(toy::input_of(bound));
+    let below = |place: &[&str], member: &str| toy::below("root", &[place, &[member]].concat());
+    let (shallow, deep): (&[&str], &[&str]) = (&["p", "a"], &["p", "deep", "a"]);
+    let middle = toy::call([], toy::input("inner"));
+    Family {
+        name: "a solve over a call's grandchild at two depths",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            toy::named(
+                "root.members",
+                toy::members([("p", toy::scope("p.members"))]),
+            ),
+            toy::named(
+                "p.members",
+                toy::members([("a", instance()), ("deep", toy::scope("deep.members"))]),
+            ),
+            toy::named("deep.members", toy::members([("a", instance())])),
+            toy::named(
+                "instance.members",
+                toy::members([
+                    ("solve", toy::solve_over(&["k"], &[&["c0"]])),
+                    ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
+                    (
+                        "call",
+                        toy::call([toy::sibling(&["k"])], toy::input("calls")),
+                    ),
+                    ("c0", toy::cell_over([toy::constant(-3), grandchild])),
+                ]),
+            ),
+            (InputKey::named("problem"), ints(1..=4, 1)),
+            toy::named("calls", toy::Calls(vec![toy::site(&[1], false, 0, middle)])),
+            (InputKey::named("inner"), calls(1, 0).expect("a value")),
+        ],
+        varied: vec![
+            Varied {
+                key: InputKey::limit(Limit::Depth),
+                values: vec![("unset", None), ("5", depth(5)), ("6", depth(6))],
+            },
+            unrelated(),
+        ],
+        asked: vec![below(shallow, "solve"), below(deep, "solve")],
+        never_asked: vec![below(shallow, "k"), below(deep, "k"), below(deep, "c0")],
+        places: vec![toy::below("root", shallow), toy::below("root", deep)],
+        holds: Holds::ASolveAtEachOfTwoPlaces,
+    }
+}
+
 /// A solve over k whose constraint c0 reads the child of a call that
 /// never reads k: the call's run does not depend on a trial, and the
 /// child it declares does, reading k through the call's binding "x". The
@@ -205,7 +287,7 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
     let [members, root] = toy::root_scope(
         "root",
         toy::members([
-            ("solve", solve_over("k", &["c0"])),
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
             ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
             ("call", call),
             ("c0", toy::cell_over([toy::constant(-3), child])),
@@ -240,12 +322,67 @@ pub fn a_constraint_over_a_child_an_independent_call_declared() -> Family {
     }
 }
 
+/// A solve over k whose constraint c0 reads r, a member of the scope d
+/// that a call declares, the call never reading k. r is d's own member, so
+/// no run declared it; it reads k through d's binding "kk", passed along
+/// from the call's binding "y", and d's binding "0", the call's sum plus
+/// the site's offset. So r = 1 + offset + k and c0 = r - 3. Its fault
+/// class: a reader not itself declared by a run, reading a passed-along
+/// binding through a declarer that a run not known to depend declared,
+/// whose declaration no member pins, so the solve is filed nowhere
+/// (contract 6); were it filed, an edit to the sites would not make it
+/// miss. The call adds d's value as an i64, so it answers a wrong type,
+/// which no trial reads: c0 waits only for the call to declare d. The
+/// sites' offset, the candidates of k and the unrelated input vary.
+pub fn a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared() -> Family {
+    let passed = |name: &str| Binding::Passed(Ref::binding(name));
+    let r = Binding::Declarer(vec![Step::named("call"), child_at(1), Step::named("r")]);
+    let call = toy::call([toy::constant(1)], toy::input("calls")).bind("y", toy::sibling(&["k"]));
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["k"], &[&["c0"]])),
+            ("k", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            ("call", call),
+            ("c0", toy::cell_over([toy::constant(-3), r])),
+        ]),
+    );
+    let d = toy::scope("d.members").bind("kk", passed("y"));
+    let d_members = toy::members([("r", toy::cell_over([passed("0"), passed("kk")]))]);
+    let sites = |offset| {
+        let site = toy::site(&[1], false, offset, d.clone());
+        Some(toy::input_of(toy::Calls(vec![site])))
+    };
+    Family {
+        name: "a constraint over a binding passed through a child an independent call declared",
+        fixed: vec![members, root, toy::named("d.members", d_members)],
+        varied: vec![
+            varied(
+                "calls",
+                vec![("r = 1 + k", sites(0)), ("r = k - 4", sites(-5))],
+            ),
+            varied(
+                "problem",
+                vec![
+                    ("k in 1..=4", Some(ints(1..=4, 1))),
+                    ("k in 3..=4", Some(ints(3..=4, 1))),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve"), toy::member("call")],
+        never_asked: vec![toy::member("k"), toy::member("c0")],
+        places: Vec::new(),
+        holds: Holds::ASolveNeverFiled,
+    }
+}
+
 /// The members of an instance: a solve over u with u >= 0 and
 /// u + other >= 10, other being the instance's own binding.
 fn instance_members() -> Input {
     let other = Binding::Passed(Ref::binding("other"));
     toy::input_of(toy::members([
-        ("solve", solve_over("u", &["c0", "c1"])),
+        ("solve", toy::solve_over(&["u"], &[&["c0"], &["c1"]])),
         ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
         ("c0", toy::cell_over([toy::sibling(&["u"])])),
         (
@@ -352,7 +489,7 @@ fn members_over_plain_cells(reads: Reads, slack: i64) -> Option<Input> {
         Reads::C1 => "c1",
     };
     Some(toy::input_of(toy::members([
-        ("solve", solve_over("t", &[constraint])),
+        ("solve", toy::solve_over(&["t"], &[&[constraint]])),
         ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
         ("b", toy::cell(&["bias"])),
         ("c0", over_bias(slack)),
@@ -401,6 +538,98 @@ pub fn a_solve_over_plain_cells() -> Family {
         ],
         asked: vec![toy::member("solve")],
         never_asked: vec![toy::member("t"), toy::member("c0"), toy::member("b")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve over t whose constraints are c0 = t - 2 and c1 = m, the cell m
+/// reading the input "k": c1 reads nothing that depends on t, so it is a
+/// member of what the trials rested on, and m and k lie in its cone and
+/// are not. Only m reads k. Where k is 1 or 5, t is 2; where k is -1, no
+/// candidate holds. k and the unrelated input vary, so that an edit to k,
+/// with each request left live, reaches a kept solve only through what
+/// its views read outside them (contract 4.4, 6).
+pub fn a_member_over_a_cell_over_an_input() -> Family {
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("solve", toy::solve_over(&["t"], &[&["c0"], &["c1"]])),
+            ("t", toy::solved_int(toy::sibling(&["solve"]), 0)),
+            (
+                "c0",
+                toy::cell_over([toy::sibling(&["t"]), toy::constant(-2)]),
+            ),
+            ("c1", toy::cell_over([toy::sibling(&["m"])])),
+            ("m", toy::cell(&["k"])),
+        ]),
+    );
+    let k = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "a member over a cell over an input",
+        fixed: vec![members, root, (InputKey::named("problem"), ints(0..=4, 2))],
+        varied: vec![
+            varied("k", vec![("1", k(1)), ("5", k(5)), ("-1", k(-1))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("t"), toy::member("c1"), toy::member("m")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
+    }
+}
+
+/// A solve under root's member e, a scope whose run declares the cell
+/// c = 2u unless u is zero (`toy::ScopeDeclaringByRun`), and whose result
+/// declares the scope i, i's binding "c" naming e/c. i's members: a solve
+/// over x whose constraint is k = x + r - 4, and r, the cell over i's
+/// binding "c", which reads c as absent, so as 0, where e declares no c.
+/// r reads nothing of the trial, so what the trials rested on holds r's
+/// answer, and through it c's declaration, which e's run declared and e's
+/// answer, its members, does not hold. Where u is 0, 1 or 2, x is 4, 2 or
+/// 0. u and the unrelated input vary, so that an edit to u, with each
+/// request left live, declares otherwise, newly or no longer a child
+/// whose declarer above the kept solve answers alike (esc-10566-3,
+/// contract 4.4, 7.1).
+pub fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read() -> Family {
+    let e = toy::scope_declaring_by_run(toy::input("u"), "e.members");
+    let i = toy::scope("i.members").bind("c", toy::sibling(&["c"]));
+    let [members, root] = toy::root_scope("root", toy::members([("e", e)]));
+    let i_members = toy::members([
+        ("solve", toy::solve_over(&["x"], &[&["k"]])),
+        ("x", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("r", toy::cell_over([Binding::Passed(Ref::binding("c"))])),
+        (
+            "k",
+            toy::cell_over([
+                toy::sibling(&["x"]),
+                toy::sibling(&["r"]),
+                toy::constant(-4),
+            ]),
+        ),
+    ]);
+    let u = |value: i64| Some(toy::input_of(value));
+    let e_path = toy::member("e");
+    let i_path = e_path.child(Step::named("i"));
+    Family {
+        name: "a solve under a scope whose run declares the child its trials read",
+        fixed: vec![
+            members,
+            root,
+            toy::named("e.members", toy::members([("i", i)])),
+            toy::named("i.members", i_members),
+            (InputKey::named("problem"), ints(0..=5, 1)),
+        ],
+        varied: vec![
+            varied("u", vec![("0", u(0)), ("1", u(1)), ("2", u(2))]),
+            unrelated(),
+        ],
+        asked: vec![i_path.child(Step::named("solve")), e_path.clone()],
+        never_asked: vec![
+            i_path.child(Step::named("x")),
+            i_path.child(Step::named("r")),
+            e_path.child(Step::named("c")),
+        ],
         places: Vec::new(),
         holds: Holds::ASolve,
     }
@@ -477,7 +706,7 @@ pub fn roots_of_one_source_binding_k() -> Family {
     let passed = |name: &str| Binding::Passed(Ref::binding(name));
     let r1 = |k: Binding| Some(toy::root("r1", sharing_k(k)).1);
     let shared = toy::members([
-        ("solve", solve_over("u", &["c"])),
+        ("solve", toy::solve_over(&["u"], &[&["c"]])),
         ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
         (
             "c",
@@ -716,5 +945,119 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
         never_asked: vec![toy::member("nothing")],
         places: Vec::new(),
         holds: Holds::NoSolve,
+    }
+}
+
+/// The members of a root whose probe, an opaque view-opener, supposes u
+/// to be 0 in its one trial and reads `seen` through its view, and whose
+/// reader answers, hashed by value, how many of the probe's reads
+/// depended on that view.
+fn members_of_a_probe_reading(seen: Declaration) -> Option<Input> {
+    let probe = probe::probe(
+        toy::input("problem"),
+        [toy::sibling(&["u"])],
+        [toy::sibling(&["seen"])],
+    );
+    Some(toy::input_of(toy::members([
+        ("u", toy::cell(&["u0"])),
+        ("seen", seen),
+        ("probe", probe),
+        ("reader", probe::depended_reads(toy::sibling(&["probe"]))),
+    ])))
+}
+
+/// An opaque view-opener and a reader of its log by value: seen reads 0
+/// through the view either way, as a cell over u, which depended on the
+/// view, or as a cell over the input zero, which did not. The probe's
+/// content is where its chain of reads ends, so its fault class is a key
+/// past a read through a view that holds what each item read but not
+/// whether it depended on the view (contract 5.3, 6): a reader stored
+/// under one is found under the other. The members and the unrelated
+/// input vary.
+pub fn an_opaque_view_opener_telling_whether_its_read_depended() -> Family {
+    Family {
+        name: "an opaque view-opener telling whether its read depended",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints([0], 1)),
+            toy::named("u0", 9_i64),
+            toy::named("zero", 0_i64),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "seen = u, which depended on the view",
+                        members_of_a_probe_reading(toy::cell_over([toy::sibling(&["u"])])),
+                    ),
+                    (
+                        "seen = zero, which did not",
+                        members_of_a_probe_reading(toy::cell(&["zero"])),
+                    ),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("reader"), toy::member("seen")],
+        never_asked: vec![toy::member("probe"), toy::member("u")],
+        places: Vec::new(),
+        holds: Holds::NoSolve,
+    }
+}
+
+/// The members of a solve over u tried at 1, 2 and 3, with the cell c =
+/// u - 2: its one constraint is c, as `through_c` says, or u itself.
+fn members_of_a_solve_over_u(through_c: bool) -> Option<Input> {
+    let constraint = match through_c {
+        true => toy::sibling(&["c"]),
+        false => toy::sibling(&["u"]),
+    };
+    Some(toy::input_of(toy::members([
+        (
+            "solve",
+            toy::solve(toy::input("problem"), [toy::sibling(&["u"])], [constraint]),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+        ),
+    ])))
+}
+
+/// A solve whose constraint is the cell c = u - 2 or its unknown u itself.
+/// Through c, a kind runs under every trial: the solve holds at 2 with the
+/// toy cell and at 1 with the toy cell one version on, negated. Directly,
+/// the place a trial supposes answers and no kind runs: it holds at 1 with
+/// either. Its fault class: a record of what a solve's trials rested on
+/// that holds no version of the kinds that ran under them (contract 5.3,
+/// 6), so that a store handed to a core with another version of a kind
+/// serves a result that version would not give. The members and the
+/// unrelated input vary.
+pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
+    Family {
+        name: "a solve over its unknown through a cell or directly",
+        fixed: vec![
+            toy::root("root", toy::scope("root.members")),
+            (InputKey::named("problem"), ints(1..=3, 1)),
+        ],
+        varied: vec![
+            varied(
+                "root.members",
+                vec![
+                    (
+                        "the constraint is c = u - 2",
+                        members_of_a_solve_over_u(true),
+                    ),
+                    ("the constraint is u", members_of_a_solve_over_u(false)),
+                ],
+            ),
+            unrelated(),
+        ],
+        asked: vec![toy::member("solve")],
+        never_asked: vec![toy::member("u"), toy::member("c")],
+        places: Vec::new(),
+        holds: Holds::ASolve,
     }
 }

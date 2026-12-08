@@ -31,6 +31,9 @@ source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
     echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/nextest_absent_lib.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 # Hermetic against the ambient REIFY_RELEASE_DELTA_SKIP knob (task #5280 zeta;
 # dark-factory-orchestrator.yaml exports it into the whole merge-gate verify.sh
@@ -94,17 +97,32 @@ echo ""
 echo "--- Cycle B: prefix-wrapping contract ---"
 
 # Capture command lines for each role/action combination.
-# grep -v '^#' strips env-export and comment lines; command lines remain.
-TASK_TEST_PLAN="$(DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan \
-    | grep -v '^#')"
-TASK_ALL_PLAN="$(DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan \
-    | grep -v '^#')"
-UNSET_TEST_PLAN="$(env -u DF_VERIFY_ROLE bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan \
-    | grep -v '^#')"
-MERGE_PLAN_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-MERGE_TEST_PLAN="$(printf '%s\n' "$MERGE_PLAN_FULL" | grep -v '^#')"
-MERGE_ALL_PLAN_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan)"
-MERGE_ALL_PLAN="$(printf '%s\n' "$MERGE_ALL_PLAN_FULL" | grep -v '^#')"
+# plan_strip_comments strips env-export and comment lines; command lines remain.
+TASK_TEST_PLAN_FULL=""
+TASK_ALL_PLAN_FULL=""
+UNSET_TEST_PLAN_FULL=""
+MERGE_PLAN_FULL=""
+MERGE_ALL_PLAN_FULL=""
+capture_print_plan TASK_TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+capture_print_plan TASK_ALL_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null || true
+capture_print_plan UNSET_TEST_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u DF_VERIFY_ROLE bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+capture_print_plan MERGE_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+capture_print_plan MERGE_ALL_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null || true
+assert "task/test/all: plan capture is complete" plan_capture_complete "$TASK_TEST_PLAN_FULL"
+assert "task/all/all: plan capture is complete" plan_capture_complete "$TASK_ALL_PLAN_FULL"
+assert "unset/test/all: plan capture is complete" plan_capture_complete "$UNSET_TEST_PLAN_FULL"
+assert "merge/test/all: plan capture is complete" plan_capture_complete "$MERGE_PLAN_FULL"
+assert "merge/all/all: plan capture is complete" plan_capture_complete "$MERGE_ALL_PLAN_FULL"
+TASK_TEST_PLAN="$(plan_strip_comments "$TASK_TEST_PLAN_FULL")"
+TASK_ALL_PLAN="$(plan_strip_comments "$TASK_ALL_PLAN_FULL")"
+UNSET_TEST_PLAN="$(plan_strip_comments "$UNSET_TEST_PLAN_FULL")"
+MERGE_TEST_PLAN="$(plan_strip_comments "$MERGE_PLAN_FULL")"
+MERGE_ALL_PLAN="$(plan_strip_comments "$MERGE_ALL_PLAN_FULL")"
 
 # --- task / test / all ---
 
@@ -179,24 +197,39 @@ echo "--- Cycle C: PROFILE default by DF_VERIFY_ROLE ---"
 # C1: merge + no explicit --profile => profile=both (release coverage on merge path)
 # (the file-level REIFY_RELEASE_DELTA_SKIP=0 export above keeps this capture's
 # release-pass-present assertion below hermetic against the ambient knob)
-C1_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-C1_CMDS="$(printf '%s\n' "$C1_FULL" | grep -v '^#')"
+C1_FULL=""
+capture_print_plan C1_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "C1: plan capture is complete" plan_capture_complete "$C1_FULL"
+C1_CMDS="$(plan_strip_comments "$C1_FULL")"
 
 # C2: merge + explicit --profile debug => profile=debug (explicit wins)
-C2_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile debug --print-plan)"
-C2_CMDS="$(printf '%s\n' "$C2_FULL" | grep -v '^#')"
+C2_FULL=""
+capture_print_plan C2_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile debug --print-plan 2>/dev/null || true
+assert "C2: plan capture is complete" plan_capture_complete "$C2_FULL"
+C2_CMDS="$(plan_strip_comments "$C2_FULL")"
 
 # C2b: merge + explicit --profile release => profile=release (explicit wins; never coerced to both)
-C2B_FULL="$(DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile release --print-plan)"
-C2B_CMDS="$(printf '%s\n' "$C2B_FULL" | grep -v '^#')"
+C2B_FULL=""
+capture_print_plan C2B_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile release --print-plan 2>/dev/null || true
+assert "C2b: plan capture is complete" plan_capture_complete "$C2B_FULL"
+C2B_CMDS="$(plan_strip_comments "$C2B_FULL")"
 
 # C3: task + no explicit --profile => profile=debug (task role unchanged)
-C3_FULL="$(DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-C3_CMDS="$(printf '%s\n' "$C3_FULL" | grep -v '^#')"
+C3_FULL=""
+capture_print_plan C3_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "C3: plan capture is complete" plan_capture_complete "$C3_FULL"
+C3_CMDS="$(plan_strip_comments "$C3_FULL")"
 
 # C3b: unset DF_VERIFY_ROLE + no explicit --profile => profile=debug (unset defaults to task)
-C3B_FULL="$(env -u DF_VERIFY_ROLE bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)"
-C3B_CMDS="$(printf '%s\n' "$C3B_FULL" | grep -v '^#')"
+C3B_FULL=""
+capture_print_plan C3B_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u DF_VERIFY_ROLE bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "C3b: plan capture is complete" plan_capture_complete "$C3B_FULL"
+C3B_CMDS="$(plan_strip_comments "$C3B_FULL")"
 
 # --- C1: merge + no --profile => both ---
 assert "C1: merge+no-profile: header shows profile=both" \
@@ -253,9 +286,12 @@ assert "DF_VERIFY_ROLE=offline: exits 0" \
 
 # Capture the offline plan. Guarded with '|| true' so an as-yet-unrecognized
 # role (RED phase, pre step-2) reports clean assertion FAILs below instead of
-# tripping this script's own `set -e` on the failing command substitution.
-OFFLINE_FULL="$(DF_VERIFY_ROLE=offline bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
-OFFLINE_CMDS="$(printf '%s\n' "$OFFLINE_FULL" | grep -v '^#')"
+# tripping this script's own `set -e` on a failed capture.
+OFFLINE_FULL=""
+capture_print_plan OFFLINE_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=offline bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "offline/test/all: plan capture is complete" plan_capture_complete "$OFFLINE_FULL"
+OFFLINE_CMDS="$(plan_strip_comments "$OFFLINE_FULL")"
 
 # (c) idle-class CARGO_PRIO prefix contract — mirrors the task/merge prefix idiom (Cycle B).
 assert "offline/test/all: at least 1 cargo command line (sanity)" \
@@ -410,9 +446,12 @@ assert "DF_VERIFY_ROLE=background: exits 0" \
 
 # Capture the background plan. Guarded with '|| true' so an as-yet-unrecognized
 # role (RED phase, pre step-2) reports clean assertion FAILs below instead of
-# tripping this script's own `set -e` on the failing command substitution.
-BACKGROUND_FULL="$(DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
-BACKGROUND_CMDS="$(printf '%s\n' "$BACKGROUND_FULL" | grep -v '^#')"
+# tripping this script's own `set -e` on a failed capture.
+BACKGROUND_FULL=""
+capture_print_plan BACKGROUND_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "background/test/all: plan capture is complete" plan_capture_complete "$BACKGROUND_FULL"
+BACKGROUND_CMDS="$(plan_strip_comments "$BACKGROUND_FULL")"
 
 # (b) idle-class CARGO_PRIO prefix contract — byte-identical to offline's,
 # mirrors the Cycle D offline prefix idiom (own arm, own warning text — the
@@ -450,10 +489,13 @@ assert "background: plan contains the test-run semaphore ACQUIRE region marker/c
 # assertion vacuously true for the wrong reason.
 _BG_SENTINEL_TASK_FIFO="/tmp/reify-test-sentinel-task-fifo-nonexistent-$$-$RANDOM"
 _BG_SENTINEL_MERGE_FIFO="/tmp/reify-test-sentinel-merge-fifo-nonexistent-$$-$RANDOM"
-BACKGROUND_FIFO_FULL="$(DF_VERIFY_ROLE=background \
+BACKGROUND_FIFO_FULL=""
+capture_print_plan BACKGROUND_FIFO_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=background \
     REIFY_JOBSERVER_TASK_FIFO="$_BG_SENTINEL_TASK_FIFO" \
     REIFY_JOBSERVER_MERGE_FIFO="$_BG_SENTINEL_MERGE_FIFO" \
-    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
+    bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "background (sentinel FIFOs): plan capture is complete" plan_capture_complete "$BACKGROUND_FIFO_FULL"
 
 assert "background: plan names the TASK FIFO sentinel path (took the task branch)" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
@@ -476,8 +518,11 @@ echo "--- Cycle F2: background profile default (task 5210) ---"
 
 # F2a: background + no explicit --profile => profile=both (release coverage,
 # same as merge — a main integrity sweep needs full dev+release coverage).
-F2A_FULL="$(DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || true)"
-F2A_CMDS="$(printf '%s\n' "$F2A_FULL" | grep -v '^#')"
+F2A_FULL=""
+capture_print_plan F2A_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+assert "F2a: plan capture is complete" plan_capture_complete "$F2A_FULL"
+F2A_CMDS="$(plan_strip_comments "$F2A_FULL")"
 
 assert "F2a: background+no-profile: header shows profile=both" \
     bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
@@ -492,8 +537,11 @@ assert "F2a: background+no-profile: a non-release (debug) --workspace pass is al
     _ "$F2A_CMDS"
 
 # F2b: background + explicit --profile debug => debug (explicit still wins)
-F2B_FULL="$(DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile debug --print-plan || true)"
-F2B_CMDS="$(printf '%s\n' "$F2B_FULL" | grep -v '^#')"
+F2B_FULL=""
+capture_print_plan F2B_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=background bash "$REPO_ROOT/scripts/verify.sh" test --scope all --profile debug --print-plan 2>/dev/null || true
+assert "F2b: plan capture is complete" plan_capture_complete "$F2B_FULL"
+F2B_CMDS="$(plan_strip_comments "$F2B_FULL")"
 
 assert "F2b: background+--profile debug: header shows profile=debug (explicit wins)" \
     bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=debug"' \

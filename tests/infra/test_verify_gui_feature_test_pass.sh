@@ -636,7 +636,11 @@ assert "b15: a COMPUTED-EMPTY closure on --scope staged does NOT emit the gui-fe
 # webkit2gtk + OCCT link inside the held semaphore slot — uncapped.
 echo ""
 echo "--- (b12): an explicit --test-threads=N reaches the gui-feature pass ---"
-TT_GUI_PASS="$(_gui_feature_pass_lines "$(bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null)")"
+TT_PLAN_FULL=""
+capture_print_plan TT_PLAN_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$REPO_ROOT/scripts/verify.sh" test --profile debug --scope all --include-infra --test-threads=3 --print-plan 2>/dev/null || true
+assert "(b12) --test-threads=3 plan capture is complete" plan_capture_complete "$TT_PLAN_FULL"
+TT_GUI_PASS="$(_gui_feature_pass_lines "$TT_PLAN_FULL")"
 export TT_GUI_PASS
 assert "gui-feature pass carries --test-threads=3 when verify.sh is given --test-threads=3" \
     bash -c 'printf "%s\n" "$TT_GUI_PASS" | grep -qF -- "--test-threads=3"'

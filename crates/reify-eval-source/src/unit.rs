@@ -3,6 +3,7 @@
 //! by its id; and how the table lowering compiles a member's units.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
@@ -10,23 +11,36 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
     Type,
 };
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, CompiledFunction};
 
+use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
+use crate::instance_making;
 use crate::local_scope::LocalScope;
 use crate::module_context::identifier;
 use crate::reference_table::{ElementOf, ReferenceTable};
 use crate::unit_content::UnitContent;
 use crate::unit_id::UnitId;
+use crate::written_auto::is_auto;
 
 /// One unit of source: its compiled tree, what the tree reads, and what it
 /// means. Two units are equal when they mean the same.
+///
+/// Each constructor node of `tree`, and of the bodies of `functions`, names
+/// the definition it makes an instance of by path text (the text of
+/// `reify_core::InstancePath` for the definition alone).
 #[derive(Debug, Clone)]
 pub struct Unit {
     pub tree: CompiledExpr,
     pub references: ReferenceTable,
     pub content: UnitContent,
+    /// The tree's constructor calls, each with the definition it makes.
+    pub sites: ConstructorSites,
+    /// The functions written in source the tree reaches, calling them or
+    /// through one that does.
+    pub functions: Arc<[CompiledFunction]>,
+    pub(crate) unresolved_call: Option<String>,
 }
 
 impl PartialEq for Unit {
@@ -36,6 +50,22 @@ impl PartialEq for Unit {
 }
 
 impl Eq for Unit {}
+
+impl Unit {
+    /// Whether evaluating this unit may make an instance, by rule B's test
+    /// (design 15.1).
+    pub fn may_make_instances(&self) -> bool {
+        instance_making::may_make_instances(&self.tree)
+    }
+
+    /// The name of a call in the tree or in a reached function's body that
+    /// the existing compile left a built-in's call, although no built-in has
+    /// that name and the module it is written in binds a function written
+    /// in source of that name. Evaluated, it would answer undefined.
+    pub fn unresolved_call(&self) -> Option<&str> {
+        self.unresolved_call.as_deref()
+    }
+}
 
 /// A definition's units, in id order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -85,9 +115,12 @@ pub struct Argument {
     pub written: ArgumentScope,
     /// The guard it is written with, numbered among its braces' guards.
     pub guard: Option<Guard>,
-    /// The argument's expression; `None` where this output builds no unit
-    /// for it.
+    /// The argument's expression; `None` where it is written `auto`, or
+    /// where this output builds no unit for it.
     pub unit: Option<UnitId>,
+    /// Whether the argument is written `auto`: an unknown of the instance
+    /// whose text wrote it.
+    pub unknown: bool,
 }
 
 /// Which scope an argument's names resolve in.
@@ -123,6 +156,8 @@ pub(crate) enum Reader {
     Argument { parameter: String, of: String },
     /// A constraint's verdict, which names nothing.
     Constraint,
+    /// An objective's expression, which names nothing.
+    Objective,
     /// The count a count constraint gives the list collection of this name.
     Count(String),
     /// What a forall block ranges over, a range or a list of values.
@@ -141,6 +176,7 @@ impl Reader {
             Reader::Member(name) => format!("`{name}`"),
             Reader::Argument { parameter, of } => format!("the argument `{parameter}` of `{of}`"),
             Reader::Constraint => format!("a constraint of `{}`", instance.name().as_str()),
+            Reader::Objective => format!("an objective of `{}`", instance.name().as_str()),
             Reader::Count(collection) => format!("the count of `{collection}`"),
             Reader::ForallRange => format!(
                 "what a forall block of `{}` ranges over",
@@ -150,6 +186,7 @@ impl Reader {
             Reader::Guard(None) => format!("a guard of `{}`", instance.name().as_str()),
             Reader::InBraces { sub, reader } => match &**reader {
                 Reader::Constraint => format!("the constraint in the braces of `{sub}`"),
+                Reader::Objective => format!("the objective in the braces of `{sub}`"),
                 Reader::Guard(None) => format!("a guard in the braces of `{sub}`"),
                 reader => format!("{} in the braces of `{sub}`", reader.words(instance)),
             },
@@ -285,10 +322,12 @@ impl UnitScope<'_, '_> {
 /// The unit of the member `decl`'s own expression, compiled in `scope`: a
 /// param's default, expected to be of the param's `declared_type`; a let's
 /// value, expected to be of its type when one is written; a constraint's
-/// verdict, which has a unit only when it is a `Bool`. `compiled` is a let's
-/// value already compiled for its type, which is not compiled again. A member
-/// written in the braces of the sub `braces_of` is read as one. `None` for a
-/// form with no expression of its own, and for a constraint of another type.
+/// verdict, which has a unit only when it is a `Bool`; an objective's
+/// expression, of any type. `compiled` is a let's value already compiled for
+/// its type, which is not compiled again. A member written in the braces of
+/// the sub `braces_of` is read as one. `None` for a form with no expression
+/// of its own, for a default or value written `auto`, which is no
+/// expression, and for a constraint of another type.
 pub(crate) fn own_unit(
     decl: &MemberDecl,
     declared_type: Option<&Type>,
@@ -300,12 +339,12 @@ pub(crate) fn own_unit(
 ) -> Option<UnitId> {
     let (expr, expected_type, reader, type_problem) = match decl {
         MemberDecl::Param(param) => (
-            param.default.as_ref()?,
+            param.default.as_ref().filter(|default| !is_auto(default))?,
             declared_type,
             Reader::Member(param.name.clone()),
             None,
         ),
-        MemberDecl::Let(binding) => (
+        MemberDecl::Let(binding) if !is_auto(&binding.value) => (
             &binding.value,
             declared_type,
             Reader::Member(binding.name.clone()),
@@ -317,6 +356,8 @@ pub(crate) fn own_unit(
             Reader::Constraint,
             Some(constraint_type_problem),
         ),
+        MemberDecl::Minimize(objective) => (&objective.expr, None, Reader::Objective, None),
+        MemberDecl::Maximize(objective) => (&objective.expr, None, Reader::Objective, None),
         _ => return None,
     };
     let reader = reader.written_in(braces_of);
@@ -401,8 +442,9 @@ impl<'d> WrittenInstance<'d> {
 /// The arguments `written` writes: its call-form arguments, whose units
 /// compile in `call`, then its braces assignments, whose units compile in
 /// `braces`, each expected to be of the type `parameter_type` gives its
-/// parameter. An assignment's guard is numbered among the braces' guards, and
-/// its condition, a `Bool`, compiles in `braces` too. With no scope, the
+/// parameter. An argument written `auto` is marked an unknown and has no
+/// unit. An assignment's guard is numbered among the braces' guards, and its
+/// condition, a `Bool`, compiles in `braces` too. With no scope, the
 /// arguments and guards are listed with no unit.
 pub(crate) fn instance_arguments<'t>(
     written: &WrittenInstance<'_>,
@@ -423,7 +465,8 @@ pub(crate) fn instance_arguments<'t>(
     let braces_guards = written.braces_guards();
     for &(parameter, value, guard) in &written.assignments {
         let reader = argument_reader(parameter, written.of);
-        let unit = braces.map(|scope| {
+        let unknown = is_auto(value);
+        let unit = braces.filter(|_| !unknown).map(|scope| {
             scope.unit(
                 value,
                 parameter_type(parameter),
@@ -449,6 +492,7 @@ pub(crate) fn instance_arguments<'t>(
             written: ArgumentScope::Braces,
             guard,
             unit,
+            unknown,
         });
     }
     arguments
@@ -467,7 +511,8 @@ pub(crate) fn call_arguments<'t>(
 ) -> Vec<Argument> {
     let mut arguments = Vec::with_capacity(written.len());
     for (parameter, value) in written {
-        let unit = scope.map(|scope| {
+        let unknown = is_auto(value);
+        let unit = scope.filter(|_| !unknown).map(|scope| {
             scope.unit(
                 value,
                 parameter_type(parameter),
@@ -481,6 +526,7 @@ pub(crate) fn call_arguments<'t>(
             written: ArgumentScope::Call,
             guard: None,
             unit,
+            unknown,
         });
     }
     arguments

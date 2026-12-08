@@ -3,7 +3,7 @@
 //! Split out of `harness_fea_solver_e2e.rs` (task #4880). That harness — itself the
 //! task #5281 consolidation of the fea_/tensegrity_/stress_/objective_/multi_/process_/
 //! as_printed_/kinematic_ standalones — crossed the 20 kLOC per-compile-unit cap
-//! enforced by `tests/infra/test_harness_kloc_cap.sh` rule (a) once task #4880's
+//! of rule (a) (`docs/contributor/harness-layout-contract.md`) once task #4880's
 //! `fea_in_the_loop_producer` submodule landed in it (20034 > 20000, of which
 //! module_lines=19535). That rule's prescribed remedy for a module_lines-dominated
 //! overage is exactly this: "a harness that grows past the cap must be SPLIT into a

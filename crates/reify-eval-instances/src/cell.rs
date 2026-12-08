@@ -19,6 +19,14 @@
 //! has no value given; undefined, it is undefined of the guard's class;
 //! failed, it is blocked by the guard. A cell with a unit reads no guard
 //! `k`, so only a cell with none pays that read.
+//!
+//! A parameter of an instance made by an expression binds no unit either:
+//! it answers the argument it was made with, which holds why it is
+//! undefined where it is ([`crate::made_arguments`]).
+//!
+//! A cell whose value is exactly one its unit's last round made answers,
+//! beside it, the class of the arguments that value was made with that had
+//! no value (D10(h), [`crate::cell_result`]).
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::Unit;
@@ -29,11 +37,12 @@ use crate::cause::Undefined;
 use crate::cell_result::CellResult;
 use crate::core_seam;
 use crate::declarations::{
-    ARGUMENT_GUARD, AT_ROOT, AtRoot, DEFAULT, GUARDED_ARGUMENT, INSTANCE, UNIT,
+    ARGUMENT_GUARD, AT_ROOT, AtRoot, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, UNIT,
 };
 use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
+use crate::made_arguments::MadeArgument;
 use crate::step_map;
 
 pub(crate) struct CellKind;
@@ -41,7 +50,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -50,9 +59,10 @@ impl Kind for CellKind {
         match core_seam::optional::<Unit, _>(cx, &Ref::binding(UNIT)).await {
             Ok(Some(unit)) => evaluated(cx, &unit).await,
             Ok(None) => {
-                match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await {
-                    Ok(Some(k)) => under_argument_guard(cx, *k).await,
-                    Ok(None) => no_value_given(cx).await,
+                match core_seam::optional::<MadeArgument, _>(cx, &Ref::binding(MADE_ARGUMENT)).await
+                {
+                    Ok(Some(argument)) => core_seam::value(argument.result()),
+                    Ok(None) => without_a_unit(cx).await,
                     Err(answered) => answered,
                 }
             }
@@ -62,6 +72,16 @@ impl Kind for CellKind {
 
     fn content(out: &CellResult) -> Option<Hash128> {
         Some(out.content())
+    }
+}
+
+/// The cell with no unit and no made argument: under its argument's guard,
+/// or with no value given.
+async fn without_a_unit(cx: &Cx) -> Produced<CellResult> {
+    match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await {
+        Ok(Some(k)) => under_argument_guard(cx, *k).await,
+        Ok(None) => no_value_given(cx).await,
+        Err(answered) => answered,
     }
 }
 
@@ -105,12 +125,13 @@ async fn no_value_given(cx: &Cx) -> Produced<CellResult> {
 
 async fn evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
     match drive::run(cx, unit).await {
-        Ended::Finished(end) => {
-            core_seam::value(CellResult::new(end.value, end.undefined, &end.diagnostics))
-        }
+        Ended::Finished(end) => core_seam::value(
+            CellResult::new(end.value, end.undefined, &end.diagnostics).made_with(end.made_with),
+        ),
         Ended::Blocked(at) => core_seam::blocked_by(at),
         Ended::Unsupplied(unbuilt) => {
             core_seam::failed(kind_ids::CELL, &InstanceFailure::NotBuilt(unbuilt))
         }
+        Ended::Failed(failure) => core_seam::failed(kind_ids::CELL, &failure),
     }
 }

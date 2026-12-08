@@ -9,6 +9,7 @@ pub mod bare_scalar;
 pub mod bin_run;
 pub mod builders;
 mod compile;
+mod compiled_problem;
 pub mod ctor_conformance;
 pub mod ctor_conformance_debt;
 pub mod declaration_diagnostics;
@@ -49,6 +50,7 @@ pub mod tracing_hygiene;
 pub mod tracing_support;
 pub mod value_decompose;
 pub mod values;
+pub mod volume_mesh_producer;
 pub mod workspace_root;
 pub mod workspace_sweep;
 
@@ -74,6 +76,7 @@ pub mod workspace_sweep;
 // - `workspace_root`
 pub use builders::*;
 pub use compile::*;
+pub use compiled_problem::*;
 pub use ctor_conformance::*;
 pub use declaration_diagnostics::*;
 pub use diagnostics::*;
@@ -92,3 +95,4 @@ pub use tolerance_fixtures::*;
 pub use tracing_support::*;
 pub use value_decompose::*;
 pub use values::*;
+pub use volume_mesh_producer::*;

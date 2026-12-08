@@ -7,13 +7,16 @@
 //! shapes the order of confirming turns on, a change that stops at a node
 //! answering the same and a reader that leaves a place it read before, and
 //! for the two that inheriting a declarer turns on: a node answering alike
-//! whose run comes to declare a child it did not, or stops declaring one.
+//! whose run comes to declare a child it did not, or stops declaring one;
+//! and for the one that inheriting a view-opener turns on: a kept solve,
+//! something its trials rested on coming to read its unknown (leaf ν).
 
 use std::collections::BTreeSet;
 
-use super::design::{Inputs, Key, ModelPath};
+use super::design::{Inputs, Key, ModelPath, ToyKind};
 use super::reach::Shape;
 use super::reference::{Reached, Reference};
+use super::trials_rested_on::{RestedOn, member_came_to_read_the_solve};
 
 /// One of the two snapshots: its inputs, the reference that answers it,
 /// and the paths demanded of it. On the snapshot edited from, those are
@@ -60,20 +63,52 @@ pub fn shapes(earlier: Side<'_>, later: Side<'_>) -> BTreeSet<Shape> {
             reached.insert(Shape::InheritedChildAppeared);
         }
     }
+    let came_to_read = kept
+        .intersection(&answered)
+        .any(|node| rested_on_came_to_read(earlier.reference, later.reference, node));
+    if came_to_read {
+        reached.insert(Shape::InheritedSolveRestedOnCameToReadItsUnknown);
+    }
     reached
+}
+
+/// Whether `node` is a solve whose trials in `earlier` rested on a node
+/// that, answered in `later` outside any view, reads the solve, directly or
+/// through what it reads, as through the solve's unknown.
+fn rested_on_came_to_read(
+    earlier: &mut Reference,
+    later: &mut Reference,
+    node: &ModelPath,
+) -> bool {
+    let is_solve = earlier
+        .answer(node)
+        .is_ok_and(|answer| answer.node == Some(ToyKind::Solve));
+    let Some(rested_on) = is_solve.then(|| RestedOn::of(earlier, node)).flatten() else {
+        return false;
+    };
+    member_came_to_read_the_solve(&rested_on, |member| {
+        let _judged_by_the_case_check = later.answer(member);
+        read_from(later, std::slice::from_ref(member)).contains(node)
+    })
 }
 
 /// Every input the answers at `demanded` read in `reference`, directly
 /// or through what they read.
 pub fn inputs_read(reference: &mut Reference, demanded: &[ModelPath]) -> BTreeSet<Key> {
-    for path in demanded {
-        let _judged_by_the_case_check = reference.answer(path);
-    }
-    let places = with_demand(read_from(reference, demanded), demanded);
+    let places = places_reached(reference, demanded);
     let read = places
         .iter()
         .flat_map(|place| reference.inputs_read_by(place));
     read.cloned().collect()
+}
+
+/// `demanded`, and every place the answers there read in `reference`,
+/// directly or through what they read.
+pub fn places_reached(reference: &mut Reference, demanded: &[ModelPath]) -> BTreeSet<ModelPath> {
+    for path in demanded {
+        let _judged_by_the_case_check = reference.answer(path);
+    }
+    with_demand(read_from(reference, demanded), demanded)
 }
 
 /// Each of `paths` whose work in `reference` reaches a place, with the
@@ -92,7 +127,7 @@ pub fn readers(reference: &mut Reference, paths: &[ModelPath]) -> Vec<(ModelPath
 
 /// The keys whose input differs between `earlier` and `later`, set,
 /// changed or removed.
-fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
+pub fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
     let keys = earlier.keys().chain(later.keys());
     keys.filter(|key| earlier.get(*key) != later.get(*key))
         .cloned()
@@ -358,6 +393,95 @@ mod tests {
                 assert_eq!(reach.count(shape), 0, "{shape:?} from {from}: {reach:?}");
             }
         }
+    }
+
+    /// Root scope "r" over the solve s of the int unknown x, tried at 0 to
+    /// 5 against two constraints: c1, x plus the input least, and the
+    /// member z of the guard "watched" on the input cond, which passes it
+    /// x: z is x less 3. While cond reads false, z is absent and reads no
+    /// unknown, so a trial rests on it without depending.
+    fn a_solve_watching(cond: bool, least: i64) -> Inputs {
+        let read = |steps: &[&str]| declarer(steps.iter().map(|name| step(name)));
+        let mut watched = guard(input("cond"), "held");
+        watched.bindings.insert(String::from("n"), read(&["x"]));
+        let constraints = [read(&["c1"]), read(&["watched", "z"])];
+        inputs([
+            (root("r"), declaration(scope("r.m"))),
+            (
+                named("r.m"),
+                members([
+                    (
+                        step("s"),
+                        solve(input("problem"), [read(&["x"])], constraints),
+                    ),
+                    (step("x"), solved_int(read(&["s"]), 0)),
+                    (step("c1"), cell([read(&["x"]), input("least")])),
+                    (step("watched"), watched),
+                ]),
+            ),
+            (
+                named("held"),
+                members([(step("z"), cell([passed("n", []), constant(int(-3))]))]),
+            ),
+            (
+                named("problem"),
+                problem((0..=5).map(|n| vec![Part::Int(n)]), 2),
+            ),
+            (named("cond"), flag(cond)),
+            (named("least"), int(least)),
+        ])
+    }
+
+    /// s demanded on `a_solve_watching(false, -2)`, where x is 2, and left
+    /// `then`, the edit `changes`, and s demanded on the edit.
+    fn solve_edited(then: Then, changes: Vec<(Key, Option<Val>)>) -> Reach {
+        let demand = || vec![r(&["s"])];
+        let case = Case {
+            inputs: a_solve_watching(false, -2),
+            events: vec![
+                HostEvent::Evaluate {
+                    on: 0,
+                    paths: demand(),
+                    budget: None,
+                    then,
+                },
+                HostEvent::Edit { from: 0, changes },
+                HostEvent::Evaluate {
+                    on: 1,
+                    paths: demand(),
+                    budget: None,
+                    then: Then::End,
+                },
+            ],
+        };
+        check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"))
+    }
+
+    /// cond goes to true: z, which s's trials rested on, reads x, and x is
+    /// 3.
+    #[test]
+    fn a_kept_solve_whose_rested_on_member_comes_to_read_its_unknown_reaches_its_shape() {
+        let reach = solve_edited(Then::Leave, vec![(named("cond"), Some(flag(true)))]);
+        assert_eq!(reach.count(Shape::Inherited), 1, "{reach:?}");
+        let shape = Shape::InheritedSolveRestedOnCameToReadItsUnknown;
+        assert_eq!(reach.count(shape), 1, "{reach:?}");
+    }
+
+    /// least goes to -1, so x is 1, and z stays absent.
+    #[test]
+    fn a_kept_solve_none_of_whose_rested_on_members_comes_to_read_its_unknown_does_not() {
+        let reach = solve_edited(Then::Leave, vec![(named("least"), Some(int(-1)))]);
+        assert_eq!(reach.count(Shape::Inherited), 1, "{reach:?}");
+        let shape = Shape::InheritedSolveRestedOnCameToReadItsUnknown;
+        assert_eq!(reach.count(shape), 0, "{reach:?}");
+    }
+
+    #[test]
+    fn a_solve_whose_request_ended_before_the_edit_does_not_reach_the_unknown_shape() {
+        let reach = solve_edited(Then::End, vec![(named("cond"), Some(flag(true)))]);
+        assert_eq!(reach.count(Shape::Inherited), 0, "{reach:?}");
+        let shape = Shape::InheritedSolveRestedOnCameToReadItsUnknown;
+        assert_eq!(reach.count(shape), 0, "{reach:?}");
     }
 
     /// g goes to 250, which moves h to 2: the change does not stop at h,

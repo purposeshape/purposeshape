@@ -35,7 +35,7 @@
 
 use std::collections::HashSet;
 
-use reify_ast::ParseError;
+use reify_ast::{ParseError, ParseErrorKind};
 use reify_core::SourceSpan;
 
 /// Upper bound on diagnostics from a single `ERROR` node, so a badly broken file cannot bury
@@ -388,6 +388,7 @@ pub(super) fn fault_backstop(
         .filter(|unit| !errors.iter().any(|e| touches(e.span, unit.region)))
         .map(|unit| {
             ParseError::new(
+                ParseErrorKind::UnattributedFault,
                 format!("syntax error in {}", fault_context(unit.region.kind())),
                 SourceSpan::new(
                     unit.anchor.start_byte() as u32,
@@ -749,6 +750,7 @@ mod tests {
 
     fn parse_error(start: usize, end: usize) -> ParseError {
         ParseError::new(
+            ParseErrorKind::Syntax,
             "emitted by the lowering",
             reify_core::SourceSpan::new(start as u32, end as u32),
         )
@@ -781,6 +783,23 @@ mod tests {
             assert_eq!(
                 rendered(&backstop),
                 vec![("syntax error in structure definition".to_string(), 13, 14)],
+            );
+        });
+    }
+
+    #[test]
+    fn fault_backstop_errors_carry_the_unattributed_fault_kind() {
+        with_root("structure S<T: > { param x: Real = 1 }", |root| {
+            let backstop = fault_backstop(root, &[], &[]);
+            assert!(
+                !backstop.is_empty(),
+                "premise: the fixture has a silent fault"
+            );
+            assert!(
+                backstop
+                    .iter()
+                    .all(|e| e.kind == ParseErrorKind::UnattributedFault),
+                "every backstop error must be an unattributed fault: {backstop:?}",
             );
         });
     }

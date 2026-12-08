@@ -379,6 +379,9 @@ scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_sizing_lifecycle
 # (see CLAUDE.md) — editing any of these three artifacts routes the task
 # through the full --scope all gate.
 tests/infra/run-all-classification.manifest    tests/infra/test_run_all_classification.sh
+# Task 11180: every spawn-weights row must name a pool member, so a
+# reclassification or rename here selects that lint at branch scope.
+tests/infra/run-all-classification.manifest    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run-all-classification-lib.sh      tests/infra/test_run_all_classification.sh
 # Task 9441: run_all.sh's per-member budget lib; every run_all*-driving suite
 # spawns its members through it.
@@ -386,6 +389,10 @@ tests/infra/run-all-member-budget-lib.sh    tests/infra/test_run_all*.sh
 # Task 10372: run_all.sh's per-member TMPDIR lib; every run_all*-driving suite
 # spawns its members through it.
 tests/infra/run-all-member-tmpdir-lib.sh    tests/infra/test_run_all*.sh
+# Task 11180: run_all.sh's pool spawn-order lib; every run_all*-driving suite
+# runs its pool through it.
+tests/infra/run-all-spawn-order-lib.sh    tests/infra/test_run_all*.sh
+tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_order.sh
 tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classification.sh
 
 # Task 5252 mechanical early gate: fail verify (naming the offending file) when
@@ -418,18 +425,15 @@ scripts/heavy-test-filter-lib.sh     tests/infra/test_verify_offline_partition.s
 # Task 6485: the slow-timeout tiering guard over .config/nextest.toml.
 # Closes a MEASURED gap -- tests/infra/test_nextest_slow_priority.sh had no row
 # anywhere, so a task-scope edit to the nextest overrides never selected the very
-# guard that covers them. It is NOT reachable via the
-# `scripts/verify.sh -> tests/infra/test_verify_*.sh` glob row above: that glob
-# matches on basename, and this one does not start with `test_verify_`, which is
-# why the explicit scripts/verify.sh row below is required rather than redundant.
+# guard that covers them.
 #
-# All three rows are load-bearing after task 6485: the guard DERIVES the heavy set
-# by sourcing scripts/heavy-test-filter-lib.sh (Assertions J/K) and EXTRACTS the
-# offline release wall from scripts/verify.sh (Assertion L), so an edit to either
-# can break it -- not merely an edit to the config it checks.
+# Both rows are load-bearing: the guard DERIVES the heavy set by sourcing
+# scripts/heavy-test-filter-lib.sh (Assertions J/K), so an edit to the lib can
+# break it -- not merely an edit to the config it checks. The scripts/verify.sh
+# row went with Assertion L, which moved to tests/infra/test_verify_role_policy.py
+# (task 9103); that member reads the walls through verify.py --print-role-policy.
 .config/nextest.toml                 tests/infra/test_nextest_slow_priority.sh
 scripts/heavy-test-filter-lib.sh     tests/infra/test_nextest_slow_priority.sh
-scripts/verify.sh                    tests/infra/test_nextest_slow_priority.sh
 
 # Task 4955 doc-sync drift guard: operational docs cross-referenced by
 # tests/infra doc-sync checks (scripts/doc-sync-paths.txt) get their citing
@@ -1048,6 +1052,8 @@ tests/infra/test_run_all_member_tmpdir.py    tests/infra/test_run_all_member_tmp
 tests/infra/proc_strays.py    tests/infra/test_run_all_member_tmpdir.sh
 tests/infra/test_run_all_phase_log.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
+tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
+tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh
 
@@ -1216,6 +1222,41 @@ scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
+# S18 η1 (#9103; docs/prds/offline-deep-test-lane.md DA6): the role reachability member. It reads
+# the ceilings from .config/nextest.toml, the heavy atoms from the filter lib, the merge outer wall
+# from dark-factory-orchestrator.yaml (formerly test_occt_flock_gate.sh T10), and every role's walls
+# from verify.py --print-role-policy; scripts/verify.sh, scripts/verify.py and the package modules
+# select it through their tests/infra/test_verify_*.sh rows. The yaml row is load-bearing: the yaml
+# is not a full-gate path, so without it a yaml-only retune of the outer wall would select nothing
+# (the same reason as the test_verify_admission_knob_parity.sh row). The query's env and runner
+# live in tests/infra/verify_package_query.py, which builds on verify_ledger_env.py.
+.config/nextest.toml    tests/infra/test_verify_role_policy.sh
+scripts/heavy-test-filter-lib.sh    tests/infra/test_verify_role_policy.sh
+dark-factory-orchestrator.yaml    tests/infra/test_verify_role_policy.sh
+tests/infra/test_verify_role_policy.py    tests/infra/test_verify_role_policy.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_role_policy.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_role_policy.sh
+# S18 η2 (#9104; PRD verify-structured-plan-and-role-table §3 item 4, D14): the plan-structure
+# member, which asks verify.py's JSON plan and stub-farm runs what suites used to grep out of
+# verify.sh's source. Its own .py, the helpers it imports and the artifacts it exercises select its
+# wrapper; scripts/release-scope-lib.sh and scripts/cpu-admit.sh select it through their
+# tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_plan_structure.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/plan_parity_harness.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/tree_under_test.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/proc_strays.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/verify_package_query.py    tests/infra/test_verify_plan_structure.sh
+tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_plan_structure.sh
+dark-factory-orchestrator.yaml    tests/infra/test_verify_plan_structure.sh
+scripts/gui-vitest-run.sh    tests/infra/test_verify_plan_structure.sh
+scripts/gen-nextest-config.sh    tests/infra/test_verify_plan_structure.sh
+scripts/lib_test_semaphore.sh    tests/infra/test_verify_plan_structure.sh
+scripts/lib_native_ld_path.sh    tests/infra/test_verify_plan_structure.sh
+# S18 η2 (#9104): the orchestrator yaml's verify_env reader, moved out of the ambient-isolation member.
+tests/infra/orchestrator_verify_env.py    tests/infra/test_verify_env_ambient_isolation.sh
 # Task 10341: the PRD-gate substrate guard is sourced by two wrappers and tested directly by a third.
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_substrate_guard.sh
 scripts/prd-gate-substrate-guard.sh    tests/infra/test_prd_gate_corpus.sh

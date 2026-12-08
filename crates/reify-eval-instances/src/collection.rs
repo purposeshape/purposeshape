@@ -119,15 +119,15 @@ async fn positions(cx: &Cx) -> Result<u64, Produced<Elements>> {
         core_seam::failed(CollectionKind::ID, &InstanceFailure::Count(failure))
     };
     match answered {
-        Answered::Value(reify_ir::Value::Int(count)) => {
+        Answered::Value(reify_ir::Value::Int(count), _) => {
             u64::try_from(count).map_err(|_| failed(CountFailure::Negative))
         }
-        Answered::Value(reify_ir::Value::Undef) => Err(undetermined(Class::Other)),
+        Answered::Value(reify_ir::Value::Undef, _) => Err(undetermined(Class::Other)),
         Answered::Undefined(undefined) => Err(undetermined(undefined.class())),
         Answered::PresenceUndetermined(class) => Err(undetermined(class)),
         Answered::Absent => Err(failed(CountFailure::NotGiven)),
         Answered::Failed => Err(core_seam::blocked_by(at)),
-        Answered::Value(other) => {
+        Answered::Value(other, _) => {
             panic!("the count at {at:?} is typed Int, but it evaluated to {other:?}")
         }
         Answered::NotACell => panic!("the count at {at:?} is declared a cell, but it is none"),
@@ -168,6 +168,7 @@ mod tests {
                 written: ArgumentScope::Braces,
                 guard: None,
                 unit: None,
+                unknown: false,
             })
             .collect();
         WrittenEntry {

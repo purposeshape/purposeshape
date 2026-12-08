@@ -1,7 +1,7 @@
 //! Consolidated integration-test harness for this crate's STEP **export-path** tests.
 //!
 //! The crate's THIRD harness root. It was ORIGINATED under rule (a) of the 20 kLOC
-//! compile-unit cap enforced by `tests/infra/test_harness_kloc_cap.sh`: `harness_occt.rs` had
+//! compile-unit cap (`docs/contributor/harness-layout-contract.md`): `harness_occt.rs` had
 //! consolidated all 51 former standalone binaries in this crate (#5277), and adding this
 //! task's module to it pushed that unit to 20048/20000. The cap's sanctioned remedy is a
 //! SPLIT into a second `harness_<subsystem2>.rs` — "never allowed to balloon unbounded, and

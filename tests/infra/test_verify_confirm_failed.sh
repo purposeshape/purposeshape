@@ -34,6 +34,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
 GEN_NEXTEST_CONFIG="$REPO_ROOT/scripts/gen-nextest-config.sh"
@@ -60,10 +62,18 @@ plan_for_role() {
     return "$_rc"
 }
 
-PLAN_TASK="$(plan_for_role task || true)"
-PLAN_MERGE="$(plan_for_role merge || true)"
-PLAN_OFFLINE="$(plan_for_role offline || true)"
-PLAN_BACKGROUND="$(plan_for_role background || true)"
+PLAN_TASK=""
+PLAN_MERGE=""
+PLAN_OFFLINE=""
+PLAN_BACKGROUND=""
+capture_print_plan PLAN_TASK "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for_role task || true
+capture_print_plan PLAN_MERGE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for_role merge || true
+capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for_role offline || true
+capture_print_plan PLAN_BACKGROUND "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for_role background || true
+assert "role=task: plan capture is complete" plan_capture_complete "$PLAN_TASK"
+assert "role=merge: plan capture is complete" plan_capture_complete "$PLAN_MERGE"
+assert "role=offline: plan capture is complete" plan_capture_complete "$PLAN_OFFLINE"
+assert "role=background: plan capture is complete" plan_capture_complete "$PLAN_BACKGROUND"
 
 # ===========================================================================
 # Section A (leaf α) — offline-role `--no-fail-fast` + unconditional JUnit
@@ -433,13 +443,13 @@ CONFIRM_JUNIT="$WORK/junit/reify-confirm.xml"
 run_recording() {
     local _role="$1" _stub_rc="$2" _fixture="$3"
     local _plan _cmd
-    _plan="$(
-        DF_VERIFY_ROLE="$_role" \
+    capture_print_plan _plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env DF_VERIFY_ROLE="$_role" \
         REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$CONFIRM_MANIFEST" \
         REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$CONFIRM_SIDECAR" \
         REIFY_VERIFY_CONFIRM_JUNIT="$CONFIRM_JUNIT" \
-        bash "$VERIFY_SH" test --profile release --print-plan 2>/dev/null
-    )" || true
+        bash "$VERIFY_SH" test --profile release --print-plan 2>/dev/null || true
+    assert "run_recording $_role: plan capture is complete" plan_capture_complete "$_plan"
     # First plain nextest line (the `if test -f gui/...` guarded gui pass is
     # excluded — it is a different pass, and role=task narrows its release
     # selector to `-p <crate>` rather than `--workspace`, so match on the
@@ -930,12 +940,12 @@ XML_EOF
 lane_recording_run() {
     local _stub_rc="$1" _fixture="$2"
     local _plan _cmd
-    _plan="$(
-        REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$E2E_MANIFEST" \
+    capture_print_plan _plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$E2E_MANIFEST" \
         REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$E2E_SIDECAR" \
         REIFY_VERIFY_CONFIRM_JUNIT="$E2E_JUNIT" \
-        bash "$RUN_OFFLINE_DEEP" --test-threads=1 --print-plan 2>/dev/null
-    )" || true
+        bash "$RUN_OFFLINE_DEEP" --test-threads=1 --print-plan 2>/dev/null || true
+    assert "lane_recording_run: plan capture is complete" plan_capture_complete "$_plan"
     _cmd="$(printf '%s\n' "$_plan" | grep -E '(^| )cargo nextest run ' | grep -v '^if test ' | head -n1 || true)"
     _cmd="$(printf '%s\n' "$_cmd" | sed "s#--config-file [^ ;]*#--config-file $WORK/nextest-stub.toml#")"
     if [ -z "$_cmd" ]; then

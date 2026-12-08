@@ -37,7 +37,7 @@ use reify_ir::{
 /// constant is only the unavoidable float-equality epsilon for the position
 /// comparisons, not a guessed target value. Tight enough to clearly separate
 /// "true boundary" (λ=1) from the α-robustness-floor standoff (≥ 20 µm for
-/// this problem's 1mm lower bound; `REL_MARGIN = 0.02` in solver.rs), while
+/// this problem's 1mm lower bound; `REL_MARGIN = 0.02` in solver/floor.rs), while
 /// comfortably above Nelder-Mead's actual numerical precision on this smooth,
 /// single-parameter, cost-monotonic problem.
 const ANCHOR_TOL_M: f64 = 1e-5;
@@ -278,7 +278,7 @@ fn lambda_half_strictly_between_anchors() {
 // handed the solver an explicit mm-scale box; production autos get
 // `default_bounds_for(Length) = [1µm, 10m]` instead, and a floor-free
 // penalty solve whose optimum sits infinitesimally past a strict bound drifts
-// outside it, trips `solve_core_with_sd_tolerance`'s initially-feasible
+// outside it, trips `solve_core`'s initially-feasible
 // fallback, and reports the initial point verbatim.
 
 /// `base_problem`'s constraints on the PRODUCTION auto shape,
@@ -932,8 +932,9 @@ fn gamma_strict_autos_coupled_bound_is_not_non_unique() {
 /// — reports well-determined.
 ///
 /// The non-γ path gives the OPPOSITE verdict for the analogous shape
-/// (`solver.rs`'s `flat_objective_over_inequality_bracket_reports_non_unique`,
-/// via `classify_uniqueness`'s tie arm). That divergence is accepted, not
+/// (`tests/solver_integration/uniqueness_verdicts.rs`'s
+/// `flat_objective_over_inequality_bracket_reports_non_unique`, via
+/// `classify_uniqueness`'s tie arm). That divergence is accepted, not
 /// overlooked — see `default_bounded_strict`'s "Known, ACCEPTED gap"
 /// section for the reasoning (the widening is monotone: γ reported
 /// `ConstraintNonUnique` for EVERY strict auto before #5711 amendment 2, so no

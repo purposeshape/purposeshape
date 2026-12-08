@@ -1,4 +1,4 @@
-//! Task #5103 (kernel-seam β, INV-GEO-1) — e2e pin for the `Mesh::validate()`
+//! Task #5103 (kernel-seam β, INV-GEO-1) — e2e pin for the `Mesh::check_mesh_contract()`
 //! handoff diagnostic wired into `execute_realization_ops`'s
 //! tessellate→ingest conversion executor (PRD
 //! `docs/prds/kernel-seam-contracts.md` §4 site 1 / DAG leaf β, §12).
@@ -9,11 +9,11 @@
 //! `Engine::build`), swapping the tessellate mock for one of two variants:
 //!
 //! - [`CorruptTessellateKernel`] returns a single-triangle mesh with a NaN
-//!   vertex coordinate — trips `MeshInvariant::Finite` in `Mesh::validate`
+//!   vertex coordinate — trips `MeshInvariant::Finite` in `Mesh::check_mesh_contract`
 //!   (checked before any other obligation in `Mesh::check_contract`, so the
 //!   single open triangle's `Closed` obligation is never reached).
 //! - [`ValidTessellateKernel`] returns a closed, consistently outward-wound
-//!   unit tetrahedron — satisfies every `Mesh::validate` obligation (the
+//!   unit tetrahedron — satisfies every `Mesh::check_mesh_contract` obligation (the
 //!   no-false-positive control).
 //!
 //! ## Task #5105 (kernel-seam δ) — both modes are pinned here
@@ -111,8 +111,8 @@ impl reify_ir::GeometryKernel for CorruptTessellateKernel {
 /// occt-like tessellate kernel whose `tessellate` always returns a valid,
 /// closed, consistently outward-wound unit tetrahedron: V0=(0,0,0),
 /// V1=(1,0,0), V2=(0,1,0), V3=(0,0,1), faces (0,2,1),(0,1,3),(0,3,2),(1,2,3)
-/// — the same fixture as `reify_ir::geometry::tests::welded_tetra_mesh`,
-/// satisfying every `Mesh::validate` obligation.
+/// — the same fixture as `reify_ir::geometry::mesh::tests::welded_tetra_mesh`,
+/// satisfying every `Mesh::check_mesh_contract` obligation.
 ///
 /// Sourced from the shared [`reify_test_support::mocks::minimal_valid_mesh`]
 /// helper rather than hand-rolled here, so a future correction to the tetra's
@@ -256,7 +256,7 @@ fn registry() -> BTreeMap<String, CapabilityDescriptor> {
 
 /// PRD `kernel-seam-contracts.md` §4 site 1 (tasks #5103 β / #5105 δ,
 /// INV-GEO-1) under [`MeshContractMode::Warn`]: `execute_realization_ops`'s
-/// tessellate→ingest conversion executor must call `Mesh::validate()` on the
+/// tessellate→ingest conversion executor must call `Mesh::check_mesh_contract()` on the
 /// interchange mesh and, on a contract violation, push a `Severity::Warning`
 /// diagnostic naming the producing kernel and the mesh contract — WITHOUT
 /// aborting the build.

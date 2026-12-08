@@ -12,9 +12,9 @@
 //! other eleven have no same-stem counterpart there at all. Decide by the glob.
 //!
 //! WHY THIS IS A SEPARATE ROOT FROM `harness_syntax`. Measured before the split,
-//! `harness_syntax` stood at 18957 lines = 94.8% of
-//! `tests/infra/test_harness_kloc_cap.sh`'s 20000-line rule (a) cap — 1043 lines of
-//! headroom — with `module_lines` (18739) dominating the breakdown. §7 of the PRD resolves
+//! `harness_syntax` stood at 18957 lines = 94.8% of the 20000-line rule (a) cap
+//! of `docs/contributor/harness-layout-contract.md` — 1043 lines of headroom —
+//! with `module_lines` (18739) dominating the breakdown. §7 of the PRD resolves
 //! a cap-pressured harness by SPLIT, and the `module_lines`-dominant remedy is exactly
 //! "split the module dir into a second `harness_<subsystem2>.rs`" (precedents: task #5620,
 //! which split `harness_topology_selector` 21470 into 16786 and 4709; task #5282, which
@@ -46,8 +46,8 @@
 //!
 //! Explicit `#[path]` is required: this harness root is an integration-test crate root,
 //! where a bare `mod <stem>;` would resolve to a sibling `tests/<stem>.rs`, not the
-//! `harness_syntax_lowering/` subdir. Section 6 of `tests/infra/test_harness_kloc_cap.sh`
-//! enforces that C1 mandate on every harness root in the live tree.
+//! `harness_syntax_lowering/` subdir. That is the C1 `#[path]` mandate of
+//! `docs/contributor/harness-layout-contract.md`, enforced on every live harness root.
 //!
 //! No path fixups were needed for the fourteen files moved here. The one path-sensitive
 //! construct among them is `enum_named_field_lowering_tests.rs`'s
@@ -61,7 +61,7 @@
 //! `crate::` or `super::` reference had to be rewritten and every file moved verbatim.
 //!
 //! Whole-unit size — this root plus every `harness_syntax_lowering/*.rs` module below — is
-//! measured and capped by `tests/infra/test_harness_kloc_cap.sh` rule (a).
+//! measured and capped by rule (a) of `docs/contributor/harness-layout-contract.md`.
 //!
 //! Module order: alphabetical by stem. No module here is used by another and none carries a
 //! rationale comment whose ordering matters, so there is no accretion order to preserve.

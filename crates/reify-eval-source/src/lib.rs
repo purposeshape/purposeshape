@@ -7,23 +7,30 @@
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
 
+mod auto_placement;
 mod braces;
 mod braces_let_types;
+mod can_read;
 mod collection_counts;
+mod constructor_sites;
 mod count_constraint;
 mod default_roots;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
+mod expression_children;
 mod forall_range;
 mod group;
 mod guard;
 mod inherited_members;
+mod instance_making;
 mod local_scope;
 mod member_kind;
 mod member_table;
 mod module_context;
+mod objective;
 mod program_modules;
+mod reached_functions;
 mod recursion;
 mod reference_table;
 mod refusal;
@@ -32,16 +39,20 @@ mod specialisation_reports;
 mod stdlib_modules;
 mod structure_names;
 mod table_collections;
+mod table_reads;
 mod type_arguments;
 mod unit;
 mod unit_content;
 mod unit_id;
+mod unlisted_unknowns;
 mod uses;
+mod written_auto;
 
 use std::path::Path;
 
 use reify_core::Diagnostic;
 
+pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
@@ -50,8 +61,10 @@ pub use member_kind::MemberKind;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
 };
+pub use objective::Sense;
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
+pub use table_reads::{Names, Readable, TableReads, UnlistedUnknown};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;

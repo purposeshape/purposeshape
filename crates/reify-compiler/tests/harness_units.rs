@@ -1,7 +1,7 @@
 //! Consolidated integration-test harness for the stdlib unit-declaration subsystem
 //! (`stdlib/units.ri` and the `UnitRegistry` it populates).
 //!
-//! Task #5786 (angle-units θ; C1 contract in tests/infra/test_harness_kloc_cap.sh, PRD
+//! Task #5786 (angle-units θ; C1 contract in docs/contributor/harness-layout-contract.md, PRD
 //! docs/prds/merge-gate-compile-cost.md §5): θ's `Nm` torque-unit pin is landed HERE, as a
 //! C1-sanctioned compile unit, rather than as a top-level standalone
 //! `tests/torque_unit_tests.rs`. That standalone form was flagged

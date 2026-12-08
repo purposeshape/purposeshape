@@ -6,7 +6,7 @@
 //! constructors and `reify_ir`. Like `harness_occt`, no member uses `tests/common/`, so this
 //! root declares no `mod common;`. Every member carries `#![cfg(has_occt)]` and this root is
 //! deliberately ungated, for the same reason `harness_occt.rs` gives. The layout contract
-//! lives in `tests/infra/test_harness_kloc_cap.sh`'s C1 header.
+//! lives in `docs/contributor/harness-layout-contract.md` (C1).
 
 #[path = "harness_occt_kernel/handle.rs"]
 mod handle;

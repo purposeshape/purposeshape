@@ -106,9 +106,10 @@ struct BucklingResultHeader {
 ///
 /// [`crate::compute_targets::buckling::value_from_buckling_result`] must
 /// reconstruct a `Value` whose `content_hash()` is bit-identical to the
-/// original trampoline output. This is guaranteed by reconstructing the
-/// `pre_stress` StructureInstance with **exactly 6 fields** (the trampoline's
-/// layout), not the 10-field layout of [`crate::compute_targets::elastic_static::value_from_elastic_result`].
+/// original trampoline output. The cold trampoline and
+/// `value_from_buckling_result` both build `pre_stress` with
+/// `build_elastic_result(&ElasticResultParts::single_shot(..))`
+/// (`compute_targets/elastic_result.rs`), which is what keeps the hash identical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BucklingResultCache {
     /// Buckling eigenvalues λ, one per mode. Length = n_modes.
@@ -366,8 +367,9 @@ fn check_diagnostics_block_len(len: u64) -> io::Result<()> {
 /// (SPOT) that covers `ElasticResult`, `BucklingResultCache`,
 /// `ShellExtractionResult` and any future persistable target by construction,
 /// instead of three copies of the same encode/decode. On the elastic side a
-/// per-record field is also blocked outright: `elastic_result_from_value` is
-/// pinned by a hash-identity contract, so diagnostics must not enter the
+/// per-record field is also blocked outright: the builder pair in
+/// `compute_targets/elastic_result.rs` (`build_elastic_result` /
+/// `elastic_result_from_value`) is pinned by a hash-identity contract, so diagnostics must not enter the
 /// `Value` — and that bridge has no diagnostics to populate a field with
 /// anyway, since they arrive separately from the trampoline.
 ///
@@ -483,8 +485,9 @@ mod tests {
     use crate::persistent_cache::{
         CacheEntryHeader, ENGINE_VERSION_HASH, entry_bin_path, read_entry, write_entry,
     };
-    use reify_compute_contract::{AposterioriEstimate, ElasticResult};
-    use reify_solver_elastic::{DofDirection, ElementId, FeaDiagnosticDetail};
+    use reify_compute_contract::{
+        AposterioriEstimate, ElasticResult, ElementId, FeaDetail, RigidBodyMode,
+    };
 
     // ── step-1 RED (task #3459): BucklingResultCache round-trip ──────────────
     //
@@ -689,13 +692,11 @@ mod tests {
 
         let oversized = WithDiagnostics {
             diagnostics: vec![],
-            structured_detail: vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::ProblemElements {
-                    ids: (0..(MAX_DIAGNOSTICS_BLOCK_BYTES as usize / 8 + 1))
-                        .map(ElementId)
-                        .collect(),
-                },
-            )],
+            structured_detail: vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: (0..(MAX_DIAGNOSTICS_BLOCK_BYTES / 8 + 1) as u32)
+                    .map(ElementId)
+                    .collect(),
+            })],
             value: make_sample_result(),
         };
         assert!(
@@ -714,24 +715,30 @@ mod tests {
         );
     }
 
+    /// A hand-encoded `WithDiagnostics<ElasticResult>` entry whose block holds
+    /// an empty diagnostics list and one `Fea` overlay: the `PersistedFeaDetail`
+    /// variant tag, then that variant's payload bytes.
+    fn entry_with_fea_overlay(variant_tag: u32, payload: &[u8]) -> Vec<u8> {
+        let mut block: Vec<u8> = Vec::new();
+        block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
+        block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
+        block.extend_from_slice(&0u32.to_le_bytes()); // Fea
+        block.extend_from_slice(&variant_tag.to_le_bytes());
+        block.extend_from_slice(payload);
+        let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&block);
+        make_sample_result()
+            .serialize_to_writer(&mut bytes)
+            .expect("serialize_to_writer into a Vec must not fail");
+        bytes
+    }
+
     #[test]
-    fn structured_detail_rejects_an_unknown_dof_direction_byte() {
-        // Hand-encoded block: an empty diagnostics list, then one
-        // Fea(Unconstrained) overlay carrying a single rigid-body-mode byte.
+    fn structured_detail_rejects_an_unknown_rigid_body_mode_byte() {
         let entry_with_mode_byte = |mode: u8| -> Vec<u8> {
-            let mut block: Vec<u8> = Vec::new();
-            block.extend_from_slice(&0u64.to_le_bytes()); // diagnostics: []
-            block.extend_from_slice(&1u64.to_le_bytes()); // one overlay
-            block.extend_from_slice(&0u32.to_le_bytes()); // Fea
-            block.extend_from_slice(&0u32.to_le_bytes()); // Unconstrained
-            block.extend_from_slice(&1u64.to_le_bytes()); // one mode
-            block.push(mode);
-            let mut bytes = (block.len() as u64).to_le_bytes().to_vec();
-            bytes.extend_from_slice(&block);
-            make_sample_result()
-                .serialize_to_writer(&mut bytes)
-                .expect("serialize_to_writer into a Vec must not fail");
-            bytes
+            let mut payload = 1u64.to_le_bytes().to_vec(); // one mode
+            payload.push(mode);
+            entry_with_fea_overlay(0, &payload) // Unconstrained
         };
 
         // Non-vacuity: the same bytes with the last valid code decode cleanly.
@@ -741,25 +748,58 @@ mod tests {
         .expect("a well-formed block must decode");
         assert_eq!(
             valid.structured_detail,
-            vec![StructuredComputeDetail::Fea(
-                FeaDiagnosticDetail::Unconstrained {
-                    rigid_body_modes: vec![DofDirection::RotationZ],
-                }
-            )]
+            vec![StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+                rigid_body_modes: vec![RigidBodyMode::RotationZ],
+            })]
         );
 
         let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
             &mut entry_with_mode_byte(6).as_slice(),
         )
-        .expect_err("an unknown DofDirection byte must not decode");
+        .expect_err("an unknown RigidBodyMode byte must not decode");
         assert_eq!(
             err.kind(),
             io::ErrorKind::InvalidData,
-            "expected InvalidData (never a silently wrong direction), got {err:?}"
+            "expected InvalidData (never a silently wrong mode), got {err:?}"
         );
         assert!(
             err.to_string().contains('6'),
             "the rejection must name the offending byte, got: {err}"
+        );
+    }
+
+    #[test]
+    fn structured_detail_rejects_an_element_id_beyond_u32() {
+        let entry_with_element_id = |id: u64| -> Vec<u8> {
+            let mut payload = 1u64.to_le_bytes().to_vec(); // one id
+            payload.extend_from_slice(&id.to_le_bytes());
+            entry_with_fea_overlay(1, &payload) // ProblemElements
+        };
+
+        // Non-vacuity: the largest id that fits u32 decodes cleanly.
+        let valid = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_element_id(u64::from(u32::MAX)).as_slice(),
+        )
+        .expect("a well-formed block must decode");
+        assert_eq!(
+            valid.structured_detail,
+            vec![StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
+                ids: vec![ElementId(u32::MAX)],
+            })]
+        );
+
+        let err = WithDiagnostics::<ElasticResult>::deserialize_from_reader(
+            &mut entry_with_element_id(u64::from(u32::MAX) + 1).as_slice(),
+        )
+        .expect_err("an element id beyond u32 must not decode");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidData,
+            "expected InvalidData (never a truncated element id), got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("4294967296"),
+            "the rejection must name the offending id, got: {err}"
         );
     }
 
@@ -931,13 +971,13 @@ mod tests {
                     .with_candidates(["c"]),
             ],
             structured_detail: vec![
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::Unconstrained {
-                    rigid_body_modes: DofDirection::all_rigid_body_modes().into(),
+                StructuredComputeDetail::Fea(FeaDetail::Unconstrained {
+                    rigid_body_modes: RigidBodyMode::ALL.into(),
                 }),
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::ProblemElements {
+                StructuredComputeDetail::Fea(FeaDetail::ProblemElements {
                     ids: vec![ElementId(3)],
                 }),
-                StructuredComputeDetail::Fea(FeaDiagnosticDetail::UnresolvedSelector {
+                StructuredComputeDetail::Fea(FeaDetail::UnresolvedSelector {
                     selector_path: "top".into(),
                 }),
             ],

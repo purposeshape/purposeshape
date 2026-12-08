@@ -111,7 +111,10 @@ printf '%s\n%s\n' "$ID1" "$ID2" > "$FILTER"
 # records that the worst case — cargo-nextest present but every probe failing —
 # forks cargo up to 4x and sleeps up to 2*REIFY_NEXTEST_PROBE_RETRY_SLEEP
 # before hard-failing. Reading the captured plan is what is actually free.
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 NEXTEST_AVAILABLE=0
 if nextest_available_in_plan "$PLAN_DEFAULT"; then
     NEXTEST_AVAILABLE=1
@@ -155,17 +158,24 @@ _err_no_nextest_refusal_and_not_too_large() {
 echo ""
 echo "--- Test 1: failed_only subset applies under a matching tree_oid; gate blocks a mismatch; default unchanged ---"
 
-PLAN_MATCH="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_MATCH=""
+capture_print_plan PLAN_MATCH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_MATCH: plan capture is complete" plan_capture_complete "$PLAN_MATCH"
 
-PLAN_MISMATCH="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+MISMATCH_ERR="$_TMP/mismatch-err.txt"
+PLAN_MISMATCH=""
+capture_print_plan PLAN_MISMATCH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$MISMATCH_ERR" || true
+assert "PLAN_MISMATCH: plan capture is complete" plan_capture_complete "$PLAN_MISMATCH"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "match: debug nextest line carries exact-match filterset test(=$ID1)" \
@@ -195,19 +205,16 @@ assert "default: NO test(= retry fragment on any cargo line (byte-identical defa
 # is absent), verify.sh must say so LOUDLY — never silently narrow-or-widen
 # (PRD §4.3 / INV-4 storm escape). The diagnostic is a build-time `echo >&2`,
 # so it appears in --print-plan STDERR and is host-independent (asserted
-# UNCONDITIONALLY — not NEXTEST-guarded). `2>&1 >/dev/null` captures STDERR
-# while dropping the (large) plan STDOUT.
+# UNCONDITIONALLY — not NEXTEST-guarded). The STDERR is read back from the
+# file a certified capture wrote it to.
 # RED after impl-subset-apply: the eligibility gate already blocks the subset
 # on a mismatch/absent sidecar, but emits no loud line.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test 2: refused subset emits a LOUD 'retry refused: tree drift' line ---"
 
-STDERR_MISMATCH="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
-    REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
-    REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-    REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
+# PLAN_MISMATCH (Test 1) ran this exact command; its STDERR is reused here.
+STDERR_MISMATCH="$(cat "$MISMATCH_ERR")"
 
 assert "tree_oid mismatch (deadbeef sidecar vs cafef00d wanted): STDERR carries 'retry refused: tree drift'" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: tree drift"' \
@@ -216,11 +223,16 @@ assert "tree_oid mismatch (deadbeef sidecar vs cafef00d wanted): STDERR carries 
 # Absent sidecar (nonexistent path) under scope=failed_only — same refusal,
 # same loud line (the on-disk sidecar the retry tree-pins against is missing).
 MISSING_SIDECAR="$_TMP/nonexistent-sidecar.json"
-STDERR_ABSENT="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+ABSENT_ERR="$_TMP/absent-err.txt"
+PLAN_ABSENT=""
+capture_print_plan PLAN_ABSENT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$MISSING_SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$ABSENT_ERR" || true
+assert "PLAN_ABSENT: plan capture is complete" plan_capture_complete "$PLAN_ABSENT"
+STDERR_ABSENT="$(cat "$ABSENT_ERR")"
 
 assert "absent sidecar under scope=failed_only: STDERR carries 'retry refused: tree drift'" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: tree drift"' \
@@ -262,29 +274,38 @@ _assert_no_subset_loud() {
 _ERR="$_TMP/err.txt"
 
 # (i) filter env → a nonexistent path.
-PLAN_NF="$(REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
+PLAN_NF=""
+capture_print_plan PLAN_NF "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$_TMP/nonexistent-filter.txt" \
-    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR" || true
+assert "PLAN_NF: plan capture is complete" plan_capture_complete "$PLAN_NF"
 _assert_no_subset_loud "nonexistent filter file" "$PLAN_NF" "$(cat "$_ERR")"
 
 # (ii) filter env → an existing but EMPTY file (no non-blank lines).
 EMPTY_FILTER="$_TMP/empty-filter.txt"
 : > "$EMPTY_FILTER"
-PLAN_EF="$(REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
+PLAN_EF=""
+capture_print_plan PLAN_EF "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$EMPTY_FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR" || true
+assert "PLAN_EF: plan capture is complete" plan_capture_complete "$PLAN_EF"
 _assert_no_subset_loud "empty filter file" "$PLAN_EF" "$(cat "$_ERR")"
 
 # (iii) filter env unset entirely (base + both per-profile variants) — matching
 # sidecar, so eligibility holds, but there is no subset to run.
-PLAN_UF="$(env -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE \
+PLAN_UF=""
+capture_print_plan PLAN_UF "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
     REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR" || true
+assert "PLAN_UF: plan capture is complete" plan_capture_complete "$PLAN_UF"
 _assert_no_subset_loud "filter env unset" "$PLAN_UF" "$(cat "$_ERR")"
 
 # ---------------------------------------------------------------------------
@@ -302,11 +323,14 @@ echo "--- Test 4: subset larger than REIFY_VERIFY_RETRY_MAX_SUBSET falls back lo
 # (a) 4 IDs with ceiling=3 ⇒ 4 > 3 ⇒ refuse loudly, run FULL.
 FILTER4="$_TMP/filter4.txt"
 printf 'c1::m::t1\nc1::m::t2\nc1::m::t3\nc1::m::t4\n' > "$FILTER4"
-PLAN_BIG="$(REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
+PLAN_BIG=""
+capture_print_plan PLAN_BIG "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER4" \
     REIFY_VERIFY_RETRY_MAX_SUBSET=3 \
-    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR" || true
+assert "PLAN_BIG: plan capture is complete" plan_capture_complete "$PLAN_BIG"
 ERR_BIG="$(cat "$_ERR")"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
@@ -322,11 +346,14 @@ else
 fi
 
 # (b) 2 IDs with ceiling=3 ⇒ 2 <= 3 ⇒ subset applies, no 'too large' line.
-PLAN_SMALL="$(REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
+PLAN_SMALL=""
+capture_print_plan PLAN_SMALL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_VERIFY_RETRY_MAX_SUBSET=3 \
-    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR")" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$_ERR" || true
+assert "PLAN_SMALL: plan capture is complete" plan_capture_complete "$PLAN_SMALL"
 ERR_SMALL="$(cat "$_ERR")"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
@@ -364,11 +391,14 @@ FDEBUG="$_TMP/fdebug.txt";   printf '%s\n' "$DBGID" > "$FDEBUG"
 FRELEASE="$_TMP/frelease.txt"; printf '%s\n' "$RELID" > "$FRELEASE"
 
 # (a) per-profile vars set (no base): debug pass ⇒ alpha::a, release ⇒ beta::b.
-PLAN_PP="$(REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
+PLAN_PP=""
+capture_print_plan PLAN_PP "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG="$FDEBUG" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE="$FRELEASE" \
-    bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null || true
+assert "PLAN_PP: plan capture is complete" plan_capture_complete "$PLAN_PP"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "per-profile: DEBUG nextest line (no --release) carries test(=$DBGID)" \
@@ -386,12 +416,15 @@ if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
 fi
 
 # (b) base var only (no per-profile): BOTH passes use the base file's IDs.
-PLAN_BASE_BOTH="$(env -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
+PLAN_BASE_BOTH=""
+capture_print_plan PLAN_BASE_BOTH "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
     REIFY_VERIFY_RETRY_SCOPE=failed_only REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --profile both --scope all --print-plan 2>/dev/null || true
+assert "PLAN_BASE_BOTH: plan capture is complete" plan_capture_complete "$PLAN_BASE_BOTH"
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "base fallback: DEBUG nextest line carries base test(=$ID1)" \
@@ -593,11 +626,14 @@ if [ "$NEXTEST_AVAILABLE" -eq 1 ] && [ -n "$RED_NEXTEST_IDX" ]; then
     # real (unmodified) drift guard now takes the eligible branch. Reuses the
     # existing FILTER/ID1 fixture (:69-72).
     LOOP_ERR="$RED_DIR/loop-err.txt"
-    LOOP_PLAN="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+    LOOP_PLAN=""
+    capture_print_plan LOOP_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        env REIFY_VERIFY_RETRY_SCOPE=failed_only \
         REIFY_VERIFY_RETRY_TREE_OID="$EXPECT_TREE" \
         REIFY_VERIFY_ATTEMPT_SIDECAR="$RED_SIDECAR" \
         REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-        DF_VERIFY_ROLE=merge bash "$VERIFY" test --scope all --print-plan 2>"$LOOP_ERR")" || true
+        DF_VERIFY_ROLE=merge bash "$VERIFY" test --scope all --print-plan 2>"$LOOP_ERR" || true
+    assert "LOOP_PLAN: plan capture is complete" plan_capture_complete "$LOOP_PLAN"
 
     assert "red-attempt-0: retry against the red-written pin does NOT log 'retry refused: tree drift'" \
         bash -c '! grep -qF "retry refused: tree drift" "$1"' \
@@ -675,12 +711,15 @@ NOT_DQ='-E "not ('
 
 # The single config where the union bug bites: merge + heavy-exclude + an
 # eligible retry (matching sidecar tree_oid + within-ceiling 2-line subset).
-PLAN_FOLD="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_FOLD=""
+capture_print_plan PLAN_FOLD "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_FOLD: plan capture is complete" plan_capture_complete "$PLAN_FOLD"
 NLINE_FOLD="$(printf '%s\n' "$PLAN_FOLD" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
@@ -711,8 +750,11 @@ fi
 # REIFY_VERIFY_RETRY_SCOPE) must be untouched — the standalone double-quoted
 # `-E "not (` fragment stays, and there is exactly one ` -E ` (the non-retry
 # gate path is not folded).
-PLAN_INACTIVE="$(DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+PLAN_INACTIVE=""
+capture_print_plan PLAN_INACTIVE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge REIFY_GATE_EXCLUDE_HEAVY=1 \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_INACTIVE: plan capture is complete" plan_capture_complete "$PLAN_INACTIVE"
 NLINE_INACTIVE="$(printf '%s\n' "$PLAN_INACTIVE" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)" || true
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
@@ -727,12 +769,15 @@ fi
 # Secondary robustness: offline role + eligible retry folds the POSITIVE heavy
 # select `(heavy)` with the subset while PRESERVING the non-filterset
 # `--run-ignored all` flag. Offline emits a single (release) nextest line.
-PLAN_OFFLINE="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_OFFLINE=""
+capture_print_plan PLAN_OFFLINE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     DF_VERIFY_ROLE=offline \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_OFFLINE: plan capture is complete" plan_capture_complete "$PLAN_OFFLINE"
 NLINE_OFFLINE="$(printf '%s\n' "$PLAN_OFFLINE" | grep -E "(^| )cargo nextest run " | head -1)" || true
 
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then

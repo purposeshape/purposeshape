@@ -87,12 +87,11 @@ pub enum ObjectiveConsumption {
 /// components it routes on and the [`ObjectiveConsumption`] verdict those
 /// components imply.
 ///
-/// This is the single source both `solve_inner` and the public
-/// [`objective_consumption`] read — not two copies kept in step, but one body
-/// with one caller each — so the routing decision and the reported fact cannot
-/// diverge (G7). The `auto_params.is_empty()` short-circuit mirrors
-/// `solve_inner`'s own early exit, so no decomposition work is added on that
-/// path.
+/// `solve_inner`, the public [`objective_consumption`] and the public
+/// [`decompose_problem`] all read this one body, not copies kept in step, so
+/// the routing decision and the reported facts cannot diverge (G7). The
+/// `auto_params.is_empty()` short-circuit mirrors `solve_inner`'s own early
+/// exit, so no decomposition work is added on that path.
 ///
 /// Sharing the whole prelude, rather than just the decomposition call, is what
 /// makes the claim hold for LET-INDIRECTED objectives (task #5417 step-18,
@@ -193,10 +192,9 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     // LAYER 2 (task #5467 / PRD2 α): the CONSTRAINT side follows
     // `dependent_cells` too, so `constraint s == 10.0` over `let s = a + b`
     // couples `a` and `b` into one component instead of referencing no auto at
-    // all and being skipped. `_with_reads` is called directly with the map built
-    // once above — the 4-arg `decompose_into_components` wrapper would rebuild
-    // it, a second transitive walk on the solve hot path.
-    let components = crate::decompose::decompose_into_components_with_reads(
+    // all and being skipped. The map built once above is passed in, not
+    // rebuilt.
+    let components = crate::decompose::decompose_into_components(
         problem.into(),
         objective.as_ref(),
         &dependent_auto_reads,
@@ -261,11 +259,25 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
 /// practice: without it a `minimize` over a derived cell was reported dropped
 /// while the solver was consuming it (task #5417 step-18).
 ///
-/// Cost is one `decompose_into_components_with_reads` pass plus the transitive
+/// Cost is one `decompose_into_components` pass plus the transitive
 /// dependent-cell walk it needs — cheap relative to the solve it accompanies,
 /// and skipped entirely when the problem has no auto params.
 pub fn objective_consumption(problem: &ResolutionProblem) -> ObjectiveConsumption {
     decompose_and_classify(problem).1
+}
+
+/// The components [`SolverRegistry`] routes `problem` on: the decomposition
+/// half of `decompose_prelude`.
+///
+/// The objective's refs come from every [`ObjectiveSet`] term, expanded
+/// through `dependent_cells`. The vector is in first-constraint declaration
+/// order, and [`ObjectiveConsumption::Consumed`]'s `component` indexes into it.
+///
+/// A thin projection, deliberately NOT a second implementation: there is one
+/// prelude body, and this returns one of its three outputs.
+// G-allow: public test seam over SolverRegistry's decomposition prelude; consumers are reify-constraints' integration tests (component_routing_tests, decompose_tests, registry_tests' sole_component_domain and registry_mixed_dimensional_and_geometric, resolution_seam_determinism), which cannot reach a pub(crate) item
+pub fn decompose_problem(problem: &ResolutionProblem) -> Vec<SubProblem> {
+    decompose_prelude(problem).components
 }
 
 /// A registry that dispatches constraint sub-problems to domain-specific solvers.
@@ -309,8 +321,8 @@ impl SolverRegistry {
     /// Slot assignments (discrete routing: PRD2 §4.1,
     /// `docs/prds/v0_6/discrete-cost-minimisation.md`):
     /// - Dimensional: `DimensionalSolver` (Nelder-Mead; handles length/angle/scalar)
-    /// - Geometric: `SolveSpaceSolver` (SolveSpace; handles `std::distance`,
-    ///   `std::angle_between`, `std::parallel`, `std::tangent`, `std::geo::*`)
+    /// - Geometric: `SolveSpaceSolver` (SolveSpace); a component reaches it by
+    ///   [`crate::ConstraintClassifier`]'s name table (classifier.rs)
     /// - Logical: `CpSatSolver`
     /// - CrossDomain fallback: `DiscreteFirstFallback` — an all-discrete
     ///   component goes to CP-SAT, anything else to `DimensionalSolver`
@@ -547,7 +559,7 @@ impl SolverRegistry {
             //
             // It is kept because that cost is paid ONCE PER COMPONENT, not per
             // trial, while the sub-problem it builds then drives a best-of-K
-            // multistart (`multistart_points` in solver.rs, K rising with the
+            // multistart (`multistart_points` in solver/cost.rs, K rising with the
             // component's dimension), each start running Nelder-Mead for up to
             // a `FEASIBLE_OPT_ITERS_PER_DIM`-scaled iteration budget when
             // warm-started, or `MAX_ITERS` cold.  EVERY one of those iterations
@@ -566,7 +578,7 @@ impl SolverRegistry {
             // a per-site decision, which is exactly what #5720 had to fix for
             // `dependent_cells` — is covered by the compile-time tripwire
             // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-            // (this file's `mod tests`) and its solver.rs sibling, which are
+            // (this file's `mod tests`) and its solver/tradeoff.rs sibling, which are
             // ADDITIVE to the spread, not a replacement for it.
             //
             // # Why `dependent_cells` is FILTERED per component (task #5720)
@@ -1051,7 +1063,7 @@ fn solve_lexicographic(
         // for the same reason.  Every site is enumerated by the compile-time
         // tripwires — this file's
         // `resolution_problem_field_set_is_pinned_at_the_registry_spread_sites`
-        // and its solver.rs sibling — which catch the failure mode the spread
+        // and its solver/tradeoff.rs sibling — which catch the failure mode the spread
         // itself cannot: a NEW field inherited WHOLESALE instead of getting a
         // per-site decision.
         let stage_problem = ResolutionProblem {
@@ -1295,15 +1307,16 @@ mod tests {
     /// COMPILE-TIME DRIFT TRIPWIRE for the `ResolutionProblem` field set
     /// (task #5721 item 2) — registry half of a two-file pin.
     ///
-    /// SIX production sites in this crate build a `ResolutionProblem` with
+    /// SEVEN production sites in this crate build a `ResolutionProblem` with
     /// functional-update syntax, inheriting every field their literal does not
     /// name:
     ///
     /// - `registry.rs`: `solve_inner`'s `sub_problem`,
     ///   `solve_lexicographic`'s `stage_problem` and its degenerate
     ///   single-priority `ws_problem`
-    /// - `solver.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
+    /// - `solver/tradeoff.rs`: `solve_cost_robustness_tradeoff`'s `cost_problem`,
     ///   `rob_problem` and `blend_problem`
+    /// - `solver/core.rs`: `constraints_witness`'s `feasibility_problem`
     ///
     /// Anchors only, deliberately. An earlier revision restated each literal's
     /// override/inherit set here, and that prose is exactly what drifts — this
@@ -1323,7 +1336,7 @@ mod tests {
     /// exhaustive destructure carries NO `..` rest pattern, so adding a seventh
     /// field to `ResolutionProblem` fails to COMPILE here (E0027).
     ///
-    /// An IDENTICAL pin lives in `solver.rs`, beside that file's three spreads
+    /// An IDENTICAL pin lives in `solver/tradeoff.rs`, beside that file's three spreads
     /// (`resolution_problem_field_set_is_pinned_at_the_solver_spread_sites`).
     /// The duplication is the point: the pin's value is WHERE the break lands,
     /// and a single copy would break only here while handing the author a list

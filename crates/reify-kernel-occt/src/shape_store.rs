@@ -10,6 +10,7 @@ use reify_ir::{BRepKind, GeometryError, GeometryHandle, GeometryHandleId, QueryE
 
 use crate::ffi;
 use crate::ffi::ffi::FfiShapeKind;
+use crate::ffi_fault::FfiFault;
 
 /// The sub-shape kinds [`ShapeStore::sub_shapes`] enumerates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub(crate) enum ReprPolicy {
 /// on `ShapeType()` sees COMPOUND where `repr_of` says Solid.
 pub(crate) fn brep_kind_of_shape(shape: &ffi::ffi::OcctShape) -> Result<BRepKind, GeometryError> {
     let kind = ffi::ffi::body_shape_kind(shape)
+        .map_err(FfiFault::from)
         .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
     BRepKind::try_from(kind)
 }
@@ -241,11 +243,13 @@ impl ShapeStore {
                 SubShapeKind::Face => ffi::ffi::get_faces(shape),
                 SubShapeKind::Vertex => ffi::ffi::get_vertices(shape),
             }
+            .map_err(FfiFault::from)
             .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
             let len = ffi::ffi::shape_vec_len(&vec);
             let mut buf = Vec::with_capacity(len);
             for i in 0..len {
                 let sub = ffi::ffi::shape_vec_at(&vec, i)
+                    .map_err(FfiFault::from)
                     .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
                 buf.push(sub);
             }
@@ -263,7 +267,8 @@ impl ShapeStore {
     }
 
     /// The 0-based positions of `selection` in `parent`'s canonical `kind`
-    /// enumeration, in selection order; `None` selects every sub-shape.
+    /// enumeration, in selection order; `None` selects every sub-shape. A
+    /// selected id that is not resident (released) is `InvalidReference`.
     ///
     /// [`Self::sub_shapes`], the `get_edges`/`get_faces` getters and the
     /// `OcctShape` edge/face maps share one `TopExp::MapShapes` order, so a
@@ -292,6 +297,7 @@ impl ShapeStore {
         selection
             .iter()
             .map(|h| {
+                self.repr_of(*h)?;
                 index_of.get(h).copied().ok_or_else(|| {
                     GeometryError::OperationFailed(format!(
                         "{label}: {} {h:?} does not belong to solid {parent:?}",
@@ -326,6 +332,35 @@ impl ShapeStore {
         extracted_faces.clear();
         extracted_vertices.clear();
         parent_handle.clear();
+    }
+
+    /// Free the one shape `id` names; `InvalidReference` if it is not resident.
+    ///
+    /// Safe with shared sub-shapes: each `OcctShape` owns its `TopoDS_Shape`
+    /// by value and OCCT reference-counts the `TShape`s shapes share, so a
+    /// shape built from or extracted from this one stays valid. `id`'s own
+    /// extraction caches go with it. A released child stays listed in its
+    /// parent's cache, so re-extraction keeps returning the same ids, and
+    /// [`Self::indices_of`] refuses it.
+    pub(crate) fn release(&mut self, id: GeometryHandleId) -> Result<(), GeometryError> {
+        // Exhaustive (no `..`), as in `clear`: a new field is a compile error
+        // here until it is classified for per-id release.
+        let Self {
+            entries,
+            extracted_edges,
+            extracted_faces,
+            extracted_vertices,
+            parent_handle,
+            next_id: _,
+        } = self;
+        entries
+            .remove(&id.0)
+            .ok_or(GeometryError::InvalidReference(id))?;
+        extracted_edges.remove(&id.0);
+        extracted_faces.remove(&id.0);
+        extracted_vertices.remove(&id.0);
+        parent_handle.remove(&id.0);
+        Ok(())
     }
 
     /// Inject a null `UniquePtr<OcctShape>` stored as `repr` at `id`, bumping
@@ -389,7 +424,7 @@ mod tests {
         const UNKNOWN_SOURCE: GeometryHandleId = GeometryHandleId(999_999);
         type ErrorMatcher = fn(&GeometryError) -> bool;
         fn names_null_shape(err: &GeometryError) -> bool {
-            matches!(err, GeometryError::OperationFailed(msg) if msg.contains("null shape"))
+            matches!(err, GeometryError::OperationFailed(msg) if msg.contains("null/empty topology"))
         }
         fn is_unknown_source(err: &GeometryError) -> bool {
             matches!(err, GeometryError::InvalidReference(id) if *id == UNKNOWN_SOURCE)
@@ -480,7 +515,7 @@ mod tests {
         let mut mismatches = Vec::new();
         for (ordinal, name, expected) in concrete {
             let decoded = ffi::ffi::shape_kind_of_topabs_for_test(ordinal)
-                .map_err(|e| e.to_string())
+                .map_err(|e| FfiFault::from(e).to_string())
                 .and_then(|kind| BRepKind::try_from(kind).map_err(|e| format!("{e:?}")));
             if decoded.as_ref() != Ok(&expected) {
                 mismatches.push(format!(
@@ -491,7 +526,7 @@ mod tests {
 
         match ffi::ffi::shape_kind_of_topabs_for_test(8) {
             Err(e) => {
-                let msg = e.to_string();
+                let msg = FfiFault::from(e).to_string();
                 if !(msg.starts_with("shape_kind_of_topabs_for_test: ")
                     && msg.contains("TopAbs_SHAPE"))
                 {

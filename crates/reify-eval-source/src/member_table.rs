@@ -29,14 +29,18 @@ use crate::inherited_members::{inherited_members, trait_cell_type};
 use crate::local_scope::LocalScope;
 use crate::member_kind::{self, MemberKind};
 use crate::module_context::{ModuleContext, ModuleSet, SubTarget, identifier};
+use crate::objective::Sense;
 use crate::recursion::SubEdge;
 use crate::specialisation::Substitution;
 use crate::table_collections::{TableCollections, element_written, list_or_keyed};
+use crate::table_reads::{TableReads, UnlistedUnknown};
 use crate::type_arguments::{ResolvedSubs, UnresolvedTypeArgument};
 use crate::unit::{
     self, Argument, PendingUnit, Reader, UnitFrame, UnitScope, UnitSink, WrittenInstance,
 };
 use crate::unit_id::UnitId;
+use crate::unlisted_unknowns;
+use crate::written_auto::is_auto;
 
 /// One member of a definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,10 +59,16 @@ pub struct Member {
     /// its parameters, and neither kind nor visibility tells a `param` from a
     /// `pub let`.
     pub parameter: bool,
-    /// The member's own expression: a param's default, a let's value or a
-    /// constraint's verdict; `None` for a form with none, or one this output
-    /// builds no unit for.
+    /// The member's own expression: a param's default, a let's value, a
+    /// constraint's verdict or an objective's expression; `None` for a form
+    /// with none, one written `auto`, or one this output builds no unit for.
     pub unit: Option<UnitId>,
+    /// Whether the member is a `param` whose default, or a typed `let` whose
+    /// value, is written `auto`: an unknown of each instance (design 6.2 and
+    /// 6.3), which has no unit, since an `auto` is no expression.
+    pub unknown: bool,
+    /// The sense of an objective; `None` for every other form.
+    pub objective: Option<Sense>,
     /// The arguments a sub or an applied constraint definition writes.
     pub arguments: Vec<Argument>,
     /// What a collection, a count constraint or a forall block says of
@@ -199,15 +209,42 @@ pub struct KeyedEntry {
     pub braces: Option<MemberTable>,
 }
 
-/// A definition's members, in order.
+/// A definition's members, in order, and what its constraints can read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberTable {
     members: Vec<Member>,
+    reads: TableReads,
+    /// The unknowns the table's syntax tree shows its `problem` cannot list
+    /// yet, which the pass of [`crate::can_read`] records in `reads`.
+    unlisted_in_syntax: Vec<UnlistedUnknown>,
 }
 
 impl MemberTable {
     pub fn iter(&self) -> std::slice::Iter<'_, Member> {
         self.members.iter()
+    }
+
+    /// What the table's constraints can read, which the pass of
+    /// [`crate::can_read`] records once every unit's references are typed.
+    pub fn reads(&self) -> &TableReads {
+        &self.reads
+    }
+
+    /// Records what the table's constraints can read; only the pass of
+    /// [`crate::can_read`] calls it.
+    pub(crate) fn set_reads(&mut self, reads: TableReads) {
+        self.reads = reads;
+    }
+
+    /// The unknowns the table's syntax tree shows its `problem` cannot list
+    /// yet, its groups' branches included.
+    pub(crate) fn unlisted_in_syntax(&self) -> &[UnlistedUnknown] {
+        &self.unlisted_in_syntax
+    }
+
+    /// Each member, for the pass to record its braces tables' reads.
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, Member> {
+        self.members.iter_mut()
     }
 
     pub fn len(&self) -> usize {
@@ -369,7 +406,15 @@ pub(crate) fn lower_definition<'p, 'm>(
         held_by_rejected: false,
     };
     members.extend(lowering.table(definition.members, &own).members);
-    let members = MemberTable { members };
+    let written = definition
+        .members
+        .iter()
+        .chain(inherited.iter().map(|member| member.decl));
+    let members = MemberTable {
+        members,
+        reads: TableReads::default(),
+        unlisted_in_syntax: unlisted_unknowns::in_syntax(written),
+    };
     collection_counts::check(
         &members.count_rules(),
         &lowering.collections,
@@ -502,7 +547,8 @@ enum OwnUnit {
     /// A let's value, compiled to find its type.
     Compiled(Box<CompiledSourceUnit>),
     /// None: a `let` on a ring of untyped braces `let`s has no type to
-    /// compile its value to.
+    /// compile its value to, nor has a `let` with no written type whose
+    /// value is `auto`, which is reported.
     Withheld,
 }
 
@@ -561,6 +607,8 @@ impl<'l> Lowering<'l> {
                 .iter()
                 .map(|decl| self.member(decl, written))
                 .collect(),
+            reads: TableReads::default(),
+            unlisted_in_syntax: Vec::new(),
         }
     }
 
@@ -668,6 +716,8 @@ impl<'l> Lowering<'l> {
             visibility: visibility(decl),
             parameter: matches!(decl, MemberDecl::Param(_)),
             unit,
+            unknown: !rejected && is_unknown(decl),
+            objective: objective(decl),
             arguments,
             collection,
             branches: form.branches,
@@ -954,7 +1004,10 @@ impl<'l> Lowering<'l> {
                 guards: &guards,
                 lets,
             };
-            self.table(members, &written.in_braces(&braces))
+            MemberTable {
+                unlisted_in_syntax: unlisted_unknowns::in_syntax(members),
+                ..self.table(members, &written.in_braces(&braces))
+            }
         });
         (arguments, braces)
     }
@@ -1076,6 +1129,10 @@ impl<'l> Lowering<'l> {
                 (Some(braces), _) => self.braces_let(binding, braces),
                 (None, Some(_)) => {
                     WrittenMember::new(self.cell_type(&binding.name, binding.span, written))
+                }
+                (None, None) if is_auto(&binding.value) => {
+                    WrittenMember::new(DeclaredType::Value(Type::Error))
+                        .with_unit(OwnUnit::Withheld)
                 }
                 (None, None) => self.untyped_let(binding, written),
             },
@@ -1219,6 +1276,25 @@ fn recursion_target(declared_type: &DeclaredType) -> Option<&DefinitionName> {
         DeclaredType::Definition(target) => Some(target),
         DeclaredType::UnresolvedTypeArgument(unresolved) => Some(&unresolved.definition),
         DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
+    }
+}
+
+/// Whether `decl` is a `param` whose default, or a typed `let` whose value,
+/// is written `auto`.
+fn is_unknown(decl: &MemberDecl) -> bool {
+    match decl {
+        MemberDecl::Param(param) => param.default.as_ref().is_some_and(is_auto),
+        MemberDecl::Let(binding) => binding.type_expr.is_some() && is_auto(&binding.value),
+        _ => false,
+    }
+}
+
+/// The sense of the objective `decl`; `None` for every other form.
+fn objective(decl: &MemberDecl) -> Option<Sense> {
+    match decl {
+        MemberDecl::Minimize(_) => Some(Sense::Minimize),
+        MemberDecl::Maximize(_) => Some(Sense::Maximize),
+        _ => None,
     }
 }
 

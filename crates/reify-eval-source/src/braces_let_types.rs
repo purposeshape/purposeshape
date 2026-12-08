@@ -17,7 +17,8 @@ use reify_ast::{Expr, ExprKind, LetDecl, MatchPattern};
 use reify_compiler::{CompilationScope, CompiledSourceUnit, SourceUnitNames};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Type};
 
-use crate::braces::{self, WrittenLet};
+use crate::braces::WrittenLet;
+use crate::expression_children::children;
 use crate::local_scope::LocalScope;
 use crate::module_context::ModuleContext;
 use crate::specialisation::Substitution;
@@ -218,7 +219,7 @@ fn bare_names<'e>(expr: &'e Expr, bound: &mut Vec<&'e str>, into: &mut BTreeSet<
             }
         }
         _ => {
-            for inside in braces::children(expr) {
+            for inside in children(expr) {
                 under(Vec::new(), inside, into);
             }
         }

@@ -17,7 +17,7 @@
 //!
 //! * **Value round-trip via synthetic StructureInstance** (type_id u32::MAX):
 //!   synthetic result values bypass field-vs-.ri-def validation, matching the
-//!   `warm_started`/other undeclared-field precedents.
+//!   undeclared-field precedents.
 
 use reify_ir::boundary_attachment::{BoundaryAssociation, NodeAttachment};
 use reify_ir::geometry::GeometryHandleId;
