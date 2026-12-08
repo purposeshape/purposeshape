@@ -514,10 +514,21 @@ impl GeometryKernel for WrongTaxonomyStub {
 }
 
 #[test]
-fn all_error_taxonomy_helper_passes_stub_and_catches_wrong_variant() {
+fn unsupported_passes_all_error_kernel() {
     // TestStubKernel matches the stub-arm taxonomy exactly — must not panic.
     super::modes::assert_all_error_taxonomy(&mut TestStubKernel::new(), "TestStub");
+}
 
+#[test]
+fn unsupported_catches_message_missing_kernel_name() {
+    // TestStubKernel's messages name "TestStub", not "Gmsh" — must panic.
+    assert_panic_contains("error message must contain", || {
+        super::modes::assert_all_error_taxonomy(&mut TestStubKernel::new(), "Gmsh");
+    });
+}
+
+#[test]
+fn unsupported_catches_wrong_variant() {
     // WrongTaxonomyStub's execute returns InvalidReference, not
     // OperationFailed — must panic.
     assert_panic_contains("OperationFailed", || {
@@ -808,4 +819,8 @@ mod core_without_fixture {
 
 mod strict {
     crate::assert_kernel_contract!(strict_taxonomy; super::TestRealKernel::new);
+}
+
+mod unsupported {
+    crate::assert_kernel_contract!(unsupported("TestStub"); super::TestStubKernel::new);
 }
