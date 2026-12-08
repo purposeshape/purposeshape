@@ -68,7 +68,7 @@ requires a census row in the same change.**
 |---|---|---|
 | trampoline-consumed `structure_def` params | PDROP (`trampoline-param-drop-closure.md`) | chartered |
 | result fields + engine-attached undeclared fields | PVAC (`result-field-vacuity-closure.md`) | chartered |
-| Rust-written result key sets (the fields a Rust builder writes into a `.ri`-declared result structure) | the builder parity tests named under INV-PD-2's **Enforcement**, over `key_set_parity` (`crates/reify-test-support/src/result_parity.rs`); the PVAC static gate stays beside them (#7102) | shipped (the builder parity tests); the undeclared-write list is interim until #7100 |
+| Rust-written result key sets (the fields a Rust builder writes into a `.ri`-declared result structure; one parity test per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
 | placeholder-typed public signatures | PTYPE (`placeholder-type-eradication-ratchet.md`) | chartered |
 | TODO/stub/ignore owners | PTODO | shipped |
 | dead public symbols | PDEAD | shipped |
