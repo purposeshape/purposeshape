@@ -12,10 +12,14 @@
 //! paths name is held; a declared root they do not name is loaded and not
 //! held.
 //!
-//! An entry is eligible when it has a path under a declared root, no
-//! compile-error row and no `[settings]`, and each held root is a
-//! definition of the entry module whose evaluated cells all have a unit: a
-//! cell with none reads the root marker, which a sub has not. A cell is
+//! An entry is loaded as evaluate_step loads it, on the test solver with
+//! its `[candidates]`; a solve asks its candidates by content, not by
+//! path, so the second place needs none of its own. An entry is eligible
+//! when it has a path under a declared root, no compile-error row and no
+//! `[settings]`, and each held root is a definition of the entry module
+//! whose evaluated cells all have a unit, or are unknowns: a cell with
+//! neither reads the root marker, which a sub has not, while an unknown
+//! reads its decision under its owner's `solves`. A cell is
 //! evaluated wherever it is written, under a guard or in a then-branch,
 //! except at or below an else branch or a match arm, which answers
 //! no-kind-supplied (θ₂, #10648). A path is counted unless it is the root
@@ -43,7 +47,7 @@
 //! `cycle` are excluded and compared alone.
 
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep};
-use reify_eval_instances::{AnswerFailure, DemandError, Host, HostAnswer, MemberKinds, Settings};
+use reify_eval_instances::{AnswerFailure, DemandError, HostAnswer, Settings};
 use reify_eval_source::{
     DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
 };
@@ -54,6 +58,7 @@ use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
+use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
 /// The sub of each holder that is the second place of its root.
 const SECOND_PLACE: &str = "r";
@@ -137,17 +142,23 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
             ));
         }
     };
+    let candidates = match entry_candidates(entry) {
+        Ok(candidates) => candidates,
+        Err(refused) => return Some((Checked::default(), vec![refused])),
+    };
 
-    let mut host = Host::new();
+    let (mut host, kinds) = solving_host_and_kinds();
     let loaded_roots: Vec<DefinitionName> = declared
         .into_iter()
         .chain(held.iter().map(|held| held.holder.clone()))
         .collect();
-    let loaded = host.load(
+    let loaded = load(
+        &mut host,
         &definitions,
-        &MemberKinds::built(),
+        &kinds,
         &loaded_roots,
         &Settings::default(),
+        candidates.as_ref(),
     );
     let at_root: Vec<(&InstancePath, Asked)> = paths
         .iter()
@@ -223,14 +234,14 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
 }
 
 /// Whether `root` is a definition of the entry module whose evaluated
-/// cells all have a unit.
+/// cells all have a unit or are unknowns.
 fn rooted_here(definitions: &DefinitionList, root: &DefinitionName) -> bool {
     root.module().is_none()
         && definitions.get(root).is_some_and(|definition| {
             evaluated_members(&definition.members)
                 .into_iter()
                 .filter(|member| member.kind == MemberKind::Cell)
-                .all(|member| member.unit.is_some())
+                .all(|member| member.unit.is_some() || member.unknown)
         })
 }
 
@@ -343,9 +354,10 @@ fn is_counted(path: &InstancePath, answer: &Asked) -> bool {
         )
 }
 
-/// A root is held only when every cell it evaluates has a unit: a guarded
-/// cell or one in a then-branch with none reads the root marker, and one
-/// in an else branch is not evaluated.
+/// A root is held only when every cell it evaluates has a unit or is an
+/// unknown: a guarded cell or one in a then-branch with neither reads the
+/// root marker, one in an else branch is not evaluated, and an unknown
+/// reads its decision.
 #[test]
 fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
     let written = compile_entry(
@@ -353,7 +365,8 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
         "structure def Guarded { param on : Bool = true  param d : Length where on }\n\
          structure def Then { param on : Bool = true  where on { param d : Length } }\n\
          structure def Else { param on : Bool = true  \
-         where on { param d : Length = 1mm } else { param e : Length } }\n",
+         where on { param d : Length = 1mm } else { param e : Length } }\n\
+         structure def Unknown { param on : Bool = true  where on { let x : Length = auto } }\n",
     )
     .expect("the second output lowers the source")
     .definitions;
@@ -362,8 +375,8 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
         rooted_here(&written, &root)
     };
     assert_eq!(
-        [held("Guarded"), held("Then"), held("Else")],
-        [false, false, true]
+        [held("Guarded"), held("Then"), held("Else"), held("Unknown")],
+        [false, false, true, true]
     );
 }
 

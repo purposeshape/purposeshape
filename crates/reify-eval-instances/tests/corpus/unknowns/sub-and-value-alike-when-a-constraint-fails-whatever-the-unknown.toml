@@ -1,0 +1,41 @@
+tests = "an instance whose constraint is violated whatever its owner's unknown is answers alike whether the owner holds it as a sub or makes it as a structure value: the unknown is decided alike, and the constraint is violated in both."
+rule = "Leo's word of 2026-12-01 (\"The two forms must answer the same\"); Part 6.1 (\"It makes no difference how the instance holding the constraint came to exist\")."
+provenance = "the note Leo's word of 2026-12-01 added to task 10655 (instances-on-the-core μ₁), from the /team session on which undecided questions to answer now; the model is the one that note gives."
+needs = ["instance", "constraint", "made", "braces", "unknown", "solve-real"]
+answer_basis = "stated: Leo's word of 2026-12-01, \"The essential Is that when the design is broken the user gets told about it in a way that they can't miss. IMO, it's also desirable to have uniformity [...] exactly which way we handle it uniformly matters less as far as I can see.\" So `AsmV.u` is whatever `AsmS.u` is, and `Plate`'s `w >= 2mm`, violated by its default 1 mm whatever `t` is, is violated in each form. Which answer the two forms share is open: the value of `u` and both summaries, owner task 10610, whose solve design takes how a constraint comes to count for a solve as its first item. The braces assignment `t = u` reads the bare name `u`, which Part 4's rule for names in the braces resolves in the writer, so the entry needs `braces`."
+note = "predicted by reading only, under the test solver's rule (the first candidate under which no constraint that depended on the trial is violated, undetermined or failed): in `AsmS` the plate is declared from source, its constraint is not flagged as depending, and 20 mm is taken with one violated verdict; in `AsmV` the plate is declared by the cell `d` after it has read `u`, so the core flags its constraint as depending, every candidate is rejected, and `u` is not decided. That is the difference this entry holds open; it needs `solve-real`, so no test solver has to pass it."
+
+[candidates]
+note = "10 mm breaks `u == 20mm`; 20 mm meets it. Plate's own constraint is violated under both."
+
+[[candidates.unknown]]
+path = "AsmS.u"
+values = ["10mm", "20mm"]
+
+[[candidates.unknown]]
+path = "AsmV.u"
+values = ["10mm", "20mm"]
+
+[[expect]]
+path = "AsmV.u"
+same_as = "AsmS.u"
+
+[[expect]]
+path = "AsmS.d/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmV.d/made[0]/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmS.u"
+open = { owner = 10610 }
+
+[[expect]]
+path = "AsmS/summary"
+open = { owner = 10610 }
+
+[[expect]]
+path = "AsmV/summary"
+open = { owner = 10610 }

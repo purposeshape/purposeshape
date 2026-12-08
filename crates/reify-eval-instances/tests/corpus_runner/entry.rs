@@ -44,13 +44,11 @@ pub struct Settings {
 #[serde(deny_unknown_fields)]
 pub struct Candidates {
     pub note: Option<String>,
-    #[expect(dead_code, reason = "read once entries run")]
-    pub unknown: Vec<CandidateList>, // debt: ticket tkt_0RXF3RZ3T23TSSXGWCWN0S20BF
+    pub unknown: Vec<CandidateList>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(dead_code, reason = "read once entries run")] // debt: ticket tkt_0RXF3RZ3T23TSSXGWCWN0S20BF
 pub struct CandidateList {
     #[serde(deserialize_with = "crate::path_text::path")]
     pub path: InstancePath,
