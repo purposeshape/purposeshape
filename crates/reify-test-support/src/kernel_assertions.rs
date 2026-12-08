@@ -2,14 +2,15 @@
 //!
 //! # Purpose
 //!
-//! [`assert_kernel_contract!`] generates a kernel's shared contract suite as
-//! independently-named `#[test]` functions, so each concern is reported
-//! separately by the test runner. Its single suite source is the public
-//! `assert_*` helper fns of the child modules, which a test may also call
-//! directly. The suite has three orthogonal dimensions, one module each:
+//! [`assert_kernel_contract!`](crate::assert_kernel_contract!) generates a
+//! kernel's shared contract suite as independently-named `#[test]`
+//! functions, so each concern is reported separately by the test runner.
+//! Its single suite source is the public `assert_*` helper fns of the child
+//! modules, which a test may also call directly. The suite has three
+//! orthogonal dimensions, one module each:
 //!
-//! - [`core`](self::core): the representation-neutral checks every kernel
-//!   passes: `Send + Sync`, a dangling handle is `Err`, the `query_many`
+//! - [`core`]: the representation-neutral checks every kernel passes:
+//!   `Send + Sync`, a dangling handle is `Err`, the `query_many`
 //!   length invariant on a probe query, and `extract_*` determinism.
 //! - [`modes`]: the error taxonomy, either `strict_taxonomy` (each method's
 //!   own invalid-handle variant) or `unsupported(substr)` (a kernel that
@@ -44,10 +45,12 @@ mod self_tests;
 ///   extract_determinism}`.
 ///
 ///   ```ignore
+///   use reify_ir::GeometryKernel as _; // method-call syntax in the fixture
+///
 ///   reify_test_support::assert_kernel_contract!(
 ///       core;
 ///       ManifoldKernel::new,
-///       fixture = |k| k.ingest_mesh(unit_cube_mesh()),
+///       fixture = |k| k.ingest_mesh(&reify_test_support::mesh_fixtures::unit_cube_mesh()),
 ///       probe = reify_ir::GeometryQuery::SurfaceArea,
 ///   );
 ///   ```
