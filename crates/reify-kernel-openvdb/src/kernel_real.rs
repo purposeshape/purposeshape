@@ -1105,4 +1105,27 @@ mod surface_execute_tests {
             surfaced.indices.len()
         );
     }
+
+    #[test]
+    fn openvdb_serves_exactly_the_capabilities_it_overrides() {
+        use reify_ir::KernelCapability;
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = OpenVdbKernel::new();
+        assert_served_capabilities_match_source(
+            &mut k,
+            include_str!("kernel_real.rs"),
+            "OpenVdbKernel",
+        );
+        assert_eq!(
+            served_capabilities(&mut k),
+            std::collections::BTreeSet::from([
+                KernelCapability::MeshIngest,
+                KernelCapability::Voxelization,
+                KernelCapability::VoxelSurfacing,
+            ]),
+        );
+    }
 }
