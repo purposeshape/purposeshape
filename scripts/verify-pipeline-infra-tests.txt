@@ -5,10 +5,11 @@
 #   to the repo-relative glob of infra tests that guard it.
 #
 #   When a task-level verify (--scope branch or --scope staged, no --include-infra)
-#   detects that an artifact in this map was changed, verify.sh's select_infra_tests()
-#   adds that artifact's test glob to SELECTED_INFRA_GLOBS, and build_plan() emits
-#   a guarded for-loop that runs each matching test via `timeout ... bash` BEFORE
-#   the expensive cargo test poles (fail-fast).
+#   detects that an artifact in this map was changed, reify_verify.selection's
+#   select_infra adds that artifact's test glob to the run's Selection, and the
+#   planner's selective-infra emitter (reify_verify/build.py) emits a guarded
+#   for-loop that runs each matching test via `timeout ... bash` BEFORE the
+#   expensive cargo test poles (fail-fast).
 #
 # Format:
 #   Each active row has two whitespace-separated fields:

@@ -323,16 +323,16 @@ fn geometry_list_literal_yields_evaluable_geometry_list() {
 ///    `read_to_string` of a path on that tier hard-panics the moment the move
 ///    lands.
 /// 2. The escalation that makes a Rust-read `.ri` fixture count as source
-///    (`_RUST_COUPLED_RI_FIXTURES`, `scripts/verify.sh`) covers only
+///    (`scripts/reify_verify/scope.py::derive_fixture_coupling`) covers only
 ///    `tests/prd-gate/fixtures/`. A compiled test reading from `docs/` is
 ///    therefore coupled to a file the docs fast-path scopes to no-heavy-checks
 ///    — a docs-only edit could break this test with the gate none the wiser.
 ///
 /// The `.ri` file remains the PRD's documenting artifact; this const is the
 /// pinned signal. Keeping the two in step is manual — the alternative (move the
-/// fixture to `tests/prd-gate/fixtures/` and register its basename in
-/// `_RUST_COUPLED_RI_FIXTURES`) spans `docs/`, `tests/prd-gate/` and the verify
-/// pipeline, so it is filed rather than done here.
+/// fixture to `tests/prd-gate/fixtures/`, where the planner derives its Rust
+/// coupling from this file's reference) spans `docs/` and `tests/prd-gate/`,
+/// so it is filed rather than done here.
 const PRD_FIXTURE_SILENT_UNDEF_GENERATE_GEOMETRY: &str = r#"module silent_undef_generate_geometry
 
 structure def P {

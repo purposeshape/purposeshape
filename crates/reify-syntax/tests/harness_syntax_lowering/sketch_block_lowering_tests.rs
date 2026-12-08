@@ -248,8 +248,8 @@ fn empty_sketch_block_lowers_to_an_empty_member_list() {
 /// This is the headline user-observable signal at AST level, the companion to
 /// the CST-level `sketch_block_target_fixture_parses_with_zero_error_nodes`.
 /// `include_str!` also gives compile-time drift detection if the fixture moves
-/// or is deleted; the basename is registered in `_RUST_COUPLED_RI_FIXTURES`
-/// (scripts/verify.sh) because of exactly this reference.
+/// or is deleted; the planner derives the fixture's Rust coupling from exactly
+/// this reference (`scripts/reify_verify/scope.py::derive_fixture_coupling`).
 #[test]
 fn sketch_block_target_fixture_lowers_cleanly() {
     const FIXTURE: &str =
