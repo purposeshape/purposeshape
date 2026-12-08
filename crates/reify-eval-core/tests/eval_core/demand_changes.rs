@@ -344,3 +344,43 @@ fn replacing_the_demand_of_a_request_the_core_ended_does_nothing() {
     assert_eq!(core.counters().body_runs(Cell::ID), runs);
     core.end(ended);
 }
+
+/// Model A: S0's request demands y, answered and left live. S1 =
+/// S0.edit(u := 2): its first request demands y, so S1 inherits y and x,
+/// which y reads, not yet confirmed. Before any turn confirms them, that
+/// request's demand is replaced with {x}. How many index entries the
+/// replacement touched, how many paths answering x on S1 resolved, the
+/// answer told, and every event.
+fn x_kept_through_a_replacement_before_confirmation() -> (u64, u64, Vec<i64>, Vec<Event>) {
+    let mut core = toy::with_scope().debug_mode().build();
+    let s0 = core.snapshot(model_a());
+    let (r0, mut events) = toy::evaluate_to_idle(&mut core, &s0, &[&y()]);
+    let s1 = edited(&s0, [toy::named("u", 2_i64)]);
+    let r1 = core.evaluate(&s1, toy::demand([&y()]), Budget::unlimited());
+    let resolved = core.counters().paths_resolved();
+    let touched = core.counters().index_entries_touched();
+    core.replace_demand(&r1, toy::demand([&x()]));
+    let touched = core.counters().index_entries_touched() - touched;
+    core.run();
+    let resolved = core.counters().paths_resolved() - resolved;
+    events.extend(core.take_events());
+    let told = told_i64(&events, &r1, &[x()]);
+    for request in [r0, r1] {
+        core.end(request);
+    }
+    (touched, resolved, told, events)
+}
+
+#[test]
+fn a_path_both_demands_keep_stays_kept_through_the_replacement() {
+    let (touched, resolved, told, events) = x_kept_through_a_replacement_before_confirmation();
+    let s1 = with_changed(&model_a(), &[toy::named("u", 2_i64)]);
+    assert_eq!(told, fresh_i64(toy::with_scope(), s1, &[x()]));
+    assert_eq!(
+        touched, 1,
+        "only y, which no demand keeps now, leaves S1's index: x gains the new \
+         demand's keeper before y's release takes the keeper y's read was"
+    );
+    assert_eq!(resolved, 0, "x stays inherited and is confirmed");
+    assert!(disagreements(&events).is_empty(), "{events:?}");
+}
