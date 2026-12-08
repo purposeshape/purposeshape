@@ -16,6 +16,7 @@ The Reify standard library (`std.*`) provides domain-specific functionality.
 - `std.analysis` — analysis trait, stress analysis, results
 - `std.fields` — field operations, interpolation, spatial operators
 - `std.determinacy` — determinacy predicates, standard purposes
+- `std.tensegrity` — strut/cable/membrane networks: form-finding and load analysis
 
 ## Key Math Functions
 
@@ -64,6 +65,22 @@ surface gap) — both over let-bound geometry.
 Both need a realized geometry kernel, and there are traps that make a wrong answer read as a PASS
 rather than an error. Those, the posed and multi-body form, and a worked example are in the
 `geometry` chunk — topic `geometry` of `reify_language_reference`.
+
+## Tensegrity analysis
+
+<!-- SYNC: signatures verified by crates/reify-compiler/tests/harness_doc_chunks/unfenced_signature_gate.rs over crates/reify-compiler/tests/fixtures/unfenced_signatures_smoke.ri -->
+
+`import std.tensegrity`. A network is `Tensegrity(nodes, struts, cables, surfaces)`: `nodes` is a list of points, `struts` and `cables` are lists of `[from, to]` node-index pairs, and the optional `surfaces` is a list of `[i0, i1, i2]` membrane triangles. Every per-member list, input or result, is ordered struts first, then cables.
+
+**Find the shape of a net pinned at anchors:** `form_find(structure, force_densities, anchors) -> FormFindResult`, or `form_find(structure, force_densities, anchors, surface_stresses) -> FormFindResult` when the net carries membranes. Force densities are plain numbers, one per member: positive for cables, negative for struts.
+
+**Find the self-stressed shape of a free-standing tensegrity (e.g. a T-prism):** `form_find_free(structure, group_ids, seed_ratios, reference_group) -> FormFindResult`, or `form_find_free(structure, group_ids, seed_ratios, reference_group, surface_stresses) -> FormFindResult`. Read `.nodes`, `.member_forces` and `.converged` from the result.
+
+**Load a strut/cable tensegrity:** `tensegrity_load(structure, prestress, youngs_modulus, area, loads, supports) -> TensegrityLoadResult`. Pass one prestress `Force` per member (a form-find result's `.member_forces` fits), one `Vector3<Force>` load per node, and `supports` as the indices of the pinned nodes. The result has `.displacements` (one per node), `.member_force_deltas` (one per member), `.slack` (one flag per member, true for a cable that went slack) and `.converged`. To load the form-found geometry, rebuild the net with `nodes: form.nodes`.
+
+**Load a pavilion with membranes:** `membrane_load(structure, prestress, youngs_modulus, area, loads, supports, surface_prestress, membrane_thickness, membrane_youngs, membrane_poisson) -> MembraneLoadResult`, which adds per-patch stress deltas, principal stresses and slack flags.
+
+Worked examples: `examples/tensegrity_t_prism.ri` (free-standing form-finding), `examples/tensegrity_pavilion.ri` (form-finding, then a membrane load) and `tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri` (form-finding, then `tensegrity_load`).
 
 ## Constants
 
