@@ -33,6 +33,7 @@ mod rng;
 pub mod seen;
 mod session;
 mod shrink;
+mod single_view_reads;
 mod solve_draws;
 mod trials_rested_on;
 mod unfinished_shapes;
