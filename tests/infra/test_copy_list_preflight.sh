@@ -79,11 +79,13 @@ closure_terminates() {
 # Build a synthetic authoritative "scripts/" tree covering every grammar case.
 #
 #   verify.sh --(direct $SCRIPT_DIR/)--> liba.sh, libb.sh
+#   verify.sh --($ROOT/scripts/, a root idiom naming the walked dir)--> libf.sh
 #   liba.sh   --(nested-quote $(dirname BASH_SOURCE) idiom)--> libc.sh
 #   libc.sh   --(bare $VAR_DIR/ idiom, depth-3)--> libd.sh
 #   libc.sh   --(pure-variable indirection; documented limitation)--> libe.sh   [NOT resolved]
 #   libd.sh   --(back-edge, cycle-safety)--> liba.sh
 #   libb.sh   is a leaf (no sources)
+#   libf.sh   is a leaf (no sources)
 #
 # Plus decoys inside verify.sh that a naive "mentions the token" grep would
 # false-match on (task 4525 class): a comment-only source line, a
@@ -106,7 +108,13 @@ source "$SCRIPT_DIR/../tests/infra/up_dir.sh"
 source "$ROOT/tests/infra/sub_dir.sh"
 source "$SCRIPT_DIR/liba.sh"
 source "$SCRIPT_DIR/libb.sh"
+source "$ROOT/scripts/libf.sh"
 VERIFY_EOF
+
+cat > "$SREPO/scripts/libf.sh" <<'LIBF_EOF'
+#!/usr/bin/env bash
+# synthetic libf.sh — leaf, sourced through a repo-root idiom naming scripts/.
+LIBF_EOF
 
 cat > "$SREPO/scripts/liba.sh" <<'LIBA_EOF'
 #!/usr/bin/env bash
@@ -146,8 +154,10 @@ LIBE_EOF
 
 echo ""
 echo "--- derive_source_closure: synthetic grammar coverage ---"
-assert "closure(verify.sh) == exactly {liba,libb,libc,libd}.sh" \
-    closure_equals "$SREPO/scripts" verify.sh "$(printf 'liba.sh\nlibb.sh\nlibc.sh\nlibd.sh')"
+assert "closure(verify.sh) == exactly {liba,libb,libc,libd,libf}.sh" \
+    closure_equals "$SREPO/scripts" verify.sh "$(printf 'liba.sh\nlibb.sh\nlibc.sh\nlibd.sh\nlibf.sh')"
+assert "closure includes a \$ROOT/scripts/ source from a scripts/ file (the walked directory)" \
+    closure_has "$SREPO/scripts" verify.sh libf.sh
 assert "closure excludes comment-only decoy line" \
     closure_lacks "$SREPO/scripts" verify.sh comment_only.sh
 assert "closure excludes shellcheck-directive decoy line" \

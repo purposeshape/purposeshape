@@ -53,16 +53,23 @@
 # optional leading whitespace) with `source` or `.` followed by whitespace —
 # this excludes `#`-comment lines (incl. `# shellcheck source=` directives)
 # and lines that merely mention the token in a string (task 4525 false-match
-# class). Of those, the LAST `/<name>.sh"` substring that directly follows
-# a directory idiom is captured: a `$VAR` or `${VAR}`, or the `)` closing a
-# command substitution — this covers every real dir-idiom in scripts/
-# ($SCRIPT_DIR/, the nested-quote $(cd "$(dirname "${BASH_SOURCE[0]}")" &&
-# pwd)/ idiom, and a bare $VAR_DIR/ idiom). A path reaching into another
-# directory (`$SCRIPT_DIR/../tests/infra/x.sh`, `$REPO_ROOT/tests/infra/x.sh`,
-# as emitted gate scripts such as test_pm_standardization.sh and
-# tests/sync_comments_test.sh do) names no lib of the walked directory, so
-# the same-directory walk skips it rather than invent a path that does not
-# exist. The capture requires a literal `"` immediately after `.sh`, so
+# class). Of those, the path after the LAST directory idiom is captured, up
+# to a `.sh` followed by `"`: the idiom is a `$VAR` or `${VAR}`, or the `)`
+# closing a command substitution — this covers every real dir-idiom in
+# scripts/ ($SCRIPT_DIR/, the nested-quote $(cd "$(dirname
+# "${BASH_SOURCE[0]}")" && pwd)/ idiom, and a bare $VAR_DIR/ idiom). A bare
+# `<name>.sh` after the idiom is a lib of the walked directory. So is a
+# `<rel>/<name>.sh` whose <rel> is a trailing part of the walked directory's
+# path: `$REPO_ROOT/scripts/x.sh` from a scripts/ file, or
+# `$REPO_ROOT/tests/infra/x.sh` from a tests/infra/ file. Any other <rel>
+# reaches into another directory (`$SCRIPT_DIR/../tests/infra/x.sh`, or
+# `$REPO_ROOT/tests/infra/x.sh` from scripts/, as emitted gate scripts such
+# as test_pm_standardization.sh and tests/sync_comments_test.sh do) and
+# names no lib of the walked directory, so the same-directory walk skips it
+# rather than invent a path that does not exist. The rule reads the idiom's
+# value from the path alone, so `$SCRIPT_DIR/scripts/x.sh` from scripts/
+# also counts as scripts/x.sh: copy_verify_sandbox then names it missing,
+# loudly. The capture requires a literal `"` immediately after `.sh`, so
 # ONLY double-quoted source paths are recognized, by design: every real
 # source statement in scripts/ today double-quotes its path, so this is
 # latent, not live. An unquoted (`source $DIR/foo.sh`) or single-quoted
@@ -118,7 +125,7 @@ derive_source_closure() {
     local -A visited=()
     local -a queue=("$entry")
     local -a closure=()
-    local i=0 cur f child
+    local i=0 cur f sourced child rel
 
     visited["$entry"]=1
 
@@ -128,15 +135,21 @@ derive_source_closure() {
         f="$scripts_dir/$cur"
         [ -f "$f" ] || continue
 
-        while IFS= read -r child; do
-            [ -n "$child" ] || continue
+        while IFS= read -r sourced; do
+            [ -n "$sourced" ] || continue
+            child="${sourced##*/}"
+            if [ "$child" != "$sourced" ]; then
+                rel="${sourced%/*}"
+                case "/$rel/" in */../*|*/./*) continue ;; esac
+                [[ "$scripts_dir" == */"$rel" ]] || continue
+            fi
             if [ -z "${visited[$child]:-}" ]; then
                 visited["$child"]=1
                 closure+=("$child")
                 queue+=("$child")
             fi
         done < <(grep -E '^[[:space:]]*(source|\.)[[:space:]]' "$f" \
-                     | sed -nE 's#.*(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\))/([^"/]*\.sh)".*#\2#p' \
+                     | sed -nE 's#.*(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\))/([^"$]*\.sh)".*#\2#p' \
                      || true)
     done
 
