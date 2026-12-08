@@ -35,12 +35,15 @@ fn seam() -> &'static Seam {
                 _ => None,
             })
             .collect();
-        let kernel_methods = traits.get(GEOMETRY_KERNEL_TRAIT).cloned().unwrap_or_else(|| {
-            panic!(
-                "trait GeometryKernel is no longer defined in {GEOMETRY_KERNEL_PATH}; \
+        let kernel_methods = traits
+            .get(GEOMETRY_KERNEL_TRAIT)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "trait GeometryKernel is no longer defined in {GEOMETRY_KERNEL_PATH}; \
                  point GEOMETRY_KERNEL_SOURCE at the file that now defines it"
-            )
-        });
+                )
+            });
         let sub_trait_methods = KernelCapability::iter()
             .map(|capability| {
                 let name: &'static str = capability.into();
@@ -54,7 +57,10 @@ fn seam() -> &'static Seam {
                 (capability, methods)
             })
             .collect();
-        Seam { kernel_methods, sub_trait_methods }
+        Seam {
+            kernel_methods,
+            sub_trait_methods,
+        }
     })
 }
 
@@ -113,11 +119,15 @@ fn collect_trait_impls(items: &[syn::Item], kernel_type: &str, found: &mut Vec<T
     for item in items {
         match item {
             syn::Item::Impl(imp) => {
-                let Some((_, trait_path, _)) = &imp.trait_ else { continue };
+                let Some((_, trait_path, _)) = &imp.trait_ else {
+                    continue;
+                };
                 if last_type_segment(&imp.self_ty).as_deref() != Some(kernel_type) {
                     continue;
                 }
-                let Some(trait_segment) = trait_path.segments.last() else { continue };
+                let Some(trait_segment) = trait_path.segments.last() else {
+                    continue;
+                };
                 found.push(TraitImpl {
                     trait_name: trait_segment.ident.to_string(),
                     method_names: imp
@@ -161,7 +171,10 @@ fn implemented_in(impls: &[TraitImpl]) -> BTreeSet<KernelCapability> {
 /// The capabilities whose sub-trait `kernel_source` implements for the type
 /// named `kernel_type`, at top level or inside an inline `mod`. Traits and
 /// types match by their last path segment.
-pub fn implemented_capabilities(kernel_source: &str, kernel_type: &str) -> BTreeSet<KernelCapability> {
+pub fn implemented_capabilities(
+    kernel_source: &str,
+    kernel_type: &str,
+) -> BTreeSet<KernelCapability> {
     implemented_in(&trait_impls_for(kernel_source, kernel_type))
 }
 
@@ -170,10 +183,16 @@ pub fn implemented_capabilities(kernel_source: &str, kernel_type: &str) -> BTree
 pub enum FlatOverrideFinding {
     /// The sub-trait is implemented, but `impl GeometryKernel` leaves this
     /// flat twin to the trait default.
-    TwinNotOverridden { capability: KernelCapability, method: String },
+    TwinNotOverridden {
+        capability: KernelCapability,
+        method: String,
+    },
     /// `impl GeometryKernel` overrides this flat twin, but the sub-trait is
     /// not implemented.
-    OverrideWithoutSubTrait { capability: KernelCapability, method: String },
+    OverrideWithoutSubTrait {
+        capability: KernelCapability,
+        method: String,
+    },
 }
 
 fn flat_override_findings_in(impls: &[TraitImpl]) -> Vec<FlatOverrideFinding> {
@@ -191,9 +210,8 @@ fn flat_override_findings_in(impls: &[TraitImpl]) -> Vec<FlatOverrideFinding> {
                 (true, false) => {
                     findings.push(FlatOverrideFinding::TwinNotOverridden { capability, method })
                 }
-                (false, true) => {
-                    findings.push(FlatOverrideFinding::OverrideWithoutSubTrait { capability, method })
-                }
+                (false, true) => findings
+                    .push(FlatOverrideFinding::OverrideWithoutSubTrait { capability, method }),
                 _ => {}
             }
         }
@@ -218,7 +236,9 @@ pub fn assert_served_capabilities_match_source(
 ) {
     let impls = trait_impls_for(kernel_source, kernel_type);
     assert!(
-        impls.iter().any(|imp| imp.trait_name == GEOMETRY_KERNEL_TRAIT),
+        impls
+            .iter()
+            .any(|imp| imp.trait_name == GEOMETRY_KERNEL_TRAIT),
         "the given source has no `impl GeometryKernel for {kernel_type}`",
     );
     let served = served_capabilities(kernel);
@@ -343,14 +363,20 @@ mod tests {
     fn every_capability_names_a_sub_trait_whose_methods_are_flat_kernel_methods() {
         let kernel_methods = geometry_kernel_method_names();
         for required in ["execute", "query", "export", "tessellate"] {
-            assert!(kernel_methods.contains(required), "{kernel_methods:?} lack `{required}`");
+            assert!(
+                kernel_methods.contains(required),
+                "{kernel_methods:?} lack `{required}`"
+            );
         }
         for capability in KernelCapability::iter() {
             let methods = sub_trait_method_names(capability);
             if capability == KernelCapability::KernelAttributeHook {
                 continue;
             }
-            assert!(!methods.is_empty(), "{capability:?}'s sub-trait declares no method");
+            assert!(
+                !methods.is_empty(),
+                "{capability:?}'s sub-trait declares no method"
+            );
             assert!(
                 methods.is_subset(&kernel_methods),
                 "{capability:?}'s methods {methods:?} are not all GeometryKernel methods",
@@ -363,7 +389,9 @@ mod tests {
 
     impl GeometryKernel for ProbeOnlyKernel {
         fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-            Err(GeometryError::OperationFailed("not used by this test".into()))
+            Err(GeometryError::OperationFailed(
+                "not used by this test".into(),
+            ))
         }
         fn query(&self, _q: &GeometryQuery) -> Result<Value, QueryError> {
             Err(QueryError::QueryFailed("not used by this test".into()))
@@ -377,7 +405,9 @@ mod tests {
             Err(ExportError::FormatError("not used by this test".into()))
         }
         fn tessellate(&self, _h: GeometryHandleId, _t: f64) -> Result<Mesh, TessError> {
-            Err(TessError::TessellationFailed("not used by this test".into()))
+            Err(TessError::TessellationFailed(
+                "not used by this test".into(),
+            ))
         }
         fn brep_probe(&self) -> Option<&dyn BRepProbe> {
             Some(self)
