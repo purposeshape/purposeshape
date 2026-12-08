@@ -11,9 +11,11 @@
 //!
 //! A tuple is taken when no read that depended on what the view supposes
 //! is violated, undetermined (its presence included) or failed; a read
-//! that answers absent is skipped. The walk ends through the guards and
-//! counts the view answers. Each view is dropped before the next opens.
+//! that answers absent is skipped. Each instance is visited once, however
+//! many reads find it. The walk ends through the guards and counts the
+//! view answers. Each view is dropped before the next opens.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use reify_eval_core::{Cx, Kind, Ref, Step};
@@ -71,11 +73,12 @@ enum Seen<T> {
     Rejects,
 }
 
-/// One trial's walk: the instances still to visit, each by its steps below
-/// the owner.
+/// One trial's walk: the instances still to visit, and every instance
+/// found so far, each by its steps below the owner.
 struct Walk<'t, 'cx> {
     trial: &'t Trial<'cx>,
     pending: Vec<Vec<Step>>,
+    found: HashSet<Vec<Step>>,
 }
 
 impl<'t, 'cx> Walk<'t, 'cx> {
@@ -83,6 +86,16 @@ impl<'t, 'cx> Walk<'t, 'cx> {
         Self {
             trial,
             pending: Vec::new(),
+            found: HashSet::new(),
+        }
+    }
+
+    /// Leaves each of `instances` to visit that no read found before.
+    fn found(&mut self, instances: impl IntoIterator<Item = Vec<Step>>) {
+        for at in instances {
+            if self.found.insert(at.clone()) {
+                self.pending.push(at);
+            }
         }
     }
 
@@ -165,9 +178,12 @@ impl<'t, 'cx> Walk<'t, 'cx> {
             .map(|about| joined(at, about.steps()));
         for maker in [verdict].into_iter().chain(about) {
             let list = joined(&maker, [&step_map::made_list()]);
-            if let Seen::Value(made, _) = self.read::<MadeList>(&list).await {
-                self.pending
-                    .extend(made.0.iter().map(|step| joined(&maker, [step])));
+            match self.read::<MadeList>(&list).await {
+                Seen::Value(made, _) => {
+                    self.found(made.0.iter().map(|step| joined(&maker, [step])))
+                }
+                Seen::Nothing => {}
+                Seen::Rejects => return false,
             }
         }
         true
@@ -180,13 +196,13 @@ impl<'t, 'cx> Walk<'t, 'cx> {
         for child in &problem.children {
             let member = joined(at, [&step_map::member(&child.member)]);
             if let ChildInstances::One { .. } = child.instances {
-                self.pending.push(member);
+                self.found([member]);
                 continue;
             }
             match self.read::<Elements>(&member).await {
-                Seen::Value(elements, _) => self
-                    .pending
-                    .extend(elements.steps().map(|element| joined(&member, [&element]))),
+                Seen::Value(elements, _) => {
+                    self.found(elements.steps().map(|element| joined(&member, [&element])))
+                }
                 Seen::Nothing => {}
                 Seen::Rejects => return false,
             }
