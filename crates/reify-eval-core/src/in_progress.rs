@@ -18,6 +18,11 @@
 //! node in the same state, so it reads what the lookup read and, its body
 //! repeating itself (O2), makes the requests the lookup followed, passing
 //! the keys the lookup passed until it reaches that key.
+//!
+//! A lookup may join a run on any snapshot: keys carry contents, not
+//! snapshots. The run's snapshot keeps its index while the run is joined
+//! by a lookup a live request needs, since work that a live request is
+//! waiting on is not dropped (contract 10).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -111,15 +116,15 @@ impl InProgress {
 
     /// A run the lookup at `lookup`, standing at `at`, may join: the least
     /// that stands at `at`, whose reads so far have the contents the
-    /// lookup's have. Not one that waits on the lookup, directly or through
-    /// other waits (contract 10, "unless that run is waiting on it"), nor
-    /// one `may_wait_across` refuses.
+    /// lookup's have, on whichever snapshot. Not one that waits on the
+    /// lookup, directly or through other waits (contract 10, "unless that
+    /// run is waiting on it").
     pub fn joinable(&self, at: Key, lookup: NodeKey, waits: &Waits) -> Option<NodeKey> {
         self.standing
             .get(&at)?
             .iter()
             .copied()
-            .find(|run| may_wait_across(*run, lookup) && !waits.reaches(*run, lookup))
+            .find(|run| !waits.reaches(*run, lookup))
     }
 
     /// Records that the lookup at `joiner` waits on `run`.
@@ -138,16 +143,6 @@ impl InProgress {
             run.joiners.remove(&joiner);
         }
     }
-}
-
-/// Whether a lookup at `lookup` may wait on the run at `run` as far as
-/// their snapshots go. PROVISIONAL, for question Q-C9 (task #10570, plan
-/// step-7): what keeps a run's snapshot alive once the host has let go of
-/// it while a live request on another waits on that run is not settled, so
-/// a lookup joins only a run on its own snapshot; it may still follow the
-/// requests of a run on any other.
-fn may_wait_across(run: NodeKey, lookup: NodeKey) -> bool {
-    run.state.snapshot == lookup.state.snapshot
 }
 
 /// Removes `run` from the set at `at` in `map`, and the set once empty.

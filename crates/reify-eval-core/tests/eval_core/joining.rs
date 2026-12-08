@@ -4,12 +4,14 @@
 //! lookup. So identical instances share their body runs whether they are
 //! asked for one after another or together (G2).
 
+use std::sync::Arc;
+
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId,
     Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn, Wanted,
 };
 
-use crate::toy::{self, BoxShape, Cell, Collection, Contented, Scope, Solve, Watch};
+use crate::toy::{self, BoxShape, Cell, Collection, Contented, Scope, Solve, ToyKernel, Watch};
 
 fn final_int(value: i64) -> Answer<i64> {
     Answer::Final(Outcome::of(value))
@@ -548,13 +550,11 @@ impl Kind for PanicsTheFirstTime {
     }
 }
 
-/// Question Q-C23 (task #10570, step-6; not ruled): a lookup joined to a
-/// run that fails outside the inputs. Roots a and b are equal, so b's
-/// lookup joins a's run, whose body panics. What the contract settles: a
-/// is pending with that panic, b is told, and nothing hangs. Whether b is
-/// told pending with a's failure or runs its own body is Leo's to rule.
+/// Roots a and b are equal, so b's lookup joins a's run, whose body panics:
+/// b resumes its own lookup and runs its own body (Leo's ruling of
+/// esc-10570-3, Q-C23).
 #[test]
-fn a_lookup_joined_to_a_run_whose_body_panics_is_told_and_nothing_hangs() {
+fn a_lookup_joined_to_a_run_whose_body_panics_resumes_its_own_lookup_and_runs_its_own_body() {
     let mut core = Builder::new()
         .kind::<PanicsTheFirstTime>()
         .expect("one kind")
@@ -576,45 +576,169 @@ fn a_lookup_joined_to_a_run_whose_body_panics_is_told_and_nothing_hangs() {
         matches!(failure, OutsideFailure::BodyPanicked { .. }),
         "{failure:?}"
     );
-    toy::answer_at(&events, &request, &b);
+    let told_b = toy::answer_at(&events, &request, &b).downcast::<i64>();
+    assert_eq!(told_b, final_int(7));
+    assert_eq!(core.counters().body_runs(PanicsTheFirstTime::ID), 2);
+    assert_eq!(core.counters().sections(), 2);
     core.end(request);
     core.drain();
 }
 
-/// Question Q-C9 (task #10570, step-6; not ruled): a run on a snapshot the
-/// host lets go of, while a live request on another snapshot wants a node
-/// equal to it. p is a toy shape, its section held on S1; S2 is S1 with
-/// an input p does not read edited. What the contract settles: R2 is told
-/// p's box, nothing hangs, and the kernel holds nothing once everything
-/// is ended and dropped. Whether R2's lookup joins the run on S1, and
-/// what then keeps S1's index, is Leo's to rule.
+/// The input "unrelated", of content `tag`, whose value is a holder of
+/// `token`: a weak reference to `token` shows when the last holder of the
+/// input has let go of it.
+fn unrelated(token: &Arc<()>, tag: &[u8]) -> (InputKey, Input) {
+    let input = Input::of(Arc::clone(token), Hash128::of_bytes(tag));
+    (InputKey::named("unrelated"), input)
+}
+
+/// p is a toy shape, its section held on S1; S2 is S1 with the input
+/// "unrelated", which p does not read, replaced. R2 on S2 joins R1's run
+/// on S1, and S1's index is kept while R2 waits on that run, after the
+/// host has ended R1 and let go of S1, and only so long (Leo's ruling of
+/// esc-10570-3, Q-C9). Only S1's inputs hold S1's token, so once the host
+/// has let go of S1 only S1's index does.
 #[test]
-fn a_run_on_a_snapshot_let_go_of_while_an_equal_node_is_wanted_on_another_ends_and_nothing_hangs() {
+fn a_lookup_joins_a_run_on_a_snapshot_the_host_let_go_of_whose_index_is_released_once_the_wait_ends()
+ {
     let watch = Watch::default();
     let (mut core, keeper) = toy::gated(toy::with_toys(), &watch);
+    let token = Arc::new(());
     let first = core.snapshot([
         toy::named("side", 2_i64),
-        toy::named("unrelated", 0_i64),
+        unrelated(&token, b"first"),
         toy::root("p", toy::shape("side")),
     ]);
+    let first_token = Arc::downgrade(&token);
+    drop(token);
     let earlier = core.evaluate(&first, toy::roots(&["p"]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
     keeper.entered();
-    let second = toy::edited(&first, [toy::named("unrelated", 1_i64)]);
+    let second = toy::edited(&first, [unrelated(&Arc::new(()), b"second")]);
     let later = core.evaluate(&second, toy::roots(&["p"]), Budget::unlimited());
     core.turn();
+    assert_eq!(
+        core.counters().sections(),
+        1,
+        "R2's lookup joins the run on S1"
+    );
 
     core.end(earlier);
     drop(first);
-    drop(keeper);
+    keeper.open();
     core.drain();
+    core.turn();
+    assert!(
+        first_token.upgrade().is_none(),
+        "S1's index is released once nothing waits on its run"
+    );
 
     let events = core.take_events();
     assert_eq!(
         toy::the_value::<BoxShape>(&events, &later, &toy::at("p")).volume,
         8
     );
+    assert_eq!(core.counters().sections(), 1);
     core.end(later);
+    drop(second);
+    drop(events);
+    drop(core);
+    assert_eq!(watch.live_boxes(), 0);
+}
+
+/// Makes a box of the i64 side bound at "side" in a section on the toy
+/// kernel, then reads the box at "then", and answers the sum of the two
+/// volumes.
+struct BoxThenRead;
+
+impl Kind for BoxThenRead {
+    type Out = i64;
+    const ID: KindId = KindId("joining.box_then_read");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let side = match cx.read::<i64>(&Ref::binding("side")).await {
+            Outcome::Value(side) => *side,
+            other => return Produced::Outcome(other),
+        };
+        let made = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
+            .await;
+        drop(made);
+        match cx.read::<BoxShape>(&Ref::binding("then")).await {
+            Outcome::Value(then) => {
+                Produced::Outcome(Outcome::of(side * side * side + then.volume))
+            }
+            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+fn with_box_then_read() -> Builder {
+    toy::with_every_kind()
+        .kind::<BoxThenRead>()
+        .expect("a kind of its own")
+}
+
+/// Root scope R: p is a `BoxThenRead` of the input side = 2, then of o, a
+/// toy shape of the input other = `other`. So p answers 8 + other³.
+fn a_box_then_a_shape_of(other: i64) -> Vec<(InputKey, Input)> {
+    let p = Declaration::new(BoxThenRead::ID)
+        .bind("side", toy::input("side"))
+        .bind("then", toy::sibling(&["o"]));
+    let mut inputs = vec![toy::named("side", 2_i64), toy::named("other", other)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("p", p), ("o", toy::shape("other"))]),
+    ));
+    inputs
+}
+
+/// R2 on S2 joins R1's run of p on S1, which the host then lets go of.
+/// p's run then asks for o where R2's lookup joined it, which releases
+/// that lookup to follow the request itself, on S2: o there is another
+/// node than the o p's run reads on S1, the edit having changed its input.
+/// p's run is then work for a snapshot nobody wants any more, which no
+/// live request waits on, and it is dropped with that snapshot's index
+/// (contract 10).
+#[test]
+fn a_run_on_a_snapshot_the_host_let_go_of_that_its_joined_lookup_has_left_is_dropped_with_it() {
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(with_box_then_read(), &watch);
+    let p = toy::below("R", &["p"]);
+    let first = core.snapshot(a_box_then_a_shape_of(3));
+    let earlier = core.evaluate(&first, toy::demand([&p]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "p's box on S1");
+    keeper.entered();
+    let second = toy::edited(&first, [toy::named("other", 4_i64)]);
+    let later = core.evaluate(&second, toy::demand([&p]), Budget::unlimited());
+    core.turn();
+    assert_eq!(
+        core.counters().sections(),
+        1,
+        "R2's lookup joins p's run on S1"
+    );
+
+    core.end(earlier);
+    drop(first);
+    keeper.open();
+    core.wait();
+    drop(keeper);
+    core.drain();
+
+    let events = core.take_events();
+    let p_alone = std::slice::from_ref(&p);
+    let (fresh, _) = toy::fresh_on_kernel(with_box_then_read(), a_box_then_a_shape_of(4), p_alone);
+    assert_eq!(fresh, [8 + 64]);
+    let told = toy::answer_at(&events, &later, &p).downcast::<i64>();
+    assert_eq!(told, final_int(fresh[0]));
+    core.end(later);
+    core.drain();
     drop(second);
     drop(events);
     drop(core);
