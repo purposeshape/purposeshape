@@ -41,45 +41,24 @@ impl Waits {
     }
 
     /// `from`, and every node reachable from it through what each node
-    /// awaits, worked with a stack rather than by recursion.
+    /// awaits.
     pub fn reach(&self, from: impl IntoIterator<Item = NodeKey>) -> BTreeSet<NodeKey> {
-        let mut reached = BTreeSet::new();
-        let mut unvisited: Vec<_> = from.into_iter().collect();
-        while let Some(key) = unvisited.pop() {
-            if reached.insert(key) {
-                unvisited.extend(self.awaits(key));
-            }
-        }
-        reached
+        walk(from, |key| self.awaits(key)).collect()
     }
 
     /// Whether `to` is `from`, or is reachable from it through what each
-    /// node awaits; the walk of `reach`, stopping as soon as it meets `to`.
+    /// node awaits; the walk stops as soon as it meets `to`.
     pub fn reaches(&self, from: NodeKey, to: NodeKey) -> bool {
-        let mut reached = BTreeSet::new();
-        let mut unvisited = vec![from];
-        while let Some(key) = unvisited.pop() {
-            if key == to {
-                return true;
-            }
-            if reached.insert(key) {
-                unvisited.extend(self.awaits(key));
-            }
-        }
-        false
+        walk([from], |key| self.awaits(key)).any(|key| key == to)
     }
 
     /// `from`, and every node that waits on it, directly or through other
-    /// waits, worked with a stack rather than by recursion.
+    /// waits.
     pub fn reach_waiters(&self, from: NodeKey) -> BTreeSet<NodeKey> {
-        let mut reached = BTreeSet::new();
-        let mut unvisited = vec![from];
-        while let Some(key) = unvisited.pop() {
-            if reached.insert(key) {
-                unvisited.extend(self.awaited_by.get(&key).into_iter().flatten());
-            }
-        }
-        reached
+        walk([from], |key| {
+            self.awaited_by.get(&key).into_iter().flatten().copied()
+        })
+        .collect()
     }
 
     /// Whether any node waits on `awaited`.
@@ -108,4 +87,23 @@ impl Waits {
             }
         }
     }
+}
+
+/// `from`, then every node reachable from it through `next`, each once,
+/// as they are first met: worked with a stack rather than by recursion.
+fn walk<I: Iterator<Item = NodeKey>>(
+    from: impl IntoIterator<Item = NodeKey>,
+    next: impl Fn(NodeKey) -> I,
+) -> impl Iterator<Item = NodeKey> {
+    let mut reached = BTreeSet::new();
+    let mut unvisited: Vec<_> = from.into_iter().collect();
+    std::iter::from_fn(move || {
+        while let Some(key) = unvisited.pop() {
+            if reached.insert(key) {
+                unvisited.extend(next(key));
+                return Some(key);
+            }
+        }
+        None
+    })
 }

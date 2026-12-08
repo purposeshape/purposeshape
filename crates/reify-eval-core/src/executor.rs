@@ -118,6 +118,11 @@ pub(crate) struct Executor {
     /// depended on.
     deferring: BTreeMap<NodeKey, Dependence>,
     waits: Waits,
+    /// The nodes `break_rings` last started again, which by O2 wait again
+    /// on what they waited on before: work live requests wait on
+    /// (`awaited_work`) until the next drop pass, though nothing may wait
+    /// on them yet.
+    restarted: Vec<NodeKey>,
     /// The runs in flight, where each stands and what it asked on the way,
     /// and the lookups joined to each (contract 10).
     in_progress: InProgress,
@@ -155,6 +160,7 @@ impl Executor {
             resolving: BTreeSet::new(),
             deferring: BTreeMap::new(),
             waits: Waits::default(),
+            restarted: Vec::new(),
             in_progress: InProgress::default(),
             readings: BTreeMap::new(),
             ready: ReadyQueue::default(),
@@ -370,16 +376,15 @@ impl Executor {
     /// holds it in no value and no live request is on it (contract 4.4),
     /// and no node of the work live requests wait on (`awaited_work`) is on
     /// it, since that work is not dropped (contract 10) and a lookup may
-    /// join a run on a snapshot the host has let go of. That work is walked
-    /// only when some index would otherwise be dropped. A confirmation of a
+    /// join a run on a snapshot the host has let go of. A confirmation of a
     /// dropped snapshot's entries, paused, goes with its index, so that it
     /// never outlives the index it confirms.
     ///
     /// # Panics
     ///
     /// If a node in progress is still on a dropped snapshot: every place
-    /// where a node loses a waiter drops the work no live request waits on,
-    /// so work on a snapshot keeps its index.
+    /// where a node loses a waiter runs a drop pass, which keeps only
+    /// `awaited_work`, so work on a snapshot keeps its index.
     fn prune(&mut self) {
         let (requests, snapshots) = (&self.requests, &self.snapshots);
         snapshots.forget_unheld();
@@ -389,7 +394,7 @@ impl Executor {
         if unused.is_empty() {
             return;
         }
-        let awaited = self.awaited_work(Vec::new());
+        let awaited = self.awaited_work();
         let awaited_on: BTreeSet<_> = awaited.iter().map(|key| key.state.snapshot).collect();
         let unwanted: BTreeSet<_> = unused.difference(&awaited_on).copied().collect();
         let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
@@ -430,13 +435,15 @@ impl Executor {
         self.requests.wanted().chain(current).collect()
     }
 
-    /// The work live requests wait on: each node `needed`, each of
-    /// `beside`, and every node they wait on, directly or through other
-    /// waits. `drop_work_beside` keeps no other node in progress, and
-    /// `prune` keeps the index of each snapshot one of them is on, so the
-    /// two cannot disagree.
-    fn awaited_work(&self, beside: Vec<NodeKey>) -> BTreeSet<NodeKey> {
-        self.waits.reach(self.needed().into_iter().chain(beside))
+    /// The work live requests wait on: each node `needed`, each node
+    /// `restarted` still in progress, and every node they wait on, directly
+    /// or through other waits. A drop pass keeps no other node in progress
+    /// (`drop_work_not_awaited`), and `prune` keeps the index of each
+    /// snapshot one of them is on, so the two cannot disagree.
+    fn awaited_work(&self) -> BTreeSet<NodeKey> {
+        let restarted = self.restarted.iter().copied();
+        let restarted = restarted.filter(|key| self.in_progress(*key));
+        self.waits.reach(self.needed().into_iter().chain(restarted))
     }
 
     /// Every node in progress: a lookup, a body, a path waiting on its
@@ -1188,27 +1195,23 @@ impl Executor {
     }
 
     /// Drops every node in progress that no live request still waits on,
-    /// directly or through the wait relation (contract 10), in key order:
-    /// once a request ends, a paths budget runs out, rings are broken, a
-    /// failure outside the inputs releases a wait, a reader loses its last
-    /// waiter by declaring the child that waiter waited through, or a run
-    /// loses its last waiter as the lookups joined to it are released at
-    /// its request. A dropped body is abandoned, so a running section it
-    /// started is told through `cancelled`. Each run walks every node a
-    /// live request waits on, directly or through other waits, and every
-    /// node in progress; the last two of those occasions come once per
-    /// reader dropped, so a demand reached through d nested calls, each
-    /// dropped as it declares the next, costs on the order of d times the
-    /// nodes in progress.
+    /// directly or through the wait relation (contract 10): once a request
+    /// ends, a paths budget runs out, a failure outside the inputs releases
+    /// a wait, a reader loses its last waiter by declaring the child that
+    /// waiter waited through, or a run loses its last waiter as the lookups
+    /// joined to it are released at its request. The nodes `break_rings`
+    /// last started again are kept no longer unless something waits on
+    /// them.
     fn drop_unwanted_work(&mut self) {
-        self.drop_work_beside(Vec::new());
+        self.restarted.clear();
+        self.drop_work_not_awaited();
     }
 
-    /// `drop_unwanted_work`, keeping also `restarted` and what each waits
-    /// on: nodes a ring breaker has just started again, which by O2 wait
-    /// again on what they waited on before and are wanted as they were.
-    fn drop_work_beside(&mut self, restarted: Vec<NodeKey>) {
-        let kept = self.awaited_work(restarted);
+    /// Drops every node in progress outside `awaited_work`, in key order. A
+    /// dropped body is abandoned, so a running section it started is told
+    /// through `cancelled`.
+    fn drop_work_not_awaited(&mut self) {
+        let kept = self.awaited_work();
         let unwanted: BTreeSet<_> = self
             .nodes_in_progress()
             .filter(|key| !kept.contains(key))
@@ -1225,7 +1228,8 @@ impl Executor {
     /// 7.7): each lookup on a ring that holds one misses and its body
     /// starts; each node of a ring that holds none answers "cycle". Then
     /// drops the work no live request still waits on, but for the nodes
-    /// started again, which wait on nothing yet; whether it broke any.
+    /// started again (`restarted`), which wait on nothing yet; whether it
+    /// broke any.
     /// Every node that answers leaves the nodes in progress before any
     /// answers, so no answer on a ring resumes a node on it or works out a
     /// path on it. Withdrawing a view's opener closes the view, whose nodes
@@ -1265,7 +1269,8 @@ impl Executor {
         for (key, entry) in cycles {
             self.work(Work::Answered(key, entry));
         }
-        self.drop_work_beside(restarted);
+        self.restarted = restarted;
+        self.drop_work_not_awaited();
         true
     }
 
@@ -1476,6 +1481,10 @@ impl Executor {
     /// that is answered, otherwise once it is, waiting on it meanwhile.
     /// What the run or lookup declared stays declared.
     fn defer(&mut self, key: NodeKey, parent: StateId) {
+        assert!(
+            self.lookups.contains_key(&key) || self.tasks.contains_key(&key),
+            "a node defers only from its lookup or its body, and neither is held at {key:?}"
+        );
         let reached = self.dependence_so_far(key);
         if let Some(task) = self.remove_reader(key) {
             task.discard();
