@@ -99,6 +99,11 @@
 //! each constraint, each forall block, each member that is an instance or a
 //! collection, every other named member, and each guard and count cell; it
 //! reads the verdict on arguments, a fixed child, untold.
+//!
+//! Every instance declares `/constrained[name]` for each name of its
+//! definition's own table, never its braces' ([`crate::constrained`]): one
+//! node per name, answering from that table, so a sub, a made instance and
+//! an opened value of one definition agree on it (D3).
 
 use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
@@ -249,7 +254,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -312,6 +317,10 @@ impl Kind for InstanceKind {
                 .auto(&site, &place)
                 .or_else(|| out.braces.auto(&site, &place));
         }
+        if let Some(name) = step_map::constrained_name(step) {
+            let own = out.own.members.iter().any(|member| member.name == name);
+            return own.then(|| declarations::constrained(&name));
+        }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
         }
@@ -331,6 +340,11 @@ impl Kind for InstanceKind {
             step_map::solves(),
         ];
         let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
+        let constrained = out
+            .own
+            .members
+            .iter()
+            .map(|member| step_map::constrained(&member.name));
         defs.into_iter()
             .chain(members)
             .chain(constraints)
@@ -339,6 +353,7 @@ impl Kind for InstanceKind {
             .chain(out.auto_steps())
             .chain(fixed)
             .chain(queries)
+            .chain(constrained)
     }
 }
 
