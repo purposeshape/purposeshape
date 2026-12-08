@@ -101,9 +101,44 @@
 #   NARROWING a row (removing/tightening paths) REQUIRES human review of the
 #   member's ACTUAL runtime inputs, not merely a green guard run. Over-
 #   declaration is always sound; when in doubt keep the row broad (CONSERVATIVE-
-#   FIRST, above). Task 5273 ships the engine production-inert (activated by
-#   task 5276) and seeds only clearly-hermetic members, so no wrong skip can
-#   occur yet — but a future narrowing must not over-trust the guard.
+#   FIRST, above). Every row below was audited by task 9780: a source read,
+#   a clean guard CLI dry-run (skip_closures_guard.py --manifest/--literals),
+#   and one strace run of the member (openat and execve).
+#
+# ---------------------------------------------------------------------------
+# A WARM SKIP MUST NEVER GIVE A DIFFERENT VERDICT THAN A COLD RUN
+#   A member skipped while one of its real inputs changed is a CORRECTNESS
+#   DEFECT, not a tuning miss: declare it as one, then fix or drop the row.
+#
+# EXCLUSION RUBRIC — a member gets NO row when its verdict depends on an input
+#   no closure can name:
+#   E1 build outputs and CARGO_HOME: the lane's target/ or a prebuilt binary
+#      in it; cargo fetch/metadata/check/build/install over the real workspace
+#      or against the real registry.
+#   E2 host tools and the live machine: a host binary outside the RUNNER
+#      SUBSTRATE, or a branch on one's presence or version; a host capability
+#      probe (reflink, namespaces, PSI, cgroups); host config (~/.config/*,
+#      /opt/reify-deps); other processes' /proc entries or host-global locks
+#      and FIFOs; real system load without a pinned seam; the network.
+#      verify.sh's planner itself probes the host `cargo nextest --version` and
+#      adopts the live jobserver FIFO by its owner pid, so a member running
+#      the real verify.sh without pinning both is E2.
+#   E3 live repo state beyond HEAD's tree: real refs (refs/heads/main),
+#      history, untracked or ignored lane files.
+#   E4 unbounded tree reads: ls-files, grep or find sweeps over crates/,
+#      docs/ or gui/.
+#   RUNNER SUBSTRATE = bash, the GNU userland (coreutils, findutils,
+#   diffutils, grep, sed, gawk), git, flock, jq and python3 with its stdlib —
+#   what run_all.sh and test_helpers.sh themselves execute — including git's
+#   own global config and its `sh -c` transport, /bin/sh as a fixture shebang
+#   interpreter, and load_tolerance_lib.sh's deadline scaling. Stubs a member
+#   puts on PATH in its own temp dirs are fixture code, not host tools.
+#   Excluding needs one cited line; adding a row needs the full audit.
+#
+# AUDITED-NO-ROW lines (end of file) record each audited exclusion as
+#   `# AUDITED-NO-ROW <member> E<n> <reason (file:line)>`, so it is not re-added
+#   without new evidence. Literal exemptions for the guard live in
+#   tests/infra/run-all-skip-literals.manifest.
 #
 # An edit here selects tests/infra/test_run_all_skip_closures.sh at task tier
 # (its row in scripts/verify-pipeline-infra-tests.txt), so an under-declared
