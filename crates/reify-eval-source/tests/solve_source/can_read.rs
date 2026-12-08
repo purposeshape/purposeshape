@@ -368,3 +368,32 @@ fn what_the_units_that_may_make_instances_read_is_recorded_beside_the_constraint
     assert_eq!(m.members.reads().constraints.len(), 1);
     assert!(reads_cell(&m.members.reads().constraints[0], "v"));
 }
+
+/// `constrained(x)` reads the guards of the constraints that can read `x`,
+/// never `x`'s value, so a constraint over it does not make `x` constrained
+/// by itself; `partially_determined(y)` asks whether `y` is determined too,
+/// so it reads `y`.
+#[test]
+fn the_subject_of_constrained_alone_is_no_read() {
+    let output = clean(
+        "structure def A {\n    param x : Length = 1mm\n    param y : Length = 1mm\n    \
+         constraint constrained(x)\n    constraint partially_determined(y)\n    \
+         let k = constrained(x)\n    constraint k\n}\n",
+    );
+    let reads = definition(&output, "A").members.reads();
+    let [subject, half, through] = reads.constraints.as_slice() else {
+        panic!("A has three constraints: {reads:?}");
+    };
+    assert!(
+        !reads_cell(subject, "x"),
+        "`constrained(x)` reads no value of x: {subject:?}"
+    );
+    assert!(
+        reads_cell(half, "y"),
+        "`partially_determined(y)` reads whether y is determined: {half:?}"
+    );
+    assert!(
+        reads_cell(through, "k") && !reads_cell(through, "x"),
+        "`k` is `constrained(x)`, which reads no value of x: {through:?}"
+    );
+}
