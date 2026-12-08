@@ -3,41 +3,15 @@
 //! test solver of decision D8, driven through `Host` over sources the second
 //! output compiles.
 
-use std::path::Path;
-
-use reify_core::{DefinitionName, DimensionVector, InstancePath, PathName, Severity};
+use reify_core::DimensionVector;
 use reify_eval_instances::{
     AnswerFailure, Host, HostAnswer, InstanceFailure, MemberKinds, Settings, TestCandidates,
     Totals, Unbuilt, VerdictAnswer,
 };
-use reify_eval_source::{DefinitionList, compile_entry};
 use reify_ir::Value;
 
-/// The definition list of `source`, compiled as an entry file with no
-/// error.
-fn compiled(source: &str) -> DefinitionList {
-    let output = compile_entry(Path::new("/nonexistent/solve-scenario.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"));
-    let errors: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "{source:?} compiles with no error, but gives {errors:?}"
-    );
-    output.definitions
-}
-
-fn in_entry(name: &str) -> DefinitionName {
-    DefinitionName::new(None, PathName::new(name).expect("an identifier"))
-}
-
-fn path(text: &str) -> InstancePath {
-    text.parse()
-        .unwrap_or_else(|error| panic!("`{text}` is a path: {error}"))
-}
+use crate::scenario_builders::{compiled, failed, in_entry, path};
+use crate::solving::load;
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -50,25 +24,18 @@ fn answers(
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let roots = [in_entry(root)];
-    let (mut host, loaded) = match solving {
-        None => {
-            let mut host = Host::new();
-            let loaded = host.load(&definitions, member_kinds, &roots, &Settings::default());
-            (host, loaded)
-        }
-        Some(candidates) => {
-            let mut host = Host::with_test_solver();
-            let loaded = host.load_solving(
-                &definitions,
-                member_kinds,
-                &roots,
-                &Settings::default(),
-                candidates,
-            );
-            (host, loaded)
-        }
+    let mut host = match solving {
+        None => Host::new(),
+        Some(_) => Host::with_test_solver(),
     };
+    let loaded = load(
+        &mut host,
+        &definitions,
+        member_kinds,
+        &[in_entry(root)],
+        &Settings::default(),
+        solving,
+    );
     paths
         .iter()
         .map(|at| {
@@ -98,10 +65,6 @@ fn assert_in_both_orders(
         assert_eq!(forward, answer, "`{at}` asked in order");
         assert_eq!(backward, answer, "`{at}` asked in reverse");
     }
-}
-
-fn failed(failure: AnswerFailure) -> HostAnswer {
-    HostAnswer::Failed(failure)
 }
 
 fn mm(millimetres: f64) -> Value {

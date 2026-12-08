@@ -22,6 +22,7 @@ mod parse_check;
 mod path_text;
 mod problem_scenarios;
 mod ready;
+mod scenario_builders;
 mod seeded;
 mod solve_scenarios;
 mod solving;
