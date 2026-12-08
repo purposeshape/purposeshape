@@ -17,7 +17,9 @@ log, the JUnit report, each profile's manifest and sidecar). Inputs both sides
 read (a pressure file, a recorded manifest) come from the scenario's setup,
 under one directory shared by both sides. verify.py alone runs through run_py
 the same way; with merged=True a side's two streams are one capture, as
-dark-factory's confirm consumer reads them. launch starts one side and
+dark-factory's confirm consumer reads them. run_lane runs the clone's
+scripts/run-offline-deep.sh the same way, executed from the clone's root as
+dark-factory spawns the offline lane. launch starts one side and
 returns the running process, for a test that must signal it or know its pid;
 await_handshake reads the `<pid> <sid> <pgid>` a stub blocked on a FIFO wrote,
 and session_members finds what is left of a session; await_stderr_line
@@ -75,6 +77,8 @@ SEMAPHORE_LIB = "scripts/lib_test_semaphore.sh"
 RELEASE_ARTIFACTS = ("target/release/reify-audit",)
 CONCURRENT_SCENARIOS = 8
 SIDES = ("shim", "py")
+LANE = "lane"
+LANE_SCRIPT = "scripts/run-offline-deep.sh"
 PROFILES = ("debug", "release")
 ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1"}
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
@@ -147,6 +151,10 @@ class Side:
         """The confirm manifest this side's recording run wrote for `profile`, unless the scenario names another."""
         return self.root / f"confirm-manifest-{profile}.txt"
 
+    def confirm_sidecar(self, profile: str) -> Path:
+        """The sidecar this side's recording run wrote beside `profile`'s manifest, unless the scenario names another."""
+        return self.root / f"confirm-sidecar-{profile}.json"
+
 
 @dataclass(frozen=True)
 class Pair:
@@ -184,9 +192,12 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
 
 
 def _command(side: str, clone: Clone, cwd: Path, argv: tuple[str, ...]) -> list[str]:
-    """The side's command line, its script named relative to `cwd`; the shim is executed, as dark-factory does."""
+    """The side's command line, its script named relative to `cwd`; the shim and the lane script are
+    executed, as dark-factory does."""
     if side == "shim":
         return [os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd)), *argv]
+    if side == LANE:
+        return [os.path.join(".", os.path.relpath(clone.root / LANE_SCRIPT, cwd)), *argv]
     return [PYTHON, "-I", "-B", os.path.relpath(clone.root / "scripts" / "verify.py", cwd), *argv]
 
 
@@ -262,6 +273,18 @@ def run_py(
     """
     clone = the_clone() if clone is None else clone
     (side,) = _run_sides(scenario, ("py",), clone, keep, merged)
+    return side
+
+
+def run_lane(
+    scenario: Scenario, clone: Clone | None = None, keep: Callable[[Side], None] | None = None, merged: bool = False
+) -> Side:
+    """Run `scenario` through the clone's LANE_SCRIPT, its argv the script's own; `keep` and `merged` as run_py's.
+
+    The script sets the offline role itself, so the scenario need not.
+    """
+    clone = the_clone() if clone is None else clone
+    (side,) = _run_sides(scenario, (LANE,), clone, keep, merged)
     return side
 
 

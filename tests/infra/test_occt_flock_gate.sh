@@ -656,7 +656,7 @@ assert "T13: REIFY_VERIFY_PREBUILD_TIMEOUT=banana (malformed): pre-builds fall b
     occt_plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo build --release -p reify-cli' "$_T13_PLAN" "$_T13_ERR"
 rm -f "$_T13_ERR"
 
-# -- Tests T14–T17 (task 6485): role-scoped OFFLINE release wall ------------------
+# -- Tests T14–T17 (task 6485; debug pass since task 10837): role-scoped OFFLINE test wall --
 # INVARIANT: the offline release wall must strictly EXCEED the heavy per-test
 # ceiling in .config/nextest.toml, so nextest SIGTERMs the offending test BY NAME
 # before the outer `timeout` can fire exit 124 with zero attribution. Tiers and
@@ -668,15 +668,16 @@ rm -f "$_T13_ERR"
 # RENDERING — that the role default reaches the command line at all.
 #
 # Each case invokes verify.sh with NO --profile flag on purpose: the offline role
-# forces PROFILE=release itself (verify.sh ~:702), and that is part of what is
-# under test. Captures reuse the T8/T9 idiom verbatim (capture_print_plan +
+# picks both profiles itself (its default_profile in scripts/reify_verify/policy.py
+# ROLE_TABLE), and its 13h test_wall_default covers the debug pass as well as the
+# release one (task 10837); that is part of what is under test. Captures reuse the T8/T9 idiom verbatim (capture_print_plan +
 # plan_capture_complete + plan_strip_comments + occt_plan_grep_or_dump), each
 # guarded with `|| true` for the same task 6247 retry-on-truncation reason.
 #
 # NOTE these are the T-series (T1–T17, the --print-plan timeout-knob tests), which
 # is a DIFFERENT series from this file's `Test 14`–`Test 17` flock-wrapper tests.
 echo ""
-echo "--- Tests T14–T17 (task 6485): role-scoped offline release wall (13h) ---"
+echo "--- Tests T14–T17 (task 6485, task 10837): role-scoped offline test walls (13h) ---"
 
 # T14: DF_VERIFY_ROLE=offline with BOTH timeout knobs unset → the release nextest
 #      pass renders the 13h role default. RED against current code: verify.sh has
@@ -699,19 +700,21 @@ assert "T14: DF_VERIFY_ROLE=offline (knobs unset): release nextest pass uses the
 # Asserted against the RAW capture — plan_strip_comments drops the `#` header line.
 assert "T14: plan header confirms role=offline (the assertion above really is exercising the offline role)" \
     occt_plan_grep_or_dump 'role=offline' "$_T14_RAW" "$_T14_ERR"
-assert "T14: plan header confirms profile=release (offline forces release with no --profile flag)" \
-    occt_plan_grep_or_dump 'profile=release' "$_T14_RAW" "$_T14_ERR"
+assert "T14: DF_VERIFY_ROLE=offline (knobs unset): debug nextest pass uses the 13h offline wall too" \
+    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --workspace -E' "$_T14_PLAN" "$_T14_ERR"
+assert "T14: plan header confirms profile=both (offline runs debug and release with no --profile flag)" \
+    occt_plan_grep_or_dump 'profile=both' "$_T14_RAW" "$_T14_ERR"
 rm -f "$_T14_ERR"
 
-# T15: GREEN-ON-ARRIVAL companion — an EXPLICIT VALID knob still wins verbatim
-#      under offline (renders 100m, not 13h). Pins that the role default is a
-#      DEFAULT, not an override; a future implementation that force-set 13h
-#      unconditionally under offline would fail here.
+# T15: an EXPLICIT VALID knob still wins verbatim under offline, in each
+#      profile (release renders 100m and debug 70m, not 13h). Pins that the role
+#      default is a DEFAULT, not an override; a future implementation that
+#      force-set 13h unconditionally under offline would fail here.
 _T15_ERR="$(mktemp)"
 _T15_RAW=""
 capture_print_plan _T15_RAW "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-        env -u REIFY_VERIFY_TEST_TIMEOUT -u REIFY_GATE_EXCLUDE_HEAVY \
-        DF_VERIFY_ROLE=offline REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m \
+        env -u REIFY_GATE_EXCLUDE_HEAVY \
+        DF_VERIFY_ROLE=offline REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m REIFY_VERIFY_TEST_TIMEOUT=70m \
         bash "$REPO_ROOT/scripts/verify.sh" test \
         --scope all --print-plan 2>"$_T15_ERR" || true
 assert "T15: --print-plan capture complete (structural markers present, load-robust)" \
@@ -720,6 +723,8 @@ _T15_PLAN="$(plan_strip_comments "$_T15_RAW")"
 export _T15_PLAN
 assert "T15: DF_VERIFY_ROLE=offline + explicit REIFY_VERIFY_TEST_TIMEOUT_RELEASE=100m: the explicit value wins verbatim (role default is a default, not an override)" \
     occt_plan_grep_or_dump 'timeout --kill-after=60 100m .*cargo nextest run .*--release' "$_T15_PLAN" "$_T15_ERR"
+assert "T15: DF_VERIFY_ROLE=offline + explicit REIFY_VERIFY_TEST_TIMEOUT=70m: the explicit value wins verbatim on the debug pass" \
+    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo nextest run --workspace -E' "$_T15_PLAN" "$_T15_ERR"
 rm -f "$_T15_ERR"
 
 # T16: a MALFORMED knob under offline must fall back to 13h, NOT to the 90m base
@@ -727,12 +732,14 @@ rm -f "$_T15_ERR"
 #      offline default only when the knob is unset" implementation: that form
 #      leaves a malformed value sitting on 90m, i.e. the offline lane running a 12h
 #      ceiling under a 5400s wall — precisely the unreachable-ceiling /
-#      zero-attribution shape this task removes, arrived at SILENTLY. RED today.
+#      zero-attribution shape this task removes, arrived at SILENTLY. The debug
+#      knob is held to the same rule: a malformed REIFY_VERIFY_TEST_TIMEOUT falls
+#      back to 13h, not the 60m base default (task 10837).
 _T16_ERR="$(mktemp)"
 _T16_RAW=""
 capture_print_plan _T16_RAW "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-        env -u REIFY_VERIFY_TEST_TIMEOUT -u REIFY_GATE_EXCLUDE_HEAVY \
-        DF_VERIFY_ROLE=offline REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana \
+        env -u REIFY_GATE_EXCLUDE_HEAVY \
+        DF_VERIFY_ROLE=offline REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana REIFY_VERIFY_TEST_TIMEOUT=banana \
         bash "$REPO_ROOT/scripts/verify.sh" test \
         --scope all --print-plan 2>"$_T16_ERR" || true
 assert "T16: --print-plan capture complete (structural markers present, load-robust)" \
@@ -741,6 +748,8 @@ _T16_PLAN="$(plan_strip_comments "$_T16_RAW")"
 export _T16_PLAN
 assert "T16: DF_VERIFY_ROLE=offline + malformed REIFY_VERIFY_TEST_TIMEOUT_RELEASE=banana: falls back to the 13h offline default, NOT the 90m base default" \
     occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run .*--release' "$_T16_PLAN" "$_T16_ERR"
+assert "T16: DF_VERIFY_ROLE=offline + malformed REIFY_VERIFY_TEST_TIMEOUT=banana: the debug pass falls back to the 13h offline default, NOT the 60m base default" \
+    occt_plan_grep_or_dump 'timeout --kill-after=60 13h .*cargo nextest run --workspace -E' "$_T16_PLAN" "$_T16_ERR"
 rm -f "$_T16_ERR"
 
 # T17: GREEN-ON-ARRIVAL companion — role scoping must not LEAK. Under

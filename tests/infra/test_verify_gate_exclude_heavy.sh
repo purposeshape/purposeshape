@@ -265,9 +265,13 @@ _heavy_header_matches_commands() {
     [ -n "$header" ] || return 1
     value="${header##*HEAVY=}"
     commands="$(printf '%s\n' "$1" | grep -v '^#' || true)"
-    printf '%s\n' "$commands" | grep -qE -- "$TEST_PASS_PATTERN" || return 1
-    printf '%s\n' "$commands" | grep -qF -- "$NOT_PATTERN" && has_not=1
-    printf '%s\n' "$commands" | grep -qF -- "$POSITIVE_PATTERN" && has_pos=1
+    # Here-strings, not `printf | grep -q`: under pipefail a grep -q that
+    # matches early closes the pipe, and a printf still writing a long plan
+    # (the offline plan carries two heavy passes) dies of SIGPIPE, so the
+    # pipeline reports 141 on a line that IS present.
+    grep -qE -- "$TEST_PASS_PATTERN" <<<"$commands" || return 1
+    grep -qF -- "$NOT_PATTERN" <<<"$commands" && has_not=1
+    grep -qF -- "$POSITIVE_PATTERN" <<<"$commands" && has_pos=1
     case "$value" in
         excluded) [ "$has_not" -eq 1 ] && [ "$has_pos" -eq 0 ] ;;
         only)     [ "$has_not" -eq 0 ] && [ "$has_pos" -eq 1 ] ;;

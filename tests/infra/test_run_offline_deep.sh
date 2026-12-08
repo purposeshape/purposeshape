@@ -62,7 +62,7 @@ assert "scripts/run-offline-deep.sh contains 'set -euo pipefail'" \
 # plan (verify.sh test --print-plan run under DF_VERIFY_ROLE=offline).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Test 2: --print-plan yields the OFFLINE plan (role=offline, profile=release) ---"
+echo "--- Test 2: --print-plan yields the OFFLINE plan (role=offline, profile=both) ---"
 
 # Capture rc via `|| PLAN_RC=$?` so a RED-phase missing wrapper (pre step-2,
 # `bash <missing-file>` exits 127) reports clean assertion FAILs below
@@ -86,8 +86,8 @@ assert "--print-plan: header shows role=offline" \
     bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "role=offline"' \
     _ "$PLAN_FULL"
 
-assert "--print-plan: header shows profile=release" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=release"' \
+assert "--print-plan: header shows profile=both (the offline role runs debug and release, task 10837)" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$PLAN_FULL"
 
 assert "--print-plan: at least 1 cargo command line (sanity)" \
@@ -177,6 +177,14 @@ if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
     assert "--print-plan: plan contains --run-ignored all" \
         bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
         _ "$PLAN_CMDS"
+
+    assert "--print-plan: plan has a debug heavy pass (a heavy -E line without --release)" \
+        bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -vqF -- " --release "' \
+        _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
+
+    assert "--print-plan: the debug heavy pass runs no ignored tests (no --run-ignored on it)" \
+        bash -c '! printf "%s\n" "$1" | grep -F -- "$2" | grep -vF -- " --release " | grep -qF -- "--run-ignored"' \
+        _ "$PLAN_CMDS" "$POSITIVE_PATTERN"
 else
     echo ""
     echo "--- positive assertions SKIPPED (nextest not available on this host) ---"
