@@ -7,7 +7,7 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, InstancePath, PathName, Severity};
 use reify_eval_instances::{
-    AnswerFailure, Host, HostAnswer, InstanceFailure, MemberKinds, Settings, Unbuilt,
+    AnswerFailure, Host, HostAnswer, InstanceFailure, MemberKinds, Settings, Totals, Unbuilt,
 };
 use reify_eval_source::{DefinitionList, compile_entry};
 
@@ -106,4 +106,50 @@ fn scenario_s7() {
             ("Asm/constraint[0]", failed(AnswerFailure::Blocked)),
         ],
     );
+}
+
+/// Scenario S7 on unknowns with no name of their own: an `auto` written as
+/// a sub's argument, in braces or a call, or as a keyed entry's, is a cell
+/// of the instance that wrote it, at `/auto[site]`, blocked with no solve
+/// supplied; the parameter it is written for reads it there and is blocked
+/// too. The summary counts each failure once, where it is: the three
+/// unknowns at `Asm`, and in each Beam its `len`, its constraint and the
+/// verdict on its arguments, which read `len`.
+#[test]
+fn scenario_s7_unnamed() {
+    const SOURCE: &str = "structure def Beam { param len : Length = 50mm   constraint len <= \
+                          100mm }\nstructure def Asm { sub a : Beam { len = auto }   sub b = \
+                          Beam(len: auto)   sub vents : Keyed<Beam> { \"k\" => { len = auto } \
+                          } }\n";
+    let blocked = failed(AnswerFailure::Blocked);
+    let summary = |answer: &HostAnswer| match answer {
+        HostAnswer::Summary(summary) => summary.totals(),
+        other => panic!("`Asm/summary` answers a summary, not {other:?}"),
+    };
+
+    assert_in_both_orders(
+        SOURCE,
+        "Asm",
+        &MemberKinds::built(),
+        &[
+            ("Asm/auto[a.len]", blocked.clone()),
+            ("Asm/auto[b.len]", blocked.clone()),
+            ("Asm/auto[vents[\"k\"].len]", blocked.clone()),
+            ("Asm.a.len", blocked.clone()),
+            ("Asm.b.len", blocked.clone()),
+            ("Asm.vents[\"k\"].len", blocked.clone()),
+        ],
+    );
+    for asked in [&["Asm/summary"][..], &["Asm.a.len", "Asm/summary"][..]] {
+        let answers = answers(SOURCE, "Asm", &MemberKinds::built(), asked);
+        assert_eq!(
+            summary(answers.last().expect("the summary is asked")),
+            Totals {
+                violated: 0,
+                undetermined: 0,
+                failed: 12,
+            },
+            "asked {asked:?}"
+        );
+    }
 }

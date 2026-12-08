@@ -111,10 +111,10 @@ impl Hash for WrittenArguments {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::PathName;
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
     use reify_eval_source::{Argument, DefinitionList};
 
-    use super::{WrittenArgument, WrittenArguments};
+    use super::{WrittenArgument, WrittenArguments, WrittenFor};
     use crate::test_support::{arguments_changed, compiled, in_entry, member_of};
 
     /// Subs writing `len`: `auto` unguarded and guarded, then a length
@@ -153,6 +153,37 @@ mod tests {
             panic!("`len = auto where thick` is an unknown under its guard");
         };
         assert_eq!(guard.index, 0);
+    }
+
+    #[test]
+    fn an_auto_argument_s_site_names_its_writer_s_sub_and_key() {
+        let definitions = compiled(SOURCE);
+        let written_for = |key: Option<&str>| WrittenFor {
+            member: PathName::new("a").expect("an identifier"),
+            key: key.map(PathKey::new),
+        };
+        let arguments = member_of(&definitions, "Asm", "a").arguments.clone();
+        for key in [None, Some("k")] {
+            let written =
+                WrittenArguments::new(in_entry("Asm"), written_for(key), arguments.clone());
+            assert_eq!(
+                written.unknown_site(&len()),
+                AutoSite::new(
+                    AutoAnchor::Member {
+                        name: PathName::new("a").expect("an identifier"),
+                        key: key.map(PathKey::new),
+                    },
+                    vec![AutoSiteSegment::Argument(len())],
+                )
+                .expect("one segment"),
+                "{key:?}"
+            );
+        }
+        assert_ne!(
+            WrittenArguments::new(in_entry("Asm"), written_for(None), arguments.clone()).content(),
+            WrittenArguments::new(in_entry("Asm"), written_for(Some("k")), arguments).content(),
+            "the sub and key written for are part of the content"
+        );
     }
 
     #[test]
