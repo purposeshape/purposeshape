@@ -5,9 +5,9 @@
 # verify.sh's scope decision reads only `git diff --cached` + the declared
 # OCCT-touching crate list (scripts/occt-touching-crates.txt) — it does NOT
 # need a real cargo workspace. So each scenario runs in an isolated throwaway
-# git repo containing just the three scripts, and we drive it with
-# `--print-plan` (which runs nothing). This keeps the test hermetic and, in
-# particular, never mutates the real repository index.
+# git repo holding only a verify sandbox (copy_verify_sandbox), and we drive
+# it with `--print-plan` (which runs nothing). This keeps the test hermetic
+# and, in particular, never mutates the real repository index.
 #
 # Assertions encode the scope contract:
 #   docs/md/yaml only      -> nothing heavy (RUN_RUST=0 RUN_GUI=0)
@@ -85,43 +85,14 @@ _require_fixture() {
     return 1
 }
 
-# make_fixture VARNAME — create an isolated git repo with the three scripts
-# verify.sh needs, writing its path to the named variable.
+# make_fixture VARNAME — create an isolated git repo holding a verify sandbox
+# built by copy_verify_sandbox (nothing staged or committed), writing its path
+# to the named variable.
 make_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)" || return 1
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure has a lib
-    # that was not copied to the fixture. Without this check a new source line
-    # (direct or transitive-under-an-already-copied-lib) would be silently
-    # swallowed by the 2>/dev/null on the --print-plan invocations, surfacing
-    # only as an opaque all-plan-non-empty sanity failure. Shared helper
-    # (task #5154) — see tests/infra/copy_list_preflight_lib.sh for the parser
-    # grammar and the transitive-closure rationale (generalizes the direct-only
-    # grep this block used to run inline).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || return 1
+    copy_verify_sandbox "$dir" || return 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
@@ -217,48 +188,18 @@ _PG_FIX_PAT='tests/prd-gate/fixtures/[A-Za-z0-9_.-]+\.ri'
 # a legitimate outcome rather than a fault.
 _pg_derive() { grep -v 'pg-drift:allow' | grep -o -E "$_PG_FIX_PAT" | sort -u; }
 
-# make_branch_fixture VARNAME — like make_fixture but also commits the
-# scripts on a branch named exactly `main` so `git merge-base main HEAD`
+# make_branch_fixture VARNAME — like make_fixture but also commits the whole
+# sandbox on a branch named exactly `main` so `git merge-base main HEAD`
 # can resolve inside the fixture.
 make_branch_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)" || return 1
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure has a lib
-    # that was not copied to the fixture. Without this check a new source line
-    # (direct or transitive-under-an-already-copied-lib) would be silently
-    # swallowed by the 2>/dev/null on the --print-plan invocations, surfacing
-    # only as an opaque all-plan-non-empty sanity failure. Shared helper
-    # (task #5154) — see tests/infra/copy_list_preflight_lib.sh for the parser
-    # grammar and the transitive-closure rationale (generalizes the direct-only
-    # grep this block used to run inline).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || return 1
+    copy_verify_sandbox "$dir" || return 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
-    git -C "$dir" add scripts
+    git -C "$dir" add -A
     git -C "$dir" commit -q -m "base"
     git -C "$dir" branch -M main
     printf -v "$_var" '%s' "$dir"
@@ -1447,8 +1388,8 @@ make_branch_fixture FIX_B
 # committed at the merge-base but left untouched on a given scenario's
 # task-branch simply never appears in that scenario's `git diff <merge-base>`,
 # so sharing one fixture is behaviourally identical to giving each scenario its
-# own — at a quarter of the setup cost (one mktemp + script-copy +
-# assert_source_closure_copied + git init instead of four). Left dirty;
+# own — at a quarter of the setup cost (one mktemp + copy_verify_sandbox +
+# git init instead of four). Left dirty;
 # reclaimed by the existing EXIT trap via _TMPDIRS (FIX_B5/FIX_C5/
 # FIX_KLOC_MERGE dedicated-inline-fixture idiom).
 FIX_MOD=""

@@ -51,7 +51,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 source "$REPO_ROOT/scripts/release-scope-lib.sh"
 
 # plan_capture_lib.sh (capture_print_plan + plan_match/plan_capture_complete) and
-# copy_list_preflight_lib.sh (assert_source_closure_copied) power the hermetic
+# copy_list_preflight_lib.sh (copy_verify_sandbox) power the hermetic
 # --print-plan SCENARIO block below.
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/plan_capture_lib.sh
@@ -266,8 +266,8 @@ assert "no file writes: a crate absent from the 1 MiB declared set (control) => 
 # ===========================================================================
 # SCENARIO block: five hermetic verify.sh --print-plan scenarios (§5.2).
 #
-# Fixture: a workspace-less throwaway git repo carrying verify.sh + its
-# transitive source closure and NO commits (unborn HEAD). `cargo metadata`
+# Fixture: a workspace-less throwaway git repo carrying a verify sandbox and
+# NO commits (unborn HEAD). `cargo metadata`
 # fails there, so every non-ALL affected set is injected via
 # REIFY_AFFECTED_CRATES_OVERRIDE (hermetic — no cargo), and the underivable
 # scenario (5) simply omits the override: the unborn HEAD makes verify.sh's
@@ -289,37 +289,13 @@ assert "no file writes: a crate absent from the 1 MiB declared set (control) => 
 echo ""
 echo "--- SCENARIO: hermetic verify.sh --print-plan (knob/role/override matrix) ---"
 
-# make_fixture VARNAME — isolated git repo with verify.sh + its transitive source
-# closure and NO commits (unborn HEAD). Models test_verify_scope.sh:make_fixture;
-# assert_source_closure_copied fails loudly if a new source line is left un-copied
-# (e.g. the step-2 release-scope-lib.sh -> affected-crates-lib.sh edge).
+# make_fixture VARNAME — isolated git repo holding a verify sandbox built by
+# copy_verify_sandbox and NO commits (unborn HEAD).
 make_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)"
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || exit 1
+    copy_verify_sandbox "$dir" || exit 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
