@@ -44,7 +44,7 @@ fn measured(model: Model, n: usize) -> Measurement {
 /// instance's summary asked in a request of its own and then the root's,
 /// run the bodies of each kind as often as N = 1 does.
 #[test]
-fn n_identical_instances_cost_the_body_runs_of_one() {
+fn n_identical_instances_asked_one_after_another_cost_the_body_runs_of_one() {
     println!("{TABLE_HEAD}");
     for model in [Model::IdenticalSubs, Model::Collection] {
         let one = measured(model, 1);
@@ -65,8 +65,9 @@ fn n_identical_instances_cost_the_body_runs_of_one() {
 /// N equal values `Part(t: 3mm)`, each made at a site of its own, with each
 /// one's area read and its made instance's summary asked in a request of
 /// its own before the root's, store as many results of the made value's
-/// kinds as N = 1 does. Each area is read from a different member, so the
-/// readers are N computations, and their cells are not counted here.
+/// kinds, and run as many of their bodies, as N = 1 does. Each area is read
+/// from a different member, so the readers are N computations, and their
+/// cells are not counted here.
 #[test]
 fn equal_values_made_at_n_sites_are_one_stored_result() {
     println!("{TABLE_HEAD}");
@@ -86,6 +87,14 @@ fn equal_values_made_at_n_sites_are_one_stored_result() {
                 model.name(),
                 many.stored.of_kind(kind),
                 one.stored.of_kind(kind)
+            );
+            assert_eq!(
+                many.counts.body_runs.of_kind(kind),
+                one.counts.body_runs.of_kind(kind),
+                "{} at N={n}: body runs of {kind} {}, at N=1 {}",
+                model.name(),
+                many.counts.body_runs.of_kind(kind),
+                one.counts.body_runs.of_kind(kind)
             );
         }
     }
