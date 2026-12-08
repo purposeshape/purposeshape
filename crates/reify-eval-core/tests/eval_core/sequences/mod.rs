@@ -8,6 +8,7 @@ mod child_draws;
 mod dependence;
 pub(crate) mod design;
 mod dropped_shapes;
+mod edited_snapshot;
 pub(crate) mod expected;
 mod faulty;
 mod faulty_probe;
