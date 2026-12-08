@@ -54,10 +54,10 @@ impl Kind for MemberValuesKind {
         for ((read, at), answered) in listed.0.iter().zip(refs).zip(answers) {
             match answered {
                 Answered::Absent => {}
-                Answered::Value(Value::Undef) => undefined.push((at, Class::Other)),
+                Answered::Value(Value::Undef, _) => undefined.push((at, Class::Other)),
                 Answered::Undefined(cause) => undefined.push((at, cause.class())),
                 Answered::PresenceUndetermined(class) => undefined.push((at, class)),
-                Answered::Value(value) => match (read, value) {
+                Answered::Value(value, _) => match (read, value) {
                     (Listed::Value(_), value) => values.push(value),
                     (Listed::Splice(_), Value::List(spliced)) => values.extend(spliced),
                     (Listed::Splice(_), other) => {

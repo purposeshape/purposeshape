@@ -3,6 +3,7 @@
 //! by its id; and how the table lowering compiles a member's units.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
@@ -10,8 +11,9 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
     Type,
 };
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, CompiledFunction};
 
+use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
 use crate::guard::{BracesGuards, Guard};
 use crate::instance_making;
@@ -25,11 +27,21 @@ use crate::written_auto::is_auto;
 
 /// One unit of source: its compiled tree, what the tree reads, and what it
 /// means. Two units are equal when they mean the same.
+///
+/// Each constructor node of `tree`, and of the bodies of `functions`, names
+/// the definition it makes an instance of by path text (the text of
+/// `reify_core::InstancePath` for the definition alone).
 #[derive(Debug, Clone)]
 pub struct Unit {
     pub tree: CompiledExpr,
     pub references: ReferenceTable,
     pub content: UnitContent,
+    /// The tree's constructor calls, each with the definition it makes.
+    pub sites: ConstructorSites,
+    /// The functions written in source the tree reaches, calling them or
+    /// through one that does.
+    pub functions: Arc<[CompiledFunction]>,
+    pub(crate) unresolved_call: Option<String>,
 }
 
 impl PartialEq for Unit {
@@ -45,6 +57,14 @@ impl Unit {
     /// (design 15.1).
     pub fn may_make_instances(&self) -> bool {
         instance_making::may_make_instances(&self.tree)
+    }
+
+    /// The name of a call in the tree or in a reached function's body that
+    /// the existing compile left a built-in's call, although no built-in has
+    /// that name and the module it is written in binds a function written
+    /// in source of that name. Evaluated, it would answer undefined.
+    pub fn unresolved_call(&self) -> Option<&str> {
+        self.unresolved_call.as_deref()
     }
 }
 

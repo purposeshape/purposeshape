@@ -1,16 +1,28 @@
 //! A unit evaluated in rounds (PRD 5.5), as a pure state machine: `next`
-//! runs a round over the answers so far and gives the reads still missing
-//! as one need, or the end; `answer` takes the need's answers in need
-//! order. `drive` answers each need with one batched read.
+//! runs a round over the answers so far and gives the reads and the makes
+//! still missing as one need, or the end; `answer` takes the need's answers
+//! in need order. `drive` answers each need with one batched read and the
+//! made instances' declarations (`core_seam::read_and_make`).
 //!
 //! A round asks for every cell its walk reaches, every operand and every
 //! element of a quantifier included, but no arm of an `if` or a `match`
 //! its condition does not take (rule A). A failed answer blocks the unit at
 //! the first failed read in need order. Each round has a fresh sink of
 //! runtime diagnostics and a fresh sink of the evaluator's undef causes,
-//! and only the last round's are kept. Nothing else is attached to the
-//! evaluation: no functions, no determinacy map, no selector hook and no
-//! compute dispatch.
+//! and only the last round's are kept. The functions written in source the
+//! unit reaches are attached to the evaluation; nothing else is: no
+//! determinacy map, no selector hook and no compute dispatch.
+//!
+//! A constructor call with no pending argument asks a make (design 15.1,
+//! rule B): the instance at its chain, with each argument's value and why
+//! it is undefined, read from its origin by the class each undefined read
+//! was answered ([`super::make`]). The made value is the made instance's
+//! own value, read below the unit's node, and a failed one blocks the unit
+//! there, unless a read of the same need failed. A make through an
+//! iteration over a set ends the rounds `made-in-set-iteration` (Q-I11,
+//! esc-11203-2), and a make through an
+//! evaluation no call site numbers ends them `no-kind-supplied`, naming it
+//! (`Unbuilt::UnnumberedMake`), each before anything is made.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
@@ -18,7 +30,13 @@
 //! literal `undef`; the last round's undef-cause sink holds an operation
 //! that had no value with every input defined; some read was undefined,
 //! each of its class (a read of nothing there, or of a bare undefined
-//! value, is other); otherwise an operation had no value.
+//! value, is other); some read gave a value its cell made with arguments
+//! that had no value, of the class of each such read taken together
+//! (D10(h)); otherwise an operation had no value. Where the value is
+//! exactly one a make of the last round answered, inline or returned
+//! through a function, the end also keeps the class of the arguments that
+//! make had that had no value, so the unit's cell answers it beside the
+//! value.
 //!
 //! Each reference of a need reads its own value of the one answer at its
 //! core ref, by what it reads there. A value read of a node whose presence
@@ -37,23 +55,35 @@ use reify_eval_source::{ReferenceRead, Unit};
 use reify_expr::{EvalContext, Evaluated, eval_expr_or_pending};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
-use super::reader::Reader;
+use super::make::Make;
+use super::reader::{Answers, Reader};
 use super::state_tests::{DeterminedReads, presence, rewritten};
 use super::unbuilt::census;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
-use crate::failure::Unbuilt;
+use crate::failure::{InstanceFailure, Unbuilt};
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
     tree: CompiledExpr,
     determined: DeterminedReads,
     answers: HashMap<ValueCellId, Value>,
+    /// Each reference answered undefined, with its class.
+    classes: HashMap<ValueCellId, Class>,
+    /// The value of each instance made, by its chain.
+    made: HashMap<Vec<u64>, Value>,
+    /// The class of the arguments each instance made was made with that
+    /// had no value, by its chain, where any had none.
+    made_with: HashMap<Vec<u64>, Class>,
     /// Each ref answered, in need order, once.
     read: Vec<Ref>,
     /// Each ref answered undefined, with its class.
     undefined_reads: Vec<(Ref, Class)>,
+    /// Each ref answered a value its cell made with arguments that had no
+    /// value, with their class.
+    made_reads: Vec<(Ref, Class)>,
     need: Vec<Needed>,
+    makes: Vec<Make>,
     ended: Option<Next>,
 }
 
@@ -66,12 +96,21 @@ struct Needed {
 /// What a unit's rounds ask next, or how they end.
 #[derive(Debug, Clone)]
 pub(crate) enum Next {
-    /// The reads still missing, in first-asked order, each once.
-    Need(Vec<Ref>),
-    Finished(UnitEnd),
+    Need(Need),
+    Finished(Box<UnitEnd>),
     Blocked(Ref),
     /// The unit asks something no kind evaluates yet.
     Unsupplied(Unbuilt),
+    /// The unit asks something this crate refuses.
+    Failed(InstanceFailure),
+}
+
+/// What a round still misses: the reads, in first-asked order, each once;
+/// and the makes, in first-asked order, each chain once.
+#[derive(Debug, Clone)]
+pub(crate) struct Need {
+    pub(crate) reads: Vec<Ref>,
+    pub(crate) makes: Vec<Make>,
 }
 
 /// What a unit's rounds finished with; each kind decides what its result
@@ -85,6 +124,9 @@ pub(crate) struct UnitEnd {
     pub(crate) undefined: Option<Undefined>,
     /// Each ref the unit read, in need order, once.
     pub(crate) read: Vec<Ref>,
+    /// Where the value is exactly one a make of the last round answered,
+    /// the class of the arguments it was made with that had no value.
+    pub(crate) made_with: Option<Class>,
 }
 
 impl<'u> Rounds<'u> {
@@ -95,16 +137,21 @@ impl<'u> Rounds<'u> {
             tree,
             determined,
             answers: HashMap::new(),
+            classes: HashMap::new(),
+            made: HashMap::new(),
+            made_with: HashMap::new(),
             read: Vec::new(),
             undefined_reads: Vec::new(),
+            made_reads: Vec::new(),
             need: Vec::new(),
-            ended: census(&unit.tree).map(Next::Unsupplied),
+            makes: Vec::new(),
+            ended: census(unit).map(Next::Unsupplied),
         }
     }
 
     pub(crate) fn next(&mut self) -> Next {
         assert!(
-            self.need.is_empty(),
+            self.need.is_empty() && self.makes.is_empty(),
             "a need is answered before the next round"
         );
         if let Some(ended) = &self.ended {
@@ -113,12 +160,21 @@ impl<'u> Rounds<'u> {
         let sink = RefCell::new(Vec::new());
         let causes = RefCell::new(Vec::new());
         let values = ValueMap::new();
-        let context = EvalContext::new(&values, &[])
+        let context = EvalContext::new(&values, &self.unit.functions)
             .with_runtime_diagnostics(&sink)
             .with_undef_cause_sink(&causes);
-        let reader = Reader::new(&self.unit.references, &self.determined, &self.answers);
+        let answers = Answers {
+            reads: &self.answers,
+            made: &self.made,
+            classes: &self.classes,
+        };
+        let reader = Reader::new(&self.unit.references, &self.determined, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
+        if asked.made_in_set_iteration {
+            let refused = Next::Failed(InstanceFailure::MadeInSetIteration);
+            return self.ended.insert(refused).clone();
+        }
         if let Some(unbuilt) = asked.unbuilt {
             return Next::Unsupplied(unbuilt);
         }
@@ -127,21 +183,27 @@ impl<'u> Rounds<'u> {
                 let undefined = value
                     .is_undef()
                     .then(|| self.undefined(!causes.into_inner().is_empty()));
-                Next::Finished(UnitEnd {
+                let made_with = self.made_with(&value, &asked.answered_makes);
+                Next::Finished(Box::new(UnitEnd {
                     value,
                     diagnostics: sink.into_inner(),
                     undefined,
                     read: self.read.clone(),
-                })
+                    made_with,
+                }))
             }
             Evaluated::Pending => {
                 assert!(
-                    !asked.missing.is_empty(),
-                    "a round of the unit {:?} is pending with no read missing",
+                    !asked.missing.is_empty() || !asked.makes.is_empty(),
+                    "a round of the unit {:?} is pending with no read or make missing",
                     self.unit.content
                 );
                 self.need = needed(asked.missing);
-                Next::Need(self.need.iter().map(|needed| needed.at.clone()).collect())
+                self.makes = asked.makes;
+                Next::Need(Need {
+                    reads: self.need.iter().map(|needed| needed.at.clone()).collect(),
+                    makes: self.makes.clone(),
+                })
             }
         }
     }
@@ -156,16 +218,38 @@ impl<'u> Rounds<'u> {
         if operation_failed {
             return Undefined::operation();
         }
-        Undefined::read(self.undefined_reads.clone()).unwrap_or_else(Undefined::operation)
+        if let Some(read) = Undefined::read(self.undefined_reads.clone()) {
+            return read;
+        }
+        Class::of_all(self.made_reads.iter().map(|(_, class)| *class))
+            .map_or_else(Undefined::operation, Undefined::argument)
     }
 
-    /// Takes the answers to the last need, in need order. The first answer
-    /// that is no value ends the rounds.
-    pub(crate) fn answer(&mut self, answers: Vec<Answered>) {
+    /// The class `value` keeps where it is exactly a value one of the
+    /// makes at `chains` answered, of the arguments each such make had that
+    /// had no value, taken together; none where it is no such value, or
+    /// where every argument of each had a value.
+    fn made_with(&self, value: &Value, chains: &[Vec<u64>]) -> Option<Class> {
+        let equal = chains
+            .iter()
+            .filter(|chain| self.made.get(*chain) == Some(value));
+        Class::of_all(equal.filter_map(|chain| self.made_with.get(chain).copied()))
+    }
+
+    /// Takes the answers to the last need, its reads' then its made
+    /// instances' values, each in need order. The first answer that is no
+    /// value ends the rounds, so a failed read before any failed made
+    /// instance; a made instance's at the ref its value is read at.
+    pub(crate) fn answer(&mut self, answers: Vec<Answered>, made: Vec<Answered>) {
         assert_eq!(
             answers.len(),
             self.need.len(),
             "a need is answered read for read"
+        );
+        assert_eq!(
+            made.len(),
+            self.makes.len(),
+            "a need is answered make for make"
         );
         for (needed, answered) in std::mem::take(&mut self.need).into_iter().zip(answers) {
             if !self.read.contains(&needed.at) {
@@ -180,6 +264,11 @@ impl<'u> Rounds<'u> {
                 let reading = if presence_read {
                     presence(&answered).ok_or(NoValue::Blocked)
                 } else {
+                    if let Answered::Value(_, Some(class)) = answered
+                        && !self.made_reads.iter().any(|(at, _)| *at == needed.at)
+                    {
+                        self.made_reads.push((needed.at.clone(), class));
+                    }
                     value_read(&answered)
                 };
                 let (value, undefined) = match reading {
@@ -193,12 +282,29 @@ impl<'u> Rounds<'u> {
                         continue;
                     }
                 };
-                if let Some(class) = undefined
-                    && !self.undefined_reads.iter().any(|(at, _)| *at == needed.at)
-                {
-                    self.undefined_reads.push((needed.at.clone(), class));
+                if let Some(class) = undefined {
+                    self.classes.insert(reference.clone(), class);
+                    if !self.undefined_reads.iter().any(|(at, _)| *at == needed.at) {
+                        self.undefined_reads.push((needed.at.clone(), class));
+                    }
                 }
                 self.answers.insert(reference, value);
+            }
+        }
+        for (make, answered) in std::mem::take(&mut self.makes).into_iter().zip(made) {
+            match answered {
+                Answered::Value(value, _) => {
+                    if let Some(class) = make.made_with() {
+                        self.made_with.insert(make.chain.clone(), class);
+                    }
+                    self.made.insert(make.chain, value);
+                }
+                Answered::Failed | Answered::Absent => {
+                    self.ended.get_or_insert(Next::Blocked(make.value_at()));
+                }
+                other => {
+                    panic!("a made instance's value is a value or blocks its maker, not {other:?}")
+                }
             }
         }
     }
@@ -216,8 +322,10 @@ enum NoValue {
 /// it is undefined where it is.
 fn value_read(answered: &Answered) -> Result<(Value, Option<Class>), NoValue> {
     match answered {
-        Answered::Value(Value::Undef) | Answered::Absent => Ok((Value::Undef, Some(Class::Other))),
-        Answered::Value(value) => Ok((value.clone(), None)),
+        Answered::Value(Value::Undef, _) | Answered::Absent => {
+            Ok((Value::Undef, Some(Class::Other)))
+        }
+        Answered::Value(value, _) => Ok((value.clone(), None)),
         Answered::Undefined(undefined) => Ok((Value::Undef, Some(undefined.class()))),
         Answered::PresenceUndetermined(class) => Ok((Value::Undef, Some(*class))),
         Answered::Failed => Err(NoValue::Blocked),
@@ -248,11 +356,15 @@ mod tests {
     use reify_ir::Value;
 
     use super::{Next, Rounds};
+    use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, WRITER};
-    use crate::failure::Unbuilt;
+    use crate::failure::{InstanceFailure, Unbuilt};
     use crate::step_map;
-    use crate::test_support::{argument_unit, compiled, forall_unit, member_step, member_unit};
+    use crate::structure_value::StructureValue;
+    use crate::test_support::{
+        argument_unit, compiled, forall_unit, in_entry, member_step, member_unit,
+    };
 
     /// The core ref of a read rooted at `binding`, through members `steps`.
     fn through(binding: &str, steps: &[&str]) -> Ref {
@@ -271,16 +383,23 @@ mod tests {
 
     /// Steps `unit` to its end, answering each need with `answer`, and
     /// gives the end and every need in order.
-    fn driven(unit: &Unit, mut answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
-        let mut rounds = Rounds::new(unit);
+    fn driven(unit: &Unit, answer: impl FnMut(&Ref) -> Answered) -> (Next, Vec<Vec<Ref>>) {
+        driven_from(Rounds::new(unit), answer)
+    }
+
+    fn driven_from(
+        mut rounds: Rounds<'_>,
+        mut answer: impl FnMut(&Ref) -> Answered,
+    ) -> (Next, Vec<Vec<Ref>>) {
         let mut needs = Vec::new();
         loop {
             match rounds.next() {
                 Next::Need(need) => {
-                    assert!(!need.is_empty(), "a need asks for something");
-                    let answers = need.iter().map(&mut answer).collect();
-                    needs.push(need);
-                    rounds.answer(answers);
+                    assert!(need.makes.is_empty(), "these units make nothing");
+                    assert!(!need.reads.is_empty(), "a need asks for something");
+                    let answers = need.reads.iter().map(&mut answer).collect();
+                    needs.push(need.reads);
+                    rounds.answer(answers, Vec::new());
                 }
                 end => return (end, needs),
             }
@@ -305,11 +424,87 @@ mod tests {
     const P: &str = "structure def P { param use : Bool = true  param other : Bool = false  \
                      pub let v = use or other }\n";
 
+    /// Q-I11 (esc-11203-2): no walk path exposes an index into a set, so an
+    /// instance made in an iteration over a set is refused, before anything
+    /// is made or declared.
+    #[test]
+    fn a_make_in_an_iteration_over_a_set_ends_the_rounds_refused() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm) == Plate(t: 1mm) }\n",
+        );
+        let (end, needs) = driven(member_unit(&definitions, "S", "m"), |at| {
+            panic!("nothing is asked of the core, not {at:?}")
+        });
+        assert!(needs.is_empty(), "no make is answered: {needs:?}");
+        assert!(
+            matches!(end, Next::Failed(InstanceFailure::MadeInSetIteration)),
+            "the rounds end made-in-set-iteration, not {end:?}"
+        );
+    }
+
+    /// A constructor reached through an evaluation no call site numbers (a
+    /// field's lambda, applied by `sample`) would make an instance with no
+    /// name (contract 7.1), so the rounds end unsupplied naming it, before
+    /// anything is made.
+    #[test]
+    fn a_make_through_an_unnumbered_application_ends_the_rounds_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def A { let s = \
+             sample(fn_field(|p : Real| Plate(t: p * 1mm) == Plate(t: 2mm)), 2.0) }\n",
+        );
+        let (end, needs) = driven(member_unit(&definitions, "A", "s"), |_| Answered::Absent);
+        let made = step_map::made(&[]).space();
+        assert!(
+            needs
+                .iter()
+                .flatten()
+                .all(|at| at.steps().iter().all(|step| step.space() != made)),
+            "no make is asked of the core: {needs:?}"
+        );
+        assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
+    }
+
+    /// A lambda made by one cell and applied by another calls a function
+    /// only the first cell's unit reaches: the rounds end unsupplied naming
+    /// it, not a defined list of undefined elements.
+    #[test]
+    fn a_lambda_calling_a_function_its_applying_unit_does_not_reach_ends_unsupplied() {
+        let definitions = compiled(
+            "fn helper(i : Int) -> Length { i * 1mm }\n\
+             structure def A { let f = |i : Int| helper(i)  let ps = generate(2, f) }\n",
+        );
+        let lambda = match Rounds::new(member_unit(&definitions, "A", "f")).next() {
+            Next::Finished(result) => result.value,
+            other => panic!("`f` has no reads and finishes at once, not {other:?}"),
+        };
+        let (end, _) = driven(member_unit(&definitions, "A", "ps"), |_| {
+            Answered::Value(lambda.clone(), None)
+        });
+        assert_eq!(unsupplied(end), Unbuilt::UnreachedFunction);
+    }
+
+    /// A call relying on a parameter default of `undef` names a function
+    /// the unit reaches, but its filled-in literal is typed `Error`, which no
+    /// overload takes: the rounds end unsupplied naming that, not an
+    /// unreached function.
+    #[test]
+    fn a_call_no_overload_of_a_reached_function_takes_ends_unsupplied() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn mk(t : Length = undef) -> Plate { Plate(t: t) }\n\
+             structure def A { let e = mk() }\n",
+        );
+        let (end, _) = driven(member_unit(&definitions, "A", "e"), |_| Answered::Absent);
+        assert_eq!(unsupplied(end), Unbuilt::NoMatchingOverload);
+    }
+
     #[test]
     fn both_operands_of_or_are_needed_in_one_batch() {
         let definitions = compiled(P);
         let (end, needs) = driven(member_unit(&definitions, "P", "v"), |_| {
-            Answered::Value(Value::Bool(true))
+            Answered::Value(Value::Bool(true), None)
         });
         assert_eq!(needs, [vec![own(&["use"]), own(&["other"])]]);
         assert_eq!(finished(end), Value::Bool(true));
@@ -326,7 +521,7 @@ mod tests {
     fn a_decided_and_still_needs_its_right_operand_through_the_writer() {
         let definitions = compiled(RING);
         let (end, needs) = driven(argument_unit(&definitions, "S", "a", "inp"), |_| {
-            Answered::Value(Value::Bool(true))
+            Answered::Value(Value::Bool(true), None)
         });
         assert_eq!(needs, [vec![writer(&["b", "out"])]]);
         assert_eq!(finished(end), Value::Bool(false));
@@ -339,7 +534,7 @@ mod tests {
              pub let v = forall i in [0, 1]: if i == 0 then false else other }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "Q", "v"), |_| {
-            Answered::Value(Value::Bool(true))
+            Answered::Value(Value::Bool(true), None)
         });
         assert_eq!(needs, [vec![own(&["other"])]]);
         assert_eq!(finished(end), Value::Bool(false));
@@ -353,7 +548,7 @@ mod tests {
              let r = if flag then self.s.x else 0mm }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "T", "r"), |_| {
-            Answered::Value(Value::Bool(false))
+            Answered::Value(Value::Bool(false), None)
         });
         assert_eq!(needs, [vec![own(&["flag"])]]);
         assert_eq!(finished(end), length(0.0));
@@ -368,11 +563,11 @@ mod tests {
 
     #[test]
     fn determined_needs_its_cell_and_reads_whether_it_is_defined() {
-        let (end, needs) = determined_of(Answered::Value(Value::Undef));
+        let (end, needs) = determined_of(Answered::Value(Value::Undef, None));
         assert_eq!(needs, [vec![own(&["a", "out"])]]);
         assert_eq!(finished(end), Value::Int(2));
 
-        let (end, _) = determined_of(Answered::Value(Value::Bool(false)));
+        let (end, _) = determined_of(Answered::Value(Value::Bool(false), None));
         assert_eq!(finished(end), Value::Int(1));
 
         let (end, _) = determined_of(Answered::Absent);
@@ -398,6 +593,26 @@ mod tests {
         match end {
             Next::Blocked(at) => assert_eq!(at, own(&["b"])),
             other => panic!("two failures block, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_read_blocks_before_a_failed_make_of_the_same_need() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def A { param w : Length = 2mm  \
+             let d = [Plate(t: 1mm), Plate(t: w)] }\n",
+        );
+        let mut rounds = Rounds::new(member_unit(&definitions, "A", "d"));
+        let Next::Need(need) = rounds.next() else {
+            panic!("the first round needs a read and a make");
+        };
+        assert_eq!(need.reads, [own(&["w"])]);
+        assert_eq!(need.makes.len(), 1, "the literal-argument call makes");
+        rounds.answer(vec![Answered::Failed], vec![Answered::Failed]);
+        match rounds.next() {
+            Next::Blocked(at) => assert_eq!(at, own(&["w"])),
+            other => panic!("the failed read blocks, not {other:?}"),
         }
     }
 
@@ -464,7 +679,7 @@ mod tests {
         let definitions = compiled(READS);
         let children = Value::List(vec![Value::Bool(true); 3]);
         let (end, needs) = driven(member_unit(&definitions, "R", "n"), |_| {
-            Answered::Value(children.clone())
+            Answered::Value(children.clone(), None)
         });
         assert_eq!(
             needs,
@@ -524,7 +739,7 @@ mod tests {
     fn an_unbuilt_read_in_an_untaken_arm_is_never_asked() {
         let definitions = compiled(READS);
         let (end, needs) = driven(member_unit(&definitions, "R", "untaken"), |_| {
-            Answered::Value(Value::Bool(false))
+            Answered::Value(Value::Bool(false), None)
         });
         assert_eq!(needs, [vec![own(&["flag"])]]);
         assert_eq!(finished(end), Value::Bool(false));
@@ -540,12 +755,111 @@ mod tests {
     #[test]
     fn a_form_not_built_ends_the_rounds_before_any_read() {
         let definitions = compiled(
-            "structure def Plate { param t : Length = 1mm }\n\
-             structure def A { param t : Length = 1mm  let c = if t > 0mm then Plate() else Plate() }\n",
+            "structure def A { param t : Length = 1mm  \
+             let c = if t > 0mm then constrained(t) else false }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "c"), |_| Answered::Absent);
         assert!(needs.is_empty(), "nothing is read: {needs:?}");
-        assert_eq!(unsupplied(end), Unbuilt::MakingAnInstance);
+        assert_eq!(unsupplied(end), Unbuilt::StateTest);
+    }
+
+    /// D10(h) as ruled: an undefined parameter read back out of a value is
+    /// partial when the reading's cell made that value, and other when the
+    /// value flowed through another cell. A read of a cell carries, beside a
+    /// value the cell made, the class of the undefined parameters it was
+    /// made with. `d.t` itself is opening a value (#10652), so the field is
+    /// read here in a function the unit calls. The census refuses every
+    /// member read in a function body until #10652 opens a value, so the
+    /// reader's half of the ruling, built here, is driven with the census's
+    /// refusal checked and then lifted.
+    #[test]
+    fn a_value_read_beside_the_class_it_was_made_with_gives_that_class() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn thick(p : Plate) -> Length { p.t }\n\
+             structure def A { param d : Plate  let r = thick(d) <= 8mm }\n",
+        );
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, Value::Undef)
+            .into_value();
+        let class_of = |made_with: Option<Class>| {
+            let unit = member_unit(&definitions, "A", "r");
+            let mut rounds = Rounds::new(unit);
+            assert!(matches!(
+                rounds.ended.take(),
+                Some(Next::Unsupplied(Unbuilt::OpeningAValue))
+            ));
+            let (end, needs) = driven_from(rounds, |_| Answered::Value(plate.clone(), made_with));
+            assert_eq!(needs, [vec![own(&["d"])]]);
+            match end {
+                Next::Finished(end) if end.value == Value::Undef => end
+                    .undefined
+                    .expect("an undefined end has its cause")
+                    .class(),
+                other => panic!("the unit finishes undefined, not {other:?}"),
+            }
+        };
+        assert_eq!(class_of(Some(Class::Partial)), Class::Partial);
+        assert_eq!(class_of(Some(Class::Other)), Class::Other);
+        assert_eq!(class_of(None), Class::Other);
+    }
+
+    /// Steps `unit` to its end, answering each read with `answer` and each
+    /// make with `made`, and gives the class its end keeps beside its value.
+    fn made_with_of(unit: &Unit, answer: impl Fn(&Ref) -> Answered, made: &Value) -> Option<Class> {
+        let mut rounds = Rounds::new(unit);
+        for _ in 0..10 {
+            match rounds.next() {
+                Next::Need(need) => {
+                    let reads = need.reads.iter().map(&answer).collect();
+                    let values = need
+                        .makes
+                        .iter()
+                        .map(|_| Answered::Value(made.clone(), None))
+                        .collect();
+                    rounds.answer(reads, values);
+                }
+                Next::Finished(end) => return end.made_with,
+                other => panic!("the rounds finish, not {other:?}"),
+            }
+        }
+        panic!("the rounds end")
+    }
+
+    /// A value that is exactly one the last round made, inline or returned
+    /// through a function, keeps the class of the arguments it was made
+    /// with that had no value; a value read from another cell, one made
+    /// with every argument defined, and one that only holds a made value
+    /// keep none.
+    #[test]
+    fn a_value_the_unit_made_keeps_the_class_of_its_undefined_arguments() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn mk(t : Length) -> Plate { Plate(t: t) }\n\
+             structure def A { param u : Length  param w : Length = 1mm  \
+             let d = Plate(t: u)  let f = mk(u)  let g = Plate(t: w)  \
+             let h = [Plate(t: u)]  let e = d }\n",
+        );
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, Value::Undef)
+            .into_value();
+        let answer = |at: &Ref| {
+            if *at == own(&["u"]) {
+                Answered::Undefined(Undefined::no_value_given(true))
+            } else if *at == own(&["w"]) {
+                Answered::Value(length(1.0), None)
+            } else {
+                Answered::Value(plate.clone(), Some(Class::Partial))
+            }
+        };
+        let of = |member| made_with_of(member_unit(&definitions, "A", member), answer, &plate);
+        assert_eq!(of("d"), Some(Class::Partial));
+        assert_eq!(of("f"), Some(Class::Partial));
+        assert_eq!(of("g"), None);
+        assert_eq!(of("h"), None);
+        assert_eq!(of("e"), None);
     }
 
     #[test]
@@ -554,7 +868,7 @@ mod tests {
             "structure def A { param x = 1.0  let pair = [dir(0, 0, 0), dir(x, 0, 0)] }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "pair"), |_| {
-            Answered::Value(Value::Real(1.0))
+            Answered::Value(Value::Real(1.0), None)
         });
         assert_eq!(needs, [vec![own(&["x"])]]);
         let Next::Finished(result) = end else {

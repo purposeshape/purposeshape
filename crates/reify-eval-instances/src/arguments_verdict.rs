@@ -132,10 +132,10 @@ impl Judged {
                 self.undetermined.push((at.clone(), undefined.class()))
             }
             Answered::PresenceUndetermined(class) => self.undetermined.push((at.clone(), class)),
-            Answered::Absent | Answered::Value(Value::Undef) => {
+            Answered::Absent | Answered::Value(Value::Undef, _) => {
                 self.undetermined.push((at.clone(), Class::Other));
             }
-            Answered::Value(_) => {}
+            Answered::Value(..) => {}
         }
         Ok(())
     }

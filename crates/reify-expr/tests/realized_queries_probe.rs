@@ -12,8 +12,8 @@ use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind as ManifoldKind;
 use reify_core::{Diagnostic, DiagnosticCode, SourceSpan, Type, ValueCellId};
 use reify_expr::{
-    CellRead, EvalContext, Evaluated, PendingReader, RealizedAnswer, RealizedQueries, eval_expr,
-    eval_expr_or_pending,
+    CellRead, EvalContext, Evaluated, MakeRequest, PendingReader, RealizedAnswer, RealizedQueries,
+    UncalledFunction, eval_expr, eval_expr_or_pending,
 };
 use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
@@ -477,6 +477,14 @@ impl PendingReader for RoundStore {
             Some((_, value)) => CellRead::Here(value.clone()),
             None => CellRead::NotHereYet,
         }
+    }
+
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        panic!("no expression of this file constructs an instance: {request:?}")
+    }
+
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        panic!("no expression of this file calls a function: {function} ({why:?})")
     }
 }
 
