@@ -6,35 +6,52 @@ use reify_ir::{StructureInstanceData, Value};
 
 use crate::compute_targets::stdlib_inputs::{DecodeStdlibInput, ElasticOptions, ExecutionParams};
 
-/// Per options structure, the fields that change how a solve runs but not what
-/// it computes. Every other field is hashed, so a new field re-keys the cache
-/// with no edit here. `deterministic` is deliberately absent: PRD
-/// `docs/prds/v0_6/elastic-static-solver-performance.md` C9 / Q-H.
-const EXECUTION_PROFILE_FIELDS: &[(&str, &[&str])] = &[(
-    <ElasticOptions as DecodeStdlibInput>::STRUCTURE,
-    &[ExecutionParams::THREADS_FIELD],
-)];
+/// An options structure whose execution-profile fields leave the cache key.
+struct ExecutionProfile {
+    structure: &'static str,
+    /// Fields that change how a solve runs but not what it computes.
+    fields: &'static [&'static str],
+    /// Whether the dispatch's decoder accepts the instance. Only an accepted
+    /// instance drops `fields`: a refused one keys on every field, so it always
+    /// misses into the refusal a cold dispatch makes rather than sharing an
+    /// entry a valid instance wrote.
+    decodes: fn(&StructureInstanceData) -> bool,
+}
 
-/// `arg` as an options structure with a table row, paired with that row's
-/// ignored fields.
-fn options_structure(arg: &Value) -> Option<(&StructureInstanceData, &'static [&'static str])> {
+/// Every other field is hashed, so a new field re-keys the cache with no edit
+/// here. `deterministic` is deliberately absent: PRD
+/// `docs/prds/v0_6/elastic-static-solver-performance.md` C9 / Q-H.
+const EXECUTION_PROFILES: &[ExecutionProfile] = &[ExecutionProfile {
+    structure: <ElasticOptions as DecodeStdlibInput>::STRUCTURE,
+    fields: &[ExecutionParams::THREADS_FIELD],
+    decodes: |data| ElasticOptions::decode_fields(data).is_ok(),
+}];
+
+/// `arg` as an options structure with a table row, paired with that row.
+fn options_structure(arg: &Value) -> Option<(&StructureInstanceData, &'static ExecutionProfile)> {
     let Value::StructureInstance(data) = arg else {
         return None;
     };
-    EXECUTION_PROFILE_FIELDS
+    EXECUTION_PROFILES
         .iter()
-        .find(|(structure, _)| *structure == data.type_name)
-        .map(|(_, fields)| (&**data, *fields))
+        .find(|profile| profile.structure == data.type_name)
+        .map(|profile| (&**data, profile))
 }
 
 /// The content hash `arg` contributes to a persistent cache key: an options
 /// structure's hash without its execution-profile fields, any other value's
-/// own content hash.
+/// own content hash. An options structure its decoder refuses keeps every
+/// field.
 pub(crate) fn cacheable_arg_hash(arg: &Value) -> ContentHash {
-    let Some((data, ignored)) = options_structure(arg) else {
+    let Some((data, profile)) = options_structure(arg) else {
         return arg.content_hash();
     };
     let mut reduced = data.clone();
+    let ignored: &[&str] = if (profile.decodes)(data) {
+        profile.fields
+    } else {
+        &[]
+    };
     for field in ignored {
         reduced.fields.remove(&(*field).to_string());
     }
@@ -43,7 +60,8 @@ pub(crate) fn cacheable_arg_hash(arg: &Value) -> ContentHash {
 }
 
 /// The `ComputeNodeData::options_hash` of a call with these evaluated args:
-/// [`NO_OPTIONS`](crate::NO_OPTIONS) when no arg is an options structure.
+/// [`NO_OPTIONS`](crate::NO_OPTIONS) when no arg is a structure listed in
+/// `EXECUTION_PROFILES`.
 /// Only top-level args are read, since every persistable target takes its
 /// options as a direct arg.
 pub(crate) fn options_hash(arg_values: &[Value]) -> ContentHash {
@@ -107,6 +125,21 @@ mod tests {
         );
     }
 
+    /// A refused `threads` keys apart from the valid default, so a warm entry
+    /// never answers a request the decoder refuses.
+    #[test]
+    fn a_refused_thread_count_does_not_hash_like_the_default() {
+        let refused = with_fields(default_options(), &[("threads", some(Value::Int(0)))]);
+        assert_ne!(
+            cacheable_arg_hash(&refused),
+            cacheable_arg_hash(&default_options())
+        );
+        assert_ne!(
+            options_hash(&[Value::length(1.0), refused]),
+            options_hash(&[Value::length(1.0), default_options()])
+        );
+    }
+
     /// A field the producer has never named still re-keys the hash, so a new
     /// result-affecting field (here `linear_solver`, #8374) needs no edit here.
     #[test]
@@ -138,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn args_without_options_hash_to_no_options() {
+    fn args_without_an_execution_profile_hash_to_no_options() {
         assert_eq!(options_hash(&[]), NO_OPTIONS);
         assert_eq!(
             options_hash(&[

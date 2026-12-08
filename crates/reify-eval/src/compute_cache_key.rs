@@ -62,7 +62,7 @@ use reify_ir::Value;
 /// the same producer.
 ///
 /// The fields each options structure drops are listed once, in
-/// `compute_options_hash::EXECUTION_PROFILE_FIELDS`. `ElasticOptions.deterministic`
+/// `compute_options_hash::EXECUTION_PROFILES`. `ElasticOptions.deterministic`
 /// is not among them: a deterministic request must never be served a result
 /// computed without it (PRD `docs/prds/v0_6/elastic-static-solver-performance.md`
 /// C9 / Q-H, ruled 2026-10-08).
@@ -209,7 +209,7 @@ pub fn compute_cache_key(node: &ComputeNodeData, ctx: &EvaluationGraph) -> Conte
 /// hashed through `compute_options_hash::cacheable_arg_hash`, so the
 /// execution-profile fields are excluded here too and a change to one still
 /// hits.
-pub fn persistent_cache_key(
+pub(crate) fn persistent_cache_key(
     node: &ComputeNodeData,
     graph: &EvaluationGraph,
     arg_values: &[Value],

@@ -37,7 +37,7 @@
 //! persistent FEA cache with [`crate::compute_cache_key::persistent_cache_key`]
 //! over the node and its evaluated args. `ElasticOptions` enters that key
 //! through `compute_options_hash`, which drops only the fields its
-//! `EXECUTION_PROFILE_FIELDS` table lists; every other field re-keys a solve.
+//! `EXECUTION_PROFILES` table lists; every other field re-keys a solve.
 //! `deterministic` is deliberately not in that table, so a
 //! `deterministic: true` request is never served an entry that a
 //! non-deterministic solve wrote.

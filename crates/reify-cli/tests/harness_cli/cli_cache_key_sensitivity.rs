@@ -120,8 +120,8 @@ fn assert_each_variant_misses_every_warm_entry(
         );
         eval(&design, cache.path(), sandbox.path());
         assert_eq!(
-            cache_entries(cache.path()) - before,
-            entries_per_solve,
+            cache_entries(cache.path()),
+            before + entries_per_solve,
             "variant {} of {example} must miss and persist a new entry for each of \
              {persisted_targets:?}; fewer means it was served an entry persisted for \
              other inputs",

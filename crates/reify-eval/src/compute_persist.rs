@@ -726,6 +726,133 @@ mod tests {
         );
     }
 
+    /// An entry already on disk under the `ContentHash(0)` placeholder, as a
+    /// pre-#7052 binary's shared redispatch key left one, is never served.
+    #[test]
+    fn a_zero_key_entry_already_on_disk_is_never_served() {
+        use crate::persistent_cache::write_entry;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let zero = ContentHash(0);
+        let seeded_vm = 42.0_f64;
+        write_entry::<WithDiagnostics<ElasticResult>>(
+            tmp.path(),
+            ENGINE_VERSION_HASH,
+            &format!("{zero}"),
+            &WithDiagnostics {
+                diagnostics: Vec::new(),
+                structured_detail: Vec::new(),
+                value: minimal_elastic_result(seeded_vm),
+            },
+        )
+        .expect("test seed write_entry must succeed");
+
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+
+        let solved = dispatch_elastic_static_max_von_mises(
+            &mut engine,
+            "zero_seeded",
+            0,
+            &cantilever_inputs(),
+            zero,
+        );
+        assert_eq!(engine.persistent_hit_count(), 0);
+        assert_ne!(
+            solved, seeded_vm,
+            "the seeded zero-key entry must not be served"
+        );
+    }
+
+    /// `threads: some(0)` is refused by the decoder, so a cache warmed by the
+    /// valid default options must not answer it: it misses and is refused,
+    /// exactly as on a cold cache.
+    #[test]
+    fn a_refused_thread_count_misses_a_warm_entry_and_is_refused() {
+        use reify_test_support::stdlib_defaults::with_fields;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = Engine::new(
+            crate::SolverPosture::SolverFree,
+            Box::new(MockConstraintChecker::new()),
+            None,
+        );
+        engine.set_persistent_cache_dir(Some(tmp.path().to_path_buf()));
+        crate::compute_targets::register_compute_fns(&mut engine);
+
+        let node = crate::graph::ComputeNodeData {
+            computation_id: ComputeNodeId::new("T", 0),
+            target: "solver::elastic_static".to_string(),
+            value_inputs: vec![],
+            realization_inputs: vec![],
+            options_hash: crate::NO_OPTIONS,
+            cache_key: ContentHash(0),
+            cached_result: None,
+            result_content_hash: None,
+            opaque_state: None,
+            running: None,
+            output_value_cells: vec![],
+        };
+        let graph = crate::graph::EvaluationGraph::default();
+        let key_of = |inputs: &[Value]| {
+            crate::compute_cache_key::persistent_cache_key(&node, &graph, inputs)
+        };
+
+        let valid = cantilever_inputs();
+        dispatch_elastic_static_max_von_mises(&mut engine, "warm", 0, &valid, key_of(&valid));
+
+        let mut refused = cantilever_inputs();
+        refused[6] = with_fields(
+            make_options_tet(),
+            &[("threads", Value::Option(Some(Box::new(Value::Int(0)))))],
+        );
+        let cell = ValueCellId::new("T", "refused");
+        engine.cache_store_mut().put(
+            NodeId::Value(cell.clone()),
+            NodeCache::new(
+                CachedResult::Value(Value::Undef, DeterminacyState::Determined),
+                Freshness::Final,
+                DependencyTrace::default(),
+                VersionId(1),
+            ),
+        );
+        let outcome = engine.run_compute_dispatch(
+            &ComputeNodeId::new("T", 1),
+            std::slice::from_ref(&cell),
+            "solver::elastic_static",
+            &refused,
+            &[],
+            &Value::Undef,
+            &CancellationHandle::new(),
+            VersionId(2),
+            key_of(&refused),
+        );
+        assert_eq!(
+            engine.persistent_hit_count(),
+            0,
+            "a refused thread count must not be served the warm default entry"
+        );
+        let refusal = match outcome {
+            Err(error) => format!("{error:?}"),
+            Ok((value, diagnostics, _)) => {
+                assert!(
+                    !matches!(value, Value::StructureInstance(_)),
+                    "a refused thread count must not produce a result: {value:?}"
+                );
+                format!("{diagnostics:?}")
+            }
+        };
+        assert!(
+            refusal.contains("threads"),
+            "the refusal must name the threads field: {refusal}"
+        );
+    }
+
     /// (2) Non-persistable target: a `test::identity_cp5b` dispatch with a
     /// configured cache dir must write NO `.bin` (allowlist gating).
     ///

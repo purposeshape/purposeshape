@@ -129,9 +129,16 @@ fn as_printed_redispatch_persistent_key_is_per_solve() {
     let (second_engine, [light_again, heavy_again]) = build_session(cache.path());
     assert_eq!(light_again, light, "PrintedLight must replay bit for bit");
     assert_eq!(heavy_again, heavy, "PrintedHeavy must replay bit for bit");
+    // A completed miss always writes, so an unchanged entry count proves that
+    // every session-2 dispatch hit, whatever the template order.
+    assert_eq!(
+        count_bin_entries(cache.path()),
+        2,
+        "both unchanged solves must be served from the session-1 entries"
+    );
     assert!(
         second_engine.persistent_hit_count() >= 2,
-        "both unchanged solves must be served from the session-1 entries, got {} hits",
+        "the unchanged solves must hit the session-1 entries, got {} hits",
         second_engine.persistent_hit_count()
     );
 }
