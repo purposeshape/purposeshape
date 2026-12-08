@@ -1080,6 +1080,16 @@ impl Indexes {
             .or_insert_with(|| declared.clone());
     }
 
+    /// The snapshots with an index that `live` says are not live: those
+    /// whose indexes `prune` with `live` would drop.
+    pub fn not_live(&self, live: impl Fn(SnapshotId) -> bool) -> BTreeSet<SnapshotId> {
+        self.by_state
+            .keys()
+            .map(|state| state.snapshot)
+            .filter(|snapshot| !live(*snapshot))
+            .collect()
+    }
+
     /// Drops the index of each state on a snapshot `live` says is not live,
     /// returning those snapshots.
     pub fn prune(&mut self, live: impl Fn(SnapshotId) -> bool) -> BTreeSet<SnapshotId> {
