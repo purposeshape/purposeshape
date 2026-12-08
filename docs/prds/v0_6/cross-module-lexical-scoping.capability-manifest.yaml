@@ -1,0 +1,804 @@
+# Capability manifest sidecar for docs/prds/v0_6/cross-module-lexical-scoping.md.
+# The .md twin carries the prose; task_id values are stamped by commit_planning.
+prd: docs/prds/v0_6/cross-module-lexical-scoping.md
+schema_version: 1
+signal_leaves:
+- ξ
+- ρ
+tasks:
+- label: α
+  task_id: 11483
+  title: 'lexical-scoping α: cell harness and known-failures baseline'
+  note: 'Phase 0 ledger. Cells are cited by id plus the harness member, not by fixture path: a cell is
+    a directory of modules, so the cells live under crates/reify-cli/tests/fixtures/ beside the harness
+    that runs them (PRD §7, a recorded deviation from the tests/prd-gate/fixtures/ standard).'
+  capabilities:
+  - name: harness-member-file
+    binding: 'built here: the harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`,
+      one member of the existing harness_cli binary, running all 85 cells through the reify binary. Measured
+      at main 56c7018748: `git cat-file -e main:crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+      -> absent.'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs
+  - name: harness-member-registered
+    binding: 'built here, in crates/reify-cli/tests/harness_cli.rs: a `#[path]` plus `mod cli_lexical_scoping_cells;`
+      line in the existing harness root (no new test binary). The harness root exists on main and registers
+      every member this way. Measured at main 56c7018748: `git grep -nE -e ''mod cli_lexical_scoping_cells''
+      main -- crates/reify-cli/tests/harness_cli.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: mod cli_lexical_scoping_cells
+      expect: present
+      paths:
+      - crates/reify-cli/tests/harness_cli.rs
+  - name: baseline-file
+    binding: 'built here: `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, one row
+      per failing cell, each citing a live owning task (INV-SF-5); A-10 and A-12 start in it, owned by
+      λ. Measured at main 56c7018748: `git cat-file -e main:crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`
+      -> absent.'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml
+  - name: baseline-only-shrinks
+    binding: 'built here: a baselined cell that meets its expectation fails the member, naming the row
+      to delete; no wall-clock assertion; no cell''s wrong output pinned as text.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Behavioural property of the member; verified by the member's own self-test (flip one baselined
+        cell's expectation and see the named-row failure).
+- label: β
+  task_id: 11484
+  title: 'lexical-scoping β: the call node carries the callee; both engines look it up exactly'
+  note: Contract C-I1..C-I9 for functions. Held-file edits per PRD §5 need metadata.old_core_release.
+  capabilities:
+  - name: def-ref-identity
+    binding: 'built here, in crates/reify-core/src/identity.rs: `pub struct DefRef { module: ModulePath,
+      name: String }` in reify-core''s identity.rs (C-I1). The file exists on main. Measured at main 56c7018748:
+      `git grep -nE -e ''pub struct DefRef([^A-Za-z0-9_]|$)'' main -- crates/reify-core/src` -> rc=1,
+      0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub struct DefRef([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-core/src
+  - name: entity-path-retired
+    binding: '`grep:crates/reify-core/src/identity.rs` today defines the unused `EntityPath`, which DefRef
+      replaces (C-I1). Bound to the struct definition, so prose naming the retired type does not keep
+      the check red. Measured at main 56c7018748: `git grep -nE -e ''pub struct EntityPath'' main -- crates/reify-core/src`
+      -> rc=0, 1 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub struct EntityPath
+      expect: absent
+      paths:
+      - crates/reify-core/src
+  - name: fn-ref-type
+    binding: 'built here: `pub struct FnRef { def: DefRef, params: Vec<Type> }` in new crates/reify-ir/src/fn_ref.rs
+      (C-I7). Measured at main 56c7018748: `git grep -nE -e ''pub struct FnRef([^A-Za-z0-9_]|$)'' main
+      -- crates/reify-ir/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub struct FnRef([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-ir/src
+  - name: call-node-callee-field
+    binding: 'built here, in crates/reify-ir/src/expr.rs: `UserFunctionCall { callee: FnRef, args }` replaces
+      `function_name: String` (C-I7). Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*callee:[[:space:]]*([a-z_]+::)*FnRef''
+      main -- crates/reify-ir/src/expr.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*callee:[[:space:]]*([a-z_]+::)*FnRef
+      expect: present
+      paths:
+      - crates/reify-ir/src/expr.rs
+  - name: program-modules-table
+    binding: 'built here, in crates/reify-compiler/src/program.rs: `CompiledProgram` gains `modules`,
+      every module compiled for the program keyed by path (C-I9). Scoped to program.rs because module_dag.rs
+      already has an unrelated `pub modules:` field. Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*pub
+      modules:'' main -- crates/reify-compiler/src/program.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: '^[[:space:]]*pub modules:'
+      expect: present
+      paths:
+      - crates/reify-compiler/src/program.rs
+  - name: name-only-variant-gone
+    binding: 'built here, in crates/reify-ir/src/expr.rs: `function_name: String,` (the variant field and
+      the constructor parameter) is gone, replaced by the callee FnRef. Moved here at decompose from task
+      #9362''s delivered_checks (generic-instantiation-and-call-binding γ₁), which this task now satisfies.
+      Measured at main 56c7018748: `git grep -cE -e ''function_name: String,'' main -- crates/reify-ir/src/expr.rs`
+      -> 2.'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: 'function_name: String,'
+      expect: absent
+      paths:
+      - crates/reify-ir/src/expr.rs
+  - name: exact-lookup-both-engines
+    binding: 'built here: `reify_expr::find_matching_compiled_function` takes the FnRef and returns the
+      function with that def and parameter types (C-I8); `DefEnv::function_table` appends every other
+      module''s functions (C-I9).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells F-01 to F-11 (F-12 a control that must keep passing) leave the baseline
+        `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, asserted by the α harness
+        member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs` (a baselined cell that
+        passes fails the member). An `expect: absent` grep on those rows is vacuous_absent at main today,
+        because α has not created the baseline file yet, so the polarity lint rejects it; it becomes a
+        sound mechanical check only after α lands (a three-write correction). Accepted gap of the mechanical
+        rows: they prove the types and the field, not the lookup; the cells are the behavioural cover.'
+  - name: upstream-5525
+    binding: '`producer:task-5525 upstream` (resolution-unification λ): lands first on the same conformance
+      sites, def_env.rs, expr.rs and functions.rs (PRD §5); `producer:task-α upstream` (β deletes rows from
+      α''s baseline).'
+    verdict: PASS
+- label: γ
+  task_id: 11339
+  title: 'lexical-scoping γ: enum types carry identity; different enums do not compare (adopts #11339)'
+  note: 'Adopts existing task #11339 (keeps its id; text, files, metadata rewritten; edge on #10376 removed,
+    followup_hold cleared). Test-first per #11339: if a cell is already green, stop and report.'
+  capabilities:
+  - name: type-enum-def-ref
+    binding: 'built here, in crates/reify-core/src/ty.rs: `Type::Enum` carries a DefRef instead of `Enum(String)`
+      (C-I10). Tuple variant only: held files match `Type::Enum(_)` and must compile unchanged. Measured at main 56c7018748: `git grep -nE
+      -e ''^[[:space:]]*Enum[[:space:]]*\(([a-z_]+::)*DefRef\)'' main -- crates/reify-core/src/ty.rs`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*Enum[[:space:]]*\(([a-z_]+::)*DefRef\)
+      expect: present
+      paths:
+      - crates/reify-core/src/ty.rs
+  - name: enum-compare-rejected-and-type-lookup
+    binding: 'built here: `==`/`!=` between two different enum types is a compile Error (C-I13); a type-driven
+      lookup reaches an enum two imports away (C-I11); the shared qualified formatter of C-I6. The diagnostic''s
+      name is decided in γ (PRD §10 Q4), so no grep is bound to it.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells T-01, T-02 and T-11 to T-13 (controls D-17, D-18 keep passing) leave
+        the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, asserted by
+        the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs` (a baselined
+        cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent at
+        main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-beta-zeta
+    binding: '`producer:task-β upstream` (DefRef), `producer:task-ζ upstream` (the provider C-I11 reads) and `producer:task-η
+      upstream` (the scope exposes the provider).'
+    verdict: PASS
+- label: δ
+  task_id: 11485
+  title: 'lexical-scoping δ: structure and trait types carry identity'
+  note: C-I10/C-I11 for StructureRef, TraitObject, Applied, bounds, parents, required subs; C-I12; C-I13
+    for generic enums (adds that cell); removes β's interim receiver lookup.
+  capabilities:
+  - name: structure-ref-def-ref
+    binding: 'built here, in crates/reify-core/src/ty.rs: `Type::StructureRef` carries a DefRef instead
+      of `StructureRef(String)`. Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*StructureRef[[:space:]]*\(([a-z_]+::)*DefRef\)''
+      main -- crates/reify-core/src/ty.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*StructureRef[[:space:]]*\(([a-z_]+::)*DefRef\)
+      expect: present
+      paths:
+      - crates/reify-core/src/ty.rs
+  - name: trait-object-def-ref
+    binding: 'built here, in crates/reify-core/src/ty.rs: `Type::TraitObject` carries a DefRef. Measured
+      at main 56c7018748: `git grep -nE -e ''^[[:space:]]*TraitObject[[:space:]]*\(([a-z_]+::)*DefRef\)''
+      main -- crates/reify-core/src/ty.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*TraitObject[[:space:]]*\(([a-z_]+::)*DefRef\)
+      expect: present
+      paths:
+      - crates/reify-core/src/ty.rs
+  - name: applied-def-ref
+    binding: 'built here, in crates/reify-core/src/ty.rs: `Type::Applied`''s name is a DefRef (today `Applied
+      { name: String, args: Vec<Type> }` on one line). Measured at main 56c7018748: `git grep -nE -e ''Applied[[:space:]]*\{[^}]*DefRef''
+      main -- crates/reify-core/src/ty.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: Applied[[:space:]]*\{[^}]*DefRef
+      expect: present
+      paths:
+      - crates/reify-core/src/ty.rs
+  - name: structure-trait-identity-observable
+    binding: 'built here: bounds, refinements, required subs and the member walk compare by DefRef; instantiated
+      generic copies belong to the generic''s module (C-I12).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells T-03 to T-08 leave the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+        (a baselined cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent
+        at main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-gamma-eta
+    binding: '`producer:task-γ upstream` and `producer:task-η upstream`.'
+    verdict: PASS
+- label: ε
+  task_id: 11486
+  title: 'lexical-scoping ε: a default function''s signature is stored resolved in its trait'
+  note: Contract C-E8.
+  capabilities:
+  - name: default-fn-stores-sig
+    binding: 'built here, in crates/reify-compiler/src/types.rs: `DefaultKind::Fn { fn_def, sig }` replaces
+      today''s tuple variant `Fn(reify_ast::FnDef)`; conformer and dispatch sites read the stored signature.
+      Accepted gap: proves the struct-variant shape, not that every reader uses `sig`; cells D-01..D-04
+      are the cover. Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]+Fn[[:space:]]*\{|DefaultKind::Fn[[:space:]]*\{''
+      main -- crates/reify-compiler/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]+Fn[[:space:]]*\{|DefaultKind::Fn[[:space:]]*\{
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: default-fn-signature-cells
+    binding: 'built here: signature resolved once in the trait''s compile.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells D-01 to D-04 leave the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+        (a baselined cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent
+        at main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+- label: ζ
+  task_id: 11487
+  title: 'lexical-scoping ζ: the module environment, its provider, the Foreign wrapper, and each definition''s
+    module'
+  note: Intermediate (no cell changes state). Owns Foreign<T>; ι, κ, λ wrap their carriers in it.
+  capabilities:
+  - name: module-env-struct
+    binding: 'built here: `pub struct ModuleEnv` in new crates/reify-compiler/src/compile_builder/module_env.rs,
+      built only by `ModuleEnv::of(module, tier)` (C-E1, C-E2). Measured at main 56c7018748: `git grep
+      -nE -e ''pub struct ModuleEnv([^A-Za-z0-9_]|$)'' main -- crates/reify-compiler/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub struct ModuleEnv([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: type-names-value
+    binding: 'built here: `TypeNames`, the type-resolution name sets as one value (C-E1). Scoped to reify-compiler:
+      reify-build-utils has an unrelated test-local `struct TypeNames`. Measured at main 56c7018748: `git
+      grep -nE -e ''struct TypeNames([^A-Za-z0-9_]|$)'' main -- crates/reify-compiler/src` -> rc=1, 0
+      line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: struct TypeNames([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: provider
+    binding: 'built here: the provider `ModuleEnvs::env(&ModulePath)` (C-E4); struct or trait. Measured
+      at main 56c7018748: `git grep -nE -e ''(struct|trait) ModuleEnvs([^A-Za-z0-9_]|$)'' main -- crates/reify-compiler/src`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: (struct|trait) ModuleEnvs([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: foreign-wrapper-type
+    binding: 'built here, in crates/reify-compiler/src/types.rs: `Foreign<T> { origin: ModulePath, text:
+      T }` with `compile_with` and `syntax` (C-E6). Measured at main 56c7018748: `git grep -nE -e ''pub
+      struct Foreign<'' main -- crates/reify-compiler/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub struct Foreign<
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: compiled-against
+    binding: 'built here: `CompiledModule.compiled_against: Vec<ModulePath>` (C-E3). Measured at main
+      56c7018748: `git grep -nE -e ''^[[:space:]]*pub compiled_against:'' main -- crates/reify-compiler/src`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: '^[[:space:]]*pub compiled_against:'
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: foreign-module-unavailable-code
+    binding: 'built here, in crates/reify-core/src/diagnostics.rs: `DiagnosticCode::ForeignModuleUnavailable`
+      for an absent environment (C-E4, I4). Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*ForeignModuleUnavailable([^A-Za-z0-9_]|$)''
+      main -- crates/reify-core/src/diagnostics.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*ForeignModuleUnavailable([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-core/src/diagnostics.rs
+  - name: namespace-prd-note
+    binding: 'built here, in docs/prds/v0_6/compiler-module-namespace.md: the dated note in its μ section
+      (PRD §6, #8643 row). The decompose session must not write this PRD''s slug into that file itself,
+      or the check goes green before ζ. Measured at main 56c7018748: `git grep -nE -e ''cross-module-lexical-scoping''
+      main -- docs/prds/v0_6/compiler-module-namespace.md` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: cross-module-lexical-scoping
+      expect: present
+      paths:
+      - docs/prds/v0_6/compiler-module-namespace.md
+  - name: definitions-stamped
+    binding: 'built here: C-I4 stamps for every kind but functions (EnumDef, TopologyTemplate, CompiledTrait,
+      CompiledTypeAlias, CompiledConstraintDef, CompiledUnit).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Field names are not fixed by the PRD; every-cell-keeps-its-state is the cover (α member).
+- label: η
+  task_id: 11488
+  title: 'lexical-scoping η: the compile scope carries the module environment'
+  note: Intermediate (no cell changes state). C-E5 first sentence and the constructor role.
+  capabilities:
+  - name: scope-module-field
+    binding: 'built here, in crates/reify-compiler/src/scope.rs: `CompilationScope` gains `module: &ModuleEnv`
+      (C-E5). Accepted gap: a differently named field would keep it red; the PRD names the field `module`.
+      Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*(pub(\([a-z]+\))? )?module:[^,]*ModuleEnv''
+      main -- crates/reify-compiler/src/scope.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*(pub(\([a-z]+\))? )?module:[^,]*ModuleEnv
+      expect: present
+      paths:
+      - crates/reify-compiler/src/scope.rs
+  - name: upstream-zeta
+    binding: '`producer:task-ζ upstream` (ModuleEnv).'
+    verdict: PASS
+- label: θ
+  task_id: 11489
+  title: 'lexical-scoping θ: compile_expr reads enums and functions from the scope'
+  note: Intermediate (no cell changes state). Mechanical change to ~143 call lines; the architect acquires
+    the callers.
+  capabilities:
+  - name: compile-expr-params-removed
+    binding: '`grep:crates/reify-compiler/src/expr.rs` today: `compile_expr(expr, scope, enum_defs, functions,
+      diagnostics)`; 47 one-line call sites across reify-compiler pass an `enum_defs` argument. Accepted
+      gap: a single-line grep cannot see the multi-line signature or multi-line calls; the compiler is
+      the cover (any remaining call with the old arity fails to build). Matches outside θ''s declared
+      files are expected (the architect acquires them), so the lint warns absent_overbroad. Measured at
+      main 56c7018748: `git grep -nE -e ''(^|[^_A-Za-z])compile_expr\([^)]*enum_defs'' main -- crates/`
+      -> rc=0, 47 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: (^|[^_A-Za-z])compile_expr\([^)]*enum_defs
+      expect: absent
+      paths:
+      - crates/
+  - name: upstream-eta
+    binding: '`producer:task-η upstream` (the scope carries the environment).'
+    verdict: PASS
+- label: ι
+  task_id: 11490
+  title: 'lexical-scoping ι: trait defaults compile under the trait''s environment and see only declared
+    members'
+  note: 'C-R2, C-R3, C-R6 for traits, C-E6 for trait defaults, C-E7, C-E12; replaces #5525''s guards at
+    these sites. Declares the member in every tracked source that stops compiling under D-3 and lists
+    them in its commit.'
+  capabilities:
+  - name: trait-defaults-wrapped
+    binding: 'built here, in crates/reify-compiler/src/types.rs: today: `DefaultKind` holds raw `reify_ast::ParamDecl`,
+      `LetDecl`, `ConstraintDecl`, `FnDef`. a field or tuple variant typed `Foreign<…>` over one of them,
+      or over `DefaultKind` as a whole (C-E6). Anchored to a field or variant declaration so a doc comment
+      naming `Foreign<FnDef>` does not satisfy it; TypeExpr and Expr are excluded so λ and κ cannot green
+      it. Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*((pub(\([a-z]+\))? )?[a-z_]+:[[:space:]]*|[A-Z][A-Za-z]*\()[A-Za-z_:<(,
+      ]*Foreign<(reify_ast::)?(ParamDecl|LetDecl|ConstraintDecl|FnDef|DefaultKind)'' main -- crates/reify-compiler/src`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*((pub(\([a-z]+\))? )?[a-z_]+:[[:space:]]*|[A-Z][A-Za-z]*\()[A-Za-z_:<(, ]*Foreign<(reify_ast::)?(ParamDecl|LetDecl|ConstraintDecl|FnDef|DefaultKind)
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: defaults-bind-in-trait-module
+    binding: 'built here: defaults resolve in the trait''s environment with only declared members (C-R2,
+      C-R3, C-E7); unresolved names reported once in the trait''s compile (C-R6).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells D-05 to D-16, D-24 to D-26, T-09, T-10 pass; D-19 to D-22 rejected at
+        the trait (controls D-17, D-18, D-23 keep passing) leave the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+        (a baselined cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent
+        at main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-theta-epsilon-beta-delta
+    binding: '`producer:task-θ upstream`, `producer:task-ε upstream`, `producer:task-β upstream`, `producer:task-δ
+      upstream`; `producer:task-ζ upstream` (Foreign) through θ.'
+    verdict: PASS
+- label: κ
+  task_id: 11491
+  title: 'lexical-scoping κ: constraint definitions — arguments in the caller, predicates and defaults
+    in the definition'
+  note: C-R6 for constraint definitions, C-E6 for predicates and parameter defaults, C-E9. D-3a ruled by
+    Leo 2026-12-08, so K-10 is rejected at the definition.
+  capabilities:
+  - name: predicates-wrapped
+    binding: 'built here, in crates/reify-compiler/src/types.rs: today: `CompiledConstraintDef.predicates:
+      Vec<reify_ast::Expr>`. the predicates field is typed through `Foreign<…>` (C-E6). Measured at main
+      56c7018748: `git grep -nE -e ''^[[:space:]]*(pub(\([a-z]+\))? )?predicates:[[:space:]]*[A-Za-z_:<(,
+      ]*Foreign<'' main -- crates/reify-compiler/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*(pub(\([a-z]+\))? )?predicates:[[:space:]]*[A-Za-z_:<(, ]*Foreign<
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: param-defaults-wrapped
+    binding: 'built here, in crates/reify-compiler/src/types.rs: today: `CompiledConstraintParam.default:
+      Option<reify_ast::Expr>`. wrapped in `Foreign<…>` and compiled under the definition''s environment
+      when omitted (C-E9). Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*(pub(\([a-z]+\))?
+      )?default:[[:space:]]*[A-Za-z_:<(, ]*Foreign<(reify_ast::)?Expr'' main -- crates/reify-compiler/src`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*(pub(\([a-z]+\))? )?default:[[:space:]]*[A-Za-z_:<(, ]*Foreign<(reify_ast::)?Expr
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: constraint-cells
+    binding: 'built here: arguments compiled in the caller and bound in a derived scope; predicates and
+      defaults compiled in the definition''s module.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells K-01 to K-09 leave the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+        (a baselined cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent
+        at main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: k10-rejected-at-definition
+    binding: 'built here: under D-3a (ruled by Leo 2026-12-08: a predicate may use only its parameters and its
+      own module''s names), cell K-10 (a predicate reading a member of the structure it is applied to) is rejected
+      at the definition with exit 1.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: K-10 leaves the α baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`; an absent-grep on its row is
+        vacuous until α creates the file.'
+  - name: upstream-theta-beta-delta-iota
+    binding: '`producer:task-θ upstream`, `producer:task-β upstream`, `producer:task-δ upstream`, `producer:task-ι
+      upstream`.'
+    verdict: PASS
+- label: λ
+  task_id: 11492
+  title: 'lexical-scoping λ: alias bodies resolve in the alias''s module; a pub alias may name a private
+    type (supersedes #10974)'
+  note: 'C-E6 for alias bodies, C-E10, D-4. Waits on #9364 (D-14).'
+  capabilities:
+  - name: alias-body-wrapped
+    binding: 'built here, in crates/reify-compiler/src/types.rs: today: `CompiledTypeAlias.type_expr:
+      Option<reify_ast::TypeExpr>`. the body field is typed through `Foreign<…TypeExpr>` (C-E6). Measured
+      at main 56c7018748: `git grep -nE -e ''^[[:space:]]*(pub(\([a-z]+\))? )?[a-z_]+:[[:space:]]*[A-Za-z_:<(,
+      ]*Foreign<(reify_ast::)?TypeExpr'' main -- crates/reify-compiler/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*(pub(\([a-z]+\))? )?[a-z_]+:[[:space:]]*[A-Za-z_:<(, ]*Foreign<(reify_ast::)?TypeExpr
+      expect: present
+      paths:
+      - crates/reify-compiler/src
+  - name: body-scope-removed
+    binding: '`grep:crates/reify-compiler/src/types.rs` today: `pub body_scope: Option<Vec<CompiledTypeAlias>>`,
+      removed by C-E10. Bound to the field declaration, not the bare token. Measured at main 56c7018748:
+      `git grep -nE -e ''^[[:space:]]*pub body_scope:'' main -- crates/reify-compiler/src` -> rc=0, 1
+      line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: '^[[:space:]]*pub body_scope:'
+      expect: absent
+      paths:
+      - crates/reify-compiler/src
+  - name: non-pub-alias-rejection-removed
+    binding: '`grep:crates/reify-compiler/src/type_resolution.rs` today emits `.with_code(DiagnosticCode::NonPubAliasInPubAlias)`
+      (D-4 removes the rejection). Bound to the emission site, so tests and docs naming the code do not
+      keep it red. Measured at main 56c7018748: `git grep -nE -e ''with_code\(DiagnosticCode::NonPubAliasInPubAlias\)''
+      main -- crates/reify-compiler/src` -> rc=0, 1 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: with_code\(DiagnosticCode::NonPubAliasInPubAlias\)
+      expect: absent
+      paths:
+      - crates/reify-compiler/src
+  - name: alias-prd-supersession-note
+    binding: 'built here, in docs/prds/v0_6/cross-module-parametric-alias-propagation.md: the dated supersession
+      note on its D2. The decompose session must not write this slug into that file. Measured at main
+      56c7018748: `git grep -nE -e ''cross-module-lexical-scoping'' main -- docs/prds/v0_6/cross-module-parametric-alias-propagation.md`
+      -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: cross-module-lexical-scoping
+      expect: present
+      paths:
+      - docs/prds/v0_6/cross-module-parametric-alias-propagation.md
+  - name: alias-cells
+    binding: 'built here: alias bodies resolve under the alias''s module''s TypeNames.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells A-01 to A-08, A-10 and A-12 (A-09 and A-11 keep passing) leave the baseline
+        `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, asserted by the α harness
+        member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs` (a baselined cell that
+        passes fails the member). An `expect: absent` grep on those rows is vacuous_absent at main today,
+        because α has not created the baseline file yet, so the polarity lint rejects it; it becomes a
+        sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-zeta-delta-9364
+    binding: '`producer:task-ζ upstream`, `producer:task-δ upstream`, `producer:task-9364 upstream` (D-14).'
+    verdict: PASS
+- label: μ
+  task_id: 11493
+  title: 'lexical-scoping μ: @test_eval arguments are compiled where they are written'
+  note: C-E11. The public materialize function keeps its signature so held engine_eval.rs does not change.
+  capabilities:
+  - name: materialize-returns-stored
+    binding: '`grep:crates/reify-compiler/src/annotations/materialize.rs` today compiles each argument
+      into a throwaway diagnostic sink (`let mut throwaway`), so unresolved names surface at evaluation.
+      Built here: it returns the value compiled in the entity compile, whose diagnostics are reported
+      (C-E11). Accepted gap: proves the sink is gone, not where the compile moved; N-01, N-02 are the
+      cover. Measured at main 56c7018748: `git grep -nE -e ''let mut throwaway'' main -- crates/reify-compiler/src/annotations/materialize.rs`
+      -> rc=0, 1 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: let mut throwaway
+      expect: absent
+      paths:
+      - crates/reify-compiler/src/annotations/materialize.rs
+  - name: annotation-cells
+    binding: built here.
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells N-01, N-02 (F-12 keeps passing) leave the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`,
+        asserted by the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`
+        (a baselined cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent
+        at main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-theta-beta-iota
+    binding: '`producer:task-θ upstream`, `producer:task-β upstream`, `producer:task-ι upstream`.'
+    verdict: PASS
+- label: ν
+  task_id: 11206
+  title: 'lexical-scoping ν: the new core''s module context is the module environment (adopts #11206)'
+  note: 'Adopts existing task #11206 (keeps its id; text, files, metadata rewritten; edge on #10376 removed,
+    followup_hold cleared). Signal is new-core corpus entries, not CLI cells.'
+  capabilities:
+  - name: module-context-on-module-env
+    binding: 'built here: `ModuleContext` is built on `ModuleEnv` (C-E13), so reify-eval-source no longer
+      calls `name_env`''s binding functions (also what invariant I3 needs). Re-bound at decompose from a present-grep
+      of `ModuleEnv`, which task η''s edit could satisfy early. Measured at main 56c7018748: `git grep -nE -e
+      ''name_env::bind'' main -- crates/reify-eval-source/src` -> rc=0 (calls in module_context.rs).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: name_env::bind
+      expect: absent
+      paths:
+      - crates/reify-eval-source/src
+  - name: corpus-entries
+    binding: 'built here: corpus entries under crates/reify-eval-instances/tests/corpus/ for the shapes
+      of D-06, D-11, D-19 and F-02.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Corpus entry names are chosen by ν; the corpus run in the merge gate is the cover.
+  - name: upstream-theta-beta-iota
+    binding: '`producer:task-θ upstream`, `producer:task-β upstream`, `producer:task-ι upstream`.'
+    verdict: PASS
+- label: ξ
+  task_id: 10456
+  title: 'lexical-scoping ξ: an importer sees only an import''s pub surface, for every kind (adopts #10456)'
+  note: 'Adopts existing task #10456 (keeps its id; text, files, metadata rewritten; edge on #10376 removed,
+    followup_hold cleared). Signal leaf for the behaviour of PRD §0.'
+  capabilities:
+  - name: private-definition-code
+    binding: 'built here, in crates/reify-core/src/diagnostics.rs: `DiagnosticCode::PrivateDefinition`,
+      one code for every kind (C-V2). Anchored so `PrivateLetReadFromAnotherDefinition` does not match.
+      Measured at main 56c7018748: `git grep -nE -e ''^[[:space:]]*PrivateDefinition([^A-Za-z0-9_]|$)''
+      main -- crates/reify-core/src/diagnostics.rs` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^[[:space:]]*PrivateDefinition([^A-Za-z0-9_]|$)
+      expect: present
+      paths:
+      - crates/reify-core/src/diagnostics.rs
+  - name: hide-set-deleted
+    binding: 'built here: #5525''s `HIDDEN_ENUM_NAMES` and its guards are deleted (C-V3).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: '`HIDDEN_ENUM_NAMES` is not on main (it arrives with #5525), so an absent grep is vacuous_absent
+        today; re-bind as `expect: absent` after #5525 lands (three writes).'
+  - name: privacy-cells
+    binding: 'built here: P-01..P-05 rejected naming the module; one new privacy cell each for a unit,
+      an alias, a constraint definition, and a field once pub fields import (#11472).'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells P-01 to P-05 (F-10 and every other cell keep passing) leave the baseline
+        `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, asserted by the α harness
+        member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs` (a baselined cell that
+        passes fails the member). An `expect: absent` grep on those rows is vacuous_absent at main today,
+        because α has not created the baseline file yet, so the polarity lint rejects it; it becomes a
+        sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-closure
+    binding: '`producer:task-ι upstream`, `producer:task-κ upstream`, `producer:task-λ upstream`, `producer:task-μ
+      upstream`, `producer:task-δ upstream`, `producer:task-β upstream`.'
+    verdict: PASS
+- label: ο
+  task_id: 11494
+  title: 'lexical-scoping ο: the old engine refuses a sub-component it would bind wrongly'
+  note: C-L1. Function and diagnostic names are decided in ο (PRD §10 Q4).
+  capabilities:
+  - name: lsp-wires-program-scope-check
+    binding: 'built here, in crates/reify-lsp/src/diagnostics/document_compile.rs: the language server
+      calls the new `program_scope` function and reports its result with the compile''s diagnostics. Accepted
+      gap: a crate-root re-export called without the `program_scope` path keeps the check red; ο''s task
+      text must say to call it through `reify_compiler::program_scope::`. Measured at main 56c7018748:
+      `git grep -nE -e ''program_scope'' main -- crates/reify-lsp/src` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: program_scope
+      expect: present
+      paths:
+      - crates/reify-lsp/src
+  - name: cli-and-gui-wired
+    binding: 'built here: the CLI''s program-loading path and gui/src-tauri/src/engine.rs call the same
+      function; ο lists every surface it wired.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Function name is decided in ο; the S cells drive the CLI, the GUI path is cited in ο's list.
+  - name: subcomponent-cells
+    binding: built here.
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: 'Behavioural: cells S-01 and S-05 exit 1 with the C-L1 Error (S-04 keeps passing) leave
+        the baseline `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, asserted by
+        the α harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs` (a baselined
+        cell that passes fails the member). An `expect: absent` grep on those rows is vacuous_absent at
+        main today, because α has not created the baseline file yet, so the polarity lint rejects it;
+        it becomes a sound mechanical check only after α lands (a three-write correction).'
+  - name: upstream-beta-zeta-delta
+    binding: '`producer:task-β upstream`, `producer:task-ζ upstream`, `producer:task-δ upstream`.'
+    verdict: PASS
+- label: π
+  task_id: 11495
+  title: 'lexical-scoping π: two ratchets (raw syntax only inside Foreign; name tables built in two files)'
+  note: I2, I3 and the C-E6 allow-list. Python tests/infra member with its .sh wrapper and run-all manifest
+    row.
+  capabilities:
+  - name: table-build-ratchet
+    binding: 'built here: a tests/infra member flags a call to name_env''s binding functions outside module_env.rs
+      and program_scope.rs (I3). No tests/infra file mentions `name_env` today. Measured at main 56c7018748:
+      `git grep -nE -e ''name_env'' main -- tests/infra` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: name_env
+      expect: present
+      paths:
+      - tests/infra
+  - name: raw-syntax-ratchet
+    binding: 'built here: the same member flags a raw `reify_ast` syntax field outside `Foreign<_>` (I2).
+      Pattern excludes `Foreign ` and `Foreign-`, which appear in unrelated tests/infra prose today. Measured
+      at main 56c7018748: `git grep -nE -e ''Foreign[^ -]'' main -- tests/infra` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: Foreign[^ -]
+      expect: present
+      paths:
+      - tests/infra
+  - name: ratchet-discovered
+    binding: 'built here: the `.sh` wrapper and its row in tests/infra/run-all-classification.manifest;
+      hermetic fixtures that flag and clear.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Member and wrapper names are chosen by π; run_all.sh discovery is the cover.
+  - name: upstream-xi
+    binding: '`producer:task-ξ upstream`; `producer:task-ν upstream` (the I3 ratchet covers reify-eval-source).'
+    verdict: PASS
+- label: ρ
+  task_id: 11496
+  title: 'lexical-scoping ρ: documentation (spec, chunks, worked example, reify-design skill)'
+  note: The four docs-truth deliverables. Signal leaf for the documented half of PRD §0.
+  capabilities:
+  - name: skill-single-file-line-corrected
+    binding: '`grep:.claude/skills/reify-design/SKILL.md` today says imports resolve under check and the
+      GUI but `eval`/`build` "are still single-file"; ρ corrects it. Measured at main 56c7018748: `git
+      grep -nE -e ''are still single-file'' main -- .claude/skills/reify-design/SKILL.md` -> rc=0, 1 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: are still single-file
+      expect: absent
+      paths:
+      - .claude/skills/reify-design/SKILL.md
+  - name: spec-and-chunks
+    binding: 'built here: spec §7 subsection (the rule; private types), §4.2 (what a default may use),
+      §4.5 (enum `==`); the five chunks, each verified against a compiling smoke `.ri`.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Prose deliverables; no construct is fixed in advance. The overlay's docs-truth gate is the
+        cover.
+  - name: worked-example-cell
+    binding: 'built here: a multi-file example under examples/best_practices/ with its INDEX.md line,
+      also a cell in α''s harness.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Example name is chosen by ρ; examples_smoke and its cell in the α member are the cover.
+  - name: upstream-closure
+    binding: '`producer:task-ι upstream`, `producer:task-κ upstream`, `producer:task-λ upstream`, `producer:task-μ
+      upstream`, `producer:task-ξ upstream`, `producer:task-ο upstream`.'
+    verdict: PASS
+- label: ω
+  task_id: 11497
+  title: 'lexical-scoping ω: close — terminal status stamp on the PRD and its manifest'
+  note: 'Depends on every other task. Edge #5391 on ω.'
+  capabilities:
+  - name: prd-terminal-status
+    binding: 'built here, in docs/prds/v0_6/cross-module-lexical-scoping.md: today reads `Status: **active**`;
+      ω stamps a terminal value from the overlay''s closed vocabulary with the landed task ids. Measured
+      at main 56c7018748: `git grep -nE -e ''^Status: \*\*(SHIPPED|SUPERSEDED|WITHDRAWN)\*\*'' main --
+      docs/prds/v0_6/cross-module-lexical-scoping.md` -> rc=1, 0 line(s).'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: '^Status: \*\*(SHIPPED|SUPERSEDED|WITHDRAWN)\*\*'
+      expect: present
+      paths:
+      - docs/prds/v0_6/cross-module-lexical-scoping.md
+  - name: manifest-stamped
+    binding: 'built here: the .md manifest header records closure.'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: Header wording of the manifest is free-form.

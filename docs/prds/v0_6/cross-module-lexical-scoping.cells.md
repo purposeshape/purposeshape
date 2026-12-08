@@ -2400,7 +2400,7 @@ Some constraints violated.
 error: constraint Big#0[0] violated
 ```
 
-**Required:** An Error in the definition: `extra` is not a parameter of `Big` (decision D-3a, proposed and awaiting Leo's confirmation; if he keeps the feature this cell is a control that stays `VIOLATED Big#0[0]`). Exit 1.
+**Required:** An Error in the definition: `extra` is not a parameter of `Big` (decision D-3a, ruled by Leo 2026-12-08). Exit 1.
 
 ## A-01. A pub alias names an enum of a module only its module imports
 

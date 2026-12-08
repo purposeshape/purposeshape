@@ -705,7 +705,9 @@ impl ResolutionCtx<'_> {
 The one resolver gains a "parameter lookup" step in its Named arm: `Declared` → `TypeParam`/`ScalarParam`
 leaf (args must be empty: `bind_type_args(Fixed(0), …, TypeParam, span)`); `Bound(sigma)` →
 `sigma.get(name)`. `resolve_parameterized_alias` resolves the body with `ctx.with_bound(&sigma,
-use_site).entering_alias(name)` and the ordinary entry, nothing else. The alias-DFS pre-pass keeps its
+use_site).entering_alias(name)` and the ordinary entry, nothing else.
+
+**Amendment (2026-12-08, from `docs/prds/v0_6/cross-module-lexical-scoping.md` C-E10, task λ #11492).** `with_bound` replaces only the type-parameter environment. The name sets the body resolves against (aliases, structure, trait and enum names) are those of the `ResolutionCtx` value the caller passes into `resolve_parameterized_alias`, so that λ can pass the alias's defining module's names. δ keeps today's value, the use site's, and adds no module logic. The alias-DFS pre-pass keeps its
 deferral as the context it builds (D12). The depth guard is replaced by μ's alias stack (a parametric
 self-instantiation is a cycle by name). S8 ο's `Subst` was never a type on main; ο and δ agree to call the
 binding `Sigma` (cross-reference line on #8903).
