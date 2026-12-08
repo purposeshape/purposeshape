@@ -960,3 +960,109 @@ fn default_export_with_options_delegates_to_export() {
     );
     assert!(warnings_ap203.is_empty());
 }
+
+/// Every capability accessor's transitional default is `None`, so a kernel
+/// that overrides nothing serves no capability.
+#[test]
+fn defaults_only_kernel_serves_no_capability() {
+    use strum::IntoEnumIterator;
+
+    let mut kernel = DefaultsOnlyKernel;
+    let served: Vec<KernelCapability> = KernelCapability::iter()
+        .filter(|&capability| has_capability(&mut kernel, capability))
+        .collect();
+    assert!(served.is_empty(), "accessor defaults must all be None; served {served:?}");
+}
+
+/// Serves one `&self` capability and one `&mut self` capability, and answers
+/// through each with argument-derived values.
+struct TwoCapabilityKernel;
+
+impl GeometryKernel for TwoCapabilityKernel {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        Err(GeometryError::OperationFailed("not used by this test".into()))
+    }
+    fn query(&self, _q: &GeometryQuery) -> Result<Value, QueryError> {
+        Err(QueryError::QueryFailed("not used by this test".into()))
+    }
+    fn export(
+        &self,
+        _h: GeometryHandleId,
+        _f: ExportFormat,
+        _w: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        Err(ExportError::FormatError("not used by this test".into()))
+    }
+    fn tessellate(&self, _h: GeometryHandleId, _t: f64) -> Result<Mesh, TessError> {
+        Err(TessError::TessellationFailed("not used by this test".into()))
+    }
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
+        Some(self)
+    }
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
+        Some(self)
+    }
+}
+
+impl TopologyTessellation for TwoCapabilityKernel {
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        Err(GeometryError::OperationFailed(format!(
+            "two-capability tessellation of {} at {tolerance}",
+            handle.0
+        )))
+    }
+}
+
+impl MeshIngest for TwoCapabilityKernel {
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        Ok(GeometryHandle {
+            id: GeometryHandleId(1000 + mesh.indices.len() as u64),
+            repr: None,
+        })
+    }
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        Ok(GeometryHandle {
+            id: GeometryHandleId(2000 + mesh.indices.len() as u64),
+            repr: None,
+        })
+    }
+}
+
+#[test]
+fn has_capability_reports_exactly_the_accessors_a_kernel_serves() {
+    use std::collections::BTreeSet;
+    use strum::IntoEnumIterator;
+
+    let mut kernel = TwoCapabilityKernel;
+    let served: BTreeSet<KernelCapability> = KernelCapability::iter()
+        .filter(|&capability| has_capability(&mut kernel, capability))
+        .collect();
+    assert_eq!(
+        served,
+        BTreeSet::from([KernelCapability::TopologyTessellation, KernelCapability::MeshIngest]),
+    );
+
+    let mesh = Mesh { vertices: vec![], indices: vec![0, 1, 2], normals: None };
+    let ingested = kernel
+        .mesh_ingest()
+        .expect("mesh_ingest is served")
+        .ingest_mesh(&mesh)
+        .expect("the served ingest answers");
+    assert_eq!(ingested.id, GeometryHandleId(1003));
+
+    let tessellated = kernel
+        .topology_tessellation()
+        .expect("topology_tessellation is served")
+        .tessellate_with_topology(GeometryHandleId(7), 0.5);
+    assert!(
+        matches!(
+            &tessellated,
+            Err(GeometryError::OperationFailed(msg)) if msg == "two-capability tessellation of 7 at 0.5"
+        ),
+        "got {tessellated:?}",
+    );
+}
