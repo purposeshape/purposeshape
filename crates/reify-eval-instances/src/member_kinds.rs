@@ -45,6 +45,15 @@ impl MemberKinds {
         Self { rows: Vec::new() }
     }
 
+    /// This table with the row of `member` filled by `kind`, in place of
+    /// any it had.
+    #[cfg(test)]
+    pub(crate) fn with_row(mut self, member: MemberKind, kind: KindId) -> Self {
+        self.rows.retain(|(filled, _)| *filled != member);
+        self.rows.push((member, kind));
+        self
+    }
+
     /// The kind that evaluates a member of kind `member`; none where its
     /// row is empty.
     pub(crate) fn recipe(&self, member: MemberKind) -> Option<KindId> {
