@@ -180,7 +180,6 @@ fn core_ref(reference: &Reference) -> Result<Ref, Unbuilt> {
         ReferenceRoot::Instance => INSTANCE,
         ReferenceRoot::Writer => WRITER,
         ReferenceRoot::Element => ELEMENT,
-        ReferenceRoot::Binder(_) => return Err(Unbuilt::ReadThroughBinder),
     };
     let mut at = Ref::binding(binding);
     let mut rest = reference.steps.as_slice();

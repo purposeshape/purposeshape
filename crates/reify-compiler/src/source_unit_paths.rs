@@ -7,10 +7,17 @@
 //! table. What is not such a
 //! path is compiled as usual, with its receiver resolved as the longest path it
 //! starts with.
+//!
+//! A path names a place: a member of an instance, or the value a cell holds,
+//! and a member of that value its cell opens. What names no place is a read
+//! the tree keeps: a parameter of a value (a field the value carries), an
+//! element of a list of values, a member of a binder's value or of a forall
+//! block's value element, and a member of a cell typed by a trait or a type
+//! parameter, whose definition only the value knows.
 
 use std::collections::HashSet;
 
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledFunction, MemberKey};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
@@ -268,15 +275,14 @@ fn walk_path<'s>(
     element: Option<ElementBinder>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Walked<'s>, Halt> {
-    let (name, hops) = path_of(expr).ok_or(Halt::NotAPath(NotAPath::ByReceiverType))?;
-    let ((root, mut steps, mut target), hops) =
-        match opened_binder(name, &hops, scope, expr.span, diagnostics)? {
-            Some(root) => (root, &hops[1..]),
-            None => {
-                let root = root_target(name, scope, names, element).map_err(Halt::NotAPath)?;
-                (root, &hops[..])
-            }
-        };
+    let not_a_path = || Halt::NotAPath(NotAPath::ByReceiverType);
+    let (name, hops) = path_of(expr).ok_or_else(not_a_path)?;
+    let (root, mut steps, mut target) =
+        root_target(name, scope, names, element).map_err(Halt::NotAPath)?;
+    // A forall block's value element is a constant binding, not a node.
+    if root == ReferenceRoot::Element && matches!(target, Target::Cell(_)) && !hops.is_empty() {
+        return Err(not_a_path());
+    }
     let last = hops.len().saturating_sub(1);
     for (position, hop) in hops.iter().enumerate() {
         let on_instance = matches!(target, Target::Instance(_));
@@ -316,52 +322,6 @@ fn walk_path<'s>(
     }
     let end = End::Target(target);
     Ok(Walked { root, steps, end })
-}
-
-/// A path that opens the structure value a binder of the unit's own
-/// expression holds, from its first hop `.m`: `None` when the root is not
-/// such a binder. The evaluator binds a binder locally and a value carries
-/// its parameters as fields (PRD §5.4), so `x.<parameter>` stays the
-/// existing field projection; any other member of the value's definition (a
-/// `let`, a geometry member, a sub) is reached by opening the value.
-fn opened_binder<'s>(
-    name: &str,
-    hops: &[Hop],
-    scope: &'s CompilationScope<'s>,
-    span: SourceSpan,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Option<Rooted<'s>>, Halt> {
-    let not_a_path = Halt::NotAPath(NotAPath::ByReceiverType);
-    let Some((id, ty)) = binder(name, scope) else {
-        return Ok(None);
-    };
-    let (Type::StructureRef(definition), Some(Hop::Member(member))) = (ty, hops.first()) else {
-        return Err(not_a_path);
-    };
-    let Some(template) = template_of(definition, scope) else {
-        return Err(not_a_path);
-    };
-    if declared_cells(template).any(|cell| cell.id.member == *member && is_declared_param(cell)) {
-        return Err(not_a_path);
-    }
-    if let Some(private) = private_member(definition, member, scope, span, diagnostics) {
-        return Err(private);
-    }
-    let Some(target) = template_member(template, member) else {
-        let intrinsic = StructuralQuery::from_member(member).is_some()
-            || matches!(
-                datum_projection_result_type(ty, member),
-                DatumProjectionResolution::Resolved(_)
-            );
-        if intrinsic {
-            return Err(not_a_path);
-        }
-        let owner = format!("structure '{definition}'");
-        return Err(member_not_found(&owner, member, span, diagnostics));
-    };
-    let root = ReferenceRoot::Binder { id: id.clone() };
-    let steps = vec![SourceStep::Member((*member).to_string())];
-    Ok(Some((root, steps, target)))
 }
 
 /// One step of a path as the AST writes it.
@@ -504,7 +464,7 @@ fn root_target<'s>(
         };
         return Ok((ReferenceRoot::Element, Vec::new(), target));
     }
-    if name == "none" || binder(name, scope).is_some() {
+    if name == "none" || is_binder(name, scope) {
         return Err(NotAPath::ByReceiverType);
     }
     let (lets, (self_root, writer)) = match names {
@@ -549,14 +509,14 @@ fn declared_member<'s>(
     })
 }
 
-/// A binder of the unit's own expression (a lambda's, a quantifier's or a
-/// match arm's), with its id and type. A binder is told from a member by its
+/// Whether `name` is a binder of the unit's own expression (a lambda's, a
+/// quantifier's or a match arm's). A binder is told from a member by its
 /// id: binders are minted in an entity of their own, members in the
 /// definition's.
-fn binder<'s>(name: &str, scope: &'s CompilationScope) -> Option<(&'s ValueCellId, &'s Type)> {
+fn is_binder(name: &str, scope: &CompilationScope) -> bool {
     scope
         .resolve(name)
-        .filter(|(id, _)| id.entity != scope.entity_name)
+        .is_some_and(|(id, _)| id.entity != scope.entity_name)
 }
 
 fn next_target<'s>(
@@ -572,8 +532,10 @@ fn next_target<'s>(
         (Target::Instance(definition), Hop::Member(member)) => {
             member_hop(&definition, member, steps, scope, span, diagnostics)
         }
+        // A parameter is a field the value carries, read by the tree.
         (Target::Cell(Type::StructureRef(definition)), Hop::Member(member))
-            if definition != WILDCARD_STRUCTURE_KIND =>
+            if definition != WILDCARD_STRUCTURE_KIND
+                && !declares_parameter(&definition, member, scope) =>
         {
             let definition = Definition::Named(definition);
             match member_hop(&definition, member, steps, scope, span, diagnostics)? {
@@ -581,18 +543,6 @@ fn next_target<'s>(
                 Next::Query(_) => by_receiver_type,
                 next => Ok(next),
             }
-        }
-        (Target::Cell(Type::TypeParam(param)), Hop::Member(member)) => {
-            let bounds = scope.type_param_bounds.get(&param);
-            let ty = bounds
-                .into_iter()
-                .flatten()
-                .find_map(|bound| trait_member_type(bound, member, scope));
-            cell_hop(ty, member, steps).ok_or(Halt::NotAPath(NotAPath::ByReceiverType))
-        }
-        (Target::Cell(Type::TraitObject(bound)), Hop::Member(member)) => {
-            let ty = trait_member_type(&bound, member, scope);
-            cell_hop(ty, member, steps).ok_or(Halt::NotAPath(NotAPath::ByReceiverType))
         }
         (Target::Cluster(arms), Hop::Member(member)) => match arm_member(&arms, member, scope) {
             Some(target) => {
@@ -619,17 +569,6 @@ fn next_target<'s>(
             }
             None => by_receiver_type,
         },
-        // An element of a list of values, which a further hop opens as it
-        // opens a cell holding one value.
-        (Target::Cell(Type::List(element)), Hop::Index(index)) if names_a_definition(&element) => {
-            match literal_position(index) {
-                Some(position) => {
-                    steps.push(SourceStep::Index(position));
-                    Ok(Next::Into(Target::Cell(*element)))
-                }
-                None => by_receiver_type,
-            }
-        }
         (Target::Keyed { definition, keys }, Hop::Index(index)) => {
             keyed_hop(definition, keys, index, steps, span, diagnostics)
         }
@@ -657,9 +596,11 @@ fn next_target<'s>(
     }
 }
 
-/// A structure type whose definition's members a hop can look up.
-fn names_a_definition(ty: &Type) -> bool {
-    matches!(ty, Type::StructureRef(definition) if definition != WILDCARD_STRUCTURE_KIND)
+/// Whether `definition` declares `member` as a parameter, guarded or not.
+fn declares_parameter(definition: &str, member: &str, scope: &CompilationScope) -> bool {
+    template_of(definition, scope).is_some_and(|template| {
+        declared_cells(template).any(|cell| cell.id.member == member && is_declared_param(cell))
+    })
 }
 
 /// A `.member` hop on an instance of `definition`. An intrinsic datum
@@ -749,13 +690,6 @@ fn private_poison(
 ) -> Option<Halt> {
     let poison = make_poison_literal(diagnostics, verdict.to_diagnostic(span)?);
     Some(Halt::Poison(Box::new(poison)))
-}
-
-/// A `.member` hop whose type a trait contract gives.
-fn cell_hop<'s>(ty: Option<Type>, member: &str, steps: &mut Vec<SourceStep>) -> Option<Next<'s>> {
-    let ty = ty?;
-    steps.push(SourceStep::Member(member.to_string()));
-    Some(Next::Into(Target::Cell(ty)))
 }
 
 /// A `["key"]` hop on a keyed sub.
@@ -998,10 +932,6 @@ fn port_member_type(
             .find(|declared| declared.id.member == cell)
             .map(|declared| declared.cell_type.clone()),
     }
-}
-
-fn trait_member_type(bound: &str, member: &str, scope: &CompilationScope) -> Option<Type> {
-    scope.trait_member_types.get(bound)?.get(member).cloned()
 }
 
 /// A literal index `n >= 0`.

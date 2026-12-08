@@ -7805,6 +7805,13 @@ fn member_access_on_type_param(
         });
 
         if let Some(member_type) = found_type {
+            // The source-unit mode reads the receiver through a local
+            // reference, which no candidate seed is keyed by: the member is
+            // read from the value the reference gives.
+            if scope.source_unit().is_some() {
+                let key = CompiledExpr::literal(Value::String(member.to_string()), Type::String);
+                return CompiledExpr::index_access(compiled_obj, key, member_type);
+            }
             // Positive path: emit the flat ValueRef that β's per-candidate
             // ValueMap can resolve.
             return CompiledExpr::value_ref(

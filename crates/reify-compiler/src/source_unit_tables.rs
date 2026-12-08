@@ -23,8 +23,6 @@ pub enum ReferenceRoot {
     Writer,
     /// A `let` of the same braces; its name is the first step.
     BracesLet,
-    /// A binder of the unit's own expression.
-    Binder { id: ValueCellId },
     /// The variable of a forall block: the element the block ranges over.
     Element,
 }

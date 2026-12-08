@@ -725,14 +725,20 @@ mod tests {
     }
 
     #[test]
-    fn a_read_into_a_structure_valued_parameter_opens_a_value() {
+    fn a_parameter_of_a_structure_valued_parameter_is_read_from_its_value() {
         let definitions = compiled(
             "structure def Plate { param t : Length = 1mm }\n\
              structure def A { param p : Plate  let q = p.t }\n",
         );
-        let (end, needs) = driven(member_unit(&definitions, "A", "q"), |_| Answered::Absent);
-        assert!(needs.is_empty(), "nothing is asked of the core: {needs:?}");
-        assert_eq!(unsupplied(end), Unbuilt::OpeningAValue);
+        let t = PathName::new("t").expect("an identifier");
+        let plate = StructureValue::new(in_entry("Plate"))
+            .with_field(t, length(2.0))
+            .into_value();
+        let (end, needs) = driven(member_unit(&definitions, "A", "q"), |_| {
+            Answered::Value(plate.clone(), None)
+        });
+        assert_eq!(needs, [vec![own(&["p"])]]);
+        assert_eq!(finished(end), length(2.0));
     }
 
     #[test]
