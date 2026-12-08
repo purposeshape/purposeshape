@@ -87,6 +87,12 @@ macro_rules! assert_kernel_contract {
             extract_determinism = kernel_contract_core_extract_determinism,
         );
     };
+    (strict_taxonomy; $factory:expr $(,)?) => {
+        $crate::__kernel_contract_strict_taxonomy_test!(
+            kernel_contract_strict_taxonomy_dangling_reference,
+            $factory
+        );
+    };
     (real; $factory:expr, valid_op = $op:expr $(,)?) => {
         $crate::__kernel_contract_send_sync_and_box_upcast_test!(
             kernel_contract_real_send_sync_and_box_upcast,
