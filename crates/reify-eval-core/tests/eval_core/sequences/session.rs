@@ -7,8 +7,11 @@
 //! on a snapshot, and a fresh core asked for the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
-//! index fails the run (check 3). What the run reached is counted, so a
-//! test can show it is not vacuous.
+//! index fails the run (check 3). A request whose demand is replaced is
+//! owed an answer at each path it then demands, and is told nothing more
+//! at a path it dropped; a path dropped and demanded again is told, and
+//! checked, again. What the run reached is counted, so a test can show it
+//! is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -239,6 +242,9 @@ struct Session {
     snapshots: Vec<Snapshot>,
     references: Vec<Option<Reference>>,
     requests: BTreeMap<RequestId, Opened>,
+    /// Every path a request has demanded, with its model path: a path told
+    /// and then dropped from a demand is still named by it.
+    demanded: BTreeMap<Path, ModelPath>,
     /// Every core snapshot a request has been opened on, with how many
     /// Solve bodies the core had started when the first was. Model
     /// snapshots with equal inputs are one core snapshot, with one index.
@@ -268,6 +274,7 @@ impl Session {
             snapshots: vec![initial],
             core,
             requests: BTreeMap::new(),
+            demanded: BTreeMap::new(),
             opened_on: BTreeMap::new(),
             first: Vec::new(),
             answered: BTreeSet::new(),
@@ -328,7 +335,42 @@ impl Session {
                 self.close(request, *then);
                 self.take_events(at)
             }
+            HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
         }
+    }
+
+    /// Replaces the demand of the request event `of` opened with `paths`,
+    /// if it is still live, and runs the core until it is idle. What it
+    /// was told at a path it no longer demands is forgotten, so a path
+    /// demanded again is owed, and checked, again, and what it is noted
+    /// as keeping matches what the core keeps.
+    fn replace(&mut self, at: usize, of: usize, paths: &[ModelPath]) -> Result<(), Mismatch> {
+        let demanded = self.demand_of(paths);
+        let opened = self.requests.values_mut().find(|opened| opened.event == of);
+        let Some(opened) = opened else {
+            return Ok(());
+        };
+        let Some(handle) = &opened.handle else {
+            return Ok(());
+        };
+        opened.told.retain(|path| demanded.contains_key(path));
+        self.core
+            .replace_demand(handle, Demand::of(demanded.keys().cloned()));
+        opened.demanded = demanded;
+        self.core.run();
+        self.turned_at = Some(at);
+        self.take_events(at)?;
+        self.complete(at, None)
+    }
+
+    /// `paths`, each by the path the core knows it as, noted as demanded.
+    fn demand_of(&mut self, paths: &[ModelPath]) -> BTreeMap<Path, ModelPath> {
+        let demanded: BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| (path.to_core(), path.clone()))
+            .collect();
+        self.demanded.extend(demanded.clone());
+        demanded
     }
 
     /// How many Solve bodies the core has started.
@@ -430,9 +472,9 @@ impl Session {
 
     /// The model path a request demanded as `path`.
     fn model_path(&self, path: &Path) -> ModelPath {
-        self.requests
-            .values()
-            .find_map(|opened| opened.demanded.get(path).cloned())
+        self.demanded
+            .get(path)
+            .cloned()
             .expect("an answered path was demanded")
     }
 
@@ -450,10 +492,7 @@ impl Session {
         left_live: bool,
         budget: Option<u64>,
     ) -> RequestId {
-        let demanded: BTreeMap<_, _> = paths
-            .iter()
-            .map(|path| (path.to_core(), path.clone()))
-            .collect();
+        let demanded = self.demand_of(paths);
         let snapshot = self.snapshot(at, on).clone();
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());

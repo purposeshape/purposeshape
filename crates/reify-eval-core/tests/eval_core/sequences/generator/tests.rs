@@ -372,6 +372,10 @@ fn without_solve(case: &Case) -> Case {
                 turns: *turns,
                 then: *then,
             },
+            HostEvent::Replace { of, paths } => HostEvent::Replace {
+                of: *of,
+                paths: outside(paths),
+            },
         })
         .collect();
     Case { inputs, events }
@@ -591,7 +595,7 @@ fn with_limits_off_no_case_holds_a_limit_key_or_answers_a_limit_failure() {
 fn budgets(case: &Case) -> impl Iterator<Item = Option<u64>> {
     case.events.iter().filter_map(|event| match event {
         HostEvent::Evaluate { budget, .. } => Some(*budget),
-        HostEvent::Edit { .. } | HostEvent::Drive { .. } => None,
+        HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => None,
     })
 }
 
@@ -672,7 +676,7 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                     then: Then::End,
                     ..
                 } => zero_ended += 1,
-                HostEvent::Drive { .. } => {}
+                HostEvent::Drive { .. } | HostEvent::Replace { .. } => {}
             }
         }
         if let Some(HostEvent::Evaluate { on, .. }) = case.events.last() {

@@ -372,6 +372,10 @@ fn event_text(event: &HostEvent) -> String {
             paths_text(paths),
             then_text(*then)
         ),
+        HostEvent::Replace { of, paths } => format!(
+            "HostEvent::Replace {{ of: {of}, paths: {} }}",
+            paths_text(paths)
+        ),
     }
 }
 

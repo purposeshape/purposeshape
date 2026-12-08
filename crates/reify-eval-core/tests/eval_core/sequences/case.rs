@@ -1,7 +1,9 @@
 //! A case: a design's initial inputs and the host events run on it.
 //! Snapshot 0 holds the initial inputs, each edit adds the next snapshot,
 //! and every event names the snapshot it acts on by its index, so an edit
-//! or an evaluation can start from any earlier snapshot.
+//! or an evaluation can start from any earlier snapshot. A replacement of
+//! a request's demand names the request by the index of the event that
+//! opened it.
 
 use super::design::{Inputs, Key, ModelPath, Val};
 
@@ -34,6 +36,10 @@ pub enum HostEvent {
         turns: u8,
         then: Then,
     },
+    /// The request the Evaluate or the Drive at event `of` opened has its
+    /// demand replaced by `paths`, and the core runs until it is idle;
+    /// nothing happens if that request has ended.
+    Replace { of: usize, paths: Vec<ModelPath> },
 }
 
 impl Case {
@@ -57,17 +63,34 @@ impl Case {
             match event {
                 HostEvent::Edit { from, .. } if *from < made => made += 1,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } if *on < made => {}
+                HostEvent::Replace { .. } => {}
                 _ => return false,
             }
         }
         true
     }
 
+    /// Whether every Replace names an Evaluate or a Drive before it.
+    pub fn names_opened_requests(&self) -> bool {
+        let opens = |event: &HostEvent| {
+            matches!(event, HostEvent::Evaluate { .. } | HostEvent::Drive { .. })
+        };
+        self.events
+            .iter()
+            .enumerate()
+            .all(|(at, event)| match event {
+                HostEvent::Replace { of, .. } => *of < at && opens(&self.events[*of]),
+                _ => true,
+            })
+    }
+
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {
             HostEvent::Edit { .. } => [].iter(),
-            HostEvent::Evaluate { paths, .. } | HostEvent::Drive { paths, .. } => paths.iter(),
+            HostEvent::Evaluate { paths, .. }
+            | HostEvent::Drive { paths, .. }
+            | HostEvent::Replace { paths, .. } => paths.iter(),
         })
     }
 }
