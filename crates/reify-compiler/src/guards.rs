@@ -279,19 +279,10 @@ pub(crate) fn compile_block_guard(
     *guard_index += 1;
     structure_controlling.insert(guard_cell_id.clone());
 
-    // A group precedes the groups nested in it, so a reader walking
-    // `guarded_groups` in order has written an enclosing guard cell before it
-    // evaluates a nested guard that reads it.
+    // The groups nested in this one are pushed while its branches compile;
+    // inserting this group at `slot` afterwards puts it before them
+    // (`TopologyTemplate::guarded_groups` is parent-first).
     let slot = guarded_groups.len();
-    guarded_groups.push(CompiledGuardedGroup {
-        guard_expr,
-        guard_value_cell: guard_cell_id.clone(),
-        members: Vec::new(),
-        constraints: Vec::new(),
-        else_members: Vec::new(),
-        else_constraints: Vec::new(),
-        parent_guard: enclosing.map(|branch| branch.guard.clone()),
-    });
 
     let mut members = Vec::new();
     let mut group_constraints = Vec::new();
@@ -361,11 +352,33 @@ pub(crate) fn compile_block_guard(
         scope.register_guarded(&m.id.member, m.cell_type.clone(), guard_cell_id.clone());
     }
 
-    let group = &mut guarded_groups[slot];
-    group.members = members;
-    group.constraints = group_constraints;
-    group.else_members = else_members;
-    group.else_constraints = else_constraints;
+    guarded_groups.insert(
+        slot,
+        CompiledGuardedGroup {
+            guard_expr,
+            guard_value_cell: guard_cell_id,
+            members,
+            constraints: group_constraints,
+            else_members,
+            else_constraints,
+            parent_guard: enclosing.map(|branch| branch.guard.clone()),
+        },
+    );
+}
+
+/// Whether every group's `parent_guard` names the `guard_value_cell` of an
+/// EARLIER group, the parent-first order `TopologyTemplate::guarded_groups`
+/// keeps.
+pub(crate) fn parents_precede_nested(groups: &[CompiledGuardedGroup]) -> bool {
+    let mut seen: HashSet<&ValueCellId> = HashSet::with_capacity(groups.len());
+    groups.iter().all(|group| {
+        let parent_seen = group
+            .parent_guard
+            .as_ref()
+            .is_none_or(|parent| seen.contains(parent));
+        seen.insert(&group.guard_value_cell);
+        parent_seen
+    })
 }
 
 /// Compile members within a guarded block into ValueCellDecls and CompiledConstraints.

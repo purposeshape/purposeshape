@@ -692,6 +692,8 @@ pub struct TopologyTemplate {
     pub relations: Vec<CompiledExpr>,
     pub ports: Vec<CompiledPort>,
     pub connections: Vec<CompiledConnection>,
+    /// Parent-first: every group comes before any group nested in it, so a
+    /// group's `parent_guard` names the `guard_value_cell` of an earlier entry.
     pub guarded_groups: Vec<CompiledGuardedGroup>,
     /// ValueCellIds whose boolean value controls topology (guard cells).
     pub structure_controlling: HashSet<ValueCellId>,
