@@ -1,4 +1,133 @@
-//! The edited snapshot of one trial (catalogue C14).
+//! The edited snapshot of one trial (catalogue C14): the snapshot the
+//! trial's view was opened in, with each place the trial's own view
+//! supposes holding its supposed outcome as a constant
+//! (`crate::constant`). A fresh core with no view answers it, so what it
+//! answers shares no view rule with the core, nor with the reference
+//! interpreter, which decides trials by the core's rule.
+//!
+//! The edit is made in place: a supposed place's declaration is replaced in
+//! the members input its parent scope or guard binds, or a root's in its
+//! root input. A place whose declaration has another source, as an element
+//! of a collection has, declines the edit. Whatever else reads an edited
+//! members input sees the edit too, so `single_view_reads` decides which
+//! reads of the trial the edited snapshot speaks for.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use reify_eval_core::{Core, Declaration, Input, InputKey, Step};
+
+use super::design::{Bind, Decl, Inputs, Key, ToyKind, Val, core_members, to_core};
+use super::expected::{Expect, Out};
+use super::reference::Trial;
+use crate::constant::{constant_absent, constant_failure, constant_of, with_constants};
+use crate::probe::Probe;
+use crate::toy;
+
+/// The core inputs of a trial's edited snapshot, and the members inputs
+/// the edit replaced declarations in.
+pub struct EditedSnapshot {
+    inputs: Vec<(InputKey, Input)>,
+    replaced: BTreeMap<String, BTreeSet<Step>>,
+}
+
+impl EditedSnapshot {
+    /// The edited snapshot of `trial`, opened in the snapshot of
+    /// `snapshot`; none where a place the trial supposes is declared other
+    /// than by a members input or a root input. A place whose parent no
+    /// read of the trial declared is left as it is, as is a place its
+    /// parent's members do not hold: no read of the trial reached a node
+    /// there.
+    pub fn of(snapshot: &Inputs, trial: &Trial) -> Option<Self> {
+        let mut roots = BTreeMap::new();
+        let mut edits: BTreeMap<&String, BTreeMap<Step, Declaration>> = BTreeMap::new();
+        for (place, outcome) in trial.supposing() {
+            let held = holding(outcome);
+            let Some((parent, step)) = place.parent() else {
+                let key = Key::Root(place.root.clone());
+                if matches!(snapshot.get(&key), Some(Val::Decl(_))) {
+                    roots.insert(key, held);
+                }
+                continue;
+            };
+            let Some(parent) = trial.reference().declared(&parent) else {
+                continue;
+            };
+            let name = members_input(parent)?;
+            if let Some(Val::Members(members)) = snapshot.get(&Key::Named(name.clone()))
+                && members.contains_key(step)
+            {
+                edits.entry(name).or_default().insert(step.clone(), held);
+            }
+        }
+        let replaced = edits
+            .iter()
+            .map(|(name, held)| (String::clone(name), held.keys().cloned().collect()))
+            .collect();
+        let edited = |key: &Key, value: &Val| match (key, value) {
+            (Key::Root(_), _) => roots.get(key).cloned().map(toy::input_of),
+            (Key::Named(name), Val::Members(members)) => {
+                let held = edits.get(name)?;
+                let mut members = core_members(members);
+                members.extend(held.iter().map(|(step, held)| (step.clone(), held.clone())));
+                Some(toy::input_of(toy::Members(members)))
+            }
+            _ => None,
+        };
+        let inputs = snapshot
+            .iter()
+            .zip(to_core(snapshot))
+            .map(|((key, value), (core_key, input))| {
+                (core_key, edited(key, value).unwrap_or(input))
+            })
+            .collect();
+        Some(Self { inputs, replaced })
+    }
+
+    /// The core inputs of the edited snapshot.
+    pub fn inputs(&self) -> &[(InputKey, Input)] {
+        &self.inputs
+    }
+
+    /// Each members input the edit replaced declarations in, with the steps
+    /// replaced.
+    pub fn replaced(&self) -> &BTreeMap<String, BTreeSet<Step>> {
+        &self.replaced
+    }
+}
+
+/// The constant declaration holding `outcome`.
+///
+/// # Panics
+///
+/// On a value other than an int or a flag: a toy view supposes only the
+/// parts of a candidate.
+fn holding(outcome: &Expect) -> Declaration {
+    match outcome {
+        Expect::Value(Out::Int(value)) => constant_of(*value),
+        Expect::Value(Out::Bool(value)) => constant_of(*value),
+        Expect::Absent => constant_absent(),
+        Expect::Failure(failure) => constant_failure(failure.clone()),
+        Expect::Value(other) => panic!("a toy view supposes only parts, not {other:?}"),
+    }
+}
+
+/// The host-named members input a scope or a guard declared `decl` binds;
+/// none for any other source of its children.
+fn members_input(decl: &Decl) -> Option<&String> {
+    match (decl.kind, decl.bindings.get("members")) {
+        (ToyKind::Scope | ToyKind::Guard, Some(Bind::Input(name))) => Some(name),
+        _ => None,
+    }
+}
+
+/// A core that answers an edited snapshot with no view: every toy kind,
+/// the probe and the constant kinds, on an ungated toy kernel and an empty
+/// store.
+pub fn fresh_core() -> Core {
+    let with_probe = toy::with_every_kind().kind::<Probe>();
+    let builder = with_probe.expect("the probe's id is not a toy kind's");
+    toy::ungated(with_constants(builder), &toy::Watch::default())
+}
 
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
