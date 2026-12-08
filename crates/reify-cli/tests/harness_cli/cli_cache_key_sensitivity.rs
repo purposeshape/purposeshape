@@ -5,8 +5,15 @@
 //! `examples/fea_shell_flexure.ri` is shell-routed, so one solve persists two
 //! entries: a `shell-extract::extract` and a `solver::elastic_static`. Each
 //! variant edits the base once and runs against the cache the base warmed. It
-//! must miss, and so persist, BOTH entries; a variant that adds fewer was served
-//! one of the base's entries for different inputs.
+//! must miss, and so persist, every entry its edit makes stale; a variant that
+//! adds fewer was served one of the base's entries for different inputs.
+//!
+//! A thicker plate changes both the slab the extraction meshes and the solve,
+//! so both entries are stale. An `ElasticOptions` edit makes only the solve's
+//! entry stale: the extraction decodes only `ShellExtractOptions`, so a hit
+//! there would be correct. Today the extraction's key folds its whole
+//! `ElasticOptions` argument too, so those variants persist both entries; that
+//! is over-keying the test allows but does not require.
 //!
 //! Rerunning the unchanged base is the control. It adds nothing, so the keys are
 //! stable across processes and each variant's misses come from its edit.
@@ -29,6 +36,9 @@ struct Variant {
     name: &'static str,
     from: &'static str,
     to: &'static str,
+    /// The base's entries this edit makes stale: the fewest new entries the
+    /// variant may persist.
+    stale_entries: usize,
 }
 
 const VARIANTS: [Variant; 3] = [
@@ -36,17 +46,21 @@ const VARIANTS: [Variant; 3] = [
         name: "element_order_p2",
         from: "[mount], ElasticOptions()",
         to: "[mount], ElasticOptions(element_order: ElementOrder.P2)",
+        stale_entries: 1,
     },
     Variant {
         name: "shell_force_on",
         from: "[mount], ElasticOptions()",
         to: "[mount], ElasticOptions(shell_force: ShellForce.On)",
+        stale_entries: 1,
     },
-    // 1.5 mm over a 50 mm extent is 0.03, still under the 0.2 shell threshold.
+    // 1.5 mm over the 10 mm min(length, width) is 0.15, still under the 0.2
+    // shell threshold.
     Variant {
         name: "thicker_plate",
         from: "param height : Length = 1mm",
         to: "param height : Length = 1.5mm",
+        stale_entries: ENTRIES_PER_SOLVE,
     },
 ];
 
@@ -111,17 +125,18 @@ fn a_changed_option_or_thickness_misses_every_warm_entry() {
         "rerunning the unchanged base must hit both entries and persist none",
     );
 
-    let mut expected = ENTRIES_PER_SOLVE;
     for variant in &VARIANTS {
+        let before = cache_entries(cache.path());
         let design = write_design(designs.path(), variant.name, &variant.apply(&base_source));
         eval(&design, cache.path(), sandbox.path());
-        expected += ENTRIES_PER_SOLVE;
-        assert_eq!(
-            cache_entries(cache.path()),
-            expected,
-            "variant {} must miss and persist both of its entries; fewer new entries \
-             means it was served an entry persisted for other inputs",
+        let added = cache_entries(cache.path()) - before;
+        assert!(
+            (variant.stale_entries..=ENTRIES_PER_SOLVE).contains(&added),
+            "variant {} must miss and persist each of the {} entries its edit makes \
+             stale, and at most {ENTRIES_PER_SOLVE}; it persisted {added}. Fewer means \
+             it was served an entry persisted for other inputs",
             variant.name,
+            variant.stale_entries,
         );
     }
 }
