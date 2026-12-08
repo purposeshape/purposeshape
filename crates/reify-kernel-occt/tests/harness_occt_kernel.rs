@@ -8,6 +8,8 @@
 //! deliberately ungated, for the same reason `harness_occt.rs` gives. The layout contract
 //! lives in `docs/contributor/harness-layout-contract.md` (C1).
 
+#[path = "harness_occt_kernel/capability_accessors.rs"]
+mod capability_accessors;
 #[path = "harness_occt_kernel/handle.rs"]
 mod handle;
 #[path = "harness_occt_kernel/handle_step_export.rs"]
