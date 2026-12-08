@@ -164,7 +164,13 @@ fn run_reify_audit_kept(pattern: &str, prd_text: &str, tasks: &[TaskMetadata]) -
         ])
         .output()
         .unwrap_or_else(|e| panic!("invoke reify-audit --pattern {pattern}: {e}"));
-    KeptRun { repo, aux, tasks_file, runs_db, out }
+    KeptRun {
+        repo,
+        aux,
+        tasks_file,
+        runs_db,
+        out,
+    }
 }
 
 /// The discard port: a script that lost its `--dry-run` fails fast here
@@ -184,7 +190,11 @@ fn script_command(script: &str) -> Command {
 /// `out`'s stdout as JSON, once it exited 0.
 fn stdout_json(script: &str, out: &Output) -> Value {
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{script} failed; stderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{script} failed; stderr:\n{stderr}"
+    );
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{script} stdout is not JSON: {e}\n{}\nstderr:\n{stderr}",
@@ -195,7 +205,9 @@ fn stdout_json(script: &str, out: &Output) -> Value {
 
 /// A JSON-encoded string field of `value`, decoded.
 fn decoded(value: &Value) -> Value {
-    let text = value.as_str().unwrap_or_else(|| panic!("not a string: {value:#}"));
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("not a string: {value:#}"));
     serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON: {e}\n{text}"))
 }
 
@@ -306,7 +318,11 @@ fn pprdstatus_findings_carry_kind_and_subject_key_and_no_task_id() {
             "{finding:#}"
         );
         assert_eq!(finding["subject_key"], KERNEL_SEAM_CONTRACTS, "{finding:#}");
-        assert_eq!(finding["subject"], json!({"path": KERNEL_SEAM_CONTRACTS}), "{finding:#}");
+        assert_eq!(
+            finding["subject"],
+            json!({"path": KERNEL_SEAM_CONTRACTS}),
+            "{finding:#}"
+        );
         assert!(finding.get("task_id").is_none(), "{finding:#}");
     }
 }
@@ -336,7 +352,11 @@ fn pprdstatus_escalate_raises_the_real_binarys_findings_by_subject_key() {
         .iter()
         .map(|f| json!({"path": f["subject_key"], "summary": f["summary"]}))
         .collect();
-    assert_eq!(decoded(&arguments["detail"]), Value::Array(expected), "{arguments:#}");
+    assert_eq!(
+        decoded(&arguments["detail"]),
+        Value::Array(expected),
+        "{arguments:#}"
+    );
 }
 
 /// `docs-truth-sweep.py` plans one raise holding the real binary's PPRDSTATUS
@@ -367,7 +387,9 @@ fn docs_truth_sweep_keys_the_real_binarys_findings_by_subject_key() {
 
     let expected: Vec<Value> = findings
         .iter()
-        .map(|f| json!({"pattern": f["pattern"], "path": f["subject_key"], "summary": f["summary"]}))
+        .map(
+            |f| json!({"pattern": f["pattern"], "path": f["subject_key"], "summary": f["summary"]}),
+        )
         .collect();
     assert_eq!(
         decoded(&planned["escalate_info"]["detail"]),
@@ -487,7 +509,11 @@ fn live_loader_stamps_shipped_when_the_landed_leaf_is_prd_path_tagged() {
     assert_eq!(out.status.code(), Some(1), "stderr:\n{stderr}");
     let findings = findings_from_stderr(&stderr);
     assert_eq!(findings.len(), 1, "{:#}", Value::Array(findings.clone()));
-    assert_eq!(findings[0]["kind"], "stale-status-header", "{:#}", findings[0]);
+    assert_eq!(
+        findings[0]["kind"], "stale-status-header",
+        "{:#}",
+        findings[0]
+    );
     let summary = findings[0]["summary"]
         .as_str()
         .expect("a finding's summary is a string");

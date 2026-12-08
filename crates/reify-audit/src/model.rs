@@ -285,16 +285,16 @@ fn fold_whitespace(s: &str) -> String {
 }
 
 /// The record a [`Finding`] is serialised as: its typed fields, with the kind
-/// spelled as its token, beside the fields derived from them.
+/// spelled as its token, beside the fields derived from them. A key outside
+/// these is refused on read, naming it.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FindingWire {
     pattern: Pattern,
     kind: String,
     severity: Severity,
     subject: Subject,
     subject_key: String,
-    /// Legacy mirror of `subject_key`, deleted by #8809 (PRD D5).
-    task_id: String,
     summary: String,
     detail: String,
     evidence: Vec<EvidenceRef>,
@@ -307,7 +307,6 @@ impl From<Finding> for FindingWire {
             kind: finding.kind.token().to_string(),
             severity: finding.severity,
             subject_key: finding.subject_key().to_string(),
-            task_id: finding.subject_key().to_string(),
             summary: finding.summary(),
             subject: finding.subject,
             detail: finding.detail,
@@ -329,7 +328,6 @@ impl TryFrom<FindingWire> for Finding {
             evidence: wire.evidence,
         };
         agrees("subject_key", &wire.subject_key, finding.subject_key())?;
-        agrees("task_id", &wire.task_id, finding.subject_key())?;
         agrees("summary", &wire.summary, &finding.summary())?;
         Ok(finding)
     }
