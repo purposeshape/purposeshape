@@ -23,6 +23,13 @@ what that closure must cover:
   nonexistent paths in walked files are not required: a walked production
   script's pattern strings and doc citations are not reads.
 
+LITERAL EXEMPTIONS (tests/infra/run-all-skip-literals.manifest, read only
+here) excuse direct tokens a member writes into its own fixtures or uses as
+match patterns. They never excuse a token naming a tracked code file
+(literal-shadows-code) or a walked file, and a pattern that matches no
+direct token (stale-literal) or belongs to no guarded row (orphan-literal)
+is itself a finding.
+
 What it cannot see: reads through variables, git objects or tools, and the
 binaries a member executes. A clean guard is a net, not a proof; adding a row
 needs the member's strace audit as well (see the closures manifest header).
@@ -49,6 +56,7 @@ sys.path.insert(0, str(INFRA_DIR))
 from tree_under_test import scratch_git  # noqa: E402
 
 CLOSURES_MANIFEST = "run-all-skip-closures.manifest"
+LITERALS_MANIFEST = "run-all-skip-literals.manifest"
 
 # Mirrors tests/infra/run_all.sh _ra_skip_closure_specs (the member's own file is implicit too).
 IMPLICIT = (
@@ -205,30 +213,65 @@ def _direct_files(repo: Repo, own: str) -> tuple[str, ...]:
     return (own, sibling) if own.endswith(".sh") and sibling in repo.tracked else (own,)
 
 
+class RowAuditor:
+    """Audits closures rows against one repo; the runner's reach is computed once for all rows."""
+
+    def __init__(self, infra_dir):
+        self.repo = Repo.of(infra_dir)
+        self.graph = CodeGraph(self.repo)
+        self.implicit = tuple(self.repo.prefix + name for name in IMPLICIT)
+        self.runner_reach = self.graph.reach([p for p in self.implicit if p in self.repo.code])
+
+    def findings(self, member: str, declared, literals) -> list[Finding]:
+        own = self.repo.prefix + member
+        closure = (*declared, own, *self.implicit)
+        direct = _direct_files(self.repo, own)
+        tokens = sorted({token for path in direct for token in path_tokens(self.repo.text(path))})
+        code_tokens = [token for token in tokens if token in self.repo.code]
+        exempt = {t for t in tokens if t not in self.repo.code and covered(t, literals)}
+        missed = [t for t in tokens if t not in exempt and not covered(t, closure)]
+        reached = {**self.runner_reach, **{path: own for path in direct[1:]}, **self.graph.reach(direct)}
+        return [
+            *(Finding(member, token, "uncovered") for token in missed),
+            *(
+                Finding(member, path, "uncovered", via)
+                for path, via in sorted(reached.items())
+                if path not in missed and not covered(path, closure)
+            ),
+            *(Finding(member, t, "literal-shadows-code") for t in code_tokens if covered(t, literals)),
+            *(
+                Finding(member, pattern, "stale-literal")
+                for pattern in literals
+                if not any(covered(token, (pattern,)) for token in tokens)
+            ),
+        ]
+
+
+def _literal_rows(manifest_path, literals_path) -> dict[str, tuple[str, ...]]:
+    if literals_path is not None:
+        return read_rows(literals_path)
+    beside = Path(manifest_path).with_name(LITERALS_MANIFEST)
+    return read_rows(beside) if beside.is_file() else {}
+
+
 def audit(infra_dir, manifest_path, literals_path=None) -> list[Finding]:
-    """Every finding for the rows of manifest_path whose member exists in infra_dir."""
+    """Every finding for manifest_path's rows whose member exists in infra_dir, and for its literals.
+
+    literals_path defaults to LITERALS_MANIFEST beside manifest_path, read when present.
+    """
     infra = Path(infra_dir)
-    repo = Repo.of(infra)
-    graph = CodeGraph(repo)
-    implicit = tuple(repo.prefix + name for name in IMPLICIT)
-    runner_reach = graph.reach([path for path in implicit if path in repo.code])
-    findings: list[Finding] = []
-    for member, declared in read_rows(manifest_path).items():
-        if not (infra / member).is_file():
-            continue
-        own = repo.prefix + member
-        closure = (*declared, own, *implicit)
-        direct = _direct_files(repo, own)
-        tokens = sorted({token for path in direct for token in path_tokens(repo.text(path))})
-        missed = [token for token in tokens if not covered(token, closure)]
-        findings.extend(Finding(member, token, "uncovered") for token in missed)
-        reached = {**runner_reach, **{path: own for path in direct[1:]}, **graph.reach(direct)}
-        findings.extend(
-            Finding(member, path, "uncovered", via)
-            for path, via in sorted(reached.items())
-            if path not in missed and not covered(path, closure)
-        )
-    return findings
+    auditor = RowAuditor(infra)
+    literals = _literal_rows(manifest_path, literals_path)
+    guarded = {m: d for m, d in read_rows(manifest_path).items() if (infra / m).is_file()}
+    return [
+        *(f for m, d in guarded.items() for f in auditor.findings(m, d, literals.get(m, ()))),
+        *(
+            Finding(member, pattern, "orphan-literal")
+            for member, patterns in literals.items()
+            if member not in guarded
+            for pattern in patterns
+        ),
+    ]
 
 
 def main(argv=None) -> int:
@@ -237,7 +280,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--infra-dir", type=Path, default=INFRA_DIR)
     parser.add_argument("--manifest", type=Path, help=f"default: <infra-dir>/{CLOSURES_MANIFEST}")
-    parser.add_argument("--literals", type=Path)
+    parser.add_argument("--literals", type=Path, help=f"default: {LITERALS_MANIFEST} beside --manifest")
     args = parser.parse_args(argv)
     manifest = args.manifest or args.infra_dir / CLOSURES_MANIFEST
     findings = audit(args.infra_dir, manifest, args.literals)

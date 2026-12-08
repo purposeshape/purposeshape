@@ -105,8 +105,9 @@
 #   task 5276) and seeds only clearly-hermetic members, so no wrong skip can
 #   occur yet — but a future narrowing must not over-trust the guard.
 #
-# This file is a LOAD-BEARING verify-pipeline artifact (an edit routes the
-# task through the full --scope all gate; see scripts/verify-pipeline-guard.sh).
+# An edit here selects tests/infra/test_run_all_skip_closures.sh at task tier
+# (its row in scripts/verify-pipeline-infra-tests.txt), so an under-declared
+# row meets the guard before the merge gate.
 
 # --- seed rows (clearly-hermetic pool members; the infra template) ----------
 test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
