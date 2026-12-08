@@ -22,7 +22,9 @@
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    CollectionMember, DeclaredType, ForallOver, Member, MemberKind, MemberTable,
+};
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::core_seam;
@@ -33,8 +35,8 @@ use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
 use crate::problem::{
-    ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
-    ProblemObjective, ProblemUnknown, UnknownAt,
+    ChildInstances, ConstraintShape, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild,
+    ProblemConstraint, ProblemObjective, ProblemUnknown, UnknownAt,
 };
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -46,7 +48,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -173,6 +175,7 @@ impl Listing<'_> {
             self.problem.constraints.push(ProblemConstraint {
                 at,
                 guards: guards.clone(),
+                shape: shape(member),
             });
         }
         if let Some(sense) = member.objective {
@@ -293,6 +296,22 @@ impl Listing<'_> {
     }
 }
 
+/// What the constraint `member` gives, as the instance declares it: a
+/// forall block over values or over a collection by what it ranges over,
+/// any other constraint one verdict.
+fn shape(member: &Member) -> ConstraintShape {
+    match (member.kind, &member.collection) {
+        (
+            MemberKind::ForallConstraint,
+            Some(CollectionMember::Forall {
+                over: Some(ForallOver::Values(_)),
+            }),
+        ) => ConstraintShape::OverValues,
+        (MemberKind::ForallConstraint, _) => ConstraintShape::OverCollection,
+        _ => ConstraintShape::Verdict,
+    }
+}
+
 /// The unknown `written` is, present under the guards of the member it is
 /// written for and its own braces guard.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
@@ -346,7 +365,9 @@ mod tests {
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
-    use crate::problem::{ChildInstances, GuardAt, Problem, ProblemUnknown, UnknownAt};
+    use crate::problem::{
+        ChildInstances, ConstraintShape, GuardAt, Problem, ProblemUnknown, UnknownAt,
+    };
     use crate::step_map;
     use crate::test_support::{
         arguments_changed, compiled, in_entry, member_of, member_step, written_by,
@@ -695,6 +716,36 @@ mod tests {
         assert_eq!(
             problem.outside.arguments,
             [PathName::new("t").expect("an identifier")]
+        );
+    }
+
+    /// Each constraint is listed with what it gives: one verdict, or a
+    /// forall block's per element of a collection or of a range or list
+    /// of values, as the instance declares it. A count constraint gives
+    /// its collection's count cell, and is no constraint listed.
+    #[test]
+    fn a_constraint_is_listed_with_its_shape() {
+        let definitions = compiled(
+            "structure def Vent { param w : Length = 3mm }\n\
+             structure def Asm { param n : Int = 2   sub vents : List<Vent>   constraint \
+             vents.count == n   constraint n >= 1   forall v in vents : constraint v.w > 2mm   \
+             forall i in 0..n : constraint i < 5   forall w in [1mm, 3mm] : constraint w > 0mm \
+             }\n",
+        );
+        let shapes: Vec<ConstraintShape> = problem(&definitions, "Asm", None)
+            .expect("Asm lists its problem")
+            .constraints
+            .iter()
+            .map(|constraint| constraint.shape)
+            .collect();
+        assert_eq!(
+            shapes,
+            [
+                ConstraintShape::Verdict,
+                ConstraintShape::OverCollection,
+                ConstraintShape::OverValues,
+                ConstraintShape::OverValues,
+            ]
         );
     }
 }

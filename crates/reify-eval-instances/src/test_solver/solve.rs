@@ -118,9 +118,8 @@ async fn decided(cx: &Cx) -> Result<Decisions, Produced<Decisions>> {
         return Ok(Decisions(Vec::new()));
     }
     let tuples = candidates.map_or_else(Vec::new, |candidates| candidates.matching(&own));
-    let constraints: Vec<Step> = problem.constraints.iter().map(|c| c.at.clone()).collect();
     Ok(
-        match trial::first_holding(cx, &own, &constraints, tuples).await {
+        match trial::first_holding(cx, &problem, &own, tuples).await {
             Some(tuple) => Decisions(
                 own.into_iter()
                     .zip(tuple.into_iter().map(Decision::Decided))
