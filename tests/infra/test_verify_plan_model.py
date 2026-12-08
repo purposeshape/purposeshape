@@ -746,6 +746,7 @@ class TestPassInvariants(unittest.TestCase):
         for label, extra in (
             ("heavy excluded", {"heavy": HeavyPartition.EXCLUDED}),
             ("retry ids", {"retry_ids": ("a::b",)}),
+            ("ignored tests", {"run_ignored": True}),
         ):
             with self.subTest(label):
                 with self.assertRaises(ValueError) as raised:
@@ -889,6 +890,63 @@ class TestRolePolicyInvariants(unittest.TestCase):
         gui = [text for phase, text in rendered if phase is Phase.GUI_FEATURE_NEXTEST]
         self.assertEqual(len(gui), 1, "premise: the region runs the gui-feature pass")
         self.assertNotIn(CONFIRM_RECORDER, gui[0])
+
+
+class TestRunIgnoredIsAPassFact(unittest.TestCase):
+    """`--run-ignored all` is a pass's own fact, not a consequence of the heavy partition: only a
+    heavy-only pass may carry it, and the role names the profiles whose pass does."""
+
+    def flags(self, **overrides):
+        fields = dict(
+            heavy=HeavyPartition.ONLY, heavy_filter="H", run_ignored=False, no_fail_fast=True,
+            test_threads=None, retry_ids=(),
+        )
+        fields.update(overrides)
+        return NextestFlags(**fields)
+
+    def assert_unscoped_refused(self, build_record, owner):
+        with self.assertRaises(ValueError) as raised:
+            build_record()
+        message = str(raised.exception)
+        for part in (owner, "heavy-only", "heavy_only=False", "run_ignored=True"):
+            self.assertIn(part, message)
+
+    def test_a_heavy_only_pass_runs_ignored_tests_only_when_it_says_so(self):
+        without = render.render_command(nextest_run(flags=self.flags()))
+        self.assertIn(' -E "(H)" --no-fail-fast', without)
+        self.assertNotIn("--run-ignored", without)
+        with_ignored = render.render_command(nextest_run(flags=self.flags(run_ignored=True)))
+        self.assertIn(' -E "(H)" --run-ignored all --no-fail-fast', with_ignored)
+
+    def test_a_retry_subset_of_a_pass_running_ignored_tests_still_runs_them(self):
+        text = render.render_command(
+            nextest_run(flags=self.flags(run_ignored=True, retry_ids=("a::b", "c::d")))
+        )
+        self.assertIn(" --run-ignored all", text)
+        self.assertIn(" -E '(H) & (test(=a::b) | test(=c::d))'", text)
+
+    def test_flags_outside_a_heavy_only_pass_refuse_ignored_tests(self):
+        for heavy in (HeavyPartition.EXCLUDED, HeavyPartition.INCLUDED):
+            with self.subTest(heavy=heavy.value):
+                self.assert_unscoped_refused(
+                    lambda: self.flags(heavy=heavy, run_ignored=True), "NextestFlags"
+                )
+
+    def test_a_role_outside_the_heavy_only_partition_runs_no_ignored_tests(self):
+        background = policy.ROLE_TABLE[Role.BACKGROUND]
+        self.assertIsNot(background.heavy, policy.HeavyFilter.ONLY, "premise: background is not heavy-only")
+        self.assert_unscoped_refused(
+            lambda: dataclasses.replace(background, runs_ignored_in=(Profile.RELEASE,)), "RolePolicy"
+        )
+
+    def test_the_offline_role_runs_ignored_tests_in_its_release_pass_only(self):
+        for profiles in ((Profile.DEBUG, Profile.RELEASE), (Profile.RELEASE,)):
+            with self.subTest(profiles=[profile.value for profile in profiles]):
+                region = testregion.resolve(region_inputs(Role.OFFLINE, profiles=profiles))
+                self.assertIsInstance(region, testregion.TestRegion)
+                run_ignored = {spec.profile: spec.run_ignored for spec in region.passes}
+                expected = {Profile.DEBUG: False, Profile.RELEASE: True}
+                self.assertEqual(run_ignored, {profile: expected[profile] for profile in profiles})
 
 
 class TestUnknownRoleText(unittest.TestCase):
