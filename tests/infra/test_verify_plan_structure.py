@@ -9,7 +9,7 @@ D14).
 Every query runs `python3 -I -B scripts/verify.py` as a subprocess in
 scope_record_harness's shared clone of the tree under test, and a case that
 executes a plan runs it on executor_harness's stub farm. TestStepEnvironment
-runs scripts/verify.sh there too, while it is the production entrypoint. This
+also runs scripts/verify.sh there, the shim that is the production entrypoint. This
 module never imports reify_verify. run_all.sh discovers `test_*.sh` only; the
 gate runs this file through its thin wrapper
 tests/infra/test_verify_plan_structure.sh.

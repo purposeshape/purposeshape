@@ -165,25 +165,20 @@ assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
 
 echo ""
 echo "--- derive_source_closure: REAL closure non-vacuity (live \$REPO_ROOT/scripts) ---"
-# Non-vacuity discriminator: lib_slot_acquire.sh is reached ONLY transitively
-# (verify.sh -> lib_test_semaphore.sh -> lib_slot_acquire.sh) — a direct-only
-# grep of verify.sh (the pre-task-5154 state of test_verify_throughput.sh's
-# inline preflight) would miss it entirely.
-assert "real closure(verify.sh) contains TRANSITIVE lib_slot_acquire.sh (non-vacuity)" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_slot_acquire.sh
-assert "real closure(verify.sh) contains direct occt-scope-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh occt-scope-lib.sh
-assert "real closure(verify.sh) contains direct release-scope-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh release-scope-lib.sh
-assert "real closure(verify.sh) contains direct affected-crates-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh affected-crates-lib.sh
-assert "real closure(verify.sh) contains direct lib_test_semaphore.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_test_semaphore.sh
-assert "real closure(verify.sh) contains direct cpu-admit.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh cpu-admit.sh
-assert "real closure(verify.sh) contains direct lib_proc_reaper.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh lib_proc_reaper.sh
-assert "real closure(verify.sh) contains direct heavy-test-filter-lib.sh" \
-    closure_has "$REPO_ROOT/scripts" verify.sh heavy-test-filter-lib.sh
+# verify_sandbox_inventory walks the closure of each *.sh `verify.py
+# --print-gates` lists; scripts/verify.sh is the two-line shim and sources
+# nothing since the cutover (S18 ζ, task 9112), so the live entries here are two
+# listed libs with a real chain. Non-vacuity discriminator: lib_event_log.sh is
+# reached ONLY transitively (lib_test_semaphore.sh -> lib_slot_acquire.sh ->
+# lib_event_log.sh), and occt-scope-lib.sh likewise (release-scope-lib.sh ->
+# affected-crates-lib.sh -> occt-scope-lib.sh); a direct-only grep would miss both.
+assert "real closure(lib_test_semaphore.sh) contains TRANSITIVE lib_event_log.sh (non-vacuity)" \
+    closure_has "$REPO_ROOT/scripts" lib_test_semaphore.sh lib_event_log.sh
+assert "real closure(lib_test_semaphore.sh) contains direct lib_slot_acquire.sh" \
+    closure_has "$REPO_ROOT/scripts" lib_test_semaphore.sh lib_slot_acquire.sh
+assert "real closure(release-scope-lib.sh) contains TRANSITIVE occt-scope-lib.sh (non-vacuity)" \
+    closure_has "$REPO_ROOT/scripts" release-scope-lib.sh occt-scope-lib.sh
+assert "real closure(release-scope-lib.sh) contains direct affected-crates-lib.sh" \
+    closure_has "$REPO_ROOT/scripts" release-scope-lib.sh affected-crates-lib.sh
 
 test_summary

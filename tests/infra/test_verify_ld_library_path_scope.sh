@@ -417,10 +417,9 @@ expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
 # exported the OCCT path process-wide from apply_env(), so all of those
 # inherited the conda prefix.
 #
-# 6392 moves WHEN that export happens, not what it covers: every plan line,
-# cargo or tool, still runs under a process-wide export, so 5730's fail-safe
-# polarity is untouched. apply_env() now only COMPUTES the value; a single
-# export is established between build_plan and the plan-execution loop.
+# 6392 moved WHEN that export happened, not what it covered. Since the cutover
+# (S18 ζ, task 9112) verify.sh execs verify.py, which never exports the path
+# into its own environment: the plan carries it to the steps that need it.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Section F: verify.sh's own subprocesses run on the ambient loader path ---"
@@ -461,9 +460,11 @@ done
 # assertions are a function of verify.sh alone (esc-5730-2). DF_VERIFY_ROLE=task
 # is load-bearing: merge/background force --scope all (scripts/reify_verify/scope.py::resolve_scope),
 # skipping the very scope-decision git calls this probe exists to observe.
+_SHIM_PLAN="$SHIM_DIR/plan.out"
+_SHIM_RC=0
 PATH="$SHIM_DIR/bin:$PATH" env -u REIFY_INFRA_SUITE_ACTIVE LD_LIBRARY_PATH="$LD_AMBIENT_SENTINEL" \
     DF_VERIFY_ROLE=task REIFY_NEXTEST_PROBE_RETRY_SLEEP=0 \
-    bash "$REPO_ROOT/scripts/verify.sh" test --scope branch --print-plan >/dev/null 2>&1 || true
+    bash "$REPO_ROOT/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
 
 # Fork-free tally (a redirect, not a pipe — esc-4574-42 house style), with a
 # bounded sample of offenders kept for the failure message.
@@ -487,15 +488,22 @@ while IFS=$'\t' read -r _tool _val; do
 done < "$SHIM_LOG"
 
 # Non-vacuity FIRST: a broken shim or a scope degradation must fail HERE rather
-# than pass an empty enumeration. Every grep record is post-apply_env(), so
-# that count proves the probe reached the phase under test even if --scope
-# branch degraded to all.
+# than pass an empty enumeration. A printed plan proves the probe got through
+# plan construction, and the lib seams' 'grep' records (the declared release
+# list's read) prove the shim saw that phase's forks, even if --scope branch
+# degraded to all.
+_SHIM_COMMANDS=0
+while IFS= read -r _line; do
+    case "$_line" in "# --- commands"*) _SHIM_COMMANDS=1 ;; esac
+done < "$_SHIM_PLAN"
 assert "non-vacuity: the PATH shim recorded verify.sh subprocesses at all (>=15; got $_SHIM_TOTAL)" \
     test "$_SHIM_TOTAL" -ge 15
 assert "non-vacuity: the shim intercepted the scope-decision 'git' calls (>=3; got $_SHIM_GIT)" \
     test "$_SHIM_GIT" -ge 3
-assert "non-vacuity: the shim reached the post-apply_env() phase — every 'grep' record lives there (>=5; got $_SHIM_GREP)" \
-    test "$_SHIM_GREP" -ge 5
+assert "non-vacuity: the probe printed a plan — exit 0 and a commands section (rc $_SHIM_RC)" \
+    test "$_SHIM_RC" -eq 0 -a "$_SHIM_COMMANDS" -eq 1
+assert "non-vacuity: the shim saw the plan-construction lib seams' 'grep' calls (>=1; got $_SHIM_GREP)" \
+    test "$_SHIM_GREP" -ge 1
 
 # THE INVARIANT. Equality against the pinned sentinel, not absence of
 # $DEPS_OCCT_LIB: the absent-substring form is trivially true on an OCCT-less
