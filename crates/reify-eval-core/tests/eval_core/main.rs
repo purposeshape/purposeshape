@@ -15,6 +15,7 @@ mod children;
 mod contents;
 mod cycles;
 mod debug_mode;
+mod determinism;
 mod demand_changes;
 mod ending;
 mod failures;
