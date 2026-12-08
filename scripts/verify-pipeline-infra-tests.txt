@@ -19,7 +19,8 @@
 #   Comment lines (^\s*#) and blank lines are ignored.
 #
 # Consuming code:
-#   scripts/verify.sh: select_infra_tests() (inline, reads _VP_INFRA_MAP)
+#   scripts/reify_verify/selection.py: select_infra (reads INFRA_MAP)
+#   scripts/verify-pipeline-guard.sh: is-registered (the row keys)
 #
 # When to update:
 #   Add a row when a new verify-pipeline artifact gains infra drift-guards.
@@ -136,8 +137,13 @@ scripts/refresh-warm-base.sh         tests/infra/test_prune_unconsulted_target.s
 # Task 9765: the built-tree arm of refresh-warm-base.sh's inv.9 guard, pinned by a .py suite.
 scripts/refresh-warm-base.sh         tests/infra/test_refresh_warm_base_built_tree.sh
 tests/infra/test_refresh_warm_base_built_tree.py  tests/infra/test_refresh_warm_base_built_tree.sh
-# Its WriterParity class replays verify.sh's own attempt-0 stamp line, so moving
-# or reshaping that sidecar reds here instead of disabling the guard fail-open.
+# Its WriterParity class replays the merge-role plan's own attempt-0 stamp line,
+# so moving or reshaping that sidecar reds here instead of disabling the guard
+# fail-open. The planner decides that stamp (testregion.py, from policy.py's
+# attempt_sidecar), renders its line (render.py), and is entered through the shim.
+scripts/reify_verify/testregion.py   tests/infra/test_refresh_warm_base_built_tree.sh
+scripts/reify_verify/render.py       tests/infra/test_refresh_warm_base_built_tree.sh
+scripts/reify_verify/policy.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/verify.sh                    tests/infra/test_refresh_warm_base_built_tree.sh
 # Task 10152: the promote-time eviction of build-script runs the build root's
 # cargo would rerun, pinned by a .py suite whose RefreshStep class also pins
@@ -265,7 +271,12 @@ scripts/gc-worktree-targets.sh       tests/infra/test_merge_verify_trim_units.sh
 # test_command premise it relies on, pinned by a .py suite behind a .sh wrapper.
 dark-factory-orchestrator.yaml       tests/infra/test_merge_verify_workspace_seam.sh
 tests/infra/test_merge_verify_workspace_seam.py    tests/infra/test_merge_verify_workspace_seam.sh
-# Its premise check plans verify.sh's merge role, which the test_verify_*.sh glob misses.
+# Its premise check plans the merge role (scope=all from policy.py, the
+# whole-workspace nextest pass from testregion.py, rendered by render.py), which
+# the test_verify_*.sh glob misses; it is entered through the verify.sh shim.
+scripts/reify_verify/policy.py       tests/infra/test_merge_verify_workspace_seam.sh
+scripts/reify_verify/testregion.py   tests/infra/test_merge_verify_workspace_seam.sh
+scripts/reify_verify/render.py       tests/infra/test_merge_verify_workspace_seam.sh
 scripts/verify.sh                    tests/infra/test_merge_verify_workspace_seam.sh
 scripts/warm-lane-preflight.sh       tests/infra/test_warm_lane_pool.sh
 scripts/warm-lane-preflight.sh       tests/infra/test_warm_lane_preflight.sh
@@ -408,10 +419,13 @@ tests/infra/test_run_all_classification.sh     tests/infra/test_run_all_classifi
 # These rows are therefore the cheap per-task fail-fast complement to that
 # full-gate route, not a substitute for it (one-artifact-multiple-rows pattern,
 # like scripts/seed-warm-lane.sh above): the lib row guards the accessors, and
-# the scripts/verify.sh row runs the (e) plan-shape assertion as a per-task
-# pole whenever build_plan()'s gate emission is edited.
+# the scripts/reify_verify/build.py row runs the (e) plan-shape assertion as a
+# per-task pole whenever the planner's gate emission (STATIC_GATES and its
+# placement before the expensive poles) is edited. The scripts/verify.sh row
+# covers the shim the assertion plans through.
 scripts/check-infra-classification-manifest.sh    tests/infra/test_infra_classification_manifest_gate.sh
 tests/infra/run-all-classification-lib.sh         tests/infra/test_infra_classification_manifest_gate.sh
+scripts/reify_verify/build.py                     tests/infra/test_infra_classification_manifest_gate.sh
 scripts/verify.sh                                 tests/infra/test_infra_classification_manifest_gate.sh
 
 # Task 4917 (A6) offline/gate heavy-test partition drift-guard.
