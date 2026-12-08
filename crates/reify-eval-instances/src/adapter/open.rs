@@ -26,14 +26,14 @@ use crate::cell_result::CellResult;
 use crate::core_seam;
 use crate::declarations::{self, PLACE};
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::instance::PresentInstance;
 use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
 use crate::step_map;
 use crate::structure_value::DECIDED_VALUES_FIELD;
 
-/// The declaration of the instance opened from `value`, each field it holds
-/// undefined an argument of class `undefined_fields`; none where `value` is
-/// no structure value of a definition.
+/// The declaration of the instance opened from `value`, its fields the
+/// arguments in name order, since a value keeps no order of its own, and
+/// each field it holds undefined an argument of class `undefined_fields`;
+/// none where `value` is no structure value of a definition.
 pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Declaration> {
     let Value::StructureInstance(data) = value else {
         return None;
@@ -44,9 +44,10 @@ pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Decl
         let failure = InstanceFailure::NotBuilt(Unbuilt::OpeningDecidedValues);
         return Some(declarations::unsupplied(&failure));
     }
-    let arguments = data
-        .fields
-        .iter()
+    let mut fields: Vec<_> = data.fields.iter().collect();
+    fields.sort_by_key(|(name, _)| *name);
+    let arguments = fields
+        .into_iter()
         .filter_map(|(name, value)| {
             Some(MadeArgument {
                 parameter: PathName::new(name).ok()?,
@@ -118,7 +119,7 @@ impl Open {
 pub(crate) async fn declare_holding(cx: &Cx, cell: &CellResult) {
     let undefined_fields = cell.made_with.unwrap_or(Class::Other);
     if let Some(declaration) = declaration(&cell.value, undefined_fields) {
-        core_seam::declare::<PresentInstance>(cx, step_map::open(), declaration).await;
+        core_seam::declare(cx, step_map::open(), declaration).await;
     }
 }
 

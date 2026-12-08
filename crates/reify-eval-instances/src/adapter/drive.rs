@@ -37,8 +37,7 @@ pub(crate) async fn run(cx: &Cx, unit: &Unit) -> Ended {
     let ended = to_the_end(cx, unit, &mut made).await;
     if !made.is_empty() {
         let list = MadeList(made);
-        core_seam::declare::<MadeList>(cx, step_map::made_list(), declarations::made_list(&list))
-            .await;
+        core_seam::declare(cx, step_map::made_list(), declarations::made_list(&list)).await;
     }
     ended
 }

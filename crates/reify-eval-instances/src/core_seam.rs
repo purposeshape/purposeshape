@@ -27,8 +27,9 @@
 //!   core orders the items of one request; with no child to declare, the
 //!   one request;
 //! - `declare`: the body declares a child, and goes on whatever the child
-//!   answers (first used by κ₂, #10651, for a node's list of what it
-//!   made);
+//!   answers, so it names no type for the answer (first used by κ₂, #10651,
+//!   for a node's list of what it made; κ₃, #10652, declares a cell's
+//!   opened instance with it);
 //! - `read_each`: what each of a batch of refs gave, read as `T` in one
 //!   request: a value, absent, presence undetermined with its class, or
 //!   failed, a value of another type included;
@@ -145,11 +146,14 @@ pub(crate) async fn read_and_make(
     (read, read_cells(cx, &values).await)
 }
 
-/// Declares the child at `step` as `declaration` says, a `T`; what it
-/// answers is not looked at.
-pub(crate) async fn declare<T: Value>(cx: &Cx, step: Step, declaration: Declaration) {
-    let _answered: Outcome<T> = cx.child(step, declaration).await;
+/// Declares the child at `step` as `declaration` says; what it answers is
+/// not looked at, so it is read as no kind's result.
+pub(crate) async fn declare(cx: &Cx, step: Step, declaration: Declaration) {
+    let _answered: Outcome<NotLookedAt> = cx.child(step, declaration).await;
 }
+
+/// The type a declared child's answer is read as, which no kind answers.
+struct NotLookedAt;
 
 /// What one read of a cell gave, by its outcome.
 fn answered(outcome: Outcome<CellResult>) -> Answered {
