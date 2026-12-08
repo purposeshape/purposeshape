@@ -5,7 +5,8 @@
 //! asked for one after another or together (G2).
 
 use reify_eval_core::{
-    Answer, Cx, Declaration, Hash128, Kind, KindId, Outcome, Path, Produced, Ref, Step, Wanted,
+    Answer, Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
+    Produced, Ref, Step, Wanted,
 };
 
 use crate::toy::{self, Cell, Collection, Contented, Scope, Solve};
@@ -168,24 +169,25 @@ fn first_fold_over(n: i64) -> ([u64; 4], u64, u64) {
 
 #[test]
 fn first_evaluation_of_a_fold_over_n_elements_runs_its_body_once() {
-    let (_, resolved_100, lookups_100) = first_fold_over(100);
+    let mut resolved = Vec::new();
+    let mut lookups = Vec::new();
     for n in [100, 1_000, 10_000] {
-        let (runs, _, _) = first_fold_over(n);
+        let (runs, paths, probes) = first_fold_over(n);
         assert_eq!(
             runs,
             [1, 1, 2, 1],
             "n = {n}: the fold, the collection, the root scope and one element, one area"
         );
+        resolved.push(paths);
+        lookups.push(probes);
     }
-    let (_, resolved, lookups) = first_fold_over(10_000);
-    assert!(
-        resolved <= 100 * resolved_100,
-        "paths resolved grow linearly: {resolved} at 10,000 against {resolved_100} at 100"
-    );
-    assert!(
-        lookups <= 100 * lookups_100,
-        "store lookups grow linearly: {lookups} at 10,000 against {lookups_100} at 100"
-    );
+    for (counted, what) in [(resolved, "paths resolved"), (lookups, "store lookups")] {
+        assert!(
+            counted[2] - counted[1] <= 10 * (counted[1] - counted[0]),
+            "{what} grow linearly in n: the step from 1,000 to 10,000 adds at most ten times \
+             what the step from 100 to 1,000 does: {counted:?} at 100, 1,000 and 10,000"
+        );
+    }
 }
 
 /// N equal instances, each a scope holding a toy solve s over its unknown
@@ -237,4 +239,46 @@ fn n_identical_solves_demanded_together_cost_the_body_runs_of_one() {
     for n in [10, 50] {
         assert_eq!(solve_runs_of_identical_instances(n), one, "N = {n}");
     }
+}
+
+/// Root scope R holds p and q, equal scopes but for their binding w0: each
+/// a toy solve s owning u, tried 0 to 9 under c = u + w >= 0, where the
+/// cell w is the scope's w0, read only through the trials: -3 in p and -5
+/// in q. So p/u = 3 and q/u = 5.
+fn solves_differing_only_in_what_their_trials_read() -> Vec<(InputKey, Input)> {
+    let instance = toy::members([
+        ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
+        ("s", toy::solve_over(&["u"], &[&["c"]])),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::sibling(&["w"])]),
+        ),
+        ("w", toy::cell_over([Binding::Passed(Ref::binding("w0"))])),
+    ]);
+    let scope = |w0: i64| toy::scope("instance").bind("w0", toy::constant(w0));
+    let mut inputs = vec![
+        toy::named("problem", toy::ints(0..=9, 1)),
+        toy::named("instance", instance),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("p", scope(-3)), ("q", scope(-5))]),
+    ));
+    inputs
+}
+
+#[test]
+fn two_identical_solves_demanded_together_whose_places_differ_in_what_only_their_trials_read_each_get_their_own_answer()
+ {
+    let inputs = solves_differing_only_in_what_their_trials_read();
+    let (p, q) = (toy::below("R", &["p", "u"]), toy::below("R", &["q", "u"]));
+    let mut core = toy::with_solve().build();
+    let snapshot = core.snapshot(inputs.clone());
+    let together: Vec<_> = toy::answers_to(&mut core, &snapshot, &[&p, &q])
+        .into_iter()
+        .map(|answer| answer.downcast::<i64>())
+        .collect();
+    assert_eq!(together, [final_int(3), final_int(5)]);
+    let one_at_a_time = [p, q].map(|at| toy::fresh_i64(toy::with_solve(), inputs.clone(), &[at]));
+    assert_eq!(one_at_a_time, [vec![3], vec![5]]);
 }

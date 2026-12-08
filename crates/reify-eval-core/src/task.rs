@@ -15,7 +15,7 @@ use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::index::{Declared, Index, NodeKey, Place, StateId};
 use crate::job::Product;
-use crate::key::Chain;
+use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::produced::Produced;
@@ -117,6 +117,11 @@ impl Task {
     /// The level of the deepest substitution its answer depends on so far.
     pub fn dependence(&self) -> Dependence {
         self.dependence
+    }
+
+    /// Where its chain would be filed if it ended now (`Chain::filed_at`).
+    pub fn filed_at(&self) -> Key {
+        self.chain.filed_at()
     }
 
     /// The state of the view its run opened as `ordinal`, if a read has

@@ -28,6 +28,7 @@ use crate::dependence::Dependence;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
+use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
 use crate::job::Report;
@@ -117,6 +118,9 @@ pub(crate) struct Executor {
     /// depended on.
     deferring: BTreeMap<NodeKey, Dependence>,
     waits: Waits,
+    /// The runs in flight, where each stands and what it asked on the way,
+    /// and the lookups joined to each (contract 10).
+    in_progress: InProgress,
     /// The read each body or lookup waiting on its reads has outstanding,
     /// kept until every node it awaits is answered and dropped with it.
     readings: BTreeMap<NodeKey, Reading>,
@@ -151,6 +155,7 @@ impl Executor {
             resolving: BTreeSet::new(),
             deferring: BTreeMap::new(),
             waits: Waits::default(),
+            in_progress: InProgress::default(),
             readings: BTreeMap::new(),
             ready: ReadyQueue::default(),
             requests: Requests::new(core),
@@ -870,22 +875,42 @@ impl Executor {
 
     /// Removes the lookup or body at `key`, with the read it waits on, if
     /// any, returning the body. The view a lookup checks a record in, and
-    /// the views the body's run opened and still holds, close.
+    /// the views the body's run opened and still holds, close. A body's run
+    /// has ended, however it ended: each lookup joined to it is released
+    /// (`release_joined`).
     fn remove_reader(&mut self, key: NodeKey) -> Option<Task> {
         self.readings.remove(&key);
         self.confirming.end_recheck(key);
         if let Some(view) = self
-            .lookups
-            .remove(&key)
+            .remove_lookup(key)
             .and_then(|lookup| lookup.check_view())
         {
             self.close(view);
         }
         let task = self.tasks.remove(&key)?;
+        let joiners = self.in_progress.ended(key);
+        self.release_joined(joiners);
         for view in task.views() {
             self.close(view);
         }
         Some(task)
+    }
+
+    /// Makes each lookup in `joiners`, which waited on a run that has made
+    /// a request or ended, stop waiting on it and resume its own lookup.
+    fn release_joined(&mut self, joiners: Vec<NodeKey>) {
+        for joiner in joiners {
+            self.waits.forget(joiner);
+            self.queue(joiner);
+        }
+    }
+
+    /// Takes the lookup at `key` out, if there is one, and out of the run
+    /// it was joined to, if any.
+    fn remove_lookup(&mut self, key: NodeKey) -> Option<Lookup> {
+        let lookup = self.lookups.remove(&key)?;
+        self.in_progress.left(key);
+        Some(lookup)
     }
 
     /// Closes `view`, whose opener's run has ended or dropped its handle:
@@ -963,8 +988,7 @@ impl Executor {
         self.readings.remove(&key);
         self.waits.forget(key);
         let lookup = self
-            .lookups
-            .remove(&key)
+            .remove_lookup(key)
             .expect("a lookup that misses is in progress");
         if let Some(view) = lookup.check_view() {
             self.close(view);
@@ -981,7 +1005,9 @@ impl Executor {
             .get(kind_id)
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
-        self.tasks.insert(key, Task::start(kind, declared));
+        let task = Task::start(kind, declared);
+        self.in_progress.stands(key, task.filed_at());
+        self.tasks.insert(key, task);
         self.queue(key);
     }
 
@@ -1262,6 +1288,14 @@ impl Executor {
                 self.finish(key, Outcome::Failure(Failure::ReadOutsideView));
             }
             Posted::Ask(Ask::Read(wanted)) => {
+                let wanted: Arc<[Wanted]> = wanted.into();
+                let (at, asked) = (task.filed_at(), Arc::clone(&wanted));
+                let joiners = self.in_progress.asks(key, at, asked);
+                self.release_joined(joiners);
+                let task = self
+                    .tasks
+                    .get(&key)
+                    .expect("releasing joiners leaves the body");
                 let index = self.indexes.of(key.state);
                 let declaration = task.declaration();
                 let children = task.children();
@@ -1269,7 +1303,7 @@ impl Executor {
                     key.path,
                     key.state,
                     declaration,
-                    wanted.into(),
+                    wanted,
                     children,
                     &mut self.paths,
                     index,
@@ -1424,7 +1458,11 @@ impl Executor {
     /// beginning, and so would a request in conflict with the children the
     /// lookup declared. Only keys that collide could file one: a key hashes
     /// every child item of the requests on the way to it, so those requests
-    /// are one run's, and that run met no conflict among them. At records
+    /// are one run's, and that run met no conflict among them. Where nothing
+    /// is filed, a request a run in flight made there is followed as if it
+    /// were filed, and a run in flight that stands there or where the lookup
+    /// passed is joined (`join_or_miss`, contract 10); only with neither
+    /// does the lookup miss. At records
     /// of what a view-opener's trials rested on it checks them
     /// (`step_check`), and a lookup in a view misses there (contract 6): its
     /// body then decides whether it follows the view. A lookup checking a
@@ -1480,7 +1518,10 @@ impl Executor {
                     let (outcome, content) = (result.outcome.clone(), result.content);
                     return self.found(key, outcome, content);
                 }
-                None => return self.miss(key),
+                None => match self.in_progress.asked(lookup.key()) {
+                    Some(wanted) => wanted,
+                    None => return self.join_or_miss(key),
+                },
             };
             let served = serve::read::serve(
                 key.path,
@@ -1504,13 +1545,27 @@ impl Executor {
         }
     }
 
+    /// Makes the lookup at `key`, at a key where nothing it can follow or
+    /// apply is filed, wait on a run in flight that stands there, or where
+    /// it passed, and that it may join (`InProgress::joinable`): once that
+    /// run ends it resumes its own lookup from its own key. With no such
+    /// run, it misses.
+    fn join_or_miss(&mut self, key: NodeKey) {
+        let lookup = &self.lookups[&key];
+        let (at, passed) = (lookup.key(), lookup.passed());
+        let Some(run) = self.in_progress.joinable(at, passed, key, &self.waits) else {
+            return self.miss(key);
+        };
+        self.waits.add(key, run);
+        self.in_progress.join(key, run);
+    }
+
     /// Answers the node of the lookup at `key` with the result it found,
     /// `outcome` of `content`, with the node's own declaration; no body
     /// runs. The view it checked a record in closes.
     fn found(&mut self, key: NodeKey, outcome: Outcome<Erased>, content: Content) {
         let lookup = self
-            .lookups
-            .remove(&key)
+            .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
             self.close(view);
@@ -1528,8 +1583,8 @@ impl Executor {
     /// declaration member being compared at once with the declaration the
     /// lookup's own snapshot holds for its node; the check stops at the
     /// first that differs. The result after a record that applies is the
-    /// node's answer; nothing filed there, or no record that applies, is a
-    /// miss.
+    /// node's answer; nothing filed there is a miss, and no record that
+    /// applies joins a run in flight or misses (`join_or_miss`).
     fn step_check(&mut self, key: NodeKey, mut answered: Option<Answers>) {
         loop {
             let lookup = self
@@ -1553,7 +1608,7 @@ impl Executor {
                 continue;
             }
             match step {
-                CheckStep::Exhausted => return self.miss(key),
+                CheckStep::Exhausted => return self.join_or_miss(key),
                 CheckStep::Held(after) => {
                     self.counters.count_store_lookup();
                     let Some(Stored::Result(result)) = self.store.probe(after) else {
@@ -1722,6 +1777,7 @@ impl Executor {
         recorder::replied(key, &answers, &self.indexes, &self.paths, openers);
         let task = self.tasks.get_mut(&key).expect("a body replied to is held");
         task.answer_read(answers, self.indexes.of(key.state));
+        self.in_progress.stands(key, task.filed_at());
         self.queue(key);
     }
 
@@ -1744,7 +1800,11 @@ impl Executor {
     /// with it every node that waited on it, in turn: each is dropped and
     /// pending to every live request that wanted it. Then, if any of them
     /// awaited something, drops the work no live request still waits on; a
-    /// node that awaits nothing keeps no other work.
+    /// node that awaits nothing keeps no other work. PROVISIONAL, for
+    /// question Q-C23 (task #10570, plan step-7): a lookup joined to the
+    /// failing run is released as the run is withdrawn, before the nodes
+    /// that waited on it are read, so it is not dropped with it: it
+    /// resumes its own lookup and, finding nothing, runs its own body.
     fn end_outside(&mut self, key: NodeKey, failure: OutsideFailure) {
         let mut released_a_wait = self.waits.awaits(key).next().is_some();
         let mut queue = VecDeque::from([key]);

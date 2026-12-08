@@ -1489,3 +1489,148 @@ fn a_read_through_a_view_inside_a_view_tells_whether_it_depended_on_that_view_s_
         "the same answers whichever is asked first"
     );
 }
+
+/// The catalogue's three nested solves, under scope o: x's toy solve owns
+/// len, tried 10 to 100 under len >= 25; a's solve, given x/len, which it
+/// reads before its view, owns y, tried 0 to 60 under x/len + y == 60 and
+/// y >= 0; o's toy solve owns z, tried 20 to 30 under a/x/len == z, which
+/// it reads through its view. So len = 25, y = 35 and z = 25.
+fn nested_solves() -> Vec<(InputKey, Input)> {
+    let x = toy::members([
+        ("len", toy::solved_int(sib(&["s"]), 0)),
+        (
+            "s",
+            toy::solve(toy::input("len.problem"), [sib(&["len"])], [sib(&["c0"])]),
+        ),
+        ("c0", linear(&[(1, sib(&["len"]))], -25)),
+    ]);
+    let a = toy::members([
+        ("x", toy::scope("x.members")),
+        ("y", toy::solved_int(sib(&["s"]), 0)),
+        (
+            "s",
+            given_first(
+                sib(&["x", "len"]),
+                toy::input("y.problem"),
+                [sib(&["y"])],
+                ["c0", "c1", "c2"].map(|c| sib(&[c])),
+            ),
+        ),
+        (
+            "c0",
+            linear(&[(1, sib(&["x", "len"])), (1, sib(&["y"]))], -60),
+        ),
+        (
+            "c1",
+            linear(&[(-1, sib(&["x", "len"])), (-1, sib(&["y"]))], 60),
+        ),
+        ("c2", linear(&[(1, sib(&["y"]))], 0)),
+    ]);
+    let o = toy::members([
+        ("a", toy::scope("a.members")),
+        ("z", toy::solved_int(sib(&["s"]), 0)),
+        (
+            "s",
+            toy::solve(
+                toy::input("z.problem"),
+                [sib(&["z"])],
+                [sib(&["c0"]), sib(&["c1"])],
+            ),
+        ),
+        (
+            "c0",
+            linear(&[(1, sib(&["z"])), (-1, sib(&["a", "x", "len"]))], 0),
+        ),
+        (
+            "c1",
+            linear(&[(1, sib(&["a", "x", "len"])), (-1, sib(&["z"]))], 0),
+        ),
+    ]);
+    under_root(
+        "o",
+        o,
+        [
+            toy::named("a.members", a),
+            toy::named("x.members", x),
+            toy::named("len.problem", ints(10..=100, 1)),
+            toy::named("y.problem", ints(0..=60, 3)),
+            toy::named("z.problem", ints(20..=30, 2)),
+        ],
+    )
+}
+
+#[test]
+fn inner_solve_independent_of_the_outer_trial_runs_once() {
+    let inputs = nested_solves();
+    let (z, y, len) = (
+        named(&["o", "z"]),
+        named(&["o", "a", "y"]),
+        named(&["o", "a", "x", "len"]),
+    );
+    let mut core = core();
+    let snapshot = core.snapshot(inputs.iter().cloned());
+    let expected = vec![Got::Int(25), Got::Int(35), Got::Int(25)];
+    assert_eq!(ask(&mut core, &snapshot, &[&z, &y, &len]), expected);
+    assert_eq!(
+        core.counters().body_runs(Solve::ID),
+        2,
+        "x's solve and o's, though o's makes six trials and a's thirty-six, each reading \
+         x/len through its view"
+    );
+    assert_eq!(core.counters().body_runs(GivenFirst::ID), 1, "a's solve");
+
+    for order in [[&len, &y, &z], [&y, &z, &len], [&z, &len, &y]] {
+        let mut core = self::core();
+        let snapshot = core.snapshot(inputs.iter().cloned());
+        let one_by_one: Vec<_> = order
+            .iter()
+            .flat_map(|path| ask(&mut core, &snapshot, &[*path]))
+            .collect();
+        assert_eq!(one_by_one, fresh(&inputs, &order), "{order:?}");
+    }
+}
+
+/// Scope o: an inner toy solve owns v, tried 0 to 9 under v >= 2; an outer
+/// toy solve owns w, tried 5 then 1 under v - w >= 0, which it reads
+/// through its view. The inner solve reads nothing of w.
+fn inner_beside_outer() -> Vec<(InputKey, Input)> {
+    let o = toy::members([
+        ("v", toy::solved_int(sib(&["inner"]), 0)),
+        (
+            "inner",
+            toy::solve(toy::input("v.problem"), [sib(&["v"])], [sib(&["cv"])]),
+        ),
+        ("cv", linear(&[(1, sib(&["v"]))], -2)),
+        ("w", toy::solved_int(sib(&["outer"]), 0)),
+        (
+            "outer",
+            toy::solve(toy::input("w.problem"), [sib(&["w"])], [sib(&["c"])]),
+        ),
+        ("c", linear(&[(1, sib(&["v"])), (-1, sib(&["w"]))], 0)),
+    ]);
+    under_root(
+        "o",
+        o,
+        [
+            toy::named("v.problem", ints(0..=9, 1)),
+            toy::named("w.problem", ints([5, 1], 1)),
+        ],
+    )
+}
+
+#[test]
+fn a_view_opener_that_took_in_nothing_of_an_outer_trial_starts_no_body_under_it() {
+    let inputs = inner_beside_outer();
+    let (v, w) = (named(&["o", "v"]), named(&["o", "w"]));
+    let mut core = core();
+    let snapshot = core.snapshot(inputs.iter().cloned());
+    assert_eq!(ask(&mut core, &snapshot, &[&v]), vec![Got::Int(2)]);
+    assert_eq!(ask(&mut core, &snapshot, &[&w]), vec![Got::Int(1)]);
+    assert_eq!(fresh(&inputs, &[&v, &w]), vec![Got::Int(2), Got::Int(1)]);
+    assert_eq!(
+        core.counters().body_runs(Solve::ID),
+        2,
+        "the inner solve's one run, in the snapshot, and the outer's: under each of the \
+         outer's two trials the inner solve answers as in the snapshot without a run"
+    );
+}

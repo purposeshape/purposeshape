@@ -53,6 +53,22 @@ impl Waits {
         reached
     }
 
+    /// Whether `to` is `from`, or is reachable from it through what each
+    /// node awaits; the walk of `reach`, stopping as soon as it meets `to`.
+    pub fn reaches(&self, from: NodeKey, to: NodeKey) -> bool {
+        let mut reached = BTreeSet::new();
+        let mut unvisited = vec![from];
+        while let Some(key) = unvisited.pop() {
+            if key == to {
+                return true;
+            }
+            if reached.insert(key) {
+                unvisited.extend(self.awaits(key));
+            }
+        }
+        false
+    }
+
     /// `from`, and every node that waits on it, directly or through other
     /// waits, worked with a stack rather than by recursion.
     pub fn reach_waiters(&self, from: NodeKey) -> BTreeSet<NodeKey> {

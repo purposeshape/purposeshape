@@ -184,6 +184,11 @@ fn a_body_that_reads_n_nodes_with_one_read_all_runs_once() {
             Answer::Final(Outcome::of(3 * count))
         );
         assert_eq!(core.counters().body_runs(Total::ID), 1, "n = {n}");
-        assert_eq!(core.counters().body_runs(Cell::ID), n, "n = {n}");
+        assert_eq!(
+            core.counters().body_runs(Cell::ID),
+            1,
+            "the parts are identical and read together: one runs and the others wait \
+             on it (contract 10); n = {n}"
+        );
     }
 }
