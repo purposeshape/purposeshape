@@ -10,17 +10,21 @@
 //!
 //! A cell that holds a structure value opens it once, at `/open` below
 //! itself ([`declare_holding`]); an undefined field there is of the class
-//! the cell's value was made with, else other. A value whose type names no
+//! the cell's value was made with, else other. A value met in mid-expression
+//! is opened by the node whose unit reads it, at `/open[chain]` below that
+//! node's own place, the chain naming the member read ([`Open`]); it is
+//! never in the node's list of what it made. A value whose type names no
 //! definition opens nothing.
 
 use reify_core::PathName;
-use reify_eval_core::{Cx, Declaration};
+use reify_eval_core::{Cx, Declaration, Ref, Step};
+use reify_expr::OpenRequest;
 use reify_ir::Value;
 
 use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::core_seam;
-use crate::declarations;
+use crate::declarations::{self, PLACE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::instance::PresentInstance;
 use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
@@ -55,6 +59,58 @@ pub(crate) fn declaration(value: &Value, undefined_fields: Class) -> Option<Decl
         .collect();
     let arguments = MadeArguments::new(arguments);
     Some(declarations::opened_instance(&definition, &arguments))
+}
+
+/// A member read a round asked of a value met in mid-expression and has no
+/// answer for: the instance opened from the value at the read's chain, and
+/// the member read of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Open {
+    pub(crate) chain: Vec<u64>,
+    declaration: Declaration,
+    member: PathName,
+}
+
+impl Open {
+    /// The open `request` asks at the named chain `chain`, each field its
+    /// value holds undefined of the class `undefined_fields`; none where the
+    /// value is no structure value of a definition.
+    ///
+    /// # Panics
+    ///
+    /// If the member read is not a member's name: the walk asks an open
+    /// only at a member read the compile wrote, so it is an earlier
+    /// stage's fault.
+    pub(crate) fn of_request(
+        chain: &[u64],
+        request: &OpenRequest,
+        undefined_fields: Class,
+    ) -> Option<Self> {
+        let member = PathName::new(request.member)
+            .unwrap_or_else(|_| panic!("a member read names a member, not `{}`", request.member));
+        Some(Self {
+            chain: chain.to_vec(),
+            declaration: declaration(request.value, undefined_fields)?,
+            member,
+        })
+    }
+
+    /// The opened instance's step below its opener's own place.
+    pub(crate) fn step(&self) -> Step {
+        step_map::open_chain(&self.chain)
+    }
+
+    /// The opened instance's declaration.
+    pub(crate) fn declaration(&self) -> Declaration {
+        self.declaration.clone()
+    }
+
+    /// Where its opener reads the member of the opened instance.
+    pub(crate) fn value_at(&self) -> Ref {
+        Ref::binding(PLACE)
+            .step(self.step())
+            .step(step_map::member(&self.member))
+    }
 }
 
 /// Declares `/open`, the instance opened from the value `cell` answers,

@@ -15,10 +15,11 @@
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
 //!
-//! A unit whose evaluation makes an instance in an iteration over a set
-//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
-//! unobservable, and a made instance is named by the indices of the
-//! iterations it is made in (contract 7.1), so no name is free of that
+//! A unit whose evaluation makes an instance in an iteration over a set,
+//! or opens one there from a value met in mid-expression, answers
+//! `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
+//! unobservable, and a made or opened instance is named by the indices of
+//! the iterations it is made in (contract 7.1), so no name is free of that
 //! order. It is a failure of its own, not unbuilt: no leaf is planned to
 //! build it.
 
@@ -37,7 +38,8 @@ pub enum InstanceFailure {
     },
     NotBuilt(Unbuilt),
     Count(CountFailure),
-    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
+    /// An instance made, or opened from a value met in mid-expression, in
+    /// an iteration over a set (Q-I11, esc-11203-2).
     MadeInSetIteration,
 }
 
@@ -90,13 +92,11 @@ pub enum Unbuilt {
     MetaAccess,
     /// An instance read as a value where no `as-value` is read: a read the
     /// second output's walk did not type as an instance, such as one of a
-    /// match arm's cluster (#10648); or an argument the arguments verdict
-    /// judges whose member is an instance.
+    /// match arm's cluster (#10648); an argument the arguments verdict
+    /// judges whose member is an instance; or a member read of a value met
+    /// in mid-expression whose member, in the instance opened from that
+    /// value, is an instance or a collection.
     InstanceAsValue,
-    /// A step that opens a cell's value as an instance, a member read on a
-    /// structure value that the second output's walk did not type, or the
-    /// evaluator's request to open a value met in mid-expression (#10652).
-    OpeningAValue,
     /// A structure value that carries the values decided at or below its
     /// instance, opened as an instance: the opened instance takes those
     /// values in place of its unknowns and runs no solve, which is #10655's
@@ -116,9 +116,10 @@ pub enum Unbuilt {
     /// are evaluated values, not written ones, and which of them a solve
     /// reads across owners is #10656's.
     MadeInstanceProblem,
-    /// A constructor call the walk reaches through an evaluation that no
-    /// call site numbers, so its instance would have no name (contract
-    /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
+    /// A constructor call, or a member read that opens a value met in
+    /// mid-expression, the walk reaches through an evaluation that no call
+    /// site numbers, so its instance would have no name (contract 7.1): in
+    /// the lambda a field holds, applied by `sample`, by a composed
     /// field's call, by a calculus operator or by a bounded reduction; or
     /// in a function body a built-in evaluates itself, as `solve_load_cases`
     /// does (#11382).

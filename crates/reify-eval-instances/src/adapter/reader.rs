@@ -14,6 +14,16 @@
 //! the rounds end refused (Q-I11). A make through an evaluation no call
 //! site numbers is not here yet, and is recorded as a make no kind builds,
 //! never missing: the rounds end unsupplied.
+//!
+//! An open of a value met in mid-expression is read as a make is, by the
+//! chain of its member read: answered where the rounds have the member's
+//! value there, else recorded missing once a chain ([`super::open`]); and
+//! through an iteration over a set, or an evaluation no call site numbers,
+//! it ends the rounds as such a make does, since an opened instance is an
+//! instance made from a value. Each field the value holds undefined is of
+//! the class the arguments of a make of the unit that answered an equal
+//! value were made with, taken together, else other (D10(h)). A value whose
+//! type names no definition opens nothing, and the member reads `Undef`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,6 +35,7 @@ use reify_expr::{CellRead, MadeAt, MakeRequest, OpenRequest, PendingReader, Unca
 use reify_ir::Value;
 
 use super::make::Make;
+use super::open::Open;
 use super::state_tests::DeterminedReads;
 use crate::cause::Class;
 use crate::declarations::{ELEMENT, INSTANCE, WRITER};
@@ -34,17 +45,21 @@ use crate::step_map;
 pub(super) struct Reader<'r> {
     references: &'r ReferenceTable,
     determined: &'r DeterminedReads,
-    answers: &'r HashMap<ValueCellId, Value>,
-    made: &'r HashMap<Vec<u64>, Value>,
-    /// The class of each reference answered undefined.
-    classes: &'r HashMap<ValueCellId, Class>,
+    answers: Answers<'r>,
     asked: RefCell<Asked>,
 }
 
 /// What a round's reader reads from the rounds so far.
 pub(super) struct Answers<'r> {
     pub(super) reads: &'r HashMap<ValueCellId, Value>,
+    /// The value of each instance made, by its chain.
     pub(super) made: &'r HashMap<Vec<u64>, Value>,
+    /// The class of the arguments each instance made was made with that
+    /// had no value, by its chain, where any had none.
+    pub(super) made_with: &'r HashMap<Vec<u64>, Class>,
+    /// The value of each member read of an opened value, by its chain.
+    pub(super) opened: &'r HashMap<Vec<u64>, Value>,
+    /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
 
@@ -60,11 +75,39 @@ pub(super) struct Asked {
     pub(super) makes: Vec<Make>,
     /// The chain of each make answered, in asked order.
     pub(super) answered_makes: Vec<Vec<u64>>,
-    /// Whether a make was asked through an iteration over a set.
+    /// Each open missing, in first-asked order, once a chain.
+    pub(super) opens: Vec<Open>,
+    /// Whether a make or an open was asked through an iteration over a set.
     pub(super) made_in_set_iteration: bool,
 }
 
+impl Asked {
+    /// The chain `at` names; none, recorded, where it names none.
+    fn chain<'a>(&mut self, at: &'a MadeAt) -> Option<&'a Vec<u64>> {
+        match at {
+            MadeAt::InASetIteration => {
+                self.made_in_set_iteration = true;
+                None
+            }
+            MadeAt::Unnumbered => {
+                self.unbuilt.get_or_insert(Unbuilt::UnnumberedMake);
+                None
+            }
+            MadeAt::Chain(chain) => Some(chain),
+        }
+    }
+}
+
 impl<'r> Reader<'r> {
+    /// The class of the arguments the makes of the unit that answered
+    /// `value` were made with that had no value, taken together; other
+    /// where no such make had any.
+    fn made_with(&self, value: &Value) -> Class {
+        let equal = self.answers.made.iter().filter(|(_, made)| *made == value);
+        let classes = equal.filter_map(|(chain, _)| self.answers.made_with.get(chain).copied());
+        Class::of_all(classes).unwrap_or(Class::Other)
+    }
+
     pub(super) fn new(
         references: &'r ReferenceTable,
         determined: &'r DeterminedReads,
@@ -73,9 +116,7 @@ impl<'r> Reader<'r> {
         Self {
             references,
             determined,
-            answers: answers.reads,
-            made: answers.made,
-            classes: answers.classes,
+            answers,
             asked: RefCell::default(),
         }
     }
@@ -106,7 +147,7 @@ impl PendingReader for Reader<'_> {
         let Some(reference) = self.references.get(read) else {
             return CellRead::Here(Value::Undef);
         };
-        let Some(value) = self.answers.get(read) else {
+        let Some(value) = self.answers.reads.get(read) else {
             return self.not_here_yet(reference);
         };
         if read == id {
@@ -118,36 +159,38 @@ impl PendingReader for Reader<'_> {
 
     fn make(&self, request: &MakeRequest) -> CellRead {
         let mut asked = self.asked.borrow_mut();
-        let chain = match request.at {
-            MadeAt::InASetIteration => {
-                asked.made_in_set_iteration = true;
-                return CellRead::NotHereYet;
-            }
-            MadeAt::Unnumbered => {
-                asked.unbuilt.get_or_insert(Unbuilt::UnnumberedMake);
-                return CellRead::NotHereYet;
-            }
-            MadeAt::Chain(chain) => chain,
+        let Some(chain) = asked.chain(request.at) else {
+            return CellRead::NotHereYet;
         };
-        if let Some(value) = self.made.get(chain) {
+        if let Some(value) = self.answers.made.get(chain) {
             asked.answered_makes.push(chain.clone());
             return CellRead::Here(value.clone());
         }
         if !asked.makes.iter().any(|make| make.chain == *chain) {
-            asked
-                .makes
-                .push(Make::of_request(chain, request, self.classes));
+            let make = Make::of_request(chain, request, self.answers.classes);
+            asked.makes.push(make);
         }
         CellRead::NotHereYet
     }
 
-    /// Opening a value met in mid-expression is not built yet.
-    fn open(&self, _request: &OpenRequest) -> CellRead {
-        self.asked
-            .borrow_mut()
-            .unbuilt
-            .get_or_insert(Unbuilt::OpeningAValue);
-        CellRead::NotHereYet
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        let mut asked = self.asked.borrow_mut();
+        let Some(chain) = asked.chain(request.at) else {
+            return CellRead::NotHereYet;
+        };
+        if let Some(value) = self.answers.opened.get(chain) {
+            return CellRead::Here(value.clone());
+        }
+        if asked.opens.iter().any(|open| open.chain == *chain) {
+            return CellRead::NotHereYet;
+        }
+        match Open::of_request(chain, request, self.made_with(request.value)) {
+            Some(open) => {
+                asked.opens.push(open);
+                CellRead::NotHereYet
+            }
+            None => CellRead::Here(Value::Undef),
+        }
     }
 
     fn function_not_called(&self, _function: &str, why: UncalledFunction) -> CellRead {

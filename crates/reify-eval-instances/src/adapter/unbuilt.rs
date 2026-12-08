@@ -9,7 +9,10 @@
 //! a function no round calls, still counts. Reads are the reader's to find,
 //! when the walk asks for one, so a read in an untaken arm fails nothing
 //! (rule A). A constructor call and a call of a function written in source
-//! are built (#10651). Inside a function body every state test is refused,
+//! are built (#10651), and so is a member read on a structure value,
+//! whatever its receiver and wherever it is written: the walk reads a field
+//! the value carries and opens the value for any other member (#10652).
+//! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. A call the existing compile
 //! left a built-in's although it names a function written in source, which
@@ -20,7 +23,7 @@ use std::ops::ControlFlow;
 
 use reify_core::Type;
 use reify_eval_source::Unit;
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::failure::Unbuilt;
 
@@ -63,9 +66,6 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
     {
         return Some(Unbuilt::SelectorOrGeometry);
     }
-    if opens_a_structure_value(node, in_function) {
-        return Some(Unbuilt::OpeningAValue);
-    }
     match &node.kind {
         CompiledExprKind::DeterminacyPredicate { .. } if in_function => Some(Unbuilt::StateTest),
         CompiledExprKind::DeterminacyPredicate { kind, .. } => match kind {
@@ -100,38 +100,6 @@ fn unbuilt_form(node: &CompiledExpr, in_function: bool) -> Option<Unbuilt> {
         | CompiledExprKind::OptionNone
         | CompiledExprKind::RangeConstructor { .. }
         | CompiledExprKind::VariantCtor { .. } => None,
-    }
-}
-
-/// The type the existing compile gives an element of a structural query and
-/// a purpose's generic subject: a copy of reify-compiler's
-/// `WILDCARD_STRUCTURE_KIND`, recorded in PRD section 16.
-const WILDCARD_STRUCTURE: &str = "Structure";
-
-/// A member read on a structure value that the second output's walk did not
-/// type: the compiler lowers `<receiver>.<member>` on a structure-typed
-/// receiver to an index by the member's name. In a unit's own tree only a
-/// parameter read through a read of a concrete structure type stays built,
-/// since the walk routes every other member of such a receiver to a
-/// reference. A function body is the existing compile's tree, which no walk
-/// routes, so there every member read on a structure value is opening it:
-/// a `let` member would otherwise read undefined from a value holding only
-/// parameters. A receiver that is not a read, or a read typed as the
-/// wildcard structure (an element of `self.children` and its kin) or as a
-/// trait object, is opening a value (#10652); an index computed from data
-/// is #10886's.
-fn opens_a_structure_value(node: &CompiledExpr, in_function: bool) -> bool {
-    let CompiledExprKind::IndexAccess { object, index } = &node.kind else {
-        return false;
-    };
-    if !matches!(index.kind, CompiledExprKind::Literal(Value::String(_))) {
-        return false;
-    }
-    let read = matches!(object.kind, CompiledExprKind::ValueRef(_));
-    match &object.result_type {
-        Type::StructureRef(name) => in_function || !read || name == WILDCARD_STRUCTURE,
-        Type::TraitObject(_) => true,
-        _ => false,
     }
 }
 
@@ -212,8 +180,9 @@ mod tests {
     }
 
     /// A member read on a structure value in a reached function body, on a
-    /// parameter and on a `let`-bound local: no walk routes it, so a `let`
-    /// member would read undefined from the value.
+    /// parameter and on a `let`-bound local: built, since the walk opens the
+    /// value for a member it does not carry (these once pinned
+    /// `OpeningAValue`).
     const MEMBER_IN_FUNCTIONS: &str = "structure def Plate { param t : Length  pub let w = t * 2 }\n\
                                        fn w_of(p : Plate) -> Length { p.w }\n\
                                        fn made_w() -> Length { let p = Plate(t: 1mm); p.w }\n\
@@ -222,11 +191,11 @@ mod tests {
                                        let m = made_w() }\n";
 
     #[test]
-    fn a_member_read_on_a_structure_value_in_a_function_body_opens_a_value() {
+    fn a_member_read_on_a_structure_value_in_a_function_body_is_built() {
         let definitions = compiled(MEMBER_IN_FUNCTIONS);
         for member in ["r", "m"] {
             let unit = member_unit(&definitions, "A", member);
-            assert_eq!(census(unit), Some(Unbuilt::OpeningAValue), "{member}");
+            assert_eq!(census(unit), None, "{member}");
         }
     }
 
@@ -272,21 +241,12 @@ mod tests {
         }
     }
 
+    /// Every member read on an element's value is built, whatever its
+    /// receiver: these once pinned `OpeningAValue`, all but `q`.
     #[test]
-    fn a_member_read_on_a_structure_value_that_is_not_a_read_opens_a_value() {
-        assert_eq!(census_of_value_read("wi"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("pick"), Some(Unbuilt::OpeningAValue));
-    }
-
-    #[test]
-    fn a_concretely_typed_binders_parameter_read_is_built() {
-        assert_eq!(census_of_value_read("q"), None);
-    }
-
-    #[test]
-    fn a_member_read_through_a_binder_the_walk_cannot_type_opens_a_value() {
-        assert_eq!(census_of_value_read("qc"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("qw"), Some(Unbuilt::OpeningAValue));
-        assert_eq!(census_of_value_read("qt"), Some(Unbuilt::OpeningAValue));
+    fn a_member_read_on_an_elements_value_is_built_whatever_its_receiver() {
+        for member in ["wi", "pick", "q", "qc", "qw", "qt"] {
+            assert_eq!(census_of_value_read(member), None, "`{member}`");
+        }
     }
 }
