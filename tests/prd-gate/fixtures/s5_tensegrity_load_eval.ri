@@ -1,0 +1,55 @@
+module s5_tensegrity_load_eval
+
+import std.si_units
+import std.tensegrity
+
+// PRD evidence (docs/prds/v0_6/analysis-stratum.md, leaf ι / BT12): the declared
+// `tensegrity_load` on a form-found T-prism (examples/tensegrity_t_prism.ri)
+// under 100 N down on each top node, with the bottom nodes supported.
+
+structure def TPrismUnderLoad {
+    let struts = [[0, 4], [1, 5], [2, 3]]
+    let cables = [[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3], [0, 3], [1, 4], [2, 5]]
+    let prism = Tensegrity(
+        nodes: [
+            point3(1m, 0m, 1m),
+            point3(-0.5m, 0.866m, 1m),
+            point3(-0.5m, -0.866m, 1m),
+            point3(0.866m, 0.5m, 0m),
+            point3(-0.866m, 0.5m, 0m),
+            point3(0m, -1m, 0m)
+        ],
+        struts: struts,
+        cables: cables
+    )
+
+    let group_ids = [0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2]
+    // x1000 seeds set the design force level (see FormFindResult's "Dimensional bridge").
+    let seeds = [-1000.0, 1000.0, 1000.0]
+    let reference_group = 1
+    let form = form_find_free(prism, group_ids, seeds, reference_group)
+
+    let form_found = Tensegrity(nodes: form.nodes, struts: struts, cables: cables)
+    let prestress = form.member_forces
+    let youngs_modulus = 2000000000Pa
+    let bar_area = 100mm^2
+    let loads = [
+        vec3(0.0*1N, 0.0*1N, -100.0*1N),
+        vec3(0.0*1N, 0.0*1N, -100.0*1N),
+        vec3(0.0*1N, 0.0*1N, -100.0*1N),
+        vec3(0.0*1N, 0.0*1N, 0.0*1N),
+        vec3(0.0*1N, 0.0*1N, 0.0*1N),
+        vec3(0.0*1N, 0.0*1N, 0.0*1N)
+    ]
+    let supports = [3, 4, 5]
+    let load = tensegrity_load(form_found, prestress, youngs_modulus, bar_area, loads, supports)
+
+    let displacement_count = load.displacements.count
+    let force_delta_count = load.member_force_deltas.count
+    let node_count = prism.nodes.count
+    let member_count = struts.count + cables.count
+
+    constraint load.converged
+    constraint displacement_count == node_count
+    constraint force_delta_count == member_count
+}

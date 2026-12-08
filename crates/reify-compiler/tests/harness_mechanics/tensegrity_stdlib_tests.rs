@@ -1045,7 +1045,10 @@ fn tensegrity_load_result_declares_the_builder_fields() {
     let params = param_cells(template);
 
     let expected: &[(&str, Type)] = &[
-        ("displacements", list_of(vector3_of(DimensionVector::LENGTH))),
+        (
+            "displacements",
+            list_of(vector3_of(DimensionVector::LENGTH)),
+        ),
         ("member_forces", list_of(scalar_of(DimensionVector::FORCE))),
         (
             "member_force_deltas",
