@@ -224,7 +224,10 @@ fn scenario_s5() {
             ("Rig.motor/braces/constraint[0]", satisfied()),
         ],
     );
-    for asked in [&["Rig/summary"][..], &["Rig.motor.shaft_d", "Rig/summary"][..]] {
+    for asked in [
+        &["Rig/summary"][..],
+        &["Rig.motor.shaft_d", "Rig/summary"][..],
+    ] {
         let answers = answers(SOURCE, "Rig", &solving_kinds(), Some(&solving), asked);
         assert_eq!(
             summary_totals(answers.last().expect("the summary is asked")),

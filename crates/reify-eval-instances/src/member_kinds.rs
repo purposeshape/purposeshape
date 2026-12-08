@@ -15,7 +15,8 @@
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
 //! solve its unknowns read their decisions from. It is empty in `built()`,
-//! so `/solves` answers no-kind-supplied naming the solve (#10610).
+//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
+//! tests, `with_test_solver` fills it with the test solver of decision D8.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
@@ -68,6 +69,15 @@ impl MemberKinds {
     #[cfg(test)]
     pub(crate) fn with_solves_row(mut self, kind: KindId) -> Self {
         self.solves = Some(kind);
+        self
+    }
+
+    /// This table with its `solves` row filled by the test solver of
+    /// decision D8.
+    // G-allow: the corpus runner loads its entries with the test solver (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn with_test_solver(mut self) -> Self {
+        self.solves = Some(kind_ids::TEST_SOLVE);
         self
     }
 

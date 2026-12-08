@@ -60,3 +60,5 @@ pub use host::{
 };
 pub use member_kinds::MemberKinds;
 pub use structure_value::DECIDED_VALUES_FIELD;
+#[cfg(any(test, feature = "test-solver"))]
+pub use test_solver::{CandidatesRefusal, TestCandidates};

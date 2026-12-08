@@ -30,7 +30,9 @@
 //! `/solves`, is a fixed child; an unknown with no name of its own,
 //! `/auto[site]`, a cell of the instance that wrote it, is in space `auto`,
 //! keyed by its site's rule-F text, which reify-core prints and parses back
-//! ([`auto`], [`auto_site`]). There is no
+//! ([`auto`], [`auto_site`]). The test solver's candidates,
+//! `/test-candidates`, a child its body declares, is a fixed child no
+//! typed step names. There is no
 //! `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
@@ -81,6 +83,9 @@ const MADE_LIST_WORD: &str = "made";
 const OPEN_WORD: &str = "open";
 /// The fixed child holding the solve of an instance's unknowns.
 const SOLVES_WORD: &str = "solves";
+/// The test solver's candidates, a child its body declares.
+#[cfg(any(test, feature = "test-solver"))]
+const TEST_CANDIDATES_WORD: &str = "test-candidates";
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -145,6 +150,13 @@ pub(crate) fn open_chain(chain: &[u64]) -> Step {
 /// decision below.
 pub(crate) fn solves() -> Step {
     Step::new(FIXED, StepKey::Name(SOLVES_WORD.into()))
+}
+
+/// The test solver's candidates, a child its body declares, which no
+/// typed step names.
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) fn test_candidates() -> Step {
+    Step::new(FIXED, StepKey::Name(TEST_CANDIDATES_WORD.into()))
 }
 
 /// The unknown with no name of its own written at `site`, a cell of the

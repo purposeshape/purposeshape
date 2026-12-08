@@ -4,9 +4,13 @@
 //! task that changes those types edits this file and `host/core_calls`
 //! only.
 //!
-//! The claim of determinism (PRD 5.4, rule 8): no kind of this crate opens a
-//! view or uses what was there last time, so every result follows from its
-//! reads alone.
+//! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
+//! what was there last time, and none but the test solver (decision D8,
+//! compiled for tests only) opens a view, so every result follows from its
+//! reads alone. The test solver's follows from its reads and from its
+//! trials' reads, each through a view it opens once its own reads are done
+//! (O9) and drops before the next opens; the core (#10562) stores its
+//! result with what its trials rested on.
 //!
 //! What each helper promises:
 //! - `need`: the value at a ref, or what the body answers instead: absent
@@ -41,6 +45,13 @@
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
+//! - `child_value`, for the test solver: the value of a child the body
+//!   declares, none where it is absent; where it failed, the body answers
+//!   that failure;
+//! - `Trial`, for the test solver: a view the body opens supposing each of
+//!   a batch of cells to hold a defined value, and what a read through it
+//!   gave, read as `read_each` reads, with whether it depended on what the
+//!   view supposes.
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
 //! defined value, with the class a value the cell made was made with where
@@ -171,15 +182,70 @@ pub(crate) async fn read_each<T: Value>(cx: &Cx, at: &[Ref]) -> Vec<Read<T>> {
     cx.read_all::<T>(&wanted(at))
         .await
         .into_iter()
-        .map(|outcome| match outcome {
-            Outcome::Value(value) => Read::Value(value),
-            Outcome::Absent => Read::Absent,
-            Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
-                Some(class) => Read::PresenceUndetermined(class),
-                None => Read::Failed,
-            },
-        })
+        .map(read_of)
         .collect()
+}
+
+/// What one read of a `T` gave, by its outcome.
+fn read_of<T>(outcome: Outcome<T>) -> Read<T> {
+    match outcome {
+        Outcome::Value(value) => Read::Value(value),
+        Outcome::Absent => Read::Absent,
+        Outcome::Failure(failure) => match presence_undetermined_class(&failure) {
+            Some(class) => Read::PresenceUndetermined(class),
+            None => Read::Failed,
+        },
+    }
+}
+
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) async fn child_value<T: Value, Out: Value>(
+    cx: &Cx,
+    step: Step,
+    declaration: Declaration,
+) -> Result<Option<Arc<T>>, Produced<Out>> {
+    match cx.child::<T>(step, declaration).await {
+        Outcome::Value(value) => Ok(Some(value)),
+        Outcome::Absent => Ok(None),
+        Outcome::Failure(failure) => Err(Produced::Outcome(Outcome::Failure(failure))),
+    }
+}
+
+/// A view a body opened supposing cells to hold values: one trial of a
+/// solve. Dropping it closes the view.
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) struct Trial<'a> {
+    view: reify_eval_core::View<'a>,
+}
+
+#[cfg(any(test, feature = "test-solver"))]
+impl<'a> Trial<'a> {
+    /// The trial supposing the cell at each ref of `cells` to hold its
+    /// value, defined.
+    ///
+    /// # Panics
+    ///
+    /// If a value is undefined: a supposed cell holds a defined value.
+    pub(crate) fn supposing(
+        cx: &'a Cx,
+        cells: impl IntoIterator<Item = (Ref, reify_ir::Value)>,
+    ) -> Self {
+        let supposed = cells.into_iter().map(|(at, value)| {
+            let cell = CellResult::new(value, None, &[]);
+            let content = cell.content();
+            (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
+        });
+        Self {
+            view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
+        }
+    }
+
+    /// What the read at `at` gave through the trial's view, and whether it
+    /// depended on what the view supposes.
+    pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
+        let viewed = self.view.read::<T>(at).await;
+        (read_of(viewed.outcome), viewed.depended)
+    }
 }
 
 /// Read as cells: a value of another type, which the typed read answers
