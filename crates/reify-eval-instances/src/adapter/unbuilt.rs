@@ -155,6 +155,10 @@ mod tests {
                           let ks = constrained(self.s.t)  \
                           let ke = constrained(self.e.t)  \
                           let kv = constrained(self.s)  \
+                          let kq = constrained(self.s.children)  \
+                          let kp = constrained(present(self.s))  \
+                          let pdq = partially_determined(self.s.children)  \
+                          let up = undetermined(present(self.s))  \
                           let plain = t * 2 + 1mm  \
                           let d = if determined(self.s.t) then t else 0mm  \
                           sub b : Plate { let w = t * 2  let kw = constrained(w) } }\n";
@@ -205,8 +209,9 @@ mod tests {
         }
     }
 
-    /// `constrained` answers for a member of an instance: an instance read
-    /// as a value, or a `let` of a sub's braces, is none.
+    /// `constrained` answers for a value read of a member of an instance:
+    /// an instance read as a value, a structural query or presence test of
+    /// one, or a `let` of a sub's braces, is none.
     #[test]
     fn a_state_test_of_what_is_no_member_of_an_instance_is_not_built() {
         assert_eq!(census_of("kv"), Some(Unbuilt::StateTest), "`self.s`");
@@ -227,6 +232,13 @@ mod tests {
             .units
             .get(braces_let);
         assert_eq!(census(unit), Some(Unbuilt::StateTest), "a braces `let`");
+    }
+
+    #[test]
+    fn a_state_test_of_a_query_or_presence_of_a_sub_is_not_built() {
+        for member in ["kq", "kp", "pdq", "up"] {
+            assert_eq!(census_of(member), Some(Unbuilt::StateTest), "`{member}`");
+        }
     }
 
     #[test]
