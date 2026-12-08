@@ -1,15 +1,12 @@
 //! Real `OpenVdbKernel` — backed by the cxx-bridge FFI to libopenvdb 13.x.
 //!
-//! Only compiled when `cfg(has_openvdb)` is set by `build.rs` (i.e. when
-//! `/opt/reify-deps/lib/libopenvdb.so` or an equivalent is found).
+//! Gated on `cfg(has_openvdb)`, which `build.rs` always sets: it fails the
+//! build when libopenvdb is missing.
 //!
 //! # Design
 //!
 //! - Mirrors `crates/reify-kernel-occt/src/lib.rs` (real kernel pattern).
-//! - Existing stub `OpenVdbKernel` in `kernel.rs` stays under
-//!   `cfg(not(has_openvdb))` and is NOT compiled when this module is active.
-//! - `src/lib.rs` does a cfg-conditional `pub use` so external callers see
-//!   a single `reify_kernel_openvdb::OpenVdbKernel` regardless of build mode.
+//! - `src/lib.rs` re-exports it as `reify_kernel_openvdb::OpenVdbKernel`.
 //!
 //! # Public non-trait methods
 //!

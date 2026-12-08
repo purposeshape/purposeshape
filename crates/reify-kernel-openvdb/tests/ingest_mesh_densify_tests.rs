@@ -1,9 +1,5 @@
 //! Tests for `GeometryKernel::ingest_mesh` override and
 //! `OpenVdbKernel::densify_grid_to_sampled` on the real OpenVDB kernel.
-//!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern from `tests/realize_voxel_tests.rs` so the test count is
-//! stable across stub builds.
 
 // ---------------------------------------------------------------------------
 // Shared fixture
@@ -105,14 +101,6 @@ fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the ingest_mesh tests.
-#[cfg(not(has_openvdb))]
-#[test]
-fn ingest_mesh_skipped_without_cfg() {
-    println!("ingest_mesh_densify_tests: has_openvdb cfg not set, skipping ingest_mesh tests");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // densify_grid_to_sampled tests  (step-5 RED)
 // ---------------------------------------------------------------------------
@@ -202,16 +190,6 @@ fn densify_grid_to_sampled_from_ingested_box_mesh() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the densify test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn densify_grid_to_sampled_skipped_without_cfg() {
-    println!(
-        "ingest_mesh_densify_tests: has_openvdb cfg not set, skipping densify test"
-    );
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // densify_grid_to_sampled via trait object  (step-3 RED → step-4 GREEN)
 // ---------------------------------------------------------------------------
@@ -268,12 +246,3 @@ fn densify_grid_to_sampled_via_trait_object() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the trait-object dispatch test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn densify_grid_to_sampled_via_trait_object_skipped_without_cfg() {
-    println!(
-        "ingest_mesh_densify_tests: has_openvdb cfg not set, skipping trait-object dispatch test"
-    );
-    assert!(true);
-}

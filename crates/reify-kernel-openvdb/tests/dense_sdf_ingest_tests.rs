@@ -3,9 +3,6 @@
 //! (`docs/prds/v0_6/implicit-solids.md`), plus tessellation, units and the
 //! voxel-size agreement refusal.
 //!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/ingest_mesh_densify_tests.rs`.
-//!
 //! The fixture is `test_fixtures::b5_sphere`, shared with the run-twice
 //! determinism tests so both cover the same grid.
 
@@ -198,8 +195,3 @@ fn ingest_refuses_mismatched_voxel_size() {
     }
 }
 
-#[cfg(not(has_openvdb))]
-#[test]
-fn dense_sdf_ingest_skipped_without_cfg() {
-    println!("dense_sdf_ingest_tests: has_openvdb cfg not set, skipping dense SDF ingest tests");
-}

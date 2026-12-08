@@ -2,9 +2,6 @@
 //! capability descriptor declares (`(BooleanUnion | BooleanDifference |
 //! BooleanIntersection, Voxel)`) as level-set CSG on registered grids.
 //!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/dense_sdf_ingest_tests.rs`.
-//!
 //! # Why the assertions are exact set relations
 //!
 //! Both operand spheres are sampled on ONE shared lattice (same grid centre,
@@ -384,8 +381,3 @@ fn voxel_boolean_rejects_fog_volume_operand() {
     }
 }
 
-#[cfg(not(has_openvdb))]
-#[test]
-fn voxel_boolean_tests_skipped_without_cfg() {
-    println!("voxel_boolean_tests: has_openvdb cfg not set, skipping voxel Boolean tests");
-}

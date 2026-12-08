@@ -3,8 +3,6 @@
 //!
 //! A binary of its own because `tbb::global_control` is process-global;
 //! `SERIAL` keeps the restore assertion from observing the other test's scope.
-//! Structure follows the `cfg(has_openvdb)` real-test / skip-stub pattern of
-//! `tests/ingest_mesh_densify_tests.rs`.
 
 #[cfg(has_openvdb)]
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -87,8 +85,3 @@ fn fresh_kernels_tessellate_bitwise_identically_under_single_thread_scope() {
     assert_eq!(first.indices, second.indices, "indices must be identical");
 }
 
-#[cfg(not(has_openvdb))]
-#[test]
-fn tbb_single_thread_scope_skipped_without_cfg() {
-    println!("tbb_single_thread_scope_tests: has_openvdb cfg not set, skipping TBB scope tests");
-}
