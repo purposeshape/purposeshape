@@ -178,7 +178,11 @@ impl TryFrom<GeometryError> for KernelFault {
             GeometryError::KernelFailure { op, detail } => {
                 Ok(KernelFault::KernelFailure { op, detail })
             }
-            other => Err(other),
+            other @ (GeometryError::InvalidReference(_)
+            | GeometryError::OperationFailed(_)
+            | GeometryError::InitFailed(_)
+            | GeometryError::MeshContractViolation { .. }
+            | GeometryError::TopologyBuildFailed { .. }) => Err(other),
         }
     }
 }

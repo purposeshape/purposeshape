@@ -213,6 +213,22 @@ fn kernel_fault_display_is_the_flat_geometry_error_display() {
     assert!(debug.contains(FFI_OP), "Debug must keep the op: {debug}");
 }
 
+#[test]
+fn each_target_names_its_own_site_in_a_kernel_fault_display() {
+    for (error, fault) in geometry_errors_with_their_kernel_faults() {
+        let site_less = fault.to_string();
+        let query = QueryError::from(error.clone()).to_string();
+        let export = ExportError::from(error.clone()).to_string();
+        let tess = TessError::from(error).to_string();
+        for rendered in [&query, &export, &tess] {
+            assert_ne!(*rendered, site_less, "the target must add its site");
+        }
+        assert_ne!(query, export, "query and export sites must differ");
+        assert_ne!(query, tess, "query and tessellation sites must differ");
+        assert_ne!(export, tess, "export and tessellation sites must differ");
+    }
+}
+
 fn assert_kernel_failure_display_is_detail_not_op(rendered: String) {
     assert!(
         rendered.contains(SWEEP_DETAIL),
