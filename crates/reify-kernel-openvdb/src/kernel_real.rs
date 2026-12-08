@@ -709,146 +709,28 @@ impl GeometryKernel for OpenVdbKernel {
         }
     }
 
-    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle,
-    /// WITHOUT re-deriving it (task 5033 Gap #2/#3). Unlike [`Self::ingest_mesh`]
-    /// (which voxelizes — Mesh→Voxel, the correct behaviour for a genuine
-    /// mesh INPUT), this stores `mesh` verbatim in a side-table disjoint
-    /// from the grid `handles` table but sharing its id counter. Used by
-    /// the conversion executor (engine_build.rs) exactly when a
-    /// MarchingCubes conversion stage's output mesh IS the terminal
-    /// `Surface` op's own desired result — voxelizing it back would be
-    /// lossy and pointless.
     fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        let id = self.alloc_id();
-        self.mesh_handles.insert(id, mesh.clone());
-        Ok(GeometryHandle { id, repr: None })
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
     }
 
-    /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` via
-    /// [`Self::realize_voxel_from_mesh_with_options`] (done #3095) and register
-    /// the result as a new `GeometryHandle`.
-    ///
-    /// # Resolution policy (PRD §3b honest-floor)
-    ///
-    /// Options are derived from the mesh bounding box via
-    /// [`crate::MeshToVoxelOptions::honest_floor`]:
-    /// - `voxel_size = h = longest_extent / VOXELS_PER_LONGEST_AXIS` — scales
-    ///   with the part so resolution is meaningful across unit systems.
-    /// - `narrow_band` wide enough that the level-set band covers the full
-    ///   interior (`narrow_band × h ≥ longest_extent/2`), preventing the
-    ///   interior-saturation artefact where deep-interior voxels read
-    ///   `-half_width × voxel_size` instead of the true SDF value.
-    ///
-    /// That policy is bounding-box driven and therefore FEATURE-BLIND: it puts
-    /// 64 voxels across the part's LONGEST axis whatever is inside it, so the
-    /// shells PRD's 1 mm flexure in a 100 mm part is entirely sub-voxel at
-    /// h = 0.001_5625 m (1.5625 mm). A caller that knows its thinnest feature
-    /// should use [`Self::ingest_mesh_at_resolution`] with
-    /// [`VoxelResolution::MinFeature`] instead (task 6560), passing that
-    /// feature as a model-space length in `mesh`'s own units — see
-    /// [`VoxelResolution`]'s "Units".
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(GeometryHandle { id, repr: None })` — `repr` is `None` because
-    ///   the Voxel kernel has no BRep sub-shape (mirrors the
-    ///   `GeometryHandle` contract documented on `GeometryHandle::repr` in
-    ///   `crates/reify-ir/src/geometry/handle.rs`).
-    /// - `Err(GeometryError::OperationFailed(_))` for:
-    ///   - malformed flat buffers (`vertices.len()` or `indices.len()` not
-    ///     a multiple of 3) — validated before deriving options so the
-    ///     diagnostic names the actual cause (buffer layout) rather than the
-    ///     misleading "bbox extent" message the bbox pass would produce (it
-    ///     uses `chunks_exact(3)`, which drops the trailing partial triplet);
-    ///   - empty / degenerate / non-finite meshes;
-    ///   - invalid opts or FFI failure (propagated from
-    ///     `realize_voxel_from_mesh_with_options`).
-    ///
-    /// # Single code path
-    ///
-    /// Implemented by delegating to [`Self::ingest_mesh_at_resolution`] with
-    /// [`VoxelResolution::HonestFloor`], which `for_resolution` in turn routes
-    /// verbatim to `honest_floor`. There is therefore exactly one body and no
-    /// chance of the two entry points drifting apart.
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.ingest_mesh_at_resolution(mesh, VoxelResolution::HonestFloor)
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
     }
 
-    /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` at a
-    /// caller-requested [`VoxelResolution`] (task 6560 — the v0.4-shells
-    /// `BRep→Voxel` resolution seam).
-    ///
-    /// This is the sole implementation; [`Self::ingest_mesh`] is the
-    /// [`VoxelResolution::HonestFloor`] special case of it.
-    ///
-    /// # Errors
-    ///
-    /// Everything [`Self::ingest_mesh`] returns, plus — bridged from
-    /// [`crate::VoxelResolutionError`] via its `Display` — a rejection when the
-    /// requested length is not finite and strictly positive, when the derived
-    /// voxel is coarser than the mesh's thinnest bounding-box extent (so the
-    /// body would be sub-voxel and the grid would resolve nothing), or when the
-    /// dense grid the request implies would exceed
-    /// [`crate::DENSIFY_BUDGET_VOXELS`]. All three checks are pure Rust and run
-    /// BEFORE any FFI work, so an impossible request costs no `meshToVolume`
-    /// allocation.
-    ///
-    /// # `unsafe impl Sync` audit
-    ///
-    /// This method touches no API on the audit list at the bottom of this file:
-    /// it calls only [`Self::realize_voxel_from_mesh_with_options`], which is
-    /// already `&mut self`. The audit list is therefore unchanged.
     fn ingest_mesh_at_resolution(
         &mut self,
         mesh: &Mesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
-        // Validate flat-buffer lengths first so the error message names the
-        // true cause.  The bbox pass's chunks_exact(3) silently drops a
-        // trailing partial triplet and would report the generic "bbox extent"
-        // message instead of the precise layout error below.
-        if !mesh.vertices.len().is_multiple_of(3) {
-            return Err(GeometryError::OperationFailed(format!(
-                "mesh.vertices length {} is not a multiple of 3 (expected flat xyz layout)",
-                mesh.vertices.len(),
-            )));
-        }
-        if !mesh.indices.len().is_multiple_of(3) {
-            return Err(GeometryError::OperationFailed(format!(
-                "mesh.indices length {} is not a multiple of 3 (expected flat triangle layout)",
-                mesh.indices.len(),
-            )));
-        }
-        let opts = crate::MeshToVoxelOptions::for_resolution(mesh, resolution).map_err(|e| {
-            GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_mesh_at_resolution: {e}"))
-        })?;
-        let id = self.realize_voxel_from_mesh_with_options(mesh, &opts)?;
-        Ok(GeometryHandle { id, repr: None })
+        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
     }
 
-    /// Ingest a dense SDF block as a level-set `FloatGrid` with every voxel
-    /// active (D-8; the C++ `dense_sdf_to_level_set_ffi` carries the policy),
-    /// registered like [`Self::realize_voxel_from_mesh`]. Refuses options
-    /// whose voxel size disagrees with the grid's spacing.
     fn ingest_dense_sdf(
         &mut self,
         grid: &DenseSdfGrid,
         opts: &ImplicitOptions,
     ) -> Result<GeometryHandle, GeometryError> {
-        grid.check_options(opts).map_err(|e| {
-            GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_dense_sdf: {e}"))
-        })?;
-        let grid_ptr = openvdb_ffi::dense_sdf_to_level_set_ffi(
-            grid.data(),
-            grid.dims(),
-            grid.voxel_centre([0, 0, 0]),
-            opts.voxel_size(),
-            opts.band_half_width(),
-        )
-        .map_err(|e| GeometryError::OperationFailed(format!("dense_sdf_to_level_set_ffi: {e}")))?;
-        let id = self.alloc_id();
-        self.handles.insert(id, grid_ptr);
-        Ok(GeometryHandle { id, repr: None })
+        <Self as reify_ir::Voxelization>::ingest_dense_sdf(self, grid, opts)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -902,6 +784,163 @@ impl GeometryKernel for OpenVdbKernel {
             .map_err(|e| TessError::TessellationFailed(format!("tessellate: {e}")))
     }
 
+    fn densify_grid_to_sampled(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<SampledField, QueryError> {
+        <Self as reify_ir::Voxelization>::densify_grid_to_sampled(self, handle)
+    }
+
+    fn realize_mesh_from_voxel(
+        &self,
+        handle: GeometryHandleId,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> Result<Mesh, GeometryError> {
+        <Self as reify_ir::VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
+    }
+
+    fn surface_options_content_hash(
+        &self,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> reify_core::ContentHash {
+        <Self as reify_ir::VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+        Some(self)
+    }
+
+    fn voxelization(&mut self) -> Option<&mut dyn reify_ir::Voxelization> {
+        Some(self)
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
+        Some(self)
+    }
+}
+
+impl reify_ir::MeshIngest for OpenVdbKernel {
+    /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` via
+    /// [`Self::realize_voxel_from_mesh_with_options`] (done #3095) and register
+    /// the result as a new `GeometryHandle`.
+    ///
+    /// # Resolution policy (PRD §3b honest-floor)
+    ///
+    /// Options are derived from the mesh bounding box via
+    /// [`crate::MeshToVoxelOptions::honest_floor`]:
+    /// - `voxel_size = h = longest_extent / VOXELS_PER_LONGEST_AXIS` — scales
+    ///   with the part so resolution is meaningful across unit systems.
+    /// - `narrow_band` wide enough that the level-set band covers the full
+    ///   interior (`narrow_band × h ≥ longest_extent/2`), preventing the
+    ///   interior-saturation artefact where deep-interior voxels read
+    ///   `-half_width × voxel_size` instead of the true SDF value.
+    ///
+    /// That policy is bounding-box driven and therefore FEATURE-BLIND: it puts
+    /// 64 voxels across the part's LONGEST axis whatever is inside it, so the
+    /// shells PRD's 1 mm flexure in a 100 mm part is entirely sub-voxel at
+    /// h = 0.001_5625 m (1.5625 mm). A caller that knows its thinnest feature
+    /// should use [`Self::ingest_mesh_at_resolution`] with
+    /// [`VoxelResolution::MinFeature`] instead (task 6560), passing that
+    /// feature as a model-space length in `mesh`'s own units — see
+    /// [`VoxelResolution`]'s "Units".
+    ///
+    /// # Returns
+    ///
+    /// - `Ok(GeometryHandle { id, repr: None })` — `repr` is `None` because
+    ///   the Voxel kernel has no BRep sub-shape (mirrors the
+    ///   `GeometryHandle` contract documented on `GeometryHandle::repr` in
+    ///   `crates/reify-ir/src/geometry/handle.rs`).
+    /// - `Err(GeometryError::OperationFailed(_))` for:
+    ///   - malformed flat buffers (`vertices.len()` or `indices.len()` not
+    ///     a multiple of 3) — validated before deriving options so the
+    ///     diagnostic names the actual cause (buffer layout) rather than the
+    ///     misleading "bbox extent" message the bbox pass would produce (it
+    ///     uses `chunks_exact(3)`, which drops the trailing partial triplet);
+    ///   - empty / degenerate / non-finite meshes;
+    ///   - invalid opts or FFI failure (propagated from
+    ///     `realize_voxel_from_mesh_with_options`).
+    ///
+    /// # Single code path
+    ///
+    /// Implemented by delegating to [`Self::ingest_mesh_at_resolution`] with
+    /// [`VoxelResolution::HonestFloor`], which `for_resolution` in turn routes
+    /// verbatim to `honest_floor`. There is therefore exactly one body and no
+    /// chance of the two entry points drifting apart.
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, VoxelResolution::HonestFloor)
+    }
+
+    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle,
+    /// WITHOUT re-deriving it (task 5033 Gap #2/#3). Unlike [`Self::ingest_mesh`]
+    /// (which voxelizes — Mesh→Voxel, the correct behaviour for a genuine
+    /// mesh INPUT), this stores `mesh` verbatim in a side-table disjoint
+    /// from the grid `handles` table but sharing its id counter. Used by
+    /// the conversion executor (engine_build.rs) exactly when a
+    /// MarchingCubes conversion stage's output mesh IS the terminal
+    /// `Surface` op's own desired result — voxelizing it back would be
+    /// lossy and pointless.
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        let id = self.alloc_id();
+        self.mesh_handles.insert(id, mesh.clone());
+        Ok(GeometryHandle { id, repr: None })
+    }
+}
+
+impl reify_ir::Voxelization for OpenVdbKernel {
+    /// Convert a triangle-soup [`Mesh`] to a narrow-band SDF `FloatGrid` at a
+    /// caller-requested [`VoxelResolution`] (task 6560 — the v0.4-shells
+    /// `BRep→Voxel` resolution seam).
+    ///
+    /// This is the sole implementation; [`Self::ingest_mesh`] is the
+    /// [`VoxelResolution::HonestFloor`] special case of it.
+    ///
+    /// # Errors
+    ///
+    /// Everything [`Self::ingest_mesh`] returns, plus — bridged from
+    /// [`crate::VoxelResolutionError`] via its `Display` — a rejection when the
+    /// requested length is not finite and strictly positive, when the derived
+    /// voxel is coarser than the mesh's thinnest bounding-box extent (so the
+    /// body would be sub-voxel and the grid would resolve nothing), or when the
+    /// dense grid the request implies would exceed
+    /// [`crate::DENSIFY_BUDGET_VOXELS`]. All three checks are pure Rust and run
+    /// BEFORE any FFI work, so an impossible request costs no `meshToVolume`
+    /// allocation.
+    ///
+    /// # `unsafe impl Sync` audit
+    ///
+    /// This method touches no API on the audit list at the bottom of this file:
+    /// it calls only [`Self::realize_voxel_from_mesh_with_options`], which is
+    /// already `&mut self`. The audit list is therefore unchanged.
+    fn ingest_mesh_at_resolution(
+        &mut self,
+        mesh: &Mesh,
+        resolution: VoxelResolution,
+    ) -> Result<GeometryHandle, GeometryError> {
+        // Validate flat-buffer lengths first so the error message names the
+        // true cause.  The bbox pass's chunks_exact(3) silently drops a
+        // trailing partial triplet and would report the generic "bbox extent"
+        // message instead of the precise layout error below.
+        if !mesh.vertices.len().is_multiple_of(3) {
+            return Err(GeometryError::OperationFailed(format!(
+                "mesh.vertices length {} is not a multiple of 3 (expected flat xyz layout)",
+                mesh.vertices.len(),
+            )));
+        }
+        if !mesh.indices.len().is_multiple_of(3) {
+            return Err(GeometryError::OperationFailed(format!(
+                "mesh.indices length {} is not a multiple of 3 (expected flat triangle layout)",
+                mesh.indices.len(),
+            )));
+        }
+        let opts = crate::MeshToVoxelOptions::for_resolution(mesh, resolution).map_err(|e| {
+            GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_mesh_at_resolution: {e}"))
+        })?;
+        let id = self.realize_voxel_from_mesh_with_options(mesh, &opts)?;
+        Ok(GeometryHandle { id, repr: None })
+    }
+
     /// Densify the registered SDF grid into a flat f64 buffer and lower it to
     /// a [`SampledField`] via the shared `lower_to_sampled` pipeline.
     ///
@@ -950,6 +989,33 @@ impl GeometryKernel for OpenVdbKernel {
         Ok(outcome.field)
     }
 
+    /// Ingest a dense SDF block as a level-set `FloatGrid` with every voxel
+    /// active (D-8; the C++ `dense_sdf_to_level_set_ffi` carries the policy),
+    /// registered like [`Self::realize_voxel_from_mesh`]. Refuses options
+    /// whose voxel size disagrees with the grid's spacing.
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError> {
+        grid.check_options(opts).map_err(|e| {
+            GeometryError::OperationFailed(format!("OpenVdbKernel::ingest_dense_sdf: {e}"))
+        })?;
+        let grid_ptr = openvdb_ffi::dense_sdf_to_level_set_ffi(
+            grid.data(),
+            grid.dims(),
+            grid.voxel_centre([0, 0, 0]),
+            opts.voxel_size(),
+            opts.band_half_width(),
+        )
+        .map_err(|e| GeometryError::OperationFailed(format!("dense_sdf_to_level_set_ffi: {e}")))?;
+        let id = self.alloc_id();
+        self.handles.insert(id, grid_ptr);
+        Ok(GeometryHandle { id, repr: None })
+    }
+}
+
+impl reify_ir::VoxelSurfacing for OpenVdbKernel {
     /// Surface the registered voxel grid via marching cubes with
     /// caller-supplied options, threading `(iso_level, adaptive)` through to
     /// [`Self::realize_mesh_from_voxel_with_options`] (task γ / 5001 — the
