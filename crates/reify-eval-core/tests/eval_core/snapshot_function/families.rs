@@ -5,7 +5,7 @@
 use super::family::{Demand, Edit, Family};
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Val, cell, declaration, declarer, index, input, inputs,
-    int, members, named, path, picker, root, scope, shape, step,
+    int, measure, members, named, path, picker, root, scope, shape, step,
 };
 
 /// The root scope "top" whose members are `members`, under the input
@@ -186,6 +186,70 @@ pub fn a_picker_leaving_a_costly_arm() -> Family {
             },
         ],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), arm(1)]),
+        plain: true,
+        work_judged: true,
+    }
+}
+
+/// The pickers over `arms { [0] = measure(box), box = shape(bs), [1] =
+/// cell[est] }`: the box is two reads below r, which the core rebuilds
+/// with its new side when r leaves the arm. Its boxes no demand needed are
+/// counted, not judged.
+pub fn a_picker_leaving_an_arm_over_a_shape() -> Family {
+    let over_the_box = measure(declarer([step("box")]));
+    let the_box = ("box", shape(input("bs")));
+    let the_box_path = path("top", [step("arms"), step("box")]);
+    Family {
+        name: "a picker leaving an arm over a shape",
+        inputs: pickers(arms(over_the_box, [the_box])),
+        edits: picker_edits(),
+        demands: vec![demand("[r]", &["r"])],
+        compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), the_box_path, arm(1)]),
+        plain: true,
+        work_judged: false,
+    }
+}
+
+/// `top { f = cell[a], arms { [0] = shape(bs), [1] = cell[est] },
+/// r = picker(f, arms), sc = cell[side], sc2 = cell[sc], s = shape(sc2) }`,
+/// a = 0, bs = 5, est = 3, side = 1. s lies above arms/[0] in the order a
+/// confirmation takes entries in, so after the edit the arm is deferred
+/// before the walk is held on s's section; every side the boxes are made
+/// with is different. An entry the source deferred; an entry passed over
+/// at a walk's end; the source's altered nodes carried to its child.
+pub fn a_picker_beside_a_held_shape() -> Family {
+    let mut design = top(members([
+        (step("f"), cell([input("a")])),
+        (step("arms"), scope("arms.members")),
+        (step("r"), picking(declarer([step("f")]))),
+        (step("sc"), cell([input("side")])),
+        (step("sc2"), cell([declarer([step("sc")])])),
+        (step("s"), shape(declarer([step("sc2")]))),
+    ]));
+    design.extend([
+        (named("arms.members"), arms(shape(input("bs")), [])),
+        (named("a"), int(0)),
+        (named("bs"), int(5)),
+        (named("est"), int(3)),
+        (named("side"), int(1)),
+    ]);
+    let all_three = &[("a", 1), ("bs", 6), ("side", 2)];
+    Family {
+        name: "a picker beside a held shape",
+        inputs: design,
+        edits: vec![
+            set_each("a := 1 and bs := 6 and side := 2", all_three),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            demand("[r, s]", &["r", "s"]),
+            Demand {
+                label: "[arms/[0]]",
+                paths: vec![arm(0)],
+            },
+            demand("[r]", &["r"]),
+        ],
+        compared: compared_with_arms(&["f", "arms", "r", "sc", "sc2", "s"], &[arm(0), arm(1)]),
         plain: true,
         work_judged: true,
     }

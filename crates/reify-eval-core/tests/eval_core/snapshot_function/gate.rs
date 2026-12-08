@@ -4,7 +4,8 @@
 //! each walk's counts, and the most the work checks measured.
 
 use super::families::{
-    a_picker_leaving_a_costly_arm, two_cells_apart, two_cells_one_reading_the_other,
+    a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
+    a_picker_leaving_an_arm_over_a_shape, two_cells_apart, two_cells_one_reading_the_other,
 };
 use super::family::{DemandId, Family, SnapshotNo};
 use super::moves::{Alphabet, Move, On};
@@ -205,4 +206,88 @@ fn the_costly_arm_chain_walks_reader_first_after_one_edit_and_over_two() {
     ];
     assert!(walk_of.enumerates(&after_one));
     assert!(walk_of.enumerates(&over_two));
+}
+
+/// Edits in a row from the latest snapshot, each request for [r]. The box
+/// two reads below r is rebuilt where r leaves it: the walk counts the
+/// boxes no demand needed and judges no work.
+#[test]
+fn a_picker_leaving_an_arm_over_a_shape_walked_as_a_chain() {
+    let family = a_picker_leaving_an_arm_over_a_shape();
+    let walk_of = Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::CarelessBoxPossible,
+    ];
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// After a request for [r, s] run to rest, a request for [r, s] on the edit
+/// of a, bs and side, and a turn: the source's walk has deferred arms/[0]
+/// and is held on s's section. Then up to three moves.
+fn a_picker_beside_a_held_shape_after_a_held_edit() -> Walk {
+    let family = a_picker_beside_a_held_shape();
+    let r_and_s = family.demand_labelled("[r, s]");
+    let on_all_three = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("a := 1 and bs := 6 and side := 2"),
+    };
+    let setup = vec![
+        open(On::Held(FIRST), r_and_s),
+        Move::Run,
+        open(on_all_three, r_and_s),
+        Move::Turn,
+    ];
+    Walk {
+        alphabet: Alphabet::chain(&family),
+        family,
+        setup,
+        longest: 3,
+    }
+}
+
+#[test]
+fn a_picker_beside_a_held_shape_walked_after_a_held_edit() {
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::PausedConfirmationResumed,
+        Count::OnePathSecondBeforeFirstAnswered,
+        Count::OnePathSecondAfterFirstAnswered,
+        Count::CarelessBoxPossible,
+        Count::BoundOfNothing,
+    ];
+    let walk_of = a_picker_beside_a_held_shape_after_a_held_edit();
+    walked(&walk_of, &[&EVERY_WALK[..], &required].concat());
+}
+
+/// An entry the held source deferred carried to its child, and passed over
+/// at its walk's end; the source's altered nodes carried to its child.
+#[test]
+fn the_held_shape_walk_reaches_a_deferred_arm_and_the_child_of_a_held_source() {
+    let walk_of = a_picker_beside_a_held_shape_after_a_held_edit();
+    let family = &walk_of.family;
+    let (arm, r) = (
+        family.demand_labelled("[arms/[0]]"),
+        family.demand_labelled("[r]"),
+    );
+    let on_u = On::Edited {
+        from: SECOND,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    assert!(walk_of.enumerates(&after(&[open(on_u, arm)])));
+    assert!(walk_of.enumerates(&after(&[open(On::Held(SECOND), arm)])));
+    assert!(walk_of.enumerates(&after(&[open(on_u, r), Move::Run])));
 }
