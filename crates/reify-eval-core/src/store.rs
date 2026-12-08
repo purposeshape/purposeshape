@@ -67,31 +67,35 @@ impl Store {
         self.tree.get(&key).map(|entry| &entry.stored)
     }
 
-    /// Files `result` at the end of `chain`, with each request on the way.
-    /// What is already filed at a key stays: the first result filed there
-    /// wins.
-    pub(crate) fn file(&mut self, chain: Chain, result: StoredResult) {
+    /// Files `result` at the end of `chain`, with each request on the way,
+    /// and returns the result kept there (contract 5.6, at most one result
+    /// per key is live). What is already filed at a key stays: the first
+    /// result filed there wins, and is returned; where what is filed there
+    /// is no result, `result` is returned unfiled.
+    pub(crate) fn file(&mut self, chain: Chain, result: StoredResult) -> StoredResult {
         let (passed, end) = chain.into_parts();
         let parent = self.file_passed(passed);
-        self.insert(end, parent, Stored::Result(result));
+        self.file_result(end, parent, result)
     }
 
     /// Files `result`, which a view-opener's run produced, after `rested_on`,
     /// the record of what its trials rested on: each request of `chain`
     /// before its first read through a view, the record at the key of that
     /// read, and the result at the key after the record. A record is added
-    /// after those already at the key unless an equal one is there; past
-    /// `alternatives` records the oldest leave, each with its result. With
-    /// none kept, nothing is filed.
+    /// after those already at the key unless an equal one is there, whose
+    /// result stays; past `alternatives` records the oldest leave, each
+    /// with its result. Returns the result kept after the record, as
+    /// `file` does; none where nothing is filed, with none kept or where
+    /// the key of the first read through a view holds no records.
     pub(crate) fn file_rested_on(
         &mut self,
         chain: Chain,
         rested_on: RestedOn,
         result: StoredResult,
         alternatives: Option<usize>,
-    ) {
+    ) -> Option<StoredResult> {
         if alternatives == Some(0) {
-            return;
+            return None;
         }
         let (passed, viewed_at) = chain.into_parts();
         let parent = self.file_passed(passed);
@@ -101,7 +105,7 @@ impl Store {
             stored: Stored::RestedOn(Vec::new()),
         });
         let Stored::RestedOn(records) = &mut entry.stored else {
-            return;
+            return None;
         };
         let mut displaced = Vec::new();
         if !records
@@ -115,7 +119,25 @@ impl Store {
         for record in displaced {
             self.tree.remove(&record.key_after(viewed_at));
         }
-        self.insert(after, Some(viewed_at), Stored::Result(result));
+        Some(self.file_result(after, Some(viewed_at), result))
+    }
+
+    /// Files `result` at `key` unless something is filed there, and
+    /// returns the result kept there: the first filed, or `result` where
+    /// what is filed there is no result.
+    fn file_result(&mut self, key: Key, parent: Option<Key>, result: StoredResult) -> StoredResult {
+        let stored = &self
+            .tree
+            .entry(key)
+            .or_insert_with(|| Entry {
+                parent,
+                stored: Stored::Result(result.clone()),
+            })
+            .stored;
+        match stored {
+            Stored::Result(kept) => kept.clone(),
+            Stored::Next(_) | Stored::RestedOn(_) => result,
+        }
     }
 
     /// Files each request of `passed` at its key, in order, returning the

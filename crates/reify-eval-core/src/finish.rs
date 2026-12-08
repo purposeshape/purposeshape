@@ -41,7 +41,10 @@ pub(crate) struct Place<'a> {
 /// through a view is filed after the record of what its trials rested on,
 /// at the key of its first such read, and not at all where that cannot be
 /// recorded; a run that opened a view and never read through one is not
-/// filed. A result
+/// filed. The answer is the result the store keeps where the run is
+/// filed, which is the first filed at its key: at most one result per key
+/// is live (contract 5.6), and a later run's own result is dropped, with
+/// what it holds. A result
 /// that depended on a substitution is filed like any other (contract 6):
 /// the supposed contents it read are in its key, so a lookup finds it
 /// wherever what it reads has those contents.
@@ -75,18 +78,25 @@ pub(crate) fn filed(
         content,
         claim,
     };
-    let views = if !opened_view {
-        store.file(chain, result);
-        Views::NoneOpened
+    let (views, kept) = if !opened_view {
+        (Views::NoneOpened, Some(store.file(chain, result)))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
-        Views::Opened(recorded.map(|(rested_on, outside)| {
-            store.file_rested_on(chain, rested_on, result, place.alternatives);
-            outside
-        }))
+        match recorded {
+            Some((rested_on, outside)) => {
+                let alternatives = place.alternatives;
+                let kept = store.file_rested_on(chain, rested_on, result, alternatives);
+                (Views::Opened(Some(outside)), kept)
+            }
+            None => (Views::Opened(None), None),
+        }
     } else {
-        Views::Opened(None)
+        (Views::Opened(None), None)
+    };
+    let (outcome, content) = match kept {
+        Some(kept) => (kept.outcome, kept.content),
+        None => (outcome, content),
     };
     Entry {
         declaration: Some(declaration),
