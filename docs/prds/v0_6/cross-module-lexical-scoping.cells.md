@@ -7,7 +7,7 @@ This file belongs to `docs/prds/v0_6/cross-module-lexical-scoping.md` ("the PRD"
 - **Owner** is the PRD task that makes the cell pass (a Greek label), an existing task number, or `-` for a control that must keep passing.
 - In the cell titles, "library" is the imported module and "importer" is the module that imports it.
 
-85 cells. By owner: #10580 2, - 8, β 11, γ 5, δ 6, ε 4, ι 21, κ 10, λ 9, μ 2, ξ 5, ο 2.
+85 cells. By owner: #10580 2, - 7, β 11, γ 5, δ 6, ε 4, ι 21, κ 10, λ 10, μ 2, ξ 5, ο 2.
 
 ## F-01. An imported function and an imported structure call their module's private function
 
@@ -2774,9 +2774,9 @@ error: unresolved name: Fq
 
 **Required:** Unchanged: an Error, exit 1. It is the same when the enum is `pub`.
 
-## A-12. The importer's match on a private enum must be exhaustive (control)
+## A-12. The importer's match on a private enum, reached through a pub alias, must be exhaustive
 
-Kind: control. Owner: -. Command: `reify eval c.ri`
+Kind: private in public. Owner: λ. Command: `reify eval c.ri`
 
 `c.ri`:
 ```
@@ -2803,7 +2803,7 @@ pub structure def Holder { param g : Zq = Zq.Alpha }
 error: non-exhaustive match on 'Zq': missing variant(s) Beta
 ```
 
-**Required:** Unchanged: `non-exhaustive match on 'Zq': missing variant(s) Beta`, exit 1.
+**Required:** `non-exhaustive match on 'Zq': missing variant(s) Beta`, exit 1. It prints this on main today; once task #5525 lands the alias stops resolving (`unresolved type: Fq`) until λ lands, as for A-10.
 
 ## N-01. A `@test_eval` expression on a library structure matches on the library's private enum
 
@@ -2834,8 +2834,8 @@ pub structure def Foo {
 **Observed:** exit 1.
 ```
 H.f = undef
-error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time evaluation failed (eval returned Undef)
 error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
+error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time evaluation failed (eval returned Undef)
 ```
 
 **Required:** `H.f = Foo { dummy: 0 }`, exit 0.
