@@ -1,11 +1,13 @@
 pub mod boundary_topology;
 mod error;
 mod export;
+mod handle;
 mod mesh;
 mod volume_mesh;
 
 pub use error::*;
 pub use export::*;
+pub use handle::*;
 pub use mesh::*;
 pub use volume_mesh::*;
 
@@ -21,108 +23,6 @@ pub use crate::geometry_id::{
     AxisSign, CapKind, DerivedKind, EdgeCurveKind, FaceSurfaceKind, FeatureId, FeatureIdParseError,
     GeometryHandleId, KernelHandle, KernelId, ModEntry, Role,
 };
-
-/// An opaque handle to a geometry object managed by a kernel.
-#[derive(Debug, Clone)]
-pub struct GeometryHandle {
-    pub id: GeometryHandleId,
-    /// B-rep sub-shape classification for this handle.
-    ///
-    /// `Some(BRepKind::*)` for B-rep kernels (OCCT / OpenCASCADE) where
-    /// sub-shape classification is meaningful (Solid, Shell, Wire, Compound,
-    /// Edge, Face). `None` for non-B-rep kernels (Mesh/Sdf/Voxel/VolumeMesh
-    /// families per [`ReprKind`]) where no B-rep sub-shape exists.
-    ///
-    /// Use [`ReprKind`] for the coarse kernel-family classifier; `repr` is
-    /// only populated when the kernel is a genuine B-rep kernel (OCCT).
-    pub repr: Option<BRepKind>,
-}
-
-/// B-rep sub-shape classifier for geometry handles managed by the OCCT kernel.
-///
-/// Renamed from `ReprKind` (task 2640) to free the `ReprKind` name for the
-/// multi-kernel coarse classifier (`BRep | Mesh | Sdf | Voxel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BRepKind {
-    /// B-rep solid.
-    Solid,
-    /// Shell (open or closed).
-    Shell,
-    /// Wire.
-    Wire,
-    /// Compound of multiple shapes.
-    Compound,
-    /// Single edge — produced by `extract_edges`.
-    ///
-    /// Distinct from `Wire` (which is a sequence of edges joined end-to-end).
-    Edge,
-    /// Single face — produced by `extract_faces`.
-    ///
-    /// Distinct from `Shell` (which is a collection of faces, possibly closed).
-    Face,
-    /// Single vertex — produced by `extract_vertices`.
-    ///
-    /// Distinct from `Wire`/`Shell`/`Solid` (higher-dimensional aggregates).
-    /// 0-dimensional analogue of `Edge` (1-D) / `Face` (2-D). Registered by
-    /// `OcctKernel::extract_vertices` (task B) for each `TopoDS_Vertex`
-    /// enumerated by `TopExp::MapShapes(.., TopAbs_VERTEX, ..)`.
-    Vertex,
-}
-
-/// Multi-kernel representation family classifier.
-///
-/// Classifies the broad representation family a geometry handle belongs to,
-/// independent of any particular kernel's internal sub-shape hierarchy.
-/// Use this as the outer key of [`crate::RealizationCache`] (together with
-/// `entity_id` and tolerance) to keep per-family caches isolated.
-///
-/// Defined in PRD `docs/prds/v0_2/multi-kernel.md` "Resolved design decisions":
-/// four variants at the kernel-family level. Extensible in non-breaking minor
-/// versions — match arms should always include a catch-all to remain forward-
-/// compatible once this enum is stabilised.
-///
-/// See also [`BRepKind`] for the finer-grained B-rep sub-shape classifier
-/// (Solid / Shell / Wire / Compound / Edge / Face) used by the OCCT kernel.
-///
-/// `Ord` / `PartialOrd` are derived (in declaration order: BRep < Mesh < Sdf
-/// < Voxel < VolumeMesh) so the dispatcher can seed its BFS frontier in a
-/// deterministic order via `BTreeSet<ReprKind>` even when the caller passes
-/// `&HashSet<ReprKind>` of `available` reprs. Without this, the seeding loop
-/// would inherit HashMap salt order and selection across multi-seed cases
-/// would depend on hashing rather than the registered kernel set, breaking
-/// the PRD's "Selection deterministic" contract.
-///
-/// `VolumeMesh` is appended last in the v0.3 extension so the existing
-/// `BRep < Mesh < Sdf < Voxel` ordering stays unchanged for callers that
-/// pass legacy four-variant `available` sets — kernel selection on the
-/// surface-mesh path remains bit-identical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub enum ReprKind {
-    /// Boundary-representation solid (OCCT / OpenCASCADE B-rep kernel).
-    ///
-    /// `Default` is implemented with `BRep` as the `#[default]` variant
-    /// (the v0.2 baseline) so that `strum::EnumIter` can synthesise the
-    /// data-carrying `Operation::Convert { from: ReprKind }` variant via
-    /// `ReprKind::default()` when iterating over `Operation` variants
-    /// (classifier completeness test, task 4049).
-    ///
-    /// **Do not use `ReprKind::default()` in production demand or kernel-
-    /// selection logic.** A silent default to BRep there would mask a
-    /// missing-repr case rather than surfacing it as a diagnostic.
-    #[default]
-    BRep,
-    /// Surface mesh (triangle or quad mesh, e.g. Manifold).
-    Mesh,
-    /// Signed-distance field / implicit surface (e.g. Fidget).
-    Sdf,
-    /// Volumetric voxel grid (e.g. OpenVDB).
-    Voxel,
-    /// Volumetric tetrahedral mesh (e.g. Gmsh HXT). Distinct from [`ReprKind::Mesh`]
-    /// (boundary-only triangulation) — `VolumeMesh` carries interior tet
-    /// elements for FEA assembly. Produced by the v0.3 surface→volume
-    /// meshing pipeline (`reify-kernel-gmsh`).
-    VolumeMesh,
-}
 
 /// Multi-kernel operation classifier.
 ///
@@ -4725,75 +4625,6 @@ mod tests {
     }
 
     #[test]
-    fn b_rep_kind_face_and_edge_variants_exist() {
-        // Construct and pattern-match the BRepKind::Edge variant.
-        let edge_repr = BRepKind::Edge;
-        match edge_repr {
-            BRepKind::Edge => {}
-            other => panic!("expected BRepKind::Edge, got {:?}", other),
-        }
-
-        // Construct and pattern-match the BRepKind::Face variant.
-        let face_repr = BRepKind::Face;
-        match face_repr {
-            BRepKind::Face => {}
-            other => panic!("expected BRepKind::Face, got {:?}", other),
-        }
-
-        // Edge and Face must be distinguishable from each other and from
-        // existing variants (Wire/Shell/Solid/Compound).
-        assert_ne!(BRepKind::Edge, BRepKind::Face);
-        assert_ne!(BRepKind::Edge, BRepKind::Wire);
-        assert_ne!(BRepKind::Face, BRepKind::Shell);
-        assert_ne!(BRepKind::Edge, BRepKind::Solid);
-        assert_ne!(BRepKind::Face, BRepKind::Compound);
-
-        // Construct and pattern-match the new GeometryQuery::EdgeLength variant.
-        let edge_len = GeometryQuery::EdgeLength(GeometryHandleId(7));
-        match &edge_len {
-            GeometryQuery::EdgeLength(id) => {
-                assert_eq!(*id, GeometryHandleId(7));
-            }
-            _ => panic!("expected EdgeLength variant"),
-        }
-
-        // Construct and pattern-match GeometryQuery::EdgeTangent.
-        let edge_tan = GeometryQuery::EdgeTangent(GeometryHandleId(11));
-        match &edge_tan {
-            GeometryQuery::EdgeTangent(id) => {
-                assert_eq!(*id, GeometryHandleId(11));
-            }
-            _ => panic!("expected EdgeTangent variant"),
-        }
-
-        // Construct and pattern-match GeometryQuery::FaceNormal.
-        let face_norm = GeometryQuery::FaceNormal(GeometryHandleId(13));
-        match &face_norm {
-            GeometryQuery::FaceNormal(id) => {
-                assert_eq!(*id, GeometryHandleId(13));
-            }
-            _ => panic!("expected FaceNormal variant"),
-        }
-    }
-
-    #[test]
-    fn brep_kind_vertex_variant_is_pattern_matchable_and_distinct() {
-        let v = BRepKind::Vertex;
-        match v {
-            BRepKind::Vertex => {}
-            other => panic!("expected BRepKind::Vertex, got {:?}", other),
-        }
-
-        // Vertex must be distinguishable from all other BRepKind variants.
-        assert_ne!(BRepKind::Vertex, BRepKind::Edge);
-        assert_ne!(BRepKind::Vertex, BRepKind::Face);
-        assert_ne!(BRepKind::Vertex, BRepKind::Solid);
-        assert_ne!(BRepKind::Vertex, BRepKind::Shell);
-        assert_ne!(BRepKind::Vertex, BRepKind::Wire);
-        assert_ne!(BRepKind::Vertex, BRepKind::Compound);
-    }
-
-    #[test]
     fn closest_point_on_shape_variant_is_constructible_and_matchable() {
         // Pin the shape of the new ClosestPointOnShape variant — the eval-side
         // dispatcher (task 2324) builds and reads back exactly these fields.
@@ -5962,112 +5793,6 @@ mod tests {
             edges: &[&[][..], &[][..]],
         };
         let _ = parents.edge_slices();
-    }
-
-    /// Verify that `BRepKind` (renamed from `ReprKind`) retains `Hash + Eq + Copy + Debug`
-    /// so it can act as a `HashMap` key and be compared / logged by callers.
-    ///
-    /// All seven B-rep sub-shape variants must be pairwise distinct.
-    #[test]
-    fn b_rep_kind_variants_round_trip_through_hashmap_key() {
-        use std::collections::HashMap;
-        let variants = [
-            BRepKind::Solid,
-            BRepKind::Shell,
-            BRepKind::Wire,
-            BRepKind::Compound,
-            BRepKind::Edge,
-            BRepKind::Face,
-            BRepKind::Vertex,
-        ];
-
-        // All variants are pairwise distinct.
-        for i in 0..variants.len() {
-            for j in 0..variants.len() {
-                if i != j {
-                    assert_ne!(
-                        variants[i], variants[j],
-                        "expected distinct variants at {i} and {j}"
-                    );
-                }
-            }
-        }
-
-        // All seven variants survive a HashMap round-trip (requires Hash + Eq).
-        let mut map: HashMap<BRepKind, u32> = HashMap::new();
-        for (idx, v) in variants.iter().enumerate() {
-            map.insert(*v, idx as u32); // *v requires Copy
-        }
-        assert_eq!(
-            map.len(),
-            7,
-            "all 7 BRepKind variants must be stored as distinct keys"
-        );
-        for (idx, v) in variants.iter().enumerate() {
-            assert_eq!(
-                map[v], idx as u32,
-                "HashMap lookup must recover inserted value for {v:?}"
-            );
-        }
-    }
-
-    /// Verify that the v0.3 multi-kernel `ReprKind` (BRep | Mesh | Sdf | Voxel |
-    /// VolumeMesh) has `Hash + Eq + Copy + Debug` and that all five variants are
-    /// pairwise distinct.
-    ///
-    /// The compile-time `match` arm at the end proves exhaustiveness — any future
-    /// variant addition will cause a compile error here, prompting the developer to
-    /// update the test and the RealizationCache's handling.
-    #[test]
-    fn repr_kind_kernel_family_variants_round_trip_through_hashmap_key() {
-        use std::collections::HashMap;
-        let variants = [
-            ReprKind::BRep,
-            ReprKind::Mesh,
-            ReprKind::Sdf,
-            ReprKind::Voxel,
-            ReprKind::VolumeMesh,
-        ];
-
-        // All five variants are pairwise distinct (10 pairs).
-        for i in 0..variants.len() {
-            for j in 0..variants.len() {
-                if i != j {
-                    assert_ne!(
-                        variants[i], variants[j],
-                        "expected distinct variants at {i} and {j}"
-                    );
-                }
-            }
-        }
-
-        // All five variants survive a HashMap round-trip (requires Hash + Eq + Copy).
-        let mut map: HashMap<ReprKind, u32> = HashMap::new();
-        for (idx, v) in variants.iter().enumerate() {
-            map.insert(*v, idx as u32); // *v requires Copy
-        }
-        assert_eq!(
-            map.len(),
-            5,
-            "all 5 ReprKind variants must be stored as distinct keys"
-        );
-        for (idx, v) in variants.iter().enumerate() {
-            assert_eq!(
-                map[v], idx as u32,
-                "HashMap lookup must recover inserted value for {v:?}"
-            );
-        }
-
-        // Compile-time exhaustiveness check: this match must cover all variants.
-        // If a new variant is added, this will fail to compile.
-        let v = ReprKind::BRep;
-        match v {
-            ReprKind::BRep => {}
-            ReprKind::Mesh => {}
-            ReprKind::Sdf => {}
-            ReprKind::Voxel => {}
-            ReprKind::VolumeMesh => {}
-        }
     }
 
     /// Verify that the v0.2 multi-kernel `Operation` enum (Booleans, Primitives,
