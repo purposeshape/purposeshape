@@ -1,4 +1,234 @@
-//! Which reads of a trial its edited snapshot speaks for.
+//! Which reads of a trial its edited snapshot speaks for: catalogue
+//! C14's side conditions, decided per read over the trial's trace as the
+//! reference interpreter recorded it (`dependence::Trace`). A read the
+//! opener made through the view, at place q, is compared unless q, or a
+//! node q's work reached, is one of these:
+//!
+//! - a view-opener: the trial's own, which under the view a read reaches
+//!   as a ring and which the edited snapshot answers; a probe or a solve
+//!   the trial answered, a view inside the view; or one the trial deferred
+//!   to the snapshot. The last two are out of scope (esc-10944-1);
+//! - a place whose declaration the in-place edit replaced although the
+//!   trial did not suppose it: a sibling instance of a supposed place, in a
+//!   members input another node reads too;
+//! - a node that read an edited members input as data, whose value the edit
+//!   changed, or a node that read such a node;
+//! - a node whose passed binding was read through a replaced declaration.
+//!
+//! The comparison is sound for the reads it keeps, by induction over the
+//! trace: every node a kept read reaches has the same declaration in the
+//! edited snapshot, since a parent's value differs there at most at a
+//! replaced step, and reads the same values, since nothing it reads was
+//! excluded; so it works out the same, and each supposed place answers the
+//! constant of the outcome the trial supposed there. The trace records
+//! what each node reached, not the view rule's verdict, so the decision
+//! shares no rule with the core.
+
+use std::any::type_name;
+use std::collections::BTreeSet;
+
+use reify_eval_core::Kind;
+
+use super::dependence::{Seeds, Trace, depended};
+use super::design::{Key, ModelPath, PartType, ToyKind};
+use super::edited_snapshot::EditedSnapshot;
+use super::expected::Expect;
+use super::reference::Trial;
+use crate::probe::Probe;
+use crate::toy;
+
+/// What a compared read reached, beside its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shape {
+    /// An element of a collection whose count depended on the trial.
+    EditedTrialCountOnTrial,
+    /// A member of a guard whose condition depended on the trial.
+    EditedTrialGuardOnTrial,
+    /// A supposed place whose parent the trial answered absent.
+    EditedTrialSupposedBelowAbsentParent,
+    /// A supposed place whose supposed value is not of the type its node's
+    /// kind answers.
+    EditedTrialSupposedOtherType,
+}
+
+/// A read the opener made through the view: which constraint, and the
+/// place it named.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Read {
+    pub constraint: usize,
+    pub place: ModelPath,
+}
+
+/// The reads of a trial its edited snapshot speaks for, in order, and the
+/// shapes they reached.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compared {
+    pub reads: Vec<Read>,
+    pub shapes: BTreeSet<Shape>,
+}
+
+/// The reads of `trial`, which the view-opener at `opener` ran, that
+/// `edited`, its edited snapshot, speaks for.
+pub fn compared(trial: &Trial, opener: &ModelPath, edited: &EditedSnapshot) -> Compared {
+    let excluded = excluded(trial, opener, edited);
+    let named = trial.read_places().iter().enumerate();
+    let reads: Vec<Read> = named
+        .filter_map(|(constraint, place)| {
+            let place = place.as_ref().filter(|place| !excluded.contains(*place))?;
+            Some(Read {
+                constraint,
+                place: place.clone(),
+            })
+        })
+        .collect();
+    let shapes = shapes(trial, &reads);
+    Compared { reads, shapes }
+}
+
+/// Every path of `trial` a compared read must not be, nor reach.
+fn excluded(trial: &Trial, opener: &ModelPath, edited: &EditedSnapshot) -> BTreeSet<ModelPath> {
+    let trace = trial.reference();
+    let supposed: BTreeSet<&ModelPath> = trial.supposed().collect();
+    let replaced_steps = |node: &ModelPath| {
+        let named = trace.inputs_read_by(node).filter_map(|key| match key {
+            Key::Named(name) => edited.replaced().get(name),
+            _ => None,
+        });
+        named.flatten().cloned().collect::<Vec<_>>()
+    };
+    let read_edited: BTreeSet<&ModelPath> = trace
+        .worked_out()
+        .filter(|node| !replaced_steps(node).is_empty())
+        .collect();
+    let unsupposed: BTreeSet<ModelPath> = read_edited
+        .iter()
+        .flat_map(|node| {
+            replaced_steps(node)
+                .into_iter()
+                .map(|step| node.child(step))
+        })
+        .filter(|place| !supposed.contains(place))
+        .collect();
+    let readers: Vec<&ModelPath> = trace
+        .worked_out()
+        .filter(|node| {
+            trace
+                .places_reached(node)
+                .any(|place| read_edited.contains(place))
+                || trace
+                    .read_through(node)
+                    .any(|declarer| supposed.contains(declarer) || unsupposed.contains(declarer))
+        })
+        .collect();
+    let mut seeds = openers(trial, opener);
+    seeds.extend(readers.into_iter().cloned());
+    seeds.extend(unsupposed);
+    let mut excluded = depended(
+        trace,
+        &Seeds {
+            supposed: BTreeSet::new(),
+            openers: seeds.clone(),
+        },
+    );
+    excluded.extend(seeds);
+    excluded.extend(read_edited.into_iter().cloned());
+    excluded
+}
+
+/// `opener`, every probe and solve `trial` answered, and every path it
+/// deferred.
+fn openers(trial: &Trial, opener: &ModelPath) -> BTreeSet<ModelPath> {
+    let answered = trial.answers().filter_map(|(path, expected)| {
+        matches!(expected.node, Some(ToyKind::Probe | ToyKind::Solve)).then_some(path)
+    });
+    let deferred = trial.deferrals().iter().map(|deferral| &deferral.path);
+    let mut openers: BTreeSet<ModelPath> = answered.chain(deferred).cloned().collect();
+    openers.insert(opener.clone());
+    openers
+}
+
+/// The shapes `reads` of `trial` reached.
+fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
+    let trace = trial.reference();
+    let own = depended(trace, &trial.own_seeds());
+    let reaching: Vec<_> = trial
+        .supposing()
+        .map(|(place, outcome)| {
+            let seeds = Seeds {
+                supposed: BTreeSet::from([place.clone()]),
+                openers: BTreeSet::new(),
+            };
+            (place, outcome, depended(trace, &seeds))
+        })
+        .collect();
+    let mut shapes = BTreeSet::new();
+    for read in reads {
+        for ancestor in ancestors(&read.place).filter(|ancestor| own.contains(ancestor)) {
+            match trial.answer(&ancestor).and_then(|answered| answered.node) {
+                Some(ToyKind::Collection) => shapes.insert(Shape::EditedTrialCountOnTrial),
+                Some(ToyKind::Guard) => shapes.insert(Shape::EditedTrialGuardOnTrial),
+                _ => false,
+            };
+        }
+        let reached = reaching
+            .iter()
+            .filter(|(_, _, reached_from)| reached_from.contains(&read.place));
+        for (place, outcome, _) in reached {
+            if below_absent(trial, place) {
+                shapes.insert(Shape::EditedTrialSupposedBelowAbsentParent);
+            }
+            if of_other_type(trial, place, outcome) {
+                shapes.insert(Shape::EditedTrialSupposedOtherType);
+            }
+        }
+    }
+    shapes
+}
+
+/// The paths above `path`, its parent first.
+fn ancestors(path: &ModelPath) -> impl Iterator<Item = ModelPath> {
+    std::iter::successors(path.parent().map(|(parent, _)| parent), |path| {
+        path.parent().map(|(parent, _)| parent)
+    })
+}
+
+/// Whether `trial` answered the parent of `place` absent.
+fn below_absent(trial: &Trial, place: &ModelPath) -> bool {
+    let parent = place.parent().map(|(parent, _)| parent);
+    parent
+        .and_then(|parent| trial.answer(&parent))
+        .is_some_and(|answered| answered.outcome == Expect::Absent)
+}
+
+/// Whether `supposed`, supposed at `place`, is a value of a type other
+/// than the one the kind of the node `trial` declared there answers.
+fn of_other_type(trial: &Trial, place: &ModelPath, supposed: &Expect) -> bool {
+    let kind = trial.answer(place).and_then(|answered| answered.node);
+    match (kind, supposed) {
+        (Some(kind), Expect::Value(value)) => value.type_name() != answers(kind),
+        _ => false,
+    }
+}
+
+/// The name of the type a node of `kind` answers.
+fn answers(kind: ToyKind) -> &'static str {
+    fn out<K: Kind>() -> &'static str {
+        type_name::<K::Out>()
+    }
+    match kind {
+        ToyKind::Cell => out::<toy::Cell>(),
+        ToyKind::Scope => out::<toy::Scope>(),
+        ToyKind::Guard => out::<toy::Guard>(),
+        ToyKind::Collection => out::<toy::Collection>(),
+        ToyKind::Shape => out::<toy::Shape>(),
+        ToyKind::Measure => out::<toy::Measure>(),
+        ToyKind::Call => out::<toy::Call>(),
+        ToyKind::Solve => out::<toy::Solve>(),
+        ToyKind::Solved(PartType::Int) => out::<toy::Solved<i64>>(),
+        ToyKind::Solved(PartType::Flag) => out::<toy::Solved<bool>>(),
+        ToyKind::Probe => out::<Probe>(),
+    }
+}
 
 mod tests {
     use std::collections::BTreeSet;
@@ -162,7 +392,7 @@ mod tests {
 
     /// Root scope r: elems, a collection of two scopes over "elem.m", each
     /// holding `held`; and the probe p over elems/[0]/k, trying 5, reading
-    /// `constraints`.
+    /// `constraints`; beside `others`.
     fn sibling_instances<'a>(
         held: impl IntoIterator<Item = (&'a str, Decl)>,
         constraints: &[&[Step]],
@@ -170,6 +400,7 @@ mod tests {
     ) -> Inputs {
         let held = members(held.into_iter().map(|(name, decl)| (step(name), decl)));
         let k = declarer([step("elems"), index(0), step("k")]);
+        let count = u64::try_from(constraints.len()).expect("a few constraints");
         let constraints = constraints.iter().map(|steps| declarer(steps.to_vec()));
         let mut design = r(
             [
@@ -179,16 +410,20 @@ mod tests {
             [
                 (named("elem"), declaration(scope("elem.m"))),
                 (named("elem.m"), held),
-                trying([vec![Part::Int(5)]], 3),
+                trying([vec![Part::Int(5)]], count),
             ],
         );
         design.extend(others);
         design
     }
 
+    /// The steps down from r to `name` in element `at` of elems.
+    fn element(at: u64, name: &str) -> Vec<Step> {
+        vec![step("elems"), index(at), step(name)]
+    }
+
     #[test]
     fn a_read_of_the_sibling_instance_of_a_supposed_place_is_not_compared() {
-        let element = |at: u64, name: &str| vec![step("elems"), index(at), step(name)];
         let design = sibling_instances(
             [("k", cell([constant(int(1))])), ("c", cell([read(&["k"])]))],
             &[&element(1, "k"), &element(1, "c"), &element(0, "c")],
@@ -240,18 +475,20 @@ mod tests {
             ToyKind::Scope,
             [("members", input("k.m")), ("arg", constant(int(4)))],
         );
-        let c = vec![step("elems"), index(1), step("k"), step("c")];
+        let mut c = element(1, "k");
+        c.push(step("c"));
         let design = sibling_instances(
             [("k", k)],
-            &[&c],
+            &[&c, &element(0, "k")],
             [(
                 named("k.m"),
                 members([(step("c"), cell([passed("arg", [])]))]),
             )],
         );
         for compared in compared_per_trial(&design) {
-            assert!(
-                compared.reads.is_empty(),
+            assert_eq!(
+                indices(&compared),
+                [1],
                 "elems/[1]/k is replaced by a constant, which binds no arg"
             );
         }
