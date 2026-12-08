@@ -8,22 +8,20 @@
 //! gives (D10(h)). A value carrying the values decided at or below its
 //! instance opens to unsupplied until #10655 builds it.
 //!
-//! A cell that holds a structure value opens it once, at `/open` below
-//! itself ([`declare_holding`]); an undefined field there is of the class
-//! the cell's value was made with, else other. A value met in mid-expression
-//! is opened by the node whose unit reads it, at `/open[chain]` below that
-//! node's own place, the chain naming the member read ([`Open`]); it is
-//! never in the node's list of what it made. A value whose type names no
-//! definition opens nothing.
+//! A cell that holds a structure value declares it opened once, at `/open`
+//! below itself, a child of its result (`crate::cell`); an undefined field
+//! there is of the class the cell's value was made with, else other. A
+//! value met in mid-expression is opened by the node whose unit reads it,
+//! at `/open[chain]` below that node's own place, the chain naming the
+//! member read ([`Open`]); it is never in the node's list of what it made.
+//! A value whose type names no definition opens nothing.
 
 use reify_core::PathName;
-use reify_eval_core::{Cx, Declaration, Ref, Step};
+use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::OpenRequest;
 use reify_ir::Value;
 
 use crate::cause::Class;
-use crate::cell_result::CellResult;
-use crate::core_seam;
 use crate::declarations::{self, PLACE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::made_arguments::{MadeArgument, MadeArguments, MadeUndefined};
@@ -114,13 +112,11 @@ impl Open {
     }
 }
 
-/// Declares `/open`, the instance opened from the value `cell` answers,
-/// where that value is a structure value of a definition.
-pub(crate) async fn declare_holding(cx: &Cx, cell: &CellResult) {
-    let undefined_fields = cell.made_with.unwrap_or(Class::Other);
-    if let Some(declaration) = declaration(&cell.value, undefined_fields) {
-        core_seam::declare(cx, step_map::open(), declaration).await;
-    }
+/// Whether `value` opens to an instance: exactly where [`declaration`]
+/// gives one.
+pub(crate) fn opens(value: &Value) -> bool {
+    matches!(value, Value::StructureInstance(data)
+        if step_map::definition_of_text(&data.type_name).is_some())
 }
 
 #[cfg(test)]
