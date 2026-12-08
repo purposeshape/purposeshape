@@ -1057,24 +1057,45 @@ impl PartialEq for BoxShape {
     }
 }
 
-/// Makes a box on the toy kernel from the side length bound at "side".
-pub struct Shape;
+/// Makes a box on the toy kernel from the side length bound at "side"
+/// (PRD 5.4), with the claim `DETERMINISTIC`: the toy shape claims its
+/// result deterministic, and its non-deterministic mode does not, as a
+/// mesher whose output may differ from run to run. Each mode is a kind of
+/// its own, with one body.
+pub struct ShapeIn<const DETERMINISTIC: bool>;
 
-impl Kind for Shape {
+pub type Shape = ShapeIn<true>;
+pub type NondetShape = ShapeIn<false>;
+
+impl<const DETERMINISTIC: bool> ShapeIn<DETERMINISTIC> {
+    fn claimed(outcome: Outcome<BoxShape>) -> Produced<BoxShape> {
+        if DETERMINISTIC {
+            Produced::Deterministic(outcome)
+        } else {
+            Produced::NotDeterministic(outcome)
+        }
+    }
+}
+
+impl<const DETERMINISTIC: bool> Kind for ShapeIn<DETERMINISTIC> {
     type Out = BoxShape;
-    const ID: KindId = KindId("toy.shape");
+    const ID: KindId = if DETERMINISTIC {
+        KindId("toy.shape")
+    } else {
+        KindId("toy.shape.nondeterministic")
+    };
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<BoxShape> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Self::claimed(Outcome::Failure(failure)),
+            Outcome::Absent => return Self::claimed(Outcome::Absent),
         };
         let (handle, built_on) = cx
             .exclusive(move |kernel: &mut ToyKernel, section| kernel.make_box(side, section))
             .await;
-        Produced::Deterministic(Outcome::of(BoxShape {
+        Self::claimed(Outcome::of(BoxShape {
             handle,
             volume: side * side * side,
             built_on,
@@ -1085,6 +1106,12 @@ impl Kind for Shape {
 /// A shape whose side is the host-named input `side`.
 pub fn shape(side: &str) -> Declaration {
     Declaration::new(Shape::ID).bind("side", Binding::Input(InputKey::named(side)))
+}
+
+/// A shape in its non-deterministic mode whose side is the host-named
+/// input `side`.
+pub fn nondet_shape(side: &str) -> Declaration {
+    Declaration::new(NondetShape::ID).bind("side", Binding::Input(InputKey::named(side)))
 }
 
 /// Reads the box at "shape" and measures it in a section on the toy
@@ -1131,12 +1158,13 @@ pub type Register = fn(Builder) -> Result<Builder, DuplicateKind>;
 /// Every PRD toy kind built so far (PRD 5.4), with its registration: the
 /// one list `with_every_kind` registers and the two-places table must
 /// cover. A kind added here needs a two-places entry.
-pub const TOY_KINDS: [(KindId, Register); 10] = [
+pub const TOY_KINDS: [(KindId, Register); 11] = [
     (Cell::ID, Builder::kind::<Cell>),
     (Scope::ID, Builder::kind::<Scope>),
     (Guard::ID, Builder::kind::<Guard>),
     (Collection::ID, Builder::kind::<Collection>),
     (Shape::ID, Builder::kind::<Shape>),
+    (NondetShape::ID, Builder::kind::<NondetShape>),
     (Measure::ID, Builder::kind::<Measure>),
     (Call::ID, Builder::kind::<Call>),
     (Solve::ID, Builder::kind::<Solve>),

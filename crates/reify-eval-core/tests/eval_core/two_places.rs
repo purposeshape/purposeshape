@@ -10,8 +10,8 @@ use reify_eval_core::{
 };
 
 use crate::toy::{
-    self, BoxHandle, Call, Cell, Collection, Guard, Measure, Part, Scope, Shape, Solve, Solved,
-    ToyKernel, Watch,
+    self, BoxHandle, Call, Cell, Collection, Guard, Measure, NondetShape, Part, Scope, Shape,
+    Solve, Solved, ToyKernel, Watch,
 };
 
 /// One kind's case: the subject's declaration, the members beside it it
@@ -71,6 +71,11 @@ fn table() -> Vec<Entry> {
             same: same_as::<toy::Elements>,
         },
         shape_entry(),
+        Entry {
+            kind: NondetShape::ID,
+            subject: toy::nondet_shape("side"),
+            ..shape_entry()
+        },
         Entry {
             kind: Measure::ID,
             subject: toy::measure(toy::sibling(&["s"])),

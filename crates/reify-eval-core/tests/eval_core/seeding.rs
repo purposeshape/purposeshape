@@ -5,10 +5,11 @@
 use std::collections::BTreeSet;
 
 use reify_eval_core::{
-    Answer, Builder, Core, Cx, Erased, Input, InputKey, Kind, KindId, Produced, Store,
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId,
+    Produced, Store,
 };
 
-use crate::toy::{self, Cell, NegatedCell, Part, Scope, Solution, Solve, Solved};
+use crate::toy::{self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, Watch};
 
 /// A root scope `R` of two cells, the second reading the first.
 fn scope_of_cells() -> Vec<(InputKey, Input)> {
@@ -211,4 +212,49 @@ fn selected_store_leaves_the_core_as_it_was() {
 
     assert_eq!(cells_of(&mut first), answers);
     assert_eq!(runs(&first, &[Cell::ID, Scope::ID]), runs_before);
+}
+
+/// The i64 at root/f, a measure of root/m, which `shape` makes a shape of
+/// side 2, on a fresh snapshot, run until no section is.
+fn measured(core: &mut Core, shape: fn(&str) -> Declaration) -> i64 {
+    let mut inputs = vec![toy::named("side", 2_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("m", shape("side")),
+            ("f", toy::measure(toy::sibling(&["m"]))),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let f = toy::member("f");
+    let request = core.evaluate(&snapshot, toy::demand([&f]), Budget::unlimited());
+    core.run();
+    toy::value_of(toy::the_answer(&core.take_events(), &request, &f))
+}
+
+/// The measure bodies a second core runs answering `measured`, built on
+/// the measures alone of a first core that answered it, each core on a
+/// toy kernel of its own.
+fn measures_run_after_remaking(shape: fn(&str) -> Declaration) -> u64 {
+    let mut first = toy::ungated(toy::with_every_kind(), &Watch::default());
+    assert_eq!(measured(&mut first, shape), 8);
+    let measures = first.selected_store(|result| result.kind() == Measure::ID);
+    let mut second = toy::ungated(toy::with_every_kind().on_store(measures), &Watch::default());
+    assert_eq!(measured(&mut second, shape), 8);
+    second.counters().body_runs(Measure::ID)
+}
+
+#[test]
+fn seeded_reader_of_nondet_result_not_found_after_remake() {
+    assert_eq!(
+        measures_run_after_remaking(toy::nondet_shape),
+        1,
+        "the shape made again has a new nonce, so the measure stored under the first one's \
+         content is not found"
+    );
+    assert_eq!(
+        measures_run_after_remaking(toy::shape),
+        0,
+        "a deterministic shape made again has its first content, so the stored measure is found"
+    );
 }
