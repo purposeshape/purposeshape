@@ -28,6 +28,7 @@ use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
 use super::inherited_shapes::{self, Side, changed_keys};
+use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
 use super::reach::{Reach, Shape};
@@ -571,7 +572,7 @@ impl Session {
     /// What the first request on snapshot `on`, demanding `paths`,
     /// inherits, read from the session's own record: from the snapshot it
     /// was edited from, when a live request is on that one, answered in
-    /// full or not, and the two hold equal limit settings. It takes over
+    /// full or not, whatever limit settings the two hold. It takes over
     /// the paths told by then to the live requests there: a demand not yet
     /// answered keeps nothing, and a path dropped from one is not kept.
     /// These are exactly the inheritances the core makes, its source's own
@@ -585,15 +586,7 @@ impl Session {
             .filter(|opened| opened.handle.is_some())
             .filter(|opened| self.snapshots[opened.snapshot].id() == source)
             .collect();
-        let limits = |inputs: &Inputs| -> Vec<(Key, Val)> {
-            let limits = inputs
-                .iter()
-                .filter(|(key, _)| matches!(key, Key::Limit(_)));
-            limits
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        };
-        let inherits = !live.is_empty() && limits(&self.models[from]) == limits(&self.models[on]);
+        let inherits = !live.is_empty();
         let kept = live.iter().flat_map(|opened| {
             let told = opened.told.iter();
             told.map(|path| opened.demanded[path].clone())
@@ -854,7 +847,8 @@ impl Session {
 
     /// Counts the shapes reached by the request on `on` demanding
     /// `demanded`, answered in full, which inherited `inheriting`, as the
-    /// reference decides them for both snapshots.
+    /// reference decides them for both snapshots: what inheriting turns on,
+    /// and what a limit setting changed across the inheritance does.
     fn inheritance_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
         let from = inheriting.from;
         for path in &inheriting.kept {
@@ -867,17 +861,32 @@ impl Session {
         let (Some(earlier), Some(later)) = (before[from].as_mut(), after[0].as_mut()) else {
             unreachable!("both references were made above, the earlier first")
         };
-        let earlier = Side {
-            inputs: &self.models[from],
-            reference: earlier,
-            demanded: &inheriting.kept,
-        };
-        let later = Side {
-            inputs: &self.models[on],
-            reference: later,
-            demanded,
-        };
-        for shape in inherited_shapes::shapes(earlier, later) {
+        let (earlier_inputs, later_inputs) = (&self.models[from], &self.models[on]);
+        let mut reached = inherited_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: &mut *earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: &mut *later,
+                demanded,
+            },
+        );
+        reached.extend(limit_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: later,
+                demanded,
+            },
+        ));
+        for shape in reached {
             self.reach.reached(shape);
         }
     }

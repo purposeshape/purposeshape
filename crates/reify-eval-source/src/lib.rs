@@ -42,6 +42,7 @@ mod unit_content;
 mod unit_id;
 mod unlisted_unknowns;
 mod uses;
+mod value_member_reads;
 mod written_auto;
 
 use std::path::Path;

@@ -40,6 +40,14 @@ impl<'a> GivenArguments<'a> {
         }
     }
 
+    /// Each parameter given an argument, in the order given.
+    pub(crate) fn parameters(self) -> Vec<PathName> {
+        match self {
+            GivenArguments::Written(written) => written.parameters(),
+            GivenArguments::Made(made) => made.parameters().cloned().collect(),
+        }
+    }
+
     /// The arguments its declarer wrote; none for one made with.
     pub(crate) fn written(self) -> Option<&'a WrittenArguments> {
         match self {

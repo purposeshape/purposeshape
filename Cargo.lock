@@ -4563,6 +4563,7 @@ dependencies = [
  "reify-ast",
  "reify-core",
  "reify-eval-core",
+ "reify-eval-instances",
  "reify-eval-source",
  "reify-expr",
  "reify-ir",

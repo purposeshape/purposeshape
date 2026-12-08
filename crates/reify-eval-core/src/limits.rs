@@ -7,6 +7,7 @@ use imbl::OrdMap;
 use crate::input::{Input, InputKey, Limit};
 use crate::outcome::Outcome;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Limits {
     depth: Option<u64>,
     children_per_node: Option<u64>,

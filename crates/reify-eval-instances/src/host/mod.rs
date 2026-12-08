@@ -4,8 +4,13 @@
 mod answer;
 mod body_runs;
 mod core_calls;
+mod core_counts;
 mod demand;
 mod load;
+mod per_kind;
+#[cfg(test)]
+mod scenario_g3;
+mod stored_results;
 
 use reify_core::{DefinitionName, InstancePath};
 use reify_eval_core::Snapshot;
@@ -17,9 +22,13 @@ pub use answer::{
     UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
+pub use core_counts::CoreCounts;
 pub use demand::DemandError;
+pub use stored_results::StoredResults;
 
 use crate::member_kinds::MemberKinds;
+#[cfg(any(test, feature = "test-solver"))]
+use crate::test_solver::TestCandidates;
 use core_calls::OnCore;
 
 pub struct Host {
@@ -32,6 +41,9 @@ pub struct Loaded {
     snapshot: Snapshot,
     /// What `snapshot` was made of, which an edit of it is compared with.
     inputs: load::Inputs,
+    /// The inputs it was loaded with beside its program's, which an edit
+    /// keeps: the test solver's candidates, where it was loaded with them.
+    extra: load::Inputs,
 }
 
 /// The limits a program is loaded under. By default nothing is bounded.
@@ -54,6 +66,25 @@ impl Host {
         }
     }
 
+    /// A host whose core also evaluates the kind `K` a test defines, which a
+    /// row of the table of member kinds it loads with may name.
+    #[cfg(test)]
+    pub(crate) fn with_kind<K: reify_eval_core::Kind>() -> Self {
+        Self {
+            on_core: OnCore::with_kind::<K>(),
+        }
+    }
+
+    /// A host whose core also evaluates the test solver of decision D8,
+    /// which a table of member kinds filled `with_test_solver` names.
+    // G-allow: the corpus runner loads its entries on it (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn with_test_solver() -> Self {
+        Self {
+            on_core: OnCore::with_test_solver(),
+        }
+    }
+
     /// The program of `definitions`, its members evaluated by
     /// `member_kinds`, with an instance at each of `roots` it defines,
     /// under the limits of `settings`.
@@ -65,17 +96,69 @@ impl Host {
         roots: &[DefinitionName],
         settings: &Settings,
     ) -> Loaded {
-        let inputs = load::inputs(definitions, member_kinds, roots, settings);
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            load::Inputs::new(),
+        )
+    }
+
+    /// The program `load` loads, with `candidates` for the test solver
+    /// to try.
+    // G-allow: the corpus runner loads its entries with their candidates (decision D8)
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn load_solving(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        candidates: &TestCandidates,
+    ) -> Loaded {
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            load::Inputs::from([candidates.input()]),
+        )
+    }
+
+    fn loaded(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        extra: load::Inputs,
+    ) -> Loaded {
+        let program = load::inputs(definitions, member_kinds, roots, settings);
+        let inputs = load::with_extra(program, &extra);
         Loaded {
             snapshot: self.on_core.snapshot(inputs.clone().into_iter().collect()),
             inputs,
+            extra,
         }
     }
 
     /// How many bodies each kind has run on this host so far.
-    // G-allow: a measurement of the host's core; read by scenario_h6, and by υ (#10664) and φ (#10665)
+    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
     pub fn body_runs(&self) -> BodyRuns {
         self.on_core.body_runs()
+    }
+
+    /// Every counter the host's core has counted so far.
+    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    pub fn counts(&self) -> CoreCounts {
+        self.on_core.counts()
+    }
+
+    /// How many results the host's core's store holds now, of each kind.
+    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    pub fn stored_results(&self) -> StoredResults {
+        self.on_core.stored_results()
     }
 
     /// The answer at `path` of the program `loaded`.
@@ -92,8 +175,9 @@ impl Host {
 
 impl Loaded {
     /// The program of `definitions`, loaded as a new snapshot made from
-    /// this one, changing only the inputs that differ. It belongs to the
-    /// host this one belongs to, and this one is unchanged.
+    /// this one, changing only the inputs that differ, and keeping the
+    /// inputs this one was loaded with beside its program's. It belongs to
+    /// the host this one belongs to, and this one is unchanged.
     // G-allow: the host's interface; its production caller is the session layer (#10551), and the corpus runner exercises it until then
     pub fn edit(
         &self,
@@ -102,10 +186,12 @@ impl Loaded {
         roots: &[DefinitionName],
         settings: &Settings,
     ) -> Loaded {
-        let inputs = load::inputs(definitions, member_kinds, roots, settings);
+        let program = load::inputs(definitions, member_kinds, roots, settings);
+        let inputs = load::with_extra(program, &self.extra);
         Loaded {
             snapshot: core_calls::edit(&self.snapshot, load::changes(&self.inputs, &inputs)),
             inputs,
+            extra: self.extra.clone(),
         }
     }
 }

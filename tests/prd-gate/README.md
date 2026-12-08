@@ -25,21 +25,17 @@ The other **four** tiers, keyed on *who consumes the file* rather than who motiv
 | Purely one crate's test detail, not PRD evidence | `crates/<crate>/tests/fixtures/` | crate-local, no PRD coupling |
 | Language-spec conformance corpus | `crates/reify-spec-conformance/fixtures/<section>/` | run only by the spec-conformance suite's own harness (PRD `docs/prds/v0_6/spec-conformance-suite.md` D2); must-reject fixtures are chartered residents, so no repo-wide walker sweeps it — `corpus_no_bare_scalar` carries a registered exclusion arm |
 
-**A fixture read by a compiled test target does not get special placement — it gets
-registration.** Add its basename to `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`
-(the list `decide_scope`'s prd-gate fixture arm reads) so an edit to it correctly
-escalates `pre-commit` to the heavy checks. You do not have to remember:
-`tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario re-derives the coupled set from
-`git grep` over tracked sources and turns RED until the fixture is registered. This
-mechanism is the reason this directory is the standard — it exists here and nowhere else.
-
-From the S18 cutover (ζ #9112) there is no list to register in: both coupled sets are
-derived at plan time (PRD `docs/prds/v0_6/verify-structured-plan-and-role-table.md` D6,
-implemented in `scripts/reify_verify/scope.py`). The Rust set comes from tracked `*.rs`
-references, by PG-DRIFT's own predicate; the GUI set from
-`gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`. Until then `scripts/verify.sh`
-is still the gate and classifies by its lists, and PG-DRIFT still reds an unregistered
-reference, so keep registering.
+**A fixture read by a compiled test target does not get special placement, and needs
+no registration.** The gate derives both coupled sets at plan time
+(`scripts/reify_verify/scope.py::derive_fixture_coupling`, PRD
+`docs/prds/v0_6/verify-structured-plan-and-role-table.md` D6), so an edit to a coupled
+fixture escalates `pre-commit` to the heavy checks. The Rust set is every fixture named
+on a tracked `*.rs` line that does not carry the reviewed `pg-drift:allow` marker; the
+GUI set is the fixtures pinned in `gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`.
+`tests/infra/test_verify_scope_record.py`'s `TestDerivedFixtureCoupling` holds the
+derivation against the tree under test. This mechanism is the reason this directory is
+the standard — it exists here and nowhere else. (Before the S18 cutover, ζ #9112, the
+sets were hand-kept lists in `scripts/verify.sh`.)
 
 Note that fixtures here are **not** required to parse or to pass `reify check`: several
 are deliberately unparseable or deliberately failing, because they are *probe* inputs
@@ -50,8 +46,7 @@ The tracked-`.ri` parse guard
 (`crates/reify-syntax/tests/harness_syntax/tracked_ri_parse_guard.rs`) skips this
 directory's undeclared fixtures unread, so adding a fixture stays inert. A fixture listed
 in its `MUST_ERROR_RI_FIXTURES` is read and must keep showing its declared fault; such a
-fixture is Rust-coupled, so it is registered in `scripts/verify.sh`'s
-`_RUST_COUPLED_RI_FIXTURES` like any other (PG-DRIFT reds otherwise).
+fixture is Rust-coupled through that reference, like any other.
 
 ## Committed-probe-set format (JSON)
 
@@ -333,6 +328,6 @@ python3 scripts/prd-capability-check.py tests/prd-gate/corpus-probe-set.json
 bash tests/infra/test_prd_gate_corpus.sh
 ```
 
-The gate is auto-discovered by `tests/infra/run_all.sh` and wired into CI via
-`verify.sh:983` under a 20-minute timeout.  `reify check` is compile-only (no OCCT
+The gate is auto-discovered by `tests/infra/run_all.sh`, which the verify planner runs
+as its infra pool (`scripts/reify_verify/build.py::_infra_pool`).  `reify check` is compile-only (no OCCT
 realization, no `LD_LIBRARY_PATH` needed); the whole gate runs in < 10 s.

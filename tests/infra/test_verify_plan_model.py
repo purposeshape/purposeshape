@@ -5,13 +5,12 @@ process: the invariants its records and build_steps enforce, and the seams no
 --print-plan reaches (S18 γ1 task 9098, γ2 task 9099; PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md D2, D8, D12).
 
-The plan-parity members (test_verify_plan_parity*.py) compare whole plans
-through the CLI and never import reify_verify. What is out of their reach is
-here:
+test_verify_plan_cases.py checks whole plans through the scripts/verify.sh
+shim and never imports reify_verify. What is out of its reach is here:
 
 - the invariants, each stated by the test class that pins it;
 - the region's refusal of a quote-bearing path knob for every path it
-  renders, of which B1 asserts one (the attempt sidecar), and the retry
+  renders, of which the plan cases assert one (the attempt sidecar), and the retry
   subset's own lines;
 - nextest.nextest_config_path's generate arm, which only the executor reaches,
   and the removal of a generated config when planning fails after it, a real
@@ -905,8 +904,8 @@ class TestUnknownRoleText(unittest.TestCase):
 
 
 class TestInternalErrorLine(unittest.TestCase):
-    """PRD D8: an internal Python error is one line naming its type and message (end to end: B1's
-    missing-path-attribution-is-internal-error divergence)."""
+    """PRD D8: an internal Python error is one line naming its type and message (end to end:
+    test_verify_plan_cases.py's TestStartup.test_internal_error_traceback_only_under_debug)."""
 
     def test_the_line_names_type_and_message(self):
         self.assertEqual(

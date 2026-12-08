@@ -36,7 +36,7 @@ pub(crate) struct CollectionKind;
 impl Kind for CollectionKind {
     type Out = Elements;
     const ID: KindId = kind_ids::COLLECTION;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<Elements> {
         match elements(cx).await {
@@ -146,7 +146,7 @@ mod tests {
     use crate::kind_ids;
     use crate::member_lists::{Listed, MemberValues};
     use crate::step_map;
-    use crate::test_support::{declared_steps, in_entry};
+    use crate::test_support::{declared_steps, in_entry, written_for};
     use crate::written_arguments::WrittenArguments;
     use crate::written_braces::WrittenBraces;
 
@@ -173,7 +173,7 @@ mod tests {
             .collect();
         WrittenEntry {
             key: PathKey::new(key),
-            arguments: WrittenArguments::new(in_entry("Asm"), arguments),
+            arguments: WrittenArguments::new(in_entry("Asm"), written_for("vents"), arguments),
             braces: Some(WrittenBraces {
                 writer: in_entry("Asm"),
                 table: MemberTable::default(),

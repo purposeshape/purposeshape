@@ -57,7 +57,11 @@
 //! by the demand chain (`demand_chain`), drawn after it, so that a request
 //! has a path it was told dropped from its demand, an edit changes what
 //! that path read, and the first request on the edit demands it again
-//! (contract 4.4, sixth bullet, leaf ξ₂).
+//! (contract 4.4, sixth bullet, leaf ξ₂). With limits and limit changes on,
+//! the limit chain (`limit_chain`) follows last, drawn after every other
+//! event, so that a snapshot inherits across a changed limit setting that
+//! moves a place its source's live request keeps across it, and inherits
+//! again across the change back (contract 7.6, leaf ξ₃).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -73,6 +77,7 @@ use super::design::{
     measure, members, named, passed, path, picker, root, scope, shape, site, step, when,
 };
 use super::inherited_shapes::{inputs_read, readers};
+use super::limit_chain;
 use super::nested_draws::NestedDraws;
 use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
@@ -93,6 +98,10 @@ pub const UNFINISHED_EVENTS: usize = 4;
 /// How many host events the demand chain adds, besides the edit a
 /// trailing Drive is owed.
 pub const DEMAND_EVENTS: usize = 4;
+
+/// How many host events the limit chain adds, besides the edit a trailing
+/// Drive is owed.
+pub const LIMIT_EVENTS: usize = 5;
 
 /// The case G0 runs for `seed`: every feature, and `GATE_EVENTS` drawn
 /// host events.
@@ -142,6 +151,10 @@ pub struct Features {
     /// The demand chain after every other event: a request's demand
     /// replaced, dropping a path an edit then changes the reads of.
     pub demand_changes: bool,
+    /// With limits on, the limit chain after every other event: a limit
+    /// setting lowered so that a place a live request keeps fails it, then
+    /// raised again, each edit inherited across.
+    pub limit_changes: bool,
 }
 
 impl Features {
@@ -164,6 +177,7 @@ impl Features {
             unfinished: false,
             probe: false,
             demand_changes: false,
+            limit_changes: false,
         }
     }
 
@@ -183,14 +197,16 @@ impl Features {
             unfinished: true,
             probe: true,
             demand_changes: true,
+            limit_changes: true,
             ..Self::structure()
         }
     }
 }
 
 /// The case `seed` gives: a design using `features` and `events` drawn
-/// host events on it, then, with inherit on, the inheriting triple, and
-/// with demand changes on, the demand chain.
+/// host events on it, then, with inherit on, the inheriting triple, with
+/// demand changes on, the demand chain, and with limits and limit changes
+/// on, the limit chain.
 pub fn generate(seed: u64, features: Features, events: usize) -> Case {
     let mut generator = Generator {
         rng: XorShift64Star::new(seed),
@@ -890,7 +906,26 @@ impl Generator {
         if self.features.demand_changes {
             self.demand_chain(&mut snapshots, &mut events);
         }
+        if self.features.limits && self.features.limit_changes {
+            self.limit_chain(&mut snapshots, &mut events);
+        }
         events
+    }
+
+    /// The limit chain (`limit_chain::draw`), after every other event and
+    /// the edit a trailing Drive is owed, on the latest snapshot: its
+    /// evaluations demand drawn paths, among whose reach it cuts, and the
+    /// solve of a sibling instance, as every unbudgeted one does.
+    fn limit_chain(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
+        self.owed_edit(snapshots, events);
+        let latest = snapshots.len() - 1;
+        let drawn = self.drawn_paths();
+        let instance_solve = self.solve.instance_demand();
+        let inputs = &snapshots[latest];
+        let chain = limit_chain::draw(&mut self.rng, latest, inputs, drawn, instance_solve);
+        for event in chain {
+            push(snapshots, events, event);
+        }
     }
 
     /// The edit from its snapshot that a trailing Drive is owed.

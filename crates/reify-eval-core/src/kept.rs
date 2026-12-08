@@ -10,7 +10,10 @@
 //! whose declarer is not inherited with it starts dirty. A node that
 //! opened a view is inherited with what its views read outside them, which
 //! it is kept as reading after its own reads; one whose trials could not
-//! be recorded is left out. Whether a new
+//! be recorded is left out. A snapshot whose limit settings differ from
+//! its source's inherits too, and an entry whose check may come out
+//! otherwise under the new settings is removed as one left out is
+//! (`limit_check::changed_by_settings` finds them). Whether a new
 //! snapshot inherits at all, which places changed between the two, and
 //! which entries start dirty, are decided here; confirming what it
 //! inherited is `confirm`'s.
@@ -18,7 +21,6 @@
 use std::collections::BTreeSet;
 
 use crate::index::{Index, Indexes, NodeKey, StateId};
-use crate::limits::Limits;
 use crate::path_table::PathId;
 use crate::path_table::PathTable;
 use crate::rested_on::{Read, Site};
@@ -31,19 +33,11 @@ pub(crate) struct Source<'a> {
     pub live: bool,
 }
 
-/// Whether a new snapshot with the limit settings `limits` inherits from
-/// `source`: only from an index with a live request on it, answered in
-/// full or not and its own confirmation ended or not, and only across
-/// equal limit settings (otherwise leaf ξ₃ applies).
-pub(crate) fn inherits(source: &Source<'_>, limits: &Limits) -> bool {
-    let Some(index) = source.index else {
-        return false;
-    };
-    source.live && same(index.limits(), limits)
-}
-
-fn same(one: &Limits, other: &Limits) -> bool {
-    one.depth() == other.depth() && one.children_per_node() == other.children_per_node()
+/// Whether a new snapshot inherits from `source`: only from an index with
+/// a live request on it, answered in full or not and its own confirmation
+/// ended or not, whatever limit settings the two hold.
+pub(crate) fn inherits(source: &Source<'_>) -> bool {
+    source.index.is_some() && source.live
 }
 
 /// What a new snapshot's index took over from the one it was edited from:
@@ -61,9 +55,12 @@ pub(crate) struct TakenOver {
 /// already a keeper. Each of `source_demand`, a keeper that was a live
 /// request's on the source, is taken away, and an entry that leaves
 /// unkept is dropped; then each kept entry no snapshot inherits is
-/// removed. The sites that changed are each input the edit changed, and
-/// the node, the declaration and the children its run declared of each
-/// entry left out, which whatever read it answers afresh. The orphans are the kept entries that then
+/// removed, and so is the entry at each of `changed_checks`, the paths
+/// whose limit check may come out otherwise under the new snapshot's
+/// settings, where it is still there. The sites that changed are each
+/// input the edit changed, and the node, the declaration and the children
+/// its run declared of each entry removed so, which whatever read it
+/// answers afresh. The orphans are the kept entries that then
 /// back-read a node with no kept entry: one whose declarer, or the
 /// ancestor that declared the way down to it, was not inherited with it.
 pub(crate) fn take_over(
@@ -71,6 +68,7 @@ pub(crate) fn take_over(
     state: StateId,
     edited: &Edited,
     source_demand: Vec<NodeKey>,
+    changed_checks: Vec<PathId>,
     paths: &PathTable,
 ) -> TakenOver {
     let mut removed = 0;
@@ -83,7 +81,9 @@ pub(crate) fn take_over(
     }
     let inputs = edited.changed.iter().cloned().map(Read::Input);
     let mut changed: Vec<Site> = inputs.map(Site::Read).collect();
-    for path in indexes.of(state).left_out() {
+    let left_out = indexes.of(state).left_out();
+    let gone: BTreeSet<PathId> = left_out.into_iter().chain(changed_checks).collect();
+    for path in gone {
         removed += indexes.remove_unconfirmed(NodeKey { state, path }, paths);
         changed.extend(Site::of_node(path));
     }

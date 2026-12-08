@@ -22,6 +22,7 @@ pub mod interp;
 pub mod kleene;
 mod making;
 mod non_differentiable;
+mod opening;
 mod option_recovery;
 mod reader;
 mod realized;
@@ -49,7 +50,9 @@ pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
-pub use reader::{CellRead, MadeArgument, MakeRequest, PendingReader, UncalledFunction};
+pub use reader::{
+    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 
@@ -69,8 +72,14 @@ use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projec
 use reader::{CellReader, RoundReader};
 use scope_chain::{Frame, ScopeChain};
 
-/// Maximum recursion depth for user-defined function calls.
-const MAX_RECURSION_DEPTH: u32 = 256;
+/// Maximum evaluation nesting depth. Every child [`EvalContext`] frame adds one
+/// level, whichever evaluator opens it. For example: a lambda body, a user-function
+/// body or let-binding, a variant-bind arm, a constructor member initialiser, a
+/// `forall`/`exists` predicate evaluation, and the corresponding frames of the dual
+/// (automatic-differentiation) evaluator. A user-function call or lambda
+/// application made at this depth evaluates to `Value::Undef` instead of
+/// descending further.
+pub const MAX_RECURSION_DEPTH: u32 = 256;
 
 /// Narrow callback for point-in-region containment used by
 /// `sample(restrict(field, region), point)`.
@@ -205,25 +214,6 @@ impl<'a> EvalContext<'a> {
             values,
             functions: &[],
             recursion_depth: 0,
-            meta: None,
-            determinacy: None,
-            diagnostics: None,
-            undef_causes: None,
-            containment: None,
-            compute_dispatch: None,
-            symbolic_selector_ctor: None,
-            realized: None,
-            scope: ScopeChain::over(values),
-        }
-    }
-
-    /// Create a simple context with an explicit recursion depth — **test-only**.
-    #[doc(hidden)]
-    pub fn _test_at_depth(values: &'a ValueMap, depth: u32) -> Self {
-        Self {
-            values,
-            functions: &[],
-            recursion_depth: depth,
             meta: None,
             determinacy: None,
             diagnostics: None,
@@ -1046,7 +1036,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             Value::Map(map)
         }
 
-        CompiledExprKind::IndexAccess { object, index } => eval_index_access(object, index, ctx),
+        CompiledExprKind::IndexAccess { object, index } => {
+            eval_index_access(expr, object, index, ctx)
+        }
 
         CompiledExprKind::MethodCall {
             object,
@@ -1650,8 +1642,16 @@ fn coerce_selector_in_world(
 /// `CompiledExpr::index_access` in `reify-compiler/src/expr.rs`.
 ///
 /// An index into a `Value::Selector` asks the realized world for that element.
+/// A member of a structure value that the value does not carry as a field is
+/// read by opening the value at `node` where `node` is a member read
+/// (`opening`), unless the object read a cell not here yet.
 #[inline(never)]
-fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalContext) -> Value {
+fn eval_index_access(
+    node: &CompiledExpr,
+    object: &CompiledExpr,
+    index: &CompiledExpr,
+    ctx: &EvalContext,
+) -> Value {
     let mark = ctx.pending_mark();
     let obj = eval_expr(object, ctx);
     let idx = eval_expr(index, ctx);
@@ -1674,9 +1674,11 @@ fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalCont
             items.get(i).cloned().unwrap_or(Value::Undef)
         }
         (Value::Map(entries), key) => entries.get(key).cloned().unwrap_or(Value::Undef),
-        (Value::StructureInstance(data), Value::String(k)) => {
-            data.fields.get(k).cloned().unwrap_or(Value::Undef)
-        }
+        (Value::StructureInstance(data), Value::String(k)) => match data.fields.get(k) {
+            Some(field) => field.clone(),
+            None if !ctx.pending_since(mark) => opening::open_member(node, &obj, k, ctx),
+            None => Value::Undef,
+        },
         _ => Value::Undef,
     }
 }
@@ -3706,7 +3708,7 @@ impl<'e> CombinatorArg<'e> {
 /// Returns Undef if:
 /// - The value is not a Lambda
 /// - Argument count doesn't match param count
-/// - Recursion depth has reached MAX_RECURSION_DEPTH
+/// - Recursion depth has reached [`MAX_RECURSION_DEPTH`]
 pub fn apply_lambda(lambda: &Value, args: &[Value], ctx: &EvalContext) -> Value {
     match lambda {
         Value::Lambda {
