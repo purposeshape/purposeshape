@@ -85,11 +85,17 @@
 //! | `body_adaptive_solve_runs_the_gmsh_realized_localized_lane` | 1 |
 //! | `body_adaptive_solve_reports_the_refined_mesh_not_the_seed` | 1 |
 //! | `realized_cylinder_mesh_covers_its_own_aabb` | 1, but `#[ignore]` — costs the gate nothing |
+//! | `body_redispatch_persistent_key_is_per_body_and_per_load` (task #7052) | **2**, two bodies each |
 //!
-//! EXACTLY ONE test does two full builds, not the three the profiling task was
-//! scoped from. That agrees independently with `.config/nextest.toml`'s own note
-//! on this file ("This test does perform TWO full builds (a two-case case plus a
-//! one-case control) versus the siblings' one").
+//! In `body_redispatch_persistent_key_is_per_body_and_per_load` the second
+//! build IS the assertion too: it is the cross-session hit for the unchanged
+//! body and the miss for the changed load.
+//!
+//! When #7431 measured, EXACTLY ONE test did two full builds, not the three the
+//! profiling task was scoped from. That agrees independently with
+//! `.config/nextest.toml`'s own note on this file ("This test does perform TWO
+//! full builds (a two-case case plus a one-case control) versus the siblings'
+//! one").
 //!
 //! And in that one test the second build IS THE ASSERTION. It is not a warm-up,
 //! a fixture or a repeat: the ONE-case control's `realization_entries` delta is
@@ -292,9 +298,10 @@ fn register_elastic_static_body_trampoline(engine: &mut reify_eval::Engine) {
 /// hand back BOTH the engine (so a caller can assert on
 /// `realization_kernel_provenance()`) and the `BuildResult`.
 ///
-/// `register` installs the fixture's trampolines and demands — the one thing
-/// that genuinely differs between fixtures, and the reason this takes a callback
-/// rather than hardcoding a registration.
+/// `register` configures the engine before the build: the fixture's trampolines
+/// and demands, and any per-test set-up such as a persistent cache dir — the
+/// one thing that genuinely differs between fixtures, and the reason this takes
+/// a callback rather than hardcoding a registration.
 ///
 /// `build()` (not `eval()`) realizes geometry through the kernel and runs the
 /// post-hydration redispatch — the only path that projects a VolumeMesh into a
@@ -2610,4 +2617,116 @@ impl LocalizedReport {
             elements_after: count(&elements_after, "post-refine element count"),
         }
     }
+}
+
+/// Two body-overload solves in ONE module, differing in body height, so one
+/// build redispatches two body solves through the persistent cache.
+#[cfg(has_gmsh)]
+const TWO_BODY_SOURCE: &str = r#"
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaBodyA {
+    let material = Steel_AISI_1045()
+    let body = box(1000mm, 100mm, 100mm)
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+    let result = solve_elastic_static(material, body, [tip_load], [mount], ElasticOptions())
+}
+
+structure FeaBodyB {
+    let material = Steel_AISI_1045()
+    let body = box(1000mm, 100mm, 150mm)
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+    let result = solve_elastic_static(material, body, [tip_load], [mount], ElasticOptions())
+}
+"#;
+
+/// The `result` cell of `structure` in a build.
+#[cfg(has_gmsh)]
+fn result_of(build_result: &reify_eval::BuildResult, structure: &str) -> reify_ir::Value {
+    let result = build_result
+        .values
+        .get(&reify_core::ValueCellId::new(structure, "result"))
+        .unwrap_or_else(|| panic!("cell {structure}.result not found in build values"))
+        .clone();
+    assert!(
+        matches!(result, reify_ir::Value::StructureInstance(_)),
+        "{structure}.result must be a populated ElasticResult, got: {result:?}"
+    );
+    result
+}
+
+#[cfg(has_gmsh)]
+fn max_von_mises(result: &reify_ir::Value) -> f64 {
+    match extract_field(result, "max_von_mises") {
+        Some(reify_ir::Value::Scalar { si_value, .. }) => si_value,
+        other => panic!("max_von_mises must be a Scalar, got: {other:?}"),
+    }
+}
+
+#[cfg(has_gmsh)]
+fn displacement_bits(result: &reify_ir::Value) -> Vec<u64> {
+    sampled_field(result, "displacement")
+        .data
+        .iter()
+        .map(|v| v.to_bits())
+        .collect()
+}
+
+/// `cfg(has_gmsh)`: the body-overload redispatch keys each solve by its own
+/// body and load, so two bodies in one build never share a persistent entry,
+/// an unchanged body hits across sessions, and a changed load misses.
+#[cfg(has_gmsh)]
+#[test]
+fn body_redispatch_persistent_key_is_per_body_and_per_load() {
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!(
+            "skipping body_redispatch_persistent_key_is_per_body_and_per_load: \
+             OCCT not available (no BRep kernel to build the box bodies)"
+        );
+        return;
+    }
+
+    let cache = tempfile::TempDir::new().unwrap();
+    let build = |source: &str, label: &str| {
+        build_realized(source, label, |engine| {
+            register_elastic_static_body_trampoline(engine);
+            engine.set_persistent_cache_dir(Some(cache.path().to_path_buf()));
+        })
+    };
+
+    let (first_engine, first) = build(TWO_BODY_SOURCE, "two-body session 1");
+    let a1 = result_of(&first, "FeaBodyA");
+    let b1 = result_of(&first, "FeaBodyB");
+    assert_ne!(
+        max_von_mises(&a1),
+        max_von_mises(&b1),
+        "two differently sized bodies must not be served one shared entry"
+    );
+    assert_eq!(first_engine.persistent_hit_count(), 0);
+
+    let heavier_a = TWO_BODY_SOURCE.replacen("force: 1000.0N", "force: 2000.0N", 1);
+    assert_ne!(heavier_a, TWO_BODY_SOURCE);
+    let (second_engine, second) = build(&heavier_a, "two-body session 2");
+    let a2 = result_of(&second, "FeaBodyA");
+    let b2 = result_of(&second, "FeaBodyB");
+    assert_eq!(
+        displacement_bits(&b2),
+        displacement_bits(&b1),
+        "the unchanged body B must be served its session-1 entry bit for bit"
+    );
+    assert_eq!(
+        second_engine.persistent_hit_count(),
+        1,
+        "only the unchanged body B may hit"
+    );
+    assert_ne!(
+        max_von_mises(&a2),
+        max_von_mises(&a1),
+        "body A under a doubled load must be solved fresh, not served its old entry"
+    );
 }
