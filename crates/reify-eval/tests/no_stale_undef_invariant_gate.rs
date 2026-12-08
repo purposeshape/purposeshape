@@ -992,11 +992,14 @@ struct BuildSurfaceCase {
     why: &'static str,
     /// `None` — build `examples/<name>.ri`, the default and the honest one.
     ///
-    /// `Some(src)` — build this hand-written minimal source instead, for a
-    /// target whose only real example is disproportionately expensive. Allowed
-    /// ONLY because assertion (3) proves the substitute still dispatches the
-    /// credited target; a probe that drifted into not dispatching fails rather
-    /// than silently covering nothing. `name` then labels the probe, not a file.
+    /// `Some(src)` — build this source instead of an example. Admitted for two
+    /// kinds of target only: one whose only real example is disproportionately
+    /// expensive (a hand-written minimal stand-in), and one whose only `.ri`
+    /// caller is a committed `tests/prd-gate/fixtures` file (that fixture,
+    /// `include_str!`-ed). Allowed ONLY because assertion (3) proves the source
+    /// still dispatches the credited target; a probe that drifted into not
+    /// dispatching fails rather than silently covering nothing. `name` then
+    /// labels the probe, not an `examples/` file.
     probe: Option<&'static str>,
 }
 
@@ -1042,6 +1045,17 @@ const BUILD_SURFACE_OPTIMIZED_EXAMPLES: &[BuildSurfaceCase] = &[
         why: "48.5ms — the only membrane_load caller, and a form_find_free \
               caller in the same file",
         probe: None,
+    },
+    BuildSurfaceCase {
+        name: "s5_tensegrity_load_eval",
+        targets: &["solver::tensegrity_load"],
+        why: "the only .ri caller of tensegrity_load — no examples/**/*.ri calls \
+              it — so the probe is the committed BT12 prd-gate fixture, a \
+              form-found T-prism under load (it also dispatches \
+              solver::form_find_free as scaffolding, not credited here)",
+        probe: Some(include_str!(
+            "../../../tests/prd-gate/fixtures/s5_tensegrity_load_eval.ri"
+        )),
     },
     BuildSurfaceCase {
         name: "flexures/printer_z_compliant_mount",
