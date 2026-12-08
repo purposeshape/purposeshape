@@ -78,7 +78,11 @@
 //! knows whether its declarer gave it that declarer's solve by a marker its
 //! declaration holds, never by reading that solve. A named unknown, a
 //! `param` whose default is `auto` given no argument or a typed `let` of
-//! `auto`, is a cell of the unknown kind ([`crate::unknown`]). The verdict is
+//! `auto`, is a cell of the unknown kind ([`crate::unknown`]). So is each
+//! `auto` a table writes as an argument of a sub or a keyed entry, at
+//! `/auto[site]`, under the guards of the member it is written for and its
+//! own braces guard ([`crate::argument_unknowns`]); the parameter it is
+//! written for reads it there, and the summary counts it where it fails. The verdict is
 //! given the parameters its declarer wrote an argument for, each with its
 //! argument's braces guard and whether the instance's table declares it.
 //! The value is given the definition and each name of its table whose role
@@ -95,19 +99,21 @@
 //! collection, every other named member, and each guard and count cell; it
 //! reads the verdict on arguments, a fixed child, untold.
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, ForallOver, InstanceQuery,
     KeyedEntry, Member, MemberKind, MemberTable,
 };
 
+use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::content::content_of;
 use crate::core_seam;
 use crate::declarations::{
     self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, Collection, CollectionAt,
-    CollectionBy, ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, Instantiation,
-    MADE_ARGUMENTS, MEMBER_KINDS, SummaryReads, TABLE, UnitPlace, WrittenEntry,
+    CollectionBy, ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, GuardedArgument,
+    GuardedDefault, Instantiation, MADE_ARGUMENTS, MEMBER_KINDS, SummaryReads, TABLE, UnitPlace,
+    WrittenEntry,
 };
 use crate::failure::{CountFailure, InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
@@ -120,7 +126,7 @@ use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::unit_key;
-use crate::written_arguments::{WrittenArgument, WrittenArguments};
+use crate::written_arguments::{WrittenArgument, WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
 
 pub(crate) struct InstanceKind;
@@ -150,13 +156,15 @@ struct Solve {
 
 /// What one table declares: its members, its constraints, the `k`th at
 /// position `k`, the count cells of the list collections its count
-/// constraints give the count of, and its guard cells.
+/// constraints give the count of, its guard cells, and the unknowns it
+/// writes as arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Declared {
     members: Vec<DeclaredMember>,
     constraints: Vec<DeclaredConstraint>,
     counts: Vec<DeclaredCount>,
     guards: Vec<DeclaredGuard>,
+    autos: Vec<ArgumentUnknown>,
 }
 
 /// A named member, how it is evaluated, the guard cells it is declared
@@ -239,7 +247,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 13;
+    const VERSION: u32 = 14;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -296,6 +304,12 @@ impl Kind for InstanceKind {
         if let Some(k) = step_map::braces_guard_index(step) {
             return out.braces.guard(k, &place);
         }
+        if let Some(site) = step_map::auto_site(step) {
+            return out
+                .own
+                .auto(&site, &place)
+                .or_else(|| out.braces.auto(&site, &place));
+        }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
         }
@@ -320,6 +334,7 @@ impl Kind for InstanceKind {
             .chain(constraints)
             .chain(out.count_steps())
             .chain(out.guard_steps())
+            .chain(out.auto_steps())
             .chain(fixed)
             .chain(queries)
     }
@@ -345,7 +360,11 @@ impl PresentInstance {
             constraints: steps_of(constraints),
             instances: steps_of(instances),
             others: steps_of(others),
-            non_member_cells: self.guard_steps().chain(self.count_steps()).collect(),
+            non_member_cells: self
+                .guard_steps()
+                .chain(self.count_steps())
+                .chain(self.auto_steps())
+                .collect(),
             blocks: steps_of(blocks),
         }
     }
@@ -384,6 +403,16 @@ impl PresentInstance {
             .counts
             .iter()
             .map(|count| step_map::count(&count.collection))
+    }
+
+    /// The steps of the unknowns the instance writes as arguments, its
+    /// definition's, then those its braces write.
+    fn auto_steps(&self) -> impl Iterator<Item = Step> + '_ {
+        self.own
+            .autos
+            .iter()
+            .chain(&self.braces.autos)
+            .map(|auto| step_map::auto(&auto.site))
     }
 
     /// The steps of the instance's guard cells, then of those written in
@@ -429,7 +458,7 @@ impl Evaluation {
                 declarations::collection(collection, place.at_root)
             }
             Evaluation::Cell(source) => declarations::cell(source, place),
-            Evaluation::Unknown => declarations::unknown(place),
+            Evaluation::Unknown => declarations::unknown(place, None),
             Evaluation::Failure(failure) => declarations::unsupplied(failure),
         }
     }
@@ -579,7 +608,16 @@ impl Declared {
             constraints: declared_constraints(table, member_kinds, scope.site),
             counts: declared_counts(table, member_kinds, scope.site),
             guards: declared_guards(table, scope.site),
+            autos: argument_unknowns::of_table(table, scope.site),
         }
+    }
+
+    /// The unknown written as an argument at `site`, at `place`, under the
+    /// guards of the member it is written for.
+    fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
+        let auto = self.autos.iter().find(|auto| auto.site == *site)?;
+        let declaration = declarations::unknown(place, auto.braces_guard_steps().as_deref());
+        Some(declarations::under_guards(declaration, &auto.guards))
     }
 
     /// The constraint at position `k`, at `place`, under its guards.
@@ -969,7 +1007,14 @@ fn by_row(
     let sub = match &deciding.declared_type {
         DeclaredType::Definition(definition) => Some(Instantiation {
             definition: definition.clone(),
-            arguments: WrittenArguments::new(writer.clone(), deciding.arguments.clone()),
+            arguments: WrittenArguments::new(
+                writer.clone(),
+                WrittenFor {
+                    member: name.clone(),
+                    key: None,
+                },
+                deciding.arguments.clone(),
+            ),
             braces: written_braces(writer, deciding.braces.as_ref()),
         }),
         DeclaredType::None | DeclaredType::Value(_) | DeclaredType::Written(_) => None,
@@ -1009,18 +1054,27 @@ fn collection_by(
         CollectionMember::Keyed(entries) => Some(CollectionBy::Keys(
             entries
                 .iter()
-                .map(|entry| written_entry(writer, entry))
+                .map(|entry| written_entry(name, writer, entry))
                 .collect(),
         )),
         CollectionMember::Count { .. } | CollectionMember::Forall { .. } => None,
     }
 }
 
-/// The keyed collection's `entry` as the definition `writer` wrote it.
-fn written_entry(writer: &DefinitionName, entry: &KeyedEntry) -> WrittenEntry {
+/// The `entry` of the keyed collection `collection` as the definition
+/// `writer` wrote it.
+fn written_entry(
+    collection: &PathName,
+    writer: &DefinitionName,
+    entry: &KeyedEntry,
+) -> WrittenEntry {
+    let written_for = WrittenFor {
+        member: collection.clone(),
+        key: Some(entry.key.clone()),
+    };
     WrittenEntry {
         key: entry.key.clone(),
-        arguments: WrittenArguments::new(writer.clone(), entry.arguments.clone()),
+        arguments: WrittenArguments::new(writer.clone(), written_for, entry.arguments.clone()),
         braces: written_braces(writer, entry.braces.as_ref()),
     }
 }
@@ -1041,18 +1095,27 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
     };
     match arguments.for_parameter(name) {
         None => own_evaluation(member, scope.site),
-        Some(WrittenArgument::Guarded { guard, unit }) => {
-            Evaluation::Cell(CellSource::GuardedBraces {
-                unit: unit_key::of(arguments.writer(), unit),
-                guard: guard.index,
-                default: member.unit.map(|unit| scope.site.unit(unit)),
-            })
-        }
+        Some(WrittenArgument::Guarded { guard, unit }) => guarded(
+            member,
+            scope,
+            guard.index,
+            GuardedArgument::Unit(unit_key::of(arguments.writer(), unit)),
+        ),
         Some(WrittenArgument::SeveralGuarded) => {
             Evaluation::Failure(no_kind_supplied(member, true))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
-        Some(WrittenArgument::Unknown { .. }) => Evaluation::Failure(an_unknown()),
+        Some(WrittenArgument::Unknown { guard: None }) => {
+            Evaluation::Cell(CellSource::WritersUnknown {
+                site: arguments.unknown_site(name),
+            })
+        }
+        Some(WrittenArgument::Unknown { guard: Some(guard) }) => guarded(
+            member,
+            scope,
+            guard.index,
+            GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
+        ),
         Some(WrittenArgument::Unit { written_in, unit }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
@@ -1061,6 +1124,19 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
             })
         }
     }
+}
+
+/// The cell `member` given `argument` under the braces guard `k`, in
+/// `scope`: its own default where the guard is false.
+fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument) -> Evaluation {
+    Evaluation::Cell(CellSource::GuardedBraces {
+        argument,
+        guard: k,
+        default: match member.unit {
+            Some(unit) => GuardedDefault::Unit(scope.site.unit(unit)),
+            None => GuardedDefault::Nothing,
+        },
+    })
 }
 
 /// The cell `member`, written at `site`, from its own unit; else, for an
@@ -1088,11 +1164,6 @@ fn written_with_no_unit() -> InstanceFailure {
     InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit)
 }
 
-/// An `auto`, whose node is #10655's.
-fn an_unknown() -> InstanceFailure {
-    InstanceFailure::NotBuilt(Unbuilt::Unknown)
-}
-
 #[cfg(test)]
 mod tests {
     use reify_core::PathName;
@@ -1109,6 +1180,7 @@ mod tests {
     use crate::step_map;
     use crate::test_support::{compiled, declared_steps, in_entry, member_of, written_by};
     use crate::unit_key;
+    use crate::written_arguments::WrittenFor;
 
     /// A cell, a sub, a name declared in both branches of a `where` block,
     /// whose guard is the instance's one guard, a member with no name, and a
@@ -1349,35 +1421,69 @@ mod tests {
                             Beam(len: auto)  sub c : Beam { len = 4mm }  sub d : Beam { t = \
                             3mm } }\n";
 
-    fn unknown() -> Option<Declaration> {
-        Some(declarations::unsupplied(&InstanceFailure::NotBuilt(
-            Unbuilt::Unknown,
-        )))
-    }
-
     #[test]
     fn an_unknown_of_the_definition_is_a_cell_of_the_unknown_kind_reading_its_decision() {
         let beam = instance_of(&compiled(UNKNOWNS), "Beam", true);
         assert_eq!(
             InstanceKind::declares(&beam, &member("t")),
-            Some(declarations::unknown(&UnitPlace {
-                at_root: true,
-                step: &member("t"),
-            }))
+            Some(declarations::unknown(
+                &UnitPlace {
+                    at_root: true,
+                    step: &member("t"),
+                },
+                None
+            ))
         );
         assert_eq!(kind_at(&beam, &member("t")), kind_ids::UNKNOWN);
     }
 
     #[test]
-    fn an_argument_written_auto_in_either_form_answers_no_kind_supplied_naming_an_unknown() {
+    fn an_argument_written_auto_in_either_form_reads_the_writer_s_unknown_at_its_site() {
         for sub in ["a", "b"] {
             let instance = instance_of_sub(UNKNOWNS, sub, "Beam");
+            let site = WrittenFor {
+                member: name(sub),
+                key: None,
+            }
+            .unknown_site(&name("len"));
             assert_eq!(
                 InstanceKind::declares(&instance, &member("len")),
-                unknown(),
+                Some(declarations::cell(
+                    &CellSource::WritersUnknown { site },
+                    &UnitPlace {
+                        at_root: false,
+                        step: &member("len"),
+                    }
+                )),
                 "`{sub}`"
             );
         }
+    }
+
+    #[test]
+    fn the_writer_declares_each_auto_it_writes_as_an_unknown_its_summary_counts() {
+        let asm = instance_of(&compiled(UNKNOWNS), "Asm", true);
+        let sites: Vec<Step> = ["a", "b"]
+            .into_iter()
+            .map(|sub| {
+                let site = WrittenFor {
+                    member: name(sub),
+                    key: None,
+                }
+                .unknown_site(&name("len"));
+                step_map::auto(&site)
+            })
+            .collect();
+        let steps = declared_steps::<InstanceKind>(&asm);
+        for site in &sites {
+            assert!(steps.contains(site), "{site:?} among {steps:?}");
+            assert_eq!(kind_at(&asm, site), kind_ids::UNKNOWN);
+            assert!(
+                asm.summary_reads().non_member_cells.contains(site),
+                "{site:?}"
+            );
+        }
+        assert_eq!(steps.iter().filter(|step| sites.contains(step)).count(), 2);
     }
 
     #[test]

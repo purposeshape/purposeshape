@@ -1,0 +1,207 @@
+//! The unknowns a table writes as arguments (PRD 5.6, design 6.2): each
+//! `auto` written as an argument of a sub, in braces or a call, or of a
+//! keyed collection's entry. Each is an unknown of the instance whose text
+//! wrote it, a cell at `/auto[site]` below that instance, present under the
+//! guards of the member it is written for and under its own braces guard,
+//! a cell of the instance it is written for.
+//!
+//! This is the one enumeration of them: the instance declares a cell for
+//! each, and its problem lists each, so the two agree by construction, as
+//! [`crate::placement`] makes them agree on guards. A member at or below an
+//! alternative writes none here: the instance answers it no-kind-supplied
+//! and its problem is refused.
+
+use reify_core::{AutoSite, PathElement, PathKey};
+use reify_eval_core::Step;
+use reify_eval_source::{Argument, CollectionMember, Member, MemberKind, MemberTable};
+
+use crate::placement::{Placement, each_member};
+use crate::step_map;
+use crate::table_site::TableSite;
+use crate::written_arguments::WrittenFor;
+
+/// An `auto` written as an argument.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ArgumentUnknown {
+    pub(crate) site: AutoSite,
+    /// The steps, below the instance that wrote it, of the instance it is
+    /// written for: the sub's, or the collection's then the entry's.
+    pub(crate) written_for: Vec<Step>,
+    /// The guard cells of the member it is written for, of the instance
+    /// that wrote it, outermost first.
+    pub(crate) guards: Vec<Step>,
+    /// The `k` of the braces guard it is written under, a cell of the
+    /// instance it is written for, where it has one.
+    pub(crate) braces_guard: Option<u64>,
+}
+
+impl ArgumentUnknown {
+    /// The steps, below the instance that wrote it, of its own braces
+    /// guard cell, where it has one.
+    pub(crate) fn braces_guard_steps(&self) -> Option<Vec<Step>> {
+        self.braces_guard.map(|k| {
+            self.written_for
+                .iter()
+                .cloned()
+                .chain([step_map::braces_guard(k)])
+                .collect()
+        })
+    }
+}
+
+/// Each `auto` the members of `table`, written at `site`, write as
+/// arguments, in table order.
+pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<ArgumentUnknown> {
+    let mut unknowns = Vec::new();
+    each_member(
+        table,
+        site,
+        &Placement::default(),
+        &mut |member, placement| {
+            if !placement.in_alternative {
+                unknowns.extend(of_member(member, placement, site));
+            }
+        },
+    );
+    unknowns
+}
+
+/// Each `auto` `member`, written at `site` and `placement`, writes as an
+/// argument: a sub's, or each of a keyed collection's entries', in written
+/// order; none for any other member.
+pub(crate) fn of_member(
+    member: &Member,
+    placement: &Placement,
+    site: TableSite<'_>,
+) -> Vec<ArgumentUnknown> {
+    let Some(name) = &member.name else {
+        return Vec::new();
+    };
+    let guards = placement.under(site, member.guard);
+    let at = step_map::member(name);
+    let written = |key: Option<&PathKey>, written_for: Vec<Step>, arguments: &[Argument]| {
+        let site = WrittenFor {
+            member: name.clone(),
+            key: key.cloned(),
+        };
+        arguments
+            .iter()
+            .filter(|argument| argument.unknown)
+            .map(|argument| ArgumentUnknown {
+                site: site.unknown_site(&argument.parameter),
+                written_for: written_for.clone(),
+                guards: guards.clone(),
+                braces_guard: argument.guard.map(|guard| guard.index),
+            })
+            .collect::<Vec<_>>()
+    };
+    match (member.kind, &member.collection) {
+        (MemberKind::Sub, _) => written(None, vec![at], &member.arguments),
+        (MemberKind::Collection, Some(CollectionMember::Keyed(entries))) => entries
+            .iter()
+            .flat_map(|entry| {
+                let element = step_map::element(&PathElement::Key(entry.key.clone()));
+                written(
+                    Some(&entry.key),
+                    vec![at.clone(), element],
+                    &entry.arguments,
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{AutoSite, PathElement, PathKey, PathName};
+
+    use super::of_table;
+    use crate::step_map;
+    use crate::table_site::TableSite;
+    use crate::test_support::{compiled, in_entry};
+    use crate::written_arguments::WrittenFor;
+
+    fn site_of(sub: &PathName, key: Option<&PathKey>, parameter: &PathName) -> AutoSite {
+        WrittenFor {
+            member: sub.clone(),
+            key: key.cloned(),
+        }
+        .unknown_site(parameter)
+    }
+
+    /// Subs writing `auto` in braces, guarded, and in a call; a sub under a
+    /// guard; a keyed entry; and a sub in an else branch.
+    const SOURCE: &str = "structure def Beam { param len : Length = 1mm  param t : Length = \
+                          1mm }\nstructure def Asm { param on : Bool = true  sub a : Beam { len \
+                          = auto  t = auto where on }  sub b = Beam(len: auto)  where on { sub \
+                          c : Beam { len = auto } } else { sub d : Beam { len = auto } }  sub \
+                          vents : Keyed<Beam> { \"k\" => { len = auto } } }\n";
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("an identifier")
+    }
+
+    #[test]
+    fn each_auto_argument_is_listed_with_its_instance_guards_and_braces_guard() {
+        let definitions = compiled(SOURCE);
+        let asm = in_entry("Asm");
+        let table = &definitions.get(&asm).expect("SOURCE defines Asm").members;
+        let unknowns = of_table(table, TableSite::Definition(&asm));
+        let listed: Vec<_> = unknowns
+            .iter()
+            .map(|unknown| {
+                (
+                    unknown.site.clone(),
+                    unknown.written_for.clone(),
+                    unknown.guards.clone(),
+                    unknown.braces_guard,
+                )
+            })
+            .collect();
+        let member = |text: &str| step_map::member(&name(text));
+        let keyed = step_map::element(&PathElement::Key(PathKey::new("k")));
+        let len = name("len");
+        assert_eq!(
+            listed,
+            [
+                (
+                    site_of(&name("a"), None, &len),
+                    vec![member("a")],
+                    vec![],
+                    None
+                ),
+                (
+                    site_of(&name("a"), None, &name("t")),
+                    vec![member("a")],
+                    vec![],
+                    Some(0)
+                ),
+                (
+                    site_of(&name("b"), None, &len),
+                    vec![member("b")],
+                    vec![],
+                    None
+                ),
+                (
+                    site_of(&name("c"), None, &len),
+                    vec![member("c")],
+                    vec![step_map::guard(0)],
+                    None
+                ),
+                (
+                    site_of(&name("vents"), Some(&PathKey::new("k")), &len),
+                    vec![member("vents"), keyed],
+                    vec![],
+                    None
+                ),
+            ],
+            "`d`, in an else branch, writes none"
+        );
+        assert_eq!(
+            unknowns[1].braces_guard_steps(),
+            Some(vec![member("a"), step_map::braces_guard(0)])
+        );
+        assert_eq!(unknowns[0].braces_guard_steps(), None);
+    }
+}

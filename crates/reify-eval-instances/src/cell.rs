@@ -20,6 +20,14 @@
 //! failed, it is blocked by the guard. A cell with a unit reads no guard
 //! `k`, so only a cell with none pays that read.
 //!
+//! A parameter given an `auto` argument binds no unit either: the argument
+//! is an unknown of its writer, a cell at `/auto[site]` below the writer
+//! ([`crate::argument_unknowns`]), which it reads and passes on: its value;
+//! undefined, as a read of it, of its class; nothing there, undefined of
+//! class other; presence undetermined, undefined of that class; failed,
+//! blocked by it. Under a braces guard, that unknown is the argument the
+//! guard chooses where it holds.
+//!
 //! A parameter of an instance made by an expression binds no unit either:
 //! it answers the argument it was made with, which holds why it is
 //! undefined where it is ([`crate::made_arguments`]).
@@ -33,6 +41,7 @@
 //! value ([`open::declaration`]): a child of its result, run only where
 //! something reads through it.
 
+use reify_core::AutoSite;
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::Unit;
 use reify_ir::Value;
@@ -41,9 +50,10 @@ use crate::adapter::drive::{self, Ended};
 use crate::adapter::open;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
-use crate::core_seam;
+use crate::core_seam::{self, Answered};
 use crate::declarations::{
     ARGUMENT_GUARD, AT_ROOT, AtRoot, DEFAULT, GUARDED_ARGUMENT, INSTANCE, MADE_ARGUMENT, UNIT,
+    WRITER, WRITERS_UNKNOWN,
 };
 use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
@@ -56,7 +66,7 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 8;
+    const VERSION: u32 = 9;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
@@ -96,17 +106,60 @@ impl Kind for CellKind {
 }
 
 /// The cell with no unit and no made argument: under its argument's guard,
-/// or with no value given.
+/// given its writer's unknown, or with no value given.
 async fn without_a_unit(cx: &Cx) -> Produced<CellResult> {
     match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await {
         Ok(Some(k)) => under_argument_guard(cx, *k).await,
-        Ok(None) => no_value_given(cx).await,
+        Ok(None) => match writers_unknown_site(cx).await {
+            Ok(Some(site)) => writers_unknown(cx, &site).await,
+            Ok(None) => no_value_given(cx).await,
+            Err(answered) => answered,
+        },
         Err(answered) => answered,
     }
 }
 
+/// The site of the writer's unknown the cell is given, where it is given
+/// one.
+async fn writers_unknown_site(cx: &Cx) -> Result<Option<AutoSite>, Produced<CellResult>> {
+    let site = core_seam::optional::<AutoSite, _>(cx, &Ref::binding(WRITERS_UNKNOWN)).await?;
+    Ok(site.map(|site| (*site).clone()))
+}
+
+/// The cell given the unknown of its writer at `site`: what that unknown
+/// answers, passed on.
+///
+/// # Panics
+///
+/// If that unknown is no cell, which the writer never declares it.
+async fn writers_unknown(cx: &Cx, site: &AutoSite) -> Produced<CellResult> {
+    let at = Ref::binding(WRITER).step(step_map::auto(site));
+    let read = core_seam::read_cells(cx, std::slice::from_ref(&at))
+        .await
+        .pop()
+        .expect("one read gives one answer");
+    let undefined = |class: Class| {
+        core_seam::value(CellResult::new(
+            Value::Undef,
+            Undefined::read(vec![(at.clone(), class)]),
+            &[],
+        ))
+    };
+    match read {
+        Answered::Value(value, _) => core_seam::value(CellResult::new(value, None, &[])),
+        Answered::Undefined(why) => undefined(why.class()),
+        Answered::Absent => undefined(Class::Other),
+        Answered::PresenceUndetermined(class) => undefined(class),
+        Answered::Failed => core_seam::blocked_by(at),
+        Answered::NotACell => {
+            panic!("the writer's unknown at {at:?} is declared a cell, but it is none")
+        }
+    }
+}
+
 /// The cell given an argument under the braces guard `k` of its instance:
-/// the argument where the guard holds, else its own default.
+/// the argument where the guard holds, its writer's unknown or a unit, else
+/// its own default.
 ///
 /// # Panics
 ///
@@ -114,7 +167,11 @@ async fn without_a_unit(cx: &Cx) -> Produced<CellResult> {
 async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
     let at = Ref::binding(INSTANCE).step(step_map::braces_guard(k));
     match guards::reading(&at, k, guards::read(cx, &at).await) {
-        GuardReading::Holds => from_unit(cx, GUARDED_ARGUMENT).await,
+        GuardReading::Holds => match writers_unknown_site(cx).await {
+            Ok(Some(site)) => writers_unknown(cx, &site).await,
+            Ok(None) => from_unit(cx, GUARDED_ARGUMENT).await,
+            Err(answered) => answered,
+        },
         GuardReading::DoesNotHold => from_unit(cx, DEFAULT).await,
         GuardReading::Failed => core_seam::blocked_by(at),
         GuardReading::Undetermined(class) => core_seam::value(CellResult::new(

@@ -1,10 +1,16 @@
 //! The arguments a sub's declarer wrote (PRD 5.4): the writer's definition,
-//! and each argument's parameter, scope, guard and unit. The instance of
-//! the sub holds them as a constant, so its cells follow its arguments.
+//! each argument's parameter, scope, guard and unit, and, where any is
+//! written `auto`, the member they are written for, the sub or a keyed
+//! collection's entry. The instance of the sub holds them as a constant, so
+//! its cells follow its arguments. An argument written `auto` is an unknown
+//! of the writer, named by the site that member and the parameter make
+//! ([`WrittenArguments::unknown_site`]). Arguments with no `auto` keep no
+//! member, so the instances of equal subs stay equal in content (contract
+//! 5.3).
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{Argument, ArgumentScope, Guard, UnitId};
 
@@ -13,7 +19,31 @@ use crate::content::{content_of, hash_arguments};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WrittenArguments {
     writer: DefinitionName,
+    /// The member written for, kept only where an argument is `auto`.
+    written_for: Option<WrittenFor>,
     arguments: Vec<Argument>,
+}
+
+/// The member a declarer wrote arguments for: a sub, or, with its key, a
+/// keyed collection's entry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WrittenFor {
+    pub(crate) member: PathName,
+    pub(crate) key: Option<PathKey>,
+}
+
+impl WrittenFor {
+    /// The site of the unknown an `auto` written here for `parameter` is.
+    pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: self.member.clone(),
+                key: self.key.clone(),
+            },
+            vec![AutoSiteSegment::Argument(parameter.clone())],
+        )
+        .expect("an auto site of one segment")
+    }
 }
 
 /// What was written for one parameter.
@@ -41,8 +71,32 @@ pub(crate) enum WrittenArgument {
 }
 
 impl WrittenArguments {
-    pub(crate) fn new(writer: DefinitionName, arguments: Vec<Argument>) -> Self {
-        Self { writer, arguments }
+    pub(crate) fn new(
+        writer: DefinitionName,
+        written_for: WrittenFor,
+        arguments: Vec<Argument>,
+    ) -> Self {
+        Self {
+            writer,
+            written_for: arguments
+                .iter()
+                .any(|argument| argument.unknown)
+                .then_some(written_for),
+            arguments,
+        }
+    }
+
+    /// The site of the unknown an `auto` written for `parameter` is: of
+    /// the writer, at the member these arguments are written for.
+    ///
+    /// # Panics
+    ///
+    /// If no argument is written `auto`, so none is an unknown.
+    pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
+        self.written_for
+            .as_ref()
+            .expect("arguments with one written `auto` keep the member written for")
+            .unknown_site(parameter)
     }
 
     pub(crate) fn writer(&self) -> &DefinitionName {
@@ -105,6 +159,7 @@ impl WrittenArguments {
 impl Hash for WrittenArguments {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.writer.hash(state);
+        self.written_for.hash(state);
         hash_arguments(&self.arguments, state);
     }
 }
@@ -131,7 +186,11 @@ mod tests {
     fn written_for_len(sub: &str) -> Option<WrittenArgument> {
         let definitions = compiled(SOURCE);
         let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
-        WrittenArguments::new(in_entry("Asm"), arguments).for_parameter(&len())
+        let written_for = WrittenFor {
+            member: PathName::new(sub).expect("an identifier"),
+            key: None,
+        };
+        WrittenArguments::new(in_entry("Asm"), written_for, arguments).for_parameter(&len())
     }
 
     /// What `sub` writes for `len` once `change` is applied to it.
@@ -183,6 +242,16 @@ mod tests {
             WrittenArguments::new(in_entry("Asm"), written_for(None), arguments.clone()).content(),
             WrittenArguments::new(in_entry("Asm"), written_for(Some("k")), arguments).content(),
             "the sub and key written for are part of the content"
+        );
+        let no_auto = member_of(&definitions, "Asm", "d").arguments.clone();
+        let other_sub = WrittenFor {
+            member: PathName::new("d").expect("an identifier"),
+            key: None,
+        };
+        assert_eq!(
+            WrittenArguments::new(in_entry("Asm"), written_for(None), no_auto.clone()).content(),
+            WrittenArguments::new(in_entry("Asm"), other_sub, no_auto).content(),
+            "with no `auto` written, the member written for is no part of the content"
         );
     }
 

@@ -8,8 +8,10 @@
 //! the sub's braces where it wrote braces, and binds that declarer as its
 //! writer. A cell binds its unit and the instance its unit's names are
 //! read through, or, with no unit, the root marker passed from its
-//! instance. A cell given a braces argument under a guard binds that
-//! guard's `k` and the units on either side of it in place of a unit. A
+//! instance. A cell given an `auto` argument binds the site of the unknown
+//! of its writer it reads, and its writer. A cell given a braces argument
+//! under a guard binds that guard's `k` and what is on either side of it,
+//! a unit, its writer's unknown or nothing, in place of a unit. A
 //! constraint binds its unit and its own instance, as a cell of its own
 //! unit does; one written in a sub's braces also binds the writer passed
 //! on, as a braces cell does. The verdict on an instance's arguments binds
@@ -70,7 +72,7 @@
 //! own step, and binds what an instance opened from its value is passed, as
 //! a cell holding a value does ([`unknown`]).
 
-use reify_core::{DefinitionName, PathKey, PathName};
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
 
 use crate::cell_result::CellResult;
@@ -162,6 +164,9 @@ pub(crate) const DECISION: &str = "decision";
 /// The steps, below its declarer, of the braces guard cell an unknown
 /// written as a guarded argument is written under.
 pub(crate) const WRITTEN_UNDER: &str = "written_under";
+/// The site of the unknown of the writer that a parameter given an `auto`
+/// argument reads, below its writer.
+pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
 
 pub(crate) fn member_kinds_key() -> InputKey {
     InputKey::named("instances.member-kinds")
@@ -219,12 +224,21 @@ pub(crate) fn solves(kind: Option<KindId>, given: bool) -> Declaration {
 
 /// An unknown, declared at `place` by its instance: the decision at its
 /// own step below its instance's solve, and what an instance opened from
-/// its value is passed.
-pub(crate) fn unknown(place: &UnitPlace<'_>) -> Declaration {
-    holding_a_value(Declaration::new(kind_ids::UNKNOWN), place).bind(
+/// its value is passed; one written as an argument under a braces guard is
+/// bound that guard cell, at `written_under` below its instance.
+pub(crate) fn unknown(place: &UnitPlace<'_>, written_under: Option<&[Step]>) -> Declaration {
+    let declaration = holding_a_value(Declaration::new(kind_ids::UNKNOWN), place).bind(
         DECISION,
         Binding::Declarer(vec![step_map::solves(), place.step.clone()]),
-    )
+    );
+    let Some(steps) = written_under else {
+        return declaration;
+    };
+    let steps = steps.to_vec();
+    let content = content_of(&steps);
+    declaration
+        .bind(DECLARER, Binding::Declarer(Vec::new()))
+        .bind(WRITTEN_UNDER, Binding::Constant(Input::of(steps, content)))
 }
 
 /// The instance at the root of `definition`: its table, the table of
@@ -254,18 +268,40 @@ pub(crate) enum CellSource {
     /// the cell's own instance and `self` at the writer.
     Braces { unit: InputKey },
     /// A braces assignment under the braces guard `guard`, of the cell's
-    /// instance: as `Braces` is where the guard holds, else from the
-    /// parameter's own `default`, or with no value given. It binds no
-    /// `unit`, since the guard decides which unit it evaluates.
+    /// instance: `argument` where the guard holds, else `default`. It binds
+    /// no `unit`, since the guard decides which it evaluates.
     GuardedBraces {
-        unit: InputKey,
+        argument: GuardedArgument,
         guard: u64,
-        default: Option<InputKey>,
+        default: GuardedDefault,
     },
+    /// An `auto` argument: the unknown of the writer at `site`, below the
+    /// writer, which the cell reads and passes on.
+    WritersUnknown { site: AutoSite },
     /// A parameter of an instance made by an expression: the argument it
     /// was made with.
     Made(MadeArgument),
     /// No unit: no value is given.
+    Nothing,
+}
+
+/// What a parameter given an argument under a braces guard evaluates where
+/// that guard holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum GuardedArgument {
+    /// The writer's unit at this key, read as `Braces` reads it.
+    Unit(InputKey),
+    /// The unknown of the writer at this site, as `WritersUnknown` reads it.
+    WritersUnknown(AutoSite),
+}
+
+/// What a parameter given an argument under a braces guard evaluates where
+/// that guard is false.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum GuardedDefault {
+    /// Its own default, the unit at this key.
+    Unit(InputKey),
+    /// Nothing: no value is given.
     Nothing,
 }
 
@@ -379,12 +415,11 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
             .bind(INSTANCE, own_instance)
             .bind(WRITER, writer),
         CellSource::GuardedBraces {
-            unit,
+            argument,
             guard,
             default,
         } => {
             let guarded = runs(declaration)
-                .bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
                 .bind(INSTANCE, own_instance)
                 .bind(WRITER, writer)
                 .bind(
@@ -392,10 +427,21 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
                     Binding::Constant(Input::of(*guard, content_of(guard))),
                 )
                 .bind(AT_ROOT, Binding::Passed(Ref::binding(AT_ROOT)));
+            let guarded = match argument {
+                GuardedArgument::Unit(unit) => {
+                    guarded.bind(GUARDED_ARGUMENT, Binding::Input(unit.clone()))
+                }
+                GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
+            };
             match default {
-                Some(default) => guarded.bind(DEFAULT, Binding::Input(default.clone())),
-                None => guarded,
+                GuardedDefault::Unit(default) => {
+                    guarded.bind(DEFAULT, Binding::Input(default.clone()))
+                }
+                GuardedDefault::Nothing => guarded,
             }
+        }
+        CellSource::WritersUnknown { site } => {
+            writers_unknown(holding_a_value(declaration, place), site).bind(WRITER, writer)
         }
         CellSource::Made(argument) => holding_a_value(declaration, place).bind(
             MADE_ARGUMENT,
@@ -403,6 +449,14 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
         ),
         CellSource::Nothing => declaration.bind(AT_ROOT, Binding::Passed(Ref::binding(AT_ROOT))),
     }
+}
+
+/// `declaration`, of a cell that reads the unknown of its writer at `site`.
+fn writers_unknown(declaration: Declaration, site: &AutoSite) -> Declaration {
+    declaration.bind(
+        WRITERS_UNKNOWN,
+        Binding::Constant(Input::of(site.clone(), content_of(site))),
+    )
 }
 
 /// Where a constraint's verdict, or a forall block's body, comes from.

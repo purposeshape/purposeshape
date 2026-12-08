@@ -65,8 +65,8 @@ pub(crate) struct ProblemUnknown {
 pub(crate) enum UnknownAt {
     /// A named unknown, the member at this step.
     Member(Step),
-    /// An `auto` written as an argument, with no name of its own until its
-    /// node is built (#10655).
+    /// An `auto` written as an argument, the cell at `/auto[site]` of the
+    /// instance that wrote it.
     Argument(AutoSite),
 }
 

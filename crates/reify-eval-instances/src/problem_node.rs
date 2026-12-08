@@ -19,14 +19,11 @@
 //! was made with; it declares no children, and its result follows from
 //! those bindings alone.
 
-use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName,
-};
-use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{
-    Argument, CollectionMember, DeclaredType, Member, MemberKind, MemberTable,
-};
+use reify_core::{DefinitionName, PathName};
+use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
+use reify_eval_source::{CollectionMember, DeclaredType, Member, MemberKind, MemberTable};
 
+use crate::argument_unknowns::{self, ArgumentUnknown};
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
@@ -47,7 +44,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -198,6 +195,10 @@ impl Listing<'_> {
         }
         if child {
             self.child(member, name, guards)?;
+            let written = argument_unknowns::of_member(member, placement, site);
+            self.problem
+                .unknowns
+                .extend(written.iter().map(argument_unknown));
         }
         Ok(())
     }
@@ -245,9 +246,7 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The child `member`, a sub or a collection called `name`, as data,
-    /// and each `auto` written as its arguments, an unknown of this
-    /// instance.
+    /// The child `member`, a sub or a collection called `name`, as data.
     fn child(
         &mut self,
         member: &Member,
@@ -261,41 +260,24 @@ impl Listing<'_> {
         let DeclaredType::Definition(definition) = &member.declared_type else {
             return Err(no_kind);
         };
-        let at = step_map::member(name);
         let instances = match (member.kind, &member.collection) {
-            (MemberKind::Sub, _) => {
-                self.argument_unknowns(name, None, &[at], &member.arguments, &guards);
-                ChildInstances::One {
-                    arguments: member.arguments.clone(),
-                    braces: member.braces.clone(),
-                }
-            }
+            (MemberKind::Sub, _) => ChildInstances::One {
+                arguments: member.arguments.clone(),
+                braces: member.braces.clone(),
+            },
             (_, Some(CollectionMember::List)) => ChildInstances::Counted {
                 count: step_map::count(name),
             },
-            (_, Some(CollectionMember::Keyed(entries))) => {
-                for entry in entries {
-                    let element = step_map::element(&PathElement::Key(entry.key.clone()));
-                    let below = [at.clone(), element];
-                    self.argument_unknowns(
-                        name,
-                        Some(&entry.key),
-                        &below,
-                        &entry.arguments,
-                        &guards,
-                    );
-                }
-                ChildInstances::Keyed(
-                    entries
-                        .iter()
-                        .map(|entry| KeyedChild {
-                            key: entry.key.clone(),
-                            arguments: entry.arguments.clone(),
-                            braces: entry.braces.clone(),
-                        })
-                        .collect(),
-                )
-            }
+            (_, Some(CollectionMember::Keyed(entries))) => ChildInstances::Keyed(
+                entries
+                    .iter()
+                    .map(|entry| KeyedChild {
+                        key: entry.key.clone(),
+                        arguments: entry.arguments.clone(),
+                        braces: entry.braces.clone(),
+                    })
+                    .collect(),
+            ),
             _ => return Err(no_kind),
         };
         self.problem.children.push(ProblemChild {
@@ -306,37 +288,24 @@ impl Listing<'_> {
         });
         Ok(())
     }
+}
 
-    /// Each of `arguments`, written for the instance at `below` (the sub
-    /// `sub`, or its entry `key`), that is `auto`: an unknown named by its
-    /// site, present under `guards` and its own braces guard.
-    fn argument_unknowns(
-        &mut self,
-        sub: &PathName,
-        key: Option<&PathKey>,
-        below: &[Step],
-        arguments: &[Argument],
-        guards: &[GuardAt],
-    ) {
-        for argument in arguments.iter().filter(|argument| argument.unknown) {
-            let anchor = AutoAnchor::Member {
-                name: sub.clone(),
-                key: key.cloned(),
-            };
-            let site = AutoSite::new(
-                anchor,
-                vec![AutoSiteSegment::Argument(argument.parameter.clone())],
-            )
-            .expect("an auto site of one segment");
-            let own_guard = argument
-                .guard
-                .map(|guard| GuardAt::of_child(below, step_map::braces_guard(guard.index)));
-            self.problem.unknowns.push(ProblemUnknown {
-                at: UnknownAt::Argument(site),
-                guards: guards.iter().cloned().chain(own_guard).collect(),
-                given_under: None,
-            });
-        }
+/// The unknown `written` is, present under the guards of the member it is
+/// written for and its own braces guard.
+fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
+    let own_guard = written
+        .braces_guard
+        .map(|k| GuardAt::of_child(&written.written_for, step_map::braces_guard(k)));
+    ProblemUnknown {
+        at: UnknownAt::Argument(written.site.clone()),
+        guards: written
+            .guards
+            .iter()
+            .cloned()
+            .map(GuardAt::own)
+            .chain(own_guard)
+            .collect(),
+        given_under: None,
     }
 }
 
