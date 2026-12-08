@@ -1433,16 +1433,17 @@ impl Executor {
         Some(view)
     }
 
-    /// Discards the body at `key`, which opened a view under its state's
-    /// view having taken in nothing that depended on that view's own
-    /// substitution, and makes its node answer as its path does in
-    /// `parent`, the state its state's view was opened in: at once where
+    /// Discards the body or lookup at `key`, which would open a view under
+    /// its state's view having taken in nothing that depended on that
+    /// view's own substitution, and makes its node answer as its path does
+    /// in `parent`, the state its state's view was opened in: at once where
     /// that is answered, otherwise once it is, waiting on it meanwhile.
-    /// What the run declared stays declared.
+    /// What the run or lookup declared stays declared.
     fn defer(&mut self, key: NodeKey, parent: StateId) {
-        let task = self.remove_reader(key).expect("a body that defers is held");
-        let reached = task.dependence();
-        task.discard();
+        let reached = self.dependence_so_far(key);
+        if let Some(task) = self.remove_reader(key) {
+            task.discard();
+        }
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
@@ -1472,12 +1473,14 @@ impl Executor {
     /// is filed, a request a run in flight made there is followed as if it
     /// were filed, and a run in flight that stands there is joined
     /// (`join_or_miss`, contract 10); only with neither does the lookup
-    /// miss. At records
-    /// of what a view-opener's trials rested on it checks them
-    /// (`step_check`), and a lookup in a view misses there (contract 6): its
-    /// body then decides whether it follows the view. A lookup checking a
-    /// record resumes with the member it awaited, answered in the view that
-    /// checks it.
+    /// miss. At records of what a view-opener's trials rested on it checks
+    /// them (`step_check`). A lookup in a view decides there what its body
+    /// would on opening its first view, which the filing run opened at that
+    /// key (`serve::view_read::opens`, contract 6): where nothing it took in
+    /// depended on that view's own substitution it defers to its node in
+    /// the state the view was opened in, and otherwise misses. A lookup
+    /// checking a record resumes with the member it awaited, answered in
+    /// the view that checks it.
     fn step_lookup(&mut self, key: NodeKey) {
         let Some(lookup) = self.lookups.get_mut(&key) else {
             return;
@@ -1519,7 +1522,12 @@ impl Executor {
             self.counters.count_store_lookup();
             let wanted = match self.store.probe(lookup.key()) {
                 Some(Stored::Next(wanted)) => Arc::clone(wanted),
-                Some(Stored::RestedOn(_)) if key.state.view.is_some() => return self.miss(key),
+                Some(Stored::RestedOn(_)) if key.state.view.is_some() => {
+                    return match serve::view_read::opens(index, lookup.dependence()) {
+                        Opens::Defers(parent) => self.defer(key, parent),
+                        Opens::Here => self.miss(key),
+                    };
+                }
                 Some(Stored::RestedOn(records)) => {
                     lookup.check(records.clone());
                     return self.step_check(key, None);
