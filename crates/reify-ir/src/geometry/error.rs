@@ -310,7 +310,10 @@ impl std::error::Error for QueryError {}
 // A kernel fault (split off by `KernelFault::try_from`) nests as the target's
 // `Kernel(fault)`; an unknown handle (`InvalidReference`) becomes the
 // target's `InvalidHandle`; every other `GeometryError` becomes the target's
-// failure variant carrying its cause.
+// failure variant carrying its cause. The sibling sources follow the same
+// rule: a bare `KernelFault`, a `TessError` (handle and kernel structure kept,
+// a tessellation failure carrying its own Display) and an export's
+// `std::io::Error` (as `IoError`).
 impl GeometryError {
     fn into_failure_text(self) -> String {
         match self {
@@ -320,10 +323,28 @@ impl GeometryError {
     }
 }
 
+impl From<KernelFault> for QueryError {
+    fn from(fault: KernelFault) -> Self {
+        QueryError::Kernel(fault)
+    }
+}
+
+impl From<KernelFault> for ExportError {
+    fn from(fault: KernelFault) -> Self {
+        ExportError::Kernel(fault)
+    }
+}
+
+impl From<KernelFault> for TessError {
+    fn from(fault: KernelFault) -> Self {
+        TessError::Kernel(fault)
+    }
+}
+
 impl From<GeometryError> for QueryError {
     fn from(e: GeometryError) -> Self {
         match KernelFault::try_from(e) {
-            Ok(fault) => QueryError::Kernel(fault),
+            Ok(fault) => fault.into(),
             Err(GeometryError::InvalidReference(id)) => QueryError::InvalidHandle(id),
             Err(other) => QueryError::QueryFailed(other.into_failure_text()),
         }
@@ -333,7 +354,7 @@ impl From<GeometryError> for QueryError {
 impl From<GeometryError> for ExportError {
     fn from(e: GeometryError) -> Self {
         match KernelFault::try_from(e) {
-            Ok(fault) => ExportError::Kernel(fault),
+            Ok(fault) => fault.into(),
             Err(GeometryError::InvalidReference(id)) => ExportError::InvalidHandle(id),
             Err(other) => ExportError::FormatError(other.into_failure_text()),
         }
@@ -343,10 +364,40 @@ impl From<GeometryError> for ExportError {
 impl From<GeometryError> for TessError {
     fn from(e: GeometryError) -> Self {
         match KernelFault::try_from(e) {
-            Ok(fault) => TessError::Kernel(fault),
+            Ok(fault) => fault.into(),
             Err(GeometryError::InvalidReference(id)) => TessError::InvalidHandle(id),
             Err(other) => TessError::TessellationFailed(other.into_failure_text()),
         }
+    }
+}
+
+impl From<TessError> for QueryError {
+    fn from(e: TessError) -> Self {
+        match e {
+            TessError::InvalidHandle(id) => QueryError::InvalidHandle(id),
+            TessError::Kernel(fault) => fault.into(),
+            failed @ TessError::TessellationFailed(_) => {
+                QueryError::QueryFailed(failed.to_string())
+            }
+        }
+    }
+}
+
+impl From<TessError> for ExportError {
+    fn from(e: TessError) -> Self {
+        match e {
+            TessError::InvalidHandle(id) => ExportError::InvalidHandle(id),
+            TessError::Kernel(fault) => fault.into(),
+            failed @ TessError::TessellationFailed(_) => {
+                ExportError::FormatError(failed.to_string())
+            }
+        }
+    }
+}
+
+impl From<std::io::Error> for ExportError {
+    fn from(e: std::io::Error) -> Self {
+        ExportError::IoError(e.to_string())
     }
 }
 
