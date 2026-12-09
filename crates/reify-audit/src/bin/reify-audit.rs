@@ -1347,18 +1347,40 @@ mod tests {
         Finding::for_task(Kind::P1ProducerOrphan, Severity::Low, "t", "s")
     }
 
+    fn highs(n: usize) -> Vec<Finding> {
+        (0..n).map(|_| make_high()).collect()
+    }
+
     #[test]
-    fn exit_code_caps_high_severity_at_254() {
-        // (a) empty slice → 0
-        assert_eq!(high_severity_exit_code(&[]), 0);
+    fn exit_code_saturates_high_count_at_124() {
+        for (count, expected) in [
+            (0, 0),
+            (1, 1),
+            (123, 123),
+            (124, 124),
+            (125, 124),
+            (254, 124),
+            (255, 124),
+            (300, 124),
+        ] {
+            assert_eq!(
+                high_severity_exit_code(&highs(count)),
+                expected,
+                "{count} High findings"
+            );
+        }
 
-        // (b) one High + two Medium + one Low → 1
         let mixed = vec![make_high(), make_medium(), make_medium(), make_low()];
-        assert_eq!(high_severity_exit_code(&mixed), 1);
+        assert_eq!(high_severity_exit_code(&mixed), 1, "only High counts");
+    }
 
-        // (c) 300 High findings → 254 (the cap; 125 is reserved for errors)
-        let many_high: Vec<Finding> = (0..300).map(|_| make_high()).collect();
-        assert_eq!(high_severity_exit_code(&many_high), 254);
+    #[test]
+    fn no_high_count_reaches_a_reserved_exit_code() {
+        for count in 0..=300 {
+            let code = high_severity_exit_code(&highs(count));
+            assert_ne!(code, ERROR_EXIT, "{count} High findings");
+            assert_ne!(code, STATUSES_UNAVAILABLE_EXIT, "{count} High findings");
+        }
     }
 
     /// A `--tasks-file` entry written before the corpus carried
