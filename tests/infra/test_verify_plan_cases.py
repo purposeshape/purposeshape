@@ -39,6 +39,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from scope_record_harness import (  # noqa: E402
     CONCURRENT_READS,
+    NARROWING_HEADER,
     Clone,
     InClone,
     Outcome,
@@ -113,6 +114,15 @@ def run_shim(clone: Clone, scenario: Scenario) -> Outcome:
     env, cwd = prepared(clone, scenario)
     shim = os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd))
     return run_command([shim, *scenario.argv], clone.child_env(env), cwd)
+
+
+def listed(value: str) -> str:
+    """An override's words, as the narrowing header lists them."""
+    return ",".join(value.split())
+
+
+def narrowing_headers(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if line.startswith(NARROWING_HEADER)]
 
 
 def plan_sections(stdout: str) -> dict[str, list[str]]:
@@ -341,12 +351,31 @@ class TestCommands(PlanCases):
         self.clone.stage(RUST_CHANGE)
         self.check(*(
             case
-            for value in ("reify-cli reify-eval", "ALL", "bad*name", "  ")
+            for value in ("reify-cli reify-eval", "reify-cli\nreify-eval", "ALL", "bad*name", "  ")
             for case in self.each_action(
                 f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", ("--scope", "staged", "--narrow"), PLAN_ACTIONS,
-                {"REIFY_AFFECTED_CRATES_OVERRIDE": value}, stdout=(f"closure={value} ",),
+                {"REIFY_AFFECTED_CRATES_OVERRIDE": value},
+                stdout=(f"affected={listed(value)} closure={listed(value)} from_diff=0",),
             )
         ))
+
+    def test_the_narrowing_header_is_one_line(self):
+        self.clone.stage(RUST_CHANGE)
+        override = {"REIFY_AFFECTED_CRATES_OVERRIDE": "reify-cli\nreify-eval"}
+        overridden, from_diff = self.check(
+            Case(plan("newline-separated override", "lint", "--scope", "staged", "--narrow", env=override)),
+            Case(plan("from-diff closure", "lint", "--scope", "staged", "--narrow")),
+        )
+        for label, outcome in (("override", overridden), ("from diff", from_diff)):
+            with self.subTest(label):
+                self.assertEqual(len(narrowing_headers(outcome.stdout)), 1, outcome.stdout)
+                sections = plan_sections(outcome.stdout)
+                bare = [line for line in sections["header"] + sections["environment"] if not line.startswith("#")]
+                self.assertEqual(bare, [], "no bare continuation line above the commands")
+        self.assertEqual(
+            narrowing_headers(overridden.stdout),
+            ["# narrowing — NARROW_ACTIVE=1 affected=reify-cli,reify-eval closure=reify-cli,reify-eval from_diff=0"],
+        )
 
     def test_gui_only_change(self):
         self.clone.stage(GUI_CHANGE)
@@ -881,7 +910,10 @@ class TestRegionNarrowing(PlanCases):
             Case(
                 plan(f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", "test", "--scope", "staged", "--narrow",
                      env={"REIFY_AFFECTED_CRATES_OVERRIDE": value}),
-                stdout=(f"closure={value} ", *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ())),
+                stdout=(
+                    f"affected={listed(value)} closure={listed(value)} from_diff=0",
+                    *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ()),
+                ),
                 absent=(GUI_FEATURE_PASS,) if reaches_gui.get(value) is False else (),
             )
             for value in ("reify-gui reify-eval", "reify-doc", "ALL", "bad*name", "  ")
