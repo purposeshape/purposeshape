@@ -1096,10 +1096,19 @@ impl MockGeometryKernel {
 
     /// Opt in to strict handle liveness. The default mock treats every
     /// unreleased id as live, minted or not. A strict mock refuses an id it
-    /// neither minted (through `execute` or `make_compound`) nor seeded, on
-    /// every handle-taking path, with that path's invalid-handle variant
+    /// neither minted (through `execute` or `make_compound`) nor seeded, with
+    /// the calling method's invalid-handle variant
     /// (`GeometryError::InvalidReference`, or `QueryError` / `ExportError` /
     /// `TessError::InvalidHandle`).
+    ///
+    /// Only these handles are checked: an op's [`GeometryOp::parents`] in
+    /// `execute`, a query's [`GeometryQuery::primary_handle`] in `query`,
+    /// every input of `make_compound`, and the single handle argument of each
+    /// other method. An op's other handles (the `edges` of a fillet or
+    /// chamfer, a sweep's or pipe's `path`, the guides of a guided sweep or
+    /// loft) and a query's second operand (`Distance::to`, ...) are not
+    /// checked, so a dangling one passes, and a query naming it is answered
+    /// whenever its primary handle has a result.
     ///
     /// Every handle a `with_*` builder takes is seeded, in either policy, so
     /// `strict_handles()` may come anywhere in a builder chain. A new builder
