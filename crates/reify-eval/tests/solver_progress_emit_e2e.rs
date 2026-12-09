@@ -137,8 +137,12 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
         "the first progress emit must be iter 1, got iters {iters:?}"
     );
 
-    // (c) The sink is throttled rather than called every iteration.
-    let stride = iters[1];
+    // (c) The sink is throttled rather than called every iteration.  The stride
+    // is the first emit other than 1, so a re-solve that restarts at iter 1
+    // before its first stride emit cannot pass for a stride of 1.
+    let stride = *iters.iter().find(|&&i| i != 1).unwrap_or_else(|| {
+        panic!("no emit past iter 1, so no stride to derive; got iters {iters:?}")
+    });
     assert!(
         stride > 1,
         "derived stride {stride} must be > 1 (throttled emit), got iters {iters:?}"
@@ -156,7 +160,7 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
         );
     }
 
-    // (3) Net residual decrease (guarded on len ≥ 2 above).
+    // (e) Net residual decrease (guarded by (a) above).
     // CG's unpreconditioned ‖r‖₂ is provably monotonic only in the A-norm of
     // the error, not in ‖r‖₂, so strict pairwise non-increasing is not
     // asserted.  Net decrease (first > last) still catches an emit wired to a
