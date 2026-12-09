@@ -969,20 +969,28 @@ mod tests {
         }
     }
 
+    /// A node budget of 2 lets the walk visit the up = true leaf, which fails,
+    /// and cuts it off before up = false: truncation with failure evidence.
     #[test]
     fn a_truncated_enumeration_that_found_nothing_reports_no_progress_not_infeasible() {
         let result = solve_with_budget(
             &every_leaf_infeasible(),
             &MixedSplit::new(vec![real_auto("t")]),
             None,
-            1,
+            2,
         );
 
-        assert!(
-            matches!(result, SolveResult::NoProgress { .. }),
-            "a walk stopped by its node budget has not shown the model unsatisfiable, \
-             so it must not report Infeasible; got {result:?}",
-        );
+        match result {
+            SolveResult::NoProgress { reason } => assert!(
+                reason.contains("after 1 assignments"),
+                "the walk visited one failing leaf before the budget cut it off; got {reason:?}",
+            ),
+            other => panic!(
+                "a walk stopped by its node budget has not shown the model unsatisfiable, \
+                 even though every leaf it visited failed, so it must not report \
+                 Infeasible; got {other:?}"
+            ),
+        }
     }
 
     #[test]
