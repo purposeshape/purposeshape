@@ -434,6 +434,13 @@ class McpSessionTests(unittest.TestCase):
         first, _forgotten, again = (call["session"] for call in stub.tool_calls())
         self.assertEqual([first, again], [STUB_SESSION, STUB_SESSION])
 
+    def test_a_server_that_keeps_no_sessions_is_initialized_once_and_named_no_session(self):
+        stub = self._stub(stateless=True)
+        session = self._session(stub.url)
+        self.assertEqual([self._call(session), self._call(session)], [self.PAYLOAD, self.PAYLOAD])
+        self.assertEqual(stub.methods(), [*self.INITIALIZE_PAIR, "tools/call", "tools/call"])
+        self.assertEqual([request["session"] for request in stub.requests], [None] * 4)
+
     def test_an_error_key_payload_is_a_refusal(self):
         refusal = {"error": "At least one of request_id, branch, or task_id is required"}
         stub = self._stub(payloads={"merge_status": refusal})

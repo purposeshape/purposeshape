@@ -93,16 +93,19 @@ class StubEscalationServer:
     initialize opens the session STUB_SESSION and answers with the
     protocolVersion the client asked for. Every other request must name a
     live session or it is answered 404 with no body, as a restarted server
-    answers; forget_sessions() is that restart. A tools/call naming one of
-    stalled_tools (an attribute a test may reassign) answers an SSE stream
-    that trickles keepalive comments and never carries a reply.
+    answers; forget_sessions() is that restart. stateless=True keeps no
+    sessions instead, as a server may: no reply names one, and any request is
+    answered. A tools/call naming one of stalled_tools (an attribute a test
+    may reassign) answers an SSE stream that trickles keepalive comments and
+    never carries a reply.
     """
 
     def __init__(self, sse=False, error_tools=(), payloads=None, hold_open=False,
-                 structured_only=False, stalled_tools=()):
+                 structured_only=False, stalled_tools=(), stateless=False):
         self.sse = sse
         self.hold_open = hold_open
         self.structured_only = structured_only
+        self.stateless = stateless
         self.error_tools = frozenset(error_tools)
         self.stalled_tools = frozenset(stalled_tools)
         self.payloads = {**DEFAULT_PAYLOADS, **(payloads or {})}
@@ -133,14 +136,15 @@ class StubEscalationServer:
         with self._lock:
             self.requests.append({"body": body, "session": session})
 
-    def admits(self, method, session):
-        """Whether a request is answered: initialize opens STUB_SESSION, and
-        any other method must name a live session."""
+    def open_session(self):
+        """Open STUB_SESSION, as an answered initialize does."""
         with self._lock:
-            if method == "initialize":
-                self._live_sessions.add(STUB_SESSION)
-                return True
-            return session in self._live_sessions
+            self._live_sessions.add(STUB_SESSION)
+
+    def is_live(self, session):
+        """Whether a request naming `session` is answered."""
+        with self._lock:
+            return self.stateless or session in self._live_sessions
 
     def tool_calls(self):
         return [r for r in self.requests if r["body"].get("method") == "tools/call"]
@@ -178,7 +182,9 @@ class StubEscalationServer:
                 stub.record(body, session)
                 method = body.get("method")
                 params = body.get("params", {})
-                if not stub.admits(method, session):
+                if method == "initialize":
+                    stub.open_session()
+                elif not stub.is_live(session):
                     self.empty_response(404)
                     return
                 if method == "notifications/initialized":
@@ -207,7 +213,7 @@ class StubEscalationServer:
                 close(), the client hangs up, or HOLD_OPEN_LIMIT_SECONDS."""
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("mcp-session-id", STUB_SESSION)
+                self.send_session_header()
                 self.end_headers()
                 give_up = time.monotonic() + HOLD_OPEN_LIMIT_SECONDS
                 while (not stub._released.wait(KEEPALIVE_INTERVAL_SECONDS)
@@ -229,11 +235,15 @@ class StubEscalationServer:
                 self.send_header("Content-Type", content_type)
                 if not held_open:
                     self.send_header("Content-Length", str(len(payload)))
-                self.send_header("mcp-session-id", STUB_SESSION)
+                self.send_session_header()
                 self.end_headers()
                 self.wfile.write(payload)
                 if held_open:
                     stub._released.wait(HOLD_OPEN_LIMIT_SECONDS)
+
+            def send_session_header(self):
+                if not stub.stateless:
+                    self.send_header("mcp-session-id", STUB_SESSION)
 
         return Handler
 
