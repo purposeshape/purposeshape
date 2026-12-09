@@ -791,10 +791,10 @@ async fn handle_wait_for_selector(
 ) -> Result<Value, String> {
     // Validate timeout_ms — the only rejection this handler owns. Canonicalization
     // itself lives in the pure helper below.
-    if let Some(v) = params.get("timeout_ms") {
-        if v.as_u64().filter(|&n| n > 0).is_none() {
-            return Ok(json!({"error": "timeout_ms must be a positive integer"}));
-        }
+    if let Some(v) = params.get("timeout_ms")
+        && v.as_u64().filter(|&n| n > 0).is_none()
+    {
+        return Ok(json!({"error": "timeout_ms must be a positive integer"}));
     }
 
     let canonical_params = canonical_wait_for_selector_params(&params);

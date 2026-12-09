@@ -34,14 +34,11 @@
 //!
 //! This reads `debug_server.rs` and `debug_protocol.rs` as TEXT and links
 //! nothing, so it carries NO `#[cfg(feature = "gui")]` gate although
-//! `debug_server` has one. The benefit that holds on EVERY scope is LINTING: `verify.sh` runs
-//! `cargo clippy --workspace --all-targets -- -D warnings` without
-//! `--features gui`, so gui-gated code is type-checked but never
-//! lint-checked — the open gap owned by task #5841 — while an ungated module
-//! is linted like the rest of the workspace today. Being ungated also costs
-//! no `scripts/ensure-gui-sidecar-placeholder.sh` and no tauri/webkit2gtk/
-//! OCCT link, so this gate runs under a plain `cargo test -p reify-gui --lib`
-//! in any warm lane.
+//! `debug_server` has one. Being ungated, it is linted by the workspace
+//! clippy pass on every scope, and it costs no
+//! `scripts/ensure-gui-sidecar-placeholder.sh` and no tauri/webkit2gtk/OCCT
+//! link, so this gate runs under a plain `cargo test -p reify-gui --lib` in
+//! any warm lane.
 //!
 //! NOT claimed: that a gui-gated test would be skipped by the merge gate.
 //! `verify.sh` emits its `-p reify-gui --features gui` test pass whenever

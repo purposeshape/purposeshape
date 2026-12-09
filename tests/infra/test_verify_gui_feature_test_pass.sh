@@ -3,8 +3,9 @@
 #
 # scripts/verify.sh's add_test_passes emits a gui-feature TEST pass,
 # `_gui_feat_cmd`: `cargo nextest run -p reify-gui --features gui`. That pass
-# EXECUTES the #[cfg(feature = "gui")] tests. It is distinct from build_plan's lint-side
-# "gui-feature compile-check" (`cargo check -p reify-gui --features gui --tests`),
+# EXECUTES the #[cfg(feature = "gui")] tests. It is distinct from the lint-side
+# gui-feature clippy pass
+# (`cargo clippy -p reify-gui --features gui --all-targets -- -D warnings`),
 # which runs nothing. This member pins the test pass's shape, its placement in
 # the plan, and its narrowing on the affected-crate axis.
 #
@@ -85,11 +86,11 @@ assert "b0: the offline-role plan still carries a 'cargo (test|nextest run)' lin
 
 # _gui_feature_pass_lines <plan> — the gui-feature TEST-EXECUTION lines of
 # <plan>: a `cargo test` / `cargo nextest run` line carrying BOTH `-p reify-gui`
-# AND `--features gui`.  The COMBINATION is the discriminator: the pre-existing
-# lint-side `cargo check -p reify-gui --features gui --tests` (verify.sh
-# build_plan's "gui-feature compile-check" block) carries `--features gui`
-# too, so `--features gui` alone would be satisfied by a compile-check that
-# executes nothing.
+# AND `--features gui`.  The VERB is the discriminator: the lint-side
+# `cargo clippy -p reify-gui --features gui --all-targets -- -D warnings`
+# (scripts/reify_verify/build.py's `_gui_feature_check`) carries both flags
+# too, so the flags alone would be satisfied by a lint pass that executes
+# nothing.
 _gui_feature_pass_lines() {
     printf '%s\n' "$1" \
         | grep -E 'cargo (test|nextest run)' \
