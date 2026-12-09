@@ -25,7 +25,7 @@ pub struct Family {
     pub compared: Vec<ModelPath>,
     pub design: Design,
     /// The groups of nodes that are one computation in every snapshot the
-    /// family can reach.
+    /// family can reach, or across its snapshots.
     pub one_computation: Vec<OneComputation>,
     /// The rules of `runs` asserted on the family; the others are counted.
     pub asserted: BTreeSet<Rule>,
@@ -50,7 +50,7 @@ pub enum Rule {
     R4,
     /// Nothing wanted, nothing done.
     R5,
-    /// A box is made once per stretch of need; counted, never asserted.
+    /// A box is made once per stretch of need.
     R6,
     /// A solve runs as often as its family says.
     R7,
@@ -69,7 +69,9 @@ impl Rule {
     ];
 }
 
-/// Nodes that are one computation: equal kinds reading equal contents.
+/// Nodes that are one computation: equal kinds reading equal contents. A
+/// group of one path is a node that is one computation with itself on
+/// another snapshot.
 #[derive(Debug, Clone)]
 pub struct OneComputation {
     pub paths: Vec<ModelPath>,
@@ -82,20 +84,12 @@ pub struct OneComputation {
 pub enum Sort {
     /// They read the same places: the second lookup joins or follows the
     /// first run, and one body runs.
+    #[expect(dead_code, reason = "no family yet has a joining group")]
     Joining,
-    /// One reads the other: asked for the reader first, both bodies run.
-    Twins,
-    /// Their equal reads resolve to places answered at different times:
-    /// both bodies can run.
-    Passers,
-}
-
-impl Sort {
-    /// Whether the correct core can have two of the group's members as
-    /// bodies at once.
-    pub fn may_run_together(self) -> bool {
-        self != Sort::Joining
-    }
+    /// Two of them can be bodies at once: twins, one reading the other and
+    /// asked for the reader first; passers, whose equal reads resolve to
+    /// places answered at different times; or as the family says.
+    MayRunTogether,
 }
 
 /// What a family's design holds, which decides how far its walks are
@@ -260,7 +254,7 @@ impl Family {
     /// together, which the rules that judge each kind leave out.
     pub fn exempts(&self, kind: KindId) -> bool {
         let groups = self.one_computation().iter();
-        let mut together = groups.filter(|group| group.sort.may_run_together());
+        let mut together = groups.filter(|group| group.sort == Sort::MayRunTogether);
         together.any(|group| group.kind == kind)
     }
 

@@ -11,15 +11,17 @@ use super::families::{
     a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
     two_cells_one_reading_the_other,
 };
-use super::family::{DemandId, Family, SnapshotNo};
+use super::family::{DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Alphabet, Move, On, RequestNo};
 use super::reached::Count;
 use super::sessions::{Walk, walk};
 
-/// A walk and the counts it must reach above zero.
+/// A walk, the counts it must reach above zero, and the rules counted on
+/// its family that it must see fail.
 pub(crate) struct GateWalk {
     walk: Walk,
     required: Vec<Count>,
+    failing: Vec<Rule>,
 }
 
 /// The counts every walk reaches.
@@ -31,6 +33,15 @@ impl GateWalk {
         Self {
             walk,
             required: [&EVERY_WALK[..], required].concat(),
+            failing: Vec::new(),
+        }
+    }
+
+    /// The same walk, which must also see each of `rules` fail.
+    fn failing(self, rules: &[Rule]) -> Self {
+        Self {
+            failing: rules.to_vec(),
+            ..self
         }
     }
 
@@ -57,6 +68,14 @@ impl GateWalk {
         assert!(
             missed.is_empty(),
             "{}, {}: the walk left these counts at zero: {missed:?}",
+            family.name,
+            alphabet.name
+        );
+        let failing = self.failing.iter().copied();
+        let never: Vec<Rule> = failing.filter(|rule| reached.failed(*rule) == 0).collect();
+        assert!(
+            never.is_empty(),
+            "{}, {}: the walk never saw these rules fail: {never:?}",
             family.name,
             alphabet.name
         );
@@ -91,6 +110,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
         Count::QuietTurn,
+        Count::RanTogether,
     ];
     GateWalk::new(walk, &required)
 }
@@ -324,7 +344,7 @@ fn the_costly_arm_chain_walks_reader_first_after_one_edit_and_over_two() {
 
 /// Edits in a row from the latest snapshot, each request for [r]. The box
 /// two reads below r is rebuilt where r leaves it: the walk counts the
-/// boxes no demand needed and judges no work.
+/// boxes no demand needed, judges no work, and must see R4 and R6 fail.
 pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
     let family = a_picker_leaving_an_arm_over_a_shape();
     let walk = Walk {
@@ -345,7 +365,7 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
     ];
-    GateWalk::new(walk, &required)
+    GateWalk::new(walk, &required).failing(&[Rule::R4, Rule::R6])
 }
 
 #[test]

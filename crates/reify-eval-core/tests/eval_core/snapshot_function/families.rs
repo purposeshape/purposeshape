@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::Kind;
+use reify_eval_core::{Kind, KindId};
 
 use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, Sort};
 use crate::sequences::design::{
@@ -12,6 +12,7 @@ use crate::sequences::design::{
     declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
     named, path, picker, probe, problem, root, scope, shape, site, solve, solved_int, step, when,
 };
+use crate::toy::{Cell, Solved};
 
 /// The root scope "top" whose members are `members`, under the input
 /// "top.members".
@@ -25,17 +26,33 @@ fn top(members_of_top: Val) -> Inputs {
 /// The rules R0 to R5.
 const R0_TO_R5: [Rule; 6] = [Rule::R0, Rule::R1, Rule::R2, Rule::R3, Rule::R4, Rule::R5];
 
+/// The rules R0 to R6.
+const R0_TO_R6: [Rule; 7] = [
+    Rule::R0,
+    Rule::R1,
+    Rule::R2,
+    Rule::R3,
+    Rule::R4,
+    Rule::R5,
+    Rule::R6,
+];
+
 fn asserting(rules: &[Rule]) -> BTreeSet<Rule> {
     rules.iter().copied().collect()
 }
 
-/// The members `names` of the root, cells that may run together as `sort`.
-fn cells_together(sort: Sort, names: &[&str]) -> OneComputation {
+/// The nodes at `paths`, of `kind`, one computation that may run together.
+fn together(kind: KindId, paths: Vec<ModelPath>) -> OneComputation {
     OneComputation {
-        paths: names.iter().map(|name| member(name)).collect(),
-        kind: crate::toy::Cell::ID,
-        sort,
+        paths,
+        kind,
+        sort: Sort::MayRunTogether,
     }
+}
+
+/// The members `names` of the root, cells that may run together.
+fn cells_together(names: &[&str]) -> OneComputation {
+    together(Cell::ID, names.iter().map(|name| member(name)).collect())
 }
 
 fn member(name: &str) -> ModelPath {
@@ -103,8 +120,9 @@ pub fn two_cells_one_reading_the_other() -> Family {
         ],
         compared: compared(&["x", "y"]),
         design: Design::Plain,
-        one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R0, Rule::R1, Rule::R3, Rule::R5]),
+        // Decision gate #11607: y on two snapshots alike runs twice.
+        one_computation: vec![cells_together(&["y"])],
+        asserted: asserting(&R0_TO_R5),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -157,7 +175,7 @@ pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
         demands: vec![demand("[x]", &["x"]), demand("[d]", &["d"])],
         compared: compared(&["q0", "q", "d", "x"]),
         design: Design::Plain,
-        one_computation: vec![cells_together(Sort::Twins, &["q0", "q"])],
+        one_computation: vec![cells_together(&["q0", "q"])],
         asserted: asserting(&R0_TO_R5),
         solve_runs: BTreeMap::new(),
     }
@@ -182,7 +200,7 @@ pub fn a_measure_over_a_shape() -> Family {
         compared: compared(&["s", "m"]),
         design: Design::Plain,
         one_computation: Vec::new(),
-        asserted: asserting(&R0_TO_R5),
+        asserted: asserting(&R0_TO_R6),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -199,7 +217,8 @@ fn set_depth(label: &'static str, depth: u64) -> Edit {
 /// setting of 1, where g/t is too deep and q is blocked by it; nothing
 /// reads u. An edit of the setting removes from what a new snapshot
 /// inherits each entry whose check comes out otherwise, and leaves its
-/// readers dirty with no input of theirs changed. Not plain.
+/// readers dirty with no input of theirs changed. At depth 3, q and g/t
+/// are twins. Not plain.
 pub fn a_cell_past_a_depth_setting() -> Family {
     let mut design = top(members([
         (step("g"), scope("g.members")),
@@ -213,8 +232,9 @@ pub fn a_cell_past_a_depth_setting() -> Family {
         (named("t0"), int(4)),
         (depth_limit(), bound(1)),
     ]);
+    let g_t = path("top", [step("g"), step("t")]);
     let mut compared = compared(&["g", "q"]);
-    compared.push(path("top", [step("g"), step("t")]));
+    compared.push(g_t.clone());
     Family {
         name: "a cell past a depth setting",
         inputs: design,
@@ -227,8 +247,8 @@ pub fn a_cell_past_a_depth_setting() -> Family {
         demands: vec![demand("[q]", &["q"])],
         compared,
         design: Design::NotPlain,
-        one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R1, Rule::R3, Rule::R5]),
+        one_computation: vec![together(Cell::ID, vec![member("q"), g_t])],
+        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5]),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -340,8 +360,8 @@ pub fn a_picker_leaving_a_costly_arm() -> Family {
         ],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), arm(1)]),
         design: Design::Plain,
-        one_computation: vec![cells_together(Sort::Passers, &["r", "ri"])],
-        asserted: asserting(&R0_TO_R5),
+        one_computation: vec![cells_together(&["r", "ri"])],
+        asserted: asserting(&R0_TO_R6),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -408,8 +428,8 @@ pub fn a_picker_beside_a_held_shape() -> Family {
         ],
         compared: compared_with_arms(&["f", "arms", "r", "sc", "sc2", "s"], &[arm(0), arm(1)]),
         design: Design::Plain,
-        one_computation: vec![cells_together(Sort::Twins, &["sc", "sc2"])],
-        asserted: asserting(&R0_TO_R5),
+        one_computation: vec![cells_together(&["sc", "sc2"])],
+        asserted: asserting(&R0_TO_R6),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -495,8 +515,8 @@ fn ints(values: &[i64], constraints: u64) -> Val {
 /// v0 = 5. s tries t at 0 to 3 against c, which holds at 0 or more, so t
 /// is 1, and k := -2 makes it 2. The probe tries v at 7 and reads pv,
 /// which depends on its view, and w, which does not: its log is 6
-/// depended, -1 did not, and k := -2 changes both reads. Nothing reads u.
-/// Not plain.
+/// depended, -1 did not, and k := -2 changes both reads. Nothing reads u,
+/// so t on two snapshots it makes are passers. Not plain.
 pub fn a_solve_its_solved_part_and_a_probe() -> Family {
     let mut design = top(members([
         (
@@ -535,8 +555,8 @@ pub fn a_solve_its_solved_part_and_a_probe() -> Family {
         ],
         compared: compared(&["s", "t", "c", "v", "pv", "w", "probe"]),
         design: Design::NotPlain,
-        one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R1, Rule::R3, Rule::R5, Rule::R7]),
+        one_computation: vec![together(Solved::<i64>::ID, vec![member("t")])],
+        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5, Rule::R7]),
         solve_runs: BTreeMap::from([(k_is_minus_2, 1), (u_is_1, 0)]),
     }
 }

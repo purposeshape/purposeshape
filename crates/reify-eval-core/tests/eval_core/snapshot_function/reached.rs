@@ -287,6 +287,11 @@ impl Reached {
         all.filter(|count| self.of(*count) == 0).collect()
     }
 
+    /// How often `rule` found a fault where it is counted.
+    pub fn failed(&self, rule: Rule) -> u64 {
+        self.rules.get(&rule).map_or(0, |judged| judged.failed)
+    }
+
     /// Notes that `rule` was judged, and whether it found a fault.
     pub fn judged(&mut self, rule: Rule, failed: bool) {
         let judged = self.rules.entry(rule).or_default();
