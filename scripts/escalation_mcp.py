@@ -40,7 +40,8 @@ TRANSPORT_ERRORS = (OSError, ValueError, http.client.HTTPException)
 class ReplyFault(enum.StrEnum):
     """Why an answer is not an accepted call: the tool's payload refused it,
     the server answered a JSON-RPC error, the tool reported isError, the reply
-    carries no JSON object where one belongs, or the reply body was empty."""
+    lacks the JSON object, or a field of it, that belongs there, or the reply
+    body was empty."""
 
     REFUSED = "refused"
     RPC_ERROR = "rpc_error"
@@ -50,7 +51,8 @@ class ReplyFault(enum.StrEnum):
 
 
 class EscalationError(Exception):
-    """The server answered, but did not accept the call."""
+    """The server answered, but did not accept the call. `tool` names the
+    tool called, or is "initialize" when the session could not be opened."""
 
     def __init__(self, tool, reason, detail):
         self.tool = tool
