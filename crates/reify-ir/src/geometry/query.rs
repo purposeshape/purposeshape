@@ -46,7 +46,8 @@ pub const DEFAULT_CONTAINS_TOLERANCE_M: f64 = 1e-7;
 pub const DEFAULT_GEO_EQUIV_SAMPLE_COUNT: usize = 8;
 
 /// Queries against geometry handles.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, strum::EnumDiscriminants)]
+#[strum_discriminants(name(GeometryQueryDiscriminants), derive(strum::EnumCount))]
 pub enum GeometryQuery {
     /// Compute volume in m³.
     Volume(GeometryHandleId),

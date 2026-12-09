@@ -389,15 +389,31 @@ fn geometry_query_kind_name_returns_stable_token_per_variant() {
             "IsBounded",
             GeometryQuery::IsBounded(GeometryHandleId(1)),
         ),
+        (
+            "MaxDeviation",
+            GeometryQuery::MaxDeviation {
+                actual: GeometryHandleId(1),
+                nominal: GeometryHandleId(2),
+                tolerance: 1e-4,
+            },
+        ),
+        (
+            "FaceAnalyticDatum",
+            GeometryQuery::FaceAnalyticDatum(GeometryHandleId(1)),
+        ),
+        (
+            "EdgeAnalyticDatum",
+            GeometryQuery::EdgeAnalyticDatum(GeometryHandleId(1)),
+        ),
+        (
+            "ShapeLocalTolerance",
+            GeometryQuery::ShapeLocalTolerance(GeometryHandleId(1)),
+        ),
     ];
-    // Changing this constant forces the test to be updated whenever a
-    // variant is added or removed from GeometryQuery — compile-time
-    // exhaustiveness on kind_name() guarantees correctness, this assertion
-    // guarantees the token list here stays in sync.
-    const GEOMETRY_QUERY_VARIANT_COUNT: usize = 31;
+    use strum::EnumCount;
     assert_eq!(
         cases.len(),
-        GEOMETRY_QUERY_VARIANT_COUNT,
+        GeometryQueryDiscriminants::COUNT,
         "Update `cases` and kind_name() when adding/removing GeometryQuery variants",
     );
     for (expected, q) in cases {
@@ -640,10 +656,10 @@ fn primary_handle_names_the_subject_handle_of_every_variant() {
         cases.len(),
         "each GeometryQuery variant appears exactly once in `cases`",
     );
-    const GEOMETRY_QUERY_VARIANT_COUNT: usize = 35;
+    use strum::EnumCount;
     assert_eq!(
         cases.len(),
-        GEOMETRY_QUERY_VARIANT_COUNT,
+        GeometryQueryDiscriminants::COUNT,
         "add a row to `cases` when adding a GeometryQuery variant",
     );
 
