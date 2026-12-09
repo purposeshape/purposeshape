@@ -94,6 +94,7 @@ impl fmt::Display for FfiFault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_ir::{ExportError, GeometryError, KernelFault, QueryError, TessError};
 
     /// `text` behind `tag`'s one wire byte, as `throw_fault` lays it out.
     fn tagged(tag: FfiFaultTag, text: &str) -> String {
@@ -169,6 +170,109 @@ mod tests {
         ];
         for what in cases {
             assert_eq!(decode(&what), unenveloped(&what), "{what:?}");
+        }
+    }
+
+    fn contract_fault() -> FfiFault {
+        decode(&tagged(FfiFaultTag::Contract, "make_box: width must be positive"))
+    }
+
+    fn native_fault() -> FfiFault {
+        decode(&tagged(
+            FfiFaultTag::Native,
+            "OCCT make_box: Standard_ConstructionError (no message)",
+        ))
+    }
+
+    fn internal_fault() -> FfiFault {
+        decode(&tagged(FfiFaultTag::Internal, "OCCT make_box: unexpected: a: b"))
+    }
+
+    const UNENVELOPED_WHAT: &str = "make_box: no tag byte";
+
+    fn unenveloped_fault() -> FfiFault {
+        decode(UNENVELOPED_WHAT)
+    }
+
+    fn one_fault_of_each_kind() -> [FfiFault; 4] {
+        [
+            contract_fault(),
+            native_fault(),
+            internal_fault(),
+            unenveloped_fault(),
+        ]
+    }
+
+    /// The one class policy: a Contract fault is a `ContractViolation` (its op
+    /// dropped), a Native or Internal one a `KernelFailure` keeping the op, and
+    /// an un-enveloped one a `KernelFailure` with an empty op and the whole
+    /// `what()` as detail.
+    #[test]
+    fn kernel_fault_from_ffi_fault_classes_each_kind() {
+        let cases = [
+            (
+                contract_fault(),
+                KernelFault::ContractViolation {
+                    detail: "width must be positive".to_owned(),
+                },
+            ),
+            (
+                native_fault(),
+                KernelFault::KernelFailure {
+                    op: "make_box".to_owned(),
+                    detail: "Standard_ConstructionError (no message)".to_owned(),
+                },
+            ),
+            (
+                internal_fault(),
+                KernelFault::KernelFailure {
+                    op: "make_box".to_owned(),
+                    detail: "unexpected: a: b".to_owned(),
+                },
+            ),
+            (
+                unenveloped_fault(),
+                KernelFault::KernelFailure {
+                    op: String::new(),
+                    detail: UNENVELOPED_WHAT.to_owned(),
+                },
+            ),
+        ];
+        for (fault, expected) in cases {
+            assert_eq!(KernelFault::from(fault.clone()), expected, "{fault:?}");
+        }
+    }
+
+    /// `GeometryError::from` gives the flat namesake of the fault's class.
+    #[test]
+    fn geometry_error_from_ffi_fault_is_the_flat_namesake_of_its_class() {
+        for fault in one_fault_of_each_kind() {
+            let expected = KernelFault::from(fault.clone());
+            let error = GeometryError::from(fault);
+            match KernelFault::try_from(error) {
+                Ok(back) => assert_eq!(back, expected),
+                Err(other) => panic!("expected the flat {expected:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Each site error nests the fault's class as its `Kernel` variant.
+    #[test]
+    fn site_errors_from_ffi_fault_nest_its_class_as_kernel() {
+        for fault in one_fault_of_each_kind() {
+            let expected = KernelFault::from(fault.clone());
+            match QueryError::from(fault.clone()) {
+                QueryError::Kernel(k) => assert_eq!(k, expected),
+                other => panic!("expected QueryError::Kernel({expected:?}), got {other:?}"),
+            }
+            match ExportError::from(fault.clone()) {
+                ExportError::Kernel(k) => assert_eq!(k, expected),
+                other => panic!("expected ExportError::Kernel({expected:?}), got {other:?}"),
+            }
+            match TessError::from(fault) {
+                TessError::Kernel(k) => assert_eq!(k, expected),
+                other => panic!("expected TessError::Kernel({expected:?}), got {other:?}"),
+            }
         }
     }
 }
