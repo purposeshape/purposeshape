@@ -154,6 +154,10 @@ pub(crate) async fn hold_at<T: Value>(
 /// Whether what `guarded` says leaves the member whose kind is `kind`
 /// present; `Err` is what it answers instead: absent, blocked by the failed
 /// guard, or its presence undetermined.
+#[allow(
+    clippy::result_large_err,
+    reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+)]
 fn present<T: Value>(kind: KindId, guarded: Guarded) -> Result<(), Produced<T>> {
     match guarded {
         Guarded::Holds => Ok(()),
