@@ -30,7 +30,7 @@
 //!   - `flat_sort_kahn_core_delegation`, this unit's one consumer of the shared
 //!     `common/differential.rs` harness, for `harness_cache.rs`, which already declares
 //!     that include (#7654);
-//!   - the constraint-verdict cluster, for `harness_constraint_verdicts.rs` (#10977).
+//!   - the constraint-verdict cluster, for `harness_constraint_verdicts/main.rs` (#10977).
 //!     A test of what checking or solving reports about declared constraints,
 //!     relations or objectives belongs there, except two kinds that stay here:
 //!       - a test that uses `underdetermined_support`, as the W_UNDERDETERMINED
