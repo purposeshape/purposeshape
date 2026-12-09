@@ -2966,3 +2966,125 @@ impl<F: Fn() -> ChannelDied> Wrapper<F> {
         Vec::<String>::new()
     );
 }
+
+// ── self-tests: row (xiv) ───────────────────────────────────────────────────
+
+fn row_xiv_live_lines(src: &str) -> Vec<usize> {
+    row_xiv_scan("src/lib.rs", src)
+        .live
+        .iter()
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn row_xiv_flags_each_flattening_variant_on_one_line() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+    let b = ffi::query_volume(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+    let c = writer.write_all(bytes).map_err(|e| ExportError::IoError(e.to_string()))?;
+    let d = ffi::export_step(shape).map_err(|e| ExportError::FormatError(e.to_string()))?;
+    let f = ffi::tessellate(shape).map_err(|e| TessError::TessellationFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn row_xiv_flags_a_renamed_binding_a_typed_binding_and_a_move_closure() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    let a = ffi::query_area(shape).map_err(|err| QueryError::QueryFailed(err.to_string()))?;
+    let b = ffi::query_length(shape)
+        .map_err(|x: cxx::Exception| QueryError::QueryFailed(x.to_string()))?;
+    let c = ffi::query_volume(shape).map_err(move |e| QueryError::QueryFailed(e.to_string()))?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2, 4, 5]);
+}
+
+#[test]
+fn row_xiv_flags_the_brace_bodied_form_across_lines() {
+    let src = snippet(
+        r#"
+fn e(&self, shape: &OcctShape) -> Result<(), ExportError> {
+    let result = ffi::export_step(shape, schema)
+        .map_err(FfiFault::from)
+        .map_err(|e| {
+            ExportError::FormatError(e.to_string())
+        })?;
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![4]);
+}
+
+#[test]
+fn row_xiv_flags_a_qualified_error_path() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, reify_ir::QueryError> {
+    ffi::query_area(shape).map_err(|e| reify_ir::QueryError::QueryFailed(e.to_string()))
+}
+"#,
+    );
+    assert_eq!(row_xiv_live_lines(src), vec![2]);
+}
+
+#[test]
+fn row_xiv_clears_once_rewritten_to_the_question_mark() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
+    Ok(ffi::query_area(shape).map_err(FfiFault::from)?)
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(scan.heads, 0, "`map_err(FfiFault::from)` binds no closure parameter");
+}
+
+#[test]
+fn row_xiv_does_not_flag_added_context_another_argument_an_unlisted_target_or_a_discard() {
+    let src = snippet(
+        r#"
+fn x(&self, shape: &OcctShape, other: &str) -> Result<(), E> {
+    let a = ffi::make_box(1.0).map_err(|e| GeometryError::OperationFailed(format!("ctx: {e}")))?;
+    let b = ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(other.to_string()))?;
+    let c = ffi::read_step(bytes).map_err(|e| StepBodyError::Native { detail: e.to_string() })?;
+    let d = ffi::query_length(shape).map_err(|_| QueryError::QueryFailed(area()))?;
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(scan.heads, 3, "the three binding heads are examined, the `|_|` one is not");
+}
+
+#[test]
+fn row_xiv_ignores_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+/// Never `.map_err(|e| QueryError::QueryFailed(e.to_string()))`.
+fn q() {
+    // .map_err(|e| GeometryError::OperationFailed(e.to_string())) was the old flattening
+    let _hint = ".map_err(|e| TessError::TessellationFailed(e.to_string()))";
+}
+#[cfg(test)]
+mod tests {
+    fn t(shape: &OcctShape) -> Result<f64, QueryError> {
+        ffi::query_area(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))
+    }
+}
+"#,
+    );
+    let scan = row_xiv_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(scan.heads, 0, "no production binding `map_err` head remains");
+}
