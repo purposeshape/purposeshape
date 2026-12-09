@@ -575,6 +575,7 @@ mod tests {
     use crate::sequences::under_r::{at, r, read};
     use crate::trial_truth::families::cells::cells_over_the_unknowns;
     use crate::trial_truth::families::guard::a_guard_on_trial;
+    use crate::trial_truth::families::opener_inside_an_instance::an_opener_inside_an_instance;
 
     fn two_holes() -> Template {
         let labels = |count: usize| (0..count).map(|at| at.to_string()).collect();
@@ -652,7 +653,93 @@ mod tests {
             ],
         );
         assert_eq!(family.design(KindOfFamily::Probe, &designed), by_hand);
-        assert_eq!(KindOfFamily::Probe.opener(), at(&["p"]));
+        assert_eq!(family.opener(KindOfFamily::Probe), at(&["p"]));
+    }
+
+    /// The filling Tw = [a, u] of "an opener inside an instance", a and u
+    /// on trial: the opener and u are members of inst, which passes down a
+    /// and i; inst's members name them by those bindings, and the opener
+    /// names inst itself and its members by their declarer.
+    #[test]
+    fn a_filling_of_an_opener_inside_an_instance_gives_the_designs_written_by_hand() {
+        let family = an_opener_inside_an_instance();
+        let fillings = family.template.fillings();
+        let filling = fillings
+            .into_iter()
+            .find(|filling| family.template.described(filling) == "Tw = [a, u]")
+            .expect("a filling Tw = [a, u]");
+        let reads = family.reads.clone();
+        let candidates = [vec![Part::Int(7), Part::Int(8)]];
+        let deciding = [at(&["a"]), at(&["inst", "w"])];
+        let designed = |deciding, declared| Designed {
+            filling: &filling,
+            on_trial: &[0, 1],
+            candidates: &candidates,
+            reads: &reads,
+            deciding,
+            declared,
+        };
+        let unknowns = || [passed("a", []), read(&["u"])];
+        let constraints = || {
+            [
+                passed("a", []),
+                passed("i", []),
+                read(&[]),
+                read(&["u"]),
+                read(&["none"]),
+                read(&["w"]),
+            ]
+        };
+        let by_hand = |a: Decl, u: Decl, opener: (&str, Decl)| {
+            let mut inst = scope("inst.m");
+            inst.bindings.insert("a".to_owned(), read(&["a"]));
+            inst.bindings.insert("i".to_owned(), read(&["i"]));
+            let w = cell([passed("a", []), read(&["u"])]);
+            r(
+                [("a", a), ("i", cell([input("i0")])), ("inst", inst)],
+                [
+                    (
+                        named("inst.m"),
+                        members([(step("u"), u), (step("w"), w), (step(opener.0), opener.1)]),
+                    ),
+                    (named("a0"), int(2)),
+                    (named("u0"), int(3)),
+                    (named("i0"), int(1000)),
+                    (named("problem"), problem(candidates.clone(), 6)),
+                ],
+            )
+        };
+        let probe_by_hand = by_hand(
+            cell([input("a0")]),
+            cell([input("u0")]),
+            ("p", probe(input("problem"), unknowns(), constraints())),
+        );
+        let as_a_probe = designed(&[], OpenerDeclared::AsItsKind);
+        assert_eq!(family.design(KindOfFamily::Probe, &as_a_probe), probe_by_hand);
+        assert_eq!(family.opener(KindOfFamily::Probe), at(&["inst", "p"]));
+        let solve_by_hand = |kind| {
+            let mut opener = solve(input("problem"), unknowns(), constraints());
+            opener.kind = kind;
+            opener
+                .bindings
+                .insert("deciding".to_owned(), constant(int(0b100001)));
+            by_hand(
+                solved_int(read(&["inst", "s"]), 0),
+                solved_int(read(&["s"]), 1),
+                ("s", opener),
+            )
+        };
+        let solve_family =
+            |declared| family.design(KindOfFamily::Solve, &designed(&deciding, declared));
+        assert_eq!(
+            solve_family(OpenerDeclared::AsItsKind),
+            solve_by_hand(ToyKind::Solve)
+        );
+        assert_eq!(
+            solve_family(OpenerDeclared::AsAProbe),
+            solve_by_hand(ToyKind::Probe)
+        );
+        assert_eq!(family.opener(KindOfFamily::Solve), at(&["inst", "s"]));
     }
 
     #[test]
