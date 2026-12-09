@@ -684,7 +684,7 @@ mod tests {
             // a High `orphaned` finding on a marker line and ERASES the
             // candidate outright on a δ-B one, both invisible to §6.6 — so the
             // bound has to be pinned here.
-            // crates/reify-eval/tests/engine_eval_commit_migration.rs
+            // crates/reify-eval/tests/harness_engine/engine_eval_commit_migration.rs
             ("/// This is the invariant #5238 nearly lost: both let evaluators used to emit", 5238),
             // Synthetic four-digit forms for every family that carried no
             // bound of its own.  Family 1 has ZERO live four-digit exposure
