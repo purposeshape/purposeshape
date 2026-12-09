@@ -20,7 +20,7 @@ use super::{
     required_value, structure_fields,
 };
 use crate::arg_acceptance::length_spec;
-use crate::compute_targets::point_support::PointTarget;
+use crate::compute_targets::point_support::{POINT_SUPPORT, PointTarget};
 
 /// The trait every support conforms to: the path of a support whose kind is
 /// not known.
@@ -35,9 +35,6 @@ const SUPPORT_KINDS: [(&str, SupportKind); 2] = [
     ("FixedSupport", SupportKind::Fixed),
     ("PinnedSupport", SupportKind::Pinned),
 ];
-
-/// The stdlib structure of a coordinate-addressed support.
-const POINT_SUPPORT: &str = "PointSupport";
 
 /// Every support structure the decoder knows: the face kinds, then
 /// [`POINT_SUPPORT`].
@@ -513,5 +510,11 @@ mod tests {
             );
         }
         assert_eq!(support_structure_name(SupportKind::Pinned), "PinnedSupport");
+        assert!(
+            SUPPORT_KINDS
+                .iter()
+                .all(|(structure, _)| *structure != POINT_SUPPORT),
+            "PointSupport must not alias a face SupportKind"
+        );
     }
 }

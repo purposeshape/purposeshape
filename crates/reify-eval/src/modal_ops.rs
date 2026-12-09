@@ -1527,13 +1527,15 @@ pub(crate) fn run_modal_analysis(
     // promotion adds midpoints, never a longer edge, so it bounds the test on
     // either node set. Modal has no rigid-body guard (coordinate-target-fea
     // C5): an under-restrained model keeps W_ModalRigidBodyMode.
-    let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
-    let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
-    if !off_body.is_empty() {
-        return ModalTrampolineRun {
-            outcome: modal_failure(off_body),
-            reused_assembly: false,
-        };
+    if !points.is_empty() {
+        let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
+        let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
+        if !off_body.is_empty() {
+            return ModalTrampolineRun {
+                outcome: modal_failure(off_body),
+                reused_assembly: false,
+            };
+        }
     }
     // BC selection reads only node coordinates, so it takes the order-correct node
     // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or

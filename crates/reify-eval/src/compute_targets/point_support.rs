@@ -9,7 +9,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
 /// diagnostics name it.
-const POINT_SUPPORT: &str = "PointSupport";
+pub(crate) const POINT_SUPPORT: &str = "PointSupport";
 
 /// One decoded `PointSupport` (coordinate-target-fea C2): the SI point `at`,
 /// the SI patch `radius` (finite, non-negative), and the construction-site
@@ -21,9 +21,22 @@ pub(crate) struct PointTarget {
     pub span: Option<SourceSpan>,
 }
 
+impl PointTarget {
+    /// The decoder establishes the invariant; a target built anywhere else
+    /// is checked here, since a NaN radius would silently shrink its patch
+    /// to the nearest node and a negative one act as its magnitude.
+    fn debug_assert_valid(&self) {
+        debug_assert!(
+            self.at.iter().all(|c| c.is_finite()) && self.radius.is_finite() && self.radius >= 0.0,
+            "a PointTarget needs a finite `at` and a finite, non-negative `radius`: {self:?}"
+        );
+    }
+}
+
 /// Every node within `target.radius` of `target.at` (boundary inclusive),
 /// else the single nearest node: a patch is never empty. Sorted ascending.
 pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usize> {
+    target.debug_assert_valid();
     let radius2 = target.radius * target.radius;
     let patch: Vec<usize> = coords
         .iter()
@@ -76,6 +89,7 @@ pub(crate) fn check_on_body(
     coords: &[[f64; 3]],
     h_max: f64,
 ) -> Result<(), OffBody> {
+    target.debug_assert_valid();
     let nearest = nearest_node(coords, target.at);
     let distance = distance2(&coords[nearest], &target.at).sqrt();
     if distance <= h_max {
