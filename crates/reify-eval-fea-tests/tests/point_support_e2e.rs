@@ -1,0 +1,237 @@
+//! End-to-end tests for coordinate-addressed `PointSupport`s (task 7189):
+//! the static and modal solves constrain exactly the nodes the points name.
+//!
+//! Every bound is relational and first-principles (Euler–Bernoulli), with
+//! both members of each comparison taken from one solve or one mesh; the
+//! derivations live beside each assertion. Diagnostics are identified by
+//! code first; message text is a secondary check. Semantics:
+//! docs/notes/fea-point-supports.md.
+
+use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
+use reify_eval::EvalResult;
+use reify_ir::{FieldSourceKind, SampledField, Value};
+use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+
+// ── harness ──────────────────────────────────────────────────────────────────
+
+fn eval_source(source: &str) -> EvalResult {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).
+    reify_eval::register_shell_extract_compute_fns(&mut engine);
+    engine.eval(&compiled)
+}
+
+fn cell<'a>(eval: &'a EvalResult, structure: &str, name: &str) -> &'a Value {
+    eval.values
+        .get(&ValueCellId::new(structure, name))
+        .unwrap_or_else(|| panic!("cell {structure}.{name} not found"))
+}
+
+fn result_field<'a>(result: &'a Value, field: &str) -> Option<&'a Value> {
+    match result {
+        Value::StructureInstance(data) => data.fields.get(&field.to_string()),
+        _ => None,
+    }
+}
+
+fn errors(eval: &EvalResult) -> Vec<&Diagnostic> {
+    eval.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+fn assert_no_errors(eval: &EvalResult) {
+    assert!(
+        errors(eval).is_empty(),
+        "no Error expected: {:#?}",
+        errors(eval)
+    );
+}
+
+fn assert_converged(label: &str, result: &Value) {
+    assert_eq!(
+        result_field(result, "converged"),
+        Some(&Value::Bool(true)),
+        "{label}: the solve must converge"
+    );
+}
+
+/// The resampled displacement of a static result. The grid nodes coincide
+/// with the FE nodes; data is x-outer / z-inner with 3 contiguous components.
+struct Displacement<'a>(&'a SampledField);
+
+impl<'a> Displacement<'a> {
+    fn of(result: &'a Value) -> Self {
+        match result_field(result, "displacement") {
+            Some(Value::Field {
+                source: FieldSourceKind::Sampled,
+                lambda,
+                ..
+            }) => match lambda.as_ref() {
+                Value::SampledField(sf) => Displacement(sf),
+                other => panic!("displacement lambda must be a SampledField, got {other:?}"),
+            },
+            other => panic!("result must carry a Sampled displacement Field, got {other:?}"),
+        }
+    }
+
+    fn grid_index(&self, axis: usize, coordinate: f64) -> usize {
+        let grid = &self.0.axis_grids[axis];
+        let i = ((coordinate - self.0.bounds_min[axis]) / self.0.spacing[axis]).round() as usize;
+        assert!(
+            i < grid.len() && (grid[i] - coordinate).abs() < 1e-9,
+            "coordinate {coordinate} on axis {axis} is not a grid node"
+        );
+        i
+    }
+
+    /// uz at the grid node `p` (SI metres).
+    fn uz_at(&self, p: [f64; 3]) -> f64 {
+        let [ix, iy, iz] = [0, 1, 2].map(|axis| self.grid_index(axis, p[axis]));
+        let ny = self.0.axis_grids[1].len();
+        let nz = self.0.axis_grids[2].len();
+        self.0.data[((ix * ny + iy) * nz + iz) * 3 + 2]
+    }
+
+    fn max_abs_uz(&self) -> f64 {
+        self.0
+            .data
+            .iter()
+            .skip(2)
+            .step_by(3)
+            .fold(0.0, |m, uz| m.max(uz.abs()))
+    }
+
+    fn assert_pinned(&self, label: &str, points: &[[f64; 3]]) {
+        let scale = self.max_abs_uz();
+        assert!(scale > 0.0, "{label}: the beam must deflect");
+        for &p in points {
+            let uz = self.uz_at(p);
+            assert!(
+                uz.abs() < 1e-9 * scale,
+                "{label}: uz at support {p:?} must be 0, got {uz:e} (max |uz| {scale:e})"
+            );
+        }
+    }
+}
+
+// ── static: point-only and mixed support layouts ─────────────────────────────
+
+const L: f64 = 0.2;
+const W: f64 = 0.02;
+const MID_Z: f64 = 0.005;
+const BEAM: &str = "PointSupportBeamStatic";
+
+fn neutral(x: f64) -> [f64; 3] {
+    [x, 0.0, MID_Z]
+}
+
+fn both_edges(x: f64) -> [[f64; 3]; 2] {
+    [[x, 0.0, MID_Z], [x, W, MID_Z]]
+}
+
+fn beam_static() -> EvalResult {
+    eval_source(include_str!("fixtures/point_support_beam_static.ri"))
+}
+
+/// The named static result of the beam fixture, checked converged.
+fn beam_result<'a>(eval: &'a EvalResult, name: &str) -> &'a Value {
+    let result = cell(eval, BEAM, name);
+    assert_converged(name, result);
+    result
+}
+
+#[test]
+fn static_point_supports_solve_cleanly_without_under_constrained_advisories() {
+    let eval = beam_static();
+    assert_no_errors(&eval);
+    let under_constrained: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaUnderConstrained))
+        .collect();
+    assert!(
+        under_constrained.is_empty(),
+        "point supports are honoured, so no UnderConstrained advisory: {under_constrained:#?}"
+    );
+    for name in ["result_inboard", "result_outboard", "result_propped"] {
+        beam_result(&eval, name);
+    }
+}
+
+/// Euler–Bernoulli, UDL w, supports at aL from each end (span s = L(1−2a),
+/// overhang c = aL): δ_mid = w s²(5s² − 24c²)/384EI and
+/// tip_down = −c·w(s³/24 − c²s/4)/EI + w c⁴/8EI. In units of wL⁴/EI:
+/// a = 0.05 ⇒ mid sags 8.4e-3 while the tip RISES 1.5e-3;
+/// a = 0.40 ⇒ the tip sags 6.3e-3 while mid RISES 3.8e-4.
+/// The ×2 margins below leave ×2.8 and ×8 headroom for P1/shear error.
+#[test]
+fn static_point_supports_place_the_sag_where_beam_theory_puts_it() {
+    let eval = beam_static();
+    let inboard = Displacement::of(beam_result(&eval, "result_inboard"));
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+
+    let mid = inboard.uz_at(neutral(L / 2.0));
+    let tip = inboard.uz_at(neutral(L));
+    assert!(mid < 0.0, "inboard (a=0.05) span must sag, uz(L/2) = {mid:e}");
+    assert!(
+        mid.abs() > 2.0 * tip.abs(),
+        "inboard: span sag {mid:e} must dominate the overhang end {tip:e}"
+    );
+
+    let mid = outboard.uz_at(neutral(L / 2.0));
+    let tip = outboard.uz_at(neutral(L));
+    assert!(tip < 0.0, "outboard (a=0.40) overhang must sag, uz(L) = {tip:e}");
+    assert!(
+        tip.abs() > 2.0 * mid.abs(),
+        "outboard: overhang sag {tip:e} must dominate the span {mid:e}"
+    );
+}
+
+#[test]
+fn static_point_only_models_get_no_root_clamp() {
+    let eval = beam_static();
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+    let root = outboard.uz_at(neutral(0.0));
+    let tip = outboard.uz_at(neutral(L));
+    assert!(
+        root < 0.0,
+        "the x=0 overhang must sag (a root clamp pins it at 0): {root:e}"
+    );
+    assert!(
+        root.abs() > 0.5 * tip.abs(),
+        "the symmetric overhangs must sag alike: uz(0) = {root:e}, uz(L) = {tip:e}"
+    );
+}
+
+#[test]
+fn static_point_supports_pin_their_nodes() {
+    let eval = beam_static();
+    let inboard = Displacement::of(beam_result(&eval, "result_inboard"));
+    let outboard = Displacement::of(beam_result(&eval, "result_outboard"));
+    inboard.assert_pinned("inboard", &[both_edges(0.01), both_edges(0.19)].concat());
+    outboard.assert_pinned("outboard", &[both_edges(0.08), both_edges(0.12)].concat());
+}
+
+#[test]
+fn static_face_and_point_supports_add_into_a_propped_cantilever() {
+    let eval = beam_static();
+    let propped = Displacement::of(beam_result(&eval, "result_propped"));
+    propped.assert_pinned(
+        "propped",
+        &[
+            both_edges(0.0),
+            [[0.0, 0.0, 0.0], [0.0, W, 0.01]],
+            both_edges(L),
+        ]
+        .concat(),
+    );
+    let mid = propped.uz_at(neutral(L / 2.0));
+    assert!(
+        mid < 0.0,
+        "propped cantilever span must sag, uz(L/2) = {mid:e}"
+    );
+}

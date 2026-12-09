@@ -4857,7 +4857,9 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
 mod tests {
     use super::*;
     use crate::compute_targets::elastic_result::elastic_result_from_value;
+    use crate::compute_targets::point_support::{PointTarget, patch_nodes};
     use reify_ir::StructureTypeId;
+    use std::collections::BTreeSet;
     use reify_solver_elastic::{
         AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
         OrthotropicMaterial, RefinementBudget, run_adaptive_refinement,
@@ -5325,6 +5327,179 @@ mod tests {
             exp_nodes,
             "synthetic and realized node counts must differ for this fixture"
         );
+    }
+
+    // ── task 7189: point supports in the static Dirichlet set ────────────────
+
+    /// The point-support beam's dims (L = 100 mm, W = 20 mm, H = 10 mm): the
+    /// synthetic 60 × 1 × 6 grid puts a node every 1.667 mm along x and z.
+    const POINT_BEAM: [f64; 3] = [0.1, 0.02, 0.01];
+
+    fn point_beam_mesh() -> SyntheticCantileverMesh {
+        let [l, w, h] = POINT_BEAM;
+        synthetic_cantilever_mesh(l, w, h, synthetic_grid_counts(l, h))
+    }
+
+    fn point_target(at: [f64; 3], radius: f64) -> PointTarget {
+        PointTarget {
+            at,
+            radius,
+            span: None,
+        }
+    }
+
+    fn point_only_bcs(points: Vec<PointTarget>) -> CantileverBcs {
+        CantileverBcs {
+            apply_face_clamp: false,
+            point_supports: points,
+            ..CantileverBcs::default()
+        }
+    }
+
+    fn patch_union(points: &[PointTarget], coords: &[[f64; 3]]) -> BTreeSet<usize> {
+        points
+            .iter()
+            .flat_map(|point| patch_nodes(point, coords))
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_cantilever_mesh_is_the_mesh_the_synthetic_solve_uses() {
+        let [l, w, h] = POINT_BEAM;
+        let mesh = point_beam_mesh();
+        let (fea, _) = solve_cantilever_fea(
+            &MaterialModel::Isotropic(IsotropicElastic {
+                youngs_modulus: 200e9,
+                poisson_ratio: 0.3,
+            }),
+            l,
+            w,
+            h,
+            None,
+            [0.0, 0.0, -1000.0],
+            None,
+            &[],
+            [0.0; 3],
+            true,
+            None,
+            None,
+            &CantileverBcs::default(),
+            None,
+        )
+        .expect("the synthetic box passes the degenerate-tet gate");
+
+        assert_eq!(mesh.coords, fea.coords);
+        assert_eq!(mesh.tet_connectivity, fea.tet_connectivity);
+        assert_eq!(mesh.tip_nodes, fea.tip_nodes);
+        let x_min: Vec<usize> = (0..fea.coords.len())
+            .filter(|&n| fea.coords[n][0] == 0.0)
+            .collect();
+        assert_eq!(mesh.root_nodes, x_min, "the root set is the x_min face");
+        let clamped = |n: usize| (0..3).all(|axis| fea.u[3 * n + axis] == 0.0);
+        assert!(
+            mesh.root_nodes.iter().all(|&n| clamped(n)),
+            "the default solve clamps exactly the root set"
+        );
+    }
+
+    #[test]
+    fn default_bcs_keep_the_legacy_root_dirichlet_set() {
+        let mesh = point_beam_mesh();
+        assert_eq!(
+            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &CantileverBcs::default()),
+            mesh.root_nodes
+        );
+    }
+
+    #[test]
+    fn a_point_only_dirichlet_set_is_the_sorted_union_of_the_patches() {
+        let mesh = point_beam_mesh();
+        let points = vec![
+            point_target([0.06, 0.02, 0.005], 0.002),
+            point_target([0.03, 0.0, 0.005], 0.0),
+        ];
+        let expected: Vec<usize> = patch_union(&points, &mesh.coords).into_iter().collect();
+        assert!(expected.len() > 2, "the radius patch must hold several nodes");
+        assert_eq!(
+            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &point_only_bcs(points)),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_clamped_dirichlet_set_unions_the_root_face_with_the_patches() {
+        let mesh = point_beam_mesh();
+        // The first point sits on a root node, so the union must deduplicate it.
+        let points = vec![
+            point_target([0.0, 0.0, 0.005], 0.0),
+            point_target([0.1, 0.02, 0.005], 0.0),
+        ];
+        let mut expected = patch_union(&points, &mesh.coords);
+        expected.extend(mesh.root_nodes.iter().copied());
+        let bcs = CantileverBcs {
+            point_supports: points,
+            ..CantileverBcs::default()
+        };
+        let nodes = dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &bcs);
+        assert_eq!(nodes, expected.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            nodes.len(),
+            mesh.root_nodes.len() + 1,
+            "the root-node point adds nothing; the tip point adds one node"
+        );
+    }
+
+    /// The realized arm honours points and drops the face clamp: the synthetic
+    /// box, passed as a PROVIDED mesh, rests under self-weight on four
+    /// neutral-axis points at x = 40 mm and 60 mm, so both 40 mm overhangs sag.
+    #[test]
+    fn a_point_only_solve_on_a_provided_mesh_pins_its_patches_and_frees_the_root() {
+        let [l, w, h] = POINT_BEAM;
+        let mesh = point_beam_mesh();
+        let points: Vec<PointTarget> = [[0.04, 0.0], [0.04, w], [0.06, 0.0], [0.06, w]]
+            .into_iter()
+            .map(|[x, y]| point_target([x, y, h / 2.0], 0.0))
+            .collect();
+        let patch_dofs: Vec<usize> = patch_union(&points, &mesh.coords)
+            .into_iter()
+            .flat_map(|n| [3 * n, 3 * n + 1, 3 * n + 2])
+            .collect();
+        let (fea, _) = solve_cantilever_fea(
+            &MaterialModel::Isotropic(IsotropicElastic {
+                youngs_modulus: 200e9,
+                poisson_ratio: 0.3,
+            }),
+            l,
+            w,
+            h,
+            Some((mesh.coords.clone(), mesh.tet_connectivity.clone())),
+            [0.0; 3],
+            None,
+            &[],
+            [0.0, 0.0, -7850.0 * 9.81],
+            true,
+            None,
+            None,
+            &point_only_bcs(points),
+            None,
+        )
+        .expect("the synthetic box passes the degenerate-tet gate");
+
+        assert!(fea.converged, "the point-supported solve must converge");
+        let magnitude =
+            |n: usize| (0..3).map(|axis| fea.u[3 * n + axis].powi(2)).sum::<f64>().sqrt();
+        let largest = (0..fea.coords.len()).map(magnitude).fold(0.0, f64::max);
+        assert!(largest > 0.0, "self-weight must deflect the beam");
+        for dof in patch_dofs {
+            assert_eq!(fea.u[dof], 0.0, "point-support DOF {dof} must be held");
+        }
+        for &n in &mesh.root_nodes {
+            assert!(
+                magnitude(n) > 0.1 * largest,
+                "root node {n} must move without a face clamp: |u| = {:e} (max {largest:e})",
+                magnitude(n)
+            );
+        }
     }
 
     // ── task 5008 GAP B: orphan-vertex compaction (step-3 RED) ────────────────
