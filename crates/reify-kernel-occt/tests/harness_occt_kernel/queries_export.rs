@@ -161,6 +161,25 @@ fn get_shape_rejects_null_topology_and_queries_return_err() {
     }
 }
 
+/// `MaxDeviation` tessellates its `actual` operand first, so an unknown
+/// `actual` is the tessellation's `InvalidHandle`, carried through as the
+/// query's own `InvalidHandle(actual)` — not a failure whose text happens to
+/// mention the handle.
+#[test]
+fn max_deviation_of_an_unknown_actual_is_invalid_handle() {
+    let mut kernel = OcctKernel::new();
+    let nominal = make_box_20_10_5(&mut kernel);
+    let actual = GeometryHandleId(999);
+    match kernel.query(&GeometryQuery::MaxDeviation {
+        actual,
+        nominal,
+        tolerance: 0.0001,
+    }) {
+        Err(QueryError::InvalidHandle(id)) => assert_eq!(id, actual),
+        other => panic!("expected InvalidHandle({actual:?}), got {other:?}"),
+    }
+}
+
 // --- Integration tests ---
 
 #[test]
