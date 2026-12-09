@@ -176,13 +176,17 @@ fn orphan_audit_survives_ambient_hook_git_env() {
 }
 
 /// Spawn ONE replay child in an environment that genuinely CANNOT run the
-/// orphan audit, stamping `mark` as the replay guard's value.
+/// orphan audit, stamping `mark` as the replay guard's value and setting or
+/// clearing the require flag per `require_flag`.
 ///
 /// The fixture behind
-/// [`replay_child_hard_fails_only_when_the_parent_verified_an_envelope`]: it
-/// holds everything fixed except `mark`, so that test's two children differ
-/// only in what the mark claims. The command body is shared with the real
-/// replay via [`common::replay::replay_child_command`].
+/// [`replay_child_hard_fails_only_when_the_parent_verified_an_envelope`] and
+/// [`require_flag_fails_a_child_that_cannot_run_the_audit`]: it holds
+/// everything fixed except `mark` and `require_flag`, so the first test's two
+/// children differ only in what the mark claims, and the second test's child
+/// differs from the first test's PLAIN child only in the flag. The command
+/// body is shared with the real replay via
+/// [`common::replay::replay_child_command`].
 ///
 /// An EMPTY `PATH` makes `reify_test_support::run_orphan_audit`'s prerequisite
 /// probes fail with `NotFound`, so it takes its documented skip path — a
@@ -193,8 +197,8 @@ fn orphan_audit_survives_ambient_hook_git_env() {
 /// MARK's meaning, not the poison's. Spawn failures are hard failures, since
 /// `current_exe()` is this very binary.
 ///
-/// `require_flag` sets or clears [`REQUIRE_ORPHAN_AUDIT_VAR`] in the child
-/// explicitly, never leaving it to the ambient: verify exports the flag to every
+/// The flag is [`REQUIRE_ORPHAN_AUDIT_VAR`], set or cleared in the child
+/// explicitly, never left to the ambient: verify exports the flag to every
 /// test process, which would otherwise turn the cleared callers' graceful skip
 /// into a failure in the gate only.
 fn spawn_child_lacking_audit_prereqs(

@@ -73,9 +73,10 @@ NO_PROBE_SLEEP = {"REIFY_NEXTEST_PROBE_RETRY_SLEEP": "0"}
 SELECTING_ARTIFACTS = ("scripts/gui-vitest-run.sh", ".cargo/run-with-occt.sh")
 AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
 ORPHAN_AUDIT_VAR = "REIFY_REQUIRE_ORPHAN_AUDIT"
-STUB_ENV_NAMES = (
-    "LD_LIBRARY_PATH", "CARGO_INCREMENTAL", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", ORPHAN_AUDIT_VAR,
-)
+# {name: (the hostile ambient value, the value verify exports over it for every role)}
+FORCED_EXPORTS = {"CARGO_INCREMENTAL": ("1", "0"), ORPHAN_AUDIT_VAR: ("0", "1")}
+HOSTILE_AMBIENT = {name: hostile for name, (hostile, _) in FORCED_EXPORTS.items()}
+STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", *FORCED_EXPORTS)
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 JOBSERVER_VAR = "CARGO_MAKEFLAGS"
@@ -157,16 +158,13 @@ def verify_roles() -> tuple[str, ...]:
 @functools.cache
 def wide_plan_corpus() -> dict[tuple[str, tuple[str, ...]], list[dict]]:
     """{(role, action argv): JSON plan} of every role x CORPUS_ACTIONS at --scope all --profile
-    both, under the hostile ambients CARGO_INCREMENTAL=1 and REIFY_REQUIRE_ORPHAN_AUDIT=0; read
-    concurrently in the shared clone."""
+    both, under HOSTILE_AMBIENT; read concurrently in the shared clone."""
     clone = the_clone()
     cases = [(role, action) for role in verify_roles() for action in CORPUS_ACTIONS]
 
     def plan(case):
         role, action = case
-        env = base_env(
-            DF_VERIFY_ROLE=role, CARGO_INCREMENTAL="1", **{ORPHAN_AUDIT_VAR: "0"}, **NO_PROBE_SLEEP,
-        )
+        env = base_env(DF_VERIFY_ROLE=role, **HOSTILE_AMBIENT, **NO_PROBE_SLEEP)
         return case, plan_records(clone.py([*action, *WIDE, PRINT_JSON], env))
 
     with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
@@ -225,19 +223,13 @@ class TestStepKindDecidesTheScrub(unittest.TestCase):
 class TestPlanEnvironmentRecord(unittest.TestCase):
     """What the plan's environment section advertises, for every role (PRD D9)."""
 
-    def test_every_role_plans_incremental_compilation_off(self):
+    def test_every_role_plans_each_forced_export(self):
         self.assertTrue(verify_roles(), "non-vacuity: verify.py --print-role-policy reports roles")
         for (role, action), records in wide_plan_corpus().items():
-            with self.subTest(role=role, action=" ".join(action)):
-                named = [r for r in env_records(records) if r["name"] == "CARGO_INCREMENTAL"]
-                self.assertEqual([(r["kind"], r["value"]) for r in named], [("export", "0")])
-
-    def test_every_role_plans_the_orphan_audit_required(self):
-        self.assertTrue(verify_roles(), "non-vacuity: verify.py --print-role-policy reports roles")
-        for (role, action), records in wide_plan_corpus().items():
-            with self.subTest(role=role, action=" ".join(action)):
-                named = [r for r in env_records(records) if r["name"] == ORPHAN_AUDIT_VAR]
-                self.assertEqual([(r["kind"], r["value"]) for r in named], [("export", "1")])
+            for name, (_, exported) in FORCED_EXPORTS.items():
+                with self.subTest(role=role, action=" ".join(action), name=name):
+                    named = [r for r in env_records(records) if r["name"] == name]
+                    self.assertEqual([(r["kind"], r["value"]) for r in named], [("export", exported)])
 
 
 class JobserverPlan:
@@ -753,16 +745,14 @@ class TestStepEnvironment(unittest.TestCase):
     """The environment each executed step sees, from one stub-farm run of a full test plan through
     each side: the scripts/verify.sh shim, the production entrypoint, and scripts/verify.py
     run direct (PRD D9, D10). Every claim holds of each side.
-    The run's ambient carries a sentinel loader path, CARGO_INCREMENTAL=1 and
-    REIFY_REQUIRE_ORPHAN_AUDIT=0, and no DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it
-    saw them. What the plan advertises
-    is read from verify.py's JSON plan."""
+    The run's ambient carries a sentinel loader path and HOSTILE_AMBIENT, and no DF_VERIFY_ROLE;
+    every stub records STUB_ENV_NAMES as it saw them. What the plan advertises is read from
+    verify.py's JSON plan."""
 
     SCENARIO = stubbed(
         "the step environment", "test", *WIDE, "--test-threads=4",
         LD_LIBRARY_PATH=AMBIENT_LOADER_PATH,
-        CARGO_INCREMENTAL="1",
-        REIFY_REQUIRE_ORPHAN_AUDIT="0",
+        **HOSTILE_AMBIENT,
         REIFY_OCCT_NPROC="8",
         REIFY_NEXTEST_TEST_THREADS_HARD_CAP="8",
         STUB_ENV_NAMES=" ".join(STUB_ENV_NAMES),
@@ -811,21 +801,19 @@ class TestStepEnvironment(unittest.TestCase):
                 self.assertTrue(seen, f"non-vacuity: a TOOL step's program recorded its env ({sorted(programs)})")
                 self.assertEqual(set(seen), {AMBIENT_LOADER_PATH})
 
-    def test_steps_run_with_incremental_compilation_off(self):
+    def assert_cargo_steps_see_the_forced_export(self, name: str):
+        hostile, exported = FORCED_EXPORTS[name]
         for side, run in self.runs.items():
             with self.subTest(side=side):
-                seen = stub_values(run, "CARGO_INCREMENTAL", {"cargo"})
+                seen = stub_values(run, name, {"cargo"})
                 self.assertTrue(seen, "non-vacuity: a cargo step ran")
-                self.assertEqual(set(seen), {"0"}, "the ambient CARGO_INCREMENTAL=1 does not reach a cargo step")
+                self.assertEqual(set(seen), {exported}, f"the ambient {name}={hostile} does not reach a cargo step")
+
+    def test_steps_run_with_incremental_compilation_off(self):
+        self.assert_cargo_steps_see_the_forced_export("CARGO_INCREMENTAL")
 
     def test_cargo_steps_run_with_the_orphan_audit_required(self):
-        for side, run in self.runs.items():
-            with self.subTest(side=side):
-                seen = stub_values(run, ORPHAN_AUDIT_VAR, {"cargo"})
-                self.assertTrue(seen, "non-vacuity: a cargo step ran")
-                self.assertEqual(
-                    set(seen), {"1"}, "the ambient REIFY_REQUIRE_ORPHAN_AUDIT=0 does not reach a cargo step",
-                )
+        self.assert_cargo_steps_see_the_forced_export(ORPHAN_AUDIT_VAR)
 
     def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
         for side, run in self.runs.items():

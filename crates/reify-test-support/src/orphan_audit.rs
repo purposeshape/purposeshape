@@ -27,7 +27,8 @@ fn build_audit_command(script: &Path, scope: &str, repo_root: &Path) -> Command 
 /// Deliberately module-private rather than re-exported: as of task 5698 no
 /// caller needs to discriminate a legitimate skip from a hard failure — all
 /// 9 existing external call sites use [`run_orphan_audit`] and tolerate both
-/// as `None` — so this finer-grained outcome type stays private (reachable
+/// as `None` (`EnvUnavailable` only while [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// unset) — so this finer-grained outcome type stays private (reachable
 /// from this module's own tests via `use super::*`) until a real external
 /// consumer appears. Promote it and `run_orphan_audit_detailed` back to
 /// `pub` at that point rather than speculatively ahead of one.
@@ -58,7 +59,13 @@ pub const ORPHAN_AUDIT_SKIP_MARKER: &str = "skipping orphan audit";
 pub const REQUIRE_ORPHAN_AUDIT_VAR: &str = "REIFY_REQUIRE_ORPHAN_AUDIT";
 
 fn orphan_audit_required() -> bool {
-    std::env::var(REQUIRE_ORPHAN_AUDIT_VAR).is_ok_and(|v| !v.is_empty() && v != "0")
+    required_from(std::env::var(REQUIRE_ORPHAN_AUDIT_VAR).ok().as_deref())
+}
+
+/// Whether a [`REQUIRE_ORPHAN_AUDIT_VAR`] value requires the audit: set,
+/// non-empty and not `0`.
+fn required_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Why [`run_orphan_audit`] declined to return an envelope for `scope`,
@@ -346,8 +353,8 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
 ///
 /// A thin `Option`-collapsing wrapper over the private `run_orphan_audit_detailed`,
 /// kept with this exact signature so every existing call site's
-/// `else { return; }`/`let Some(..) else` shape keeps compiling and behaving
-/// identically. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
+/// `else { return; }`/`let Some(..) else` shape keeps compiling; which outcomes
+/// collapse is the skip policy below. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
 /// returns are deliberately NOT part of this crate's public surface — see
 /// `OrphanAudit`'s own doc for why — so this is currently the only way
 /// external code can reach this functionality.
@@ -367,13 +374,20 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
 /// resolved repo root that disagrees with what the audit child itself would
 /// compute.
 pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
-    match run_orphan_audit_detailed(scope) {
+    settle(run_orphan_audit_detailed(scope), orphan_audit_required())
+}
+
+/// [`run_orphan_audit`]'s skip policy over an already-computed `outcome`, with
+/// whether the audit is `required` passed in rather than read from the
+/// environment.
+fn settle(outcome: OrphanAudit, required: bool) -> Option<serde_json::Value> {
+    match outcome {
         OrphanAudit::Envelope(v) => Some(v),
         OrphanAudit::ExcludedScope(note) => {
             eprintln!("{note}");
             None
         }
-        OrphanAudit::EnvUnavailable(note) if orphan_audit_required() => panic!(
+        OrphanAudit::EnvUnavailable(note) if required => panic!(
             "{REQUIRE_ORPHAN_AUDIT_VAR} is set, so the orphan audit must run, but the \
              environment cannot run it: {note}. Install the missing tooling, or unset \
              {REQUIRE_ORPHAN_AUDIT_VAR} outside the gate."
@@ -849,6 +863,66 @@ mod tests {
         }
     }
 
+    fn env_unavailable() -> OrphanAudit {
+        OrphanAudit::EnvUnavailable(SkipNote::new(
+            "crates/reify-audit/src",
+            "python3 not on PATH",
+        ))
+    }
+
+    #[test]
+    fn settle_returns_the_envelope_whether_or_not_required() {
+        let envelope = serde_json::json!({"orphan_count": 0});
+        for required in [false, true] {
+            assert_eq!(
+                settle(OrphanAudit::Envelope(envelope.clone()), required),
+                Some(envelope.clone()),
+                "required={required}"
+            );
+        }
+    }
+
+    #[test]
+    fn settle_skips_an_excluded_scope_even_when_required() {
+        let excluded = OrphanAudit::ExcludedScope(SkipNote::new(
+            "crates/reify-test-support/src",
+            "the scope is in EXCLUDE_CRATES",
+        ));
+        assert_eq!(settle(excluded, true), None);
+    }
+
+    #[test]
+    fn settle_skips_an_unavailable_environment_when_not_required() {
+        assert_eq!(settle(env_unavailable(), false), None);
+    }
+
+    #[test]
+    fn settle_panics_on_an_unavailable_environment_when_required() {
+        let message = panic_message_of(|| settle(env_unavailable(), true));
+        assert!(
+            message.contains(REQUIRE_ORPHAN_AUDIT_VAR),
+            "expected the panic to name {REQUIRE_ORPHAN_AUDIT_VAR}, got: {message:?}"
+        );
+        assert!(
+            message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "expected the panic to carry the skip note, got: {message:?}"
+        );
+    }
+
+    #[test]
+    fn required_from_table() {
+        let cases: &[(Option<&str>, bool)] = &[
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("1"), true),
+            (Some("yes"), true),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(required_from(*value), *expected, "required_from({value:?})");
+        }
+    }
+
     /// Hand-rolled parse of an `EXCLUDE_CRATES = {"a", "b"}`-shaped Python
     /// set-literal declaration. No `regex` dependency exists anywhere in this
     /// workspace (checked before writing this test), so a small manual scan
@@ -1055,23 +1129,40 @@ mod tests {
         );
     }
 
-    /// [`REQUIRE_ORPHAN_AUDIT_VAR`] names the variable verify exports. The name
-    /// has a home on each side of the Rust/Python boundary, and the Python-side
-    /// tests only watch theirs, so this pins a Rust-side rename — the same
+    /// Verify exports [`REQUIRE_ORPHAN_AUDIT_VAR`] with a value that requires
+    /// the audit. The name has a home on each side of the Rust/Python
+    /// boundary, and the Python-side tests only watch theirs, so this asks
+    /// verify's own export table for the Rust-side name — the same
     /// duplication-pinning pattern as
     /// `exclude_crates_const_matches_audit_script_declaration`.
     #[test]
-    fn require_orphan_audit_var_is_the_name_verify_exports() {
+    fn verify_exports_require_orphan_audit_var_as_required() {
         let (_script, repo_root) = resolve_script_and_root();
-        let environment_py = repo_root.join("scripts/reify_verify/environment.py");
-        let source = std::fs::read_to_string(&environment_py)
-            .unwrap_or_else(|e| panic!("read {environment_py:?}: {e}"));
-        let literal = format!("\"{REQUIRE_ORPHAN_AUDIT_VAR}\"");
+        let output = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); \
+                 from reify_verify.environment import UNCONDITIONAL_EXPORTS; \
+                 print(dict(UNCONDITIONAL_EXPORTS).get(sys.argv[2], ''), end='')",
+            ])
+            .arg(repo_root.join("scripts"))
+            .arg(REQUIRE_ORPHAN_AUDIT_VAR)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run python3: {e}"));
         assert!(
-            source.contains(&literal),
-            "{environment_py:?} does not contain {literal}: verify no longer exports the \
-             variable run_orphan_audit reads. A rename on either side silently disarms the \
-             gate's require-flag, so rename both together."
+            output.status.success(),
+            "reading reify_verify.environment.UNCONDITIONAL_EXPORTS failed: {:?}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exported = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            required_from(Some(&exported)),
+            "verify exports {REQUIRE_ORPHAN_AUDIT_VAR}={exported:?}, which run_orphan_audit \
+             does not treat as required: the gate's require-flag is disarmed. A rename on \
+             either side does this, so rename both together."
         );
     }
 
@@ -1198,7 +1289,8 @@ mod tests {
     ///
     /// Post-5698 the four `None`-yielding branches no longer all converge on
     /// the same outcome: `ExcludedScope` and `EnvUnavailable` still both
-    /// collapse to `None` through [`run_orphan_audit`] (pinned by the second
+    /// collapse to `None` through [`run_orphan_audit`], `EnvUnavailable` only
+    /// while [`REQUIRE_ORPHAN_AUDIT_VAR`] is unset (pinned by the second
     /// assertion below, which is what all 9 existing call sites' `else {
     /// return; }`/`let Some(..) else` shape depends on) — but a wrong-tree or
     /// otherwise-empty result for a scope NOT in `EXCLUDE_CRATES` now panics
@@ -1224,10 +1316,9 @@ mod tests {
                     "expected the excluded-scope note to name its scope, got: {line:?}"
                 );
             }
-            // Graceful-skip convention: missing python3/git/script/repo-root
-            // is environmentally legitimate and indistinguishable here from
-            // the excluded-scope case once collapsed through
-            // `run_orphan_audit`; skip rather than fail.
+            // Graceful-skip convention: python3 / git / repo-root absent
+            // is environmentally legitimate, and without them this test
+            // cannot reach the excluded-scope branch; skip rather than fail.
             OrphanAudit::EnvUnavailable(note) => {
                 eprintln!(
                     "orphan_audit: skipping run_orphan_audit_on_excluded_crate_is_named_not_erased — {note}"
