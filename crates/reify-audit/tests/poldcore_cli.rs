@@ -83,15 +83,19 @@ fn pending(id: &str, title: &str) -> TaskMetadata {
     }
 }
 
+fn healthy_holder() -> TaskMetadata {
+    TaskMetadata {
+        files: vec![],
+        has_deferred_watch: true,
+        ..pending(HOLDER, "[HOLDER] Old evaluation core")
+    }
+}
+
 /// The healthy holder, plus three tasks on the same held files: one missed,
 /// one released, one held by its edge on the holder.
 fn corpus() -> Vec<TaskMetadata> {
     vec![
-        TaskMetadata {
-            files: vec![],
-            has_deferred_watch: true,
-            ..pending(HOLDER, "[HOLDER] Old evaluation core")
-        },
+        healthy_holder(),
         pending(MISSED, MISSED_TITLE),
         TaskMetadata {
             has_old_core_release: true,
@@ -264,11 +268,7 @@ fn live_loader_carries_the_hold_facts_end_to_end() {
 #[test]
 fn a_run_of_125_high_findings_exits_124_and_carries_all_125() {
     let missed_ids: BTreeSet<String> = (1000..1125).map(|id| id.to_string()).collect();
-    let mut tasks = vec![TaskMetadata {
-        files: vec![],
-        has_deferred_watch: true,
-        ..pending(HOLDER, "[HOLDER] Old evaluation core")
-    }];
+    let mut tasks = vec![healthy_holder()];
     tasks.extend(
         missed_ids
             .iter()
