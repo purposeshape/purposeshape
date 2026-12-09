@@ -198,10 +198,22 @@ fn error_codes(diagnostics: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
 struct Walk {
     witnesses: Vec<Witness>,
     failure_codes: Vec<Option<DiagnosticCode>>,
+    /// Whether some leaf failed because its strict residual has MANY
+    /// solutions (`ConstraintNonUnique`) rather than none.
+    non_unique_leaf: bool,
     undecided: usize,
     first_undecided_reason: Option<String>,
     leaves_tried: usize,
     complete: bool,
+}
+
+impl Walk {
+    /// Whether the witnesses are every feasible pair there is: the walk ran
+    /// to exhaustion, and each leaf it rejected is known to have no solution —
+    /// none was undecided, and none was rejected for having many.
+    fn accounts_for_every_feasible_pair(&self) -> bool {
+        self.complete && self.undecided == 0 && !self.non_unique_leaf
+    }
 }
 
 /// Enumerate the non-residual autos of `problem` with CP-SAT's backtracker and
@@ -229,6 +241,7 @@ fn enumerate_residual_leaves(
                 LeafDecision::Accepted
             }
             LeafOutcome::Failed(codes) => {
+                walk.non_unique_leaf |= codes.contains(&Some(DiagnosticCode::ConstraintNonUnique));
                 walk.failure_codes.extend(codes);
                 LeafDecision::Rejected
             }
@@ -321,6 +334,7 @@ fn solve_ranked_with_budget(
     if walk.witnesses.iter().all(|w| w.score.is_none()) {
         return lift_feasibility(verdict(problem, split, walk, node_budget));
     }
+    let every_feasible_pair_seen = walk.accounts_for_every_feasible_pair();
 
     let scored_reasons: Vec<Option<BestFoundReason>> = walk
         .witnesses
@@ -341,7 +355,7 @@ fn solve_ranked_with_budget(
         .iter()
         .filter(|(score, _)| score == best_score)
         .count();
-    let winner_unique = walk.complete && ties == 1 && winner.unique;
+    let winner_unique = every_feasible_pair_seen && ties == 1 && winner.unique;
     let optimality = OptimalityStatus::BestFound {
         reason: aggregate_reason(walk.complete, &scored_reasons, winner.reason),
     };
@@ -399,10 +413,11 @@ fn verdict(
     node_budget: usize,
 ) -> SolveResult {
     let witness_count = walk.witnesses.len();
+    let every_feasible_pair_seen = walk.accounts_for_every_feasible_pair();
     if let Some(first) = walk.witnesses.into_iter().next() {
         return SolveResult::Solved {
             values: first.values,
-            unique: walk.complete && witness_count == 1 && first.unique,
+            unique: every_feasible_pair_seen && witness_count == 1 && first.unique,
         };
     }
     let enumerated = enumerated_autos(problem, split);
@@ -471,7 +486,7 @@ mod tests {
         ENTITY, bool_auto, bool_ref, problem, real, real_auto, real_ref, strict_bool_auto,
         strict_real_auto,
     };
-    use reify_core::{ConstraintNodeId, DiagnosticCode, Severity, Type, ValueCellId};
+    use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
     use reify_ir::{
         AutoParam, BestFoundReason, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense,
         ObjectiveSet, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem,
@@ -719,23 +734,34 @@ mod tests {
         );
     }
 
-    /// The one Error diagnostic's code a pinned leaf's standalone solve reports.
-    fn pinned_leaf_code(up: bool) -> Option<DiagnosticCode> {
-        let whole = every_leaf_infeasible();
+    /// `whole`'s `residual` autos as a standalone problem with `up` pinned —
+    /// what one leaf of the mixed walk hands its inner solve.
+    fn pinned(whole: &ResolutionProblem, residual: Vec<AutoParam>, up: bool) -> ResolutionProblem {
         let mut pinned = problem(
-            vec![real_auto("t")],
-            whole.constraints.into_iter().map(|(_, c)| c).collect(),
+            residual,
+            whole.constraints.iter().map(|(_, c)| c.clone()).collect(),
             Vec::new(),
-            None,
+            whole.objective.clone(),
         );
         pinned
             .current_values
             .insert(vcid(ENTITY, "up"), Value::Bool(up));
-        match DimensionalSolver.solve(&pinned) {
+        pinned
+    }
+
+    /// The one Error diagnostic the pinned `up` leaf's standalone solve
+    /// reports, or a precondition panic.
+    fn pinned_leaf_error(
+        whole: &ResolutionProblem,
+        residual: Vec<AutoParam>,
+        up: bool,
+    ) -> Diagnostic {
+        match DimensionalSolver.solve(&pinned(whole, residual, up)) {
             SolveResult::Infeasible { diagnostics } => {
-                let errors: Vec<_> = diagnostics
+                let mut errors: Vec<_> = diagnostics
                     .iter()
                     .filter(|d| d.severity == Severity::Error)
+                    .cloned()
                     .collect();
                 assert_eq!(
                     errors.len(),
@@ -743,10 +769,96 @@ mod tests {
                     "precondition: the pinned up = {up} leaf reports one error; got \
                      {diagnostics:?}",
                 );
-                errors[0].code
+                errors.remove(0)
             }
             other => panic!("precondition: the pinned up = {up} leaf is infeasible; got {other:?}"),
         }
+    }
+
+    fn pinned_leaf_code(up: bool) -> Option<DiagnosticCode> {
+        pinned_leaf_error(&every_leaf_infeasible(), vec![real_auto("t")], up).code
+    }
+
+    /// Strict `a`, `b` with `a + b == 10` and `b * (if up then 0 else 1) ==
+    /// (if up then 0 else 5)`. At up = true the second constraint reads
+    /// `0 == 0`, so the residual has a line of solutions; at up = false it pins
+    /// b = 5 and with it a = 5.
+    fn underdetermined_then_determined(objective: Option<ObjectiveSet>) -> ResolutionProblem {
+        problem(
+            vec![
+                bool_auto("up"),
+                strict_real_auto("a"),
+                strict_real_auto("b"),
+            ],
+            vec![
+                eq(binop(BinOp::Add, real_ref("a"), real_ref("b")), real(10.0)),
+                eq(
+                    binop(BinOp::Mul, real_ref("b"), real_if("up", 0.0, 1.0)),
+                    real_if("up", 0.0, 5.0),
+                ),
+            ],
+            Vec::new(),
+            objective,
+        )
+    }
+
+    fn a_b() -> Vec<AutoParam> {
+        vec![strict_real_auto("a"), strict_real_auto("b")]
+    }
+
+    #[test]
+    fn a_leaf_rejected_for_a_non_unique_residual_leaves_the_pair_not_unique() {
+        let whole = underdetermined_then_determined(None);
+        assert_eq!(
+            pinned_leaf_error(&whole, a_b(), true).code,
+            Some(DiagnosticCode::ConstraintNonUnique),
+            "precondition: the up = true leaf's strict residual is demoted for having \
+             many solutions",
+        );
+        let determined = DimensionalSolver.solve(&pinned(&whole, a_b(), false));
+        assert!(
+            matches!(determined, SolveResult::Solved { unique: true, .. }),
+            "precondition: the up = false leaf's residual is determined; got {determined:?}",
+        );
+
+        let (values, unique) = solved(solve(&whole, &MixedSplit::new(a_b()), None));
+
+        assert_eq!(up_of(&values), Value::Bool(false));
+        assert!(
+            !unique,
+            "the up = true leaf was rejected because its residual has MANY solutions, not \
+             none, so up = true admits solutions too and the pair is not unique",
+        );
+    }
+
+    #[test]
+    fn a_ranked_winner_beside_a_non_unique_leaf_is_not_unique() {
+        let objective = || {
+            Some(ObjectiveSet::single(
+                ObjectiveSense::Minimize,
+                real_if("up", 0.0, 1.0),
+            ))
+        };
+        let whole = underdetermined_then_determined(objective());
+        let leaf = DimensionalSolver.solve_ranked(&pinned(&whole, a_b(), true));
+        assert!(
+            matches!(
+                &leaf,
+                RankedSolveResult::Infeasible { diagnostics }
+                    if diagnostics.iter().any(|d| d.code == Some(DiagnosticCode::ConstraintNonUnique))
+            ),
+            "precondition: the up = true leaf's ranked strict residual is demoted for having \
+             many solutions; got {leaf:?}",
+        );
+
+        let (candidates, _) = ranked(solve_ranked(&whole, &MixedSplit::new(a_b()), None));
+
+        assert_eq!(up_of(&candidates[0].values), Value::Bool(false));
+        assert!(
+            !candidates[0].unique,
+            "the up = true leaf, which would score better, was rejected for having many \
+             solutions, so the winner is not known to be the unique optimum",
+        );
     }
 
     #[test]
