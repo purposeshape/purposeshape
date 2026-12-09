@@ -1301,11 +1301,13 @@ fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// One past the parameter list of a `map_err(` head, whose `map_err` token
-/// starts at `at`, when its closure (`move` optional) discards its argument:
-/// the parameter is `_` or a `_`-led name such as `_e`, typed or not. `None`
-/// when the closure binds its argument.
-fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
+/// The parameter name and one past the parameter list of a `map_err(` head,
+/// whose `map_err` token starts at `at`, when it takes a one-parameter closure
+/// (`move` optional) whose parameter is an identifier, typed or not. `None`
+/// when the head takes no such closure. The one closure-head grammar rows
+/// (vii) and (xiv) share.
+fn closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
     let mut i = skip_ws(bytes, at + "map_err".len());
     if bytes.get(i) != Some(&b'(') {
         return None;
@@ -1318,20 +1320,30 @@ fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
         return None;
     }
     i = skip_ws(bytes, i + 1);
-    if bytes.get(i) != Some(&b'_') {
-        return None;
-    }
-    i += 1;
+    let start = i;
     while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
         i += 1;
     }
+    if i == start {
+        return None;
+    }
+    let name = &text[start..i];
     i = skip_ws(bytes, i);
     if bytes.get(i) == Some(&b':') {
         while bytes.get(i).is_some_and(|&b| b != b'|') {
             i += 1;
         }
     }
-    (bytes.get(i) == Some(&b'|')).then_some(i + 1)
+    (bytes.get(i) == Some(&b'|')).then_some((name, i + 1))
+}
+
+/// One past the parameter list of a `map_err(` head whose [`closure_param`]
+/// discards its argument: the parameter is `_` or a `_`-led name such as `_e`.
+/// `None` when the closure binds its argument.
+fn discarding_closure_body(text: &str, at: usize) -> Option<usize> {
+    closure_param(text, at)
+        .filter(|(name, _)| name.starts_with('_'))
+        .map(|(_, body)| body)
 }
 
 /// The segments of the `::`-separated path starting at `at`.
@@ -1377,7 +1389,7 @@ fn row_vii_scan(label: &str, src: &str) -> RowVii {
     let source_lines: Vec<&str> = src.lines().collect();
     let mut scan = RowVii::default();
     for at in ident_offsets(&text, "map_err") {
-        let Some(body) = discarding_closure_body(text.as_bytes(), at) else {
+        let Some(body) = discarding_closure_body(&text, at) else {
             continue;
         };
         scan.heads += 1;
@@ -1653,40 +1665,12 @@ struct RowXiv {
     heads: usize,
 }
 
-/// The bound name and one past the parameter list of a `map_err(` head, whose
-/// `map_err` token starts at `at`, when its closure (`move` optional) binds its
-/// argument to a name not led by `_`, typed or not. The mirror of
+/// The bound name and body offset of a `map_err(` head whose [`closure_param`]
+/// binds its argument to a name not led by `_`. The mirror of
 /// [`discarding_closure_body`]: `None` when the closure discards its argument
 /// or the head takes no closure.
 fn binding_closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
-    let bytes = text.as_bytes();
-    let mut i = skip_ws(bytes, at + "map_err".len());
-    if bytes.get(i) != Some(&b'(') {
-        return None;
-    }
-    i = skip_ws(bytes, i + 1);
-    if bytes[i..].starts_with(b"move") && !bytes.get(i + 4).is_some_and(|&b| is_ident_byte(b)) {
-        i = skip_ws(bytes, i + 4);
-    }
-    if bytes.get(i) != Some(&b'|') {
-        return None;
-    }
-    i = skip_ws(bytes, i + 1);
-    let start = i;
-    while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
-        i += 1;
-    }
-    if i == start || bytes[start] == b'_' {
-        return None;
-    }
-    let bound = &text[start..i];
-    i = skip_ws(bytes, i);
-    if bytes.get(i) == Some(&b':') {
-        while bytes.get(i).is_some_and(|&b| b != b'|') {
-            i += 1;
-        }
-    }
-    (bytes.get(i) == Some(&b'|')).then_some((bound, i + 1))
+    closure_param(text, at).filter(|(name, _)| !name.starts_with('_'))
 }
 
 /// One past the token sequence `tokens` read from `at`, whitespace allowed
