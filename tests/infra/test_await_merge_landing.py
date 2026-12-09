@@ -414,7 +414,7 @@ class McpSessionTests(unittest.TestCase):
 
     def test_a_reply_trickling_past_the_deadline_times_out_and_drops_the_session(self):
         stub = self._stub(sse=True, stalled_tools={"merge_status"})
-        session = self._session(stub.url, call_timeout_seconds=0.5)
+        session = self._session(stub.url)
         with self.assertRaises(TimeoutError):
             self._call(session)
         stub.stalled_tools = frozenset()
