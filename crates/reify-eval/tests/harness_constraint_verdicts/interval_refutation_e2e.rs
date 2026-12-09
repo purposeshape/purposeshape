@@ -4,14 +4,14 @@
 //!
 //! `tests/prd-gate/fixtures/ssc_refuted_pair.ri` pins `L == 10mm` and
 //! `L == 20mm` on one auto. It is evaluated through the production registry,
-//! as `underdetermined_support::eval_through_production_registry` wires it,
-//! but without that helper's no-errors assertion: the error IS the signal.
+//! as `harness_engine`'s `underdetermined_support::eval_through_production_registry`
+//! wires it, but without that helper's no-errors assertion: the error IS the signal.
 
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_test_support::{MockConstraintChecker, cnid, collect_errors, compile_source_with_stdlib};
 
-use super::underdetermined_support::workspace_root;
+use reify_test_support::workspace_root::workspace_root;
 
 #[test]
 fn ssc_refuted_pair_is_refuted_naming_the_second_constraint() {
