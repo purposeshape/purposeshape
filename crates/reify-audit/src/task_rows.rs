@@ -317,16 +317,28 @@ mod tests {
         }
     }
 
+    fn every_use() -> [DbUse; 3] {
+        [
+            DbUse::Read,
+            DbUse::NotRead,
+            DbUse::Failed {
+                cause: "q".to_string(),
+            },
+        ]
+    }
+
     /// The degradation rule's whole truth table: a row reading no statuses is
     /// never degraded; a missing census is `SourceUnavailable` carrying the
-    /// source's own cause whatever the detector reports; an open census the
-    /// detector did not read is `LanesNotRun`; an open census it read is clean.
+    /// source's own cause whatever the detector reports, so an unusable handle
+    /// outranks a query report; an open census the detector did not read is
+    /// `LanesNotRun`, one a query against failed is `QueryFailed` carrying the
+    /// query's cause, and one it read is clean.
     #[test]
     fn the_degradation_rule_names_why_a_row_is_not_status_backed() {
         for source in [open(), unavailable()] {
-            for used in [DbUse::Read, DbUse::NotRead] {
+            for used in every_use() {
                 assert_eq!(
-                    tasks_db_degraded(false, &source, used),
+                    tasks_db_degraded(false, &source, &used),
                     None,
                     "a row reading no statuses: {source:?}, {used:?}"
                 );
@@ -334,19 +346,66 @@ mod tests {
         }
 
         let source = unavailable();
-        for used in [DbUse::Read, DbUse::NotRead] {
+        for used in every_use() {
             assert_eq!(
-                tasks_db_degraded(true, &source, used),
+                tasks_db_degraded(true, &source, &used),
                 Some(Degradation::SourceUnavailable { cause: "c" }),
                 "a reading row with no census: {used:?}"
             );
         }
 
         let source = open();
-        assert_eq!(tasks_db_degraded(true, &source, DbUse::Read), None);
+        assert_eq!(tasks_db_degraded(true, &source, &DbUse::Read), None);
         assert_eq!(
-            tasks_db_degraded(true, &source, DbUse::NotRead),
+            tasks_db_degraded(true, &source, &DbUse::NotRead),
             Some(Degradation::LanesNotRun)
+        );
+        assert_eq!(
+            tasks_db_degraded(
+                true,
+                &source,
+                &DbUse::Failed {
+                    cause: "q".to_string()
+                }
+            ),
+            Some(Degradation::QueryFailed { cause: "q" })
+        );
+    }
+
+    /// runs.db rows are judged by the same rule over the runs.db handle.
+    #[test]
+    fn the_runs_db_rule_is_the_same_rule() {
+        let not_opened = RunsDb::not_opened();
+        for used in every_use() {
+            assert_eq!(
+                runs_db_degraded(true, &not_opened, &used),
+                Some(Degradation::SourceUnavailable {
+                    cause: not_opened.unavailable_cause().unwrap()
+                }),
+                "a reading row with no runs.db: {used:?}"
+            );
+            assert_eq!(runs_db_degraded(false, &not_opened, &used), None);
+        }
+
+        let open = RunsDb::from_connection(":memory:", seeded_in_memory());
+        assert_eq!(open.unavailable_cause(), None);
+        for used in every_use() {
+            assert_eq!(runs_db_degraded(false, &open, &used), None);
+        }
+        assert_eq!(runs_db_degraded(true, &open, &DbUse::Read), None);
+        assert_eq!(
+            runs_db_degraded(true, &open, &DbUse::NotRead),
+            Some(Degradation::LanesNotRun)
+        );
+        assert_eq!(
+            runs_db_degraded(
+                true,
+                &open,
+                &DbUse::Failed {
+                    cause: "q".to_string()
+                }
+            ),
+            Some(Degradation::QueryFailed { cause: "q" })
         );
     }
 
