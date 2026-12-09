@@ -211,7 +211,8 @@ enum Link {
         iterating: Option<Iterating>,
     },
     /// The element or application of the iterating site before it, or
-    /// `None` for a lambda application no site numbers.
+    /// `None` for a lambda application no site numbers, which only
+    /// [`Chain::enter_application`] enters.
     Index(Option<u64>),
 }
 
@@ -320,8 +321,10 @@ impl Chain {
             .push(Link::Site { number, iterating });
     }
 
-    pub(crate) fn enter_index(&self, index: Option<u64>) {
-        self.links.borrow_mut().push(Link::Index(index));
+    /// Enter the element `index` of the iteration of the site the walk is
+    /// directly inside, until the matching [`Self::leave_link`].
+    pub(crate) fn enter_element(&self, index: u64) {
+        self.links.borrow_mut().push(Link::Index(Some(index)));
     }
 
     pub(crate) fn leave_link(&self) {

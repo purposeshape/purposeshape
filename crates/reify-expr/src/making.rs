@@ -197,7 +197,7 @@ pub(crate) fn enter_iteration(site: &CompiledExpr, iterated: &[Value], ctx: &Eva
 /// Enter the element `index` of the iteration the walk is directly inside.
 pub(crate) fn enter_element(index: usize, ctx: &EvalContext) {
     if let Some(round) = round(ctx) {
-        round.chain.enter_index(Some(index as u64));
+        round.chain.enter_element(index as u64);
     }
 }
 
