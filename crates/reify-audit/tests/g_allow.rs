@@ -16,11 +16,10 @@
 //! deferred consumer or tracked task) is enforced by reviewer review; this test
 //! surfaces surface-level approvals to reviewers. See esc-3667-113 triage.
 //!
-//! Graceful skip: if `python3` or `git` are absent from PATH, the test prints
-//! a note to stderr and returns. Mirrors
-//! `crates/reify-kernel-gmsh/tests/rpath_smoke.rs`. The shared helper is
-//! `reify_test_support::run_orphan_audit`. That skip has exactly one
-//! exception, gated on `common::replay::replay_child_expects_envelope`.
+//! Graceful skip: the skip policy (and its failure under
+//! `REIFY_REQUIRE_ORPHAN_AUDIT`, which verify sets) is
+//! `reify_test_support::run_orphan_audit`'s. This file adds one exception of
+//! its own, gated on `common::replay::replay_child_expects_envelope`.
 //!
 //! # The hook-git-env trio
 //!
@@ -98,7 +97,7 @@ fn reify_audit_pub_fns_are_g_allow_marked() {
             "run_orphan_audit returned None inside a replay child stamped with \
              the envelope mark — stamped only by a parent that got an envelope \
              for this same scope, in this same environment, moments earlier. So \
-             a missing `python3`/`git`/script is not a plausible reading here: \
+             a missing `python3`/`git` is not a plausible reading here: \
              what changed between that run and this one is the ambient hook git \
              environment this child carries."
         );
@@ -527,8 +526,8 @@ struct AuditRun {
 /// Returns `None`, with an explanatory `stderr` note, exactly when
 /// `reify_test_support::run_orphan_audit` declines an envelope for `scope`.
 /// That one call IS the graceful-skip protocol — `python3`/`git` presence,
-/// script-on-disk, `repo_root`-is-a-git-work-tree, `EXCLUDE_CRATES` membership
-/// — and delegating inherits its LOUD half too, where a `git rev-parse` failing
+/// `repo_root`-is-a-git-work-tree, `EXCLUDE_CRATES` membership — and
+/// delegating inherits its LOUD half too, where a `git rev-parse` failing
 /// for a reason OTHER than "no repository here" panics rather than skips.
 /// Skipping rather than comparing is the only honest answer: every cause of
 /// that `None` empties BOTH halves, so a caller comparing them would fail
