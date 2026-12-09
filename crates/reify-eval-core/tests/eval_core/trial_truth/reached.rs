@@ -1,10 +1,10 @@
 //! What a walk reached, counted, so that a walk that passed because
-//! nothing it names was ever met shows. These are the counts a family on
-//! the cold route can reach, those the shape of the reference's trials
-//! shows for any family, and those of a solve; the counts of the other
-//! routes and of the shapes particular to other templates (a count or a
-//! guard the trial changes, a child declared under the trial, a section
-//! under the view) are not here.
+//! nothing it names was ever met shows. These are the counts the shape of
+//! the reference's trials shows for any family, those of what the core
+//! held when the opener was asked, and those of a solve; the counts of the
+//! shapes particular to other templates (a count or a guard the trial
+//! changes, a child declared under the trial, a section under the view)
+//! are not here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -19,6 +19,7 @@ use crate::sequences::reference::Trial;
 
 use super::openers::Decision;
 use super::oracle::Truth;
+use super::route::AskTold;
 use super::solve_judge::Judged;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +53,17 @@ pub enum Count {
     /// A run with each candidate twice that ran no more bodies than the
     /// run with each once.
     TwiceRanNoMoreBodiesThanOnce,
+    /// A log told by an ask made while an earlier ask on its snapshot was
+    /// live, so that the snapshot's answers were already there.
+    LogToldWithTheSnapshotsAnswersThere,
+    /// A log told on a snapshot an edit changed, with no body of the
+    /// opener run: found in the store, or inherited and confirmed.
+    LogToldOnAnEditWithNoRunOfTheOpener,
+    /// A log told on a snapshot an edit changed, by a run of the opener.
+    LogToldOnAnEditByARunOfTheOpener,
+    /// A path of the real design compared, in a probe family, with what a
+    /// fresh core answers on the same snapshot.
+    ComparedForNoTrace,
     Decided,
     DecidedNotAtTheFirst,
     DecidedNotAtTheLast,
@@ -67,7 +79,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 28] = [
+    pub const EVERY: [Count; 32] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -86,6 +98,10 @@ impl Count {
         Count::DependedOfAPlaceAnsweredEarlier,
         Count::DependedOfANodeDeclaredAlike,
         Count::TwiceRanNoMoreBodiesThanOnce,
+        Count::LogToldWithTheSnapshotsAnswersThere,
+        Count::LogToldOnAnEditWithNoRunOfTheOpener,
+        Count::LogToldOnAnEditByARunOfTheOpener,
+        Count::ComparedForNoTrace,
         Count::Decided,
         Count::DecidedNotAtTheFirst,
         Count::DecidedNotAtTheLast,
@@ -124,6 +140,16 @@ impl Count {
                 "depended, of a node declared like one an earlier read worked out"
             }
             Count::TwiceRanNoMoreBodiesThanOnce => "candidates twice ran no more bodies",
+            Count::LogToldWithTheSnapshotsAnswersThere => {
+                "logs told with the snapshot's answers already there"
+            }
+            Count::LogToldOnAnEditWithNoRunOfTheOpener => {
+                "logs told on an edited snapshot with no run of the opener"
+            }
+            Count::LogToldOnAnEditByARunOfTheOpener => {
+                "logs told on an edited snapshot by a run of the opener"
+            }
+            Count::ComparedForNoTrace => "real-design paths compared for no trace",
             Count::Decided => "solves decided",
             Count::DecidedNotAtTheFirst => "decided at a candidate not the first",
             Count::DecidedNotAtTheLast => "decided at a candidate not the last",
@@ -156,6 +182,19 @@ impl Reached {
     pub fn unreached(&self, required: &[Count]) -> Vec<Count> {
         let zero = required.iter().filter(|count| self.of(**count) == 0);
         zero.copied().collect()
+    }
+
+    /// Counts what the core held when `ask` told the opener's log.
+    pub fn held(&mut self, ask: &AskTold) {
+        self.add(
+            Count::LogToldWithTheSnapshotsAnswersThere,
+            u64::from(ask.after_a_live_ask_on_it),
+        );
+        if !ask.on.is_the_snapshot_itself() {
+            let ran = ask.opener_runs > 0;
+            self.add(Count::LogToldOnAnEditWithNoRunOfTheOpener, u64::from(!ran));
+            self.add(Count::LogToldOnAnEditByARunOfTheOpener, u64::from(ran));
+        }
     }
 
     /// Counts one solve of `candidates` candidates, as the solve judge

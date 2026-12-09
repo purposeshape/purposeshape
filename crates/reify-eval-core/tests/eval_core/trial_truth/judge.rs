@@ -3,15 +3,33 @@
 //! depended, so the surrounding state's; K3, did not depend only if no
 //! supposed place was read on the way; K4, the flag is not over-cautious.
 //! Beside them, that the log lines up with the reference's trials and that
-//! K1 compares what the family expects. A read failing several checks is
-//! reported under the first.
+//! K1 compares what the family expects; and, in a probe family, that the
+//! trials leave no trace in the real design. A read failing several checks
+//! is reported under the first.
 
 use crate::probe::{Log, Saw};
 use crate::sequences::reference::Trial;
 
-use super::mismatch::{Against, Check, Fault, ReadShown, Shown};
+use super::mismatch::{Against, Check, Fault, ReadShown, Shown, TracedShown};
 use super::oracle::Truth;
+use super::route::RealDesign;
 use super::template::K1Bound;
+
+/// The first path at which `real`, the host's answers with no view on the
+/// snapshot of `truth`, is not what a fresh core answers there.
+pub fn traced(real: &RealDesign, truth: &Truth) -> Option<Fault> {
+    let differs = real
+        .iter()
+        .find(|(place, host)| truth.surrounding[*place] != **host);
+    differs.map(|(place, host)| Fault {
+        check: Check::NoTrace,
+        shown: Shown::Traced(Box::new(TracedShown {
+            place: place.clone(),
+            host: host.clone(),
+            fresh: truth.surrounding[place].clone(),
+        })),
+    })
+}
 
 /// How many reads each trial of `truth` made.
 fn reads_per_trial(truth: &Truth) -> Vec<usize> {

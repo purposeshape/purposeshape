@@ -4,21 +4,19 @@
 //! accepted trial's design; K9, the real design is what the accepted trial
 //! saw. The meaning of a candidate is what a fresh core with no view
 //! answers on its trial's edited snapshot; the real design is what the
-//! host is told with no view, after the opener. K8 and K9 are judged where
-//! K6 passed, since only there is the accepted trial's edited snapshot
-//! that of the decided candidate's meaning.
-
-use reify_eval_core::Answer;
+//! host is told with no view on the snapshot the solve answered on. K7 to
+//! K9 are judged where the route asked the real design there; K8 and K9
+//! where K6 passed, since only there is the accepted trial's edited
+//! snapshot that of the decided candidate's meaning.
 
 use crate::probe::{Log, Sight};
 use crate::sequences::design::ModelPath;
-use crate::sequences::edited_trials::sight;
 use crate::sequences::reference::Trial;
 
 use super::mismatch::{Check, Fault, Shown, SolveShown};
 use super::openers::{Decision, holds};
 use super::oracle::{Edited, Truth};
-use super::route::Told;
+use super::route::RealDesign;
 
 /// One solve as the judge sees it.
 pub struct Solve<'a> {
@@ -63,21 +61,22 @@ fn speaks_for_the_deciding_reads(trial: &Trial, edited: &Edited, deciding: &[Mod
     made.all(|(read, _)| edited.compared.iter().any(|kept| kept.constraint == read))
 }
 
-/// What the host was told at `path`, as a read of an i64 sees it.
+/// What the host was told at `path` with no view.
 ///
 /// # Panics
 ///
-/// Where the host was not told at `path`: the route of a solve family asks
-/// every read after the opener.
-fn host_at(told: &Told, path: &ModelPath) -> Sight {
-    let heard = told.first(path);
-    let heard = heard.unwrap_or_else(|| panic!("the host asked for {path:?} after the opener"));
-    sight(Answer::Final(heard.clone()))
+/// Where the real design holds no answer at `path`: it holds one at every
+/// read path of the family, and a solve's deciding reads are among them.
+fn host_at(real: &RealDesign, path: &ModelPath) -> Sight {
+    let heard = real.get(path);
+    let heard = heard.unwrap_or_else(|| panic!("the host asked for {path:?} with no view"));
+    heard.clone()
 }
 
 /// Every fault of `solve` against `truth`, the host having been told
-/// `told`.
-pub fn judge(solve: &Solve, truth: &Truth, told: &Told) -> Judged {
+/// `real` with no view on the snapshot the solve answered on, where it
+/// asked.
+pub fn judge(solve: &Solve, truth: &Truth, real: Option<&RealDesign>) -> Judged {
     let trials = truth.trials();
     let decided = solve.decision.candidate();
     let held: Vec<bool> = (0..trials.len())
@@ -106,11 +105,11 @@ pub fn judge(solve: &Solve, truth: &Truth, told: &Told) -> Judged {
         held: held.clone(),
     });
     push(&mut judged, Check::K6, wrong_decision);
-    let Some(accepted) = decided else {
+    let (Some(accepted), Some(real)) = (decided, real) else {
         return judged;
     };
     let unheld_in_the_real_design = solve.deciding.iter().find_map(|place| {
-        let sight = host_at(told, place);
+        let sight = host_at(real, place);
         (!holds(&sight)).then(|| SolveShown::Unheld {
             place: place.clone(),
             sight,
@@ -118,7 +117,7 @@ pub fn judge(solve: &Solve, truth: &Truth, told: &Told) -> Judged {
     });
     push(&mut judged, Check::K7, unheld_in_the_real_design);
     if k6_judged && meant == decided {
-        the_accepted_trial(solve, truth, told, accepted, &mut judged);
+        the_accepted_trial(solve, truth, real, accepted, &mut judged);
     }
     judged
 }
@@ -142,7 +141,7 @@ fn rejected_not_by_the_first(
 fn the_accepted_trial(
     solve: &Solve,
     truth: &Truth,
-    told: &Told,
+    real: &RealDesign,
     accepted: usize,
     judged: &mut Judged,
 ) {
@@ -154,7 +153,7 @@ fn the_accepted_trial(
     places.dedup();
     judged.by_k8 += places.len() as u64;
     let real_design = places.into_iter().find_map(|place| {
-        let host = host_at(told, place);
+        let host = host_at(real, place);
         let meant = &edited.sights[place];
         (host != *meant).then(|| SolveShown::RealDesign {
             place: place.clone(),
@@ -173,7 +172,7 @@ fn the_accepted_trial(
         .collect();
     judged.by_k9 += reads.len() as u64;
     let seen_otherwise = reads.into_iter().find_map(|(read, saw, place)| {
-        let host = host_at(told, place);
+        let host = host_at(real, place);
         (saw.sight != host).then(|| SolveShown::Accepted {
             trial: accepted,
             read,

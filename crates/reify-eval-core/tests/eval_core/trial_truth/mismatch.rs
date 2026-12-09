@@ -28,6 +28,8 @@ pub enum Check {
     K7,
     K8,
     K9,
+    /// In a probe family, the trials leave no trace in the real design.
+    NoTrace,
 }
 
 impl fmt::Display for Check {
@@ -86,6 +88,11 @@ impl fmt::Display for Check {
                  each read of the accepted trial gave the host's answer at its path, asked \
                  with no view"
             }
+            Check::NoTrace => {
+                "the trials leave no trace in the real design: in a probe family, the host's \
+                 answer at each read path, asked with no view on the snapshot the probe \
+                 answered on, is what a fresh core answers there on that snapshot"
+            }
         })
     }
 }
@@ -132,7 +139,7 @@ pub fn grade(check: Check, kind: KindOfFamily) -> Grade {
         (Check::Always, _) => Grade::Defect,
         (Check::K1Bound, _) => Grade::TheChecks,
         (Check::K3 | Check::K4, _) => Grade::Question,
-        (Check::K6 | Check::K7 | Check::K8 | Check::K9, _) => Grade::Defect,
+        (Check::K6 | Check::K7 | Check::K8 | Check::K9 | Check::NoTrace, _) => Grade::Defect,
         (Check::LinesUp | Check::K1 | Check::K2, KindOfFamily::Probe) => Grade::NotItsOwnRule,
         (Check::LinesUp | Check::K1 | Check::K2, KindOfFamily::Solve) => Grade::Defect,
     }
@@ -310,6 +317,16 @@ pub enum Shown {
     },
     Read(Box<ReadShown>),
     Solve(Box<SolveShown>),
+    Traced(Box<TracedShown>),
+}
+
+/// The host's answer at `place` with no view, and what a fresh core
+/// answers there on the same snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TracedShown {
+    pub place: ModelPath,
+    pub host: Sight,
+    pub fresh: Sight,
 }
 
 impl fmt::Display for Shown {
@@ -331,6 +348,15 @@ impl fmt::Display for Shown {
             ),
             Shown::Read(read) => write!(f, "{read}"),
             Shown::Solve(solve) => write!(f, "{solve}"),
+            Shown::Traced(traced) => {
+                let TracedShown { place, host, fresh } = &**traced;
+                write!(
+                    f,
+                    "the host's answer at {}, with no view, is {host:?}; a fresh core answers \
+                 {fresh:?} there on the same snapshot",
+                    shown(place)
+                )
+            }
         }
     }
 }

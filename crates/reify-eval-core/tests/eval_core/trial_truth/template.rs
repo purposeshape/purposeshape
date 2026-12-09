@@ -98,6 +98,9 @@ pub enum Fillings {
     TheFirst(usize),
 }
 
+/// The input the cell i reads.
+const I_INPUT: &str = "i0";
+
 /// A place a view may suppose: a member of r named `name` that answers a
 /// value of `of_type`, which in the snapshot is a plain cell over the
 /// input "`name`0" holding `held`, and the outcomes a trial may suppose
@@ -182,6 +185,24 @@ pub struct Family {
     /// The filling that is the same as the one given up to swapping the
     /// family's slots.
     pub swapped: Box<dyn Fn(&Filling) -> Filling>,
+    /// Whether a filling is among the family's smallest, which the lines
+    /// that vary what the core holds when the opener is asked (a route, or
+    /// views held together) play: what they vary is not the shape of the
+    /// design.
+    pub smallest: Box<dyn Fn(&Filling) -> bool>,
+}
+
+/// An int input of a family's design, which a route across an edit edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IntInput {
+    /// "i0", which the cell i, read by every family, reads.
+    I,
+    /// The input of the slot at this index, which its plain cell reads.
+    Slot(usize),
+    /// The input of the first slot on trial: no read of a trial reaches
+    /// it, since every read through the view sees the slot supposed, and
+    /// in a solve family no node reads it.
+    OfTheFirstOnTrial,
 }
 
 /// What a template is walked as: which opener the design declares over the
@@ -226,13 +247,13 @@ impl KindOfFamily {
         }
     }
 
-    /// The paths the host asks after the opener on the cold route, which
-    /// K7 to K9 judge in the real design: in a solve family every read of
-    /// the family, in a probe family none.
-    pub fn asked_after_the_opener(self, reads: &[ModelPath]) -> Vec<ModelPath> {
+    /// Whether the cold route asks every read of the family after the
+    /// opener: in a solve family, where K7 to K9 judge them in the real
+    /// design.
+    pub fn cold_asks_q(self) -> bool {
         match self {
-            KindOfFamily::Probe => Vec::new(),
-            KindOfFamily::Solve => reads.to_vec(),
+            KindOfFamily::Probe => false,
+            KindOfFamily::Solve => true,
         }
     }
 
@@ -338,6 +359,21 @@ impl Family {
         on_trial.iter().map(|at| self.slots[*at].place()).collect()
     }
 
+    /// Every int input of the family's designs: "i0" and each slot's.
+    pub fn int_inputs(&self) -> Vec<IntInput> {
+        let slots = (0..self.slots.len()).map(IntInput::Slot);
+        [IntInput::I].into_iter().chain(slots).collect()
+    }
+
+    /// The name of `input` in a design with the slots `on_trial` on trial.
+    pub fn int_input(&self, input: IntInput, on_trial: &OnTrial) -> String {
+        match input {
+            IntInput::I => I_INPUT.to_owned(),
+            IntInput::Slot(at) => self.slots[at].input(),
+            IntInput::OfTheFirstOnTrial => self.slots[on_trial[0]].input(),
+        }
+    }
+
     /// The fillings a walk plays.
     pub fn fillings(&self, which: Fillings) -> Vec<Filling> {
         let every = self.template.fillings();
@@ -364,8 +400,8 @@ impl Family {
         });
         let i = Member {
             name: "i",
-            decl: cell([input("i0")]),
-            words: format!("a cell over the input \"i0\" = {}", self.i_holds),
+            decl: cell([input(I_INPUT)]),
+            words: format!("a cell over the input \"{I_INPUT}\" = {}", self.i_holds),
         };
         let own = (self.template.members)(designed.filling);
         let opener = kind.opener_member(&self.unknowns(on_trial), designed);
@@ -391,7 +427,7 @@ impl Family {
             designed.reads.len() as u64,
         );
         let others = slots
-            .chain([(named("i0"), int(self.i_holds))])
+            .chain([(named(I_INPUT), int(self.i_holds))])
             .chain([(named("problem"), problem)]);
         r(held, others)
     }

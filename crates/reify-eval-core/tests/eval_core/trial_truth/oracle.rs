@@ -8,9 +8,10 @@
 //! compares.
 //!
 //! What an oracle core answers on an edited snapshot depends only on the
-//! filling, the slots on trial and the substitution, never on the problem,
-//! the order of reads or the route; what it answers on the snapshot itself
-//! depends on the filling, and where a place reads the opener on the
+//! filling, the snapshot a route has edited it to, the slots on trial and
+//! the substitution, never on the problem, the order of reads or the rest
+//! of the route; what it answers on the snapshot itself depends on the
+//! filling and the route's edit, and where a place reads the opener on the
 //! opener's decision as well (`Surrounding`). So `Oracles`, one per filling
 //! and opener, asks each once and shares it.
 
@@ -29,6 +30,7 @@ use crate::sequences::single_view_reads::{Read, compared};
 use crate::sequences::under_r::probed;
 
 use super::problem::Candidate;
+use super::route::OnSnapshot;
 
 /// What an oracle core answered at each of a family's reads.
 pub type Sights = BTreeMap<ModelPath, Sight>;
@@ -55,8 +57,8 @@ pub enum Surrounding {
 pub struct Oracles {
     oracle_core: fn() -> Core,
     reads: Vec<ModelPath>,
-    surrounding: BTreeMap<Surrounding, Rc<Sights>>,
-    edited: BTreeMap<Substitution, Rc<Sights>>,
+    surrounding: BTreeMap<(OnSnapshot, Surrounding), Rc<Sights>>,
+    edited: BTreeMap<(OnSnapshot, Substitution), Rc<Sights>>,
     runs: u64,
 }
 
@@ -87,14 +89,16 @@ impl Truth {
     }
 }
 
-/// One case as the oracles see it.
+/// One answer of the opener in a case, as the oracles see it.
 pub struct Asked<'a> {
-    /// The snapshot S the core under test answers.
+    /// The snapshot S of the case.
     pub design: &'a Inputs,
     /// The design the reference interprets for the trials: S, or S with
     /// its opener declared a probe, whose trials read every constraint of
     /// every candidate.
     pub interpreted: &'a Inputs,
+    /// The snapshot of S the opener answered on.
+    pub on: &'a OnSnapshot,
     pub opener: &'a ModelPath,
     /// The places the opener supposes, in order.
     pub unknowns: &'a [ModelPath],
@@ -128,13 +132,15 @@ impl Oracles {
     ///
     /// Where the reference ran more trials than there are candidates.
     pub fn truth(&mut self, asked: Asked) -> Truth {
-        let reference = probed(asked.interpreted, asked.opener);
+        let design = asked.on.of(asked.design);
+        let reference = probed(&asked.on.of(asked.interpreted), asked.opener);
         let trials = reference.trials(asked.opener);
         assert!(
             trials.len() <= asked.candidates.len(),
             "the reference ran a trial for each candidate at most"
         );
-        let surrounding = self.surrounding(asked.design, asked.surrounding);
+        let on = asked.on;
+        let surrounding = self.surrounding(&design, (on.clone(), asked.surrounding));
         let mut edited = Vec::new();
         let mut trace_depended = Vec::new();
         for (trial, candidate) in trials.iter().zip(asked.candidates) {
@@ -144,7 +150,8 @@ impl Oracles {
                 .cloned()
                 .zip(candidate.iter().copied());
             let substitution = substitution.collect();
-            edited.push(self.edited(asked.design, asked.opener, trial, substitution));
+            let key = (on.clone(), substitution);
+            edited.push(self.edited(&design, asked.opener, trial, key));
             trace_depended.push(depended(trial.reference(), &trial.own_seeds()));
         }
         Truth {
@@ -156,7 +163,7 @@ impl Oracles {
         }
     }
 
-    fn surrounding(&mut self, design: &Inputs, key: Surrounding) -> Rc<Sights> {
+    fn surrounding(&mut self, design: &Inputs, key: (OnSnapshot, Surrounding)) -> Rc<Sights> {
         if let Some(sights) = self.surrounding.get(&key) {
             return Rc::clone(sights);
         }
@@ -170,15 +177,15 @@ impl Oracles {
         design: &Inputs,
         opener: &ModelPath,
         trial: &Trial,
-        substitution: Substitution,
+        key: (OnSnapshot, Substitution),
     ) -> Option<Edited> {
         let edit = EditedSnapshot::of(design, trial)?;
         let compared = compared(trial, opener, &edit).reads;
-        let sights = match self.edited.get(&substitution) {
+        let sights = match self.edited.get(&key) {
             Some(sights) => Rc::clone(sights),
             None => {
                 let sights = Rc::new(self.fresh(edit.inputs().to_vec()));
-                self.edited.insert(substitution, Rc::clone(&sights));
+                self.edited.insert(key, Rc::clone(&sights));
                 sights
             }
         };

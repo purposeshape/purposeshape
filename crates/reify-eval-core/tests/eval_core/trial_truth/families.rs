@@ -109,6 +109,8 @@ fn cell_over(name: &'static str, terms: &[Term], other: &'static str) -> Member 
 /// fillings the same up to the swap, one: a filling is the same as
 /// another up to the swap where it is that filling with a and b exchanged
 /// in the terms of x and of y, a pair of a, b and i taken in either order.
+/// Its smallest fillings, which the routes and views held together play,
+/// are those whose two cells have one term each.
 pub fn cells_over_the_unknowns() -> Family {
     let lists = term_lists();
     let gate: Vec<usize> = lists
@@ -121,6 +123,10 @@ pub fn cells_over_the_unknowns() -> Family {
         in_the_gate_as: gate.clone(),
     };
     let holes = vec![hole("Tx", "y"), hole("Ty", "x")];
+    let one_term_each = {
+        let lists = lists.clone();
+        move |filling: &Filling| filling.0.iter().all(|choice| lists[*choice].len() == 1)
+    };
     let swapping = lists.clone();
     let swapped = move |filling: &Filling| {
         let swap = |choice: usize| {
@@ -170,6 +176,7 @@ pub fn cells_over_the_unknowns() -> Family {
             left_out: 0,
         }),
         swapped: Box::new(swapped),
+        smallest: Box::new(one_term_each),
     }
 }
 
@@ -221,5 +228,18 @@ mod tests {
         assert!(!described.contains(&"Tx = [i, a], Ty = [x]".to_owned()));
         assert!(described.contains(&"Tx = [y, a], Ty = [b, x]".to_owned()));
         assert_eq!(family.fillings(Fillings::Every).len(), 16 * 16);
+    }
+
+    /// Of 16 fillings whose cells have one term each, 4 are their own
+    /// swap (x and y each over i or the other cell) and 12 are 6 pairs.
+    #[test]
+    fn the_smallest_fillings_in_the_gate_are_ten_of_sixteen_whose_cells_have_one_term_each() {
+        let family = cells_over_the_unknowns();
+        let smallest = |fillings: Vec<_>| {
+            let smallest = fillings.iter().filter(|filling| (family.smallest)(filling));
+            smallest.count()
+        };
+        assert_eq!(smallest(family.fillings(Fillings::Every)), 16);
+        assert_eq!(smallest(family.fillings(Fillings::TheGates)), 10);
     }
 }

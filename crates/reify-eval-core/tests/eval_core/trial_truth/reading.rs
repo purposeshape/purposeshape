@@ -1,8 +1,15 @@
-//! The order an opener makes its reads in, which is the order of its
-//! constraint bindings and so a change of the design. It varies apart
-//! from which opener reads them (`openers`).
+//! How an opener makes its reads, in two ways that vary apart from each
+//! other and from which opener reads (`openers`): the order of its
+//! constraint bindings, which is a change of the design; and how its kind
+//! walks them through its views, which is not.
 
+use std::future::Future;
+
+use reify_eval_core::{Cx, Ref, View};
+
+use crate::probe::{Log, logged_trials, saw};
 use crate::sequences::design::ModelPath;
+use crate::toy::{self, Problem};
 
 use super::template::shown;
 
@@ -46,6 +53,80 @@ impl Reading {
             .collect();
         format!("{order}: {}", reads.join(", "))
     }
+}
+
+/// How an opener's kind walks its reads through its views. Either way it
+/// logs, per candidate in order and per constraint in order, what each
+/// read gave, so that each view's reads are judged as the trial of its
+/// candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Views {
+    /// The probe's walk (`OneViewAtATime`).
+    OneAtATime,
+    /// `ViewsHeldTogether`.
+    HeldTogether,
+}
+
+impl Views {
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Views::OneAtATime => {
+                "one view at a time: each candidate's view opened, every constraint read \
+                 through it, and closed before the next opens"
+            }
+            Views::HeldTogether => {
+                "views held together: every candidate's view opened first, then the first \
+                 constraint read through each view in turn, then the second through each"
+            }
+        }
+    }
+}
+
+/// A walk of reads an opener's kind makes, as a type its kind takes.
+pub trait WalkOfReads: 'static {
+    /// Every constraint "c0", "c1", … up to `problem`'s number, read
+    /// through the view of each of its candidates, which supposes the
+    /// unknowns "u0", "u1", … to be the candidate's parts; logged per
+    /// candidate, per constraint.
+    fn logged(cx: &Cx, problem: &Problem) -> impl Future<Output = Log> + Send;
+}
+
+/// The probe's walk: each view closed before the next opens.
+pub struct OneViewAtATime;
+
+impl WalkOfReads for OneViewAtATime {
+    async fn logged(cx: &Cx, problem: &Problem) -> Log {
+        logged_trials(cx, problem).await
+    }
+}
+
+/// Every candidate's view opened first; then the first constraint read
+/// through each view in turn, then the second through each.
+pub struct ViewsHeldTogether;
+
+impl WalkOfReads for ViewsHeldTogether {
+    async fn logged(cx: &Cx, problem: &Problem) -> Log {
+        let views: Vec<View> = problem
+            .candidates
+            .iter()
+            .map(|candidate| cx.suppose(toy::supposing(candidate)))
+            .collect();
+        read_through_each(&views, problem.constraints).await
+    }
+}
+
+/// The constraints "c0", "c1", … up to `constraints`, the first read
+/// through each of `views` in turn, then the second through each; logged
+/// per view, per constraint.
+pub async fn read_through_each(views: &[View<'_>], constraints: u64) -> Log {
+    let mut log = vec![Vec::new(); views.len()];
+    for index in 0..constraints {
+        let constraint = Ref::binding(format!("c{index}"));
+        for (row, view) in log.iter_mut().zip(views) {
+            row.push(saw(view, &constraint).await);
+        }
+    }
+    Log(log)
 }
 
 mod tests {

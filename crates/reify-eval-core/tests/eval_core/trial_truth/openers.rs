@@ -6,14 +6,15 @@
 //! whatever each gives, logs every read as the probe does, and decides as
 //! the toy solve decides, by its deciding constraints alone. Its parts take
 //! their part of its decision, so its views keep the requirement that a
-//! view supposes only places that read its opener.
+//! view supposes only places that read its opener. Both the reading solve
+//! and the probe-shaped opener under the probe's id take the walk of reads
+//! as a type (`reading::WalkOfReads`).
 
-use std::any::type_name;
 use std::marker::PhantomData;
 
 use reify_eval_core::{
     Answer, Builder, Core, Cx, Erased, Failure, Hash128, Kind, KindId, Outcome, Produced, Ref,
-    Store, View, Viewed,
+    Store,
 };
 
 use crate::constant::with_constants;
@@ -26,6 +27,7 @@ use crate::toy::{self, Problem, Register, SolvedPart};
 
 use super::oracle::Surrounding;
 use super::problem::Candidate;
+use super::reading::{OneViewAtATime, Views, ViewsHeldTogether, WalkOfReads};
 use super::template::OpenerDeclared;
 
 /// What a solve decided.
@@ -84,12 +86,13 @@ impl Rule for FirstThatHolds {
 
 /// Reads the problem at "problem" and the int at "deciding": absent or a
 /// failure of either is its answer. Then reads every constraint of every
-/// candidate through that candidate's view (`logged_trials`), and decides
-/// by `R` from the constraints whose index has its bit set in "deciding".
-/// Its value is its decision and its log; it is not hashed by value.
-pub struct ReadingSolve<R>(PhantomData<fn() -> R>);
+/// candidate through that candidate's view, walked as `W` walks them, and
+/// decides by `R` from the constraints whose index has its bit set in
+/// "deciding". Its value is its decision and its log; it is not hashed by
+/// value.
+pub struct ReadingSolve<R, W>(PhantomData<fn() -> (R, W)>);
 
-impl<R: Rule> Kind for ReadingSolve<R> {
+impl<R: Rule, W: WalkOfReads> Kind for ReadingSolve<R, W> {
     type Out = Decided;
     const ID: KindId = toy::Solve::ID;
     const VERSION: u32 = toy::Solve::VERSION;
@@ -105,7 +108,7 @@ impl<R: Rule> Kind for ReadingSolve<R> {
             Outcome::Absent => return Produced::Outcome(Outcome::Absent),
             Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
         };
-        let log = logged_trials(cx, &problem).await;
+        let log = W::logged(cx, &problem).await;
         let held: Vec<bool> = log.0.iter().map(|row| held(row, deciding)).collect();
         let decision = match R::decided(&held) {
             Some(candidate) => Decision::At {
@@ -131,46 +134,6 @@ fn held(row: &[Saw], deciding: i64) -> bool {
     reads
         .filter(|(read, _)| decides(*read))
         .all(|(_, saw)| holds(&saw.sight))
-}
-
-/// Every constraint "c0", "c1", … up to `problem`'s number, read as i64
-/// through the view of each candidate in turn, whatever each gives; a
-/// constraint whose value is a probe's log is read again as that log. The
-/// walk of reads a solve-shaped opener of the check makes, logged as the
-/// probe logs it.
-pub async fn logged_trials(cx: &Cx, problem: &Problem) -> Log {
-    let mut log = Vec::new();
-    for candidate in &problem.candidates {
-        let view = cx.suppose(toy::supposing(candidate));
-        let mut trial = Vec::new();
-        for index in 0..problem.constraints {
-            trial.push(saw(&view, &Ref::binding(format!("c{index}"))).await);
-        }
-        log.push(trial);
-    }
-    Log(log)
-}
-
-/// What reading `constraint` through `view` gave: an i64, or, where the
-/// value found is a log, that log.
-async fn saw(view: &View<'_>, constraint: &Ref) -> Saw {
-    let Viewed { outcome, depended } = view.read::<i64>(constraint).await;
-    match outcome {
-        Outcome::Failure(Failure::WrongType { found, .. }) if found == type_name::<Log>() => {
-            let Viewed { outcome, depended } = view.read::<Log>(constraint).await;
-            Saw::of(sight_of(outcome, |log| Sight::Log(log.clone())), depended)
-        }
-        outcome => Saw::of(sight_of(outcome, |value| Sight::Int(*value)), depended),
-    }
-}
-
-/// `outcome` as a sight, its value as `value` renders it.
-fn sight_of<T>(outcome: Outcome<T>, value: impl FnOnce(&T) -> Sight) -> Sight {
-    match outcome {
-        Outcome::Value(found) => value(&*found),
-        Outcome::Absent => Sight::Absent,
-        Outcome::Failure(failure) => Sight::Failed(failure),
-    }
 }
 
 /// Reads the reading solve's value at "solve": absent is its answer, and a
@@ -201,19 +164,7 @@ impl<T: SolvedPart> Kind for ReadingSolved<T> {
             Outcome::Absent => return Produced::Outcome(Outcome::Absent),
             Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
         };
-        let part = usize::try_from(index).ok().and_then(|at| parts.get(at));
-        Produced::Outcome(match part {
-            None => Outcome::Absent,
-            Some(part) => T::of(*part).map_or_else(
-                || {
-                    Outcome::Failure(Failure::WrongType {
-                        expected: type_name::<T>(),
-                        found: part.value_type_name(),
-                    })
-                },
-                Outcome::of,
-            ),
-        })
+        Produced::Outcome(toy::part_as(&parts, index))
     }
 
     fn content(out: &T) -> Option<Hash128> {
@@ -223,6 +174,27 @@ impl<T: SolvedPart> Kind for ReadingSolved<T> {
 
 fn blocked_by<T>(solve: Ref) -> Produced<T> {
     Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: solve }))
+}
+
+/// The probe, but for the walk of its reads, which is `W`'s: reads the
+/// problem at "problem", whose absent or failure is its answer, and logs
+/// every read of every candidate as `W` walks them.
+pub struct ProbeWalking<W>(PhantomData<fn() -> W>);
+
+impl<W: WalkOfReads> Kind for ProbeWalking<W> {
+    type Out = Log;
+    const ID: KindId = Probe::ID;
+    const VERSION: u32 = Probe::VERSION;
+
+    async fn run(cx: &Cx) -> Produced<Log> {
+        match cx.read::<Problem>(&Ref::binding("problem")).await {
+            Outcome::Value(problem) => {
+                Produced::Outcome(Outcome::of(W::logged(cx, &problem).await))
+            }
+            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+        }
+    }
 }
 
 /// How the reading solve and its two parts are registered in a core of a
@@ -235,11 +207,18 @@ pub struct ReadingKinds {
 }
 
 impl ReadingKinds {
-    pub const HONEST: ReadingKinds = ReadingKinds {
-        solve: Builder::kind::<ReadingSolve<FirstThatHolds>>,
-        int_part: Builder::kind::<ReadingSolved<i64>>,
-        flag_part: Builder::kind::<ReadingSolved<bool>>,
-    };
+    /// Every kind honest, the solve walking its reads as `views` says.
+    pub fn honest(views: Views) -> ReadingKinds {
+        let solve: Register = match views {
+            Views::OneAtATime => Builder::kind::<ReadingSolve<FirstThatHolds, OneViewAtATime>>,
+            Views::HeldTogether => Builder::kind::<ReadingSolve<FirstThatHolds, ViewsHeldTogether>>,
+        };
+        ReadingKinds {
+            solve,
+            int_part: Builder::kind::<ReadingSolved<i64>>,
+            flag_part: Builder::kind::<ReadingSolved<bool>>,
+        }
+    }
 
     /// Every toy kind but the toy solve and its parts, these kinds in
     /// their places, and the probe.
@@ -269,7 +248,7 @@ impl ReadingKinds {
 /// probe and the constant kinds, on an ungated toy kernel and an empty
 /// store.
 fn reading_oracle_core() -> Core {
-    let builder = with_constants(ReadingKinds::HONEST.builder());
+    let builder = with_constants(ReadingKinds::honest(Views::OneAtATime).builder());
     toy::ungated(builder, &toy::Watch::default())
 }
 
@@ -294,12 +273,35 @@ pub enum Opener {
 }
 
 impl Opener {
-    /// The core under test: every honest kind, in the debug mode, on an
-    /// ungated toy kernel and an empty store.
-    pub fn core(self) -> Core {
+    /// The core under test: every honest kind, the opener walking its
+    /// reads as `views` says, in the debug mode, on an ungated toy kernel
+    /// and an empty store.
+    ///
+    /// # Panics
+    ///
+    /// For the toy solve with views held together: its kind holds one view
+    /// at a time.
+    pub fn core(self, views: Views) -> Core {
+        match (self, views) {
+            (Opener::Probe | Opener::ToySolve, Views::OneAtATime) => {
+                core_with_probe::<Probe>(Store::default())
+            }
+            (Opener::Probe, Views::HeldTogether) => {
+                core_with_probe::<ProbeWalking<ViewsHeldTogether>>(Store::default())
+            }
+            (Opener::ReadingSolve, views) => ReadingKinds::honest(views).core(),
+            (Opener::ToySolve, Views::HeldTogether) => {
+                panic!("the toy solve holds one view at a time")
+            }
+        }
+    }
+
+    /// The id the opener's kind is registered under, whose body runs the
+    /// routes count.
+    pub fn kind(self) -> KindId {
         match self {
-            Opener::Probe | Opener::ToySolve => core_with_probe::<Probe>(Store::default()),
-            Opener::ReadingSolve => ReadingKinds::HONEST.core(),
+            Opener::Probe => Probe::ID,
+            Opener::ReadingSolve | Opener::ToySolve => toy::Solve::ID,
         }
     }
 

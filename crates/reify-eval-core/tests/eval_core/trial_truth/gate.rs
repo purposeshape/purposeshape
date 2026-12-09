@@ -4,23 +4,26 @@
 //! in the core under test. The wider walk (`trial_truth_wider`) walks the
 //! same families further.
 
-use reify_eval_core::{Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced};
+use reify_eval_core::{Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced, Store, View};
 
 use super::families::cells_over_the_unknowns;
 use super::mismatch::{Check, Grade};
-use super::openers::{Opener, ReadingKinds, ReadingSolve, ReadingSolved, Rule};
+use super::openers::{Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule};
 use super::problem::{Problems, SetsOnTrial};
 use super::reached::Count;
-use super::reading::Reading;
-use super::template::{Family, Fillings, KindOfFamily};
-use super::walk::{Deciding, Extent, Line, Play, walk};
+use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_each};
+use super::route::Route;
+use super::template::{Family, Fillings, IntInput, KindOfFamily};
+use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
 use crate::probe::{Log, Probe, Saw};
-use crate::toy::{self, Contented, SolvedPart};
+use crate::sequences::session::core_with_probe;
+use crate::toy::{self, Contented, Problem, SolvedPart};
 
 /// Each set of slots on trial, each candidate alone, read in order, cold.
 fn each_candidate_alone(opener: Opener, deciding: Deciding) -> Line {
     Line {
         opener,
+        fillings: OfTheFillings::Every,
         sets: SetsOnTrial::Singles,
         deciding,
         plays: Play::cold(&[Problems::Alone], &[Reading::InOrder]),
@@ -37,6 +40,7 @@ fn the_whole_domain(opener: Opener, deciding: Deciding) -> Line {
     );
     Line {
         opener,
+        fillings: OfTheFillings::Every,
         sets: SetsOnTrial::SinglesAndPairs,
         deciding,
         plays: in_order.into_iter().chain(others).collect(),
@@ -47,45 +51,117 @@ fn the_whole_domain(opener: Opener, deciding: Deciding) -> Line {
 fn the_problem_in_order(opener: Opener, deciding: Deciding) -> Line {
     Line {
         opener,
+        fillings: OfTheFillings::Every,
         sets: SetsOnTrial::SinglesAndPairs,
         deciding,
         plays: Play::cold(&[Problems::InOrder], &[Reading::InOrder]),
     }
 }
 
+/// The routes on which Q, every read of the family, is asked beside the
+/// opener: after it, before it, and with it.
+const AROUND_Q: [Route; 3] = [Route::AfterTheRest, Route::BeforeTheRest, Route::Together];
+
+/// The gate's routes other than cold: those around Q; across an edit of
+/// "i0" one up and one down, and of an input no read reaches one up, each
+/// with requests live and ended.
+fn the_gates_routes() -> Vec<Route> {
+    let i = Route::across_edits(&[IntInput::I], &[1, -1]);
+    let unreached = Route::across_edits(&[IntInput::OfTheFirstOnTrial], &[1]);
+    [AROUND_Q.to_vec(), i, unreached].concat()
+}
+
+/// Over the family's smallest fillings, every set of slots on trial, the
+/// problem in order read in order, one view at a time, on each of
+/// `routes`: what a route varies is what the core holds when the opener
+/// is asked, not the shape of the design.
+fn on_the_routes(opener: Opener, deciding: Deciding, routes: &[Route]) -> Line {
+    let in_order = [Problems::InOrder];
+    Line {
+        opener,
+        fillings: OfTheFillings::TheSmallest,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::each(&in_order, &[Reading::InOrder], Views::OneAtATime, routes),
+    }
+}
+
+/// Over the family's smallest fillings, every set of slots on trial, the
+/// problem in order read in order, views held together, cold.
+fn views_held_together(opener: Opener, deciding: Deciding) -> Line {
+    Line {
+        opener,
+        fillings: OfTheFillings::TheSmallest,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays: Play::views_held(&[Problems::InOrder], &[Reading::InOrder]),
+    }
+}
+
 /// The gate's extent for a probe family: the gate's fillings; each single
-/// slot on trial, each candidate alone, read in order; and
-/// `the_whole_domain`.
+/// slot on trial, each candidate alone, read in order; `the_whole_domain`;
+/// and over the smallest fillings, the problem in order on every route
+/// but cold, and with views held together.
 pub fn probe_gate() -> Extent {
     Extent {
         fillings: Fillings::TheGates,
         lines: vec![
             each_candidate_alone(Opener::Probe, Deciding::Nothing),
             the_whole_domain(Opener::Probe, Deciding::Nothing),
+            on_the_routes(Opener::Probe, Deciding::Nothing, &the_gates_routes()),
+            views_held_together(Opener::Probe, Deciding::Nothing),
         ],
     }
 }
 
-/// The wider extent for a probe family: every filling, every set on
-/// trial, every problem read in every order, cold.
-pub fn probe_wider() -> Extent {
+/// Every route but cold, the edits of every int input of `family` one up
+/// and one down.
+fn every_route_but_cold(family: &Family) -> Vec<Route> {
+    let edits = Route::across_edits(&family.int_inputs(), &[1, -1]);
+    [AROUND_Q.to_vec(), edits].concat()
+}
+
+/// The lines of a wider extent by `opener` deciding by `deciding`: every
+/// filling and every set on trial; every problem read in every order,
+/// cold, one view at a time and with views held together; and the problem
+/// in order read in every order on every other route of `family`.
+fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line> {
+    let line = |plays| Line {
+        opener,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding,
+        plays,
+    };
+    let routes = every_route_but_cold(family);
+    let one_at_a_time = Views::OneAtATime;
+    vec![
+        line(Play::cold(&Problems::EVERY, &Reading::EVERY)),
+        line(Play::views_held(&Problems::EVERY, &Reading::EVERY)),
+        line(Play::each(
+            &[Problems::InOrder],
+            &Reading::EVERY,
+            one_at_a_time,
+            &routes,
+        )),
+    ]
+}
+
+/// The wider extent for a probe family `family`: `wider_lines`.
+pub fn probe_wider(family: &Family) -> Extent {
     Extent {
         fillings: Fillings::Every,
-        lines: vec![Line {
-            opener: Opener::Probe,
-            sets: SetsOnTrial::SinglesAndPairs,
-            deciding: Deciding::Nothing,
-            plays: Play::cold(&Problems::EVERY, &Reading::EVERY),
-        }],
+        lines: wider_lines(family, Opener::Probe, Deciding::Nothing),
     }
 }
 
 /// The gate's extent for a solve family: under the reading solve, as the
 /// probe family's gate with the first deciding list, and each other
-/// deciding list on the problem in order read in order; under the toy
-/// solve, each deciding list on each candidate alone of a single slot and
-/// on the problem in order. A deciding list changes the decision and
-/// nothing a trial reads.
+/// deciding list on the problem in order read in order, and over the
+/// smallest fillings with each deciding list on every route but cold and
+/// with views held together; under the toy solve, each deciding list on
+/// the problem in order. A deciding list changes the decision and nothing
+/// a trial reads.
 pub fn solve_gate() -> Extent {
     Extent {
         fillings: Fillings::TheGates,
@@ -93,33 +169,30 @@ pub fn solve_gate() -> Extent {
             each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
             the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
             the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
-            each_candidate_alone(Opener::ToySolve, Deciding::Every),
+            on_the_routes(Opener::ReadingSolve, Deciding::Every, &the_gates_routes()),
+            views_held_together(Opener::ReadingSolve, Deciding::Every),
             the_problem_in_order(Opener::ToySolve, Deciding::Every),
         ],
     }
 }
 
-/// The wider extent for a solve family: every filling, every set on
-/// trial and every deciding list; under the reading solve every problem
-/// read in every order, under the toy solve each candidate alone and the
-/// problem in order; cold.
-pub fn solve_wider() -> Extent {
+/// The wider extent for a solve family `family`: under the reading solve,
+/// `wider_lines` with every deciding list; under the toy solve, every set
+/// on trial and every deciding list, each candidate alone and the problem
+/// in order, cold.
+pub fn solve_wider(family: &Family) -> Extent {
+    let toy_solve = Line {
+        opener: Opener::ToySolve,
+        fillings: OfTheFillings::Every,
+        sets: SetsOnTrial::SinglesAndPairs,
+        deciding: Deciding::Every,
+        plays: Play::cold(&[Problems::Alone, Problems::InOrder], &[Reading::InOrder]),
+    };
+    let mut lines = wider_lines(family, Opener::ReadingSolve, Deciding::Every);
+    lines.push(toy_solve);
     Extent {
         fillings: Fillings::Every,
-        lines: vec![
-            Line {
-                opener: Opener::ReadingSolve,
-                sets: SetsOnTrial::SinglesAndPairs,
-                deciding: Deciding::Every,
-                plays: Play::cold(&Problems::EVERY, &Reading::EVERY),
-            },
-            Line {
-                opener: Opener::ToySolve,
-                sets: SetsOnTrial::SinglesAndPairs,
-                deciding: Deciding::Every,
-                plays: Play::cold(&[Problems::Alone, Problems::InOrder], &[Reading::InOrder]),
-            },
-        ],
+        lines,
     }
 }
 
@@ -128,7 +201,7 @@ pub fn solve_wider() -> Extent {
 /// (it expects none), a place supposed below an absent parent, nor a
 /// failure by value: no template node of it has a parent of its own or a
 /// divisor.
-pub const CELLS_AS_A_PROBE_FAMILY: [Count; 14] = [
+pub const CELLS_AS_A_PROBE_FAMILY: [Count; 18] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -143,13 +216,17 @@ pub const CELLS_AS_A_PROBE_FAMILY: [Count; 14] = [
     Count::DependedOfAPlaceAnsweredEarlier,
     Count::DependedOfANodeDeclaredAlike,
     Count::TwiceRanNoMoreBodiesThanOnce,
+    Count::LogToldWithTheSnapshotsAnswersThere,
+    Count::LogToldOnAnEditWithNoRunOfTheOpener,
+    Count::LogToldOnAnEditByARunOfTheOpener,
+    Count::ComparedForNoTrace,
 ];
 
 /// What the family "cells over the unknowns" as a solve family must
 /// reach: as a probe family, but for a supposed value of another type,
 /// which a solve family leaves out; and the counts of a solve. K6 judges
 /// every solve of it.
-pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 20] = [
+pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 23] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -163,6 +240,9 @@ pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 20] = [
     Count::DependedOfAPlaceAnsweredEarlier,
     Count::DependedOfANodeDeclaredAlike,
     Count::TwiceRanNoMoreBodiesThanOnce,
+    Count::LogToldWithTheSnapshotsAnswersThere,
+    Count::LogToldOnAnEditWithNoRunOfTheOpener,
+    Count::LogToldOnAnEditByARunOfTheOpener,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
     Count::DecidedNotAtTheLast,
@@ -226,7 +306,7 @@ fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
 fn checks_failed(
     kind: KindOfFamily,
     extent: &Extent,
-    core_under_test: &dyn Fn(Opener) -> Core,
+    core_under_test: &dyn Fn(Opener, Views) -> Core,
 ) -> Vec<(Check, Grade)> {
     let family = cells_over_the_unknowns();
     let walked = walk(&family, kind, extent, core_under_test);
@@ -240,7 +320,7 @@ fn checks_failed(
 
 /// The checks the first filling of the cells family as a probe family
 /// fails on cores `core_under_test` builds.
-fn probe_checks_failed(core_under_test: &dyn Fn(Opener) -> Core) -> Vec<(Check, Grade)> {
+fn probe_checks_failed(core_under_test: &dyn Fn(Opener, Views) -> Core) -> Vec<(Check, Grade)> {
     let extent = one_filling(Opener::Probe, Deciding::Nothing);
     checks_failed(KindOfFamily::Probe, &extent, core_under_test)
 }
@@ -250,7 +330,7 @@ fn probe_checks_failed(core_under_test: &dyn Fn(Opener) -> Core) -> Vec<(Check, 
 /// with `kinds`.
 fn solve_checks_failed(kinds: ReadingKinds) -> Vec<(Check, Grade)> {
     let extent = one_filling(Opener::ReadingSolve, Deciding::TheFirst);
-    checks_failed(KindOfFamily::Solve, &extent, &|_| kinds.core())
+    checks_failed(KindOfFamily::Solve, &extent, &|_, _| kinds.core())
 }
 
 /// The toy cell, answering one more than its sum.
@@ -270,7 +350,7 @@ impl Kind for OneMoreCell {
 }
 
 /// The core under test with `OneMoreCell` in the toy cell's place.
-fn core_with_one_more_cell(_: Opener) -> Core {
+fn core_with_one_more_cell(_: Opener, _: Views) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, Builder::kind::<OneMoreCell>);
     let builder = builder
         .kind::<Probe>()
@@ -301,8 +381,30 @@ impl<const DEPENDED: bool> Kind for FlaggingEvery<DEPENDED> {
 
 /// The core under test with `FlaggingEvery<DEPENDED>` in the probe's
 /// place.
-fn core_flagging_every<const DEPENDED: bool>(_: Opener) -> Core {
-    crate::sequences::session::core_with_probe::<FlaggingEvery<DEPENDED>>(Default::default())
+fn core_flagging_every<const DEPENDED: bool>(_: Opener, _: Views) -> Core {
+    core_with_probe::<FlaggingEvery<DEPENDED>>(Store::default())
+}
+
+/// Views held together, but each candidate's reads made through the view
+/// of the candidate after it, the last's through the first's.
+struct ViewsMixedUp;
+
+impl WalkOfReads for ViewsMixedUp {
+    async fn logged(cx: &Cx, problem: &Problem) -> Log {
+        let mut views: Vec<View> = problem
+            .candidates
+            .iter()
+            .map(|candidate| cx.suppose(toy::supposing(candidate)))
+            .collect();
+        views.rotate_left(1);
+        read_through_each(&views, problem.constraints).await
+    }
+}
+
+/// The core under test with the probe walking as `ViewsMixedUp` in the
+/// probe's place.
+fn core_with_views_mixed_up(_: Opener, _: Views) -> Core {
+    core_with_probe::<ProbeWalking<ViewsMixedUp>>(Store::default())
 }
 
 /// Decides the first candidate, whatever its deciding constraints gave.
@@ -365,8 +467,8 @@ fn a_probe_flagging_every_read_depended_fails_k4() {
 fn a_solve_deciding_its_first_candidate_whatever_fails_k6_and_k7_where_the_real_design_violates_one()
  {
     let kinds = ReadingKinds {
-        solve: Builder::kind::<ReadingSolve<TheFirstWhatever>>,
-        ..ReadingKinds::HONEST
+        solve: Builder::kind::<ReadingSolve<TheFirstWhatever, OneViewAtATime>>,
+        ..ReadingKinds::honest(Views::OneAtATime)
     };
     assert_eq!(
         solve_checks_failed(kinds),
@@ -378,10 +480,28 @@ fn a_solve_deciding_its_first_candidate_whatever_fails_k6_and_k7_where_the_real_
 fn a_part_one_more_than_its_part_of_the_decision_fails_k8_and_k9() {
     let kinds = ReadingKinds {
         int_part: Builder::kind::<OneMorePart>,
-        ..ReadingKinds::HONEST
+        ..ReadingKinds::honest(Views::OneAtATime)
     };
     assert_eq!(
         solve_checks_failed(kinds),
         [(Check::K8, Grade::Defect), (Check::K9, Grade::Defect)]
+    );
+}
+
+#[test]
+fn views_held_together_but_read_through_each_other_s_candidates_fail_the_edited_snapshot_check() {
+    let extent = Extent {
+        fillings: Fillings::TheFirst(1),
+        lines: vec![Line {
+            opener: Opener::Probe,
+            fillings: OfTheFillings::Every,
+            sets: SetsOnTrial::Singles,
+            deciding: Deciding::Nothing,
+            plays: Play::views_held(&[Problems::InOrder], &[Reading::InOrder]),
+        }],
+    };
+    assert_eq!(
+        checks_failed(KindOfFamily::Probe, &extent, &core_with_views_mixed_up),
+        [(Check::K1, Grade::NotItsOwnRule)]
     );
 }
