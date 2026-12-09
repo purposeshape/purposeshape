@@ -314,12 +314,16 @@ fn aggregate_failure_code(codes: &[Option<DiagnosticCode>]) -> DiagnosticCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{MixedSplit, ResidualTemplate, aggregate_failure_code, solve, solve_with_budget};
+    use super::{
+        MixedSplit, ResidualTemplate, aggregate_failure_code, aggregate_reason, solve,
+        solve_ranked, solve_ranked_with_budget, solve_with_budget,
+    };
     use crate::DimensionalSolver;
     use reify_core::{ConstraintNodeId, DiagnosticCode, Severity, Type, ValueCellId};
     use reify_ir::{
-        AutoParam, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense, ObjectiveSet,
-        ResolutionProblem, SolveResult, Value, ValueMap,
+        AutoParam, BestFoundReason, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense,
+        ObjectiveSet, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem,
+        SolveResult, Value, ValueMap,
     };
     use reify_test_support::{
         binop, cnid, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid,
@@ -347,6 +351,10 @@ mod tests {
 
     fn strict_real_auto(member: &str) -> AutoParam {
         auto(member, Type::dimensionless_scalar(), false)
+    }
+
+    fn strict_bool_auto(member: &str) -> AutoParam {
+        auto(member, Type::Bool, false)
     }
 
     fn bool_ref(member: &str) -> CompiledExpr {
@@ -721,6 +729,208 @@ mod tests {
         assert_eq!(
             aggregate_failure_code(&[]),
             DiagnosticCode::ConstraintUnsatisfiable,
+        );
+    }
+
+    /// The model of the PRD's `discrete_mixed.ri` (B9): strict `up : Bool` and
+    /// `t : Real`, `t >= (if up then 3 else 5)`, `t <= 10`, optionally
+    /// `minimize t`.
+    fn discrete_mixed(objective: Option<ObjectiveSet>) -> ResolutionProblem {
+        problem(
+            vec![strict_bool_auto("up"), strict_real_auto("t")],
+            vec![
+                ge(real_ref("t"), real_if("up", 3.0, 5.0)),
+                le(real_ref("t"), real(10.0)),
+            ],
+            Vec::new(),
+            objective,
+        )
+    }
+
+    fn discrete_mixed_split() -> MixedSplit {
+        MixedSplit::new(vec![strict_real_auto("t")])
+    }
+
+    /// The `Ranked` arm's candidates and optimality, or a panic naming what came
+    /// back instead.
+    fn ranked(result: RankedSolveResult) -> (Vec<RankedCandidate>, OptimalityStatus) {
+        match result {
+            RankedSolveResult::Ranked {
+                candidates,
+                optimality,
+                ..
+            } => (candidates, optimality),
+            other => panic!("expected RankedSolveResult::Ranked; got {other:?}"),
+        }
+    }
+
+    /// A comparable projection of a ranking: values, score bits and `unique`,
+    /// in order.
+    fn projection(
+        candidates: &[RankedCandidate],
+    ) -> Vec<(HashMap<ValueCellId, Value>, Option<u64>, bool)> {
+        candidates
+            .iter()
+            .map(|c| {
+                (
+                    c.values.clone(),
+                    c.objective_score.map(f64::to_bits),
+                    c.unique,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_ranked_mixed_solve_ranks_both_leaves_and_is_never_proven_optimal() {
+        let (candidates, optimality) = ranked(solve_ranked(
+            &discrete_mixed(Some(minimise("t"))),
+            &discrete_mixed_split(),
+            None,
+        ));
+
+        assert_eq!(
+            candidates.len(),
+            2,
+            "both leaves have a feasible residual, so both are ranked; got {candidates:?}",
+        );
+        assert_eq!(up_of(&candidates[0].values), Value::Bool(true));
+        assert_eq!(up_of(&candidates[1].values), Value::Bool(false));
+        let scores: Vec<f64> = candidates
+            .iter()
+            .map(|c| {
+                c.objective_score
+                    .unwrap_or_else(|| panic!("an objective governs the solve; got {c:?}"))
+            })
+            .collect();
+        assert!(
+            scores[0] < scores[1],
+            "candidates are ranked best-first by the inner objective score; got {scores:?}",
+        );
+        for (candidate, floor) in candidates.iter().zip([3.0, 5.0]) {
+            let t = t_of(&candidate.values);
+            assert!(
+                t >= floor - 1e-9 && t <= 10.0 + 1e-9,
+                "each candidate's t must satisfy its own leaf's bounds [{floor}, 10]; got {t}",
+            );
+        }
+        assert!(
+            matches!(optimality, OptimalityStatus::BestFound { .. }),
+            "a mixed ranking is never ProvenOptimal (D2); got {optimality:?}",
+        );
+    }
+
+    #[test]
+    fn the_ranked_mixed_solve_is_deterministic() {
+        let run = || {
+            ranked(solve_ranked(
+                &discrete_mixed(Some(minimise("t"))),
+                &discrete_mixed_split(),
+                None,
+            ))
+            .0
+        };
+
+        assert_eq!(projection(&run()), projection(&run()));
+    }
+
+    #[test]
+    fn without_an_objective_the_ranking_is_feasibility_only() {
+        let p = discrete_mixed(None);
+
+        let (candidates, optimality) = ranked(solve_ranked(&p, &discrete_mixed_split(), None));
+
+        assert_eq!(candidates.len(), 1, "got {candidates:?}");
+        assert!(
+            matches!(optimality, OptimalityStatus::FeasibilityOnly),
+            "no objective governs the solve, so the ranking makes no ordering claim; \
+             got {optimality:?}",
+        );
+        assert_eq!(candidates[0].objective_score, None);
+        let (values, _) = solved(solve(&p, &discrete_mixed_split(), None));
+        assert_eq!(
+            candidates[0].values, values,
+            "the feasibility ranking carries the point `solve` returns",
+        );
+    }
+
+    #[test]
+    fn a_truncated_ranked_enumeration_reports_the_enumeration_budget() {
+        let p = problem(
+            vec![
+                bool_auto("a"),
+                bool_auto("b"),
+                bool_auto("c"),
+                real_auto("t"),
+            ],
+            vec![
+                ge(real_ref("t"), real_if("a", 1.0, 2.0)),
+                le(real_ref("t"), real(10.0)),
+            ],
+            Vec::new(),
+            Some(minimise("t")),
+        );
+
+        let (candidates, optimality) = ranked(solve_ranked_with_budget(
+            &p,
+            &MixedSplit::new(vec![real_auto("t")]),
+            None,
+            4,
+        ));
+
+        assert!(
+            matches!(
+                optimality,
+                OptimalityStatus::BestFound {
+                    reason: BestFoundReason::EnumerationBudget
+                }
+            ),
+            "the node budget stopped the walk with leaves unvisited; got {optimality:?}",
+        );
+        assert!(
+            !candidates[0].unique,
+            "a truncated walk cannot know no unvisited leaf ties the winner",
+        );
+    }
+
+    #[test]
+    fn the_aggregate_reason_is_the_enumeration_budget_then_any_inner_budget_stop_then_the_winners()
+    {
+        use BestFoundReason::{
+            ConvergedWithinBudget, EnumerationBudget, IterationLimit, Unreported,
+        };
+
+        assert_eq!(
+            aggregate_reason(false, &[Some(IterationLimit)], Some(ConvergedWithinBudget)),
+            EnumerationBudget,
+            "a truncated walk is reported as the truncation it is",
+        );
+        assert_eq!(
+            aggregate_reason(
+                true,
+                &[Some(ConvergedWithinBudget), Some(IterationLimit)],
+                Some(ConvergedWithinBudget),
+            ),
+            IterationLimit,
+            "an inner budget stop on any scored leaf leaves the cross-leaf argmin unproven",
+        );
+        assert_eq!(
+            aggregate_reason(
+                true,
+                &[Some(ConvergedWithinBudget), Some(ConvergedWithinBudget)],
+                Some(ConvergedWithinBudget),
+            ),
+            ConvergedWithinBudget,
+        );
+        assert_eq!(
+            aggregate_reason(true, &[None, Some(Unreported)], Some(Unreported)),
+            Unreported,
+            "no input stopped at a budget, so none is fabricated: the winner's reason",
+        );
+        assert_eq!(
+            aggregate_reason(true, &[None], None),
+            ConvergedWithinBudget,
+            "a winner whose inner solve proved optimality contributes no budget stop",
         );
     }
 }
