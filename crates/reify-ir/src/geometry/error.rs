@@ -125,7 +125,7 @@ fn write_kernel_failure(f: &mut fmt::Formatter<'_>, site: &str, detail: &str) ->
 pub enum KernelFault {
     /// A resident handle whose stored shape is null or wraps empty topology.
     /// Unlike [`InvalidReference`](GeometryError::InvalidReference), the
-    /// handle is known. `ShapeStore::get` returns this once #9306 lands.
+    /// handle is known. The OCCT kernel's `ShapeStore::get` returns this.
     CorruptHandle(GeometryHandleId),
     /// A geometry-kernel contract was violated, in either direction: the
     /// kernel refused its input, or it returned a value outside its contract

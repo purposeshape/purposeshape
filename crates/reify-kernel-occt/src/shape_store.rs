@@ -168,7 +168,9 @@ impl ShapeStore {
     }
 
     /// Look up a shape by handle ID: the one read path, so every shape the
-    /// kernel hands to OCCT has passed its null checks.
+    /// kernel hands to OCCT has passed its null checks. An absent id is
+    /// `InvalidReference`; a resident one whose shape is null or wraps null
+    /// topology is `CorruptHandle`.
     ///
     /// Propagate with `?`; see reify-ir's `From<GeometryError>` impls for the
     /// mapping.
@@ -177,19 +179,17 @@ impl ShapeStore {
             .entries
             .get(&id.0)
             .ok_or(GeometryError::InvalidReference(id))?;
-        let shape = entry.shape.as_ref().ok_or_else(|| {
-            GeometryError::OperationFailed(format!("shape handle {id:?} is null"))
-        })?;
+        let shape = entry
+            .shape
+            .as_ref()
+            .ok_or(GeometryError::CorruptHandle(id))?;
         // Reject a NON-null wrapper around null (IsNull) topology. Such a shape
         // passes the null-UniquePtr check above yet dereferences to a null
         // TShape, which crashes the unguarded OCCT geometry-query FFI (e.g.
         // query_volume's ShapeType() fallback -> hardware SIGSEGV). Refuse
         // loudly — no silent zero/origin fallback.
         if ffi::ffi::shape_is_null(shape) {
-            return Err(GeometryError::OperationFailed(format!(
-                "shape handle {:?} wraps null/empty topology (IsNull)",
-                id
-            )));
+            return Err(GeometryError::CorruptHandle(id));
         }
         Ok(shape)
     }
