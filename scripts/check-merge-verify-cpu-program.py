@@ -5,10 +5,12 @@ reify task 5254: is the merge-verify CPU program still paying for itself?
 
 Over a trailing window of reify's own orchestrator events (runs.db), it
 measures the median wall-clock minutes of passing merge_verify gates and the
-number of gates per landed merge (merge_finalized, state done). Each must stay
-at or under its threshold. The thresholds are required arguments with no
-defaults: their one home is the gate's before_done.args, and their basis is
-recorded in docs/notes/human-gates-x8a-conversions.md §"#5254: predicate".
+number of gates per landed merge (merge_finalized, state done). It also checks
+that each offline-lane coverage leg has a recently completed pass. Each value
+must stay at or under its threshold. The thresholds are required arguments
+with no defaults: their one home is the gate's before_done.args, and their
+basis and the lane mapping are recorded in
+docs/notes/human-gates-x8a-conversions.md §"#5254: predicate".
 
 Exit codes: 0 every check holds; 1 a check failed or had no sample to judge;
 2 unreadable input or a usage error. Detail lines go to stderr; the final
@@ -30,6 +32,7 @@ EXIT_REGRESSION = 1
 EXIT_UNREADABLE = 2
 
 RUNS_DB = Path("data/orchestrator/runs.db")
+OFFLINE_LANE_DIR = Path("data/orchestrator/offline-lane")
 GATE_EVENT = "merge_verify"
 LANDING_EVENT = "merge_finalized"
 LANDED_STATE = "done"
@@ -37,8 +40,16 @@ LANDED_STATE = "done"
 PASSING_GATE_MEDIAN = "passing_gate_median"
 GATES_PER_LANDED = "gates_per_landed"
 
+COVERAGE_LANES = (
+    ("heavy_and_ignored", "legacy_numeric"),
+    ("host_infra", "legacy_infra"),
+)
+COMPLETED_BY = "exit"
+
 INSUFFICIENT_SAMPLE = "insufficient_sample"
 OVER_LIMIT = "over_limit"
+NEVER_RAN = "never_ran"
+STALE = "stale"
 
 WINDOW_QUERY = (
     "SELECT id, event_type, data FROM events"
@@ -103,9 +114,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         required=True)
     parser.add_argument("--max-gates-per-landed", type=_positive(float),
                         required=True)
+    parser.add_argument("--offline-lane-dir", type=Path,
+                        help=f"default: <project-root>/{OFFLINE_LANE_DIR}")
+    parser.add_argument("--max-coverage-age-days", type=_positive(float),
+                        required=True)
     args = parser.parse_args(argv)
     if args.runs_db is None:
         args.runs_db = args.project_root / RUNS_DB
+    if args.offline_lane_dir is None:
+        args.offline_lane_dir = args.project_root / OFFLINE_LANE_DIR
     return args
 
 
@@ -157,11 +174,32 @@ def read_window(runs_db: Path, since: datetime, until: datetime) -> WindowEvents
     return WindowEvents(gates=tuple(gates), landings=landings)
 
 
-def ceiling_check(name: str, value: float | None, limit: float) -> Check:
+def _completed_at(record_path: Path) -> datetime | None:
+    try:
+        record = json.loads(record_path.read_text())
+    except (OSError, ValueError):
+        return None
+    detect = record.get("detect") if isinstance(record, dict) else None
+    if not isinstance(detect, dict) or detect.get("ended_by") != COMPLETED_BY:
+        return None
+    try:
+        ended_at = datetime.fromisoformat(detect.get("ended_at"))
+    except (TypeError, ValueError):
+        return None
+    return ended_at if ended_at.tzinfo is not None else None
+
+
+def newest_completed_pass(leg_dir: Path) -> datetime | None:
+    ends = [_completed_at(record) for record in leg_dir.glob("*/record.json")]
+    return max((end for end in ends if end is not None), default=None)
+
+
+def ceiling_check(name: str, value: float | None, limit: float, *,
+                  absent: str = INSUFFICIENT_SAMPLE, over: str = OVER_LIMIT) -> Check:
     if value is None:
-        return Check(name, False, None, limit, INSUFFICIENT_SAMPLE)
+        return Check(name, False, None, limit, absent)
     ok = value <= limit
-    return Check(name, ok, value, limit, None if ok else OVER_LIMIT)
+    return Check(name, ok, value, limit, None if ok else over)
 
 
 def passing_median_check(events: WindowEvents, limit: float) -> Check:
@@ -173,6 +211,16 @@ def passing_median_check(events: WindowEvents, limit: float) -> Check:
 def gates_per_landed_check(events: WindowEvents, limit: float) -> Check:
     ratio = round(len(events.gates) / events.landings, 2) if events.landings else None
     return ceiling_check(GATES_PER_LANDED, ratio, limit)
+
+
+def coverage_checks(lane_root: Path, now: datetime, max_age_days: float) -> list[Check]:
+    checks = []
+    for name, leg in COVERAGE_LANES:
+        newest = newest_completed_pass(lane_root / leg)
+        age_h = None if newest is None else round((now - newest).total_seconds() / 3600, 1)
+        checks.append(ceiling_check(name, age_h, max_age_days * 24,
+                                    absent=NEVER_RAN, over=STALE))
+    return checks
 
 
 def report(checks: list[Check]) -> None:
@@ -201,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(events.gates)} gates, {events.landings} landings", file=sys.stderr)
     median = passing_median_check(events, args.max_passing_median_min)
     ratio = gates_per_landed_check(events, args.max_gates_per_landed)
-    checks = [median, ratio]
+    coverage = coverage_checks(args.offline_lane_dir, args.now, args.max_coverage_age_days)
+    checks = [median, ratio, *coverage]
     report(checks)
     failed = [check.name for check in checks if not check.ok]
     emit({
@@ -209,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         "window_days": args.window_days,
         "passing_median_min": median.value,
         "gates_per_landed": ratio.value,
+        "coverage_age_h": {check.name: check.value for check in coverage},
         "failed": failed,
     })
     return EXIT_REGRESSION if failed else EXIT_PASS
