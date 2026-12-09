@@ -6,7 +6,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryHandleId, GeometryKernel, GeometryQuery,
-    QueryError,
+    QueryError, TessError,
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_test_support::kernel_assertions::core::DANGLING_HANDLE;
@@ -92,20 +92,75 @@ fn single_operand_queries_on_a_dangling_handle_report_invalid_handle() {
     }
 }
 
-#[test]
-fn a_live_sub_shape_is_not_reported_as_dangling() {
+fn kernel_with_live_face() -> (ManifoldKernel, GeometryHandleId) {
     let (mut kernel, live) = kernel_with_live_cube();
     let face = GeometryKernel::extract_faces(&mut kernel, live).expect("cube faces extract")[0];
-    let query = GeometryQuery::Contains {
-        handle: face,
-        px: 0.0,
-        py: 0.0,
-        pz: 0.0,
-        tolerance: 1e-7,
-    };
-    match kernel.query(&query) {
+    (kernel, face)
+}
+
+#[test]
+fn a_live_sub_shape_is_not_reported_as_dangling() {
+    let (mut kernel, face) = kernel_with_live_face();
+    for query in [
+        GeometryQuery::Contains {
+            handle: face,
+            px: 0.0,
+            py: 0.0,
+            pz: 0.0,
+            tolerance: 1e-7,
+        },
+        GeometryQuery::Volume(face),
+    ] {
+        match kernel.query(&query) {
+            Err(QueryError::QueryFailed(_)) => {}
+            other => panic!(
+                "{} on live face {face:?}: expected QueryFailed, got {other:?}",
+                query.kind_name()
+            ),
+        }
+    }
+
+    match GeometryKernel::extract_vertices(&mut kernel, face) {
         Err(QueryError::QueryFailed(_)) => {}
-        other => panic!("Contains on live face {face:?}: expected QueryFailed, got {other:?}"),
+        other => {
+            panic!("extract_vertices on live face {face:?}: expected QueryFailed, got {other:?}")
+        }
+    }
+}
+
+#[test]
+fn tessellate_of_a_live_sub_shape_is_tessellation_failed() {
+    let (kernel, face) = kernel_with_live_face();
+    match kernel.tessellate(face, 0.0) {
+        Err(TessError::TessellationFailed(_)) => {}
+        other => panic!(
+            "tessellate on live face {face:?}: a sub-shape is a live handle of the wrong kind, \
+             so expected TessellationFailed, got {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn export_of_a_live_sub_shape_is_a_format_error() {
+    let (kernel, face) = kernel_with_live_face();
+    for format in [ExportFormat::Stl, ExportFormat::Step] {
+        let mut buf: Vec<u8> = Vec::new();
+        match kernel.export(face, format, &mut buf) {
+            Err(ExportError::FormatError(_)) => {}
+            other => panic!(
+                "export({format:?}) of live face {face:?}: expected FormatError, got {other:?}"
+            ),
+        }
+    }
+    for format in [ExportFormat::ThreeMF, ExportFormat::Step] {
+        let mut buf: Vec<u8> = Vec::new();
+        match kernel.export_with_options(face, format, &ExportOptions::default(), &mut buf) {
+            Err(ExportError::FormatError(_)) => {}
+            other => panic!(
+                "export_with_options({format:?}) of live face {face:?}: expected FormatError, \
+                 got {other:?}"
+            ),
+        }
     }
 }
 

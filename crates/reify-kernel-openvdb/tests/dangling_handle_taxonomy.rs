@@ -2,12 +2,13 @@
 //! probe (PRD L6): Surface's grid and ApplyTransform's target, tessellate,
 //! and query and export over several kinds each report a never-minted id as
 //! the target enum's invalid-handle variant carrying that id. A LIVE mesh
-//! handle passed where a voxel grid is required is `OperationFailed`, never
-//! the dangling variant.
+//! handle passed where a voxel grid is required is a kind mismatch, never the
+//! dangling variant: `OperationFailed` from voxel surfacing, `QueryFailed`
+//! from `densify_grid_to_sampled`.
 
 use reify_ir::{
-    ExportError, ExportFormat, GeometryError, GeometryKernel, GeometryOp, GeometryQuery,
-    QueryError, TessError,
+    ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, QueryError, TessError,
 };
 use reify_kernel_openvdb::OpenVdbKernel;
 use reify_test_support::kernel_assertions::core::DANGLING_HANDLE;
@@ -76,8 +77,7 @@ fn query_and_export_on_a_dangling_handle_report_invalid_handle() {
     assert!(buf.is_empty(), "a rejected export must write nothing");
 }
 
-#[test]
-fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid_reference() {
+fn kernel_with_live_mesh() -> (OpenVdbKernel, GeometryHandleId) {
     let mut kernel = OpenVdbKernel::new();
     let mesh_id = GeometryKernel::register_mesh_handle(
         &mut kernel,
@@ -85,6 +85,12 @@ fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid
     )
     .expect("unit cube registers")
     .id;
+    (kernel, mesh_id)
+}
+
+#[test]
+fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid_reference() {
+    let (kernel, mesh_id) = kernel_with_live_mesh();
 
     let result = GeometryKernel::realize_mesh_from_voxel(&kernel, mesh_id, 0.0, false);
     assert!(
@@ -92,4 +98,24 @@ fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid
         "realize_mesh_from_voxel({mesh_id:?}): a registered mesh is a live handle of the \
          wrong kind, not a dangling one, so expected OperationFailed, got {result:?}"
     );
+}
+
+#[test]
+fn densify_grid_to_sampled_names_a_dangling_handle_and_refuses_a_live_mesh() {
+    let (mut kernel, mesh_id) = kernel_with_live_mesh();
+
+    match GeometryKernel::densify_grid_to_sampled(&mut kernel, DANGLING_HANDLE) {
+        Err(QueryError::InvalidHandle(id)) => assert_eq!(id, DANGLING_HANDLE),
+        other => panic!(
+            "densify_grid_to_sampled: expected InvalidHandle({DANGLING_HANDLE:?}), got {other:?}"
+        ),
+    }
+
+    match GeometryKernel::densify_grid_to_sampled(&mut kernel, mesh_id) {
+        Err(QueryError::QueryFailed(_)) => {}
+        other => panic!(
+            "densify_grid_to_sampled({mesh_id:?}): a registered mesh is a live handle of the \
+             wrong kind, not a dangling one, so expected QueryFailed, got {other:?}"
+        ),
+    }
 }

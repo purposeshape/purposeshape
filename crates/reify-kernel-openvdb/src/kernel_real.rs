@@ -961,14 +961,15 @@ impl reify_ir::Voxelization for OpenVdbKernel {
     ///
     /// The codomain is a Length: every registered grid is a signed-distance
     /// field. Grids without a `units` entry skip the unit check.
+    ///
+    /// The handle resolves through `voxel_grid`: a never-minted id is
+    /// `QueryError::InvalidHandle`, and a registered mesh id is `QueryFailed`
+    /// (a live handle of the wrong kind).
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
-        let grid = self
-            .handles
-            .get(&handle)
-            .ok_or(QueryError::InvalidHandle(handle))?;
+        let grid = self.voxel_grid("densify_grid_to_sampled", handle)?;
 
         let voxel_sizes = openvdb_ffi::grid_voxel_sizes(grid);
         let bbox_min = openvdb_ffi::grid_bbox_min(grid);

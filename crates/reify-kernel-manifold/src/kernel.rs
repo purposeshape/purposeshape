@@ -733,11 +733,12 @@ impl GeometryKernel for ManifoldKernel {
     /// only meshes this kernel ingests; we extract only the first three
     /// properties per vertex to stay robust against manifold internally
     /// growing the property block (e.g. merge-tag layers).
+    ///
+    /// The handle resolves through `get_manifold`: a never-minted id
+    /// is `TessError::InvalidHandle`, and a face/edge sub-shape id is
+    /// `TessError::TessellationFailed` (a live handle of the wrong kind).
     fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        let manifold = self
-            .shapes
-            .get(&handle.0)
-            .ok_or(TessError::InvalidHandle(handle))?;
+        let manifold = self.get_manifold(handle)?;
 
         let (vert_props_f64, n_props, tri_indices_u64) = manifold.to_mesh_f64();
 
@@ -1490,11 +1491,10 @@ mod tests {
     /// reserved for `execute`'s handle-lookup path).
     ///
     /// `execute_union_with_unknown_handle_returns_invalid_reference` above
-    /// pins the `execute` side; this test pins the `tessellate` side so
-    /// the asymmetry between the two trait surfaces (`GeometryError` vs
-    /// `TessError`) is locked in. A regression that unifies the two error
-    /// types or reroutes `tessellate` through `get_manifold` (which returns
-    /// `GeometryError`) would silently change the surfaced variant.
+    /// pins the `execute` side; this test pins the `tessellate` side, which
+    /// resolves through `get_manifold` and converts its `InvalidReference`
+    /// via reify-ir's `From<GeometryError> for TessError`. A regression that
+    /// maps the lookup error by hand to `TessellationFailed` reds here.
     ///
     /// Added during amendment round 2 (was previously uncovered).
     #[test]
