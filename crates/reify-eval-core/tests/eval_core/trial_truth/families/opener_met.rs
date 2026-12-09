@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::sequences::design::{Part, PartType, cell, input, int, named, probe, problem};
 use crate::sequences::under_r::{at, read};
-use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Seat, Slot, Template};
+use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Scope, Seat, Slot, Template};
 
 use super::shared::{every_filling, hole, no_swap, reads};
 
@@ -68,11 +68,15 @@ pub fn an_opener_met_under_the_trial() -> Family {
         template: Template {
             holes: vec![hole("q's problem", &words)],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![Slot {
             name: "a",
             of_type: PartType::Int,
-            seat: Seat::OfR { held: 2 },
+            seat: Seat::Member {
+                of: Scope::R,
+                held: 2,
+            },
             outcomes: vec![Part::Int(7), Part::Int(-40), Part::Int(15)],
         }],
         i_holds: 1000,

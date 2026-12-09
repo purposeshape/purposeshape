@@ -160,7 +160,7 @@ impl Case<'_> {
     fn script(&self) -> Vec<HostCall> {
         let input = |input| self.family.int_input(input, self.on_trial);
         let asks = Asks {
-            opener: &self.kind.opener(),
+            opener: &self.family.opener(self.kind),
             q: &self.family.reads,
             cold_asks_q: self.kind.cold_asks_q(),
             input: &input,
@@ -289,7 +289,7 @@ impl Walk<'_> {
             interpreted,
             told,
         };
-        let opener = self.kind.opener();
+        let opener = self.family.opener(self.kind);
         let mut every_judged = true;
         for (ask, outcome) in played.told.of(&opener) {
             every_judged &= self.answer(&played, ask, outcome, oracles);
@@ -316,7 +316,7 @@ impl Walk<'_> {
         let surrounding = case
             .opener
             .surrounding(unknowns.clone(), case.candidates, case.deciding);
-        let opener = self.kind.opener();
+        let opener = self.family.opener(self.kind);
         let truth = oracles.truth(Asked {
             design: &played.design,
             interpreted: &played.interpreted,

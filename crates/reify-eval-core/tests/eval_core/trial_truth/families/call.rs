@@ -10,7 +10,7 @@ use crate::sequences::design::{
 };
 use crate::sequences::under_r::{at, read};
 use crate::trial_truth::template::{
-    Family, Filling, K1Bound, Member, OnTrial, Seat, Slot, Template,
+    Family, Filling, K1Bound, Member, OnTrial, Scope, Seat, Slot, Template,
 };
 
 use super::shared::{every_filling, hole, no_swap, reads};
@@ -153,18 +153,25 @@ pub fn a_call_declaring_a_child() -> Family {
         template: Template {
             holes: vec![hole("Tm", &terms), hole("sites", &sites)],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 6 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 6,
+                },
                 outcomes: vec![Part::Int(0), Part::Int(1), Part::Int(2)],
             },
             Slot {
                 name: "f",
                 of_type: PartType::Flag,
-                seat: Seat::OfR { held: 9 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 9,
+                },
                 outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
             },
             Slot {

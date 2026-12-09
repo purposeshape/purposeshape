@@ -6,7 +6,7 @@ use crate::sequences::design::{
     Bind, Decl, Key, Part, PartType, Val, cell, members, named, passed, scope, step,
 };
 use crate::sequences::under_r::{at, read};
-use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Seat, Slot, Template};
+use crate::trial_truth::template::{Family, Filling, K1Bound, Member, Scope, Seat, Slot, Template};
 
 use super::shared::{Over, every_filling, guard_over, hole, hole_over, no_swap, reads};
 
@@ -92,18 +92,25 @@ pub fn an_instance_given_an_argument() -> Family {
         template: Template {
             holes: vec![hole_over("k", &ARGUMENTS), hole("inst", &declarers)],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 2 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 2,
+                },
                 outcomes: vec![Part::Int(7), Part::Int(-40)],
             },
             Slot {
                 name: "f",
                 of_type: PartType::Flag,
-                seat: Seat::OfR { held: 9 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 9,
+                },
                 outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
             },
         ],
