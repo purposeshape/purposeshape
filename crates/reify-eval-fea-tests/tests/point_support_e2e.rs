@@ -362,3 +362,50 @@ fn static_point_supports_on_a_forced_shell_route_are_an_error() {
         "a failed solve must not yield an ElasticResult"
     );
 }
+
+// ── static: adaptive refinement declines visibly instead of re-clamping ──────
+
+/// The `outboard` beam of point_support_beam_static.ri with `adaptive: true`.
+/// `max_refinement_iterations: 0` only bounds the cost should the refinement
+/// lanes run (they re-solve a root-clamped box); declining them is the subject.
+const ADAPTIVE_OUTBOARD_SOURCE: &str = r#"
+structure AdaptiveOutboard {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+    let supports = [
+        PointSupport(at: point3(80mm, 0mm, 5mm)),
+        PointSupport(at: point3(80mm, 20mm, 5mm)),
+        PointSupport(at: point3(120mm, 0mm, 5mm)),
+        PointSupport(at: point3(120mm, 20mm, 5mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(adaptive: true, max_refinement_iterations: 0)
+    )
+}
+"#;
+
+#[test]
+fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
+    let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
+    assert_no_errors(&eval);
+    let declined: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaAdaptiveDeclinedPointTarget))
+        .collect();
+    assert_eq!(
+        declined.len(),
+        1,
+        "declining adaptive refinement must be one visible Warning: {:#?}",
+        eval.diagnostics
+    );
+    assert_eq!(declined[0].severity, Severity::Warning);
+    let outboard = Displacement::of(cell(&eval, "AdaptiveOutboard", "result"));
+    let root = outboard.uz_at(neutral(0.0));
+    assert!(
+        root < 0.0,
+        "a point-only model has no root clamp: uz(0) = {root:e}"
+    );
+}
