@@ -20,8 +20,8 @@
 //! - 7: a CURVE profile is refused one layer up, by the compiler.
 //! - 8: the inline posed spelling the refusal suggests realizes.
 //!
-//! Sources are embedded inline rather than read from disk, so this file adds no
-//! entry to `_RUST_COUPLED_RI_FIXTURES` (`scripts/verify.sh`).
+//! Sources are embedded inline rather than read from disk, so this file couples
+//! no prd-gate fixture to the Rust gate.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::Value;
@@ -87,7 +87,7 @@ fn rung(source: &str) -> Option<Rung> {
     let checker = reify_constraints::SimpleConstraintChecker;
     let mut planner = reify_geometry::SingleKernelHolder::new();
     planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
-    let mut engine = reify_eval::Engine::new(Box::new(checker), Some(Box::new(planner)));
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(planner)));
     let result = engine.realize_for_check(&compiled);
 
     let volume_m3 = match result.values.get(&ValueCellId::new("S", "v")) {
@@ -429,7 +429,7 @@ fn curve_profile_is_refused_by_the_compiler() {
 #[test]
 fn an_inline_posed_profile_realizes() {
     const SOURCE: &str = r#"structure S {
-    let b = sweep(rotate(rectangle(20mm, 20mm), 1.0, 0.0, 0.0, -90deg), line_segment(0mm, 0mm, 0mm, 0mm, 200mm, 0mm))
+    let b = sweep(rotate(rectangle(20mm, 20mm), dir(1.0, 0.0, 0.0), -90deg), line_segment(0mm, 0mm, 0mm, 0mm, 200mm, 0mm))
     let v = volume(b)
 }
 "#;

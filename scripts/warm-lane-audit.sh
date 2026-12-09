@@ -732,9 +732,10 @@ _recoverable() {
 # Purely existence/readability tests: no `>`-open, no touch, no mkdir.
 #
 # `[ -f ]` FOLLOWS symlinks, which is what makes the common real-lane shape
-# degrade correctly with no special case: since the W11 relocation .task/plan.json
-# is an absolute symlink into <worktree_base>/.task-meta/<lane>/, and it dangles
-# on every lane until the architect writes the plan.
+# degrade correctly with no special case: .task/plan.json is an absolute symlink
+# into dark-factory's task-meta storage, and it dangles until the architect
+# writes the plan. Where to find that layout's definition: the runbook's "What a
+# lane's `.task/` holds" (docs/notes/warm-lane-audit-runbook.md).
 _plan_record() {
     local dir="$1"
     local record="$dir/.task/plan.json"
@@ -1080,12 +1081,12 @@ _plan_task() {
 # _matches_glob <value> <comma-separated-globs>
 # Lifted verbatim from warm-lane-gc.sh's identically-named helper.
 _matches_glob() {
-    local value="$1"
-    local globs="$2"
-    local g
-    # Split comma-separated globs
-    local IFS=","
-    for g in $globs; do
+    local value="$1" g
+    local -a globs=()
+    # Split with read: an unquoted $globs would also pathname-expand each glob
+    # against the caller's CWD (tests/infra/test_warm_lane_audit.sh Block U).
+    IFS=, read -r -a globs <<< "$2"
+    for g in "${globs[@]+"${globs[@]}"}"; do
         # shellcheck disable=SC2254
         case "$value" in
             $g) return 0 ;;

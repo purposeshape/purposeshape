@@ -14,15 +14,15 @@
 //!
 //! For a pin-pin column: P_cr = π²·E·I / L²
 //! The smoke test uses L=0.8m, cross-section 20×20mm, Steel AISI 1045
-//! (E=205 GPa). The P1-tet mesh at nx=ny=8,nz=160 yields ~9.2% error.
+//! (E=205 GPa). The P1-tet mesh at nx=ny=8,nz=160 yields ~9.3% error.
 //!
 //! # Cache-hit contract (§3 + Final-gate)
 //!
-//! `solver::buckling` is deliberately NOT added to `significance_filter::is_opted_in`
-//! (that, plus BucklingResult-shape comparison, is task θ/3457). The cache-hit
-//! signal relies on the generic Final-gate in `engine_eval.rs` (~:2808-2860)
-//! which short-circuits re-dispatch when all inputs AND the output VC are
-//! already `Freshness::Final` from a prior `Engine::eval()` call.
+//! `solver::buckling` is on the `significance_filter::is_opted_in` allowlist,
+//! so a re-dispatched result is compared under that filter's per-field policy
+//! before it invalidates downstream cells. The generic Final-gate in
+//! `engine_eval.rs` short-circuits re-dispatch when all inputs AND the output
+//! VC are already `Freshness::Final` from a prior `Engine::eval()` call.
 //!
 //! # Field-population contract for `pre_stress` (task 4084/α)
 //!
@@ -45,6 +45,12 @@
 //!
 //! - **`max_von_mises`** — `Value::Scalar{PRESSURE}` (element-max, unchanged by α).
 //!
+//! It is built by `compute_targets/elastic_result.rs`'s `build_elastic_result`
+//! from `ElasticResultParts::single_shot`, so it writes every declared
+//! `ElasticResult` field: the other channels are the honest `Value::Undef`,
+//! `warm_started` is false and the a-posteriori fields carry the non-adaptive
+//! defaults (task 8690).
+//!
 //! ## Grid-resolution rule
 //!
 //! Grid counts = solve-mesh element counts `(nx, ny, nz)` where `nx=ny=8` and
@@ -57,11 +63,12 @@
 //! Row-major index loops only; no `HashMap`, `Date`, or `random`.  The §8-η
 //! Final-gate preserves `DISPATCH_COUNT==1` across successive `eval()` calls.
 //!
-//! # StructureTypeId sentinel
+//! # Registry-free instances
 //!
-//! The trampoline carries no `StructureRegistry` access. All StructureInstances
-//! use `StructureTypeId(u32::MAX)` as a synthetic sentinel (same convention as
-//! `elastic_static.rs`).
+//! The trampoline carries no `StructureRegistry` access, so every
+//! StructureInstance it returns is minted with
+//! `StructureInstanceData::registry_free` (the `ElasticResult` `pre_stress`
+//! through `build_elastic_result`).
 //!
 //! # BucklingMode.mode_shape
 //!
@@ -74,27 +81,36 @@
 //! # reference_load param for critical_load
 //!
 //! The kernel returns a dimensionless multiplier λ (λ × F_applied = P_cr).
-//! The `critical_load(result, reference_load)` helper in solver_buckling.ri
+//! F_applied is the sum of the `PointLoad` forces in `loads`
+//! ([`reference_load`]); a load kind the buckling column does not honour, or
+//! a zero total, is refused, never replaced by a stand-in load. The
+//! `critical_load(result, reference_load)` helper in solver_buckling.ri
 //! takes an explicit `reference_load: Force` param — see design decision DD-1
 //! in .task/plan.json and the non-blocking escalate_info filed at task 3454.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
-use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
+use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{
     InterpolationKind, OpaqueState, PersistentMap, SampledField, SampledGridKind,
-    StructureInstanceData, StructureTypeId, Value,
+    StructureInstanceData, Value,
 };
 use reify_solver_elastic::{
     BucklingKernelOptions, DirichletBc, ElementOrder, GridSpec, IsotropicElastic, StressElement,
-    apply_point_load, assembly::test_support::promote_tets_to_p2, recover_nodal_stress_p1,
+    assembly::test_support::promote_tets_to_p2, recover_nodal_stress_p1,
     resample_multi_nodal_to_grid, solve_buckling_kernel, solve_buckling_kernel_p2, tet_volume_p1,
 };
 
-use super::fea_inputs::{extract_length_si, extract_material};
-use super::fea_loads::{load_items, point_load_force};
-use super::fea_value_shape::{FeaValueShapeError, failed_outcome};
+mod column;
+
+use self::column::{ColumnEnd, ColumnMesh};
+use super::elastic_result::{ElasticResultParts, build_elastic_result};
+use super::stdlib_inputs::{
+    BucklingMode, BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads,
+    InputDecodeError, LoadPath, LoadSpec, decode_loads, read_positional,
+};
+use crate::arg_acceptance::length_spec;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 /// Trampoline for `solver::buckling`.
@@ -106,9 +122,10 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 /// [1] length    : Length             (Value::Scalar { dimension: LENGTH })
 /// [2] width     : Length             (Value::Scalar { dimension: LENGTH })
 /// [3] height    : Length             (Value::Scalar { dimension: LENGTH })
-/// [4] loads     : List<…>            (Value::List; PointLoad forces are summed)
+/// [4] loads     : List<…>            (Value::List; PointLoad forces are summed;
+///                                     another kind, or a zero total, is refused)
 /// [5] supports  : List<…>            (Value::List of FixedSupport StructureInstances)
-/// [6] options   : BucklingOptions    (Value::StructureInstance — solver defaults used)
+/// [6] options   : BucklingOptions    (Value::StructureInstance)
 /// ```
 ///
 /// Returns a `BucklingResult`-shaped `Value::StructureInstance` with:
@@ -119,8 +136,9 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 ///   `BucklingKernelResult` does not expose an eigensolver iteration count;
 ///   the field is reserved for a future kernel extension (cf. elastic_static
 ///   which propagates the CG iteration count from its solver result).
-/// - `pre_stress`: `ElasticResult`-shaped StructureInstance (Undef fields +
-///   `max_von_mises: Scalar<Pressure>`, `converged: Bool(true)`, `iterations: Int(0)`)
+/// - `pre_stress`: a single-shot `ElasticResult` built by `build_elastic_result`
+///   (displacement + stress, `max_von_mises: Scalar<Pressure>`,
+///   `converged: Bool(true)`, `iterations: Int(0)`; every other channel Undef)
 pub fn solve_buckling_trampoline(
     value_inputs: &[Value],
     _realization_inputs: &[RealizationReadHandle],
@@ -137,12 +155,15 @@ pub fn solve_buckling_trampoline(
         total_load,
     } = match read_buckling_inputs(value_inputs) {
         Ok(inputs) => inputs,
-        Err((arg, err)) => return failed_outcome("solve_buckling_trampoline", arg, &err),
+        Err(err) => return err.into_failed("solve_buckling_trampoline"),
     };
 
-    // ── (4) Extract BucklingOptions ───────────────────────────────────────────
-    let (n_modes, eigen_tol, eigen_max_iters, element_order) =
-        extract_buckling_options(&value_inputs[6]);
+    // ── (4) BucklingOptions ──────────────────────────────────────────────────
+    let options = match BucklingOptions::decode(&value_inputs[6]) {
+        Ok(options) => options,
+        Err(err) => return err.into_failed("solve_buckling_trampoline"),
+    };
+    let element_order = options.element_order;
 
     // ── (4b) supports input — intentionally unused in task-ε slice ────────────
     //
@@ -161,7 +182,7 @@ pub fn solve_buckling_trampoline(
     //
     // Mesh density:
     //   P1: nx=ny=8 — mirrors euler_column_pin_pin.rs (nx=ny=8, nz=160 for the
-    //       20×20×800 mm smoke column), giving the validated 9.2%-error result.
+    //       20×20×800 mm smoke column), giving the validated 9.3%-error result.
     //   P2: nx=ny=2 — coarsen cross-section to nx=2 per DD-3; P2 quadratic
     //       elements resolve bending curvature without fine discretization.
     //       The validated fixed_guided P2 fixture reaches 0.06% at nx=ny=2,nz=32
@@ -184,132 +205,72 @@ pub fn solve_buckling_trampoline(
     let nz: usize = ((lz / cross_elem_size).round() as usize).max(1);
     // Sanity: 20×20×800 mm: P1 → cross=0.005, nz=160 ✓; P2 → cross=0.01, nz=80.
 
-    let nx1 = nx + 1;
-    let ny1 = ny + 1;
-    let nz1 = nz + 1;
-    let n_nodes_p1 = nx1 * ny1 * nz1;
-
-    // Node linearisation: (k, j, i) — matches euler_column_pin_pin.rs
-    let node_id = |i: usize, j: usize, k: usize| -> usize { k * nx1 * ny1 + j * nx1 + i };
-    let node_xyz = |i: usize, j: usize, k: usize| -> [f64; 3] {
-        [
-            i as f64 * lx / nx as f64,
-            j as f64 * ly / ny as f64,
-            k as f64 * lz / nz as f64,
-        ]
-    };
-
-    let mut nodes = Vec::with_capacity(n_nodes_p1);
-    for k in 0..nz1 {
-        for j in 0..ny1 {
-            for i in 0..nx1 {
-                nodes.push(node_xyz(i, j, k));
-            }
-        }
-    }
-
-    // Six-tet long-diagonal brick decomposition (same as euler_column_pin_pin.rs)
-    const TET_SPLITS: [[usize; 4]; 6] = [
-        [0, 1, 2, 6],
-        [0, 2, 3, 6],
-        [0, 3, 7, 6],
-        [0, 7, 4, 6],
-        [0, 4, 5, 6],
-        [0, 5, 1, 6],
-    ];
-
-    let mut tets: Vec<[usize; 4]> = Vec::with_capacity(nx * ny * nz * 6);
-    for k in 0..nz {
-        for j in 0..ny {
-            for i in 0..nx {
-                let corner = [
-                    node_id(i, j, k),
-                    node_id(i + 1, j, k),
-                    node_id(i + 1, j + 1, k),
-                    node_id(i, j + 1, k),
-                    node_id(i, j, k + 1),
-                    node_id(i + 1, j, k + 1),
-                    node_id(i + 1, j + 1, k + 1),
-                    node_id(i, j + 1, k + 1),
-                ];
-                for split in TET_SPLITS {
-                    tets.push([
-                        corner[split[0]],
-                        corner[split[1]],
-                        corner[split[2]],
-                        corner[split[3]],
-                    ]);
-                }
-            }
-        }
-    }
+    let column = ColumnMesh::new([lx, ly, lz], [nx, ny, nz]);
 
     let opts = BucklingKernelOptions {
-        n_modes,
-        eigen_tol,
-        eigen_max_iters,
+        n_modes: options.n_modes,
+        eigen_tol: options.tol,
+        eigen_max_iters: options.max_iters,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
     };
 
     // ── (6/7/8) BCs + load + kernel — branched on element_order ──────────────
     //
-    // P1 branch: node_id-based BCs + load + solve_buckling_kernel (bit-identical
-    //   to the pre-dispatch code path — zero regression on P1 results).
+    // P1 branch: end-face BCs + end-face traction load + solve_buckling_kernel.
     //
     // P2 branch: promote P1 mesh to P2 via promote_tets_to_p2, then build
     //   coordinate-based BCs over nodes_p2 (catches corner + edge-midpoint nodes
-    //   on end faces — DD-4), load on top-face corner nodes, call
-    //   solve_buckling_kernel_p2. pre_stress resampling reuses the P1 corner
-    //   mesh (DD-5): corners are the first n_p1 entries of nodes_p2.
+    //   on end faces — DD-4), load the top-face corner nodes with the corner
+    //   mesh's traction shares, call solve_buckling_kernel_p2. pre_stress
+    //   resampling reuses the P1 corner mesh (DD-5): corners are the first
+    //   n_p1 entries of nodes_p2.
     let kernel_result;
     let nodes_p2_storage: Vec<[f64; 3]>; // populated only in P2 branch; uninit in P1 path
-    let active_nodes: &[[f64; 3]]; // borrows nodes (P1) or nodes_p2_storage (P2)
+    let active_nodes: &[[f64; 3]]; // borrows column.nodes() (P1) or nodes_p2_storage (P2)
 
     match element_order {
         ElementOrder::P1 => {
-            // ── P1: BCs via node_id (unchanged) ──────────────────────────────
+            // ── P1: lateral clamp on both end faces + one axial anchor ───────
             let mut bcs: Vec<DirichletBc> = Vec::new();
-            for k_face in [0usize, nz] {
-                for j in 0..=ny {
-                    for i in 0..=nx {
-                        let n = node_id(i, j, k_face);
-                        bcs.push(DirichletBc {
-                            dof: 3 * n,
-                            value: 0.0,
-                        }); // u_x
-                        bcs.push(DirichletBc {
-                            dof: 3 * n + 1,
-                            value: 0.0,
-                        }); // u_y
-                    }
+            for end in [ColumnEnd::Bottom, ColumnEnd::Top] {
+                for n in column.end_face_nodes(end) {
+                    bcs.push(DirichletBc {
+                        dof: 3 * n,
+                        value: 0.0,
+                    }); // u_x
+                    bcs.push(DirichletBc {
+                        dof: 3 * n + 1,
+                        value: 0.0,
+                    }); // u_y
                 }
             }
-            let anchor = node_id(0, 0, 0);
+            let anchor = column.origin_node();
             bcs.push(DirichletBc {
                 dof: 3 * anchor + 2,
                 value: 0.0,
             }); // u_z
 
-            // ── P1: load — distribute across top-face nodes ───────────────────
-            let n_top = (nx + 1) * (ny + 1);
-            let mut f = vec![0.0f64; 3 * n_nodes_p1];
-            for j in 0..=ny {
-                for i in 0..=nx {
-                    let n = node_id(i, j, nz);
-                    apply_point_load(&mut f, n, [0.0, 0.0, -total_load / n_top as f64]);
-                }
-            }
+            // ── P1: load — the end-face traction of the total load ────────────
+            let f = column.end_load(total_load);
 
-            kernel_result = solve_buckling_kernel(&nodes, &tets, &mat, &bcs, &f, &[], opts);
-            active_nodes = &nodes; // borrow directly — no clone needed (P1 active mesh == nodes)
+            kernel_result =
+                solve_buckling_kernel(column.nodes(), column.tets(), &mat, &bcs, &f, &[], opts);
+            active_nodes = column.nodes(); // borrow directly — no clone needed (P1 active mesh == column.nodes())
         }
 
         ElementOrder::P2 => {
             // ── P2: promote P1 mesh to 10-node quadratic tets ────────────────
-            let (promoted, tets_p2) = promote_tets_to_p2(&nodes, &tets);
+            let (promoted, tets_p2) = promote_tets_to_p2(column.nodes(), column.tets());
             nodes_p2_storage = promoted; // move into outer-scope slot; active_nodes borrows it below
             let n_nodes_p2 = nodes_p2_storage.len();
+            // The axial anchor, the end load and the DD-5 pre-stress slice all
+            // address the P1 corners by their column ids.
+            debug_assert_eq!(
+                &nodes_p2_storage[..column.nodes().len()],
+                column.nodes(),
+                "promote_tets_to_p2 must keep the P1 corners first, unchanged"
+            );
 
             // ── P2: BCs by COORDINATE over nodes_p2_storage (catches corner +
             //   midpoints on both end faces — DD-4).
@@ -328,21 +289,17 @@ pub fn solve_buckling_trampoline(
                     }); // u_y
                 }
             }
-            // Axial anchor at node 0 (= P1 corner (0,0,0), preserved in P2 mesh).
-            bcs.push(DirichletBc { dof: 2, value: 0.0 }); // u_z at node 0
+            // Axial anchor at the column origin (a P1 corner, id preserved in P2 mesh).
+            bcs.push(DirichletBc {
+                dof: 3 * column.origin_node() + 2,
+                value: 0.0,
+            }); // u_z at the origin node
 
-            // ── P2: load on top-face CORNER nodes (via node_id over nx=2 grid) ─
-            // These are P1 indices (first n_p1 entries of nodes_p2_storage), still
-            // valid in the promoted mesh.  Loading corners only matches the validated
-            // fixed_guided P2 fixture; the eigenvalue normalises by total load.
-            let n_top = (nx + 1) * (ny + 1);
-            let mut f = vec![0.0f64; 3 * n_nodes_p2];
-            for j in 0..=ny {
-                for i in 0..=nx {
-                    let n = node_id(i, j, nz);
-                    apply_point_load(&mut f, n, [0.0, 0.0, -total_load / n_top as f64]);
-                }
-            }
+            // ── P2: load on top-face CORNER nodes only ───────────────────────
+            // The corner mesh's traction shares, zero-extended over the midside
+            // nodes: corner ids are the first n_p1 entries of nodes_p2_storage.
+            let mut f = column.end_load(total_load);
+            f.resize(3 * n_nodes_p2, 0.0);
 
             kernel_result =
                 solve_buckling_kernel_p2(&nodes_p2_storage, &tets_p2, &mat, &bcs, &f, &[], opts);
@@ -375,9 +332,9 @@ pub fn solve_buckling_trampoline(
 
     // ── (10a) Resample pre_stress displacement + stress onto Regular3D grid ─────
     //
-    // For P1: resampling uses (nodes, tets) — unchanged.
-    // For P2 (DD-5): reuse the P1 corner mesh (nodes, tets) with corner-subset
-    //   displacement pre_stress_displacement[..3*n_p1]. Corners are the first
+    // For P1: resampling uses (column.nodes(), column.tets()) — unchanged.
+    // For P2 (DD-5): reuse the P1 corner mesh (column.nodes(), column.tets())
+    //   with corner-subset displacement pre_stress_displacement[..3*n_p1]. Corners are the first
     //   n_p1 entries of nodes_p2 (promote_tets_to_p2 preserves corner indices).
     //   Per-element stress count == n_tets (promotion keeps tet count).
     //
@@ -390,16 +347,22 @@ pub fn solve_buckling_trampoline(
 
     // Corner-subset displacement: for P1 this is the full array; for P2 we take
     // the first 3*n_p1 entries (the corner-node displacements).
-    let n_corner_nodes = n_nodes_p1;
+    let n_corner_nodes = column.nodes().len();
     let ps_disp_corner = &kernel_result.pre_stress_displacement[..3 * n_corner_nodes];
 
     // Recover nodal stress from per-element tensors (volume-weighted average).
-    // Uses the P1 corner (nodes, tets) for both P1 and P2 (DD-5).
-    let ps_stress_elements: Vec<StressElement> = tets
+    // Uses the P1 corner (column.nodes(), column.tets()) for both P1 and P2 (DD-5).
+    let ps_stress_elements: Vec<StressElement> = column
+        .tets()
         .iter()
         .enumerate()
         .map(|(e, tet)| {
-            let phys4 = [nodes[tet[0]], nodes[tet[1]], nodes[tet[2]], nodes[tet[3]]];
+            let phys4 = [
+                column.nodes()[tet[0]],
+                column.nodes()[tet[1]],
+                column.nodes()[tet[2]],
+                column.nodes()[tet[3]],
+            ];
             StressElement {
                 connectivity: tet.as_slice(),
                 stress: kernel_result.pre_stress_per_element[e],
@@ -418,8 +381,8 @@ pub fn solve_buckling_trampoline(
     // This halves the O(grid·elems) point-location cost vs. two separate calls —
     // important for buckling (~13k grid points × 61k tets).
     let mut sampled = resample_multi_nodal_to_grid(
-        &nodes,
-        &tets,
+        column.nodes(),
+        column.tets(),
         &[
             (ps_disp_corner, 3, "displacement"),
             (&ps_nodal_stress_flat, 9, "stress"),
@@ -438,30 +401,14 @@ pub fn solve_buckling_trampoline(
     let ps_disp_field = super::sampled_disp_field(ps_disp_sf);
     let ps_stress_field = super::sampled_stress_field(ps_stress_sf);
 
-    // ── (10) Build pre_stress ElasticResult StructureInstance ─────────────────
-    let pre_stress_fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), ps_disp_field),
-        ("stress".to_string(), ps_stress_field),
-        ("frame".to_string(), Value::Undef),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(true)),
-        ("iterations".to_string(), Value::Int(0)),
-    ]
-    .into_iter()
-    .collect();
-
-    let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields: pre_stress_fields,
-    }));
+    // ── (10) Build the pre_stress ElasticResult ───────────────────────────────
+    let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+        ps_disp_field,
+        ps_stress_field,
+        max_von_mises,
+        true,
+        0,
+    ));
 
     // ── (11) Build modes list ─────────────────────────────────────────────────
     //
@@ -512,12 +459,10 @@ pub fn solve_buckling_trampoline(
             ]
             .into_iter()
             .collect();
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "BucklingMode".to_string(),
-                version: 1,
-                fields: mode_fields,
-            }))
+            Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                "BucklingMode",
+                mode_fields,
+            )))
         })
         .collect();
 
@@ -556,15 +501,13 @@ pub fn solve_buckling_trampoline(
     .into_iter()
     .collect();
 
-    let result = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "BucklingResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }));
+    let result = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "BucklingResult",
+        result_fields,
+    )));
 
     // ── (13) Return ComputeOutcome::Completed ────────────────────────────────
-    let diagnostics = buckling_unsupported_option_diagnostics(&value_inputs[6]);
+    let diagnostics = buckling_unsupported_option_diagnostics(&options);
     ComputeOutcome::Completed {
         result,
         new_warm_state: None,
@@ -576,90 +519,59 @@ pub fn solve_buckling_trampoline(
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-/// Emit a `W_BucklingOptionUnsupported` Warning for each PRESENT-and-non-default
-/// BucklingOptions field that the trampoline silently ignores.
+/// Emit a `W_BucklingOptionUnsupported` Warning for each declared-but-unhonored
+/// `BucklingOptions` param whose value differs from its declared default; the
+/// solve continues with the kernel's own strategy (advisory Warning only).
 ///
-/// The three declared-but-not-yet-honored params are:
-///   - `mode`       — default `"shift_invert"`; any other string triggers a warning.
-///   - `sigma`      — default `0.0`; any non-zero value triggers a warning.
-///     Handles both `Value::Real` and `Value::Int` (integer literals
-///     such as `sigma: 2` may arrive as `Value::Int` even though the
-///     DSL declares `sigma` as `Real`).
-///   - `auto_dense` — default `true`; `false` triggers a warning.
+/// The three params and the default each is compared with:
+///   - `mode`       — `"shift_invert"`; `"dense"` and `"lanczos_no_shift"` warn.
+///   - `sigma`      — `0.0`; any non-zero value warns.
+///   - `auto_dense` — `true`; `false` warns.
 ///
-/// Absent fields AND default values produce no diagnostic — robust to whether the
-/// eval pipeline materializes defaulted params or omits them.
-///
-/// Firing on ANY non-default value (not just out-of-allowlist values) is more honest
-/// than allowlist validation because even a valid value like `mode:"dense"` is silently
-/// dropped today.  The solve continues with kernel defaults (advisory Warning only).
-fn buckling_unsupported_option_diagnostics(val: &Value) -> Vec<Diagnostic> {
-    /// Central template so the three call sites cannot drift apart.
+/// Firing on any non-default value, even a declared one such as
+/// `mode: "dense"`, is honest because the kernel honors none of them.
+/// The comparands restate the `.ri` defaults; #7079 C3 replaces them with the
+/// ctor-evaluated declared default, and #7179 / #7263 honor the params.
+fn buckling_unsupported_option_diagnostics(options: &BucklingOptions) -> Vec<Diagnostic> {
+    /// Central template so the three call sites cannot drift apart. `path` is
+    /// the param's `BucklingOptions.<param>` path.
     fn unsupported_diag(
-        param: &str,
+        path: &str,
         value_str: &str,
         kernel_note: &str,
         default_str: &str,
     ) -> Diagnostic {
         Diagnostic::warning(format!(
-            "BucklingOptions.{param} = {value_str} is declared but not yet honored by \
+            "{path} = {value_str} is declared but not yet honored by \
              the solver::buckling trampoline ({kernel_note}); solve falls back to the \
              default {default_str}",
         ))
         .with_code(DiagnosticCode::BucklingOptionUnsupported)
     }
 
-    let data = match val {
-        Value::StructureInstance(d) => d,
-        _ => return Vec::new(),
-    };
-
     let mut diags = Vec::new();
 
-    // mode: default "shift_invert" — warn for any other string.
-    if let Some(Value::String(m)) = data.fields.get("mode")
-        && m != "shift_invert"
-    {
+    if options.mode != BucklingMode::ShiftInvert {
         diags.push(unsupported_diag(
-            "mode",
-            &format!("{m:?}"),
+            "BucklingOptions.mode",
+            &format!("{:?}", options.mode.spelling()),
             "the buckling kernel has no mode-select input yet",
-            "\"shift_invert\"",
+            &format!("{:?}", BucklingMode::ShiftInvert.spelling()),
         ));
     }
 
-    // sigma: default 0.0 — warn for any non-zero value.
-    // NOTE: sigma is declared `Real` in the DSL so `Value::Real` is the normal
-    // representation, but integer literals (`sigma: 2`) may arrive as `Value::Int`.
-    // Both non-zero cases are caught here so an integer-valued sigma cannot bypass
-    // the warning — mirroring how `extract_buckling_options` accepts `Value::Int`
-    // for the other numeric fields.
-    match data.fields.get("sigma") {
-        Some(Value::Real(s)) if *s != 0.0 => {
-            diags.push(unsupported_diag(
-                "sigma",
-                &s.to_string(),
-                "the buckling kernel has no shift-origin input yet",
-                "0.0",
-            ));
-        }
-        Some(Value::Int(n)) if *n != 0 => {
-            diags.push(unsupported_diag(
-                "sigma",
-                &n.to_string(),
-                "the buckling kernel has no shift-origin input yet",
-                "0.0",
-            ));
-        }
-        _ => {}
+    if options.sigma != 0.0 {
+        diags.push(unsupported_diag(
+            "BucklingOptions.sigma",
+            &options.sigma.to_string(),
+            "the buckling kernel has no shift-origin input yet",
+            "0.0",
+        ));
     }
 
-    // auto_dense: default true — warn for false.
-    if let Some(Value::Bool(b)) = data.fields.get("auto_dense")
-        && !*b
-    {
+    if !options.auto_dense {
         diags.push(unsupported_diag(
-            "auto_dense",
+            "BucklingOptions.auto_dense",
             "false",
             "the buckling kernel has no dense-fallback toggle yet",
             "true",
@@ -679,49 +591,47 @@ struct BucklingInputs {
 }
 
 /// Read material → length → width → height → loads through the same
-/// Result-returning readers as `solve_elastic_static`, returning the first
-/// `Err` with the name of its arg.
-fn read_buckling_inputs(
-    value_inputs: &[Value],
-) -> Result<BucklingInputs, (&'static str, FeaValueShapeError)> {
-    let at = |arg: &'static str| move |err: FeaValueShapeError| (arg, err);
+/// readers as `solve_elastic_static`, returning the first `Err`.
+fn read_buckling_inputs(value_inputs: &[Value]) -> Result<BucklingInputs, InputDecodeError> {
     Ok(BucklingInputs {
-        mat: extract_material(&value_inputs[0]).map_err(at("material"))?,
-        length: extract_length_si(&value_inputs[1]).map_err(at("length"))?,
-        width: extract_length_si(&value_inputs[2]).map_err(at("width"))?,
-        height: extract_length_si(&value_inputs[3]).map_err(at("height"))?,
-        total_load: total_point_load(&value_inputs[4]).map_err(at("loads"))?,
+        mat: IsotropicElastic::decode(&value_inputs[0])?,
+        length: read_positional(&value_inputs[1], "length", &length_spec())?,
+        width: read_positional(&value_inputs[2], "width", &length_spec())?,
+        height: read_positional(&value_inputs[3], "height", &length_spec())?,
+        total_load: reference_load(&value_inputs[4])?,
     })
 }
 
-/// Sum the `force` of every `PointLoad` in the `loads` list, read by
-/// `fea_loads`; other load kinds do not contribute. Falls back to 1.0 N when
-/// the total is zero.
-fn total_point_load(val: &Value) -> Result<f64, FeaValueShapeError> {
-    let mut total = 0.0f64;
-    for item in load_items(val, "solve_buckling_trampoline loads")? {
-        if let Value::StructureInstance(data) = item
-            && data.type_name == "PointLoad"
-            && let Some(force) = point_load_force(data)?
-        {
-            total += force;
-        }
+/// The load λ scales: the sum of the `PointLoad` forces the `loads` list
+/// decodes to on the buckling column, which refuses every other kind. A zero
+/// total has no meaningful λ, so it is refused, unless a load was omitted as
+/// unresolved: that load may yet make the total non-zero, so the zero is
+/// `Unresolved`, the quiet failure of decision 2.
+fn reference_load(val: &Value) -> Result<f64, InputDecodeError> {
+    let DecodedLoads { loads, omitted } = decode_loads(val, LoadPath::BucklingColumn)?;
+    let total: f64 = loads
+        .iter()
+        .map(|load| match load {
+            LoadSpec::Point(point) => point.force,
+            LoadSpec::Pressure(_) | LoadSpec::Gravity(_) => unreachable!(
+                "the BucklingColumn row of stdlib_inputs::loads::honoured_kind refuses \
+                 PressureLoad and Gravity; a row that honours one must apply it here"
+            ),
+        })
+        .sum();
+    if total != 0.0 {
+        return Ok(total);
     }
-    // Guard: fall back to 1.0 N when no load magnitude was extracted.
-    //
-    // This is intentionally chosen as a non-zero sentinel, NOT an arbitrary
-    // default.  The kernel returns a dimensionless multiplier λ such that
-    // P_cr = λ × F_applied.  With F_applied = 1 N, the eigenvalue itself equals
-    // P_cr in Newtons — the same convention used by euler_column_pin_pin.rs.
-    //
-    // Risk: a genuinely zero or mis-shaped load list (e.g., structs with no
-    // "force" field) silently receives this sentinel rather than surfacing an
-    // error.  The critical_load helper in solver_buckling.ri requires the caller
-    // to supply an explicit reference_load precisely because the trampoline does
-    // not store the applied load in the result — so incorrect load extraction
-    // will produce a plausible-but-wrong critical load rather than a crash.
-    // Diagnostic emission for this case is deferred to task θ/3457.
-    Ok(if total == 0.0 { 1.0 } else { total })
+    Err(if omitted > 0 {
+        InputDecodeError::new("loads", None, DecodeFailure::Unresolved)
+    } else {
+        InputDecodeError::wrong_shape(
+            "loads",
+            None,
+            "a non-zero total PointLoad force",
+            "0 N".to_string(),
+        )
+    })
 }
 
 // ── Persistent-cache value bridge (task #3459 step-4) ────────────────────────
@@ -741,12 +651,12 @@ fn total_point_load(val: &Value) -> Result<f64, FeaValueShapeError> {
 /// | base_node_positions| base_node_positions (List<Real>)                       |
 /// | converged          | converged (Bool)                                       |
 /// | iterations         | iterations (Int cast to u32)                           |
-/// | ps_* fields        | pre_stress via elastic_result_from_value               |
+/// | ps_* fields        | pre_stress via elastic_result_from_value, then persisted_elastic_result |
 /// | solve_time_ms      | 0 (not stored in Value; intentionally left 0, consistent with elastic) |
 ///
 /// `solve_time_ms` is intentionally set to 0 — the trampoline's solve cost is
 /// not stored in the result Value and no call site populates it at write time.
-/// This is consistent with the `elastic_result_from_value` precedent and means
+/// This is consistent with the `persisted_elastic_result` precedent and means
 /// buckling entries are treated as zero-cost by cost-weighted LRU eviction.
 pub(crate) fn buckling_result_from_value(
     v: &Value,
@@ -827,11 +737,12 @@ pub(crate) fn buckling_result_from_value(
         mode_shapes_flat.extend_from_slice(&displaced);
     }
 
-    // Extract pre_stress via the elastic_result_from_value path (type_name=ElasticResult).
-    // That function tolerates missing fields → empty/None; we propagate None only if the
-    // pre_stress field itself is absent or not an ElasticResult StructureInstance.
+    // pre_stress is a builder-shaped ElasticResult (compute_targets/elastic_result.rs);
+    // anything else is not a value this bridge persists.
     let pre_stress_val = fields.get("pre_stress").unwrap_or(&Value::Undef);
-    let er = super::elastic_static::elastic_result_from_value(pre_stress_val)?;
+    let er = super::elastic_static::persisted_elastic_result(
+        &super::elastic_result::elastic_result_from_value(pre_stress_val)?,
+    );
 
     Some(crate::persistent_cache::BucklingResultCache {
         eigenvalues,
@@ -860,11 +771,9 @@ pub(crate) fn buckling_result_from_value(
 ///
 /// # Critical invariants
 ///
-/// - `pre_stress` is reconstructed with **exactly 6 fields**
-///   (`displacement`, `stress`, `frame`, `max_von_mises`, `converged`, `iterations`)
-///   to match the trampoline's `pre_stress_fields` construction — NOT the 10-field
-///   layout of `value_from_elastic_result`, which would change the field count and
-///   break hash-identity.
+/// - `pre_stress` is rebuilt through the same
+///   `build_elastic_result(&ElasticResultParts::single_shot(..))` call the
+///   trampoline makes, so the cold and rehydrated `pre_stress` are identical.
 /// - Mode order is preserved (modes are stored/read in order, index-aligned with
 ///   `eigenvalues`).
 /// - Empty data vecs produce `Value::Undef` for displacement/stress, matching the
@@ -876,7 +785,8 @@ pub(crate) fn value_from_buckling_result(
 
     // Rebuild axis grid for one axis given bounds and element-count.
     // Matches the formula in `resample_multi_nodal_to_grid_instrumented` exactly
-    // (same as value_from_elastic_result) so SampledField metadata is bit-identical.
+    // (same as elastic_result_parts_from_persisted) so SampledField metadata is
+    // bit-identical.
     let rebuild_axis = |bmin: f64, bmax: f64, n: u64| -> (f64, Vec<f64>) {
         let spacing = (bmax - bmin) / n.max(1) as f64;
         let grid = linspace_inclusive(bmin, bmax, spacing).unwrap_or_else(|_| vec![bmin]);
@@ -915,32 +825,14 @@ pub(crate) fn value_from_buckling_result(
         None => Value::Undef,
     };
 
-    // pre_stress: EXACTLY 6 fields matching the trampoline's construction.
-    // Using value_from_elastic_result (10 fields) would change field-count and
-    // break content_hash identity — see design decision D2 in the task plan.
-    let pre_stress_fields: PersistentMap<String, Value> = [
-        ("displacement".to_string(), disp_field),
-        ("stress".to_string(), stress_field),
-        ("frame".to_string(), Value::Undef),
-        (
-            "max_von_mises".to_string(),
-            Value::Scalar {
-                si_value: cache.ps_max_von_mises,
-                dimension: DimensionVector::PRESSURE,
-            },
-        ),
-        ("converged".to_string(), Value::Bool(cache.ps_converged)),
-        ("iterations".to_string(), Value::Int(cache.ps_iterations as i64)),
-    ]
-    .into_iter()
-    .collect();
-
-    let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "ElasticResult".to_string(),
-        version: 1,
-        fields: pre_stress_fields,
-    }));
+    // The trampoline's own single-shot build, so the hash stays identical.
+    let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+        disp_field,
+        stress_field,
+        cache.ps_max_von_mises,
+        cache.ps_converged,
+        cache.ps_iterations,
+    ));
 
     // Rebuild modes list. Stride = base_node_positions.len() = 3·n_active_nodes.
     let n_modes = cache.eigenvalues.len();
@@ -966,12 +858,10 @@ pub(crate) fn value_from_buckling_result(
             .into_iter()
             .collect();
 
-            Value::StructureInstance(Box::new(StructureInstanceData {
-                type_id: StructureTypeId(u32::MAX),
-                type_name: "BucklingMode".to_string(),
-                version: 1,
-                fields: mode_fields,
-            }))
+            Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+                "BucklingMode",
+                mode_fields,
+            )))
         })
         .collect();
 
@@ -991,66 +881,10 @@ pub(crate) fn value_from_buckling_result(
     .into_iter()
     .collect();
 
-    Value::StructureInstance(Box::new(StructureInstanceData {
-        type_id: StructureTypeId(u32::MAX),
-        type_name: "BucklingResult".to_string(),
-        version: 1,
-        fields: result_fields,
-    }))
-}
-
-/// Extract BucklingOptions fields: `(n_modes, eigen_tol, eigen_max_iters, element_order)`.
-///
-/// `element_order` returns [`ElementOrder::P2`] iff the field carries
-/// `Value::Enum { variant: "P2", .. }` — otherwise [`ElementOrder::P1`]
-/// (the default, covering absent fields and the explicit `ElementOrder.P1` variant).
-/// Mirrors `modal_ops::extract_element_order` (modal_ops.rs:1838-1846).
-///
-/// Falls back to kernel defaults for numeric fields if the value is not a
-/// StructureInstance or the fields are missing.
-fn extract_buckling_options(val: &Value) -> (usize, f64, usize, ElementOrder) {
-    let default_n_modes: usize = 10;
-    let default_tol: f64 = 1e-8;
-    let default_max_iters: usize = 1000;
-
-    let data = match val {
-        Value::StructureInstance(d) => d,
-        _ => {
-            return (
-                default_n_modes,
-                default_tol,
-                default_max_iters,
-                ElementOrder::P1,
-            );
-        }
-    };
-
-    let n_modes = match data.fields.get("n_modes") {
-        Some(Value::Int(n)) => (*n).max(1) as usize,
-        _ => default_n_modes,
-    };
-    let eigen_tol = match data.fields.get("tol") {
-        Some(Value::Real(r)) => {
-            let v = *r;
-            if v.is_finite() && v > 0.0 {
-                v
-            } else {
-                default_tol
-            }
-        }
-        _ => default_tol,
-    };
-    let eigen_max_iters = match data.fields.get("max_iters") {
-        Some(Value::Int(n)) => (*n).max(1) as usize,
-        _ => default_max_iters,
-    };
-    // element_order: Enum { variant: "P2" } → P2; absent or any other variant → P1.
-    let element_order = match data.fields.get("element_order") {
-        Some(Value::Enum { variant, .. }) if variant == "P2" => ElementOrder::P2,
-        _ => ElementOrder::P1,
-    };
-
-    (n_modes, eigen_tol, eigen_max_iters, element_order)
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "BucklingResult",
+        result_fields,
+    )))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1063,8 +897,11 @@ mod tests {
     use reify_core::DimensionVector;
     use reify_ir::{
         InterpolationKind, PersistentMap, SampledField, SampledGridKind, StructureInstanceData,
-        StructureTypeId, Value,
+        Value,
     };
+
+    use crate::compute_targets::elastic_result::test_support::assert_elastic_result_parity;
+    use crate::compute_targets::elastic_result::{ElasticResultParts, build_elastic_result};
 
     // ── step-3 RED (task #3459): value-bridge hash-identity ──────────────────
     //
@@ -1109,39 +946,21 @@ mod tests {
     /// Construct a minimal `BucklingResult`-shaped `Value::StructureInstance`
     /// matching the exact layout emitted by `solve_buckling_trampoline`:
     /// - 2 modes, each with 2 active nodes (6 Real displaced positions)
-    /// - 6-field `pre_stress` (displacement + stress as Regular3D Sampled,
-    ///   frame = Undef, max_von_mises, converged, iterations)
+    /// - a single-shot `pre_stress` ElasticResult built by `build_elastic_result`
+    ///   (displacement + stress as Regular3D Sampled, every other channel Undef)
     /// - `base_node_positions`: 6 Reals (2 nodes × xyz)
     fn make_minimal_buckling_result() -> Value {
-        // Pre-stress fields (6 fields — trampoline layout).
         let disp_sf = make_test_disp_sf();
         let stress_sf = make_test_stress_sf();
         let ps_disp_field = crate::compute_targets::sampled_disp_field(disp_sf);
         let ps_stress_field = crate::compute_targets::sampled_stress_field(stress_sf);
-
-        let pre_stress_fields: PersistentMap<String, Value> = [
-            ("displacement".to_string(), ps_disp_field),
-            ("stress".to_string(), ps_stress_field),
-            ("frame".to_string(), Value::Undef),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 42.0_f64,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(true)),
-            ("iterations".to_string(), Value::Int(0_i64)),
-        ]
-        .into_iter()
-        .collect();
-
-        let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields: pre_stress_fields,
-        }));
+        let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+            ps_disp_field,
+            ps_stress_field,
+            42.0,
+            true,
+            0,
+        ));
 
         // Mode 0: eigenvalue 1.5, 2 active nodes → 6 displaced positions.
         let displaced0: Vec<Value> = [0.1_f64, 0.2, 0.3, 1.1, 0.4, 0.5]
@@ -1160,12 +979,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode0 = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields0,
-        }));
+        let mode0 = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields0,
+        )));
 
         // Mode 1: eigenvalue 3.0.
         let displaced1: Vec<Value> = [0.6_f64, 0.7, 0.8, 1.6, 0.9, 1.0]
@@ -1184,12 +1001,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode1 = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields1,
-        }));
+        let mode1 = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields1,
+        )));
 
         // base_node_positions: flat xyz for 2 nodes.
         let base_node_positions: Vec<Value> = [0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -1208,12 +1023,10 @@ mod tests {
         .into_iter()
         .collect();
 
-        Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingResult".to_string(),
-            version: 1,
-            fields: result_fields,
-        }))
+        Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingResult",
+            result_fields,
+        )))
     }
 
     /// (step-3 RED / step-4 GREEN): value-bridge round-trip preserves content_hash.
@@ -1243,6 +1056,28 @@ mod tests {
             orig_hash,
             recon_hash,
         );
+    }
+
+    /// Task 8690 (S15 ε): the rehydrated `pre_stress` is a full ElasticResult —
+    /// it writes exactly the declared field set (PRD §4 C4), and equals the
+    /// cold result's own `pre_stress`.
+    #[test]
+    fn rehydrated_pre_stress_writes_every_declared_elastic_result_field() {
+        let original = make_minimal_buckling_result();
+        let cache = super::buckling_result_from_value(&original)
+            .expect("buckling_result_from_value must return Some for a valid BucklingResult");
+        let rehydrated = super::value_from_buckling_result(&cache);
+        let pre_stress_of = |v: &Value| match v {
+            Value::StructureInstance(data) => data
+                .fields
+                .get("pre_stress")
+                .cloned()
+                .expect("BucklingResult must carry pre_stress"),
+            other => panic!("expected a BucklingResult StructureInstance, got {other:?}"),
+        };
+        let pre_stress = pre_stress_of(&rehydrated);
+        assert_elastic_result_parity(&pre_stress);
+        assert_eq!(pre_stress, pre_stress_of(&original));
     }
 
     /// (amend: suggestion 2) Hash-identity with a non-trivial Regular3D grid
@@ -1307,28 +1142,13 @@ mod tests {
         let ps_disp_field = crate::compute_targets::sampled_disp_field(disp_sf);
         let ps_stress_field = crate::compute_targets::sampled_stress_field(stress_sf);
 
-        let pre_stress_fields: PersistentMap<String, Value> = [
-            ("displacement".to_string(), ps_disp_field),
-            ("stress".to_string(), ps_stress_field),
-            ("frame".to_string(), Value::Undef),
-            (
-                "max_von_mises".to_string(),
-                Value::Scalar {
-                    si_value: 100.0_f64,
-                    dimension: DimensionVector::PRESSURE,
-                },
-            ),
-            ("converged".to_string(), Value::Bool(true)),
-            ("iterations".to_string(), Value::Int(5_i64)),
-        ]
-        .into_iter()
-        .collect();
-        let pre_stress = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "ElasticResult".to_string(),
-            version: 1,
-            fields: pre_stress_fields,
-        }));
+        let pre_stress = build_elastic_result(&ElasticResultParts::single_shot(
+            ps_disp_field,
+            ps_stress_field,
+            100.0,
+            true,
+            5,
+        ));
 
         // One mode, 4 active nodes → stride = 12.
         let stride = 4_usize * 3;
@@ -1346,12 +1166,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mode = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingMode".to_string(),
-            version: 1,
-            fields: mode_fields,
-        }));
+        let mode = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingMode",
+            mode_fields,
+        )));
 
         let base_node_positions: Vec<Value> =
             (0..stride).map(|i| Value::Real(i as f64 * 0.05)).collect();
@@ -1368,12 +1186,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let original = Value::StructureInstance(Box::new(StructureInstanceData {
-            type_id: StructureTypeId(u32::MAX),
-            type_name: "BucklingResult".to_string(),
-            version: 1,
-            fields: result_fields,
-        }));
+        let original = Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+            "BucklingResult",
+            result_fields,
+        )));
 
         let orig_hash = original.content_hash();
         let cache = super::buckling_result_from_value(&original).expect(
@@ -1393,58 +1209,194 @@ mod tests {
         );
     }
 
-    // ── task 6922 γ1: loads read through fea_loads; malformed inputs fail ─────
+    // ── task 6922 γ1: loads read through stdlib_inputs::loads; malformed inputs fail
 
     use crate::arg_acceptance::FieldRejection;
-    use crate::compute_targets::fea_value_shape::FeaValueShapeError;
+    use crate::compute_targets::stdlib_inputs::test_support::{
+        down, gravity_load, named_target, normal_pressure_direction, pressure_load,
+    };
+    use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError};
     use crate::compute_targets::{scalar, structure};
     use crate::{CancellationHandle, ComputeOutcome};
 
+    /// A `PointLoad` of `force` along −Z.
     fn point_load(force: Value) -> Value {
-        structure("PointLoad", vec![("force", force)])
+        crate::compute_targets::stdlib_inputs::test_support::point_load(force, down())
     }
 
     #[test]
-    fn total_point_load_sums_bare_and_force_dimensioned_point_loads_only() {
+    fn reference_load_sums_point_load_forces() {
         let loads = Value::List(vec![
-            point_load(Value::Real(600.0)),
+            point_load(scalar(600.0, DimensionVector::FORCE)),
             point_load(scalar(400.0, DimensionVector::FORCE)),
-            structure(
-                "Gravity",
-                vec![("magnitude", scalar(9.8, DimensionVector::ACCELERATION))],
-            ),
-            structure("PressureLoad", vec![("magnitude", Value::Real(5.0e6))]),
         ]);
-        assert_eq!(
-            super::total_point_load(&loads),
-            Ok(1000.0),
-            "only PointLoad forces sum, in either spelling"
-        );
+        assert_eq!(super::reference_load(&loads), Ok(1000.0));
     }
 
-    #[test]
-    fn total_point_load_keeps_the_unit_sentinel_for_an_empty_or_zero_total() {
-        assert_eq!(super::total_point_load(&Value::List(vec![])), Ok(1.0));
-        assert_eq!(
-            super::total_point_load(&Value::List(vec![point_load(Value::Real(0.0))])),
-            Ok(1.0)
-        );
+    /// `solve_buckling_trampoline` on `buckling_inputs` with `loads` at [4]
+    /// and declared-default options at [6], so any failure is the loads'.
+    fn buckling_outcome(loads: Vec<Value>) -> ComputeOutcome {
+        let mut inputs = buckling_inputs();
+        inputs[4] = Value::List(loads);
+        inputs[6] = reify_test_support::stdlib_defaults::stdlib_default_instance("BucklingOptions");
+        super::solve_buckling_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
     }
 
+    /// Buckling does not honour a PressureLoad or a Gravity load yet, so it
+    /// refuses each, alone or beside a PointLoad it does honour, naming the
+    /// live owner, never summing it as zero force.
     #[test]
-    fn total_point_load_rejects_a_non_list_and_a_wrong_dimension_force() {
-        let non_list = super::total_point_load(&Value::Real(1.0));
+    fn buckling_refuses_a_load_kind_it_cannot_honour_naming_its_owner() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        use crate::compute_targets::stdlib_inputs::{HonourOwner, LoadPath, decode_loads};
+        let refused = [
+            (
+                "Gravity",
+                gravity_load(scalar(9.8, DimensionVector::ACCELERATION), down()),
+            ),
+            (
+                "PressureLoad",
+                pressure_load(
+                    scalar(5.0e6, DimensionVector::PRESSURE),
+                    named_target("x_max"),
+                    normal_pressure_direction(),
+                ),
+            ),
+        ];
+        for (kind, load) in refused {
+            let alone = vec![load.clone()];
+            let beside_a_point_load =
+                vec![point_load(scalar(1000.0, DimensionVector::FORCE)), load];
+            for loads in [alone, beside_a_point_load] {
+                let decoded = decode_loads(&Value::List(loads.clone()), LoadPath::BucklingColumn);
+                assert!(
+                    matches!(
+                        &decoded,
+                        Err(InputDecodeError {
+                            failure: DecodeFailure::UnsupportedKind {
+                                owner: Some(HonourOwner { task: 7081, .. }),
+                                ..
+                            },
+                            ..
+                        })
+                    ),
+                    "{kind} must be refused naming #7081, got {decoded:?}"
+                );
+                let outcome = buckling_outcome(loads);
+                let diagnostic = assert_one_coded_error(
+                    &outcome,
+                    reify_core::DiagnosticCode::FeaLoadKindUnsupported,
+                    kind,
+                );
+                assert!(
+                    diagnostic.message.contains("#7081"),
+                    "{kind}: the message cites the owner: {:?}",
+                    diagnostic.message
+                );
+            }
+        }
+    }
+
+    /// λ scales the applied load, so a zero reference load has no meaningful
+    /// λ: an empty `loads` list, or a zero total, is refused rather than
+    /// solved against a phantom load.
+    #[test]
+    fn buckling_refuses_a_zero_reference_load() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        for loads in [
+            vec![],
+            vec![point_load(scalar(0.0, DimensionVector::FORCE))],
+        ] {
+            assert_one_coded_error(
+                &buckling_outcome(loads),
+                reify_core::DiagnosticCode::ComputeInputMalformed,
+                "loads",
+            );
+        }
+    }
+
+    /// Decision 2: an unresolved load is omitted quietly, and when the loads
+    /// that did resolve sum to zero (none at all, or a zero beside it) the
+    /// solve fails with no diagnostic rather than erroring on a transient.
+    #[test]
+    fn buckling_with_an_unresolved_load_and_a_zero_total_fails_quietly() {
+        for loads in [
+            vec![point_load(Value::Undef)],
+            vec![
+                point_load(Value::Undef),
+                point_load(scalar(0.0, DimensionVector::FORCE)),
+            ],
+        ] {
+            crate::compute_targets::stdlib_inputs::test_support::assert_quiet_failure(
+                &buckling_outcome(loads),
+            );
+        }
+    }
+
+    /// S15 γ (task 8683): no solver supports a `TractionLoad`, so buckling
+    /// refuses it with a code instead of solving without it.
+    #[test]
+    fn buckling_fails_a_traction_load_as_an_unsupported_kind() {
+        use crate::compute_targets::stdlib_inputs::test_support::assert_one_coded_error;
+        let mut inputs = buckling_inputs();
+        inputs[4] = Value::List(vec![
+            point_load(scalar(1000.0, DimensionVector::FORCE)),
+            structure(
+                "TractionLoad",
+                vec![
+                    ("face", named_target("x_max")),
+                    ("traction", scalar(1.0e3, DimensionVector::PRESSURE)),
+                ],
+            ),
+        ]);
+        let outcome = super::solve_buckling_trampoline(
+            &inputs,
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            reify_core::DiagnosticCode::FeaLoadKindUnsupported,
+            "TractionLoad",
+        );
         assert!(
-            matches!(non_list, Err(FeaValueShapeError::ExpectedList { .. })),
-            "a non-List loads value must be Err(ExpectedList), got {non_list:?}"
+            diagnostic.message.contains("#5800"),
+            "the message cites the owner: {:?}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn reference_load_rejects_a_non_list_and_a_wrong_dimension_force() {
+        let non_list = super::reference_load(&Value::Real(1.0));
+        assert!(
+            matches!(
+                non_list,
+                Err(InputDecodeError {
+                    input: "loads",
+                    failure: DecodeFailure::WrongShape { .. },
+                    ..
+                })
+            ),
+            "a non-List loads value must be a WrongShape at loads, got {non_list:?}"
         );
         let length_force = point_load(scalar(2.0, DimensionVector::LENGTH));
-        let wrong = super::total_point_load(&Value::List(vec![length_force]));
+        let wrong = super::reference_load(&Value::List(vec![length_force]));
         assert!(
             matches!(
                 &wrong,
-                Err(FeaValueShapeError::Rejected(FieldRejection { path, rejection }))
-                    if path == "PointLoad.force" && rejection.expected == "Force"
+                Err(InputDecodeError {
+                    failure: DecodeFailure::Rejected(FieldRejection { path, rejection }),
+                    ..
+                }) if path == "PointLoad.force" && rejection.expected == "Force"
             ),
             "a LENGTH force must be Err(Rejected) naming PointLoad.force, got {wrong:?}"
         );
@@ -1463,10 +1415,45 @@ mod tests {
             len(0.8),
             len(0.02),
             len(0.02),
-            Value::List(vec![point_load(Value::Real(1000.0))]),
+            Value::List(vec![point_load(scalar(1000.0, DimensionVector::FORCE))]),
             Value::List(vec![]),
             Value::Undef,
         ]
+    }
+
+    /// S15 α T1/T2 (task 8674): the material decodes as an `ElasticMaterial`,
+    /// so a hand-built conformer missing a field or carrying a LENGTH modulus
+    /// fails with ONE coded Error naming the trait path.
+    #[test]
+    fn solve_buckling_trampoline_fails_a_malformed_elastic_material_naming_the_trait_path() {
+        use crate::compute_targets::stdlib_inputs::test_support::{
+            assert_one_coded_error, material_missing_poisson_ratio,
+            material_with_length_youngs_modulus,
+        };
+        use reify_core::DiagnosticCode;
+        for (material, code, path) in [
+            (
+                material_missing_poisson_ratio(),
+                DiagnosticCode::ComputeInputMalformed,
+                "ElasticMaterial.poisson_ratio",
+            ),
+            (
+                material_with_length_youngs_modulus(),
+                DiagnosticCode::DimensionedArgRejected,
+                "ElasticMaterial.youngs_modulus",
+            ),
+        ] {
+            let mut inputs = buckling_inputs();
+            inputs[0] = material;
+            let outcome = super::solve_buckling_trampoline(
+                &inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            assert_one_coded_error(&outcome, code, path);
+        }
     }
 
     #[test]
@@ -1476,10 +1463,10 @@ mod tests {
             "Steel_AISI_1045",
             vec![("youngs_modulus", scalar(205.0e9, DimensionVector::PRESSURE))],
         );
-        let mut cases = vec![(no_poisson, "material")];
+        let mut cases = vec![(no_poisson, "ElasticMaterial.poisson_ratio")];
         for (index, malformed, arg) in [
             (4, Value::Real(1.0), "loads"),
-            (0, Value::Real(0.0), "material"),
+            (0, Value::Real(0.0), "ElasticMaterial"),
             (1, Value::Real(1.0), "length"),
         ] {
             let mut inputs = buckling_inputs();
@@ -1501,9 +1488,12 @@ mod tests {
             let prefix = format!("solve_buckling_trampoline: {arg}:");
             assert!(
                 diagnostics.iter().any(|d| {
-                    d.severity == reify_core::Severity::Error && d.message.starts_with(&prefix)
+                    d.severity == reify_core::Severity::Error
+                        && d.code == Some(reify_core::DiagnosticCode::ComputeInputMalformed)
+                        && d.message.starts_with(&prefix)
                 }),
-                "a malformed {arg} must yield an Error starting {prefix:?}, got {diagnostics:?}"
+                "a malformed {arg} must yield a ComputeInputMalformed Error starting \
+                 {prefix:?}, got {diagnostics:?}"
             );
         }
     }
@@ -1524,13 +1514,12 @@ mod tests {
             let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
                 unreachable!("a MASS {arg} must yield Failed, got {outcome:?}");
             };
-            let prefix = format!("solve_buckling_trampoline: {arg}:");
+            let prefix = format!("solve_buckling_trampoline: {arg} argument expects Length");
             assert!(
                 diagnostics.iter().any(|d| {
                     d.severity == reify_core::Severity::Error
                         && d.code == Some(reify_core::DiagnosticCode::DimensionedArgRejected)
                         && d.message.starts_with(&prefix)
-                        && d.message.contains("Length")
                 }),
                 "a MASS {arg} must yield a DimensionedArgRejected Error starting \
                  {prefix:?} and expecting a Length, got {diagnostics:?}"

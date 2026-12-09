@@ -17,9 +17,16 @@
 #     - ALL sentinel (C4 global / C5 unmappable)   => rc0  (fail-wide)
 #     - empty / whitespace-only override           => rc1  (empty set, skip)
 #     - mixed set containing one sensitive crate   => rc0  (required)
+#     - strict prefix/suffix of a declared crate   => rc1  (whole-line match)
+#     - glob metacharacter in a word               => rc1  (matched literally)
+#     - affected_crates fails (real-merge arm)     => rc0  (fail-wide)
+#     - declared set unreadable (file missing)     => rc0  (fail-wide)
 #   The sensitive crate name is read from release_declared_set (the single source
 #   of truth), never hard-coded, so this test cannot drift from
 #   scripts/release-sensitive-crates.txt.
+#   SIGPIPE regression sub-block (task 9911): 1 MiB payloads pin both membership arms.
+#   no-file-writes sub-block (task 10086): ulimit -f 0 pins both membership arms against
+#   a here-string that cannot be buffered.
 #
 # SCENARIO block (step-3): five hermetic `verify.sh --print-plan` scenarios that
 # assert the plan marker `RELEASE-PASS: skipped (delta-clean)` and the presence /
@@ -44,7 +51,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 source "$REPO_ROOT/scripts/release-scope-lib.sh"
 
 # plan_capture_lib.sh (capture_print_plan + plan_match/plan_capture_complete) and
-# copy_list_preflight_lib.sh (assert_source_closure_copied) power the hermetic
+# copy_list_preflight_lib.sh (copy_verify_sandbox) power the hermetic
 # --print-plan SCENARIO block below.
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/plan_capture_lib.sh
@@ -53,6 +60,11 @@ source "$SCRIPT_DIR/plan_capture_lib.sh"
 [ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
 # shellcheck source=tests/infra/copy_list_preflight_lib.sh
 source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
+
+# Temp dirs and files that any block registers in _TMPDIRS are removed on exit.
+_TMPDIRS=()
+_cleanup_fixtures() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
+trap _cleanup_fixtures EXIT
 
 echo "=== Delta-conditional release-pass skip tests (task 5279) ==="
 
@@ -80,15 +92,23 @@ if printf '%s\n' "$_DECLARED_SET" | grep -qxF "$_NONSENSITIVE_CRATE"; then
     exit 1
 fi
 
-# Helpers: run the predicate with the affected crate set injected verbatim via
-# REIFY_AFFECTED_CRATES_OVERRIDE. The subshell scopes the env assignment so it
-# never leaks between asserts; no git / no cargo is reached.
-_predicate_requires() {  # asserts rc0 — release pass REQUIRED
-    ( REIFY_AFFECTED_CRATES_OVERRIDE="$1" release_delta_requires_pass )
+# Runs the predicate in a subshell with <override> as the affected set (no git, no cargo).
+# A plain assignment, never a `VAR=x fn` prefix: that exports VAR, and a value over 128 KiB then fails every exec (E2BIG).
+_run_predicate() {  # <override> [declared_file]
+    (
+        unset REIFY_AFFECTED_CRATES_OVERRIDE
+        REIFY_AFFECTED_CRATES_OVERRIDE="$1"
+        RELEASE_SENSITIVE_CRATES_FILE="${2:-$RELEASE_SENSITIVE_CRATES_FILE}"
+        release_delta_requires_pass
+    )
 }
-_predicate_skips() {     # asserts rc1 — SKIPPABLE (negated for assert)
-    ! ( REIFY_AFFECTED_CRATES_OVERRIDE="$1" release_delta_requires_pass )
+_predicate_requires() { _run_predicate "$@"; }  # asserts rc0 — release pass REQUIRED
+_skippable() {                                  # asserts <cmd> exits exactly rc1 — SKIPPABLE, never another failure
+    local _rc=0
+    "$@" || _rc=$?
+    [ "$_rc" -eq 1 ]
 }
+_predicate_skips() { _skippable _run_predicate "$@"; }
 
 # Clean RED signal in step-1: the predicate does not exist until step-2.
 assert "release_delta_requires_pass is defined" \
@@ -112,11 +132,142 @@ assert "whitespace-only override => SKIPPABLE (rc1, word-splits to nothing)" \
 assert "mixed set with one sensitive crate ($_NONSENSITIVE_CRATE $_SENSITIVE_CRATE) => REQUIRED (rc0)" \
     _predicate_requires "$_NONSENSITIVE_CRATE $_SENSITIVE_CRATE"
 
+# Membership is a whole-line match. The last declared line is the one a missing trailing newline
+# in the matcher would lose (a false SKIPPABLE), and a strict prefix or suffix of a declared
+# crate is the one a missing leading or trailing newline would find (a needless REQUIRED).
+_LAST_SENSITIVE_CRATE="${_DECLARED_SET##*$'\n'}"
+
+assert "last release-sensitive crate ($_LAST_SENSITIVE_CRATE) => REQUIRED (rc0)" \
+    _predicate_requires "$_LAST_SENSITIVE_CRATE"
+
+assert "strict prefix of a release-sensitive crate (${_SENSITIVE_CRATE%?}) => SKIPPABLE (rc1, whole-line match)" \
+    _predicate_skips "${_SENSITIVE_CRATE%?}"
+
+assert "strict suffix of a release-sensitive crate (${_SENSITIVE_CRATE#?}) => SKIPPABLE (rc1, whole-line match)" \
+    _predicate_skips "${_SENSITIVE_CRATE#?}"
+
+# A word is matched literally, never as a pattern. The matcher's quoted "$1" keeps it so: unquoted,
+# the `?` below would stand for the dropped last character, the word would read as the declared
+# crate, and the answer would be REQUIRED. Pathname expansion is off for this case, because the
+# predicate's word loop would otherwise rewrite the word into any file the working directory holds
+# under that pattern (from crates/, the declared crate's own directory).
+_no_pathname_expansion() { ( set -f; "$@" ); }  # CHECK <arg>...
+
+assert "glob metacharacter in a word (${_SENSITIVE_CRATE%?}?) is matched literally => SKIPPABLE (rc1)" \
+    _no_pathname_expansion _predicate_skips "${_SENSITIVE_CRATE%?}?"
+
+echo ""
+echo "--- UNIT: the real-merge arm fails wide when affected_crates fails (task 10086) ---"
+
+# The no-override arm captures affected_crates's stdout. A killed capture leaves an empty or
+# partial set that reads like a clean answer, so only its status says it failed, and the
+# predicate must answer REQUIRED. affected_crates is the predicate's documented dependency and
+# the real one runs `cargo metadata`, so a stand-in answers for it here (no git, no cargo).
+# It is redefined inside each case's subshell, so the redefinition cannot leak. The control
+# prints what the second failing case prints but exits 0: the three cases differ only in
+# exit status, which proves the stand-in is reached and nothing else in the arm fails wide.
+_run_delta_predicate() {  # <stand-in> <changed-file>...
+    (
+        unset REIFY_AFFECTED_CRATES_OVERRIDE
+        _stand_in="$1"
+        shift
+        affected_crates() { "$_stand_in" "$@"; }
+        release_delta_requires_pass "$@"
+    )
+}
+_affected_crates_killed() { kill -9 "$BASHPID"; }
+_affected_crates_answers_then_killed() { echo "$_NONSENSITIVE_CRATE"; kill -9 "$BASHPID"; }
+_affected_crates_answers() { echo "$_NONSENSITIVE_CRATE"; }
+
+_REAL_ARM_CHANGED_FILE="crates/$_NONSENSITIVE_CRATE/src/main.rs"
+
+assert "affected_crates killed before answering => REQUIRED (rc0, fail-wide)" \
+    _run_delta_predicate _affected_crates_killed "$_REAL_ARM_CHANGED_FILE"
+
+assert "affected_crates killed after answering $_NONSENSITIVE_CRATE => REQUIRED (rc0, fail-wide)" \
+    _run_delta_predicate _affected_crates_answers_then_killed "$_REAL_ARM_CHANGED_FILE"
+
+assert "affected_crates answers $_NONSENSITIVE_CRATE (control) => SKIPPABLE (rc1)" \
+    _skippable _run_delta_predicate _affected_crates_answers "$_REAL_ARM_CHANGED_FILE"
+
+echo ""
+echo "--- UNIT: the declared-set read fails wide (task 10086) ---"
+
+# Both arms read the declared set after the affected set. A read that fails, here a missing file,
+# which release_declared_set answers with status 1, must answer REQUIRED. Taken for an empty
+# declared set it would answer SKIPPABLE for every non-ALL crate. The control reads a declared file
+# that exists, so the two cases differ only in whether the file is there.
+_DECLARED_FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/reify-declared-fixture.XXXXXX")"
+_TMPDIRS+=("$_DECLARED_FIXTURE_DIR")
+echo "reify-declared-fixture" > "$_DECLARED_FIXTURE_DIR/present.txt"
+
+assert "declared file missing => REQUIRED (rc0, fail-wide)" \
+    _predicate_requires "$_NONSENSITIVE_CRATE" "$_DECLARED_FIXTURE_DIR/absent.txt"
+
+assert "declared file present (control): the same crate => SKIPPABLE (rc1)" \
+    _predicate_skips "$_NONSENSITIVE_CRATE" "$_DECLARED_FIXTURE_DIR/present.txt"
+
+echo ""
+echo "--- UNIT: SIGPIPE regression (task 9911) ---"
+
+# Each regression payload is over 1 MiB with its trigger on line 1, far past the 64 KiB pipe
+# capacity plus grep's first read. A `producer | grep -q` condition under pipefail would always
+# lose that race: grep quits, the producer takes SIGPIPE (141), and the condition reads as a
+# non-match. The membership test answers from a captured string, with no pipeline. Both regression
+# asserts expect REQUIRED, which every fail-wide path also returns, so each is paired with a
+# same-payload control that must answer SKIPPABLE: only that proves the payload was evaluated.
+printf -v _SIGPIPE_WORD '%0*d' 65536 0
+# 16 words of 64 KiB, never one 1 MiB word: a single exec argument over 128 KiB fails with E2BIG.
+_SIGPIPE_FILLERS=""
+for _i in $(seq 1 16); do _SIGPIPE_FILLERS+=" $_SIGPIPE_WORD"; done
+_SIGPIPE_PROBE_CRATE="reify-sigpipe-probe"
+_SIGPIPE_DECLARED_FILE="$(mktemp "${TMPDIR:-/tmp}/reify-sigpipe-declared.XXXXXX")"
+_TMPDIRS+=("$_SIGPIPE_DECLARED_FILE")
+{ echo "$_SIGPIPE_PROBE_CRATE"; seq -f 'filler-%.0f' 1 100000; } > "$_SIGPIPE_DECLARED_FILE"
+
+assert "SIGPIPE ALL arm: ALL sentinel followed by 1 MiB of fillers => REQUIRED (rc0)" \
+    _predicate_requires "ALL$_SIGPIPE_FILLERS"
+
+assert "SIGPIPE ALL arm control: the same 1 MiB without ALL => SKIPPABLE (rc1)" \
+    _predicate_skips "$_SIGPIPE_FILLERS"
+
+assert "SIGPIPE intersect arm: $_SIGPIPE_PROBE_CRATE on line 1 of a 1 MiB declared set => REQUIRED (rc0)" \
+    _predicate_requires "$_SIGPIPE_PROBE_CRATE" "$_SIGPIPE_DECLARED_FILE"
+
+assert "SIGPIPE intersect arm control: a crate absent from the 1 MiB declared set => SKIPPABLE (rc1)" \
+    _predicate_skips reify-sigpipe-absent "$_SIGPIPE_DECLARED_FILE"
+
+echo ""
+echo "--- UNIT: membership tests need no file writes (task 10086) ---"
+
+# A here-string over the pipe buffer is staged in a temp file. When that write fails, as on a
+# full TMPDIR, bash skips the command and reports status 1, which a test that reads status 1 as
+# "absent" takes for an answer. RLIMIT_FSIZE 0 fails every regular-file write the same way,
+# deterministically; pipes are not subject to it, so release_declared_set's grep|grep|sed
+# capture still works. Ignoring SIGXFSZ turns the failure into an EFBIG write error instead of
+# a killed shell with a core dump (status 153); `ulimit -c 0` keeps a regression from leaving
+# cores behind. The 1 MiB fixtures above are over the pipe buffer, so each arm needs a temp
+# file under the limit. The failing cases expect REQUIRED, which every fail-wide path also
+# returns, so each is paired with a same-payload control that must answer SKIPPABLE.
+_no_file_writes() { ( trap '' XFSZ; ulimit -c 0; ulimit -f 0; "$@" ); }  # CHECK <arg>...
+
+assert "no file writes: ALL followed by 1 MiB of fillers => REQUIRED (rc0)" \
+    _no_file_writes _predicate_requires "ALL$_SIGPIPE_FILLERS"
+
+assert "no file writes: the same 1 MiB without ALL (control) => SKIPPABLE (rc1)" \
+    _no_file_writes _predicate_skips "$_SIGPIPE_FILLERS"
+
+assert "no file writes: $_SIGPIPE_PROBE_CRATE on line 1 of the 1 MiB declared set => REQUIRED (rc0)" \
+    _no_file_writes _predicate_requires "$_SIGPIPE_PROBE_CRATE" "$_SIGPIPE_DECLARED_FILE"
+
+assert "no file writes: a crate absent from the 1 MiB declared set (control) => SKIPPABLE (rc1)" \
+    _no_file_writes _predicate_skips reify-sigpipe-absent "$_SIGPIPE_DECLARED_FILE"
+
 # ===========================================================================
 # SCENARIO block: five hermetic verify.sh --print-plan scenarios (§5.2).
 #
-# Fixture: a workspace-less throwaway git repo carrying verify.sh + its
-# transitive source closure and NO commits (unborn HEAD). `cargo metadata`
+# Fixture: a workspace-less throwaway git repo carrying a verify sandbox and
+# NO commits (unborn HEAD). `cargo metadata`
 # fails there, so every non-ALL affected set is injected via
 # REIFY_AFFECTED_CRATES_OVERRIDE (hermetic — no cargo), and the underivable
 # scenario (5) simply omits the override: the unborn HEAD makes verify.sh's
@@ -138,41 +289,13 @@ assert "mixed set with one sensitive crate ($_NONSENSITIVE_CRATE $_SENSITIVE_CRA
 echo ""
 echo "--- SCENARIO: hermetic verify.sh --print-plan (knob/role/override matrix) ---"
 
-_TMPDIRS=()
-_cleanup_fixtures() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
-trap _cleanup_fixtures EXIT
-
-# make_fixture VARNAME — isolated git repo with verify.sh + its transitive source
-# closure and NO commits (unborn HEAD). Models test_verify_scope.sh:make_fixture;
-# assert_source_closure_copied fails loudly if a new source line is left un-copied
-# (e.g. the step-2 release-scope-lib.sh -> affected-crates-lib.sh edge).
+# make_fixture VARNAME — isolated git repo holding a verify sandbox built by
+# copy_verify_sandbox and NO commits (unborn HEAD).
 make_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)"
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh" "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh" "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py" "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt" "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh" "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh" "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh" "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh" "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"    "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"   "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh" "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh" "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh" "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh" "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh" "$dir/scripts/heavy-test-filter-lib.sh"
-    cp "$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt" "$dir/scripts/verify-pipeline-infra-tests.txt"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml" "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || exit 1
+    copy_verify_sandbox "$dir" || exit 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
@@ -266,105 +389,11 @@ assert "S5 knob-on/merge/underivable: release nextest pass PRESENT (fail-open on
 assert "S5 knob-on/merge/underivable: delta-clean marker ABSENT" _lacks_skip_marker "$PLAN_S5"
 
 # ===========================================================================
-# DERIVE block: _derive_merge_delta git-derivation coverage (both branches).
-#
-# The SCENARIO block above drives the skip DECISION only through the hermetic
-# REIFY_AFFECTED_CRATES_OVERRIDE path (no git) and the underivable unborn-HEAD
-# fail-open path (S5). The actual git delta-derivation that feeds the decision
-# on a REAL merge — verify.sh's _derive_merge_delta — was untested, yet
-# UNDER-approximating that delta is the one dangerous failure mode (a
-# release-sensitive change silently skipping the gate). Both derivable branches
-# are pinned here directly:
-#   - merge commit (DF lane): first-parent diff `HEAD^1 HEAD` => the topic-
-#     introduced files ONLY (NOT files that merely advanced on main) — proves
-#     first-parent semantics, not a merge-base or second-parent diff.
-#   - MERGE_HEAD present (hook path): two-dot `HEAD MERGE_HEAD` => a fail-WIDE
-#     over-approximation (topic files PLUS files main changed). Over-approx is
-#     the SAFE direction; that safety property is asserted explicitly here.
-#
-# _derive_merge_delta lives inside scripts/verify.sh (which runs its pipeline at
-# top level and so cannot be sourced for one function), so its REAL definition
-# is extracted verbatim from verify.sh and eval'd. It depends only on git and
-# $REPO_ROOT — no other verify.sh helper — so extraction-in-isolation is
-# faithful; a rename/move or a new intra-verify.sh dependency fails this block
-# loudly rather than silently dropping coverage.
+# The git derivation of the merge delta on a REAL merge -- a merge commit judged
+# on its first-parent diff `HEAD^1 HEAD`, a merge in progress on the fail-WIDE
+# two-dot `HEAD MERGE_HEAD` -- is asked of verify's plan by
+# tests/infra/test_verify_plan_structure.py TestReleaseDeltaDerivation.
 # ===========================================================================
-echo ""
-echo "--- DERIVE: _derive_merge_delta first-parent & MERGE_HEAD branches ---"
-
-# Extract the real _derive_merge_delta from verify.sh (its header line through
-# the column-0 closing brace) and define it in this shell.
-_DERIVE_FN_SRC="$(awk '/^_derive_merge_delta\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$REPO_ROOT/scripts/verify.sh")"
-[ -n "$_DERIVE_FN_SRC" ] || { echo "ERROR: could not extract _derive_merge_delta from scripts/verify.sh"; exit 1; }
-eval "$_DERIVE_FN_SRC"
-
-assert "_derive_merge_delta extracted from verify.sh and defined" \
-    declare -F _derive_merge_delta
-
-# Paths introduced by the topic vs. by main, shared across the merge fixtures.
-_TOPIC_FILE="crates/reify-expr/src/rider3_probe.rs"   # a real release-sensitive crate path
-_BASE_FILE="rider3_main_only.txt"                      # only main advances this
-
-# make_merge_fixture VARNAME — a workspace-less git repo with: a base commit, a
-# `topic` branch that adds $_TOPIC_FILE, and an advanced base (adds $_BASE_FILE)
-# so a merge is a true non-fast-forward 2-parent commit. The caller completes or
-# stages the merge. No verify.sh source closure needed — _derive_merge_delta
-# only needs git + a REPO_ROOT override.
-make_merge_fixture() {
-    local _var="$1" dir base
-    dir="$(mktemp -d)"
-    _TMPDIRS+=("$dir")
-    git -C "$dir" init -q
-    git -C "$dir" config user.email "test@test.com"
-    git -C "$dir" config user.name "Test"
-    base="$(git -C "$dir" symbolic-ref --short HEAD)"
-    echo base > "$dir/base.txt"
-    git -C "$dir" add -A
-    git -C "$dir" commit -qm "A: base"
-    git -C "$dir" checkout -q -b topic
-    mkdir -p "$dir/$(dirname "$_TOPIC_FILE")"
-    echo 'pub fn probe() {}' > "$dir/$_TOPIC_FILE"
-    git -C "$dir" add -A
-    git -C "$dir" commit -qm "T: topic adds a reify-expr file"
-    git -C "$dir" checkout -q "$base"
-    echo main-only > "$dir/$_BASE_FILE"
-    git -C "$dir" add -A
-    git -C "$dir" commit -qm "A2: base advances (diverge)"
-    printf -v "$_var" '%s' "$dir"
-}
-
-# _derive_contains <fixture> <needle> — run the extracted _derive_merge_delta with
-# REPO_ROOT pointed at <fixture>, in a subshell that FIRST cd's into the fixture
-# (so the global REPO_ROOT/CWD are untouched). The cd mirrors verify.sh's real
-# invocation context — the decision block runs AFTER `cd "$REPO_ROOT"`
-# (verify.sh:650) — which is exactly what makes the hook-path MERGE_HEAD check
-# `[ -f "$_mh" ]` (a repo-root-relative `.git/MERGE_HEAD`) resolve. rc0 iff
-# derivation succeeds AND its output contains <needle> (exact substring,
-# fork-free — no pipe/grep EINTR surface).
-_derive_contains() {
-    local _fix="$1" _needle="$2" _out
-    _out="$( cd "$_fix" && REPO_ROOT="$_fix" _derive_merge_delta )" || return 1
-    [[ "$_out" == *"$_needle"* ]]
-}
-_derive_lacks() { ! _derive_contains "$@"; }
-
-# --- first-parent branch: a completed 2-parent merge commit ---
-DERIVE_FP=""
-make_merge_fixture DERIVE_FP
-git -C "$DERIVE_FP" merge -q --no-ff --no-edit topic     # HEAD gains a 2nd parent
-assert "DERIVE first-parent: yields the topic-introduced file ($_TOPIC_FILE)" \
-    _derive_contains "$DERIVE_FP" "$_TOPIC_FILE"
-assert "DERIVE first-parent: EXCLUDES files only main advanced ($_BASE_FILE) — proves HEAD^1 HEAD, not merge-base/2nd-parent" \
-    _derive_lacks "$DERIVE_FP" "$_BASE_FILE"
-
-# --- MERGE_HEAD branch: an in-progress (staged, uncommitted) merge ---
-DERIVE_MH=""
-make_merge_fixture DERIVE_MH
-git -C "$DERIVE_MH" merge -q --no-commit --no-ff topic >/dev/null 2>&1   # leaves MERGE_HEAD (disjoint files: no conflict)
-assert "DERIVE MERGE_HEAD: yields the topic-introduced file ($_TOPIC_FILE)" \
-    _derive_contains "$DERIVE_MH" "$_TOPIC_FILE"
-assert "DERIVE MERGE_HEAD: ALSO includes files main changed ($_BASE_FILE) — two-dot HEAD MERGE_HEAD is fail-WIDE (over-approx, safe)" \
-    _derive_contains "$DERIVE_MH" "$_BASE_FILE"
 
 # ===========================================================================
 # Scenario 6: knob ON + role=merge + NO override + a REAL 2-parent merge commit
@@ -376,9 +405,10 @@ assert "DERIVE MERGE_HEAD: ALSO includes files main changed ($_BASE_FILE) — tw
 # C4 global BEFORE consulting cargo, so the outcome is deterministic and fully
 # hermetic (no cargo in the fixture) — REQUIRED, pass kept. The precise
 # file->crate->sensitive resolution is covered by the override-driven UNIT block
-# and by test_affected_crates_lib.sh (K8); the exact derived file set by the
-# DERIVE block above. Here the point is that a real, non-empty git-derived delta
-# reaches the predicate and keeps the pass with no override in play.
+# and by test_affected_crates_lib.sh (K8); which delta is derived by
+# test_verify_plan_structure.py TestReleaseDeltaDerivation. Here the point is
+# that a real, non-empty git-derived delta reaches the predicate and keeps the
+# pass with no override in play.
 # ===========================================================================
 echo ""
 echo "--- Scenario 6: knob on + role=merge + no override + real merge commit => release pass present (derivation->predicate) ---"
@@ -392,6 +422,8 @@ _scenario_plan_in() {
         "$@" bash -c 'cd "$1" && exec bash scripts/verify.sh test --profile both --scope all --print-plan 2>/dev/null' _ "$_fix" \
         || true
 }
+
+_TOPIC_FILE="crates/reify-expr/src/rider3_probe.rs"   # a real release-sensitive crate path
 
 FIX6=""
 make_fixture FIX6
@@ -436,12 +468,11 @@ assert "S6 knob-on/merge/real-merge/no-override: delta-clean marker ABSENT" _lac
 echo ""
 echo "--- ACTIVATION (task ζ): REIFY_RELEASE_DELTA_SKIP durable verify_env wiring ---"
 
-# verify_env_exports — parse KEY=VALUE from the yaml verify_env block. Mirrored
-# VERBATIM from tests/infra/test_verify_env_ambient_isolation.sh:59-85 (task
-# 4966's drift-guard; the established 3-copy convention — no shared lib
-# exists) as a reuse-note, NOT extracted to a shared lib, to avoid editing
-# that live merge-gate guard file (out of this task's declared scope).
-# Refresh all copies together if the awk logic ever changes.
+# verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
+# form of the parse contract stated in the docstring of
+# orchestrator_verify_env.py::verify_env_exports. Identical copies
+# live in other members (`git grep -n '^verify_env_exports() {' -- tests/infra`);
+# change every copy and that function together.
 verify_env_exports() {
     local yaml_file="$1"
     awk '
@@ -538,5 +569,162 @@ assert "CONTAINMENT: run_all.sh neutralizes REIFY_RELEASE_DELTA_SKIP for pool me
 # future refactor that moves one is prompted to move the other.
 assert "CONTAINMENT: run_all.sh still normalizes DF_VERIFY_ROLE=task (sibling seam intact)" \
     grep -qE '^[[:space:]]*export DF_VERIFY_ROLE=task([[:space:]]|$)' "$ACT_RUN_ALL"
+
+# ===========================================================================
+# PORT block (task 10080): reify_verify.releasescope.decide_release_delta skips
+# ONLY on the predicate's SKIPPABLE status (rc 1).
+#   The Python port of the verify.sh decision above must keep the lib's two-value
+#   contract: rc0 REQUIRED, rc1 SKIPPABLE. Every other non-zero status (a fork
+#   that failed, a lib whose dependency will not load, a crash) is a failure,
+#   never an answer, and fails WIDE: the release pass stays and a stderr warning
+#   names the status. Driven in process against a throwaway repo root, under the
+#   merge role with the knob armed and the non-sensitive crate as the affected
+#   override (no git). Three kinds of root:
+#     - stub roots, whose release-scope-lib.sh is a one-line predicate returning
+#       a chosen status;
+#     - real-lib roots, holding the real lib's load closure minus one file. The
+#       full closure is the CONTROL and must skip, so each failure root differs
+#       from a skipping run by exactly that one missing file. If the closure
+#       grows, the CONTROL reds instead of the failure roots passing vacuously;
+#     - roots whose lib never finishes sourcing (task 10082): absent, returning
+#       at top level, or ending the shell. The predicate never runs, so the
+#       shell's status is not its answer: even a 1 or a 0 keeps the pass and
+#       warns.
+# ===========================================================================
+echo ""
+echo "--- PORT (task 10080): decide_release_delta skips only on rc 1 ---"
+
+_PORT_DRIVER='
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from reify_verify import policy, releasescope
+
+skips, diagnostics = releasescope.decide_release_delta(
+    policy.ROLE_TABLE[policy.Role.MERGE],
+    Path(sys.argv[2]),
+    {"REIFY_RELEASE_DELTA_SKIP": "1", "REIFY_AFFECTED_CRATES_OVERRIDE": sys.argv[3], "PATH": "/usr/bin:/bin"},
+)
+print(skips, "|".join(diagnostics))
+'
+
+# The files scripts/release-scope-lib.sh loads, itself included.
+_PORT_LIB_CLOSURE=(
+    release-scope-lib.sh
+    release-sensitive-crates.txt
+    affected-crates-lib.sh
+    occt-scope-lib.sh
+    occt-touching-crates.txt
+    reify_path_attribution.py
+)
+
+# _port_root VARNAME — sets VARNAME to a fresh repo root with an empty scripts/.
+_port_root() {
+    local _dir
+    _dir="$(mktemp -d)"
+    _TMPDIRS+=("$_dir")
+    mkdir -p "$_dir/scripts"
+    printf -v "$1" '%s' "$_dir"
+}
+
+# _port_stub_root VARNAME <lib-body> — a root whose scripts/release-scope-lib.sh is <lib-body>.
+_port_stub_root() {
+    _port_root "$1"
+    printf '%s\n' "$2" > "${!1}/scripts/release-scope-lib.sh"
+}
+
+# _port_real_lib_root VARNAME <omitted-basename> — a root holding the real lib's
+# load closure minus <omitted-basename>; an empty basename keeps the full closure.
+_port_real_lib_root() {
+    local _file
+    _port_root "$1"
+    for _file in "${_PORT_LIB_CLOSURE[@]}"; do
+        [ "$_file" = "$2" ] || cp "$REPO_ROOT/scripts/$_file" "${!1}/scripts/$_file"
+    done
+}
+
+# _port_decide VARNAME <root> — sets VARNAME to the "<skips> <diagnostics>" line
+# decide_release_delta answers for <root>. A driver crash leaves no True/False
+# prefix, so every assertion on the line fails.
+_port_decide() {
+    local _line
+    _line="$(python3 -I -c "$_PORT_DRIVER" "$REPO_ROOT/scripts" "$2" "$_NONSENSITIVE_CRATE")" || true
+    printf -v "$1" '%s' "$_line"
+}
+
+_port_skips() { [[ "$1" == "True "* ]]; }
+_port_keeps() { [[ "$1" == "False "* ]]; }
+_port_warns() { [[ "$1" =~ exited\ "$2"([^0-9]|$) ]]; }
+_port_says() { [[ "$1" == *"$2"* ]]; }
+
+_port_stub_root _PORT_ROOT 'release_delta_requires_pass() { return 1; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT rc1 stub (SKIPPABLE) => release pass skipped" \
+    _port_skips "$_PORT_DECISION"
+
+_port_stub_root _PORT_ROOT 'release_delta_requires_pass() { return 0; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT rc0 stub (REQUIRED) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+
+_port_stub_root _PORT_ROOT 'release_delta_requires_pass() { return 2; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT rc2 stub => release pass kept (fail-wide)" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT rc2 stub => warning names status 2" \
+    _port_warns "$_PORT_DECISION" 2
+
+_port_stub_root _PORT_ROOT 'release_delta_requires_pass() { return 126; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT rc126 stub (fork failure status) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+
+_port_stub_root _PORT_ROOT 'release_delta_requires_pass() { return 141; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT rc141 stub (SIGPIPE status) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+
+_port_real_lib_root _PORT_ROOT ''
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT CONTROL: real lib, full load closure => release pass skipped" \
+    _port_skips "$_PORT_DECISION"
+
+_port_real_lib_root _PORT_ROOT affected-crates-lib.sh
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT real lib without affected-crates-lib.sh => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT real lib without affected-crates-lib.sh => warning names status 2" \
+    _port_warns "$_PORT_DECISION" 2
+
+_port_real_lib_root _PORT_ROOT reify_path_attribution.py
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT real lib whose affected-crates-lib.sh cannot load (no reify_path_attribution.py) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT real lib whose affected-crates-lib.sh cannot load (no reify_path_attribution.py) => warning names status 2" \
+    _port_warns "$_PORT_DECISION" 2
+
+_port_root _PORT_ROOT
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT no release-scope-lib.sh (source exits 1, predicate never ran) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT no release-scope-lib.sh => warning names status 1" \
+    _port_warns "$_PORT_DECISION" 1
+assert "PORT no release-scope-lib.sh => bash's own stderr comes just before the warning" \
+    _port_says "$_PORT_DECISION" "No such file or directory|verify.sh: WARNING"
+
+_port_stub_root _PORT_ROOT 'return 1'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT lib returning 1 at top level (predicate never ran) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT lib returning 1 at top level => warning names status 1" \
+    _port_warns "$_PORT_DECISION" 1
+
+_port_stub_root _PORT_ROOT $'exit 0\nrelease_delta_requires_pass() { return 1; }'
+_port_decide _PORT_DECISION "$_PORT_ROOT"
+assert "PORT lib ending the shell with 0 while sourced (predicate never ran) => release pass kept" \
+    _port_keeps "$_PORT_DECISION"
+assert "PORT lib ending the shell with 0 while sourced => warning names status 0" \
+    _port_warns "$_PORT_DECISION" 0
 
 test_summary

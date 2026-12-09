@@ -17,9 +17,9 @@
 //! in the root it moved to: `process_dfm_*` -> `harness_process_dfm.rs` (task #4880, at
 //! 20034 > 20000), and `stress_*` -> `harness_stress_scenarios.rs` (task #6121, at
 //! 19429/20000 = 97.1% — split while there was still headroom, prompted by the advisory
-//! WARN tier the same task added to `tests/infra/test_harness_kloc_cap.sh`). Neither was
-//! a behaviour change: both were layout-only moves that preserved every `<file>::<test>`
-//! module path.
+//! WARN tier the same task added to rule (a)
+//! (`docs/contributor/harness-layout-contract.md`)). Neither was a behaviour change:
+//! both were layout-only moves that preserved every `<file>::<test>` module path.
 //!
 //! `common` (tests/common/mod.rs) is declared ONCE here rather than once per includer:
 //! every consumer of `common::as_printed` lives in this unit, so this is the one reify-eval
@@ -28,6 +28,9 @@
 //! `fdm_progressive_refinement_e2e`): layout-only, stems preserved, so
 //! `fdm_bracket_e2e::<test>` selectors still resolve.
 mod common;
+
+#[path = "common/failed_diagnostics.rs"]
+mod failed_diagnostics;
 
 #[path = "harness_fea_solver_e2e/as_printed_body_realization_e2e.rs"]
 mod as_printed_body_realization_e2e;
@@ -43,6 +46,8 @@ mod as_printed_trampoline;
 // (task #6630; pinned by tests/infra/test_heavy_filter_atoms.sh Assertion G).
 #[path = "harness_fea_solver_e2e/edit_path_optimized_dispatch.rs"]
 mod edit_path_optimized_dispatch;
+#[path = "harness_fea_solver_e2e/elastic_result_parity.rs"]
+mod elastic_result_parity;
 #[path = "harness_fea_solver_e2e/fdm_bracket_e2e.rs"]
 mod fdm_bracket_e2e;
 #[path = "harness_fea_solver_e2e/fdm_progressive_refinement_e2e.rs"]
@@ -66,6 +71,8 @@ mod fea_loads_stdlib_smoke;
 mod fea_stress_reductions_smoke;
 #[path = "harness_fea_solver_e2e/fea_structured_detail_e2e.rs"]
 mod fea_structured_detail_e2e;
+#[path = "harness_fea_solver_e2e/form_find_input_contract.rs"]
+mod form_find_input_contract;
 #[path = "harness_fea_solver_e2e/jacobian_column_member_access.rs"]
 mod jacobian_column_member_access;
 #[path = "harness_fea_solver_e2e/kinematic_diagnostics_e2e.rs"]
@@ -100,6 +107,8 @@ mod objective_inheritance;
 mod objective_provenance;
 #[path = "harness_fea_solver_e2e/objective_set_signal.rs"]
 mod objective_set_signal;
+#[path = "harness_fea_solver_e2e/redispatch_persistent_cache_key.rs"]
+mod redispatch_persistent_cache_key;
 #[path = "harness_fea_solver_e2e/tensegrity_delta_combined_form_find_e2e.rs"]
 mod tensegrity_delta_combined_form_find_e2e;
 #[path = "harness_fea_solver_e2e/tensegrity_force_density_gauge.rs"]

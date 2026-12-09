@@ -12,7 +12,7 @@
 //! construct responsible, which η turns into a tier-2 refusal instead of
 //! stalling on a gradient it has no reason to trust.
 
-use reify_core::DimensionVector;
+use reify_core::{DimensionVector, ValueCellId};
 use reify_expr::{EvalContext, NonDifferentiable, eval_expr};
 use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
 use reify_test_support::builders::expr::{binop, conditional_expr, literal};
@@ -230,6 +230,105 @@ fn every_non_differentiable_variant_display_names_the_offending_construct() {
 }
 
 // ---------------------------------------------------------------------------
+// (7) prefixed
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prefixed_re_roots_a_sited_refusal_and_leaves_a_siteless_one_unchanged() {
+    // The solver's dependent-cell fold reports a refusal raised inside a
+    // SUBSIDIARY expression against the residual that read it, so the prefix
+    // must come first: it names the path down to where that expression hangs.
+    use reify_expr::KinkSite;
+
+    assert_eq!(
+        NonDifferentiable::UndefPrimal { site: KinkSite::new(vec![1, 2]) }.prefixed(&[9, 0]),
+        NonDifferentiable::UndefPrimal { site: KinkSite::new(vec![9, 0, 1, 2]) },
+    );
+
+    match (NonDifferentiable::UnsupportedKind { kind: "probe", site: KinkSite::new(vec![3]) })
+        .prefixed(&[5])
+    {
+        NonDifferentiable::UnsupportedKind { kind, site } => {
+            assert_eq!(kind, "probe", "re-rooting must not rename the construct");
+            assert_eq!(site, KinkSite::new(vec![5, 3]));
+        }
+        other => panic!("prefixed changed the variant: {other:?}"),
+    }
+
+    assert_eq!(
+        NonDifferentiable::UndefPrimal { site: KinkSite::root() }.prefixed(&[4]),
+        NonDifferentiable::UndefPrimal { site: KinkSite::new(vec![4]) },
+        "a root-sited refusal lands exactly at the prefix",
+    );
+
+    let sited = NonDifferentiable::UnsupportedKind { kind: "probe", site: KinkSite::new(vec![6, 1]) };
+    assert_eq!(sited.prefixed(&[]), sited, "an empty prefix is the identity");
+
+    for siteless in [
+        NonDifferentiable::NonScalarResult { got: "Point" },
+        NonDifferentiable::NonFiniteTangent { column: 2 },
+    ] {
+        assert_eq!(siteless.prefixed(&[8, 8]), siteless, "{siteless:?} carries no site to move");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (8) a refused overlay cell
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_refused_overlay_cell_names_its_cause_only_in_rows_that_read_it() {
+    // A solver-derived cell the binder could not differentiate is bound with
+    // its cause.  The cause is raised at the READ: a row that reads the cell
+    // names the cell's own construct rather than the generic fallback, a row
+    // that never reads it is not condemned, and a real rebind retires it.
+    use reify_expr::{BranchRecord, DualEnv, KinkSite, Seeds, Tangent, jacobian_row_with_env};
+
+    const CAUSE: &str = "probe: the derived cell's own construct";
+    let mut values = ValueMap::new();
+    values.insert(cell("x"), Value::Real(2.0));
+    values.insert(cell("d"), Value::Real(3.0));
+    let ctx = EvalContext::simple(&values);
+    let seed_cells = [cell("x")];
+    let row_with = |expr: &CompiledExpr, env: &DualEnv| {
+        jacobian_row_with_env(expr, &ctx, &Seeds::new(&seed_cells), env, &mut BranchRecord::new())
+    };
+
+    let mut env = DualEnv::new();
+    env.bind_refused(cell("d"), NonDifferentiable::UnsupportedKind {
+        kind: CAUSE,
+        site: KinkSite::new(vec![7]),
+    });
+    let reads_d = binop(BinOp::Add, pref("x"), pref("d"));
+
+    match row_with(&reads_d, &env) {
+        Err(NonDifferentiable::UnsupportedKind { kind, .. }) => {
+            assert_eq!(kind, CAUSE, "the binder's cause, not the generic bound-cell fallback");
+        }
+        other => panic!("expected the recorded cause, got {other:?}"),
+    }
+
+    let ignores_d = binop(BinOp::Mul, pref("x"), literal(Value::Real(2.0)));
+    let (_, row) = row_with(&ignores_d, &env).expect("a row that never reads d is not condemned");
+    assert_eq!(row, vec![2.0]);
+
+    env.bind(cell("d"), Tangent::from_row(vec![1.0]));
+    let (_, row) = row_with(&reads_d, &env).expect("a real rebind makes the read differentiable");
+    assert_eq!(row, vec![2.0], "d/dx (x + d) with d' = 1");
+
+    // The retirement is only visible once a later binder that knows no cause
+    // makes the cell non-differentiable again: the read must not resurrect
+    // the cause of a binding that has since been displaced.
+    env.bind(cell("d"), Tangent::None);
+    match row_with(&reads_d, &env) {
+        Err(NonDifferentiable::UnsupportedKind { kind, .. }) => {
+            assert_ne!(kind, CAUSE, "a rebind retires the stale cause");
+        }
+        other => panic!("expected a refusal for a cell bound with no tangent, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A `match` whose discriminant refused a tangent must not answer confidently.
 // ---------------------------------------------------------------------------
 
@@ -270,6 +369,60 @@ fn a_match_over_a_discriminant_that_refused_a_tangent_refuses_the_row() {
     );
 }
 
+/// `match Box { w: <payload> } { Box { w: b } => b }`, the payload built at
+/// runtime by a `VariantCtor` (task 7456).
+fn match_reading_back_a_runtime_payload(payload: CompiledExpr) -> CompiledExpr {
+    use reify_ir::{CompiledMatchArm, CompiledPattern};
+
+    let binder = reify_core::ValueCellId::new("$matcharm0.Holder", "b");
+    let ctor = CompiledExpr::variant_ctor(
+        "Holder".into(),
+        "Box".into(),
+        vec![("w".into(), payload)],
+        reify_core::Type::Enum("Holder".into()),
+    );
+    let arms = vec![CompiledMatchArm {
+        patterns: vec![CompiledPattern::VariantBind {
+            name: "Box".into(),
+            binders: vec![("w".into(), binder.clone())],
+        }],
+        body: CompiledExpr::value_ref(binder, dl()),
+    }];
+    CompiledExpr::match_expr(ctor, arms, dl())
+}
+
+#[test]
+fn a_match_over_a_seed_dependent_runtime_payload_refuses_naming_the_ctor() {
+    // The arm binds the payload's VALUE but no tangent, so a payload that
+    // moves with a seed must refuse rather than hand back a flat row — and the
+    // refusal must name the construct that dropped the derivative.
+    let (values, seed_cells) = probe(&[("x", 3.0)]);
+    let expr = match_reading_back_a_runtime_payload(pref("x"));
+
+    match jrow(&expr, &values, &seed_cells) {
+        Err(NonDifferentiable::UnsupportedKind { kind, .. }) => assert_eq!(kind, "VariantCtor"),
+        other => panic!("expected an UnsupportedKind refusal naming VariantCtor, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_seed_independent_runtime_payload_is_an_honest_zero_row() {
+    // A runtime payload that cannot reach a seed is a constant: it must not
+    // poison the residual it sits in.
+    let (mut values, seed_cells) = probe(&[("x", 3.0)]);
+    values.insert(cell("y"), Value::Real(4.0));
+    let expr = binop(
+        BinOp::Add,
+        pref("x"),
+        match_reading_back_a_runtime_payload(pref("y")),
+    );
+
+    let (primal, row) = jrow(&expr, &values, &seed_cells)
+        .expect("a seed-independent runtime payload is differentiable");
+    assert_eq!(primal, 7.0);
+    assert_eq!(row, vec![1.0]);
+}
+
 // ---------------------------------------------------------------------------
 // The η-side consequence of the missing strict-`Undef` precheck
 // ---------------------------------------------------------------------------
@@ -277,23 +430,14 @@ fn a_match_over_a_discriminant_that_refused_a_tangent_refuses_the_row() {
 #[test]
 fn a_conditional_on_an_undef_comparison_refuses_rather_than_returning_a_row() {
     // The typed refusal η (#6675) actually consumes.  `eval_binop` short-
-    // circuits an `Undef` operand before any comparison helper sees it
-    // (lib.rs:3852-3855); the dual path calls `eval_eq` directly, which
-    // answers `Bool(false)` from an arm that never consults the right operand.
-    // The conditional then descends a branch and hands η a FINITE gradient row
-    // for a residual whose actual cost is `Undef` — a step along a direction
-    // the value path cannot even evaluate.
-    let mut values = ValueMap::new();
-    values.insert(cell("x"), Value::Real(2.0));
-    values.insert(cell("w"), mm(5.0));
-    values.insert(cell("u"), Value::Undef);
-    let seed_cells = vec![cell("x")];
-
-    let expr = conditional_expr(
-        binop(BinOp::Eq, pref("w"), pref("u")),
-        binop(BinOp::Mul, pref("x"), pref("x")),
-        binop(BinOp::Mul, literal(Value::Real(3.0)), pref("x")),
-    );
+    // circuits an `Undef` operand before any comparison helper sees it, and
+    // the comparison table the dual path calls, `crate::eval_comparison`,
+    // carries the same guard itself.  Without it, `eval_eq` answers
+    // `Bool(false)` from an arm that never consults the right operand, and the
+    // conditional descends a branch and hands η a FINITE gradient row for a
+    // residual whose actual cost is `Undef` — a step along a direction the
+    // value path cannot even evaluate.
+    let (expr, values, seed_cells) = a_conditional_on_an_undef_comparison();
 
     let ctx = EvalContext::simple(&values);
     assert_eq!(eval_expr(&expr, &ctx), Value::Undef, "precondition: the residual has no value");
@@ -303,4 +447,38 @@ fn a_conditional_on_an_undef_comparison_refuses_rather_than_returning_a_row() {
             "expected a refusal for a residual whose cost is Undef, got primal {primal:?} row {row:?}"
         ),
     }
+}
+
+#[test]
+fn an_undef_comparison_refusal_names_the_comparison_not_the_root() {
+    // `eval_dual_comparison`'s own `Undef` precheck is the only thing that
+    // records this refusal: `crate::eval_comparison` already answers `Undef`
+    // and the generic arm notes the same `Unresolved` kink, and the
+    // conditional above records no refusal for an `Undef` condition.  Without
+    // the precheck `jacobian_row` falls back to an `UndefPrimal` at the ROOT,
+    // so η would be told the conditional is to blame rather than the
+    // comparison inside it (child 0).
+    use reify_expr::KinkSite;
+
+    let (expr, values, seed_cells) = a_conditional_on_an_undef_comparison();
+    assert_eq!(
+        jrow(&expr, &values, &seed_cells),
+        Err(NonDifferentiable::UndefPrimal {
+            site: KinkSite::new(vec![0])
+        }),
+    );
+}
+
+/// `if w == u then x*x else 3*x` with `u` undetermined and `x` seeded.
+fn a_conditional_on_an_undef_comparison() -> (CompiledExpr, ValueMap, Vec<ValueCellId>) {
+    let mut values = ValueMap::new();
+    values.insert(cell("x"), Value::Real(2.0));
+    values.insert(cell("w"), mm(5.0));
+    values.insert(cell("u"), Value::Undef);
+    let expr = conditional_expr(
+        binop(BinOp::Eq, pref("w"), pref("u")),
+        binop(BinOp::Mul, pref("x"), pref("x")),
+        binop(BinOp::Mul, literal(Value::Real(3.0)), pref("x")),
+    );
+    (expr, values, vec![cell("x")])
 }

@@ -35,9 +35,10 @@
 //! `probes/mechanism_damping_probe.ri`, adapted to a `structure def` so its
 //! cells are addressable as `ValueCellId::new("MechanismDampingProbe", …)`
 //! (the form `printer_z_compliant_mount.ri` uses).  Inlined as a `&str` rather
-//! than committed as a fixture: a committed `.ri` read by a Rust test must be
-//! registered in `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`, a
-//! verify-pipeline file that escalates this change to the full global gate.
+//! than committed as a fixture: when this file landed, a committed `.ri` read by
+//! a Rust test had to be listed in `scripts/verify.sh`, a verify-pipeline file
+//! that escalates a change to the full global gate. The planner now derives that
+//! coupling (`scripts/reify_verify/scope.py::derive_fixture_coupling`).
 
 use std::f64::consts::PI;
 
@@ -59,7 +60,7 @@ structure def MechanismDampingProbe {
     let z_carriage_mass = 0.5kg
 
     let z_flexure = prb_parallelogram_flexure(
-        20mm, 5mm, 0.5mm, 10mm, steel, vec3(0, 0, 1), point3(0mm, 0mm, 0mm))
+        20mm, 5mm, 0.5mm, 10mm, steel, dir(0, 0, 1), point3(0mm, 0mm, 0mm))
 
     let m0 = mechanism()
     let carriage = body(m0, point_mass(z_carriage_mass), z_flexure)
@@ -73,7 +74,7 @@ structure def MechanismDampingProbe {
         shift_frequency: 0Hz,
         tol: 0.000000001,
         max_iters: 200,
-        reference_direction: vec3(0.0, 0.0, 1.0),
+        reference_direction: dir(0.0, 0.0, 1.0),
         element_order: ElementOrder.P2
     )
 

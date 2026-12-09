@@ -49,10 +49,6 @@ use reify_test_support::run_orphan_audit;
 /// (repo-relative path from the workspace root).
 const PINS: &[(&str, &str)] = &[
     (
-        "crates/reify-compiler/src/lib.rs",
-        "__validate_annotations_for_parity_test",
-    ),
-    (
         "crates/reify-eval/src/engine_admin.rs",
         "drain_and_record_warm_pool_events",
     ),
@@ -61,11 +57,11 @@ const PINS: &[(&str, &str)] = &[
         "cap_kind_translation",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "sweep_stale_tempfiles",
     ),
     (
-        "crates/reify-eval/src/persistent_cache.rs",
+        "crates/reify-eval/src/persistent_cache/sweep.rs",
         "prune_orphan_engine_version_dirs",
     ),
     (

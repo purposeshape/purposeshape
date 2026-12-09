@@ -44,7 +44,7 @@ structure def S {
 
     // Check: eval + constraint checking
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     // The compatibility constraint should appear in results as Satisfied
@@ -105,7 +105,7 @@ structure def S {
 
     // Check
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     // Both compatibility constraints should be Satisfied
@@ -158,7 +158,7 @@ structure def S {
 
     // Use real constraint checker so literal Bool(false) evaluates to Violated
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     let compat_entry = result
@@ -228,7 +228,7 @@ structure def S {
     );
 
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     let compat_id = &template.connections[0].compatibility_constraint;
@@ -285,7 +285,7 @@ structure def S {
     );
 
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     let compat_id = &template.connections[0].compatibility_constraint;
@@ -363,7 +363,7 @@ structure def S {
     );
 
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     let entry = result
@@ -384,16 +384,15 @@ structure def S {
 // ── task-247/step-14: m10_connect_advanced_ri_parses_and_compiles ─────
 
 /// Absolute path to the port-mapping example file.
-const EXAMPLE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/m10_connect_advanced.ri"
-);
+fn example_path() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("m10_connect_advanced.ri")
+}
 
 /// Read m10_connect_advanced.ri, verify it parses without errors, compiles
 /// without Error-severity diagnostics, and produces at least one template.
 #[test]
 fn m10_connect_advanced_ri_parses_and_compiles() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_connect_advanced.ri should exist");
 
     let parsed = reify_syntax::parse(&source, ModulePath::single("test"));
@@ -423,7 +422,7 @@ fn m10_connect_advanced_ri_parses_and_compiles() {
 /// file. Every constraint result must be Satisfied (no violations).
 #[test]
 fn m10_connect_advanced_ri_all_constraints_satisfied() {
-    let source = std::fs::read_to_string(EXAMPLE_PATH)
+    let source = std::fs::read_to_string(example_path())
         .expect("examples/m10_connect_advanced.ri should exist");
 
     let parsed = reify_syntax::parse(&source, ModulePath::single("test"));
@@ -442,7 +441,7 @@ fn m10_connect_advanced_ri_all_constraints_satisfied() {
     assert!(errors.is_empty(), "compile errors: {:?}", errors);
 
     let checker = reify_constraints::SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let check_result = engine.check(&compiled);
 
     assert!(
@@ -505,7 +504,7 @@ structure S {
 
     // @point does not need a geometry kernel — use None
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let eval_result = engine.eval(&compiled);
 
     let resolved_val = eval_result
@@ -561,7 +560,7 @@ structure S {
         .expect("expected 'resolved' value cell");
 
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let eval_result = engine.eval(&compiled);
 
     let resolved_val = eval_result
@@ -627,7 +626,7 @@ structure S {
         .expect("expected 'e' value cell");
 
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let eval_result = engine.eval(&compiled);
 
     let e_val = eval_result
@@ -697,7 +696,7 @@ structure S {
 
     let checker = MockConstraintChecker::new();
     let kernel = FailingMockGeometryKernel;
-    let mut engine = reify_eval::Engine::new(Box::new(checker), Some(Box::new(kernel)));
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     let eval_result = engine.eval(&compiled);
 
     let r_val = eval_result
@@ -777,7 +776,7 @@ structure S {
             .expect("expected 'r' value cell");
 
         let checker = MockConstraintChecker::new();
-        let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+        let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
         let eval_result = engine.eval(&compiled);
 
         let r_val = eval_result
@@ -802,20 +801,21 @@ structure S {
     }
 }
 
-/// Connect `a @ face("top") -> b @ face("bottom")` (structure WITH a geometry body).
-/// After implementation: compile should succeed, engine.check() should return a
+/// Connect `a @ point(0mm, 0mm, 0mm) -> b @ point(0mm, 0mm, 0mm)` (structure WITH a
+/// geometry body). Compile should succeed, engine.check() should return a
 /// constraint result for the frame_constraint id, and the compatibility constraint
 /// should be present (MockConstraintChecker makes all Satisfied).
-/// Behavior covered: connect with ad-hoc ports generates frame constraints (eval path).
+/// Behavior covered: connect with @point ad-hoc ports generates frame constraints
+/// (eval path); @face/@edge frame alignments are refused at compile time instead.
 #[test]
-fn eval_connect_ad_hoc_ports_frame_constraint_in_results() {
+fn eval_connect_point_selector_ports_frame_constraint_in_results() {
     let source = r#"
 trait T { param d : Length }
 structure def S {
     port a : out T { param d : Length = 5mm }
     port b : in T { param d : Length = 5mm }
     let body = box(10mm, 10mm, 10mm)
-    connect a @ face("top") -> b @ face("bottom")
+    connect a @ point(0mm, 0mm, 0mm) -> b @ point(0mm, 0mm, 0mm)
 }
 "#;
     let parsed = reify_syntax::parse(source, ModulePath::single("test"));
@@ -850,7 +850,7 @@ structure def S {
         .expect("expected frame_constraint to be Some");
 
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     // The frame constraint should appear in the results
@@ -916,7 +916,7 @@ structure def S {
 
     // @point bypasses the kernel — use None
     let checker = MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     let result = engine.check(&compiled);
 
     // All constraint results should be Satisfied (MockConstraintChecker guarantees this
@@ -997,7 +997,7 @@ structure def S {
 
         // Use SimpleConstraintChecker so Undef-based expressions evaluate to non-Satisfied
         let checker = reify_constraints::SimpleConstraintChecker;
-        let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+        let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
         let result = engine.check(&compiled);
 
         let frame_entry = result.constraint_results.iter().find(|e| e.id == *frame_id);

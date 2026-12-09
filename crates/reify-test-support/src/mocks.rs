@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,14 +26,13 @@ pub fn empty_problem() -> ResolutionProblem {
 
 /// Standard single-param convenience for constraint-solving tests.
 ///
-/// Returns an `AutoParam` with `param_type = Type::length()`, `bounds = None`,
-/// `free = false`, and `id = cell_id`.  Callers that need a `Vec` can wrap with
+/// Returns an `AutoParam` with `param_type = Type::length()`, `free = false`,
+/// and `id = cell_id`.  Callers that need a `Vec` can wrap with
 /// `vec![single_auto_param(cell_id)]`.
 pub fn single_auto_param(cell_id: ValueCellId) -> AutoParam {
     AutoParam {
         id: cell_id,
         param_type: Type::length(),
-        bounds: None,
         free: false,
     }
 }
@@ -836,52 +835,6 @@ impl QueryKey {
     }
 }
 
-/// Extract the "primary" handle associated with `query` — the handle used
-/// both for the generic (handle-only) fallback lookup in
-/// `MockGeometryKernel::query` and for the `fail_after_n_dispatches` gate
-/// (task #6471). For multi-handle queries this picks the same representative
-/// handle the generic fallback historically used (e.g. `from` for `Distance`,
-/// `actual` for `MaxDeviation`).
-fn primary_handle(query: &GeometryQuery) -> GeometryHandleId {
-    match query {
-        GeometryQuery::Volume(id) => *id,
-        GeometryQuery::SurfaceArea(id) => *id,
-        GeometryQuery::Centroid(id) => *id,
-        GeometryQuery::BoundingBox(id) => *id,
-        GeometryQuery::Distance { from, .. } => *from,
-        GeometryQuery::MomentOfInertia { handle, .. } => *handle,
-        GeometryQuery::AdjacentFaces { shape, .. } => *shape,
-        GeometryQuery::AncestorFacesOfEdge { shape, .. } => *shape,
-        GeometryQuery::SharedEdges { shape, .. } => *shape,
-        GeometryQuery::IsWatertight(id) => *id,
-        GeometryQuery::IsManifold(id) => *id,
-        GeometryQuery::IsOrientable(id) => *id,
-        GeometryQuery::IsClosed(id) => *id,
-        GeometryQuery::IsConnected(id) => *id,
-        GeometryQuery::IsBounded(id) => *id,
-        GeometryQuery::CenterOfMass { handle, .. } => *handle,
-        GeometryQuery::InertiaTensor { handle, .. } => *handle,
-        GeometryQuery::EdgeLength(id) => *id,
-        GeometryQuery::EdgeTangent(id) => *id,
-        GeometryQuery::FaceNormal(id) => *id,
-        GeometryQuery::FaceSurfaceKind(id) => *id,
-        GeometryQuery::EdgeCurveKind(id) => *id,
-        GeometryQuery::OwnerBody(id) => *id,
-        GeometryQuery::ClosestPointOnShape { handle, .. } => *handle,
-        GeometryQuery::PointOnShape { handle, .. } => *handle,
-        GeometryQuery::Contains { handle, .. } => *handle,
-        GeometryQuery::GeoEquiv { left, .. } => *left,
-        GeometryQuery::SurfaceAngle { face_a, .. } => *face_a,
-        GeometryQuery::FaceNormalAt { handle, .. } => *handle,
-        GeometryQuery::CurveCurvatureAt { handle, .. } => *handle,
-        GeometryQuery::SurfaceCurvatureAt { handle, .. } => *handle,
-        GeometryQuery::MaxDeviation { actual, .. } => *actual,
-        GeometryQuery::FaceAnalyticDatum(id) => *id,
-        GeometryQuery::EdgeAnalyticDatum(id) => *id,
-        GeometryQuery::ShapeLocalTolerance(id) => *id,
-    }
-}
-
 /// The canned interchange mesh the mock kernels hand back from `tessellate`
 /// and `realize_mesh_from_voxel`: a closed, consistently outward-wound unit
 /// tetrahedron (V0=(0,0,0), V1=(1,0,0), V2=(0,1,0), V3=(0,0,1)).
@@ -890,7 +843,7 @@ fn primary_handle(query: &GeometryQuery) -> GeometryHandleId {
 ///
 /// These mocks used to return a single triangle, described in-comment as "a
 /// minimal valid mesh". It is not: a lone triangle has three boundary edges,
-/// so `reify_ir::geometry::Mesh::validate` rejects it under
+/// so `reify_ir::geometry::Mesh::check_mesh_contract` rejects it under
 /// `MeshInvariant::Closed` (`open_edges == 3`). That was harmless only while
 /// the kernel-seam mesh contract was warn-only. Once site 1 (the
 /// tessellate→ingest handoff in `reify-eval`) flipped to enforce-by-default,
@@ -964,9 +917,9 @@ pub struct MockGeometryKernel {
     /// same effect by leaving `handle` unseeded and relying on the generic
     /// "no mock result for …" fallback (seed-range starvation).
     typed_query_errors: HashMap<QueryKey, QueryError>,
-    /// When `Some(n)`, every query whose [`primary_handle`] has an id greater
-    /// than `n` fails, regardless of query type or whether `typed_queries` /
-    /// `queries` also has an entry for that handle. Set via
+    /// When `Some(n)`, every query whose [`GeometryQuery::primary_handle`]
+    /// has an id greater than `n` fails, regardless of query type or whether
+    /// `typed_queries` / `queries` also has an entry for that handle. Set via
     /// `fail_after_n_dispatches` (task #6471) — the coarser sibling of
     /// `typed_query_errors`: states "queries past handle `n` fail" directly,
     /// replacing the seed-range-starvation mechanism where a test picked a
@@ -992,6 +945,9 @@ pub struct MockGeometryKernel {
     /// can observe the count across the engine ownership boundary after the
     /// mock is moved into `Engine::geometry_kernels`. Read via `reset_count()`.
     reset_calls: Arc<Mutex<usize>>,
+    /// Ids freed by `release`. The mock does not model minting, so every id
+    /// counts as resident until released; `execute` does not check operands.
+    released: HashSet<GeometryHandleId>,
 }
 
 impl MockGeometryKernel {
@@ -1009,7 +965,15 @@ impl MockGeometryKernel {
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
             reset_calls: Arc::new(Mutex::new(0)),
+            released: HashSet::new(),
         }
+    }
+
+    fn resident(&self, id: GeometryHandleId) -> Result<(), GeometryError> {
+        if self.released.contains(&id) {
+            return Err(GeometryError::InvalidReference(id));
+        }
+        Ok(())
     }
 
     /// Number of `GeometryKernel::reset()` calls this mock has received
@@ -1245,8 +1209,9 @@ impl MockGeometryKernel {
         self
     }
 
-    /// Configure the mock to FAIL every query whose [`primary_handle`] has an
-    /// id GREATER THAN `n`, regardless of query type and regardless of whether
+    /// Configure the mock to FAIL every query whose
+    /// [`GeometryQuery::primary_handle`] has an id GREATER THAN `n`,
+    /// regardless of query type and regardless of whether
     /// `typed_queries` / `queries` also has a (now-shadowed) entry for that
     /// handle (task #6471).
     ///
@@ -1915,6 +1880,12 @@ impl GeometryKernel for MockGeometryKernel {
         *self.reset_calls.lock().unwrap() += 1;
     }
 
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.resident(handle)?;
+        self.released.insert(handle);
+        Ok(())
+    }
+
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         let id = GeometryHandleId(self.next_id);
         self.next_id += 1;
@@ -1944,6 +1915,7 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        self.resident(query.primary_handle())?;
         // Explicit per-query-type FAILURE seeding (task #6471) takes
         // precedence over everything else — a test that configured this
         // wants the failure enforced, not shadowed by a coincidentally
@@ -1965,7 +1937,7 @@ impl GeometryKernel for MockGeometryKernel {
         // `typed_queries`) cannot shadow it, which would otherwise leave the
         // gate inert against the ordinary seeding path.
         if let Some(ceiling) = self.fail_queries_after_dispatch {
-            let handle = primary_handle(query);
+            let handle = query.primary_handle();
             if handle.0 > ceiling {
                 return Err(QueryError::QueryFailed(format!(
                     "MockGeometryKernel: query for {handle:?} explicitly failed — \
@@ -1994,11 +1966,10 @@ impl GeometryKernel for MockGeometryKernel {
             )));
         }
 
-        // Fall back to generic handle-only map. `primary_handle` is the same
-        // handle-extraction table this match used to inline (task #6471
-        // factored it out so the `fail_after_n_dispatches` gate above shares
-        // it rather than duplicating the arms).
-        let handle_id = primary_handle(query);
+        // Fall back to generic handle-only map, keyed by
+        // `GeometryQuery::primary_handle` (the same handle the resident check
+        // and the `fail_after_n_dispatches` gate above use).
+        let handle_id = query.primary_handle();
 
         self.queries
             .get(&handle_id)
@@ -2010,6 +1981,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_edges.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2023,6 +1995,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_faces.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2036,6 +2009,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.resident(handle)?;
         match self.extracted_vertices.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2047,10 +2021,11 @@ impl GeometryKernel for MockGeometryKernel {
 
     fn export(
         &self,
-        _handle: GeometryHandleId,
+        handle: GeometryHandleId,
         _format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        self.resident(handle)?;
         // Write minimal dummy content
         writer
             .write_all(b"MOCK_EXPORT_DATA")
@@ -2074,7 +2049,8 @@ impl GeometryKernel for MockGeometryKernel {
         })
     }
 
-    fn tessellate(&self, _handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+        self.resident(handle)?;
         // Task 2874 step-11: record the tolerance forwarded to each
         // `tessellate` call so integration tests can verify the engine's
         // per-stage tolerance-budget pipeline (step-12) routes the demanded
@@ -2217,9 +2193,9 @@ impl QueryCounts {
 ///   `IsWatertight`, `IsManifold`, `IsOrientable`).
 /// * **Counted via default** — `query_many()` (the trait default forwards
 ///   per-element to `query()`, so each element is counted; see section below).
-/// * **Forwarded uncounted** — `execute`, `export`, `tessellate`,
-///   `extract_edges`, `extract_faces`, and `extract_vertices` are delegated
-///   to the inner kernel without touching any counter.
+/// * **Forwarded uncounted** — `execute`, `reset`, `release`, `export`,
+///   `tessellate`, `extract_edges`, `extract_faces`, and `extract_vertices`
+///   are delegated to the inner kernel without touching any counter.
 ///
 /// ## Arc-sharing contract
 ///
@@ -2270,6 +2246,14 @@ impl CountingMockKernel {
 impl GeometryKernel for CountingMockKernel {
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
         self.inner.execute(op)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.inner.release(handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -2504,7 +2488,6 @@ mod tests {
         let param = single_auto_param(cell_id.clone());
         assert_eq!(param.id, cell_id);
         assert_eq!(param.param_type, Type::length());
-        assert_eq!(param.bounds, None);
         assert!(!param.free);
     }
 
@@ -2721,9 +2704,9 @@ mod tests {
     fn mock_geometry_kernel_tracks_ops() {
         let mut kernel = MockGeometryKernel::new();
         let op = GeometryOp::Box {
-            width: Value::length(0.08),
-            height: Value::length(0.1),
-            depth: Value::length(0.005),
+            size_x: Value::length(0.08),
+            size_y: Value::length(0.1),
+            size_z: Value::length(0.005),
         };
 
         let handle = kernel.execute(&op).unwrap();
@@ -2947,9 +2930,9 @@ mod tests {
             .unwrap();
         kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -2988,9 +2971,9 @@ mod tests {
             .unwrap();
         kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         kernel
@@ -3024,9 +3007,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let base = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3090,9 +3073,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let base = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3155,9 +3138,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -3188,9 +3171,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -3222,9 +3205,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let left = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
         let right = kernel
@@ -3273,9 +3256,9 @@ mod tests {
             kernel = kernel.with_bbox_result(GeometryHandleId(2), payload);
         }
         let unit_box = GeometryOp::Box {
-            width: Value::length(1.0),
-            height: Value::length(1.0),
-            depth: Value::length(1.0),
+            size_x: Value::length(1.0),
+            size_y: Value::length(1.0),
+            size_z: Value::length(1.0),
         };
         let left = kernel.execute(&unit_box).unwrap();
         let right = kernel.execute(&unit_box).unwrap();
@@ -3416,9 +3399,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let profile = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.001),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3444,9 +3427,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let profile = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.05),
-                depth: Value::length(0.001),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.05),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3554,16 +3537,16 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.05),
             })
             .unwrap();
         let plane = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(1.0),
-                height: Value::length(1.0),
-                depth: Value::length(0.001),
+                size_x: Value::length(1.0),
+                size_y: Value::length(1.0),
+                size_z: Value::length(0.001),
             })
             .unwrap();
 
@@ -3632,9 +3615,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3669,9 +3652,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3745,9 +3728,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.05),
-                height: Value::length(0.05),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.05),
+                size_y: Value::length(0.05),
+                size_z: Value::length(0.05),
             })
             .unwrap();
 
@@ -3779,9 +3762,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3825,9 +3808,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.01),
-                height: Value::length(0.01),
-                depth: Value::length(0.01),
+                size_x: Value::length(0.01),
+                size_y: Value::length(0.01),
+                size_z: Value::length(0.01),
             })
             .unwrap();
 
@@ -3865,9 +3848,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -3894,9 +3877,9 @@ mod tests {
         let mut kernel = MockGeometryKernel::new();
         let target = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.1),
-                depth: Value::length(0.1),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.1),
+                size_z: Value::length(0.1),
             })
             .unwrap();
 
@@ -4146,9 +4129,9 @@ mod tests {
         // Create a box
         let box_h = kernel
             .execute(&GeometryOp::Box {
-                width: Value::length(0.1),
-                height: Value::length(0.2),
-                depth: Value::length(0.05),
+                size_x: Value::length(0.1),
+                size_y: Value::length(0.2),
+                size_z: Value::length(0.05),
             })
             .unwrap();
         assert_eq!(box_h.id, GeometryHandleId(1));
@@ -4750,9 +4733,9 @@ mod tests {
     fn failing_kernel_execute_returns_err() {
         let mut kernel = FailingMockGeometryKernel;
         let op = GeometryOp::Box {
-            width: Value::length(0.08),
-            height: Value::length(0.1),
-            depth: Value::length(0.005),
+            size_x: Value::length(0.08),
+            size_y: Value::length(0.1),
+            size_z: Value::length(0.005),
         };
         let result = kernel.execute(&op);
         assert!(result.is_err());

@@ -60,6 +60,8 @@ mod boolean_single_build_guard;
 mod conformance_integration;
 #[path = "harness_occt/contains.rs"]
 mod contains;
+#[path = "harness_occt/curated_selection_membership.rs"]
+mod curated_selection_membership;
 #[path = "harness_occt/curve_constructors_integration.rs"]
 mod curve_constructors_integration;
 #[path = "harness_occt/curve_curvature_integration.rs"]
@@ -116,6 +118,8 @@ mod point_on_shape_integration;
 mod projection_trait_delegation;
 #[path = "harness_occt/projector_impl.rs"]
 mod projector_impl;
+#[path = "harness_occt/repr_policy_table.rs"]
+mod repr_policy_table;
 #[path = "harness_occt/revolve_with_history_integration.rs"]
 mod revolve_with_history_integration;
 #[path = "harness_occt/shell_shape_oob_face_index_integration.rs"]
@@ -132,6 +136,8 @@ mod sweep_pose_guard_integration;
 mod sweep_with_history_integration;
 #[path = "harness_occt/tessellate_sphere_nondegenerate_integration.rs"]
 mod tessellate_sphere_nondegenerate_integration;
+#[path = "harness_occt/tessellate_with_topology_integration.rs"]
+mod tessellate_with_topology_integration;
 #[path = "harness_occt/topology_cache_observability.rs"]
 mod topology_cache_observability;
 #[path = "harness_occt/topology_selectors_integration.rs"]
@@ -142,7 +148,5 @@ mod transform_distance_integration;
 mod vertex_point_integration;
 #[path = "harness_occt/warm_startable_registration.rs"]
 mod warm_startable_registration;
-#[path = "harness_occt/warm_start_failures_accessor_integration.rs"]
-mod warm_start_failures_accessor_integration;
 #[path = "harness_occt/wrap_occt_call_diagnostic_integration.rs"]
 mod wrap_occt_call_diagnostic_integration;

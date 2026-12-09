@@ -1,4 +1,5 @@
-"""knobs — every environment knob scripts/verify.sh itself reads (PRD D1).
+"""knobs — every environment knob verify reads: scripts/verify.sh's own (PRD D1), plus
+REIFY_VERIFY_DEBUG, which only the package reads (PRD D8).
 
 Each Knob names the parser its bash read form applies: a ${X:-d} read is TEXT,
 a ${X-d} read keeps an explicit empty value (TEXT_UNSET_ONLY), a
@@ -6,12 +7,17 @@ a ${X-d} read keeps an explicit empty value (TEXT_UNSET_ONLY), a
 _resolve_timeout_knob is DURATION. A default computed where the knob is used
 is a DerivedDefault, and an unset knob with one resolves to None.
 
-Not here, because something else owns them: DF_VERIFY_ROLE (policy.parse_role
-reads it); the knobs verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*,
-REIFY_CLOCK_HEARTBEAT_SECS, the reaper knobs); and the values verify.sh sets
-for its children rather than reads (REIFY_AMBIENT_LD_LIBRARY_PATH,
-REIFY_RUN_ALL_TIMING_OUT, REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG,
-which it passes through or removes).
+REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are lib_proc_reaper.sh's,
+and here because the executor reads them too. Not here, because something else
+owns them: DF_VERIFY_ROLE (policy.parse_role reads it); the knobs only
+verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS,
+the reaper's other knobs); and the values verify.sh sets for its children rather than
+reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
+REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
+removes).
+
+It imports nothing from the package: scripts/verify.py's PRD D8 boundary
+imports it before cli, outside the boundary's try.
 """
 
 import re
@@ -87,11 +93,11 @@ def resolve(knob: Knob, env: Mapping[str, str], default: str | None = None) -> R
 
 TEST_TIMEOUT = Knob(
     "REIFY_VERIFY_TEST_TIMEOUT", Parser.DURATION, "60m",
-    "outer wall of the debug (--workspace) cargo nextest pass",
+    "outer wall of the debug (--workspace) cargo nextest pass; a role's test_wall_default replaces this default",
 )
 TEST_TIMEOUT_RELEASE = Knob(
     "REIFY_VERIFY_TEST_TIMEOUT_RELEASE", Parser.DURATION, "90m",
-    "outer wall of the release cargo nextest pass; a role's release_wall_default replaces this default",
+    "outer wall of the release cargo nextest pass; a role's test_wall_default replaces this default",
 )
 PREBUILD_TIMEOUT = Knob(
     "REIFY_VERIFY_PREBUILD_TIMEOUT", Parser.DURATION, "45m",
@@ -306,6 +312,20 @@ LEDGER_LANE_DIR = Knob(
 RUN_ID = Knob(
     "REIFY_VERIFY_RUN_ID", Parser.TEXT, "",
     "a recording run's id; a run that inherits one is nested and records nothing",
+)
+
+PROC_REAPER_DISABLE = Knob(
+    "REIFY_PROC_REAPER_DISABLE", Parser.FLAG_ONE, "",
+    "exactly 1 (break-glass): every step runs in verify's own process group and is never torn down",
+)
+REAPER_GRACE_SECS = Knob(
+    "REIFY_REAPER_GRACE_SECS", Parser.TEXT, "10",
+    "seconds teardown waits between TERM and KILL; a value that is not a number means no wait",
+)
+
+DEBUG = Knob(
+    "REIFY_VERIFY_DEBUG", Parser.FLAG_ONE, "",
+    "exactly 1: an internal Python error also prints its traceback to stderr",
 )
 
 

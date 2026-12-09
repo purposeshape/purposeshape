@@ -5,13 +5,17 @@
 //! source: `docs/prds/v0_6/declared-intent-consumption-accounting.md` §4.3.
 //!
 //! - [`TransientReason`]: the verdict may resolve on another run or another
-//!   evaluation surface (an input becomes defined, a kernel measures).
+//!   evaluation surface (an input becomes defined, a kernel measures), or
+//!   only once the inputs change (an operation refused the operands it met).
 //! - [`StructuralReason`]: the verdict is provably run-invariant (R2:
 //!   never-false-Inert). Anything unproven is `Transient`.
 
 use std::fmt::{self, Display};
 
 use reify_core::identity::ValueCellId;
+
+use crate::expr::{BinOp, CompiledExpr, CompiledExprKind, SelectorKind, UnOp};
+use crate::value::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IndeterminateReason {
@@ -23,19 +27,150 @@ pub enum IndeterminateReason {
 pub enum TransientReason {
     /// These cells held no value when the constraint was evaluated.
     UndefInputs { cells: Vec<ValueCellId> },
-    /// Every input was defined, but the operator has no meaning for the
-    /// operand kinds it met. `kinds` holds display labels and is empty when
-    /// no operand was a cell reference.
+    /// Every leaf was defined, but the undefined result was not traced to a
+    /// pure refusal: it arose in geometry, a user or `@optimized` call, a
+    /// selector, or over a non-data operand. `kinds` holds the cell
+    /// operands' display labels and is empty when no operand was a cell
+    /// reference. The rendered wording is legacy; #10034 owns retiring it.
     OperatorUndefinedForKinds { kinds: Vec<String> },
     /// A geometric measurement the verdict depends on was not obtained.
     MeasurementUnavailable { detail: String },
+    /// Every operand was a defined plain-data value and this pure operation
+    /// itself returned no value, so the same inputs refuse on every run;
+    /// `operands` are positional display labels.
+    OperationRefused {
+        operation: RefusedOperation,
+        operands: Vec<String>,
+    },
+    /// An `@optimized` call's registered implementation ran and produced no
+    /// value; `target` is its `optimized_target`. Transient because another
+    /// run or surface (corrected inputs, the cell-level ComputeNode path) may
+    /// resolve it.
+    ComputeDispatchFailed {
+        target: String,
+        kind: ComputeFailureKind,
+    },
 }
 
-/// Uninhabited until a run-invariant cause can be proven: the first variant
-/// arrives with DIC ε #5419, together with its proof, so no Structural reason
-/// can be recorded without one.
+/// The pure operation behind a [`TransientReason::OperationRefused`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum StructuralReason {}
+pub enum RefusedOperation {
+    Binary(BinOp),
+    Unary(UnOp),
+    Builtin(String),
+}
+
+/// How a registered `@optimized` implementation ended without a value; it
+/// mirrors `ComputeOutcome`'s two non-success arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ComputeFailureKind {
+    Failed,
+    Cancelled,
+}
+
+/// A run-invariant cause, introduced by #5419. Every variant is constructed
+/// only by [`StructuralReason::prove`], so no Structural reason can be
+/// recorded without its proof.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StructuralReason {
+    /// An `==` with an inline `@face`/`@edge` selector operand.
+    UnresolvableSelectors(UnresolvableSelectors),
+}
+
+/// The inline `@face`/`@edge` selector operands of a proven `==`, in operand
+/// order, each rendered as source (`a @ face("top")`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnresolvableSelectors {
+    selectors: Vec<String>,
+}
+
+impl UnresolvableSelectors {
+    pub fn selectors(&self) -> &[String] {
+        &self.selectors
+    }
+}
+
+impl StructuralReason {
+    /// `Some` iff `expr` is a top-level `==` with at least one DIRECT inline
+    /// `@face`/`@edge` selector operand, which makes it undefined on every
+    /// run: reify-expr `eval_ad_hoc_selector` returns `Undef` for those
+    /// kinds and `eval_binop` propagates `Undef` strictly for `==`.
+    pub fn prove(expr: &CompiledExpr) -> Option<Self> {
+        let CompiledExprKind::BinOp {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let selectors: Vec<String> = [left.as_ref(), right.as_ref()]
+            .into_iter()
+            .filter_map(unresolvable_selector)
+            .collect();
+        if selectors.is_empty() {
+            return None;
+        }
+        Some(StructuralReason::UnresolvableSelectors(
+            UnresolvableSelectors { selectors },
+        ))
+    }
+}
+
+fn unresolvable_selector(operand: &CompiledExpr) -> Option<String> {
+    let CompiledExprKind::AdHocSelector {
+        base,
+        selector_kind,
+        args,
+    } = &operand.kind
+    else {
+        return None;
+    };
+    let keyword = unresolvable_selector_keyword(*selector_kind)?;
+    let port = match &base.kind {
+        CompiledExprKind::Literal(Value::String(port)) => port.as_str(),
+        _ => "…",
+    };
+    let name = match args.first().map(|arg| &arg.kind) {
+        Some(CompiledExprKind::Literal(Value::String(name))) => format!("{name:?}"),
+        _ => "…".to_string(),
+    };
+    Some(format!("{port} @ {keyword}({name})"))
+}
+
+fn unresolvable_selector_keyword(kind: SelectorKind) -> Option<&'static str> {
+    match kind {
+        SelectorKind::Face => Some("face"),
+        SelectorKind::Edge => Some("edge"),
+        SelectorKind::Point => None,
+    }
+}
+
+impl IndeterminateReason {
+    /// See [`TransientReason::is_unexpected`]. A Structural cause is always
+    /// unexpected: a run-invariant verdict is never declaredly abstract.
+    pub fn is_unexpected(&self) -> bool {
+        match self {
+            IndeterminateReason::Transient(reason) => reason.is_unexpected(),
+            IndeterminateReason::Structural(_) => true,
+        }
+    }
+}
+
+impl TransientReason {
+    /// Whether this cause is *unexpected* under INV-SF-4's doctrine
+    /// (`docs/legibility/design-invariants.md`): plain `reify check` fails on
+    /// an unexpected cause, and anything not proven unexpected is tolerated.
+    pub fn is_unexpected(&self) -> bool {
+        match self {
+            TransientReason::OperationRefused { .. } => true,
+            TransientReason::UndefInputs { .. }
+            | TransientReason::OperatorUndefinedForKinds { .. }
+            | TransientReason::MeasurementUnavailable { .. }
+            | TransientReason::ComputeDispatchFailed { .. } => false,
+        }
+    }
+}
 
 impl Display for IndeterminateReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -62,13 +197,82 @@ impl Display for TransientReason {
                 write_joined(f, kinds)
             }
             TransientReason::MeasurementUnavailable { detail } => f.write_str(detail),
+            TransientReason::OperationRefused {
+                operation,
+                operands,
+            } => {
+                write!(f, "{operation} is undefined")?;
+                if operands.is_empty() {
+                    return Ok(());
+                }
+                f.write_str(" for these operands: ")?;
+                write_joined(f, operands)
+            }
+            TransientReason::ComputeDispatchFailed { target, kind } => {
+                let ended = match kind {
+                    ComputeFailureKind::Failed => "failed",
+                    ComputeFailureKind::Cancelled => "cancelled",
+                };
+                write!(
+                    f,
+                    "compute dispatch {ended} for @optimized target {target:?}"
+                )
+            }
         }
     }
 }
 
+impl Display for RefusedOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            RefusedOperation::Binary(op) => binary_symbol(*op),
+            RefusedOperation::Unary(op) => unary_symbol(*op),
+            RefusedOperation::Builtin(name) => name.as_str(),
+        };
+        write!(f, "`{name}`")
+    }
+}
+
+fn binary_symbol(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::Pow => "^",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Implies => "implies",
+    }
+}
+
+fn unary_symbol(op: UnOp) -> &'static str {
+    match op {
+        UnOp::Neg => "-",
+        UnOp::Not => "not",
+    }
+}
+
 impl Display for StructuralReason {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StructuralReason::UnresolvableSelectors(payload) => {
+                write!(
+                    f,
+                    "`{}` is undefined on every run: no evaluation path resolves \
+                     its inline selector operands ",
+                    binary_symbol(BinOp::Eq)
+                )?;
+                write_joined(f, payload.selectors())
+            }
+        }
     }
 }
 
@@ -84,6 +288,9 @@ fn write_joined(f: &mut fmt::Formatter<'_>, items: &[impl Display]) -> fmt::Resu
 
 #[cfg(test)]
 mod tests {
+    use reify_core::dimension::DimensionVector;
+    use reify_core::ty::Type;
+
     use super::*;
 
     fn undef_inputs() -> TransientReason {
@@ -108,6 +315,43 @@ mod tests {
     fn measurement_unavailable() -> TransientReason {
         TransientReason::MeasurementUnavailable {
             detail: "no geometry kernel available".into(),
+        }
+    }
+
+    fn refused(operation: RefusedOperation, operands: &[&str]) -> TransientReason {
+        TransientReason::OperationRefused {
+            operation,
+            operands: operands.iter().map(|label| label.to_string()).collect(),
+        }
+    }
+
+    fn division_refused() -> TransientReason {
+        refused(RefusedOperation::Binary(BinOp::Div), &["Real", "Real"])
+    }
+
+    fn sqrt_refused() -> TransientReason {
+        refused(RefusedOperation::Builtin("sqrt".into()), &["Real"])
+    }
+
+    fn negation_refused() -> TransientReason {
+        refused(RefusedOperation::Unary(UnOp::Neg), &["String"])
+    }
+
+    fn builtin_refused_without_operands() -> TransientReason {
+        refused(RefusedOperation::Builtin("f".into()), &[])
+    }
+
+    fn compute_failed() -> TransientReason {
+        TransientReason::ComputeDispatchFailed {
+            target: "solver::elastic_static".into(),
+            kind: ComputeFailureKind::Failed,
+        }
+    }
+
+    fn compute_cancelled() -> TransientReason {
+        TransientReason::ComputeDispatchFailed {
+            target: "solver::elastic_static".into(),
+            kind: ComputeFailureKind::Cancelled,
         }
     }
 
@@ -144,17 +388,226 @@ mod tests {
     }
 
     #[test]
+    fn compute_dispatch_failed_names_its_target() {
+        assert_eq!(
+            compute_failed().to_string(),
+            "compute dispatch failed for @optimized target \"solver::elastic_static\""
+        );
+    }
+
+    #[test]
+    fn compute_dispatch_cancelled_names_its_target() {
+        assert_eq!(
+            compute_cancelled().to_string(),
+            "compute dispatch cancelled for @optimized target \"solver::elastic_static\""
+        );
+    }
+
+    #[test]
     fn transient_reason_renders_identically_to_its_payload() {
         for transient in [
             undef_inputs(),
             kinds_absent(),
             kinds_named(),
             measurement_unavailable(),
+            division_refused(),
+            sqrt_refused(),
+            negation_refused(),
+            builtin_refused_without_operands(),
+            compute_failed(),
+            compute_cancelled(),
         ] {
             assert_eq!(
                 IndeterminateReason::Transient(transient.clone()).to_string(),
                 transient.to_string()
             );
         }
+    }
+
+    #[test]
+    fn operation_refused_names_the_operation_and_its_operands_in_order() {
+        assert_eq!(
+            division_refused().to_string(),
+            "`/` is undefined for these operands: Real, Real"
+        );
+        assert_eq!(
+            sqrt_refused().to_string(),
+            "`sqrt` is undefined for these operands: Real"
+        );
+        assert_eq!(
+            negation_refused().to_string(),
+            "`-` is undefined for these operands: String"
+        );
+    }
+
+    #[test]
+    fn operation_refused_without_operands_has_no_trailing_colon() {
+        assert_eq!(
+            builtin_refused_without_operands().to_string(),
+            "`f` is undefined"
+        );
+    }
+
+    #[test]
+    fn every_operator_renders_its_source_symbol() {
+        let expected = [
+            (RefusedOperation::Binary(BinOp::Add), "+"),
+            (RefusedOperation::Binary(BinOp::Sub), "-"),
+            (RefusedOperation::Binary(BinOp::Mul), "*"),
+            (RefusedOperation::Binary(BinOp::Div), "/"),
+            (RefusedOperation::Binary(BinOp::Mod), "%"),
+            (RefusedOperation::Binary(BinOp::Pow), "^"),
+            (RefusedOperation::Binary(BinOp::Eq), "=="),
+            (RefusedOperation::Binary(BinOp::Ne), "!="),
+            (RefusedOperation::Binary(BinOp::Lt), "<"),
+            (RefusedOperation::Binary(BinOp::Le), "<="),
+            (RefusedOperation::Binary(BinOp::Gt), ">"),
+            (RefusedOperation::Binary(BinOp::Ge), ">="),
+            (RefusedOperation::Binary(BinOp::And), "and"),
+            (RefusedOperation::Binary(BinOp::Or), "or"),
+            (RefusedOperation::Binary(BinOp::Implies), "implies"),
+            (RefusedOperation::Unary(UnOp::Neg), "-"),
+            (RefusedOperation::Unary(UnOp::Not), "not"),
+        ];
+        for (operation, symbol) in expected {
+            assert_eq!(
+                refused(operation, &["Bool"]).to_string(),
+                format!("`{symbol}` is undefined for these operands: Bool")
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_operation_refusal_is_unexpected() {
+        let expected = [
+            (undef_inputs(), false),
+            (kinds_absent(), false),
+            (kinds_named(), false),
+            (measurement_unavailable(), false),
+            (division_refused(), true),
+            (sqrt_refused(), true),
+            (negation_refused(), true),
+            (builtin_refused_without_operands(), true),
+            (compute_failed(), false),
+            (compute_cancelled(), false),
+        ];
+        for (transient, unexpected) in expected {
+            assert_eq!(transient.is_unexpected(), unexpected, "{transient:?}");
+            assert_eq!(
+                IndeterminateReason::Transient(transient.clone()).is_unexpected(),
+                transient.is_unexpected(),
+                "{transient:?}"
+            );
+        }
+    }
+
+    fn string_literal(text: &str) -> CompiledExpr {
+        CompiledExpr::literal(Value::String(text.into()), Type::String)
+    }
+
+    fn named_selector(port: &str, kind: SelectorKind, label: &str) -> CompiledExpr {
+        CompiledExpr::ad_hoc_selector(string_literal(port), kind, vec![string_literal(label)])
+    }
+
+    fn face(port: &str, label: &str) -> CompiledExpr {
+        named_selector(port, SelectorKind::Face, label)
+    }
+
+    fn edge(port: &str, label: &str) -> CompiledExpr {
+        named_selector(port, SelectorKind::Edge, label)
+    }
+
+    fn point(port: &str) -> CompiledExpr {
+        let millimetre = |mm: f64| {
+            CompiledExpr::literal(
+                Value::Scalar {
+                    si_value: mm / 1000.0,
+                    dimension: DimensionVector::LENGTH,
+                },
+                Type::length(),
+            )
+        };
+        CompiledExpr::ad_hoc_selector(
+            string_literal(port),
+            SelectorKind::Point,
+            vec![millimetre(0.0), millimetre(0.0), millimetre(20.0)],
+        )
+    }
+
+    fn relate(op: BinOp, left: CompiledExpr, right: CompiledExpr) -> CompiledExpr {
+        CompiledExpr::binop(op, left, right, Type::Bool)
+    }
+
+    fn proven(expr: &CompiledExpr) -> StructuralReason {
+        StructuralReason::prove(expr).expect("the relation is in the proven inert class")
+    }
+
+    fn proven_selectors(expr: &CompiledExpr) -> Vec<String> {
+        let StructuralReason::UnresolvableSelectors(payload) = proven(expr);
+        payload.selectors().to_vec()
+    }
+
+    #[test]
+    fn equality_of_two_face_selectors_is_proven_and_names_both_in_order() {
+        let relation = relate(BinOp::Eq, face("a", "top"), face("b", "bottom"));
+        assert_eq!(
+            proven(&relation).to_string(),
+            "`==` is undefined on every run: no evaluation path resolves its inline \
+             selector operands a @ face(\"top\"), b @ face(\"bottom\")"
+        );
+        assert_eq!(
+            proven_selectors(&relation),
+            ["a @ face(\"top\")", "b @ face(\"bottom\")"]
+        );
+    }
+
+    #[test]
+    fn equality_of_two_edge_selectors_is_proven() {
+        let relation = relate(BinOp::Eq, edge("x", "e1"), edge("y", "e2"));
+        assert_eq!(
+            proven_selectors(&relation),
+            ["x @ edge(\"e1\")", "y @ edge(\"e2\")"]
+        );
+    }
+
+    #[test]
+    fn equality_of_a_point_and_a_face_selector_names_only_the_face() {
+        let relation = relate(BinOp::Eq, point("a"), face("b", "bottom"));
+        assert_eq!(proven_selectors(&relation), ["b @ face(\"bottom\")"]);
+    }
+
+    #[test]
+    fn relations_outside_the_proven_class_are_never_structural() {
+        let proven_equality = relate(BinOp::Eq, face("a", "top"), face("b", "bottom"));
+        let true_literal = CompiledExpr::literal(Value::Bool(true), Type::Bool);
+        let unproven = [
+            (
+                "== over two @point selectors",
+                relate(BinOp::Eq, point("a"), point("b")),
+            ),
+            (
+                "!= over two @face selectors",
+                relate(BinOp::Ne, face("a", "top"), face("b", "bottom")),
+            ),
+            (
+                "or absorbing a proven ==",
+                relate(BinOp::Or, proven_equality, true_literal),
+            ),
+            (
+                "== over two plain literals",
+                relate(BinOp::Eq, string_literal("a"), string_literal("b")),
+            ),
+        ];
+        for (shape, relation) in unproven {
+            assert_eq!(StructuralReason::prove(&relation), None, "{shape}");
+        }
+    }
+
+    #[test]
+    fn a_structural_reason_is_unexpected_and_renders_as_its_payload() {
+        let reason = proven(&relate(BinOp::Eq, face("a", "top"), face("b", "bottom")));
+        let recorded = IndeterminateReason::Structural(reason.clone());
+        assert!(recorded.is_unexpected());
+        assert_eq!(recorded.to_string(), reason.to_string());
     }
 }

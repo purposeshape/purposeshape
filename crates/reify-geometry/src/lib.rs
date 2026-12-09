@@ -1,5 +1,5 @@
 use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh, QueryError, SampledField, TessError, Value, VolumeMesh, VoxelResolution};
+use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -62,9 +62,9 @@ impl SingleKernelHolder {
     }
 }
 
-// INVARIANT: every `GeometryKernel` method is forwarded to the inner kernel, and
-// each `None` arm returns exactly what the trait default returns for this
-// holder. A missing forward is silent: the trait default answers in place of
+// INVARIANT: every `GeometryKernel` method, capability accessors included, is
+// forwarded to the inner kernel, and each `None` arm returns exactly what the
+// trait default returns for this holder. A missing forward is silent: the trait default answers in place of
 // the inner kernel, or reroutes to a different method of it (as
 // `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
 // `tests/forwards_every_kernel_method.rs`, which enumerates the trait's methods
@@ -91,6 +91,14 @@ impl GeometryKernel for SingleKernelHolder {
     fn reset(&mut self) {
         if let Some(k) = self.kernel.as_mut() {
             k.reset();
+        }
+    }
+
+    /// The `None` arm answers as the trait default does, per this impl's INVARIANT.
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.release(handle),
+            None => Err(reify_ir::unsupported_release::<Self>()),
         }
     }
 
@@ -123,6 +131,19 @@ impl GeometryKernel for SingleKernelHolder {
             None => Err(TessError::TessellationFailed(
                 "no geometry kernel registered".to_string(),
             )),
+        }
+    }
+
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        match self.kernel.as_ref() {
+            Some(k) => k.tessellate_with_topology(handle, tolerance),
+            None => Err(GeometryError::OperationFailed(Self::type_named_message(
+                "does not tessellate with topology",
+            ))),
         }
     }
 
@@ -285,11 +306,24 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        match self.kernel.as_ref() {
-            Some(k) => k.attribute_hook(),
-            None => None,
+    /// The `None` arm deliberately answers as the trait default does ("…
+    /// SingleKernelHolder does not ingest dense SDF grids"), by calling that
+    /// default's own message constructor, per this impl's INVARIANT. Like
+    /// `no_mesh_kernel_error`, it reports the holder as the kernel lacking the
+    /// capability rather than naming the missing registration.
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.ingest_dense_sdf(grid, opts),
+            None => Err(reify_ir::unsupported_dense_sdf_ingest::<Self>()),
         }
+    }
+
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
+        self.kernel.as_deref()?.attribute_hook()
     }
 
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
@@ -328,9 +362,7 @@ impl GeometryKernel for SingleKernelHolder {
                 face_anchors,
                 match_tolerance,
             ),
-            None => Err(GeometryError::OperationFailed(Self::type_named_message(
-                "does not produce attributed volume meshes",
-            ))),
+            None => Err(reify_ir::unsupported_attributed_volume_meshing::<Self>()),
         }
     }
 
@@ -385,6 +417,54 @@ impl GeometryKernel for SingleKernelHolder {
             None => ContentHash(0),
         }
     }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
+        self.kernel.as_deref_mut()?.topology_extraction()
+    }
+
+    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
+        self.kernel.as_deref_mut()?.multi_body()
+    }
+
+    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
+        self.kernel.as_deref_mut()?.op_history()
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
+        self.kernel.as_deref_mut()?.mesh_ingest()
+    }
+
+    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
+        self.kernel.as_deref_mut()?.voxelization()
+    }
+
+    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
+        self.kernel.as_deref_mut()?.shape_release()
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
+        self.kernel.as_deref()?.voxel_surfacing()
+    }
+
+    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
+        self.kernel.as_deref()?.volume_meshing()
+    }
+
+    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
+        self.kernel.as_deref()?.brep_probe()
+    }
+
+    fn batch_query(&self) -> Option<&dyn BatchQuery> {
+        self.kernel.as_deref()?.batch_query()
+    }
+
+    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
+        self.kernel.as_deref()?.optioned_export()
+    }
+
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
+        self.kernel.as_deref()?.topology_tessellation()
+    }
 }
 
 #[cfg(test)]
@@ -413,9 +493,9 @@ mod tests {
     fn execute_no_kernel_returns_error() {
         let mut planner = SingleKernelHolder::new();
         let op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.01),
-            depth: Value::length(0.01),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.01),
+            size_z: Value::length(0.01),
         };
         let result = planner.execute(&op);
         assert!(result.is_err());
@@ -437,9 +517,9 @@ mod tests {
         planner.register_kernel(Box::new(MockGeometryKernel::new()));
 
         let op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.01),
-            depth: Value::length(0.01),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.01),
+            size_z: Value::length(0.01),
         };
         let handle = planner.execute(&op).expect("execute should succeed");
         assert_eq!(handle.id, GeometryHandleId(1));
@@ -474,9 +554,9 @@ mod tests {
 
         // Execute an op first to create handle 1
         let op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.01),
-            depth: Value::length(0.01),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.01),
+            size_z: Value::length(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -510,9 +590,9 @@ mod tests {
 
         // Execute an op to create a handle
         let op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.01),
-            depth: Value::length(0.01),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.01),
+            size_z: Value::length(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -547,9 +627,9 @@ mod tests {
 
         // Execute an op to create a handle
         let op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.01),
-            depth: Value::length(0.01),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.01),
+            size_z: Value::length(0.01),
         };
         planner.execute(&op).unwrap();
 
@@ -559,7 +639,7 @@ mod tests {
 
         // MockGeometryKernel returns `mocks::minimal_valid_mesh(true)`: a
         // closed unit tetrahedron. It used to be a single open triangle, which
-        // `Mesh::validate` rejects under `MeshInvariant::Closed` — see task
+        // `Mesh::check_mesh_contract` rejects under `MeshInvariant::Closed` — see task
         // #5105 (INV-GEO-1) for why the fixture had to become contract-valid.
         // This test only asserts the delegation reaches the registered kernel,
         // so the counts are re-grounded on the tetra rather than pinned to the
@@ -580,9 +660,9 @@ mod tests {
 
         // Create a box
         let box_op = GeometryOp::Box {
-            width: Value::length(0.01),
-            height: Value::length(0.02),
-            depth: Value::length(0.03),
+            size_x: Value::length(0.01),
+            size_y: Value::length(0.02),
+            size_z: Value::length(0.03),
         };
         let box_handle = planner.execute(&box_op).expect("box should succeed");
         assert_eq!(box_handle.id, GeometryHandleId(1));

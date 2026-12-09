@@ -163,6 +163,52 @@ _probe_lock_held() {
     ! _probe_lock_free "$1"
 }
 
+# _start_lock_holder <lock> <ready-marker>
+# Backgrounds a process that takes flock -x on <lock> and then creates
+# <ready-marker>. Sets _LOCK_HOLDER_PID (a command substitution would make the
+# background job a child of the substitution) and registers it for cleanup.
+#
+# Causal handshake: the marker appears only AFTER flock -x is acquired, so the
+# probe fires against a provably held lock. Invariant L1b relies on: once the
+# marker is visible the holder PID is the only process carrying fd 9, so
+# reaping it releases the lock; a child that inherits fd 9 keeps the flock past
+# its parent's death. flock(1) is reaped by `&&` before the marker can exist,
+# the marker writer closes fd 9, and `exec` makes the sleeper the holder PID.
+_LOCK_HOLDER_PID=""
+_start_lock_holder() {
+    local lock="$1" ready="$2"
+    ( flock -x 9 && touch "$ready" 9>&- && exec sleep 300 ) 9>"$lock" &
+    _LOCK_HOLDER_PID=$!
+    _BGPIDS+=("$_LOCK_HOLDER_PID")
+}
+
+# _make_lingering_touch_shim
+# Sets _LINGERING_TOUCH_SHIM_DIR to a fresh dir (reclaimed by cleanup) holding
+# one executable `touch` that creates its operands and then STAYS ALIVE until
+# <dir>/release exists or <dir> is removed. Run first on PATH, it is a marker
+# writer that outlives the holder's kill, and <dir>/writer-ran proves it was
+# the one that wrote the marker. The poll cap is a resource bound, not an
+# assertion.
+_LINGERING_TOUCH_SHIM_DIR=""
+_make_lingering_touch_shim() {
+    local dir
+    dir="$(mktemp -d /tmp/test-seed-lock-soak-shim-XXXXXX)" || return 1
+    _TMPDIRS+=("$dir")
+    cat > "$dir/touch" << 'SHIM_TOUCH_EOF'
+#!/usr/bin/env bash
+shim_dir="${0%/*}"
+: > "$shim_dir/writer-ran"
+for f in "$@"; do : > "$f"; done
+ticks=0
+while [ ! -e "$shim_dir/release" ] && [ -d "$shim_dir" ] && [ "$ticks" -lt 6000 ]; do
+    sleep 0.05
+    ticks=$(( ticks + 1 ))
+done
+SHIM_TOUCH_EOF
+    chmod +x "$dir/touch"
+    _LINGERING_TOUCH_SHIM_DIR="$dir"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # LAYER 1 — always-run hermetic control for the probe primitive.
 #
@@ -183,11 +229,8 @@ L1_LOCK="${L1_LANE}.lock"
 L1_READY="${L1_LOCK}.ready-marker"
 touch "$L1_LOCK"
 
-# Causal handshake: the subshell touches the ready marker only AFTER it has
-# acquired flock -x, so the probe below fires against a provably held lock.
-( flock -x 9 && touch "$L1_READY" && sleep 300 ) 9>"$L1_LOCK" &
-L1_HOLDER_PID=$!
-_BGPIDS+=("$L1_HOLDER_PID")
+_start_lock_holder "$L1_LOCK" "$L1_READY"
+L1_HOLDER_PID="$_LOCK_HOLDER_PID"
 
 assert "L1-setup: background holder acquired the lock within the deadline (ready marker appeared)" \
     _wait_for_reader_lock "$L1_READY" 30
@@ -200,6 +243,35 @@ wait "$L1_HOLDER_PID" 2>/dev/null || true
 
 assert "L1b: probe reports FREE once that holder is gone (a detector, not a constant HELD)" \
     _probe_lock_free "$L1_LOCK"
+
+# L1c — the holder's death must release the lock even while the ready-marker
+# writer it spawned is still running. The writer is a PATH `touch` shim that
+# lingers after creating the marker, which holds the race window open without
+# any timing assumption.
+L1C_LANE="$(make_isolated_lane L1c-lane)"
+L1C_LOCK="${L1C_LANE}.lock"
+L1C_READY="${L1C_LOCK}.ready-marker"
+touch "$L1C_LOCK"
+_make_lingering_touch_shim
+L1C_SHIM="$_LINGERING_TOUCH_SHIM_DIR"
+
+PATH="$L1C_SHIM:$PATH" _start_lock_holder "$L1C_LOCK" "$L1C_READY"
+L1C_HOLDER_PID="$_LOCK_HOLDER_PID"
+
+assert "L1c-setup: background holder acquired the lock within the deadline (ready marker appeared)" \
+    _wait_for_reader_lock "$L1C_READY" 30
+assert "L1c-setup: the lingering PATH shim wrote the ready marker (non-vacuity: the shim ran)" \
+    test -e "$L1C_SHIM/writer-ran"
+assert "L1c-setup: probe reports HELD while the holder is up" \
+    _probe_lock_held "$L1C_LOCK"
+
+kill "$L1C_HOLDER_PID" 2>/dev/null || true
+wait "$L1C_HOLDER_PID" 2>/dev/null || true
+
+assert "L1c: probe reports FREE once the holder is gone even while the ready-marker writer it spawned is still running" \
+    _probe_lock_free "$L1C_LOCK"
+
+: > "$L1C_SHIM/release"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Opt-in gate — everything below is DEAD unless the soak is armed.

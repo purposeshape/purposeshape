@@ -251,9 +251,9 @@ fn row_10_scalar_override_of_tensor_defaulted_param_errors() {
     let src = r#"
 trait Row10Rigid {
     param moi : Tensor<2,3,MomentOfInertia> = matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ])
 }
 structure def Row10ScalarOverride : Row10Rigid {
@@ -290,9 +290,9 @@ fn row_11_tensor_typed_override_of_tensor_defaulted_param_conforms() {
     let src = r#"
 trait Row11Rigid {
     param moi : Tensor<2,3,MomentOfInertia> = matrix([
-        [1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m],
-        [0.0 * 1kg * 1m * 1m, 0.0 * 1kg * 1m * 1m, 1.0 * 1kg * 1m * 1m]
+        [1kg*m^2/rad^2, 0kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 1kg*m^2/rad^2, 0kg*m^2/rad^2],
+        [0kg*m^2/rad^2, 0kg*m^2/rad^2, 1kg*m^2/rad^2]
     ])
 }
 structure def Row11TensorOverride : Row11Rigid {

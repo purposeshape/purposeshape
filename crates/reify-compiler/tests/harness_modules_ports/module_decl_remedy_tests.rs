@@ -2,16 +2,26 @@
 //! declaration is accepted (task #7930).
 //!
 //! An imported module's expected path is the dotted import path, not its file
-//! basename, so these fixtures nest the dependency at `sub/dep.ri`.
+//! basename, so the DAG-level fixtures nest the dependency at `sub/dep.ri`.
+//!
+//! An imported file's header diagnostic reaches the program entry coded and
+//! naming that file (task #6953, PRD resolution-unification ξ).
+//!
+//! A header diagnostic is labelled at its `module` line, else file top (#6795).
 
 use std::fs;
 
+use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
-use reify_core::Severity;
+use reify_compiler::program::{CompiledProgram, compile_program};
+use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity};
+use reify_ir::Satisfaction;
+use reify_test_support::mocks::MockConstraintChecker;
+use reify_test_support::workspace_root::workspace_root;
 
 /// Compile entry `a` (which imports `sub.dep`) in a tempdir and return the
 /// diagnostics of the `sub.dep` module, whose source is `dep_source`.
-fn nested_dep_diagnostics(dep_source: &str) -> Vec<reify_core::Diagnostic> {
+fn nested_dep_diagnostics(dep_source: &str) -> Vec<Diagnostic> {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
 
@@ -38,7 +48,7 @@ fn imported_module_mismatch_names_its_dotted_location_path() {
     let diags = nested_dep_diagnostics("module dep\npub structure Dep { param x: Length = 1mm }");
     let mismatches: Vec<_> = diags
         .iter()
-        .filter(|d| d.message.contains("E_MODULE_PATH_MISMATCH"))
+        .filter(|d| d.code == Some(DiagnosticCode::ModulePathMismatch))
         .collect();
     assert_eq!(
         mismatches.len(),
@@ -58,15 +68,179 @@ fn imported_module_mismatch_names_its_dotted_location_path() {
 fn imported_module_with_the_named_declaration_has_no_path_diagnostic() {
     let diags =
         nested_dep_diagnostics("module sub.dep\npub structure Dep { param x: Length = 1mm }");
-    let path_diags: Vec<_> = diags
-        .iter()
-        .filter(|d| {
-            d.message.contains("E_MODULE_PATH_MISMATCH")
-                || d.message.contains("W_MODULE_DECL_MISSING")
-        })
-        .collect();
+    let path_diags: Vec<_> = diags.iter().filter(|d| is_header_diagnostic(d)).collect();
     assert!(
         path_diags.is_empty(),
         "`module sub.dep` at sub/dep.ri should raise no module-path diagnostic, got: {path_diags:?}"
     );
+}
+
+/// True iff `d` is a module-header diagnostic, a wrong or a missing `module` line.
+fn is_header_diagnostic(d: &Diagnostic) -> bool {
+    matches!(
+        d.code,
+        Some(DiagnosticCode::ModulePathMismatch | DiagnosticCode::ModuleDeclMissing)
+    )
+}
+
+const ENTRY_IMPORTING_PARTS: &str =
+    "module main\nimport parts\nstructure def Rig { param x : Length = 1mm }\n";
+const PARTS_BODY: &str = "pub structure def Pulley { param d : Length = 1mm }\n";
+
+/// Compile `main.ri` (`main_source`) as a program in a tempdir whose `parts.ri`
+/// holds `parts_source`, and return the program and parts.ri's displayed path.
+fn compile_entry_importing_parts(
+    main_source: &str,
+    parts_source: &str,
+) -> (CompiledProgram, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let parts_path = dir.join("parts.ri");
+    fs::write(&parts_path, parts_source).unwrap();
+    let entry_path = dir.join("main.ri");
+    fs::write(&entry_path, main_source).unwrap();
+    let program = compile_program(
+        &entry_path,
+        main_source,
+        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    (program, parts_path.display().to_string())
+}
+
+/// The one diagnostic re-homed from `parts` onto the entry that carries `code`.
+fn the_rehomed_parts_diagnostic(program: &CompiledProgram, code: DiagnosticCode) -> &Diagnostic {
+    let coded: Vec<&Diagnostic> = program
+        .rehomed_from("parts")
+        .filter(|d| d.code == Some(code))
+        .collect();
+    assert_eq!(
+        coded.len(),
+        1,
+        "expected exactly one {code:?} re-homed from parts, got: {:?}",
+        program.entry().diagnostics
+    );
+    coded[0]
+}
+
+#[test]
+fn an_imported_files_wrong_header_surfaces_on_the_entry_naming_its_file() {
+    let (program, parts_path) = compile_entry_importing_parts(
+        ENTRY_IMPORTING_PARTS,
+        &format!("// parts\nmodule wrongname\n{PARTS_BODY}"),
+    );
+
+    let mismatch = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModulePathMismatch);
+    assert_eq!(mismatch.severity, Severity::Error);
+    let module_line = format!("{parts_path}:2:1");
+    assert!(
+        mismatch.message.contains(&module_line),
+        "the mismatch should name the imported file at its `module` line {module_line}, got: {}",
+        mismatch.message
+    );
+    assert!(
+        mismatch.message.contains("module parts"),
+        "the mismatch should name the corrective `module parts`, got: {}",
+        mismatch.message
+    );
+    assert_labels_moved_to_the_prelude(mismatch);
+}
+
+#[test]
+fn an_imported_files_missing_header_surfaces_on_the_entry_naming_its_file() {
+    let (program, parts_path) =
+        compile_entry_importing_parts(ENTRY_IMPORTING_PARTS, &format!("// parts\n{PARTS_BODY}"));
+
+    let missing = the_rehomed_parts_diagnostic(&program, DiagnosticCode::ModuleDeclMissing);
+    assert_eq!(missing.severity, Severity::Warning);
+    let top_of_file = format!("{parts_path}:1:1");
+    assert!(
+        missing.message.contains(&top_of_file),
+        "the missing-header warning should name the imported file at its top {top_of_file}, got: {}",
+        missing.message
+    );
+    assert!(
+        missing.message.contains("module parts"),
+        "the missing-header warning should name the expected `module parts`, got: {}",
+        missing.message
+    );
+    assert_labels_moved_to_the_prelude(missing);
+}
+
+/// A re-homed `diag` keeps its labels but marks no imported-file offset in the entry.
+fn assert_labels_moved_to_the_prelude(diag: &Diagnostic) {
+    assert!(
+        !diag.labels.is_empty() && diag.labels.iter().all(|l| l.span.is_prelude()),
+        "a re-homed header diagnostic's labels all sit at the prelude sentinel, got: {:?}",
+        diag.labels
+    );
+}
+
+#[test]
+fn the_entrys_own_header_diagnostic_carries_the_same_code() {
+    let (program, _parts_path) = compile_entry_importing_parts(
+        "module elsewhere\nimport parts\nstructure def Rig { param x : Length = 1mm }\n",
+        &format!("module parts\n{PARTS_BODY}"),
+    );
+
+    let own_mismatches = program
+        .entry_own_diagnostics()
+        .filter(|d| d.code == Some(DiagnosticCode::ModulePathMismatch))
+        .count();
+    assert_eq!(
+        own_mismatches,
+        1,
+        "the entry's wrong header should carry ModulePathMismatch, got: {:?}",
+        program.entry().diagnostics
+    );
+    let from_parts: Vec<&Diagnostic> = program
+        .rehomed_from("parts")
+        .filter(|d| is_header_diagnostic(d))
+        .collect();
+    assert!(
+        from_parts.is_empty(),
+        "a correctly headed parts.ri raises no header diagnostic, got: {from_parts:?}"
+    );
+}
+
+/// The PRD driver-contract ν signal on the real fixture, via the in-process sequence
+/// `reify check` runs; the CLI prints neither code nor label, so both are read here.
+#[test]
+fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
+    let path = &workspace_root().join("tests/prd-gate/fixtures/driver_contract_header_mismatch.ri");
+    let source = fs::read_to_string(path).unwrap();
+    let stem = ModulePath::single("driver_contract_header_mismatch");
+    let parsed = reify_compiler::parse_with_stdlib(&source, stem);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let parent = path.parent().unwrap();
+    let program = reify_compiler::program::compile_program_with_parsed_entry(
+        path,
+        &source,
+        &parsed,
+        &ModuleResolver::new(parent, parent.join("crates/reify-compiler/stdlib")),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+
+    let mut coded = program
+        .entry_own_diagnostics()
+        .filter(|d| d.code == Some(DiagnosticCode::ModulePathMismatch));
+    let (Some(mismatch), None) = (coded.next(), coded.next()) else {
+        panic!("one coded mismatch: {:?}", program.entry().diagnostics)
+    };
+    assert_eq!(mismatch.severity, Severity::Error);
+    assert!(
+        mismatch.message.starts_with(
+            "E_MODULE_PATH_MISMATCH: declared module path 'totally_wrong_name' does not match \
+             expected path 'driver_contract_header_mismatch' (derived from file location)"
+        ),
+        "the message keeps the CLI baseline text, got: {}",
+        mismatch.message
+    );
+    let [label] = &mismatch.labels[..] else {
+        panic!("expected one label, got: {:?}", mismatch.labels)
+    };
+    let labelled = &source[label.span.start as usize..label.span.end as usize];
+    assert_eq!(labelled, "module totally_wrong_name");
 }

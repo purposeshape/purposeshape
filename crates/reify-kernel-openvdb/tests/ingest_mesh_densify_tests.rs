@@ -1,46 +1,16 @@
 //! Tests for `GeometryKernel::ingest_mesh` override and
 //! `OpenVdbKernel::densify_grid_to_sampled` on the real OpenVDB kernel.
-//!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern from `tests/realize_voxel_tests.rs` so the test count is
-//! stable across stub builds.
 
 // ---------------------------------------------------------------------------
 // Shared fixture
 // ---------------------------------------------------------------------------
 
-/// Build a closed 2.0 mm box mesh centred at the origin (vertices at ±1.0).
-/// 8 corners, 12 outward-wound triangles.
+/// Closed 2.0 mm box mesh centred at the origin (vertices at ±1.0).
 ///
 /// This is the canonical α test fixture (PRD §α "2.0 mm box", φ(centre)
 /// ≈ −1.0 mm).
 fn box_2mm() -> reify_ir::Mesh {
-    let v: Vec<f32> = vec![
-        -1.0, -1.0, -1.0, // 0
-         1.0, -1.0, -1.0, // 1
-         1.0,  1.0, -1.0, // 2
-        -1.0,  1.0, -1.0, // 3
-        -1.0, -1.0,  1.0, // 4
-         1.0, -1.0,  1.0, // 5
-         1.0,  1.0,  1.0, // 6
-        -1.0,  1.0,  1.0, // 7
-    ];
-    #[rustfmt::skip]
-    let i: Vec<u32> = vec![
-        // Bottom (-Z)
-        0, 2, 1,  0, 3, 2,
-        // Top (+Z)
-        4, 5, 6,  4, 6, 7,
-        // Front (-Y)
-        0, 1, 5,  0, 5, 4,
-        // Back (+Y)
-        2, 3, 7,  2, 7, 6,
-        // Left (-X)
-        0, 4, 7,  0, 7, 3,
-        // Right (+X)
-        1, 2, 6,  1, 6, 5,
-    ];
-    reify_ir::Mesh { vertices: v, indices: i, normals: None }
+    reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -129,14 +99,6 @@ fn ingest_mesh_non_multiple_of_3_vertices_returns_layout_error() {
         "error message must mention the malformed layout (\"not a multiple of 3\"); \
          got: {msg}"
     );
-}
-
-/// `cfg(not(has_openvdb))` skip-stub for the ingest_mesh tests.
-#[cfg(not(has_openvdb))]
-#[test]
-fn ingest_mesh_skipped_without_cfg() {
-    println!("ingest_mesh_densify_tests: has_openvdb cfg not set, skipping ingest_mesh tests");
-    assert!(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,16 +190,6 @@ fn densify_grid_to_sampled_from_ingested_box_mesh() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the densify test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn densify_grid_to_sampled_skipped_without_cfg() {
-    println!(
-        "ingest_mesh_densify_tests: has_openvdb cfg not set, skipping densify test"
-    );
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // densify_grid_to_sampled via trait object  (step-3 RED → step-4 GREEN)
 // ---------------------------------------------------------------------------
@@ -294,12 +246,3 @@ fn densify_grid_to_sampled_via_trait_object() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the trait-object dispatch test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn densify_grid_to_sampled_via_trait_object_skipped_without_cfg() {
-    println!(
-        "ingest_mesh_densify_tests: has_openvdb cfg not set, skipping trait-object dispatch test"
-    );
-    assert!(true);
-}

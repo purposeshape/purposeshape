@@ -41,11 +41,20 @@ follow for every leaf that owns one of them:
    signal would need a construction path that the ctor-conformance walk does
    not govern.
 
-The machine pin for "this site still fails at δ" is the gate-resident
-`ctor_conformance_corpus_residual_entries_are_all_live`
-(`crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs`).
-Each owning leaf deletes its own `CTOR_CONFORMANCE_CORPUS_RESIDUAL` entries in
-its own diff.
+A site a leaf cleared was deleted from `CTOR_CONFORMANCE_CORPUS_RESIDUAL`
+by that leaf's own diff: `curvature_rad_literal.ri`'s `kc` by α, and the
+solver and traction entries by γ2. The `dcr_*` reader before-images were NOT
+retired by their leaves. Once every reader gate read its signal below the
+compiler, #8008 reclassified each remaining wrong-dimension call site as an
+intended rejection in `CTOR_CONFORMANCE_REJECTION_FIXTURES`
+(`crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs`),
+each asserted per site by a `check` probe in
+`tests/prd-gate/struct-ctor-conformance-probe-set.json`. The machine pins for
+"this site still fails at δ" are therefore the gate-resident
+`every_rejection_fixture_is_asserted_by_a_committed_cli_probe` (per file) and
+`ctor_conformance_rejection_fixtures_are_all_live` (per site), plus
+`tests/infra/test_prd_gate_struct_ctor_conformance.sh`, and these files are
+permanent negative tests.
 
 ## Per leaf
 
@@ -107,6 +116,16 @@ probe-backed: a scratch structure declaring `param force : Force = 0N`, given
   becomes a compile-time Error, so γ2 migrates or retires the control in its
   own diff. Once migrated, it is identical to the dimensioned twin.
 
+OUTCOME: the prediction held. After γ2 (#6941), `dcr_load_ctor_dimension_silent.ri`
+exits 1 on exactly `bare_point`, `bare_pressure` and `body_force` (held by
+`harness_ctor_conformance_survey/fea_load_retype.rs`), and those three sites were
+reclassified as intended rejections by #8008. The control was migrated to
+`force: 1000N`, not retired, and `dcr_solver_load_dropped_dimensioned.ri`
+exits 0 with the control's
+`max_von_mises` and iteration count (held in-process by
+`solve_elastic_static_e2e.rs::gamma2_dimensioned_b1_fixture_solves_identically_to_its_bare_respelling`).
+γ1's end-to-end `.ri` route is therefore open.
+
 ### γ3 (#5802): rows B2 and B3
 
 - **B2 (bare spelling → `DimensionedArgRejected`).** Pre-empted from `.ri`:
@@ -129,3 +148,8 @@ The file was already red at decompose, on α's own `ParamDefaultTypeMismatch`.
 re-dimension of CURVATURE clears both, so α's check 1 → 0 flip survives δ as
 α's signal. α asserts exit 0 with BOTH codes gone, not merely the loss of
 `ParamDefaultTypeMismatch`.
+
+OUTCOME: the prediction held. After α (#6179) the fixture carries neither
+`ParamDefaultTypeMismatch` nor `ArgTypeMismatch` on `kc`, and its
+`CTOR_CONFORMANCE_CORPUS_RESIDUAL` waiver is retired. Held by
+`harness_units/curvature_dimension_tests.rs::prd_gate_fixture_curvature_rad_literal_compiles_clean`.

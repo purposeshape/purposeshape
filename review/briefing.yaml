@@ -11,9 +11,13 @@
 
 project: reify
 
-# /audit integration knob. /review Phase 2 invokes the project's /audit
-# skill (.claude/skills/audit/) as Step 1; this controls how far back it
-# looks. See dark-factory: skills/review-briefing/references/briefing-schema.md.
+# /audit integration knob. Inert since #8807: /review Phase 2 Step 1 derives a
+# full review's --since from window_days and passes it to the project's /audit
+# skill (.claude/skills/audit/), which drops --since and always sweeps the
+# whole task corpus. Dark-factory follow-up tkt_0RWFJ0Z5EKQ18KH7E9G392WP3Z ends
+# that derivation but edits no reify file; reify follow-up #9767 then deletes
+# this key and comment.
+# See dark-factory: skills/review-briefing/references/briefing-schema.md.
 audit:
   window_days: 14   # default
 
@@ -122,7 +126,7 @@ phase2_scanners:
       P1 producer-orphan (jcodemunch-diffed per done task), P2
       consumer-stub, P5 phantom-done, plus deterministic detectors:
       PTODO (TODO-citation invariant), PDSSENTINEL, PDIAG, PDOCCOVER,
-      PDCHECK, and the advisory jcodemunch trio PDEAD/PUNTESTED/PLAYER
+      PDCHECK, and the advisory jcodemunch pair PDEAD/PUNTESTED
       (Low/log-only until a live-corpus FP review justifies promotion —
       jcodemunch's Rust accuracy is unproven).
     triage: >
@@ -171,7 +175,7 @@ subprojects:
 
     key_scenarios:
       - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through hooks/pre-merge-commit, release-only tests actually execute, and the main-gate sentinel is marked only on success"
-      - "Native-dep absence is caught by scripts/check-manifold-deps.sh BEFORE cargo runs — because absence is otherwise SILENT: build.rs emits a warning and every #[cfg(has_<dep>)] item, the whole test surface included, stops compiling, so the suite reports ZERO tests rather than zero failures (the silent-vacuity rule). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
+      - "Native-dep absence fails the build: every build.rs that detects OCCT/Gmsh/OpenVDB calls reify_build_utils::require, which panics naming the dep, its overrides and scripts/setup-dev.sh (kernel-interface β₁ #8935). scripts/check-manifold-deps.sh is the fast first failure BEFORE cargo runs (the fail-closed rule in its header). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
       - "A docs-only change (docs/, *.md, *.yaml) lands directly on main through hooks/pre-commit → project-checks, which scopes docs to no heavy checks — but a .md under crates/ is CODE for landing purposes (include_str!'d chunks ran a 25k-test gate). TEMPORARY (Leo 2026-09-26): while the train CAS-retry fix is unlanded, route docs through the merge queue on a planning_mode docs-vehicle task instead, because any direct main move under an in-flight verify forces a full re-verify"
       - "Unattended writers (nightly legibility trickle/census) land via hook-gated `git commit --only`, never push, commit as `<writer-id>@automation.reify.invalid`, and a refused commit must not corrupt census-state or leave main dirty — docs/notes/unattended-writers-of-main.md, docs/legibility/landing-contract.md"
       - "A warm lane is reseeded CoW at ACQUIRE under a lane flock that refuses a live consumer; a released lane is thinned unless a live process still references its target/; only the _merge-verify lane's landed-commit target/ may advance the shared base"
@@ -268,7 +272,7 @@ subprojects:
       - decision: "Custom incremental engine instead of Salsa; immutable im-rs HAMT snapshots with O(1) clone"
         why: "docs/research/salsa-fit-gap-analysis.md — the snapshot model, two-phase resolution and topology-changing guards don't fit Salsa. NodeCache clone intentionally drops warm_state."
       - decision: "reify-runtime's async ConcurrentScheduler / ConcurrentEvalAdapter were DELETED as dead code (task 5065, 2026-07-18)"
-        why: "Zero production callers. The crate is now commitment.rs + priority_promotion.rs + warm_startable_assert.rs, consumed by reify-ir, reify-cli dev and the kernels' warm_register sites. Do not flag the missing scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
+        why: "Zero production callers. The crate is now commitment.rs + warm_startable_assert.rs (PriorityPromoter / priority_promotion.rs was deleted for the same reason by #9211), consumed by reify-ir, reify-cli dev and the kernels' warm_register sites. Do not flag the missing scheduler as a regression, and do not resurrect it without a consumer. WarmStatePool lives in reify-eval; its drain_events are journaled and consumed by the GUI's EngineSession (task 3582)."
       - decision: "Type::Real was deleted (task 4373); Real is a resolver spelling of the dimensionless scalar"
         why: "Canonicalisation is complete, not partial — there is one dimensionless cell."
       - decision: "reify-builtins is an enum-keyed registry (BuiltinRow/BuiltinId) that holds no Value and no fn pointers, depends on reify-core only, and has migrated only the α seed"
@@ -344,8 +348,8 @@ subprojects:
         why: "Delivered largely as reify-kernel-conformance, an integration-test-only crate. A 'conformance test passes' claim was found vacuous once in this cluster (#4636 scan-exclusion test, de-vacuified 2026-09-19) — re-check assertion strength, not just colour."
       - decision: "Type::Selector(SelectorKind) / Value::Selector are real runtime types"
         why: "topology-selector-value-type.md's header still says 'deferred'; the code wins."
-      - decision: "Each kernel is detected at build time and fails OPEN to stubs; the verify preflight fails CLOSED"
-        why: "Fail-open build.rs is the sanctioned headless/partial-deps config. The silent-vacuity rule (check-manifold-deps.sh header) is what turns absence into a red gate. A new NativeDep variant must ship with a matching gate arm — tests/infra/test_occt_deps_preflight.sh pins this lexically AND behaviourally."
+      - decision: "Each kernel's native dep is required at build time: build.rs fails CLOSED, and the verify preflight fails first"
+        why: "Kernel-interface PRD R5 (β₁ #8935) deleted the stub arms, so there is no headless/partial-deps config. reify_build_utils::require is the one discovery entry; check-manifold-deps.sh (the fail-closed rule in its header) names a missing dep before any compile. A new NativeDep variant must ship with a matching gate arm — tests/infra/test_occt_deps_preflight.sh pins this lexically AND behaviourally."
       - decision: "CpSatSolver is pure-Rust backtracking, not OR-Tools; SolverRegistry is designed for substitution"
         why: "Named for spec alignment; sufficient at v0.1 sizes (integer domains ≤1000)."
       - decision: "Geometry values (Point, Vector, Frame) are mathematical objects; kernel shapes are opaque GeometryHandleIds"
@@ -355,9 +359,6 @@ subprojects:
       - what: "Fidget is deliberately not linked into the production CLI or GUI: its kernel is complete and tested but unroutable from .ri (metre-scale domain), and linking is routing-inert"
         why: "Decided 2026-10-08 (esc-8010-4); task #8010 cancelled. Supersedes the 2026-09-28 'unintended' ruling. See docs/prds/v0_6/implicit-solids.md section 11; the re-open decision is owned by #8411, which also inherits the crate's adoption defects — including its export(), which refuses every format (no SDF→BRep/STEP path)."
         tracking: "#8411"
-      - what: "OpenVDB voxel-Boolean execute() on two voxel grids is stubbed (OperationFailed(VOXEL_BOOL_STUB_MSG)); isosurface and mesh→voxel realization ARE wired"
-        why: "Deferred to a multi-kernel PRD leaf cited only as 'task ε' in code — a TODO-invariant candidate."
-        tracking: null
       - what: "Manifold cross-kernel selector wave: most commits landed but the task is still open"
         why: "Verify what remains against the task record before reviewing selector coverage as complete."
         tracking: "#4263 (pending)"
@@ -527,14 +528,14 @@ subprojects:
       - "`reify test` counts Pass/Fail/Indeterminate and fails only on Fail — the trampoline+constraint seam; flip a constraint FALSE to tell a verdict from a shrug"
       - "An engineer gets live diagnostics, hover, F2 rename (version-stamped edits), Shift+F12 references and document symbols via LSP, in-process for the GUI"
       - "An LLM reads/modifies designs via MCP and looks up syntax in the language-reference chunks — those chunks are the highest-value doc surface; a stale chunk steers every design agent wrong"
-      - "reify.toml is parsed by reify-config and consumed by reify-eval (kernel pin, [warm_state] budget, [[node_overrides]] commitment policy), reify-compiler (auto-type-param config) and the CLI cache"
+      - "reify.toml is parsed and validated by reify-config but INERT today (no runtime effect); see docs/notes/reify-toml-schema.md"
       - "`reify doc <file>.ri` emits faithful Markdown/HTML/JSON reference output, including generic type params, with alphabetic meta-key ordering"
 
     what_working_means:
       - "check/test/build exit codes match the contract above; build produces non-empty STEP"
       - "LSP diagnostics carry correct spans; rename across files applies atomically"
       - "MCP tools/list returns the advertised set; set_parameter is visible in subsequent get_parameters; tool errors use isError:true in the result body"
-      - "reify-config rejects a malformed reify.toml with a clear diagnostic"
+      - "reify-config's `Manifest::from_toml_str` rejects a malformed reify.toml with a clear diagnostic (library-level only; no binary loads the file, so a CLI probe proves nothing — see docs/notes/reify-toml-schema.md)"
       - "Doc output is deterministic across re-runs"
       - "All tests pass for reify-lsp, reify-mcp, reify-cli, reify-config, reify-doc, reify-doc-build"
 
@@ -574,7 +575,7 @@ subprojects:
       - "P1/P2/P5 findings match the /audit skill's severity routing (High escalate, Medium file, Low log) and never flip task status"
 
     key_decisions:
-      - decision: "jcodemunch-backed detectors (PDEAD/PUNTESTED/PLAYER) ship at Low/log-only with no auto-filed tasks"
+      - decision: "jcodemunch-backed detectors (PDEAD/PUNTESTED/PLAYER) ship at Low/log-only with no auto-filed tasks (PLAYER retired by task 6116)"
         why: "jcodemunch is tuned for Python/JS/TS; Rust accuracy is unproven. Promote only after a live-corpus false-positive review."
       - decision: "PTODO ratchet is severity-blind and structural-only; liveness is split out (PRD §19 ruling, 2026-09-26)"
         why: "DB-present liveness must never regenerate the baseline; `env -u` is not 'DB-absent' on main."

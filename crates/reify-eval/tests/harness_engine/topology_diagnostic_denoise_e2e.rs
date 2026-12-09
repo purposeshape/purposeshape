@@ -60,7 +60,7 @@
 //!   trigger either diagnostic on demand, BY DESIGN —
 //!   `reify-kernel-occt/tests/harness_occt/boolean_op_history_integration.rs` asserts
 //!   `silent_drop_count == 0` for its real fixture, and
-//!   `SweepOpHistoryRecords`'s field docs (`crates/reify-ir/src/geometry.rs`)
+//!   `SweepOpHistoryRecords`'s field docs (`crates/reify-ir/src/geometry/naming.rs`)
 //!   state its counters are "always 0 for well-formed profiles" / "for
 //!   vanilla sweep operations this should be zero". Independently,
 //!   transform ops (translate/rotate/scale) do not forward topology
@@ -126,7 +126,7 @@ fn compile_no_errors_for_engine(source: &str) -> reify_compiler::CompiledModule 
 
 fn engine_with_occt_handle() -> Engine {
     let checker = reify_constraints::SimpleConstraintChecker;
-    Engine::new(Box::new(checker), Some(Box::new(OcctKernelHandle::spawn())))
+    Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(OcctKernelHandle::spawn())))
 }
 
 /// True iff `diagnostics` contains a `Severity::Warning` entry carrying
@@ -429,7 +429,7 @@ fn build_with_drop_injecting_kernel(source: &str) -> reify_eval::BuildResult {
             ..Default::default()
         },
     );
-    let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), Some(Box::new(kernel)));
+    let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), Some(Box::new(kernel)));
     engine.build(&compiled, ExportFormat::Step)
 }
 

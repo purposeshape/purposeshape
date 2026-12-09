@@ -17,7 +17,7 @@
 //!
 //! See `docs/prds/annotation-args.md` §4 (Phase-1 scope) for the full rationale.
 
-use reify_core::{Diagnostic, DiagnosticLabel};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::Annotation;
 
 // ─── Schema types ────────────────────────────────────────────────────────────
@@ -121,6 +121,10 @@ const ALL_VALID_CONTEXTS: &[&str] = &[
     "field",
 ];
 
+/// The contexts `@test` is valid on, shared with `@allow_indeterminate`, which
+/// is meaningful exactly where `@test` is.
+const TEST_CONTEXTS: &[&str] = &["structure", "occurrence", "function", "constraint_def"];
+
 /// Const-initialized slice of all known annotation schemas.
 ///
 /// Linear scan over n=6 entries is faster than HashMap probing at this scale
@@ -132,11 +136,21 @@ const SCHEMAS: &[AnnotationSchema] = &[
     AnnotationSchema {
         name: reify_core::TEST_ANNOTATION,
         label: "@test",
-        valid_contexts: &["structure", "occurrence", "function", "constraint_def"],
+        valid_contexts: TEST_CONTEXTS,
         args: &[],
         flag_set: None,
         on_extra: ExtraArgsPolicy::WarnIgnore,
         arg_check: None,
+    },
+    // @allow_indeterminate — valid wherever @test is (bare marker — no args)
+    AnnotationSchema {
+        name: reify_core::ALLOW_INDETERMINATE_ANNOTATION,
+        label: "@allow_indeterminate",
+        valid_contexts: TEST_CONTEXTS,
+        args: &[],
+        flag_set: None,
+        on_extra: ExtraArgsPolicy::WarnIgnore,
+        arg_check: Some(check_allow_indeterminate_args),
     },
     // @deprecated — valid on any context
     AnnotationSchema {
@@ -428,6 +442,29 @@ fn check_solid_args(ann: &Annotation, _context: &str, diagnostics: &mut Vec<Diag
                 "@solid takes no arguments; force-tet is unconditional".to_string(),
             )
             .with_label(DiagnosticLabel::new(ann.span, "@solid takes no arguments")),
+        );
+    }
+}
+
+/// Check @allow_indeterminate arg shape: a bare marker. An argument such as
+/// `(false)` must not read as opting out silently, so any argument warns.
+fn check_allow_indeterminate_args(
+    ann: &Annotation,
+    _context: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !ann.args.is_empty() {
+        diagnostics.push(
+            Diagnostic::warning(
+                "@allow_indeterminate takes no arguments; the arguments are ignored \
+                 and the Indeterminate tolerance applies"
+                    .to_string(),
+            )
+            .with_code(DiagnosticCode::AnnotationArgsIgnored)
+            .with_label(DiagnosticLabel::new(
+                ann.span,
+                "@allow_indeterminate takes no arguments",
+            )),
         );
     }
 }
@@ -1457,6 +1494,103 @@ mod tests {
         );
         assert!(
             diags[0].message.contains("@display is not valid on function"),
+            "expected context-mismatch message, got: {}",
+            diags[0].message
+        );
+    }
+
+    // ── @allow_indeterminate ─────────────────────────────────────────────────
+
+    /// @allow_indeterminate is valid exactly where @test is.
+    #[test]
+    fn lookup_allow_indeterminate_annotation() {
+        let schema =
+            lookup_schema("allow_indeterminate").expect("expected Some for 'allow_indeterminate'");
+        let test_schema = lookup_schema("test").expect("expected Some for 'test'");
+        assert_eq!(schema.valid_contexts, test_schema.valid_contexts);
+    }
+
+    #[test]
+    fn validate_allow_indeterminate_on_valid_context_produces_no_diagnostics() {
+        let a = ann(reify_core::ALLOW_INDETERMINATE_ANNOTATION, vec![]);
+        for context in ["structure", "occurrence"] {
+            let mut diags: Vec<reify_core::Diagnostic> = vec![];
+            validate_via_schema(std::slice::from_ref(&a), context, &mut diags);
+            assert!(
+                diags.is_empty(),
+                "context={context}: expected no diags, got: {:?}",
+                diags
+            );
+        }
+    }
+
+    #[test]
+    fn validate_allow_indeterminate_on_invalid_context_emits_warning() {
+        let a = ann(reify_core::ALLOW_INDETERMINATE_ANNOTATION, vec![]);
+        let mut diags: Vec<reify_core::Diagnostic> = vec![];
+        validate_via_schema(std::slice::from_ref(&a), "param", &mut diags);
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected exactly 1 diagnostic, got: {:?}",
+            diags
+        );
+        assert_eq!(diags[0].severity, reify_core::Severity::Warning);
+        assert_eq!(
+            diags[0].message,
+            "annotation @allow_indeterminate is not valid on param declarations"
+        );
+        assert_eq!(diags[0].labels.len(), 1);
+        assert_eq!(diags[0].labels[0].message, "@allow_indeterminate");
+    }
+
+    /// An argument cannot select the opposite posture silently: any argument
+    /// warns, and the tolerance still applies.
+    #[test]
+    fn validate_allow_indeterminate_with_args_warns() {
+        let a = ann(
+            reify_core::ALLOW_INDETERMINATE_ANNOTATION,
+            vec![reify_ir::AnnotationArg::positional(
+                reify_ir::AnnotationArgValue::Bool(false),
+            )],
+        );
+        let mut diags: Vec<reify_core::Diagnostic> = vec![];
+        validate_via_schema(std::slice::from_ref(&a), "structure", &mut diags);
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected exactly 1 diagnostic, got: {:?}",
+            diags
+        );
+        assert_eq!(diags[0].severity, reify_core::Severity::Warning);
+        assert_eq!(
+            diags[0].code,
+            Some(DiagnosticCode::AnnotationArgsIgnored),
+            "unexpected diagnostic: {:?}",
+            diags[0]
+        );
+    }
+
+    #[test]
+    fn validate_allow_indeterminate_on_invalid_context_with_arg_emits_only_context_mismatch() {
+        let a = ann(
+            reify_core::ALLOW_INDETERMINATE_ANNOTATION,
+            vec![reify_ir::AnnotationArg::positional(
+                reify_ir::AnnotationArgValue::Bool(false),
+            )],
+        );
+        let mut diags: Vec<reify_core::Diagnostic> = vec![];
+        validate_via_schema(std::slice::from_ref(&a), "param", &mut diags);
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected exactly 1 diagnostic (context-mismatch only), got: {:?}",
+            diags
+        );
+        assert!(
+            diags[0]
+                .message
+                .contains("@allow_indeterminate is not valid on param"),
             "expected context-mismatch message, got: {}",
             diags[0].message
         );

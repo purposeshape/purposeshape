@@ -30,13 +30,13 @@
 //! mirrored-bodies-vanish defect does not reproduce** — `MANIFOLD_SOLID_BREP`
 //! count is >=1 in every reflected export measured.
 //!
-//! **4. Why the outward-winding check is load-bearing, not `mesh.validate`
-//! alone.** `Mesh::validate`'s Closed + ConsistentWinding obligations are a
+//! **4. Why the outward-winding check is load-bearing, not `mesh.check_mesh_contract`
+//! alone.** `Mesh::check_mesh_contract`'s Closed + ConsistentWinding obligations are a
 //! directed-edge invariant on the position-welded quotient topology, which a
 //! CONSISTENTLY INWARD mesh satisfies exactly as well as an outward one. If
 //! OCCT ever stopped reversing face orientation flags under a `det<0`
 //! transform, every triangle of the reflected solid would flip to inward
-//! winding and `validate()` would still pass silently — exactly the defect
+//! winding and `check_mesh_contract()` would still pass silently — exactly the defect
 //! T17 exists to catch. Only the per-triangle dot product of the winding
 //! normal against the AABB-centre reference direction
 //! ([`assert_outward_wound_closed_manifold`]) actually observes it.
@@ -282,9 +282,9 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
 /// the measured concave-fixture counter-example.
 // Fixture dimensions, used by `convex_fixtures` and by `build_cylinder`, which
 // builds its `cylinder_r6_h20`.
-const BOX_WIDTH: f64 = 0.010;
-const BOX_HEIGHT: f64 = 0.020;
-const BOX_DEPTH: f64 = 0.030;
+const BOX_SIZE_X: f64 = 0.010;
+const BOX_SIZE_Y: f64 = 0.020;
+const BOX_SIZE_Z: f64 = 0.030;
 const BOX_DX: f64 = 0.050;
 
 const CYLINDER_RADIUS: f64 = 0.006;
@@ -303,9 +303,9 @@ const SPHERE_DX: f64 = 0.030;
 fn convex_fixtures(kernel: &mut OcctKernel) -> Vec<(&'static str, GeometryHandleId)> {
     let box_src = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(BOX_WIDTH),
-            height: Value::Real(BOX_HEIGHT),
-            depth: Value::Real(BOX_DEPTH),
+            size_x: Value::Real(BOX_SIZE_X),
+            size_y: Value::Real(BOX_SIZE_Y),
+            size_z: Value::Real(BOX_SIZE_Z),
         })
         .expect("box_10x20x30 should build");
     let box_id = kernel
@@ -509,14 +509,14 @@ fn flag_of(kernel: &OcctKernel, query: GeometryQuery) -> bool {
 ///
 /// **Why the outward-winding check (obligation (b) on
 /// [`assert_outward_wound_closed_manifold`]) is load-bearing, and
-/// `mesh.validate(0.0)` (obligation (a)) is NOT sufficient on its own:**
-/// `Mesh::validate`'s Closed + ConsistentWinding obligations are a directed-
+/// `mesh.check_mesh_contract(0.0)` (obligation (a)) is NOT sufficient on its own:**
+/// `Mesh::check_mesh_contract`'s Closed + ConsistentWinding obligations are a directed-
 /// edge invariant on the position-welded quotient topology, which a
 /// CONSISTENTLY INWARD mesh satisfies exactly as well as an outward one. If
 /// OCCT ever stopped reversing face orientation flags under a det<0
 /// transform (measured today: a 3 FORWARD/5 REVERSED box flips to 5
 /// FORWARD/3 REVERSED under reflection), every triangle of the reflected
-/// solid would flip to inward winding and `validate()` would still pass —
+/// solid would flip to inward winding and `check_mesh_contract()` would still pass —
 /// exactly the defect T17 exists to catch would slip through silently. Only
 /// the per-triangle dot product against the AABB-centre reference direction
 /// actually observes it, which is exactly what would fail loudly if that
@@ -569,7 +569,7 @@ fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
 ///
 /// Obligations:
 ///
-///   (a) `mesh.validate(0.0)` is `Ok` — the INV-GEO-1 mesh contract (Closed +
+///   (a) `mesh.check_mesh_contract(0.0)` is `Ok` — the INV-GEO-1 mesh contract (Closed +
 ///       ConsistentWinding + NonDegenerate on the position-welded quotient
 ///       topology). `tol = 0.0`: this asserts real OCCT tessellation output,
 ///       not a distance-tolerant approximation.
@@ -578,8 +578,10 @@ fn both_reflection_paths_tessellate_to_outward_wound_closed_manifold() {
 ///       ([`common::assert_supplied_normals_agree_with_winding`]).
 #[track_caller]
 fn assert_outward_wound_closed_manifold(mesh: &reify_ir::Mesh, what: &str) {
-    mesh.validate(0.0).unwrap_or_else(|e| {
-        panic!("{what}: mesh.validate(0.0) should succeed (INV-GEO-1 contract), got {e:?}")
+    mesh.check_mesh_contract(0.0).unwrap_or_else(|e| {
+        panic!(
+            "{what}: mesh.check_mesh_contract(0.0) should succeed (INV-GEO-1 contract), got {e:?}"
+        )
     });
     common::assert_outward_wound(mesh, what);
     common::assert_supplied_normals_agree_with_winding(mesh, what);
@@ -596,8 +598,8 @@ fn assert_outward_wound_closed_manifold(mesh: &reify_ir::Mesh, what: &str) {
 /// AP242-conformant by construction"). The FreeCAD mirrored-bodies-vanish
 /// defect is the cautionary tale this test rules out.
 ///
-/// `src/lib.rs`'s existing `new_ops_export_step` unit test already exports a
-/// mirrored box, but asserts only that the file contains `ISO-10303-21` —
+/// `harness_occt_kernel/queries_export.rs`'s existing `new_ops_export_step` test already
+/// exports a mirrored box, but asserts only that the file contains `ISO-10303-21` —
 /// cited here as the shallow precedent this module deepens, not duplicated.
 ///
 /// The workspace has NO STEP reader anywhere (no `STEPControl_Reader` /

@@ -69,15 +69,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
-
-# For nextest_available_in_plan (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || { echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
 
 # compute_sha256 (task 5144): needed by the tree-sitter readiness helpers
 # below (ensure_tree_sitter_ready's stamp-match check) and by the
@@ -1314,15 +1310,19 @@ fi
 # Sets:
 #   PLAN_TEST_FULL — full output of `verify.sh test --scope all --print-plan`
 #                    (includes # comment lines for ACQUIRE/RELEASE markers)
-#   PLAN_TEST_CMDS — commands-only view (grep -v '^#' of PLAN_TEST_FULL)
+#   PLAN_TEST_CMDS — commands-only view (plan_strip_comments of PLAN_TEST_FULL)
 #   PLAN_ALL_FULL  — full output of `verify.sh all --scope all --print-plan`
 #                    (used for index-based ordering assertions)
 # Uses the REAL verify.sh scripts, no env manipulation — print-plan is a pure
 # static plan builder, never executes cargo/npm/tree-sitter.
 capture_plans() {
-    PLAN_TEST_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null)"
-    PLAN_TEST_CMDS="$(printf '%s\n' "$PLAN_TEST_FULL" | grep -v '^#')"
-    PLAN_ALL_FULL="$(bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null)"
+    capture_print_plan PLAN_TEST_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan 2>/dev/null || true
+    assert "PLAN_TEST_FULL: plan capture is complete" plan_capture_complete "$PLAN_TEST_FULL"
+    PLAN_TEST_CMDS="$(plan_strip_comments "$PLAN_TEST_FULL")"
+    capture_print_plan PLAN_ALL_FULL "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+        bash "$REPO_ROOT/scripts/verify.sh" all --scope all --print-plan 2>/dev/null || true
+    assert "PLAN_ALL_FULL: plan capture is complete" plan_capture_complete "$PLAN_ALL_FULL"
 }
 
 # ===========================================================================
@@ -1347,48 +1347,9 @@ echo "--- Section D: print-plan oracle (occt cap=24 + gated-region ordering) ---
 
 capture_plans
 
-# HOST-INDEPENDENCE (task 5599). On a host WITHOUT cargo-nextest installed,
-# verify.sh gracefully emits `cargo test` instead (plan header nextest=0), and
-# the assertions below split into two kinds:
-#   - --config-file presence is NEXTEST-ONLY (--config-file is a nextest flag;
-#     the fallback line is `cargo test --workspace -- --test-threads=1 9<&-`
-#     with no --config-file at all), so it is guarded by NEXTEST_AVAILABLE with
-#     an else arm asserting the fallback shape;
-#   - the gated-region ORDERING and the absence of --no-run are plan-SHAPE
-#     facts that hold identically on the fallback (measured on the nx0
-#     `all --scope all` plan: ACQUIRE 24 < cargo test 29 < RELEASE 30), so they
-#     use the `cargo (test|nextest run)` alternation instead.
-# The probe reads the header off the already-captured PLAN_TEST_FULL — no extra
-# verify.sh invocation. That "no extra invocation" property is exactly why
-# nextest_available_in_plan exists (tests/infra/nextest_absent_lib.sh, task
-# 5644): verify.sh cannot emit the `nextest=` header without genuinely probing,
-# and the worst case forks cargo up to 4x plus two sleeps. The idiom's home is
-# now that lib rather than a sibling suite.
-#
-# The lib's extractor is `|| true`-guarded, which CONVERTS an aborting capture
-# into a quiet "unavailable" rather than eliminating the failure. A wrong answer
-# still fails loudly here, but for a reason that has to be preserved
-# deliberately: the else arm below asserts the fallback shape POSITIVELY
-# ("cargo-test fallback lines carry NO --config-file" requires `cargo test` to
-# be present AND --config-file to be absent), so on a nextest-present host it
-# fails on both counts. The ordering and no---no-run asserts are unguarded
-# anyway — they use the `cargo (test|nextest run)` alternation and hold on both
-# host shapes.
-# Guarded by tests/infra/test_verify_nextest_absent_suites.sh.
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$PLAN_TEST_FULL"; then
-    NEXTEST_AVAILABLE=1
-fi
-
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "test plan: all nextest run lines carry --config-file with reify-nextest-occt path" \
-        bash -c 'printf "%s\n" "$1" | grep -q "cargo nextest run" && ! printf "%s\n" "$1" | grep "cargo nextest run" | grep -v -- "--config-file.*reify-nextest-occt"' \
-        _ "$PLAN_TEST_CMDS"
-else
-    assert "test plan, nextest unavailable: cargo-test fallback lines carry NO --config-file (nextest-only flag)" \
-        bash -c 'printf "%s\n" "$1" | grep -q "cargo test" && ! printf "%s\n" "$1" | grep -q -- "--config-file"' \
-        _ "$PLAN_TEST_CMDS"
-fi
+assert "test plan: all nextest run lines carry --config-file with reify-nextest-occt path" \
+    bash -c 'printf "%s\n" "$1" | grep -q "cargo nextest run" && ! printf "%s\n" "$1" | grep "cargo nextest run" | grep -v -- "--config-file.*reify-nextest-occt"' \
+    _ "$PLAN_TEST_CMDS"
 assert ".config/nextest.toml pins occt max-threads=24" \
     grep -qE 'occt = \{ max-threads = 24 \}' "$REPO_ROOT/.config/nextest.toml"
 assert "gen-nextest-config.sh resolves occt cap to 24 (workstation-class injection NPROC=32/MEM=128: min(24,32,64)=24)" \
@@ -1419,9 +1380,7 @@ assert "all plan: every test run line BETWEEN acquire and release markers (task 
         [ -n "$ACQ" ] && [ -n "$REL" ] && [ -n "$FIRST" ] && [ -n "$LAST" ]
         [ "$FIRST" -gt "$ACQ" ] && [ "$LAST" -lt "$REL" ]
     ' _ "$PLAN_ALL_FULL"
-# Vacuity hardening (task 5599): the bare `cargo nextest run` form made this
-# grep match nothing on a nextest-less host, so it passed while asserting
-# nothing. No --no-run line exists in any plan post-4862 on either host.
+# No --no-run line exists in any plan post-4862.
 assert "all plan: NO 'cargo (test|nextest run) ... --no-run' line before acquire marker (task 4862 revert: build inside slot)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--no-run"' _ "$PLAN_ALL_FULL"
 
@@ -1855,8 +1814,7 @@ assert "T3c: 3-arg form's capture file is PRIVATE (not the explicit path from T3
 # stderr from $_G0_EXPLICIT, which already holds exactly the text T5b greps.
 # The load-independence argument is unchanged: cpu_admit reads only the injected
 # PSI/mem fixtures, never a loadavg axis, so the observation is the same whoever
-# made it.  This suite is re-run wholesale by
-# test_verify_nextest_absent_suites.sh's S4, so a redundant spawn is paid twice.
+# made it.
 assert "T5a: G0 root-cause: an already-cleared PSI fixture admits on the first poll (exit 0; got ${_G0_EXPLICIT_RC}) — same run as T3b" \
     test "$_G0_EXPLICIT_RC" -eq 0
 assert "T5b: G0 root-cause: that admit emits NO clock marker at all (the 5839 failure signature)" \
@@ -2007,7 +1965,7 @@ run_background_verify_check_no_bypass() {
 # Section H: background non-exemption (execute mode; task 5210)
 # ===========================================================================
 # Contrasts Section B's merge exemption: DF_VERIFY_ROLE=background must NOT
-# bypass test_semaphore_acquire — lib_test_semaphore.sh:91 is a strict
+# bypass test_semaphore_acquire — the merge check in lib_test_semaphore.sh test_semaphore_acquire is a strict
 # `= "merge"` check, so background falls through to the real acquire path
 # unchanged. Proven two ways: the event log (R-technique, load-independent)
 # records a real ACQUIRE, and stderr (S-technique) LACKS the merge-bypass

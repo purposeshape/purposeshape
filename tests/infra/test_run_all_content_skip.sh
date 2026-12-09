@@ -13,10 +13,12 @@
 # drives run_all.sh with those three keys set; no fixture ever touches real
 # repo state.
 #
-# All facets (SKIP/RUN decision lines, backstop, fail-open storm-escape, inert
-# gating, state-ledger update, under-declaration drift-guard) live in this one
-# file — one `pool` row in run-all-classification.manifest, shared fixture
-# builders, mirroring how test_run_all.sh houses many sub-cases.
+# All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
+# inert gating, state-ledger update) live in this one file — one `pool` row in
+# run-all-classification.manifest, shared fixture builders, mirroring how
+# test_run_all.sh houses many sub-cases. The closures MANIFEST's completeness
+# (the under-declaration guard) is a separate subject: it lives in
+# tests/infra/test_run_all_skip_closures.sh over skip_closures_guard.py.
 
 set -euo pipefail
 
@@ -594,141 +596,6 @@ assert "S6b: the global merge counter is NOT bumped on a failed run (stays 7)" \
     test "$(ledger_merges "$S6B_STATE")" = "7"
 
 # ===========================================================================
-# Section 7 (step-13/14): under-declaration drift-guard (PRD §4.1, K3).
-#   The SKIP direction is unsound if a member's declared closure OMITS a
-#   tracked path the member actually depends on: a change to that path would
-#   leave the closure byte-identical and the member would be wrongly SKIPPED.
-#   This guard extracts every literal repo-relative path token from each
-#   manifested member's SOURCE and asserts it is covered by that member's
-#   declared closure ∪ the six implicit members (glob/dir-aware). It runs
-#   against the REAL manifest (must be CLEAN) and a synthetic under-declared
-#   fixture (must be REPORTED — non-vacuity).
-#
-#   RED at step-13: _udg_covered is a STUB (treats everything as covered), so
-#   the deliberately-omitted fixture path is NOT reported (7b fails). step-14
-#   finalizes _udg_covered; 7a stays clean because pre-1's seed rows are
-#   already complete.
-# ===========================================================================
-
-# _udg_tokens FILE — the repo-relative path tokens referenced in FILE, one per
-# line, trailing punctuation/slash stripped, de-duplicated. Anchored on known
-# top-level repo dirs + a fixed set of repo-root artifacts (Cargo.toml/.lock,
-# rust-toolchain.toml, dark-factory-orchestrator.yaml, any root-level *.toml,
-# .gitignore) so shell vars ($SCRIPT_DIR/..), absolute OS paths (/dev/null,
-# /usr/bin/env, /tmp/..) and gitignore globs (__pycache__/*) are never mistaken
-# for tracked-file references. BEST-EFFORT ONLY: this catches LITERAL source
-# references under the anchor set — it cannot see deps reached via a variable,
-# at runtime, or produced by a build step, so a green guard is a net, not a
-# proof of closure completeness (see run-all-skip-closures.manifest: NARROWING
-# a row needs human review of the member's actual inputs, not just a green run).
-_udg_tokens() {
-    { grep -oE '(scripts|tests|crates|hooks|docs|gui|\.config|\.github)/[A-Za-z0-9_./*-]+|dark-factory-orchestrator\.yaml|Cargo\.(toml|lock)|rust-toolchain(\.toml)?|[A-Za-z0-9_.-]+\.toml|\.gitignore' "$1" 2>/dev/null || true; } \
-        | sed -E 's#[./,:;)]+$##' | sort -u | sed '/^$/d'
-}
-
-# _udg_covered TOKEN CLOSURE... — 0 iff TOKEN is covered by some closure path
-# P: exact/glob match (`*` spans `/`, per the manifest), TOKEN under directory
-# P, or P under directory TOKEN (a directory reference covering a declared
-# file). Both sides have a trailing slash stripped so `gui/dist/` ≡ `gui/dist`.
-_udg_covered() {
-    local t="${1%/}"; shift
-    local p
-    for p in "$@"; do
-        p="${p%/}"
-        [ -n "$p" ] || continue
-        # shellcheck disable=SC2053  -- $p is an intentional glob pattern.
-        if [[ "$t" == $p ]] || [[ "$t" == $p/* ]] || [[ "$p" == $t/* ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-# udg_uncovered MANIFEST INFRA_DIR — echo `<member> <token>` for every source
-# path token NOT covered by that member's declared closure ∪ the six implicit
-# members. INFRA_DIR must be inside a git repo (implicit prefix = show-prefix,
-# so the real merge (tests/infra/) and a hermetic fixture (its own root) both
-# resolve). Only members whose source is present are guarded.
-udg_uncovered() {
-    local manifest="$1" infra="$2"
-    local rel; rel="$(git -C "$infra" rev-parse --show-prefix 2>/dev/null || true)"
-    local _line _trim member _t
-    while IFS= read -r _line; do
-        _trim="${_line#"${_line%%[![:space:]]*}"}"
-        case "$_trim" in ''|'#'*) continue ;; esac
-        local -a _f
-        IFS=$' \t' read -ra _f <<< "$_line"
-        member="${_f[0]:-}"
-        [ -n "$member" ] || continue
-        [ -f "$infra/$member" ] || continue
-        local -a closure=("${_f[@]:1}")
-        closure+=(
-            "${rel}${member}" "${rel}test_helpers.sh" "${rel}run_all.sh"
-            "${rel}run-all-classification-lib.sh" "${rel}load_tolerance_lib.sh"
-            "${rel}run-all-classification.manifest" "${rel}run-all-ambient-vars.manifest"
-        )
-        while IFS= read -r _t; do
-            [ -n "$_t" ] || continue
-            _udg_covered "$_t" "${closure[@]}" || echo "$member $_t"
-        done < <(_udg_tokens "$infra/$member")
-    done < "$manifest"
-    return 0
-}
-
-# -- 7a: the REAL manifest is fully declared (every referenced path covered) ---
-echo ""
-echo "--- Section 7a (step-13/14): real run-all-skip-closures.manifest is complete ---"
-S7_REAL_UNCOVERED="$(udg_uncovered "$SCRIPT_DIR/run-all-skip-closures.manifest" "$SCRIPT_DIR")"
-[ -n "$S7_REAL_UNCOVERED" ] && printf 'UNDER-DECLARED (member token):\n%s\n' "$S7_REAL_UNCOVERED"
-assert "S7a: no manifested member under-declares a repo path it references" \
-    test -z "$S7_REAL_UNCOVERED"
-
-# -- 7b: non-vacuity — a deliberately under-declared fixture row is REPORTED ---
-echo ""
-echo "--- Section 7b (step-13/14): synthetic under-declared row is caught ---"
-S7B_DIR="$(mktemp -d)"; _TMPDIRS+=("$S7B_DIR")
-git_init_fixture "$S7B_DIR"
-# Mock member references scripts/under_dep.sh; its manifest row OMITS it.
-{
-    printf '#!/usr/bin/env bash\n'
-    printf '# member depends on scripts/under_dep.sh (a real tracked input)\n'
-    printf 'source "scripts/under_dep.sh"\n'
-    printf 'exit 0\n'
-} > "$S7B_DIR/test_under.sh"
-chmod +x "$S7B_DIR/test_under.sh"
-git -C "$S7B_DIR" add -A; git -C "$S7B_DIR" commit -q -m base
-S7B_MANIFEST="$S7B_DIR/_meta_closures.manifest"
-printf 'test_under.sh docs/unrelated.md\n' > "$S7B_MANIFEST"   # omits scripts/under_dep.sh
-S7B_UNCOVERED="$(udg_uncovered "$S7B_MANIFEST" "$S7B_DIR")"
-assert "S7b: the guard REPORTS the omitted scripts/under_dep.sh (non-vacuity)" \
-    out_has "$S7B_UNCOVERED" "test_under.sh scripts/under_dep.sh"
-
-# -- 7c: non-vacuity for the BROADENED anchor set (task 5273 amendment) — a
-#        repo-ROOT artifact (dark-factory-orchestrator.yaml) that lives outside
-#        the anchored top-level dirs, referenced literally but omitted from the
-#        row, is REPORTED. Proves the widened _udg_tokens anchors are load-
-#        bearing, not a dead regex branch that could silently rot. ---------
-echo ""
-echo "--- Section 7c (task 5273 amend): broadened root-artifact anchor is caught ---"
-S7C_DIR="$(mktemp -d)"; _TMPDIRS+=("$S7C_DIR")
-git_init_fixture "$S7C_DIR"
-# Mock member reads a repo-ROOT artifact (not under scripts/tests/... etc.);
-# its manifest row OMITS it.
-{
-    printf '#!/usr/bin/env bash\n'
-    printf '# member reads the orchestrator config dark-factory-orchestrator.yaml\n'
-    printf 'grep verify_env dark-factory-orchestrator.yaml\n'
-    printf 'exit 0\n'
-} > "$S7C_DIR/test_root_art.sh"
-chmod +x "$S7C_DIR/test_root_art.sh"
-git -C "$S7C_DIR" add -A; git -C "$S7C_DIR" commit -q -m base
-S7C_MANIFEST="$S7C_DIR/_meta_closures.manifest"
-printf 'test_root_art.sh docs/unrelated.md\n' > "$S7C_MANIFEST"   # omits the root yaml
-S7C_UNCOVERED="$(udg_uncovered "$S7C_MANIFEST" "$S7C_DIR")"
-assert "S7c: the guard REPORTS the omitted dark-factory-orchestrator.yaml (broadened anchor)" \
-    out_has "$S7C_UNCOVERED" "test_root_art.sh dark-factory-orchestrator.yaml"
-
-# ===========================================================================
 # Section 8 (step-15): activation-surface contract — the ambient-vars ledger
 #   declares the engine's plan-line activation flag.
 #   tests/infra/run-all-ambient-vars.manifest is the acknowledged keys-only
@@ -782,12 +649,11 @@ assert "S8: REIFY_RUN_ALL_SKIP_STATE is a declared ambient-vars key row (task δ
 echo ""
 echo "--- Section 9 (task δ): REIFY_RUN_ALL_SKIP_STATE durable verify_env wiring ---"
 
-# verify_env_exports — parse KEY=VALUE from the yaml verify_env block. Mirrored
-# VERBATIM from test_run_all_ambient_isolation.sh:192-218 (itself a verbatim
-# mirror of test_verify_env_ambient_isolation.sh:59-85, task 4966's drift-guard)
-# as a reuse-note, NOT extracted to a shared lib, to avoid editing those live
-# merge-gate guard files (out of this task's declared scope). Refresh all copies
-# together if the awk logic ever changes.
+# verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
+# form of the parse contract stated in the docstring of
+# orchestrator_verify_env.py::verify_env_exports. Identical copies
+# live in other members (`git grep -n '^verify_env_exports() {' -- tests/infra`);
+# change every copy and that function together.
 verify_env_exports() {
     local yaml_file="$1"
     awk '

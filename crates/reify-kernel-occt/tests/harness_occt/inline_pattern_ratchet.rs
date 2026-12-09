@@ -5,13 +5,26 @@
 //! crate's sources and holds it to a committed baseline. The rule is
 //! one-directional: live ≤ baseline. A new instance needs a visible baseline
 //! edit in the same diff; there is no allow-comment escape hatch. Later leaves
-//! (γ2, ε, θ, δ) add rows here. Equal validation messages across entry points
-//! are a behavioural property, guarded by `op_args_entry_point_parity.rs`, not
-//! a row here.
+//! (γ2, ε, θ, δ) add rows here; ι's rows (viii)–(x) home each lib.rs
+//! partition's OCCT calls in history.rs, query.rs and execute.rs, θ's row
+//! (xi) homes every channel send in handle.rs's `call` / `call_async` / `job`
+//! transport, δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
+//! declarations at one records accessor and one take fn per history type, and
+//! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
+//! `chan_died`, which reads the recorded actor state. Equal
+//! validation messages across entry points are a behavioural property, guarded
+//! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
+//! identifiers used only inside their home fns, every home seen using one.
+//! Row (vii) bans a `map_err` whose closure discards its argument (`|_|`,
+//! `|_e|`) to mint a `QueryError`, `ExportError` or `TessError`
+//! `InvalidHandle`, erasing the cause the store lookup reported. A discard
+//! written without a closure, such as `.or(Err(..))`, is a blind spot.
 //!
 //! The production view comes from a whole-file lexer modelled on
 //! `crates/reify-builtins/tests/common/seed_name_scan.rs` (test-private to that
-//! crate, so ported rather than called). Enclosing-fn scoping follows
+//! crate, so ported rather than called). A file the crate root declares only
+//! behind a test-gated `mod` line is test code, so its production view is
+//! blank. Enclosing-fn scoping follows
 //! `crates/reify-eval/tests/version_id_discipline_gate.rs`. Folding this lexer
 //! and its siblings onto one shared production view in `reify-test-support`,
 //! leaving only the rows here, is task #8796.
@@ -526,7 +539,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// `(crate-relative label, contents)` of every `src/**/*.rs`, sorted.
 fn crate_sources() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = reify_test_support::test_package::manifest_dir();
     let mut files = Vec::new();
     collect_rs_files(&root.join("src"), &mut files);
     files.sort();
@@ -540,6 +553,128 @@ fn crate_sources() -> Vec<(String, String)> {
                 .to_string();
             let src =
                 std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {label}: {e}"));
+            (label, src)
+        })
+        .collect()
+}
+
+// ── module reach ────────────────────────────────────────────────────────────
+
+/// The crate root, always in the production view.
+const CRATE_ROOT: &str = "src/lib.rs";
+
+/// `(name, brace depth)` of every out-of-line `mod <name>;` declaration in a
+/// skeleton text.
+fn out_of_line_mods(text: &str) -> Vec<(String, isize)> {
+    let mut decls = Vec::new();
+    for at in ident_offsets(text, "mod") {
+        let rest = text[at + "mod".len()..].trim_start();
+        let name_len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
+        if name_len == 0 || !rest[name_len..].trim_start().starts_with(';') {
+            continue;
+        }
+        let depth = text[..at]
+            .bytes()
+            .map(|byte| match byte {
+                b'{' => 1,
+                b'}' => -1,
+                _ => 0,
+            })
+            .sum();
+        decls.push((rest[..name_len].to_owned(), depth));
+    }
+    decls
+}
+
+/// The `<stem>` of a flat `src/<stem>.rs` label. Any other layout panics: the
+/// test-only rule maps a declaration to its file by stem alone.
+fn flat_stem(label: &str) -> &str {
+    let path = Path::new(label);
+    match (path.parent(), path.file_stem().and_then(|s| s.to_str())) {
+        (Some(parent), Some(stem)) if parent == Path::new("src") && stem != "mod" => stem,
+        _ => panic!(
+            "{label}: not a flat src/<stem>.rs file. The test-only-module rule maps a `mod` \
+             declaration to src/<stem>.rs only; extend test_only_files before adding this layout"
+        ),
+    }
+}
+
+/// Labels of the src files only test code compiles: those the crate root
+/// declares with no `mod <stem>;` line that survives the cfg(test) mask. The
+/// rule matches stems against the root's top-level declarations, so it panics
+/// on every layout it cannot follow rather than blank a production file: a
+/// `#[path]` module, a nested or `mod.rs` file, a declaration outside the root
+/// or inside an inline module, a declaration with no file, and a file no
+/// declaration names.
+fn test_only_files(sources: &[(String, String)]) -> Vec<String> {
+    let mut declared: Option<Vec<String>> = None;
+    let mut surviving = Vec::new();
+    for (label, src) in sources {
+        let stem = flat_stem(label);
+        let lexed = lexed_view(src).skeleton_lines().join("\n");
+        assert!(
+            !lexed.contains("#[path"),
+            "{label}: a `#[path]` module maps to a file the test-only-module rule cannot follow"
+        );
+        let decls = out_of_line_mods(&lexed);
+        if label != CRATE_ROOT {
+            assert!(
+                decls.is_empty(),
+                "{label}: declares {decls:?}, whose files live under src/{stem}/, a layout the \
+                 test-only-module rule does not follow"
+            );
+            continue;
+        }
+        if let Some((name, _)) = decls.iter().find(|&&(_, depth)| depth != 0) {
+            panic!(
+                "{label}: `mod {name};` sits inside an inline module, so its file is not \
+                 src/{name}.rs; the test-only-module rule does not follow that layout"
+            );
+        }
+        declared = Some(decls.into_iter().map(|(name, _)| name).collect());
+        surviving = out_of_line_mods(&production_view(src).skeleton_lines().join("\n"))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+    }
+    let declared = declared
+        .unwrap_or_else(|| panic!("{CRATE_ROOT} is missing, so no `mod` declaration is read"));
+    for name in &declared {
+        assert!(
+            sources
+                .iter()
+                .any(|(label, _)| label != CRATE_ROOT && flat_stem(label) == name),
+            "{CRATE_ROOT} declares `mod {name};` but src/{name}.rs is not among the sources"
+        );
+    }
+    let mut test_only = Vec::new();
+    for (label, _) in sources.iter().filter(|(label, _)| label != CRATE_ROOT) {
+        let stem = flat_stem(label);
+        assert!(
+            declared.iter().any(|name| name == stem),
+            "{label}: no `mod {stem};` declaration in {CRATE_ROOT} names it, so the \
+             test-only-module rule cannot tell whether production code compiles it"
+        );
+        if !surviving.iter().any(|name| name == stem) {
+            test_only.push(label.clone());
+        }
+    }
+    test_only
+}
+
+/// `sources` as production code sees them: a file only test code compiles
+/// ([`test_only_files`]) keeps its label but contributes no text, so its
+/// production view is blank.
+fn production_sources(sources: Vec<(String, String)>) -> Vec<(String, String)> {
+    let test_only = test_only_files(&sources);
+    sources
+        .into_iter()
+        .map(|(label, src)| {
+            let src = if test_only.contains(&label) {
+                String::new()
+            } else {
+                src
+            };
             (label, src)
         })
         .collect()
@@ -577,10 +712,16 @@ fn is_open_coded_finite_positive(window: &str) -> bool {
 }
 
 fn has_ident(text: &str, ident: &str) -> bool {
+    ident_offsets(text, ident).next().is_some()
+}
+
+/// Byte offsets where `ident` occurs as a whole token.
+fn ident_offsets<'t>(text: &'t str, ident: &'t str) -> impl Iterator<Item = usize> + 't {
     let bytes = text.as_bytes();
-    text.match_indices(ident).any(|(at, _)| {
+    text.match_indices(ident).filter_map(move |(at, _)| {
         let end = at + ident.len();
-        starts_token(bytes, at) && bytes.get(end).is_none_or(|&b| !is_ident_byte(b))
+        let whole = starts_token(bytes, at) && bytes.get(end).is_none_or(|&b| !is_ident_byte(b));
+        whole.then_some(at)
     })
 }
 
@@ -671,7 +812,7 @@ fn row_i_scan(label: &str, src: &str) -> RowI {
 #[test]
 fn row_i_open_coded_finite_positive_checks_within_baseline() {
     let mut row = RowI::default();
-    for (label, src) in crate_sources() {
+    for (label, src) in production_sources(crate_sources()) {
         let file_row = row_i_scan(&label, &src);
         row.live.extend(file_row.live);
         row.exempt.extend(file_row.exempt);
@@ -716,7 +857,8 @@ fn brace_imbalance(view: &ProductionView) -> isize {
 /// The scanner over the real sources, by property rather than by name. A
 /// comment, string or char literal read as code would unbalance the braces
 /// the lexer sees, which moves where a masked item ends; a masked item that
-/// ends early leaks a `#[test]` into the production view.
+/// ends early leaks a `#[test]` into the production view. The lexer is checked
+/// on every file, test-only ones included.
 #[test]
 fn production_views_of_the_crate_sources_are_balanced_and_free_of_unit_tests() {
     let sources = crate_sources();
@@ -735,6 +877,8 @@ fn production_views_of_the_crate_sources_are_balanced_and_free_of_unit_tests() {
             "{label}: the lexer reads unbalanced braces, so it mis-reads a comment, \
              string or char literal"
         );
+    }
+    for (label, src) in &production_sources(sources) {
         let view = production_view(src);
         assert_eq!(
             brace_imbalance(&view),
@@ -778,7 +922,7 @@ fn row_ii_scan(label: &str, src: &str) -> Vec<Finding> {
 
 #[test]
 fn row_ii_handle_as_f64_within_baseline() {
-    let sources = crate_sources();
+    let sources = production_sources(crate_sources());
     assert!(
         sources
             .iter()
@@ -797,6 +941,692 @@ fn row_ii_handle_as_f64_within_baseline() {
         live.len(),
         render(&live)
     );
+}
+
+// ── homed uses: rows (iv)–(vi) ──────────────────────────────────────────────
+
+/// A row whose identifiers may be used only inside their home fns. A use is a
+/// whole-token occurrence in the production view that does not name a `fn`
+/// declaration, so a call and a bare path (a fn-pointer table entry) both
+/// count. Every home must be seen using one: a moved home or a reshaped FFI
+/// reds the row instead of leaving it matching nothing.
+struct HomedRow {
+    id: &'static str,
+    idents: &'static [&'static str],
+    form: UseForm,
+    /// `(file basename, fn)` pairs where a use is at home.
+    homes: &'static [(&'static str, &'static str)],
+    baseline: usize,
+    remedy: &'static str,
+}
+
+/// Which whole-token occurrences of a row's identifiers count as uses.
+enum UseForm {
+    Any,
+    /// Only a use immediately preceded by one of these texts.
+    After(&'static [&'static str]),
+    /// Only a struct expression or pattern: the token, or `Self` inside an
+    /// impl whose self type is the token, is followed by `{` and is not the
+    /// type named by a declaration, an impl header or a return type.
+    StructExpr,
+}
+
+#[derive(Debug, Default)]
+struct HomedScan {
+    live: Vec<Finding>,
+    homes_seen: Vec<(String, String)>,
+}
+
+/// Is the token at `at` the name a `fn` keyword declares?
+fn is_declared_name(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    before
+        .strip_suffix("fn")
+        .is_some_and(|rest| starts_token(before.as_bytes(), rest.len()))
+}
+
+fn has_receiver(text: &str, at: usize, receiver: &str) -> bool {
+    text[..at]
+        .strip_suffix(receiver)
+        .is_some_and(|rest| starts_token(text.as_bytes(), rest.len()))
+}
+
+fn is_struct_expr(text: &str, at: usize, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let braced = bytes.get(skip_ws(bytes, at + ident.len())) == Some(&b'{');
+    let before = text[..at].trim_end();
+    let names_a_type = ["struct", "enum", "union", "impl", "for", "->"]
+        .iter()
+        .any(|kw| has_receiver(before, before.len(), kw));
+    braced && !names_a_type
+}
+
+/// `header` with a leading generic parameter list `<…>` removed.
+fn after_generics(header: &str) -> &str {
+    let header = header.trim_start();
+    if !header.starts_with('<') {
+        return header;
+    }
+    let bytes = header.as_bytes();
+    let mut depth = 0usize;
+    for (k, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if k > 0 && bytes[k - 1] == b'-' => {}
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &header[k + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// The last path segment of the self type an impl header names, the header
+/// being the text between `impl` and its `{`: `<T> Tr for a::Foo<T> where …`
+/// names `Foo`. `None` for a self type that is not a path, such as `&Foo`.
+fn impl_self_type(header: &str) -> Option<&str> {
+    let header = ident_offsets(header, "where")
+        .next()
+        .map_or(header, |at| &header[..at]);
+    let ty = match ident_offsets(header, "for").last() {
+        Some(at) => &header[at + "for".len()..],
+        None => after_generics(header),
+    }
+    .trim_start();
+    let end = ty
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(ty.len());
+    ty[..end].rsplit("::").next().filter(|seg| !seg.is_empty())
+}
+
+/// Offsets of `Self` struct expressions and patterns in the body of an impl
+/// whose self type is one of the row's identifiers. An `impl Trait` type in a
+/// signature reads as naming its trait, never a row's struct, so it adds none.
+fn self_struct_exprs(row: &HomedRow, text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let no_literals = vec![false; bytes.len()];
+    let bodies: Vec<(usize, usize)> = ident_offsets(text, "impl")
+        .filter_map(|at| {
+            let open = at + text[at..].find('{')?;
+            let ty = impl_self_type(&text[at + "impl".len()..open])?;
+            row.idents
+                .contains(&ty)
+                .then(|| (open, matching_brace(bytes, &no_literals, open)))
+        })
+        .collect();
+    ident_offsets(text, "Self")
+        .filter(|&at| is_struct_expr(text, at, "Self"))
+        .filter(|at| {
+            bodies
+                .iter()
+                .any(|&(open, close)| (open..close).contains(at))
+        })
+        .collect()
+}
+
+/// Byte offsets of every use of the row's identifiers in `text`, in order.
+fn use_offsets(row: &HomedRow, text: &str) -> Vec<usize> {
+    let mut offsets: Vec<usize> = row
+        .idents
+        .iter()
+        .flat_map(|&ident| ident_offsets(text, ident).map(move |at| (ident, at)))
+        .filter(|&(_, at)| !is_declared_name(text, at))
+        .filter(|&(ident, at)| match row.form {
+            UseForm::Any => true,
+            UseForm::After(rs) => rs.iter().any(|r| has_receiver(text, at, r)),
+            UseForm::StructExpr => is_struct_expr(text, at, ident),
+        })
+        .map(|(_, at)| at)
+        .collect();
+    if let UseForm::StructExpr = row.form {
+        offsets.extend(self_struct_exprs(row, text));
+    }
+    offsets.sort_unstable();
+    offsets
+}
+
+fn homed_scan(row: &HomedRow, label: &str, src: &str) -> HomedScan {
+    let skeleton = production_view(src).skeleton_lines();
+    let scopes = enclosing_fns(&skeleton);
+    let text = skeleton.join("\n");
+    let source_lines: Vec<&str> = src.lines().collect();
+    let base = basename(label);
+    let mut scan = HomedScan::default();
+    for at in use_offsets(row, &text) {
+        let line = text[..at].matches('\n').count() + 1;
+        let home = scopes[line - 1]
+            .as_deref()
+            .filter(|&f| row.homes.contains(&(base, f)));
+        match home {
+            Some(f) => {
+                let seen = (base.to_owned(), f.to_owned());
+                if !scan.homes_seen.contains(&seen) {
+                    scan.homes_seen.push(seen);
+                }
+            }
+            None => scan.live.push(Finding {
+                file: label.to_owned(),
+                line,
+                text: source_lines[line - 1].trim().to_owned(),
+            }),
+        }
+    }
+    scan
+}
+
+/// The row's homes absent from `seen`, as `file::fn`.
+fn unseen_homes(row: &HomedRow, seen: &[(String, String)]) -> Vec<String> {
+    row.homes
+        .iter()
+        .filter(|&&(file, f)| {
+            !seen
+                .iter()
+                .any(|(s_file, s_fn)| s_file == file && s_fn == f)
+        })
+        .map(|(file, f)| format!("{file}::{f}"))
+        .collect()
+}
+
+fn assert_homed_row(row: &HomedRow) {
+    let mut scan = HomedScan::default();
+    for (label, src) in production_sources(crate_sources()) {
+        let file_scan = homed_scan(row, &label, &src);
+        scan.live.extend(file_scan.live);
+        scan.homes_seen.extend(file_scan.homes_seen);
+    }
+    assert!(
+        within_baseline(scan.live.len(), row.baseline),
+        "row ({}): {} use(s) of {:?} outside their home(s) > baseline {}. Instead, {}; a new \
+         instance needs a visible baseline edit:\n{}",
+        row.id,
+        scan.live.len(),
+        row.idents,
+        row.baseline,
+        row.remedy,
+        render(&scan.live)
+    );
+    let unseen = unseen_homes(row, &scan.homes_seen);
+    assert!(
+        unseen.is_empty(),
+        "row ({}): home(s) {} no longer use any of {:?}, so the row may be matching nothing; \
+         move or retire the row in the same diff that moves the home or reshapes the FFI",
+        row.id,
+        unseen.join(", "),
+        row.idents
+    );
+}
+
+// ── row (iv): op-history decode ─────────────────────────────────────────────
+
+// One row per op-history type. A decode reads the type's records struct and
+// then takes the result shape, so a re-inlined decode, whole or partial, names
+// the type's records accessor or its shape-taker.
+
+const ROW_IV_BOOLEAN: HomedRow = HomedRow {
+    id: "iv",
+    idents: &[
+        "boolean_op_history_records",
+        "boolean_op_history_take_result_shape",
+    ],
+    form: UseForm::Any,
+    homes: &[("history_decode.rs", "decode_boolean_history")],
+    baseline: 0,
+    remedy: "decode through history_decode::decode_boolean_history",
+};
+
+const ROW_IV_LOCAL_FEATURE: HomedRow = HomedRow {
+    id: "iv",
+    idents: &[
+        "local_feature_op_history_records",
+        "local_feature_op_history_take_result_shape",
+    ],
+    form: UseForm::Any,
+    homes: &[("history_decode.rs", "decode_local_feature_history")],
+    baseline: 0,
+    remedy: "decode through history_decode::decode_local_feature_history",
+};
+
+const ROW_IV_SWEEP: HomedRow = HomedRow {
+    id: "iv",
+    idents: &[
+        "sweep_op_history_records",
+        "sweep_op_history_take_result_shape",
+    ],
+    form: UseForm::Any,
+    homes: &[("history_decode.rs", "decode_sweep_history")],
+    baseline: 0,
+    remedy: "decode through history_decode::decode_sweep_history",
+};
+
+const ROW_IV_LOFT: HomedRow = HomedRow {
+    id: "iv",
+    idents: &[
+        "loft_op_history_records",
+        "loft_op_history_take_result_shape",
+    ],
+    form: UseForm::Any,
+    homes: &[("history_decode.rs", "decode_loft_history")],
+    baseline: 0,
+    remedy: "decode through history_decode::decode_loft_history",
+};
+
+#[test]
+fn row_iv_op_history_decode_within_baseline() {
+    for row in [
+        &ROW_IV_BOOLEAN,
+        &ROW_IV_LOCAL_FEATURE,
+        &ROW_IV_SWEEP,
+        &ROW_IV_LOFT,
+    ] {
+        assert_homed_row(row);
+    }
+}
+
+// ── row (v): curated-selection membership mapping ───────────────────────────
+
+/// The construct is the in-kernel parent enumeration every membership loop
+/// needs: an `extract_*` call on the kernel itself (`self.`, `Self::` or
+/// `OcctKernel::`), or a `sub_shapes` call on the store (`store.`, which also
+/// matches `self.store.`), outside the extraction facades and the one mapper,
+/// `ShapeStore::indices_of`. A call through another binding, such as the
+/// handle actor's `kernel.extract_faces`, is not counted: that is the row's
+/// known blind spot. The "does not belong to" message is not counted either,
+/// as that would pin wording (γ1, 70628489ca);
+/// `curated_selection_membership.rs` holds the messages equal across entry
+/// points.
+const ROW_V: HomedRow = HomedRow {
+    id: "v",
+    idents: &[
+        "extract_edges",
+        "extract_faces",
+        "extract_vertices",
+        "sub_shapes",
+    ],
+    form: UseForm::After(&["self.", "Self::", "OcctKernel::", "store."]),
+    homes: &[
+        ("lib.rs", "extract_edges"),
+        ("lib.rs", "extract_faces"),
+        ("lib.rs", "extract_vertices"),
+        ("shape_store.rs", "indices_of"),
+    ],
+    baseline: 0,
+    remedy: "map a curated selection through ShapeStore::indices_of",
+};
+
+#[test]
+fn row_v_selection_membership_mapping_within_baseline() {
+    assert_homed_row(&ROW_V);
+}
+
+// ── row (vi): topology getters ──────────────────────────────────────────────
+
+const ROW_VI: HomedRow = HomedRow {
+    id: "vi",
+    idents: &["get_edges", "get_faces", "get_vertices"],
+    form: UseForm::Any,
+    homes: &[("shape_store.rs", "sub_shapes")],
+    baseline: 0,
+    remedy: "enumerate sub-shapes through ShapeStore::sub_shapes",
+};
+
+#[test]
+fn row_vi_topology_getters_only_in_sub_shapes() {
+    assert_homed_row(&ROW_VI);
+}
+
+// ── row (vii): erased-cause InvalidHandle mappings ──────────────────────────
+
+const ROW_VII_BASELINE: usize = 0;
+
+/// The error types whose `InvalidHandle` a discarding `map_err` must not mint.
+const ROW_VII_ERRORS: &[&str] = &["QueryError", "ExportError", "TessError"];
+
+#[derive(Debug, Default)]
+struct RowVii {
+    live: Vec<Finding>,
+    /// Discarding `map_err` heads examined, whatever their body.
+    heads: usize,
+}
+
+fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    at
+}
+
+/// One past the parameter list of a `map_err(` head, whose `map_err` token
+/// starts at `at`, when its closure (`move` optional) discards its argument:
+/// the parameter is `_` or a `_`-led name such as `_e`, typed or not. `None`
+/// when the closure binds its argument.
+fn discarding_closure_body(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut i = skip_ws(bytes, at + "map_err".len());
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if bytes[i..].starts_with(b"move") && !bytes.get(i + 4).is_some_and(|&b| is_ident_byte(b)) {
+        i = skip_ws(bytes, i + 4);
+    }
+    if bytes.get(i) != Some(&b'|') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if bytes.get(i) != Some(&b'_') {
+        return None;
+    }
+    i += 1;
+    while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
+        i += 1;
+    }
+    i = skip_ws(bytes, i);
+    if bytes.get(i) == Some(&b':') {
+        while bytes.get(i).is_some_and(|&b| b != b'|') {
+            i += 1;
+        }
+    }
+    (bytes.get(i) == Some(&b'|')).then_some(i + 1)
+}
+
+/// The segments of the `::`-separated path starting at `at`.
+fn path_segments(text: &str, at: usize) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut segments = Vec::new();
+    let mut i = at;
+    loop {
+        let start = i;
+        while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
+            i += 1;
+        }
+        if i == start {
+            break;
+        }
+        segments.push(&text[start..i]);
+        if !text[i..].starts_with("::") {
+            break;
+        }
+        i += 2;
+    }
+    segments
+}
+
+/// Does the closure body at `body`, braced or not, lead with a path ending in
+/// one of [`ROW_VII_ERRORS`]' `InvalidHandle`?
+fn mints_invalid_handle(text: &str, body: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, body);
+    if bytes.get(i) == Some(&b'{') {
+        i = skip_ws(bytes, i + 1);
+    }
+    matches!(
+        path_segments(text, i).as_slice(),
+        [.., ty, "InvalidHandle"] if ROW_VII_ERRORS.contains(ty)
+    )
+}
+
+/// Scans the whole production text, not statement windows: a brace-bodied
+/// closure splits across windows, and its body would escape a per-window read.
+fn row_vii_scan(label: &str, src: &str) -> RowVii {
+    let text = production_view(src).skeleton_lines().join("\n");
+    let source_lines: Vec<&str> = src.lines().collect();
+    let mut scan = RowVii::default();
+    for at in ident_offsets(&text, "map_err") {
+        let Some(body) = discarding_closure_body(text.as_bytes(), at) else {
+            continue;
+        };
+        scan.heads += 1;
+        if mints_invalid_handle(&text, body) {
+            let line = text[..at].matches('\n').count() + 1;
+            scan.live.push(Finding {
+                file: label.to_owned(),
+                line,
+                text: source_lines[line - 1].trim().to_owned(),
+            });
+        }
+    }
+    scan
+}
+
+#[test]
+fn row_vii_no_discarding_map_err_mints_invalid_handle() {
+    let mut scan = RowVii::default();
+    for (label, src) in production_sources(crate_sources()) {
+        let file_scan = row_vii_scan(&label, &src);
+        scan.live.extend(file_scan.live);
+        scan.heads += file_scan.heads;
+    }
+    assert!(
+        scan.heads > 0,
+        "row (vii): no discarding `map_err` head found in production code, so the matcher \
+         may be reading nothing"
+    );
+    assert!(
+        within_baseline(scan.live.len(), ROW_VII_BASELINE),
+        "row (vii): {} discarding `map_err(|_…| …Error::InvalidHandle…)` mapping(s) > baseline \
+         {ROW_VII_BASELINE}. Instead, propagate ShapeStore::get's error with `?` (reify-ir's \
+         From<GeometryError> impls keep the cause); a new instance needs a visible baseline \
+         edit:\n{}",
+        scan.live.len(),
+        render(&scan.live)
+    );
+}
+
+// ── rows (viii)–(x): ι's lib.rs partition ───────────────────────────────────
+
+// Each row homes one family of OCCT builders or readers in the partition
+// module that owns it. Only an `ffi::` call counts: the history.rs free fns
+// and the lib.rs facades share the boolean builders' names.
+
+const ROW_VIII: HomedRow = HomedRow {
+    id: "viii",
+    idents: &[
+        "boolean_fuse_with_history",
+        "boolean_cut_with_history",
+        "boolean_common_with_history",
+        "make_fillet_with_history",
+        "make_fillet_edges_with_history",
+        "make_chamfer_with_history",
+        "make_chamfer_edges_with_history",
+        "make_chamfer_asymmetric_edges_with_history",
+        "make_prism_with_history",
+        "make_revolve_with_history",
+        "make_pipe_with_history",
+        "make_loft_with_history",
+    ],
+    form: UseForm::After(&["ffi::"]),
+    homes: &[
+        ("history.rs", "boolean_fuse_with_history"),
+        ("history.rs", "boolean_cut_with_history"),
+        ("history.rs", "boolean_common_with_history"),
+        ("history.rs", "fillet_with_history"),
+        ("history.rs", "fillet_edges_with_history"),
+        ("history.rs", "chamfer_with_history"),
+        ("history.rs", "chamfer_edges_with_history"),
+        ("history.rs", "chamfer_asymmetric_edges_with_history"),
+        ("history.rs", "extrude_with_history"),
+        ("history.rs", "revolve_with_history"),
+        ("history.rs", "sweep_with_history"),
+        ("history.rs", "loft_with_history"),
+    ],
+    baseline: 0,
+    remedy: "build through the history::*_with_history primitive",
+};
+
+#[test]
+fn row_viii_history_builders_only_in_history_rs() {
+    assert_homed_row(&ROW_VIII);
+}
+
+// `query_face_normal` is not an ident: sweep_pose.rs's pose check calls it in
+// production, outside query.rs.
+const ROW_IX: HomedRow = HomedRow {
+    id: "ix",
+    idents: &[
+        "query_volume",
+        "query_area",
+        "query_centroid",
+        "query_face_centroid",
+        "query_bbox",
+        "query_distance",
+        "query_moment_of_inertia",
+        "query_inertia_tensor",
+        "query_edge_length",
+        "query_edge_tangent",
+        "query_volume_measurement",
+    ],
+    form: UseForm::After(&["ffi::"]),
+    homes: &[
+        ("query.rs", "query"),
+        ("query.rs", "volume_measurement"),
+        ("query.rs", "bounds"),
+    ],
+    baseline: 0,
+    remedy: "answer through query::query / query::volume_measurement / query::bounds",
+};
+
+#[test]
+fn row_ix_query_ffi_only_in_query_rs() {
+    assert_homed_row(&ROW_IX);
+}
+
+// The fixtures' make_half_space and shape_store.rs's cfg(test) make_box calls
+// are outside the production view, so they do not count.
+const ROW_X: HomedRow = HomedRow {
+    id: "x",
+    idents: &[
+        "make_box",
+        "make_cylinder",
+        "make_sphere",
+        "make_cone",
+        "make_wedge",
+        "make_torus",
+        "make_half_space",
+    ],
+    form: UseForm::After(&["ffi::"]),
+    homes: &[("execute.rs", "execute")],
+    baseline: 0,
+    remedy: "build through an execute::execute arm",
+};
+
+#[test]
+fn row_x_solid_primitive_builders_only_in_execute() {
+    assert_homed_row(&ROW_X);
+}
+
+// ── row (xi): channel sends only in the handle transport ────────────────────
+
+// The request sends live in `call` / `call_async`; the reply send lives once,
+// in the `job` builder they share. `blocking_send` and `try_send` are counted
+// too, so a sync send cannot slip past a literal `.send(` match. The scan is
+// crate-wide, so a send on any other channel reds too.
+const ROW_XI: HomedRow = HomedRow {
+    id: "xi",
+    idents: &["send", "blocking_send", "try_send"],
+    form: UseForm::Any,
+    homes: &[
+        ("handle.rs", "call"),
+        ("handle.rs", "call_async"),
+        ("handle.rs", "job"),
+    ],
+    baseline: 0,
+    remedy: "route a kernel request through OcctKernelHandle::call / call_async (one closure \
+             over &mut OcctKernel; the reply is sent only by the job builder they share), or, \
+             for a channel that is not the kernel actor's, add its fn as a home in the same diff",
+};
+
+#[test]
+fn row_xi_channel_sends_only_in_the_handle_transport() {
+    assert_homed_row(&ROW_XI);
+}
+
+// ── row (xii): op-history FFI declarations ──────────────────────────────────
+
+const ROW_XII_FILE: &str = "ffi.rs";
+/// One records accessor plus one take fn per op-history type.
+const ROW_XII_BASELINE: usize = 8;
+
+/// The task's `fn [a-z_]+_op_history_[a-z_]+` shape: a non-empty type prefix and suffix.
+fn is_op_history_accessor(name: &str) -> bool {
+    name.split_once("_op_history_")
+        .is_some_and(|(ty, rest)| !ty.is_empty() && !rest.is_empty())
+}
+
+/// One finding per `fn <type>_op_history_<x>` declaration in the production view of
+/// `ffi.rs`, on the line of its name.
+fn row_xii_scan(label: &str, src: &str) -> Vec<Finding> {
+    if basename(label) != ROW_XII_FILE {
+        return Vec::new();
+    }
+    let source_lines: Vec<&str> = src.lines().collect();
+    let text = production_view(src).skeleton_lines().join("\n");
+    let bytes = text.as_bytes();
+    let mut findings = Vec::new();
+    for at in ident_offsets(&text, "fn") {
+        let start = skip_ws(bytes, at + "fn".len());
+        let len = bytes[start..]
+            .iter()
+            .take_while(|&&b| is_ident_byte(b))
+            .count();
+        if is_op_history_accessor(&text[start..start + len]) {
+            let line = text[..start].matches('\n').count() + 1;
+            let text = source_lines[line - 1].trim().to_owned();
+            findings.push(Finding {
+                file: label.to_owned(),
+                line,
+                text,
+            });
+        }
+    }
+    findings
+}
+
+#[test]
+fn row_xii_op_history_ffi_declarations_within_baseline() {
+    let live: Vec<Finding> = production_sources(crate_sources())
+        .iter()
+        .flat_map(|(label, src)| row_xii_scan(label, src))
+        .collect();
+    assert!(
+        !live.is_empty(),
+        "row (xii): no `fn <type>_op_history_<x>` declaration in src/ffi.rs, so the row may be \
+         matching nothing; move or retire it in the same diff that moves or reshapes the history FFI"
+    );
+    assert!(
+        within_baseline(live.len(), ROW_XII_BASELINE),
+        "row (xii): {} op-history FFI declaration(s) in {ROW_XII_FILE} > baseline \
+         {ROW_XII_BASELINE}. Declare one `<type>_op_history_records` accessor returning a cxx \
+         shared struct per history type, plus its take fn; a new declaration needs a visible \
+         baseline edit:\n{}",
+        live.len(),
+        render(&live)
+    );
+}
+
+// ── row (xiii): channel death built only in chan_died ───────────────────────
+
+// A struct expression or pattern of `ChannelDied` counts, and so does one of
+// `Self` inside an `impl ChannelDied` or `impl Trait for ChannelDied` body; its
+// declaration, impl headers and return types do not. Blind spot: a hand-written
+// conversion such as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))`
+// names no `ChannelDied` token, so the per-family panic tests in
+// harness_occt_kernel/handle.rs hold the `?` conversion instead.
+const ROW_XIII: HomedRow = HomedRow {
+    id: "xiii",
+    idents: &["ChannelDied"],
+    form: UseForm::StructExpr,
+    homes: &[("handle.rs", "chan_died")],
+    baseline: 0,
+    remedy: "build it only through OcctKernelHandle::chan_died(op), which reads the actor-state \
+             cell, and convert it with `?` through the error type's From<ChannelDied>",
+};
+
+#[test]
+fn row_xiii_channel_died_built_only_in_chan_died() {
+    assert_homed_row(&ROW_XIII);
 }
 
 // ── self-tests: scanner ─────────────────────────────────────────────────────
@@ -924,6 +1754,91 @@ fn prod(r: f64) {
         code.contains("fn prod(r: f64) {"),
         "masking `use …;` must stop at its `;`"
     );
+}
+
+fn module_tree(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|&(label, src)| (label.to_owned(), src.to_owned()))
+        .collect()
+}
+
+#[test]
+fn scanner_blanks_a_file_reached_only_through_a_test_gated_mod() {
+    let check = "fn f(r: f64) {\n    if !(r.is_finite() && r > 0.0) {}\n}\n";
+    let root = snippet(
+        r#"
+#[cfg(test)]
+mod x;
+mod y;
+"#,
+    );
+    let sources = module_tree(&[
+        ("src/lib.rs", root),
+        ("src/x.rs", check),
+        ("src/y.rs", check),
+    ]);
+    assert_eq!(test_only_files(&sources), vec!["src/x.rs".to_owned()]);
+    let live: Vec<(String, Vec<usize>)> = production_sources(sources)
+        .iter()
+        .map(|(label, src)| (label.clone(), live_lines(label, src)))
+        .collect();
+    assert_eq!(
+        live,
+        vec![
+            ("src/lib.rs".to_owned(), vec![]),
+            ("src/x.rs".to_owned(), vec![]),
+            ("src/y.rs".to_owned(), vec![2]),
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "src/x.rs is not among the sources")]
+fn scanner_module_reach_panics_on_a_declaration_with_no_file() {
+    test_only_files(&module_tree(&[("src/lib.rs", "mod x;\n")]));
+}
+
+#[test]
+#[should_panic(expected = "no `mod z;` declaration")]
+fn scanner_module_reach_panics_on_a_file_no_declaration_names() {
+    test_only_files(&module_tree(&[("src/lib.rs", ""), ("src/z.rs", "")]));
+}
+
+#[test]
+#[should_panic(expected = "not a flat src/<stem>.rs file")]
+fn scanner_module_reach_panics_on_a_mod_rs_file() {
+    test_only_files(&module_tree(&[
+        ("src/lib.rs", "mod x;\n"),
+        ("src/x/mod.rs", ""),
+    ]));
+}
+
+#[test]
+#[should_panic(expected = "a layout the test-only-module rule does not follow")]
+fn scanner_module_reach_panics_on_a_declaration_outside_the_root() {
+    test_only_files(&module_tree(&[
+        ("src/lib.rs", "mod x;\n"),
+        ("src/x.rs", "mod y;\n"),
+    ]));
+}
+
+#[test]
+#[should_panic(expected = "sits inside an inline module")]
+fn scanner_module_reach_panics_on_a_declaration_inside_an_inline_module() {
+    test_only_files(&module_tree(&[
+        ("src/lib.rs", "mod outer {\n    mod x;\n}\n"),
+        ("src/x.rs", ""),
+    ]));
+}
+
+#[test]
+#[should_panic(expected = "a `#[path]` module")]
+fn scanner_module_reach_panics_on_a_path_attribute() {
+    test_only_files(&module_tree(&[
+        ("src/lib.rs", "#[path = \"x.rs\"]\nmod x;\n"),
+        ("src/x.rs", ""),
+    ]));
 }
 
 #[test]
@@ -1216,4 +2131,838 @@ fn row_ii_is_scoped_to_handle_rs() {
     let src = "fn decode(v: &Value) -> Option<f64> {\n    v.as_f64()\n}\n";
     assert_eq!(row_ii_count("src/handle.rs", src), 1);
     assert_eq!(row_ii_count("src/lib.rs", src), 0);
+}
+
+// ── self-tests: homed uses and row (iv) ─────────────────────────────────────
+
+fn homed_live_lines(row: &HomedRow, label: &str, src: &str) -> Vec<usize> {
+    homed_scan(row, label, src)
+        .live
+        .iter()
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn row_iv_flags_a_decode_outside_its_home_and_clears_at_home() {
+    let copied = snippet(
+        r#"
+fn extrude_with_history(&mut self) -> R {
+    let records =
+        ffi::ffi::sweep_op_history_records(&history);
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IV_SWEEP, "src/lib.rs", copied);
+    assert_eq!(
+        scan.live.iter().map(|f| f.line).collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert!(scan.homes_seen.is_empty(), "{scan:?}");
+
+    let homed = snippet(
+        r#"
+pub(crate) fn decode_sweep_history(
+    mut history: cxx::UniquePtr<ffi::SweepOpHistory>,
+) -> (cxx::UniquePtr<ffi::OcctShape>, SweepOpHistoryRecords) {
+    let records = ffi::sweep_op_history_records(&history);
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IV_SWEEP, "src/history_decode.rs", homed);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        unseen_homes(&ROW_IV_SWEEP, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_iv_does_not_count_the_ffi_declaration() {
+    let src = snippet(
+        r#"
+#[cxx::bridge]
+mod ffi {
+    unsafe extern "C++" {
+        fn sweep_op_history_records(history: &SweepOpHistory) -> FfiSweepOpHistoryRecords;
+        pub(crate) fn
+            sweep_op_history_records(history: &SweepOpHistory) -> FfiSweepOpHistoryRecords;
+    }
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_SWEEP, "src/ffi.rs", src),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn row_iv_counts_a_fn_pointer_path_even_in_the_home_file() {
+    let src = snippet(
+        r#"
+const SWEEP_OP_ACCESSORS: Accessors<ffi::SweepOpHistory> = Accessors {
+    records: ffi::sweep_op_history_records,
+};
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_SWEEP, "src/history_decode.rs", src),
+        vec![2]
+    );
+}
+
+#[test]
+fn row_iv_ignores_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+/// Reads `sweep_op_history_records` first.
+fn extrude_with_history() {
+    // ffi::ffi::sweep_op_history_records(&history)
+    let _hint = "sweep_op_history_records";
+}
+#[cfg(all(test, has_occt))]
+mod tests {
+    fn t(h: &SweepOpHistory) -> FfiSweepOpHistoryRecords {
+        ffi::ffi::sweep_op_history_records(h)
+    }
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_SWEEP, "src/lib.rs", src),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn row_iv_counts_whole_tokens_only() {
+    let src = snippet(
+        r#"
+fn extrude_with_history() {
+    let _n = ffi::ffi::sweep_op_history_records_count(&history);
+    let _m = my_sweep_op_history_records(&history);
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_SWEEP, "src/lib.rs", src),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn row_iv_home_is_the_fn_in_history_decode_rs_only() {
+    let src = snippet(
+        r#"
+fn decode_sweep_history(history: UniquePtr<SweepOpHistory>) -> R {
+    ffi::ffi::sweep_op_history_records(&history)
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IV_SWEEP, "src/lib.rs", src);
+    assert_eq!(scan.live.len(), 1, "{scan:?}");
+    assert_eq!(
+        unseen_homes(&ROW_IV_SWEEP, &scan.homes_seen),
+        vec!["history_decode.rs::decode_sweep_history".to_owned()]
+    );
+}
+
+#[test]
+fn row_iv_reports_a_home_that_uses_none_of_its_idents_as_unseen() {
+    let src = snippet(
+        r#"
+pub(crate) fn decode_sweep_history(history: UniquePtr<SweepOpHistory>) -> R {
+    decode_with(&SWEEP_OP_ACCESSORS, history)
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IV_SWEEP, "src/history_decode.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        unseen_homes(&ROW_IV_SWEEP, &scan.homes_seen),
+        vec!["history_decode.rs::decode_sweep_history".to_owned()]
+    );
+}
+
+#[test]
+fn row_iv_counts_a_records_accessor_in_a_closure_of_its_decoder_as_at_home() {
+    let src = snippet(
+        r#"
+pub(crate) fn decode_loft_history(
+    history: cxx::UniquePtr<ffi::LoftOpHistory>,
+) -> (cxx::UniquePtr<ffi::OcctShape>, LoftOpHistoryRecords) {
+    read_then_take(history, ffi::loft_op_history_take_result_shape, |h| {
+        let records = ffi::loft_op_history_records(h);
+    })
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IV_LOFT, "src/history_decode.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        unseen_homes(&ROW_IV_LOFT, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_iv_flags_a_partial_decode_by_its_shape_taker() {
+    let src = snippet(
+        r#"
+fn run_local_feature_with_history(&mut self) -> R {
+    let edge_deleted = ffi::ffi::local_feature_op_history_edge_deleted(&history);
+    let shape = ffi::ffi::local_feature_op_history_take_result_shape(history.pin_mut());
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_LOCAL_FEATURE, "src/lib.rs", src),
+        vec![3]
+    );
+}
+
+#[test]
+fn row_iv_pairs_each_history_type_with_its_own_decoder() {
+    let src = snippet(
+        r#"
+pub(crate) fn decode_sweep_history(history: UniquePtr<SweepOpHistory>) -> R {
+    let boolean = ffi::boolean_op_history_records(&other);
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_IV_BOOLEAN, "src/history_decode.rs", src),
+        vec![2]
+    );
+}
+
+// ── self-tests: row (vi) ────────────────────────────────────────────────────
+
+/// A store-side enumerator and the lib.rs facades over it, as ε shapes them.
+const STORE_SUB_SHAPES: &str = r#"
+fn sub_shapes(
+    &mut self,
+    parent: GeometryHandleId,
+    kind: SubShapeKind,
+) -> Result<Vec<GeometryHandleId>, QueryError> {
+    let vec = match kind {
+        SubShapeKind::Edge => ffi::ffi::get_edges(shape),
+        SubShapeKind::Face => ffi::ffi::get_faces(shape),
+        SubShapeKind::Vertex => ffi::ffi::get_vertices(shape),
+    }
+    .map_err(q)?;
+}
+"#;
+
+const KERNEL_FACADES: &str = r#"
+pub fn extract_edges(&mut self, handle: GeometryHandleId) -> R {
+    self.store.sub_shapes(handle, SubShapeKind::Edge)
+}
+pub fn extract_faces(&mut self, handle: GeometryHandleId) -> R {
+    self.store.sub_shapes(handle, SubShapeKind::Face)
+}
+pub fn extract_vertices(&mut self, handle: GeometryHandleId) -> R {
+    self.store.sub_shapes(handle, SubShapeKind::Vertex)
+}
+"#;
+
+#[test]
+fn row_vi_flags_three_extract_bodies_and_clears_behind_sub_shapes() {
+    let three_bodies = snippet(
+        r#"
+fn get_edges(shape: &OcctShape) -> Result<UniquePtr<OcctShapeVec>>;
+pub fn extract_edges(&mut self, handle: GeometryHandleId) -> R {
+    let vec = ffi::ffi::get_edges(shape).map_err(q)?;
+}
+pub fn extract_faces(&mut self, handle: GeometryHandleId) -> R {
+    let vec = ffi::ffi::get_faces(shape).map_err(q)?;
+}
+pub fn extract_vertices(&mut self, handle: GeometryHandleId) -> R {
+    let vec = ffi::ffi::get_vertices(shape)
+        .map_err(q)?;
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_VI, "src/lib.rs", three_bodies);
+    assert_eq!(
+        scan.live.iter().map(|f| f.line).collect::<Vec<_>>(),
+        vec![3, 6, 9]
+    );
+    assert_eq!(
+        unseen_homes(&ROW_VI, &scan.homes_seen),
+        vec!["shape_store.rs::sub_shapes".to_owned()]
+    );
+
+    let store = homed_scan(&ROW_VI, "src/shape_store.rs", snippet(STORE_SUB_SHAPES));
+    assert!(store.live.is_empty(), "{store:?}");
+    assert_eq!(
+        unseen_homes(&ROW_VI, &store.homes_seen),
+        Vec::<String>::new()
+    );
+    let facades = homed_scan(&ROW_VI, "src/lib.rs", snippet(KERNEL_FACADES));
+    assert!(facades.live.is_empty(), "{facades:?}");
+
+    assert_eq!(
+        homed_live_lines(&ROW_VI, "src/lib.rs", snippet(STORE_SUB_SHAPES)),
+        vec![7, 8, 9],
+        "the home is the fn in shape_store.rs only"
+    );
+}
+
+// ── self-tests: row (v) ─────────────────────────────────────────────────────
+
+#[test]
+fn row_v_counts_kernel_enumerations_only() {
+    let kernel_side = snippet(
+        r#"
+pub fn draft_faces(&mut self, target: GeometryHandleId) -> R {
+    let parent_faces = self.extract_faces(target).map_err(fail)?;
+    let parent_edges = Self::extract_edges(self, target).map_err(fail)?;
+    let parent_vertices = crate::OcctKernel::extract_vertices(self, target).map_err(fail)?;
+    let parent_shells = self.store.sub_shapes(target, SubShapeKind::Face).map_err(fail)?;
+}
+fn draft(store: &mut ShapeStore, target: GeometryHandleId) -> R {
+    let parent_faces = store.sub_shapes(target, SubShapeKind::Face).map_err(fail)?;
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_V, "src/lib.rs", kernel_side),
+        vec![2, 3, 4, 5, 8]
+    );
+
+    let handle_forwards = snippet(
+        r#"
+fn spawn() -> OcctKernelHandle {
+    std::thread::spawn(move || {
+        let _ = reply.send(kernel.extract_faces(h));
+    });
+}
+impl GeometryKernel for OcctKernelHandle {
+    fn extract_faces(&mut self, h: GeometryHandleId) -> R {
+        OcctKernelHandle::extract_faces(self, h)
+    }
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_V, "src/handle.rs", handle_forwards),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn row_v_flags_five_membership_copies_and_clears_behind_the_mapper() {
+    let five_copies = snippet(
+        r#"
+pub fn fillet_edges_with_history(&mut self, shape_id: GeometryHandleId) -> R {
+    let parent_edges = self.extract_edges(shape_id).map_err(fail)?;
+}
+pub fn draft_faces(&mut self, target: GeometryHandleId) -> R {
+    let parent_faces = self.extract_faces(target).map_err(fail)?;
+}
+pub fn shell_solid_faces(&mut self, target: GeometryHandleId) -> R {
+    let parent_faces = self.extract_faces(target).map_err(fail)?;
+}
+pub fn chamfer_edges_with_history(&mut self, shape_id: GeometryHandleId) -> R {
+    let parent_edges = self.extract_edges(shape_id).map_err(fail)?;
+}
+pub fn chamfer_asymmetric_edges_with_history(&mut self, shape_id: GeometryHandleId) -> R {
+    let parent_edges = self.extract_edges(shape_id).map_err(fail)?;
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_V, "src/lib.rs", five_copies);
+    assert_eq!(
+        scan.live.iter().map(|f| f.line).collect::<Vec<_>>(),
+        vec![2, 5, 8, 11, 14]
+    );
+
+    let mapper = homed_scan(
+        &ROW_V,
+        "src/shape_store.rs",
+        snippet(
+            r#"
+fn indices_of(
+    &mut self,
+    parent: GeometryHandleId,
+    selection: Option<&[GeometryHandleId]>,
+    kind: SubShapeKind,
+    label: &str,
+) -> Result<Vec<u32>, GeometryError> {
+    let parent_subshapes = self.sub_shapes(parent, kind).map_err(fail)?;
+}
+"#,
+        ),
+    );
+    let callers = format!(
+        "{}{}",
+        snippet(KERNEL_FACADES),
+        r#"pub fn draft_faces(&mut self, target: GeometryHandleId) -> R {
+    let face_indices = self.store.indices_of(target, Some(faces), FACE, "draft_faces")?;
+}
+"#
+    );
+    let kernel = homed_scan(&ROW_V, "src/lib.rs", &callers);
+    assert!(mapper.live.is_empty(), "{mapper:?}");
+    assert!(kernel.live.is_empty(), "{kernel:?}");
+    let seen: Vec<(String, String)> = mapper
+        .homes_seen
+        .into_iter()
+        .chain(kernel.homes_seen)
+        .collect();
+    assert_eq!(unseen_homes(&ROW_V, &seen), Vec::<String>::new());
+}
+
+// ── self-tests: row (vii) ───────────────────────────────────────────────────
+
+fn row_vii_live_lines(src: &str) -> Vec<usize> {
+    row_vii_scan("src/lib.rs", src)
+        .live
+        .iter()
+        .map(|f| f.line)
+        .collect()
+}
+
+#[test]
+fn row_vii_flags_each_erased_handle_error_on_one_line() {
+    let src = snippet(
+        r#"
+fn q(&self, id: GeometryHandleId) -> Result<f64, QueryError> {
+    let shape = self.store.get(id).map_err(|_| QueryError::InvalidHandle(id))?;
+}
+fn e(&self, id: GeometryHandleId) -> Result<(), ExportError> {
+    let shape = self.store.get(id).map_err(move |_| ExportError::InvalidHandle(id))?;
+}
+fn t(&self, id: GeometryHandleId) -> Result<Mesh, TessError> {
+    let shape = self.store.get(id).map_err(|_| TessError::InvalidHandle(id))?;
+}
+"#,
+    );
+    assert_eq!(row_vii_live_lines(src), vec![2, 5, 8]);
+}
+
+#[test]
+fn row_vii_flags_the_brace_bodied_form_across_lines() {
+    let src = snippet(
+        r#"
+fn export(&self, h: GeometryHandleId) -> Result<(), ExportError> {
+    let shape = self
+        .store
+        .get(h)
+        .map_err(|_| {
+            ExportError::InvalidHandle(h)
+        })?;
+}
+"#,
+    );
+    assert_eq!(row_vii_live_lines(src), vec![5]);
+}
+
+#[test]
+fn row_vii_flags_a_qualified_error_path() {
+    let src = snippet(
+        r#"
+fn t(&self, h: GeometryHandleId) -> Result<Mesh, reify_ir::TessError> {
+    let shape = self.store.get(h).map_err(|_| reify_ir::TessError::InvalidHandle(h))?;
+}
+"#,
+    );
+    assert_eq!(row_vii_live_lines(src), vec![2]);
+}
+
+#[test]
+fn row_vii_flags_a_discard_under_an_underscore_name_or_a_type() {
+    let src = snippet(
+        r#"
+fn q(&self, id: GeometryHandleId) -> Result<f64, QueryError> {
+    let shape = self.store.get(id).map_err(|_e| QueryError::InvalidHandle(id))?;
+}
+fn e(&self, id: GeometryHandleId) -> Result<(), ExportError> {
+    let shape = self.store.get(id).map_err(move | _err | ExportError::InvalidHandle(id))?;
+}
+fn t(&self, id: GeometryHandleId) -> Result<Mesh, TessError> {
+    let shape = self.store.get(id).map_err(|_: GeometryError| TessError::InvalidHandle(id))?;
+}
+"#,
+    );
+    assert_eq!(row_vii_live_lines(src), vec![2, 5, 8]);
+}
+
+#[test]
+fn row_vii_clears_once_rewritten_to_the_question_mark() {
+    let src = snippet(
+        r#"
+fn q(&self, id: GeometryHandleId) -> Result<f64, QueryError> {
+    let shape = self.store.get(id)?;
+}
+"#,
+    );
+    assert_eq!(row_vii_live_lines(src), Vec::<usize>::new());
+}
+
+#[test]
+fn row_vii_does_not_flag_a_kept_cause_another_variant_or_an_overflow_mapping() {
+    let src = snippet(
+        r#"
+fn q(&self, shape: &OcctShape, face_index: &i64) -> Result<f64, QueryError> {
+    let a = ffi::query_volume(shape).map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+    let c = ffi::query_length(shape).map_err(|e_| QueryError::InvalidHandle(e_.handle()))?;
+    let b = ffi::query_area(shape).map_err(|_| QueryError::QueryFailed(area()))?;
+    let idx: u32 = (*face_index).try_into().map_err(|_| {
+        GeometryError::OperationFailed(format!("face index {face_index} overflows u32"))
+    })?;
+}
+"#,
+    );
+    let scan = row_vii_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(scan.heads, 2, "both `|_|` heads are examined");
+}
+
+#[test]
+fn row_vii_ignores_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+/// Never `.map_err(|_| QueryError::InvalidHandle(id))`.
+fn q() {
+    // .map_err(|_| QueryError::InvalidHandle(id)) was the old erasure
+    let _hint = ".map_err(|_| TessError::InvalidHandle(id))";
+}
+#[cfg(all(test, has_occt))]
+mod tests {
+    fn t(k: &OcctKernel, id: GeometryHandleId) -> Result<(), QueryError> {
+        k.store.get(id).map_err(|_| QueryError::InvalidHandle(id))?;
+        Ok(())
+    }
+}
+"#,
+    );
+    let scan = row_vii_scan("src/lib.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(scan.heads, 0, "no production `map_err(|_|` head remains");
+}
+
+// ── self-tests: rows (viii)–(x) ─────────────────────────────────────────────
+
+#[test]
+fn row_viii_counts_only_ffi_calls_outside_history_rs() {
+    let inlined = snippet(
+        r#"
+pub(crate) fn execute(store: &mut ShapeStore, op: &GeometryOp) -> R {
+    let history = ffi::ffi::make_prism_with_history(profile, 0.0, 0.0, distance)
+        .map_err(op_failed)?;
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_VIII, "src/execute.rs", inlined),
+        vec![2]
+    );
+
+    let facade = snippet(
+        r#"
+pub fn boolean_fuse_with_history(&mut self, l: GeometryHandleId, r: GeometryHandleId) -> R {
+    history::boolean_fuse_with_history(&mut self.store, l, r)
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_VIII, "src/lib.rs", facade);
+    assert!(scan.live.is_empty(), "{scan:?}");
+
+    let homed = snippet(
+        r#"
+pub(crate) fn extrude_with_history(store: &mut ShapeStore, profile_id: GeometryHandleId) -> R {
+    let history = ffi::ffi::make_prism_with_history(profile_shape, 0.0, 0.0, distance)
+        .map_err(op_failed)?;
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_VIII, "src/history.rs", homed);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert!(
+        scan.homes_seen
+            .contains(&("history.rs".to_owned(), "extrude_with_history".to_owned())),
+        "{scan:?}"
+    );
+}
+
+#[test]
+fn row_ix_flags_a_query_ffi_call_outside_query_rs_and_clears_at_home() {
+    let inlined = snippet(
+        r#"
+pub fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+    let vol = ffi::ffi::query_volume(shape).map_err(q)?;
+}
+"#,
+    );
+    assert_eq!(homed_live_lines(&ROW_IX, "src/lib.rs", inlined), vec![2]);
+
+    let homed = snippet(
+        r#"
+pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, QueryError> {
+    let vol = ffi::ffi::query_volume(shape).map_err(q)?;
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_IX, "src/query.rs", homed);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert!(
+        scan.homes_seen
+            .contains(&("query.rs".to_owned(), "query".to_owned())),
+        "{scan:?}"
+    );
+}
+
+#[test]
+fn row_x_flags_a_primitive_builder_outside_execute_and_clears_at_home() {
+    let inlined = snippet(
+        r#"
+pub fn store_box(&mut self, x: f64, y: f64, z: f64) -> R {
+    let built = ffi::ffi::make_box(x, y, z).map_err(op_failed)?;
+}
+"#,
+    );
+    assert_eq!(homed_live_lines(&ROW_X, "src/lib.rs", inlined), vec![2]);
+
+    let homed = snippet(
+        r#"
+pub(crate) fn execute(store: &mut ShapeStore, op: &GeometryOp) -> R {
+    let built = ffi::ffi::make_box(x, y, z).map_err(op_failed)?;
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_X, "src/execute.rs", homed);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(unseen_homes(&ROW_X, &scan.homes_seen), Vec::<String>::new());
+}
+
+// ── self-tests: row (xi) ────────────────────────────────────────────────────
+
+#[test]
+fn row_xi_flags_a_spawn_loop_reply_arm() {
+    let src = snippet(
+        r#"
+pub fn spawn() -> Self {
+    let thread = std::thread::spawn(move || {
+        while let Some(request) = rx.blocking_recv() {
+            match request {
+                OcctRequest::Query { query, reply } => { let _ = reply.send(kernel.query(&query)); }
+            }
+        }
+    });
+}
+"#,
+    );
+    assert_eq!(homed_live_lines(&ROW_XI, "src/handle.rs", src), vec![5]);
+}
+
+#[test]
+fn row_xi_flags_a_per_method_blocking_send() {
+    let src = snippet(
+        r#"
+pub fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+    let (reply, answer) = oneshot::channel();
+    let req = OcctRequest::Tessellate { handle, tolerance, reply };
+    self.tx.blocking_send(req).map_err(|_| died())?;
+    answer.blocking_recv().map_err(|_| died())?
+}
+"#,
+    );
+    assert_eq!(homed_live_lines(&ROW_XI, "src/handle.rs", src), vec![4]);
+}
+
+#[test]
+fn row_xi_clears_the_three_transport_homes() {
+    let src = snippet(
+        r#"
+fn job<R: Send + 'static>(
+    f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
+) -> (Job, oneshot::Receiver<R>) {
+    let (reply, answer) = oneshot::channel();
+    let job: Job = Box::new(move |kernel| {
+        let _ = reply.send(f(kernel));
+    });
+    (job, answer)
+}
+
+impl OcctKernelHandle {
+    pub(crate) fn call<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
+    ) -> Result<R, ChannelDied> {
+        let (job, answer) = job(f);
+        self.tx.blocking_send(job).map_err(|_| ChannelDied)?;
+        answer.blocking_recv().map_err(|_| ChannelDied)
+    }
+
+    pub(crate) async fn call_async<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut OcctKernel) -> R + Send + 'static,
+    ) -> Result<R, ChannelDied> {
+        let (job, answer) = job(f);
+        self.tx.send(job).await.map_err(|_| ChannelDied)?;
+        answer.await.map_err(|_| ChannelDied)
+    }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XI, "src/handle.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert_eq!(
+        unseen_homes(&ROW_XI, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_xi_ignores_bounds_types_declarations_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+struct Actor {
+    tx: mpsc::Sender<Job>,
+    reply: oneshot::Sender<R>,
+}
+
+impl Mailbox {
+    fn send(&self) {}
+}
+
+fn spawn<R: Send + 'static>(f: impl FnOnce() -> R + Send) {
+    // reply.send(f());
+    let label = "tx.blocking_send(job)";
+}
+
+#[cfg(test)]
+mod tests {
+    fn probe() {
+        tx.try_send(1);
+        reply.send(2);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        homed_live_lines(&ROW_XI, "src/handle.rs", src),
+        Vec::<usize>::new()
+    );
+}
+
+// ── self-tests: row (xii) ───────────────────────────────────────────────────
+
+#[test]
+fn row_xii_counts_only_production_op_history_declarations_in_ffi_rs() {
+    let src = snippet(
+        r#"
+/// `fn loft_op_history_records` is documented here.
+fn boolean_op_history_take_result_shape(history: Pin<&mut BooleanOpHistory>);
+fn
+        boolean_op_history_records(history: &BooleanOpHistory) -> FfiBooleanOpHistoryRecords;
+fn decode(h: &BooleanOpHistory) {
+    let records = ffi::boolean_op_history_records(h);
+    let label = "fn sweep_op_history_records";
+}
+fn op_history_x() {}
+fn boolean_op_history() {}
+#[cfg(test)]
+mod tests {
+    fn sweep_op_history_records() {}
+}
+"#,
+    );
+    let lines: Vec<usize> = row_xii_scan("src/ffi.rs", src)
+        .iter()
+        .map(|f| f.line)
+        .collect();
+    assert_eq!(lines, vec![2, 4]);
+    assert!(row_xii_scan("src/history_decode.rs", src).is_empty());
+}
+
+// ── self-tests: row (xiii) ──────────────────────────────────────────────────
+
+#[test]
+fn row_xiii_flags_builds_and_patterns_outside_chan_died_and_clears_at_home() {
+    let src = snippet(
+        r#"
+fn call(&self) -> Result<R, ChannelDied> {
+    answer.blocking_recv().map_err(|_| ChannelDied { op: "query", state: ActorState::Shutdown })
+}
+fn describe(died: ChannelDied) -> &'static str {
+    let ChannelDied { op, .. } = died;
+}
+fn chan_died(&self, op: &'static str) -> ChannelDied { ChannelDied { op, state: self.state.read() } }
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![2, 5]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn row_xiii_ignores_declarations_impl_headers_return_types_comments_strings_and_test_code() {
+    let src = snippet(
+        r#"
+pub struct ChannelDied {
+    op: &'static str,
+}
+impl std::fmt::Display for ChannelDied {
+    fn fmt(&self) {}
+}
+impl ChannelDied {
+    fn chan_died(&self) -> ChannelDied {
+        self.died.clone()
+    }
+}
+fn call(&self) -> Result<R, ChannelDied> {
+    // ChannelDied { op: "call" }
+    let label = "ChannelDied { op }";
+}
+#[cfg(test)]
+mod tests {
+    fn probe() {
+        let died = ChannelDied { op: "probe", state: ActorState::Running };
+    }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    assert!(scan.live.is_empty(), "{scan:?}");
+    assert!(scan.homes_seen.is_empty(), "{scan:?}");
+}
+
+#[test]
+fn row_xiii_flags_self_builds_and_patterns_only_inside_an_impl_of_channel_died() {
+    let src = snippet(
+        r#"
+impl ChannelDied {
+    fn shutdown(op: &'static str) -> Self {
+        Self { op, state: ActorState::Shutdown }
+    }
+    fn chan_died(&self, op: &'static str) -> Self { Self { op, state: self.state.read() } }
+}
+impl<T> Clone for crate::handle::ChannelDied where T: for<'a> Fn(&'a u8) {
+    fn clone(&self) -> Self { let Self { op, state } = self; }
+}
+impl From<ChannelDied> for GeometryError {
+    fn from(died: ChannelDied) -> Self {
+        Self { message: died.to_string() }
+    }
+}
+impl<F: Fn() -> ChannelDied> Wrapper<F> {
+    fn wrap(f: F) -> Self { Self { f } }
+}
+"#,
+    );
+    let scan = homed_scan(&ROW_XIII, "src/handle.rs", src);
+    let live: Vec<usize> = scan.live.iter().map(|f| f.line).collect();
+    assert_eq!(live, vec![3, 8]);
+    assert_eq!(
+        unseen_homes(&ROW_XIII, &scan.homes_seen),
+        Vec::<String>::new()
+    );
 }

@@ -4,11 +4,11 @@
 //! Task #5284 (leaf CMP-2, batch 2 of 6).
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline ratchet):
-//! see `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! see `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1 — kept there, not restated here.
 //!
 //! Test ids change with the layout (no `#[test]` fn added or removed, invariant I3) — see
-//! `tests/infra/test_harness_kloc_cap.sh` C1.
+//! `docs/contributor/harness-layout-contract.md` C1.
 //!
 //! Crate-local: this unit deliberately does NOT include the shared `tests/common/` helper.
 //! Its one former consumer, `structural_physical_tests`, now calls
@@ -34,6 +34,10 @@ mod geometry_profile_precondition_tests;
 mod geometry_query_inline_arg_tests;
 #[path = "harness_geometry_solver/geometry_traits_inference_tests.rs"]
 mod geometry_traits_inference_tests;
+#[path = "harness_geometry_solver/geometry_traits_sibling_chase_tests.rs"]
+mod geometry_traits_sibling_chase_tests;
+#[path = "harness_geometry_solver/geometry_traits_sweep_inference_tests.rs"]
+mod geometry_traits_sweep_inference_tests;
 #[path = "harness_geometry_solver/geometry_traits_tests.rs"]
 mod geometry_traits_tests;
 #[path = "harness_geometry_solver/geometry_traits_user_asserted_tests.rs"]

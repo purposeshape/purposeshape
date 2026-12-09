@@ -1,8 +1,8 @@
 //! Negative signal (c): a contract-violating producer fails
-//! produce→validate (kernel-seam ε, INV-GEO-2).
+//! produce→check_mesh_contract (kernel-seam ε, INV-GEO-2).
 //!
 //! A deliberately winding-corrupted real OCCT box is rejected by
-//! `Mesh::validate`. Post-#4336, honest real OCCT tessellation is correctly
+//! `Mesh::check_mesh_contract`. Post-#4336, honest real OCCT tessellation is correctly
 //! wound (proven by the control assertion below, and by
 //! `tessellation_winding_integration.rs`), so this exercises the
 //! validator's rejection path via deliberate corruption of a real-kernel-
@@ -16,17 +16,17 @@ mod common;
 use reify_ir::geometry::{MeshInvariant, MeshWitness};
 
 #[test]
-fn corrupted_winding_is_rejected_by_validate() {
+fn corrupted_winding_is_rejected_by_check_mesh_contract() {
     let mesh = common::occt_box();
 
     // Control: the honest real OCCT box is valid.
-    mesh.validate(0.0)
+    mesh.check_mesh_contract(0.0)
         .expect("real OCCT-tessellated box must satisfy the mesh contract");
 
     let corrupted = common::corrupt_winding(&mesh);
     let violation = corrupted
-        .validate(0.0)
-        .expect_err("winding-corrupted box must be rejected by validate(0.0)");
+        .check_mesh_contract(0.0)
+        .expect_err("winding-corrupted box must be rejected by check_mesh_contract(0.0)");
 
     assert_eq!(
         violation.invariant,

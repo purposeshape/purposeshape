@@ -1,18 +1,16 @@
 //! Binding-free collection of every use site of a DECLARATION name within one
 //! parsed document — `sub _ = Name` construction sites, `constraint Name(…)`
-//! instantiations and every type position; `collect_decl_name_spans` is the one
-//! place that category list is written down.
+//! instantiations, `purpose Name(…)` applications and every type position;
+//! `collect_decl_name_spans` is the one place that category list is written down.
 
 use reify_ast::{
-    ConstraintInstDecl, Declaration, DefaultDecl, Expr, ExprKind, FieldSource, FnDef,
-    ForallConstraintBody, ImportKind, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule,
-    TraitBoundRef, TypeExpr, TypeExprKind, TypeParamDecl, VariantPayload,
+    Declaration, DefaultDecl, Expr, ExprKind, FieldSource, FnDef, ForallConstraintBody,
+    ImportBinding, ImportKind, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule, TraitBoundRef,
+    TypeExpr, TypeExprKind, TypeParamDecl, VariantPayload,
 };
 use reify_core::SourceSpan;
 
 use crate::decl_oracle::name_token_span;
-
-use super::walk::{for_each_child_scope, for_each_direct_subexpr, for_each_member_direct_expr};
 
 /// Collect every declaration-name reference to `name` within a SINGLE parsed
 /// document: the home declaration's name token (when `name` is declared in this
@@ -330,8 +328,7 @@ fn collect_trait_bound_uses(
 }
 
 /// Push the name-token span of each use site of `name` among `members`,
-/// recursing into nested member-list scopes (guarded branches, port bodies, sub
-/// specialization bodies / keyed overrides, match-arm members) exactly as
+/// recursing into every child scope `MemberDecl::child_scopes` yields, exactly as
 /// `collect_uses` does — depth-bounded by [`MAX_MEMBER_NESTING_DEPTH`] — so a
 /// use nested inside a `where`/port/sub block is not missed.
 ///
@@ -347,11 +344,12 @@ fn collect_trait_bound_uses(
 ///   sub's type arguments, an associated type's default, a `port`'s trait, an
 ///   associated function's whole signature and body);
 /// - a lambda parameter's type annotation anywhere in the member's own
-///   expressions, reached via [`for_each_member_direct_expr`].
+///   expressions, reached via `MemberDecl::for_each_direct_expr`.
 ///
-/// `MemberDecl::Fn` is walked here even though `for_each_member_direct_expr`
-/// yields nothing for it — see that function's doc comment for why the value
-/// walk stops at a fn body and the type walk does not.
+/// `MemberDecl::Fn` is walked here through its own arm even though
+/// `MemberDecl::for_each_direct_expr` yields nothing for it: the value walk stops
+/// at a fn body because the fn's params scope values, while a signature's TYPES
+/// are not scoped by them.
 fn collect_decl_name_uses_in_members(
     members: &[MemberDecl],
     source: &str,
@@ -402,19 +400,23 @@ fn collect_decl_name_uses_in_members(
             // `String`, so the instantiation name never appears as an
             // `ExprKind::Ident` and is invisible to every ident walk.
             MemberDecl::ConstraintInst(c) => {
-                collect_constraint_inst_uses(c, source, name, out);
+                collect_applied_name_use(&c.name, c.span, source, name, out);
             }
             // `forall v in coll: constraint Foo(…)` carries the SAME
             // `ConstraintInstDecl` one level in, so it is the same use site and
             // shares the same arm rather than being a second, driftable copy.
             MemberDecl::ForallConstraint(f) => {
                 if let ForallConstraintBody::Instantiation(c) = &f.body {
-                    collect_constraint_inst_uses(c, source, name, out);
+                    collect_applied_name_use(&c.name, c.span, source, name, out);
                 }
+            }
+            // `purpose robust(self)` applies the purpose `robust`.
+            MemberDecl::PurposeApplication(p) => {
+                collect_applied_name_use(&p.name, p.span, source, name, out);
             }
             // Expression-only members: any type reference they carry is a
             // lambda parameter annotation, collected below through
-            // `for_each_member_direct_expr` rather than arm by arm.
+            // `MemberDecl::for_each_direct_expr` rather than arm by arm.
             MemberDecl::Constraint(_)
             | MemberDecl::Minimize(_)
             | MemberDecl::Maximize(_)
@@ -427,35 +429,36 @@ fn collect_decl_name_uses_in_members(
             | MemberDecl::Relate(_)
             | MemberDecl::Sketch(_) => {}
         }
-        for_each_member_direct_expr(member, &mut |expr| {
+        member.for_each_direct_expr(&mut |expr| {
             collect_type_name_uses_in_expr(expr, source, name, out);
         });
-        for_each_child_scope(member, |child| {
+        for child in member.child_scopes() {
             collect_decl_name_uses_in_members(child, source, name, depth + 1, out);
-        });
+        }
     }
 }
 
-/// Push the name-token span of a `constraint Name(…)` instantiation when it
-/// instantiates `name`.
+/// Push the name-token span of a `constraint Name(…)` instantiation or a
+/// `purpose Name(…)` application when `applied` is `name`.
 ///
-/// `ConstraintInstDecl.name` is a plain `String` with no span of its own, so the
-/// token is narrowed out of the instantiation's span — the first whole-word
-/// `name` inside `constraint Name(args…)`, which is the instantiation token.
-/// Exactly the treatment `SubDecl.structure_name` gets, for exactly the same
-/// reason.
+/// Both members carry the applied name as a plain `String` with no span of its
+/// own, so the token is narrowed out of the member's `span` — the first
+/// whole-word `name` inside `constraint Name(args…)` / `purpose Name(args…)`,
+/// which is the name token. Exactly the treatment `SubDecl.structure_name`
+/// gets, for exactly the same reason.
 ///
-/// Shared by the `MemberDecl::ConstraintInst` arm and the
-/// `ForallConstraintBody::Instantiation` arm, which carry the same struct at two
-/// nesting levels.
-fn collect_constraint_inst_uses(
-    c: &ConstraintInstDecl,
+/// Shared by the `MemberDecl::ConstraintInst` arm, the
+/// `ForallConstraintBody::Instantiation` arm (the same struct one level in) and
+/// the `MemberDecl::PurposeApplication` arm.
+fn collect_applied_name_use(
+    applied: &str,
+    span: SourceSpan,
     source: &str,
     name: &str,
     out: &mut Vec<SourceSpan>,
 ) {
-    if c.name == name {
-        out.push(name_token_span(source, c.span, name));
+    if applied == name {
+        out.push(name_token_span(source, span, name));
     }
 }
 
@@ -479,7 +482,7 @@ fn collect_type_name_uses_in_expr(
             }
         }
     }
-    for_each_direct_subexpr(expr, &mut |child| {
+    expr.for_each_child(&mut |child| {
         collect_type_name_uses_in_expr(child, source, name, out);
     });
 }
@@ -576,13 +579,15 @@ fn references_decl_name(written: &str, name: &str) -> bool {
 /// Whether import `kind` brings an entity named `name` into local scope under
 /// that SAME name — the non-aliased forms (`import m.Name`, `import m.{Name,…}`).
 /// Aliased imports (`import m.Name as Other`) bind a DISTINCT local name and are
-/// handled separately (κ step-6), so they return `false` here.
+/// handled separately (κ step-6), so they return `false` here. That includes
+/// `import m.Name as Name`: renaming `Name` rewrites only its entity token, and
+/// the unchanged alias keeps its uses bound.
 pub(super) fn import_exposes_entity(kind: &ImportKind, name: &str) -> bool {
-    match kind {
-        ImportKind::Entity(n) => n == name,
-        ImportKind::Destructured(names) => names.iter().any(|n| n == name),
-        ImportKind::EntityAliased { .. } | ImportKind::Module | ImportKind::Aliased { .. } => false,
-    }
+    matches!(
+        kind.binding(),
+        ImportBinding::Entities(entities)
+            if entities.iter().any(|b| b.alias.is_none() && b.entity == name)
+    )
 }
 
 #[cfg(test)]

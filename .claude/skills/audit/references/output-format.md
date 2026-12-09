@@ -30,7 +30,7 @@ Use UTC (`Z` suffix). `ls data/audit-runs/` produces chronological order because
   "timestamp": "2026-05-16T07:30:45Z",     // ISO-8601 UTC, full colons (not filename-safe form)
   "scope": { /* see scope examples below */ },
   "cli": {
-    "argv": ["--since", "2026-05-02", "--tasks-file", "…"],  // exact argv passed to reify-audit
+    "argv": ["--runs-db", "…", "--project-root", "…"],  // exact argv passed to reify-audit
     "exit_code": 0                           // 0, 1-254, or 125
   },
   "findings": [
@@ -38,9 +38,11 @@ Use UTC (`Z` suffix). `ls data/audit-runs/` produces chronological order because
       "finding_id": "f-<timestamp>-<n>",     // e.g. "f-20260516T073045Z-0" (0-indexed within run)
       "severity": "High",                    // "High" | "Medium" | "Low"
       "pattern": "P5PhantomDone",            // from Finding.pattern (CLI value)
-      "task_id": "3242",                     // from Finding.task_id
+      "kind": "phantom-done",                // from Finding.kind
+      "subject": {"task": "3242"},           // from Finding.subject
+      "subject_key": "3242",                 // from Finding.subject_key
       "summary": "task marked done but …",   // from Finding.summary
-      "evidence_refs": [{/* EvidenceRef */}],  // from Finding.evidence (list of EvidenceRef tagged-enum objects; see EvidenceRef enum in crates/reify-audit/src/lib.rs)
+      "evidence_refs": [{/* EvidenceRef */}],  // from Finding.evidence (list of EvidenceRef tagged-enum objects; see EvidenceRef enum in crates/reify-audit/src/model.rs)
 
       // Action taken by the skill for this finding:
       "action_taken": "escalated",           // "escalated" | "filed" | "deduped" | "logged"
@@ -62,12 +64,9 @@ Use UTC (`Z` suffix). `ls data/audit-runs/` produces chronological order because
 
 The `scope` field carries exactly the flags used for the invocation. When flags compose, include all relevant keys:
 
-**Default / `--since` modes (`"window"` key):**
+**Default mode (`"corpus"` key):**
 ```json
-{ "window": "14d" }
-```
-```json
-{ "window": "2026-05-02..now" }
+{ "corpus": "all" }
 ```
 
 **`--task` mode (`"task"` key):**
@@ -89,9 +88,6 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
 { "patterns": ["PUNTESTED"] }
 ```
 ```json
-{ "patterns": ["PLAYER"] }
-```
-```json
 { "patterns": ["PDSSENTINEL"] }
 ```
 ```json
@@ -104,24 +100,14 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
 { "patterns": ["PDCHECK"] }
 ```
 
-> **Advisory P-\* patterns:** PDEAD, PUNTESTED, and PLAYER findings always carry `action_taken: "logged"` (Severity Low) — they are never escalated or auto-filed. See `references/severity-routing.md` for routing details.
+> **Advisory P-\* patterns:** PDEAD and PUNTESTED findings always carry `action_taken: "logged"` (Severity Low) — they are never escalated or auto-filed. See `references/severity-routing.md` for routing details.
 
 **Composed — `--task` + `--pattern`:**
 ```json
 { "task": "3242", "patterns": ["P5"] }
 ```
 
-**Composed — `--since` + `--pattern`:**
-```json
-{ "window": "2026-04-01..now", "patterns": ["P1"] }
-```
-
-When `--task` and `--since` are both given, include both keys:
-```json
-{ "task": "3242", "window": "2026-05-02..now" }
-```
-
-**Source:** `Finding` struct and `EvidenceRef` enum in `crates/reify-audit/src/lib.rs`.
+**Source:** `Finding` struct and `EvidenceRef` enum in `crates/reify-audit/src/model.rs`.
 
 ---
 
@@ -130,10 +116,9 @@ When `--task` and `--since` are both given, include both keys:
 ```json
 {
   "timestamp": "2026-05-16T07:30:45Z",
-  "scope": { "window": "14d" },
+  "scope": { "corpus": "all" },
   "cli": {
-    "argv": ["--since", "2026-05-02", "--tasks-file", "/tmp/reify-audit-snapshot-a1b2c3.json",
-             "--runs-db", "data/orchestrator/runs.db", "--project-root", "."],
+    "argv": ["--runs-db", "data/orchestrator/runs.db", "--project-root", "."],
     "exit_code": 1
   },
   "findings": [
@@ -141,7 +126,9 @@ When `--task` and `--since` are both given, include both keys:
       "finding_id": "f-20260516T073045Z-0",
       "severity": "High",
       "pattern": "P5PhantomDone",
-      "task_id": "3242",
+      "kind": "phantom-done",
+      "subject": {"task": "3242"},
+      "subject_key": "3242",
       "summary": "task marked done but metadata files missing",
       "evidence_refs": [{"RunsDb": {"table": "task_runs", "key": "task_id=3242"}}],
       "action_taken": "escalated",
@@ -151,7 +138,9 @@ When `--task` and `--since` are both given, include both keys:
       "finding_id": "f-20260516T073045Z-1",
       "severity": "Medium",
       "pattern": "P2ConsumerStub",
-      "task_id": "3301",
+      "kind": "consumer-stub",
+      "subject": {"task": "3301"},
+      "subject_key": "3301",
       "summary": "stub AuditReporter introduced but no consumer wired",
       "evidence_refs": [{"File": {"path": "src/audit/reporter.rs"}}],
       "action_taken": "filed",
@@ -161,7 +150,9 @@ When `--task` and `--since` are both given, include both keys:
       "finding_id": "f-20260516T073045Z-2",
       "severity": "Medium",
       "pattern": "P1ProducerOrphan",
-      "task_id": "3288",
+      "kind": "producer-orphan",
+      "subject": {"task": "3288"},
+      "subject_key": "3288",
       "summary": "SchedulePolicy exported but no downstream consumer",
       "evidence_refs": [{"File": {"path": "crates/reify-planner/src/schedule.rs"}}],
       "action_taken": "deduped",
@@ -171,7 +162,9 @@ When `--task` and `--since` are both given, include both keys:
       "finding_id": "f-20260516T073045Z-3",
       "severity": "Low",
       "pattern": "P1ProducerOrphan",
-      "task_id": "3210",
+      "kind": "producer-orphan",
+      "subject": {"task": "3210"},
+      "subject_key": "3210",
       "summary": "Cargo.lock-only change, no symbol orphan",
       "evidence_refs": [{"File": {"path": "Cargo.lock"}}],
       "action_taken": "logged"
@@ -224,23 +217,23 @@ Emitted to the user when `--format markdown` is given. Not written to disk (the 
 
 ## High
 
-| task_id | pattern | summary | action_taken |
-|---------|---------|---------|--------------|
-| 3242 | P5PhantomDone | task marked done but metadata files missing | escalated |
+| subject | pattern | kind | summary | action_taken |
+|---------|---------|------|---------|--------------|
+| 3242 | P5PhantomDone | phantom-done | task marked done but metadata files missing | escalated |
 
 ## Medium
 
-| task_id | pattern | summary | action_taken |
-|---------|---------|---------|--------------|
-| 3301 | P2ConsumerStub | stub AuditReporter introduced but no consumer wired | filed (→ task 3902) |
-| 3288 | P1ProducerOrphan | SchedulePolicy exported but no downstream consumer | deduped (prior: f-20260510T120000Z-1) |
+| subject | pattern | kind | summary | action_taken |
+|---------|---------|------|---------|--------------|
+| 3301 | P2ConsumerStub | consumer-stub | stub AuditReporter introduced but no consumer wired | filed (→ task 3902) |
+| 3288 | P1ProducerOrphan | producer-orphan | SchedulePolicy exported but no downstream consumer | deduped (prior: f-20260510T120000Z-1) |
 ```
 
 **Rules:**
 - Open with `# /audit run <timestamp>` (use the filesystem-safe form with dashes, matching the artifact filename).
 - Summary line: `N findings (X high, Y medium, Z low)`. Count findings from all three severities; omit zero-count severities from the summary if desired (e.g. "1 high, 2 medium" rather than "1 high, 2 medium, 0 low").
 - One `## <Severity>` section per severity with findings; **omit empty sections entirely**.
-- Within each section, a markdown table with columns: `task_id | pattern | summary | action_taken`.
+- Within each section, a markdown table with columns: `subject | pattern | kind | summary | action_taken`. The `subject` cell is the finding's `subject_key`, or `run` for a run-level finding (whose `subject_key` is empty).
 - In `action_taken`, expand with context where useful: `filed (→ task <id>)` for filed findings, `deduped (prior: <finding_id>)` for deduped findings.
 
 ### Slice-2 (deferred)

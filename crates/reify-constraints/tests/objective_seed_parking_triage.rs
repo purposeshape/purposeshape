@@ -46,14 +46,15 @@
 //! | P8b | `max x` s.t. `x >= 8mm` | none | **10000.000000 mm** = 10 m (bits `0x4024000000000000`) | `default_bounds_for(Length)` upper corner | yes |
 //! | P8c | `min x` s.t. `x <= 40mm` | none | **0.001000 mm** = 1e-6 m (bits `0x3eb0c6f7a0b5ed8d`) | `default_bounds_for(Length)` lower corner | yes |
 //!
-//! P6 is the single deliberate NON-production row (it sets an `AutoParam.bounds` wall);
-//! every other row uses `bounds: None`.
+//! P6 set an `AutoParam.bounds` wall, a configuration no `.ri` model can reach; its
+//! probe was removed with that field (#9267). Every remaining row uses the production
+//! shape.
 //!
 //! Every probe returned `SolveResult::Solved { unique: false }` — never `Infeasible`
 //! or `NoProgress`. The `unique: false` is **expected and not a divergence**: the
 //! `unique: true` constructed by the `initially_feasible` drift fallback in
-//! `solve_core_with_sd_tolerance` (`solver.rs:2029`) is documented as a *placeholder* by
-//! that function's own doc comment (`:1691-1693`), and `finalise_uniqueness`
+//! `solve_core` (`solver/core.rs`) is documented as a *placeholder* by
+//! that function's own doc comment, and `finalise_uniqueness`
 //! (`:2694-2730`) overwrites it — its all-`free` arm skips the uniqueness re-solve
 //! entirely and reports `unique: false` (`:2723-2728`).
 //!
@@ -68,7 +69,8 @@
 //!
 //! # Mechanism — VERDICT: candidate (a), the silent seed-fallback, CONFIRMED
 //!
-//! Five links, all in `crates/reify-constraints/src/solver.rs`:
+//! Five links, all in `crates/reify-constraints/src/solver.rs` at the HEAD above (since
+//! split into `solver/derive.rs`, `solver/cost.rs` and `solver/core.rs`; grep the symbol):
 //!
 //! 1. **SEED.** `extract_initial_point` (`:420-440`, doc `:402-419`) arm 3 — the
 //!    constraint-derived box (task #5618): the midpoint when BOTH sides are derived,
@@ -77,11 +79,10 @@
 //!    `:239`, `SEED_NUDGE_ABS = 1e-6` at `:244`). Arm 1 takes `current_values` when
 //!    present — which is what P4 varies.
 //! 2. **NO CLAMP WALL.** The clamp box handed to the optimiser is gated on
-//!    `floor_applied` — the `let bounds = if floor_applied` gate in
-//!    `solve_core_with_sd_tolerance` (`:1809-1825`): the constraint-derived clamp box is
-//!    used ONLY when the Money robustness floor fired. A `Length` objective is not Money
-//!    (`objective_is_money` `:820`, its gate in `solve_core_with_sd_tolerance`
-//!    `:1755-1760`), so the else-branch takes `effective_bounds` =
+//!    `floor_applied` — the `let bounds = if floor_applied` gate in `solve_core`: the
+//!    constraint-derived clamp box is used ONLY when the Money robustness floor fired. A
+//!    `Length` objective is not Money (`objective_is_money` `:820`, its gate in
+//!    `solve_core`), so the else-branch takes `effective_bounds` =
 //!    `default_bounds_for(Length)` = `(1e-6, 10.0)` (`:1585-1594`). With
 //!    `AutoParam.bounds` always `None` in production — the "Constraint-derived parameter
 //!    bounds (task #5618)" header comment above `default_bounds_for` (`:993-997`) names
@@ -91,18 +92,17 @@
 //!    with `PENALTY_WEIGHT = 1e6` (`:25`). Minimising `x + 1e6·(b − x)²` is stationary at
 //!    `b − 1/(2 × PENALTY_WEIGHT)` = `b − 5e-7`, i.e. 5e-7 OUTSIDE the active bound. The
 //!    `#5618` header comment above `default_bounds_for` (`:1017-1021`) and
-//!    `solve_core_with_sd_tolerance`'s own penalty-undershoot note (`:1776-1781`) state
-//!    this verbatim, and the latter already names the symptom: "a
-//!    feasible-but-badly-suboptimal answer (the seed, returned via the drift fallback)".
+//!    `solve_core`'s own penalty-undershoot note state this verbatim, and the latter
+//!    already names the symptom: "a feasible-but-badly-suboptimal answer (the seed,
+//!    returned via the drift fallback)".
 //! 4. **FEASIBILITY REJECT.** The final check measures the LINEAR residual against
 //!    `FEASIBILITY_THRESHOLD` = 1e-12 (the const at `:20`; the
-//!    `final_max_residual > FEASIBILITY_THRESHOLD` check in
-//!    `solve_core_with_sd_tolerance` at `:1997`). `5e-7 >> 1e-12`, so the converged
-//!    optimum is rejected.
+//!    `final_max_residual > FEASIBILITY_THRESHOLD` check in `solve_core`).
+//!    `5e-7 >> 1e-12`, so the converged optimum is rejected.
 //! 5. **SILENT SEED-FALLBACK.** Because the seed *is* feasible, the `initially_feasible`
-//!    drift fallback in `solve_core_with_sd_tolerance` (`:1997-2031`) replaces the
-//!    rejected optimum with the untouched initial point and returns it as `Solved`. The
-//!    objective is ignored, and the only trace is a `tracing::debug!` — no diagnostic.
+//!    drift fallback in `solve_core` replaces the rejected optimum with the untouched
+//!    initial point and returns it as `Solved`. The objective is ignored, and the only
+//!    trace is a `tracing::debug!` — no diagnostic.
 //!
 //! What each probe rules out:
 //!
@@ -113,13 +113,11 @@
 //!   sd-tolerance, not the iteration cap. It converges fine; its answer is DISCARDED
 //!   at link 4.
 //! * **P3 corrects the filing's reading of the reported 24mm** (link 1, two-sided arm).
-//! * **P6 explains why the suite is blind.** With a clamp wall inside the constraint
-//!   region the objective moves the answer 20mm (25mm seed → 5mm floor); without one it
-//!   moves it 0mm. Every in-tree progress-asserting fixture sets that wall, and
-//!   production never does. P6 is a deliberate LOCAL RESTATEMENT of
-//!   `optimize_with_feasible_initial_point` (`solver_integration.rs:498`), kept here so
-//!   the contrast reads in one file — it is **not** independent evidence, and adds no new
-//!   solver coverage. See its own doc.
+//! * **P6 explained why the suite was blind.** With a clamp wall inside the constraint
+//!   region the objective moved the answer 20mm (25mm seed → 5mm floor); without one it
+//!   moved it 0mm. Every in-tree progress-asserting fixture set that wall, and
+//!   production never does. The wall was an explicit `AutoParam.bounds` box, so P6 went
+//!   with that field (#9267).
 //! * **P7** (`reify-eval/tests/harness_engine/objective_seed_parking_e2e.rs`) reproduces link 5 at the
 //!   `.ri` driver level and measures the silence: 24.000000 mm returned with **zero**
 //!   diagnostics of any kind.
@@ -133,7 +131,7 @@
 //!   §10 **item 3**, owned by `#6655`/`#6692`, not item 4.
 //! * Candidate (c), the Money robustness floor / centrality blend, needs no probe:
 //!   the floor is Money-gated (`objective_is_money` `:820`, its gate in
-//!   `solve_core_with_sd_tolerance` `:1755-1760`) and
+//!   `solve_core`) and
 //!   `tests/robustness_floor.rs:397` (`non_money_objective_unchanged`) already pins
 //!   that a non-Money objective is untouched, while `build_centrality_objective` is
 //!   synthesised only when `problem.objective.is_none()` (`:1847`) and so cannot fire
@@ -143,7 +141,7 @@
 //!
 //! They characterise CURRENT behaviour and are **expected to go RED when the owning
 //! fix lands** — `#5711` (the `floor_applied` clamp gate, bound by
-//! `solve_core_with_sd_tolerance`'s gate note (`solver.rs:1801-1809`) and
+//! `solve_core`'s gate note (`solver/core.rs`) and
 //! `verify_uniqueness`'s own doc comment (`:2605-2612`) to the `verify_uniqueness`
 //! contract: "Revisit both together;
 //! neither is actionable in isolation") or `#6678` (retire `PENALTY_WEIGHT`, the 5e-7
@@ -194,7 +192,7 @@ const TOL_M: f64 = 1e-9;
 /// the **10 m** `default_bounds_for(Length)` corner an absolute 1e-9 is a 1e-10 *relative*
 /// tolerance — far tighter than anything Nelder-Mead promises. That corner comes back
 /// bit-exact today only because the final `val.clamp(lo, hi)` in
-/// `solve_core_with_sd_tolerance` (`solver.rs:1971-1980`, whose `clamped` vector is what
+/// `solve_core` (`solver/core.rs`, whose `clamped` vector is what
 /// `build_solved_values` returns at `:2139`) snaps the penalty-method
 /// overshoot back onto the box, NOT because NM converged there to 1e-10. If NM ever
 /// terminated marginally INSIDE the bound (say 9.9999996 m), an absolute pin would go RED
@@ -212,20 +210,6 @@ fn probe_problem(
     objective: Option<ObjectiveSense>,
     seed_mm: Option<f64>,
 ) -> ResolutionProblem {
-    // PRODUCTION shape — see module doc. NOT `Some((lo, hi))`: an explicit wall
-    // strictly inside the constraint region is exactly what makes the existing suite
-    // blind to this defect. P6 is the single deliberate exception.
-    probe_problem_shaped(constraints, objective, seed_mm, None)
-}
-
-/// [`probe_problem`] generalised over `AutoParam.bounds`, so P6 can build the
-/// NON-production wall-inside-the-region shape that the existing suite uses.
-fn probe_problem_shaped(
-    constraints: Vec<CompiledExpr>,
-    objective: Option<ObjectiveSense>,
-    seed_mm: Option<f64>,
-    bounds: Option<(f64, f64)>,
-) -> ResolutionProblem {
     let x_id = vcid(ENTITY, MEMBER);
     let mut current_values = ValueMap::new();
     if let Some(seed) = seed_mm {
@@ -236,7 +220,6 @@ fn probe_problem_shaped(
         auto_params: vec![AutoParam {
             id: x_id,
             param_type: Type::length(),
-            bounds,
             free: true,
         }],
         constraints: constraints
@@ -400,7 +383,7 @@ fn p3_maximize_one_sided_upper_bound_parks_at_nudged_seed() {
 ///
 /// Asserted bit-exactly (`to_bits()`), because the drift fallback returns the
 /// **exact** initial point (the `build_solved_values(&problem.auto_params, initial)` in
-/// `solve_core_with_sd_tolerance`'s drift fallback, `solver.rs:2025-2031`; pinned by
+/// `solve_core`'s drift fallback, `solver/core.rs`; pinned by
 /// `solver_integration.rs:1483`).
 ///
 /// MEASURED at HEAD `9c1bed42a7`, all `Solved { unique: false }`: seed 30mm →
@@ -462,7 +445,7 @@ fn p4_answer_tracks_the_seed_bit_exactly() {
 /// budget-exhaustion spelling is actively being minted by whichever of #6654 / #6671 /
 /// #6692 lands first, so pinning the positive variant would invite a doomed RED.
 ///
-/// `SolveMeta` (`solver.rs:89`) and `solve_with_meta` (`solver.rs:2802`) are private, so
+/// `SolveMeta` (`solver/core.rs`) and `solve_with_meta` (`solver.rs:2802`) are private, so
 /// `solve_ranked` is the only public route to this signal.
 ///
 /// MEASURED at HEAD `9c1bed42a7`: `Ranked { candidates: [ { values: {Probe.x: 0.0088},
@@ -512,78 +495,6 @@ fn p5_optimality_status_is_not_iteration_limited() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// P6 — the CONTRAST CONTROL. Why the existing suite is blind to all of the above.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// **P6 — WALL-INSIDE-REGION CONTROL: the objective DOES make progress.**
-///
-/// The same `minimize x` shape, but with an explicit `bounds: Some((0.005, 0.1))` wall
-/// strictly INSIDE a `2mm < x < 50mm` constraint region, seeded at 25mm. This is the
-/// shape of `solver_integration.rs:498` (`optimize_with_feasible_initial_point`), which
-/// passes on `main` today — and whose own doc comment states the mechanism outright:
-/// "Auto param bounds (5mm–100mm) prevent the solver from overshooting the constraint
-/// boundary at 2mm, so the optimizer converges at the bounds floor".
-///
-/// PREDICTION: **≈5mm** — the clamp wall, i.e. real objective-driven progress from the
-/// 25mm seed.
-///
-/// Its role is to isolate the differentiator. The defect appears only when NO clamp
-/// wall lies inside the constraint region — which is the PRODUCTION configuration,
-/// because `AutoParam.bounds` is always `None` (the `#5618` header comment above
-/// `default_bounds_for`, `solver.rs:993-997`). Every in-tree
-/// objective fixture that asserts real progress sets such a wall, so the corpus cannot
-/// see this defect; and the one fixture that puts the wall OUTSIDE the region
-/// (`solver_integration.rs:618`,
-/// `warm_start_falls_back_to_initial_when_optimizer_drifts_infeasible`) encodes the
-/// symptom as INTENDED behaviour. Hence a real defect with fully green coverage.
-///
-/// This probe is the deliberate exception to the module-wide production shape.
-///
-/// # Not independent evidence — a deliberate local restatement
-///
-/// P6 is a near-verbatim reconstruction of `optimize_with_feasible_initial_point`
-/// (`solver_integration.rs:498`): same `2mm < x < 50mm` constraints, the same explicit
-/// 5mm–100mm wall, the same 25mm seed, the same `Minimize` sense, the same ≈5mm outcome.
-/// It therefore adds **no new solver coverage** — a future reader must not count it as a
-/// second, independent observation. It is kept local anyway so the contrast that explains
-/// the suite's blindness reads in one file, immediately beside the probes it contrasts
-/// with. Candidate (c) got the other treatment for the same trade-off, cited by symbol
-/// (`robustness_floor.rs::non_money_objective_unchanged`) with no local restatement,
-/// because nothing there needed to be read side-by-side.
-///
-/// MEASURED at HEAD `9c1bed42a7`: `Solved { unique: false }`, `5.00000000000000010e-3` m
-/// = **5.000000 mm** (bits `0x3f747ae147ae147b`) — the clamp floor, i.e. the objective
-/// drove the answer 20mm from its 25mm seed. Contrast P1–P4/P7, which move 0mm.
-#[test]
-fn p6_wall_inside_constraint_region_makes_real_progress() {
-    let x = value_ref(ENTITY, MEMBER);
-    let problem = probe_problem_shaped(
-        vec![
-            gt(x.clone(), literal(mm(2.0))),
-            lt(x, literal(mm(50.0))),
-        ],
-        Some(ObjectiveSense::Minimize),
-        Some(25.0),
-        // NON-production: the wall (5mm-100mm) sits strictly inside `2mm < x < 50mm`.
-        Some((0.005, 0.1)),
-    );
-    let got = solved_si(&problem);
-
-    // One assertion, not two: pinning `got` to the 5mm floor within TOL_M already
-    // *implies* it is 20mm from the 25mm seed, so a separate "must not park at the seed"
-    // check would be unreachable. The seed contrast lives in the message instead.
-    assert!(
-        (got - 0.005).abs() <= TOL_M,
-        "P6 `minimize x` s.t. `2mm < x < 50mm` with a 5mm-100mm WALL and a 25mm seed: \
-         expected the objective to drive the answer to the 5mm clamp floor — i.e. 20mm \
-         away from its own seed, which IS the contrast against P1-P4/P7 (those move 0mm). \
-         Got {got} m ({} mm). If this parks at the 25mm seed instead, the contrast that \
-         explains the suite's blindness is gone and the whole verdict must be re-derived.",
-        got * 1000.0
-    );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // P8 — SENSE-INVARIANCE. The sharpest single discriminator in the set.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -591,7 +502,7 @@ fn p6_wall_inside_constraint_region_makes_real_progress() {
 /// — "1 micron to 10 meters". This is what `effective_bounds` degrades to in production,
 /// because `AutoParam.bounds` is always `None` (the `#5618` header comment above
 /// `default_bounds_for`, `:993-997`) and the constraint-derived clamp box is gated on
-/// `floor_applied` in `solve_core_with_sd_tolerance` (`:1809-1825`).
+/// `floor_applied` in `solve_core`.
 const DEFAULT_LENGTH_BOUNDS_M: (f64, f64) = (1e-6, 10.0);
 
 /// **P8 — on a two-sided problem, the objective's SENSE has no effect on the answer.**
@@ -638,10 +549,11 @@ const DEFAULT_LENGTH_BOUNDS_M: (f64, f64) = (1e-6, 10.0);
 /// returned exactly when the objective points **toward** a derived bound — that is when
 /// the penalty term is active, so the optimum lands 5e-7 outside the bound
 /// (`PENALTY_WEIGHT` `:25`, `ConstraintCostFunction::cost` `:1539-1548`), is rejected
-/// against `FEASIBILITY_THRESHOLD` (`:20`, checked in `solve_core_with_sd_tolerance` at
-/// `:1997`), and the `initially_feasible` drift fallback fires (`:1997-2031`). When the objective points **away**, the optimum is
-/// feasible, nothing is rejected, no fallback fires, and the optimiser simply runs to the
-/// default-box corner. Both reported numbers (8.8mm, 24mm) are the points-toward case.
+/// against `FEASIBILITY_THRESHOLD` (`:20`, checked in `solve_core`), and the
+/// `initially_feasible` drift fallback fires. When the objective points **away**, the
+/// optimum is feasible, nothing is rejected, no fallback fires, and the optimiser simply
+/// runs to the default-box corner. Both reported numbers (8.8mm, 24mm) are the
+/// points-toward case.
 ///
 /// The 10 m corner independently reproduces
 /// `docs/prds/v0_6/solution-set-completeness.md` §10 **item 3** (owned by `#6655` /

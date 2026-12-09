@@ -315,9 +315,9 @@ pub fn run_local_feature_reports_face_records<F>(
 
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(BOX_SIDE_M),
-            height: Value::Real(BOX_SIDE_M),
-            depth: Value::Real(BOX_SIDE_M),
+            size_x: Value::Real(BOX_SIDE_M),
+            size_y: Value::Real(BOX_SIDE_M),
+            size_z: Value::Real(BOX_SIDE_M),
         })
         .expect("box should build");
 
@@ -443,9 +443,9 @@ pub fn run_local_feature_rejects_non_solid_input<F, T>(
 {
     let box_handle = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(10.0e-3),
-            height: Value::Real(10.0e-3),
-            depth: Value::Real(10.0e-3),
+            size_x: Value::Real(10.0e-3),
+            size_y: Value::Real(10.0e-3),
+            size_z: Value::Real(10.0e-3),
         })
         .expect("box should build");
 
@@ -1190,7 +1190,7 @@ fn xyz_of_panics_on_non_string_value() {
 /// normal ([`tri_winding_normal`]) must have a strictly positive dot product
 /// with (triangle centroid − [`aabb_centre`]).
 ///
-/// This is the check that observes orientation. `Mesh::validate`'s Closed +
+/// This is the check that observes orientation. `Mesh::check_mesh_contract`'s Closed +
 /// ConsistentWinding obligations are a directed-edge invariant that a
 /// consistently INWARD mesh satisfies exactly as well as an outward one.
 ///
@@ -1451,7 +1451,7 @@ fn mesh_orientation_assertions_accept_outward_octahedron() {
     assert_supplied_normals_agree_with_winding(&mesh, "outward octahedron");
 }
 
-/// (f) A CONSISTENTLY inward-wound mesh still passes `Mesh::validate` — which
+/// (f) A CONSISTENTLY inward-wound mesh still passes `Mesh::check_mesh_contract` — which
 /// is why [`assert_outward_wound`] exists — and that assertion rejects it.
 #[test]
 #[should_panic(expected = "points inward")]
@@ -1460,8 +1460,8 @@ fn assert_outward_wound_rejects_consistently_inward_mesh() {
     for tri in mesh.indices.chunks_exact_mut(3) {
         tri.swap(1, 2);
     }
-    mesh.validate(0.0)
-        .expect("a consistently wound closed mesh passes validate whatever its orientation");
+    mesh.check_mesh_contract(0.0)
+        .expect("a consistently wound closed mesh passes the contract whatever its orientation");
     assert_outward_wound(&mesh, "reversed octahedron");
 }
 

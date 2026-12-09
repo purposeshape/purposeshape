@@ -6,9 +6,10 @@
 //! governs nothing. This half covers the case the compiler cannot see: an
 //! objective that IS well-posed — it reaches a real solver variable — but that
 //! the solver then silently discards, because the decomposition built no
-//! component for it to attach to. `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`
-//! is the canonical probe: `param a = auto(free)` + `minimize (a-3)*(a-3)` and
-//! no constraints. Baseline before this rule: `a = undef (awaiting solve)` and
+//! component for it to attach to. The canonical probe is
+//! `tests/prd-gate/fixtures/dic_min_unconstrained.ri` (pg-drift:allow — prose only; nothing compiled reads it):
+//! `param a = auto(free)` + `minimize (a-3)*(a-3)` and no constraints.
+//! Baseline before this rule: `a = undef (awaiting solve)` and
 //! the objective is never mentioned — the declaration evaporates in silence,
 //! which is the INV-SF-3 failure the PRD exists to eradicate.
 //!
@@ -26,8 +27,8 @@
 //! no code of their own, so matching their prose is the only way to pin that the
 //! failure survives.
 //!
-//! The sources are byte-mirrors of the committed PRD fixtures so the tests track
-//! the same user-observable signal the PRD measured.
+//! The sources are comment-stripped mirrors of the committed PRD fixtures so
+//! the tests track the same user-observable signal the PRD measured.
 //!
 //! Written RED in step-9: nothing emits `ObjectiveUnconsumed` until step-10.
 //!
@@ -38,16 +39,15 @@
 //! the emission must move to whichever objective-path site actually executes for
 //! the `dic_min_unconstrained` fixture, and the reason recorded there.
 
-use reify_constraints::SolverRegistry;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// Compile `source` (asserting it is compile-clean) and evaluate it with the
-/// production [`SolverRegistry`] — the same one `reify-cli` wires
-/// (`main.rs`'s `.with_solver(Box::new(SolverRegistry::production()))`) — so the
+/// Compile `source` (asserting it is compile-clean) and evaluate it on a
+/// `SolverPosture::Solve` engine, which wires the production solver registry —
+/// the same one `reify-cli` wires — so the
 /// objective path these tests describe is the one users actually hit. A bare
 /// `DimensionalSolver` is NOT equivalent: it solves the unconstrained fixture
 /// outright and leaves an `==`-pinned auto undef, so both would describe an
@@ -80,8 +80,7 @@ fn eval_with_solver_keeping_engine(source: &str) -> (Engine, reify_eval::EvalRes
          test; got {compile_errors:?}"
     );
 
-    let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None)
-        .with_solver(Box::new(SolverRegistry::production()));
+    let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None);
     let result = engine.eval(&compiled);
     (engine, result)
 }
@@ -212,7 +211,7 @@ fn assert_merged_cluster_spanned(engine: &Engine, expected_members: &[&str]) {
 
 // ── (B7) the target: a well-posed objective the solver drops ────────────────
 
-/// Byte-mirror of `docs/prds/v0_6/fixtures/dic_min_unconstrained.ri`.
+/// Comment-stripped mirror of `tests/prd-gate/fixtures/dic_min_unconstrained.ri`. (pg-drift:allow — comment-stripped mirror; no compiled target reads the file)
 ///
 /// `minimize (a-3)*(a-3)` genuinely reaches the auto `a`, so it passes the
 /// compile half. But with no constraints the decomposition builds zero
@@ -430,16 +429,19 @@ structure DicLetIndirect {
 /// rather than *the whole scope went silent* — the suppression must cost the
 /// user nothing they were previously told. It doubles as the drift guard: a
 /// fixture that stopped failing would emit no failure diagnostic and trip here,
-/// instead of passing vacuously as a negative case.
+/// instead of passing vacuously as a negative case. A `ConstraintRefuted` proof
+/// (task #6655: an interval-refutable fixture such as `w >= 50mm ∧ w <= 10mm`)
+/// is a reported failure too.
 fn assert_solve_failure_still_reported(result: &reify_eval::EvalResult, why: &str) {
     let reported: Vec<&Diagnostic> = result
         .diagnostics
         .iter()
         .filter(|d| {
-            d.code != Some(DiagnosticCode::ObjectiveUnconsumed)
-                && (d.message.contains("could not be satisfied")
-                    || d.message.contains("no progress")
-                    || d.message.contains("No progress"))
+            d.code == Some(DiagnosticCode::ConstraintRefuted)
+                || (d.code != Some(DiagnosticCode::ObjectiveUnconsumed)
+                    && (d.message.contains("could not be satisfied")
+                        || d.message.contains("no progress")
+                        || d.message.contains("No progress")))
         })
         .collect();
     assert!(
@@ -700,10 +702,9 @@ fn merged_cluster_unconstrained_objective_reports_unconsumed() {
 /// loudly if the example itself drifts.
 #[test]
 fn joint_drive_example_stays_quiet_because_its_auto_is_bound() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/whole_model_joint_drive.ri"
-    ))
+    let source = std::fs::read_to_string(
+        reify_test_support::examples_corpus::examples_dir().join("whole_model_joint_drive.ri"),
+    )
     .expect("examples/whole_model_joint_drive.ri must be readable");
 
     let (engine, result) = eval_with_solver_keeping_engine(&source);

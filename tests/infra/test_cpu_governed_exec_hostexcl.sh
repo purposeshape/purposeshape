@@ -14,6 +14,7 @@
 #
 # Test coverage:
 #   D: governed cgroup placement (scope, weight, cpu.max, exit code) host-gated
+#   F: scope lifetime follows the owning service (BindsTo=, C-G5)   host-gated
 #
 # SLICE LIFECYCLE (task 6386). This file creates FIVE per-run systemd user
 # units and owns them through tests/infra/govtest_slice_reaper_lib.sh — the
@@ -38,11 +39,18 @@
 #
 #   WHY reify.slice IS SAFE. Measured on the same host: `reify-test<pid>.slice`
 #   parents to `reify.slice`, NOT to `reify-test.slice` (`reify-test1234` is ONE
-#   dash segment, not `reify-test` + `1234`). `reify.slice` is also the shared
-#   implicit root of the PRODUCTION hierarchy — `reify-governed.slice` and
-#   `reify-governed-agents.slice` nest under it carrying live orchestrator agent
-#   placement — so it is structurally unreachable from every stop path the
-#   library exposes, by anchored grammar rather than by convention.
+#   dash segment, not `reify-test` + `1234`). `reify.slice` is also the
+#   implicit root of the LEGACY role-slice names `reify-governed.slice` and
+#   `reify-governed-agents.slice`, which idle units on a long-lived host may
+#   still carry; the production role slices from
+#   scripts/lib_cgroup.sh::cgroup_role_slice nest under `df-reify.slice`
+#   instead (task 9998). `reify.slice` is structurally unreachable from every
+#   stop path the library exposes, by anchored grammar rather than by
+#   convention.
+#
+#   Section F also starts two transient OWNER services (task 5908) inside
+#   the parent slice `reify-test$$.slice`, so its cascade stops them with the
+#   rest; they are services, not slices, and imply no parent of their own.
 #
 #   The five units must stay FIVE DISTINCT slices, merely re-parented:
 #   cgroup_set_slice_weight sets the SLICE's own CPUWeight, so D5's
@@ -52,10 +60,11 @@
 # Knobs:
 #   REIFY_GOVTEST_TEST_MODE             ARMING KEY for the seam below (tasks
 #                                       5930/6386). It is refused unless this
-#                                       is 1. Nothing in the repo sets it except
-#                                       test_govtest_slice_reaper.sh, so the
-#                                       seam is inert on every real run no
-#                                       matter what else is exported.
+#                                       is 1. Only infra test drivers set it;
+#                                       no production path or verify_env
+#                                       passes it, so the seam is inert on
+#                                       every real run no matter what else is
+#                                       exported.
 #   REIFY_CPU_GOVEXEC_TEST_LIFECYCLE_ONLY
 #                                       with the arming key, exit 0 immediately
 #                                       after the startup sweeps, with the EXIT
@@ -127,12 +136,12 @@ WORK="$(mktemp -d)"
 # apart — this file spells no slice literal of its own.
 #
 # D1-D6 use a shared-parent $$-scoped pair so cpu-governed-exec.sh's
-# slice-weight-set + scope placement never touch the live production
-# reify-governed-*.slice hierarchy (which the running orchestrator's governance
-# depends on). systemd dash-nesting (a-b-c.slice -> a.slice/a-b.slice/
-# a-b-c.slice) gives task+merge a COMMON parent (D_PARENT_SLICE), faithfully
-# mirroring the production reify-governed.slice/reify-governed-<agents|merge>
-# .slice two-level hierarchy that D1a/D3a assert.
+# slice-weight-set + scope placement never touch the live production role
+# slices that scripts/lib_cgroup.sh::cgroup_role_slice defaults to (the running
+# orchestrator's governance depends on them). systemd dash-nesting
+# (a-b-c.slice -> a.slice/a-b.slice/a-b-c.slice) gives task+merge a COMMON
+# parent (D_PARENT_SLICE), faithfully mirroring the shared parent of those
+# production role slices that D1a/D3a assert.
 #
 # D7/D8 use two MORE $$-scoped children of that same parent (task 6386, the
 # rename: they were reify-test-task-$$.slice / reify-test-merge-$$.slice, whose
@@ -212,10 +221,10 @@ govtest_reap_legacy reify-test-task.slice reify-test-merge.slice reify-test.slic
 # single stray export (a verify_env entry, an operator shell, a future harness
 # forwarding REIFY_* wholesale) would silently turn this gate into a no-op that
 # still reports success. So it is armed only in conjunction with
-# REIFY_GOVTEST_TEST_MODE=1, a marker nothing in the repo sets outside that
-# test's drive. Disarmed, the request is refused LOUDLY and the full suite runs
-# — the failure mode of a stray var is then a noisy real run, never a quiet
-# vacuous pass.
+# REIFY_GOVTEST_TEST_MODE=1, a marker only infra test drivers set and no
+# production path or verify_env passes. Disarmed, the request is refused LOUDLY
+# and the full suite runs — the failure mode of a stray var is then a noisy
+# real run, never a quiet vacuous pass.
 if [ "${REIFY_CPU_GOVEXEC_TEST_LIFECYCLE_ONLY:-0}" = "1" ]; then
     if [ "${REIFY_GOVTEST_TEST_MODE:-0}" = "1" ]; then
         echo "REIFY_CPU_GOVEXEC_TEST_LIFECYCLE_ONLY=1 — exiting after startup sweeps (slice-lifecycle drive only)"
@@ -267,7 +276,8 @@ echo SLICE_WEIGHT=$(cat /sys/fs/cgroup"$slice_rel"/cpu.weight 2>/dev/null || ech
 '
 
     # D1: --role task → scope under a private, $$-scoped task slice (task 4919:
-    # isolated from the production reify-governed-agents.slice).
+    # isolated from the production task role slice that
+    # scripts/lib_cgroup.sh::cgroup_role_slice defaults to).
     REIFY_CPU_GOVERN_SLICE_TASK="$D_TASK_SLICE" bash "$WRAPPER" --role task -- bash -c "$PROBE" > "$WORK/out_task" 2>/dev/null || true
     assert "D1a: --role task → cgroup under private $D_PARENT_SLICE/$D_TASK_SLICE" \
         bash -c '
@@ -285,7 +295,8 @@ echo SLICE_WEIGHT=$(cat /sys/fs/cgroup"$slice_rel"/cpu.weight 2>/dev/null || ech
         ' _ "$WORK/out_task"
 
     # D3: --role merge → scope under a private, $$-scoped merge slice (task 4919:
-    # isolated from the production reify-governed-merge.slice) and WEIGHT==300.
+    # isolated from the production merge role slice that
+    # scripts/lib_cgroup.sh::cgroup_role_slice defaults to) and WEIGHT==300.
     REIFY_CPU_GOVERN_SLICE_MERGE="$D_MERGE_SLICE" bash "$WRAPPER" --role merge -- bash -c "$PROBE" > "$WORK/out_merge" 2>/dev/null || true
     assert "D3a: --role merge → cgroup under private $D_PARENT_SLICE/$D_MERGE_SLICE" \
         bash -c '
@@ -344,15 +355,139 @@ echo SLICE_WEIGHT=$(cat /sys/fs/cgroup"$slice_rel"/cpu.weight 2>/dev/null || ech
         ' _ "$WORK/out_d8"
 
     # D-guard: none of the captured probe outputs may reference a production
-    # reify-governed-*.slice — deterministic proof that D1-D6 (and D7/D8) never
-    # touch the live orchestrator's governance hierarchy (task 4919). A live
-    # `systemctl --user list-units 'reify-governed*'` before/after diff would be
+    # governed slice — deterministic proof that D1-D6 (and D7/D8) never touch
+    # the live orchestrator's governance hierarchy (task 4919). The
+    # `reify-governed` substring matches both the current df-reify-governed-*
+    # production slices and the legacy reify-governed-* names. A live
+    # `systemctl --user list-units '*reify-governed*'` before/after diff would be
     # racy against a concurrently running orchestrator; grepping the captured
     # probe outputs is deterministic and stays in-process.
     for _f in out_task out_merge out_task_custom out_d7 out_d8; do
         assert "D-guard: $_f references no production reify-governed slice" \
             bash -c '! grep -q "reify-governed" "$1"' _ "$WORK/$_f"
     done
+
+    # -----------------------------------------------------------------------
+    # F: scope lifetime follows the owning service (task 5908, PRD C-G5).
+    # Each case starts a throwaway OWNER service shaped like the production
+    # orchestrator-reify.service (Restart=on-failure, a main process that
+    # spawns governed work and waits). The owner runs the wrapper, whose
+    # workload records its own pid (C) and that of a setsid grandchild in a
+    # separate session (G), as an agent's Bash-tool build children are (brief
+    # esc-5908-2 §3(i)). Stopping or crashing the owner must take both down.
+    # -----------------------------------------------------------------------
+    echo ""
+    echo "--- F: scope lifetime follows the owning service (host-gated) ---"
+
+    F_OWNER_STOP="reify-test$$-ownerstop.service"
+    F_OWNER_CRASH="reify-test$$-ownercrash.service"
+
+    # F-guard (the D-guard idiom): no unit F creates may name a production
+    # governed slice or an orchestrator service. The same predicate gates the
+    # starts below, so a failing guard row also means nothing was started.
+    _f_name_is_safe() {
+        case "$1" in *reify-governed*|*orchestrator-*) return 1 ;; esac
+    }
+    for _unit in "$F_OWNER_STOP" "$F_OWNER_CRASH"; do
+        assert "F-guard: $_unit names no production slice or service" \
+            _f_name_is_safe "$_unit"
+    done
+
+    # _await_file <path>: poll until <path> is non-empty; deadline-bounded by
+    # `timeout`, so the result is the event, never a measured duration.
+    _await_file() {
+        timeout 30 bash -c 'until [ -s "$1" ]; do sleep 0.1; done' _ "$1"
+    }
+
+    # _await_gone <pid>...: poll until every <pid> has exited (a zombie counts
+    # as exited); deadline-bounded the same way.
+    _await_gone() {
+        timeout 30 bash -c '
+            for pid in "$@"; do
+                while kill -0 "$pid" 2>/dev/null &&
+                    ! grep -q "^State:[[:space:]]*Z" "/proc/$pid/status" 2>/dev/null; do
+                    sleep 0.1
+                done
+            done
+        ' _ "$@"
+    }
+
+    # _f_start_owner <unit> <tag>: start the owner; it runs the wrapper with
+    # the run's private task slice, and the workload writes $WORK/<tag>.{G,C}.
+    # CPUWeight= makes the owner's own cgroup list the cpu controller, so the
+    # wrapper's detection inside it takes the governed path. CollectMode=
+    # unloads the transient unit once the slice cascade has stopped it.
+    _f_start_owner() {
+        local unit="$1" tag="$2"
+        systemd-run --user --quiet --unit="$unit" --slice="$D_PARENT_SLICE" \
+            -p Restart=on-failure -p RestartSec=1h \
+            -p CPUWeight=100 -p CollectMode=inactive-or-failed \
+            --setenv=REIFY_CPU_GOVERN_SLICE_TASK="$D_TASK_SLICE" \
+            bash -c '"$1" --role task -- bash -c "setsid sleep 300 & echo \$! > \"\$1\"; echo \$\$ > \"\$2\"; exec sleep 300" _ "$2" "$3" & wait' \
+            _ "$WRAPPER" "$WORK/$tag.G" "$WORK/$tag.C"
+    }
+
+    if _f_name_is_safe "$F_OWNER_STOP" && _f_name_is_safe "$F_OWNER_CRASH"; then
+        _f_start_owner "$F_OWNER_STOP" fstop || true
+        _f_start_owner "$F_OWNER_CRASH" fcrash || true
+        _await_file "$WORK/fstop.C" || true
+        _await_file "$WORK/fstop.G" || true
+        _await_file "$WORK/fcrash.C" || true
+        _await_file "$WORK/fcrash.G" || true
+        F_STOP_C="$(cat "$WORK/fstop.C" 2>/dev/null || true)"
+        F_STOP_G="$(cat "$WORK/fstop.G" 2>/dev/null || true)"
+        F_CRASH_C="$(cat "$WORK/fcrash.C" 2>/dev/null || true)"
+        F_CRASH_G="$(cat "$WORK/fcrash.G" 2>/dev/null || true)"
+
+        # F1: each owner's workload was governed (a scope under the private
+        # task slice, not the fail-open path) and its scope is bound to that
+        # owner. A fail-open workload stays in its owner's own cgroup, whose
+        # KillMode=control-group teardown would green F2/F3 with no BindsTo=
+        # propagation at all, so both owners are checked.
+        f1_governed_and_bound() {
+            local row="$1" pid="$2" owner="$3"
+            assert "$row: governed scope under $D_TASK_SLICE carries BindsTo=$owner" \
+                bash -c '
+                    rel=$(sed -n "s/^0:://p" "/proc/$1/cgroup")
+                    scope="${rel##*/}"
+                    echo "C=$1 cgroup=$rel"
+                    case "$rel" in */"$2"/*.scope) ;; *) exit 1 ;; esac
+                    binds=$(systemctl --user show "$scope" -p BindsTo --value)
+                    echo "BindsTo=$binds"
+                    [ "$binds" = "$3" ]
+                ' _ "$pid" "$D_TASK_SLICE" "$owner"
+        }
+        f1_governed_and_bound F1a "$F_STOP_C" "$F_OWNER_STOP"
+        f1_governed_and_bound F1b "$F_CRASH_C" "$F_OWNER_CRASH"
+
+        # F2 / F3 run only against live pids, so an empty or already-dead pid
+        # can never read as "gone": the row asserts both were alive first.
+        f_live_pair() {
+            [ -n "$1" ] && [ -n "$2" ] && kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null &&
+                [ "$(ps -o sid= -p "$1" | tr -d ' ')" != "$(ps -o sid= -p "$2" | tr -d ' ')" ]
+        }
+
+        # F2: an explicit stop of the owner stops the scope.
+        f2_live=0
+        f_live_pair "$F_STOP_C" "$F_STOP_G" && f2_live=1
+        systemctl --user stop "$F_OWNER_STOP" 2>/dev/null || true
+        f2_gone=0
+        _await_gone "$F_STOP_C" "$F_STOP_G" && f2_gone=1
+        assert "F2: stopping the owner kills the workload and its setsid grandchild" \
+            bash -c 'echo "live_before=$1 gone_after=$2 C=$3 G=$4"; [ "$1" -eq 1 ] && [ "$2" -eq 1 ]' \
+            _ "$f2_live" "$f2_gone" "$F_STOP_C" "$F_STOP_G"
+
+        # F3: a main-process crash of the owner (Restart=on-failure, as in
+        # production) stops the scope too; PartOf= would miss this case.
+        f3_live=0
+        f_live_pair "$F_CRASH_C" "$F_CRASH_G" && f3_live=1
+        systemctl --user kill --kill-whom=main --signal=SIGKILL "$F_OWNER_CRASH" 2>/dev/null || true
+        f3_gone=0
+        _await_gone "$F_CRASH_C" "$F_CRASH_G" && f3_gone=1
+        assert "F3: SIGKILL of the owner's main process kills the workload and its setsid grandchild" \
+            bash -c 'echo "live_before=$1 gone_after=$2 C=$3 G=$4"; [ "$1" -eq 1 ] && [ "$2" -eq 1 ]' \
+            _ "$f3_live" "$f3_gone" "$F_CRASH_C" "$F_CRASH_G"
+    fi
 fi
 
 test_summary

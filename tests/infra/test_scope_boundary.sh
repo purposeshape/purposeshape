@@ -27,7 +27,7 @@
 #   synthetic-override scenarios in test_verify_scope.sh.
 #
 # REUSE:
-#   make_branch_fixture  — ported from tests/infra/test_verify_scope.sh
+#   copy_verify_sandbox  — tests/infra/copy_list_preflight_lib.sh
 #   assert / test_summary — tests/infra/test_helpers.sh
 #   affected_crates()    — scripts/affected-crates-lib.sh (dep 4058)
 #   REIFY_AFFECTED_CRATES_OVERRIDE + --print-plan — scripts/verify.sh (dep 4060)
@@ -54,47 +54,18 @@ trap cleanup EXIT
 
 echo "=== B+H integration gate: boundary narrowing + merge-gate C1/C3 ==="
 
-# make_branch_fixture VARNAME — create an isolated git repo with the scripts
-# verify.sh needs, with a base commit on `main`, writing its path to the
-# named variable.  Ported from tests/infra/test_verify_scope.sh.
+# make_branch_fixture VARNAME — create an isolated git repo whose base commit
+# on `main` holds a verify sandbox built by copy_verify_sandbox, writing its
+# path to the named variable.
 make_branch_fixture() {
     local _var="$1" dir
     dir="$(mktemp -d)"
     _TMPDIRS+=("$dir")
-    mkdir -p "$dir/scripts"
-    cp "$REPO_ROOT/scripts/verify.sh"                    "$dir/scripts/verify.sh"
-    cp "$REPO_ROOT/scripts/occt-scope-lib.sh"            "$dir/scripts/occt-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/reify_path_attribution.py"    "$dir/scripts/reify_path_attribution.py"
-    cp "$REPO_ROOT/scripts/occt-touching-crates.txt"     "$dir/scripts/occt-touching-crates.txt"
-    cp "$REPO_ROOT/scripts/release-scope-lib.sh"         "$dir/scripts/release-scope-lib.sh"
-    cp "$REPO_ROOT/scripts/release-sensitive-crates.txt" "$dir/scripts/release-sensitive-crates.txt"
-    cp "$REPO_ROOT/scripts/affected-crates-lib.sh"       "$dir/scripts/affected-crates-lib.sh"
-    cp "$REPO_ROOT/scripts/lib_test_semaphore.sh"        "$dir/scripts/lib_test_semaphore.sh"
-    cp "$REPO_ROOT/scripts/lib_slot_acquire.sh"          "$dir/scripts/lib_slot_acquire.sh"
-    cp "$REPO_ROOT/scripts/lib_event_log.sh"             "$dir/scripts/lib_event_log.sh"
-    cp "$REPO_ROOT/scripts/lib_clock_stop.sh"            "$dir/scripts/lib_clock_stop.sh"
-    cp "$REPO_ROOT/scripts/cpu-admit.sh"                 "$dir/scripts/cpu-admit.sh"
-    cp "$REPO_ROOT/scripts/lib_proc_reaper.sh"           "$dir/scripts/lib_proc_reaper.sh"
-    cp "$REPO_ROOT/scripts/lib_git_env_scrub.sh"         "$dir/scripts/lib_git_env_scrub.sh"
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh"         "$dir/scripts/lib_main_checkout.sh"
-    cp "$REPO_ROOT/scripts/gen-nextest-config.sh"        "$dir/scripts/gen-nextest-config.sh"
-    cp "$REPO_ROOT/scripts/heavy-test-filter-lib.sh"     "$dir/scripts/heavy-test-filter-lib.sh"
-    mkdir -p "$dir/.config"
-    cp "$REPO_ROOT/.config/nextest.toml"                 "$dir/.config/nextest.toml"
-    chmod +x "$dir/scripts/verify.sh"
-    # Preflight: fail loudly if verify.sh's TRANSITIVE source closure has a lib
-    # that was not copied to the fixture. Without this check a new source line
-    # (direct or transitive-under-an-already-copied-lib) would be silently
-    # swallowed by the 2>/dev/null on the --print-plan invocations, surfacing
-    # only as an opaque all-plan-non-empty sanity failure. Shared helper
-    # (task #5154) — see tests/infra/copy_list_preflight_lib.sh for the parser
-    # grammar and the transitive-closure rationale (generalizes the direct-only
-    # grep this block used to run inline).
-    assert_source_closure_copied "$REPO_ROOT/scripts" "$dir/scripts" verify.sh || exit 1
+    copy_verify_sandbox "$dir" || exit 1
     git -C "$dir" init -q
     git -C "$dir" config user.email "test@test.com"
     git -C "$dir" config user.name "Test"
-    git -C "$dir" add scripts
+    git -C "$dir" add -A
     git -C "$dir" commit -q -m "base"
     git -C "$dir" branch -M main
     printf -v "$_var" '%s' "$dir"

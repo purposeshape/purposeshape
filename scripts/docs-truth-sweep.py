@@ -123,7 +123,7 @@ class DocFinding:
 
     @classmethod
     def from_detector(cls, finding):
-        return cls(pattern=finding["pattern"], path=finding["task_id"], summary=finding["summary"])
+        return cls(pattern=finding["pattern"], path=finding["subject_key"], summary=finding["summary"])
 
 
 @dataclass(frozen=True, order=True)

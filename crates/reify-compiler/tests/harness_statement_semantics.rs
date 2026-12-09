@@ -12,7 +12,7 @@
 //! Layout contract C1 — stem-named modules, why the `#[path]` on every declaration
 //! below is mandatory rather than stylistic, the kLOC cap, the baseline ratchet, and
 //! the by-design test-id change (no `#[test]` fn added or removed, invariant I3):
-//! see `tests/infra/test_harness_kloc_cap.sh`'s C1/C2 header, kept there, not
+//! see `docs/contributor/harness-layout-contract.md` (C1/C2), kept there, not
 //! restated here.
 //!
 //! Crate-local: this harness declares the shared `common` helper ONCE, because a
@@ -48,6 +48,8 @@ mod ad_hoc_selector_compile_tests;
 mod analysis_stress_fn_compile;
 #[path = "harness_statement_semantics/aspect_massive_tests.rs"]
 mod aspect_massive_tests;
+#[path = "harness_statement_semantics/constraint_arg_conformance_tests.rs"]
+mod constraint_arg_conformance_tests;
 #[path = "harness_statement_semantics/constraint_def_compile_tests.rs"]
 mod constraint_def_compile_tests;
 #[path = "harness_statement_semantics/constraint_inst_tests.rs"]
@@ -58,6 +60,8 @@ mod display_annotation_tests;
 mod display_style_appearance_tests;
 #[path = "harness_statement_semantics/feature_datum_axis_example_tests.rs"]
 mod feature_datum_axis_example_tests;
+#[path = "harness_statement_semantics/forall_connect_deferred_check_tests.rs"]
+mod forall_connect_deferred_check_tests;
 #[path = "harness_statement_semantics/forall_statement_lower_tests.rs"]
 mod forall_statement_lower_tests;
 #[path = "harness_statement_semantics/forall_statement_stub_tests.rs"]

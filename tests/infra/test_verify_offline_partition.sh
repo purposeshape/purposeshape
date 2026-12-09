@@ -5,15 +5,18 @@
 # Drives REAL scripts/verify.sh test --scope all --print-plan invocations
 # under three regimes and asserts on the ACTUAL emitted plan lines (never a
 # re-tabulated/unexecuted promise):
-#   (a) offline role        -> positive heavy filter + --run-ignored all,
-#                               release profile, idle-class nice/ionice.
+#   (a) offline role        -> positive heavy filter, debug and release
+#                               profiles (+ --run-ignored all on the release
+#                               pass, task 10837), idle-class nice/ionice.
 #   (b) gate roles, knob=1  -> negated heavy filter `-E "not (<heavy>)"`.
 #   (c) gate roles, knob!=1 -> unchanged (no -E heavy filter at all).
 #   (d) heavy (+) smoke partition -- no overlap, no orphan.
 #   (e) resolve-to-disk -- every atom parsed from the ACTUAL emitted offline
-#       -E expression maps to a real crates/<pkg>/tests/<bin>.rs file, and
-#       the parsed count is exactly 8 (task 6368 added the 7th and task 2930
-#       the 8th, both test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
+#       release pass's -E expression (which the debug pass's must equal byte
+#       for byte) maps to a real binary root (crates/<pkg>/tests/<bin>.rs,
+#       or <bin>/main.rs for a directory binary), and the parsed count is
+#       exactly 9 (task 6368 added the 7th, task 2930 the 8th, and the wider
+#       store-validity walk the 9th, all test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
 #       sub-clause the lib carries survives VERBATIM into that emitted
 #       expression.
 #
@@ -45,7 +48,7 @@
 #
 # Modeled on tests/infra/test_verify_gate_exclude_heavy.sh (A4) and
 # tests/infra/test_run_offline_deep.sh (A5) for the --print-plan oracle
-# driver + NEXTEST_AVAILABLE probe idiom, and on
+# driver idiom, and on
 # tests/infra/test_heavy_filter_atoms.sh (Assertion E) for the
 # resolve-to-disk atom parser.
 #
@@ -60,13 +63,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
-
-# For nextest_available_ambient (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
-    echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 echo "=== offline/gate heavy-test partition drift-guard tests (task 4917 / A6) ==="
 
@@ -99,54 +98,6 @@ esac
 
 NOT_PATTERN='-E "not ('
 
-# ---------------------------------------------------------------------------
-# Detect nextest availability once, via the shared detector in
-# tests/infra/nextest_absent_lib.sh (task 5644) -- the same plan-header parse
-# seven suites had each open-coded. Still probed directly against real
-# verify.sh, so it is always defined, unlike the driver helpers below.
-#
-# This probe makes its own dedicated --print-plan capture (read by nothing else
-# in this file), so it takes the AMBIENT form rather than
-# nextest_available_in_plan.
-#
-# The dropped `env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=task` pin.
-# nextest_available_ambient runs verify.sh with no env prefix, so this only
-# preserves behaviour if NEXTEST is genuinely role/knob-invariant -- verified in
-# the source: verify.sh's `NEXTEST=0; if cargo nextest --version ...` probe
-# derives NEXTEST from cargo-nextest resolvability ALONE, reading neither
-# DF_VERIFY_ROLE nor REIFY_GATE_EXCLUDE_HEAVY, and the plan header interpolates
-# that same $NEXTEST.
-#
-# UNDER THE NEXTEST-ABSENT HARNESS. This suite is S3 in
-# tests/infra/test_verify_nextest_absent_suites.sh, so it also runs as a child
-# of nx_run. Its "ambient" env IS the harness env there (HOME/PATH already
-# redirected by the parent), and nextest_available_ambient's un-prefixed
-# `bash "$verify" --print-plan` inherits it exactly as the old open-coded
-# capture did -- reading nextest=0, NEXTEST_AVAILABLE=0, unchanged.
-#
-# WHAT THE SHARED PATH TRADES -- not a free robustness win. The lib's extractor
-# is `|| true`-guarded, so it does not remove the old failure mode, it CONVERTS
-# it: where the old unguarded capture aborted the suite under `set -o pipefail`,
-# this one answers "not available" and carries on. That moves the failure TOWARD
-# vacuous green, not away from it, and dropping the role pin supplies a concrete
-# trigger -- an ambient unrecognized role now short-circuits the probe
-# (`DF_VERIFY_ROLE=bogus bash scripts/verify.sh test --scope all --print-plan`
-# exits 64 with nothing on stdout, measured), where the pinned form was immune.
-#
-# What makes that acceptable is NOT the guard -- it is the else arm of every
-# NEXTEST_AVAILABLE branch below. A false "not available" on a nextest-present
-# host routes assertion (b) into `_gate_lacks ... "$NOT_PATTERN"` and assertions
-# (c)/(d) into `_offline_lacks '-E "('`, all three of which then fail loudly
-# against a plan that DOES carry the -E expression. Those else arms are this
-# probe's only detector of a wrong answer: do not delete them as dead weight on
-# a nextest-present host.
-# ---------------------------------------------------------------------------
-NEXTEST_AVAILABLE=0
-if nextest_available_ambient "$REPO_ROOT/scripts/verify.sh"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
-
 # ===========================================================================
 # Driver / checker helper functions.
 #
@@ -178,7 +129,7 @@ plan_for() {
 }
 
 # _dump_plan_evidence <label> <raw-plan-text> <rc> — writes the FULL raw
-# plan (header included -- carries the diagnostic nextest=0/1 field) plus
+# plan (header included) plus
 # the driver's exit code to STDERR under a stable marker, so a failing
 # oracle check preserves its evidence instead of returning 1 silently
 # (esc-4959-57/esc-4959-56). When the checker runs as assert()'s own
@@ -241,7 +192,7 @@ _lacks() { case "$1" in *"$2"*) return 1 ;; *) return 0 ;; esac; }
 _gate_has() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _has "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -251,7 +202,7 @@ _gate_has() {
 _gate_lacks() {
     # $1=role $2=knob-mode $3=needle (fixed string)
     local raw rc=0
-    raw="$(plan_for "$1" "$2")" || rc=$?
+    capture_print_plan raw "${REIFY_PLAN_CAPTURE_RETRIES:-3}" plan_for "$1" "$2" || rc=$?
     if [ "$rc" -eq 0 ] && _lacks "$(_plan_cmds "$raw")" "$3"; then
         return 0
     fi
@@ -267,14 +218,47 @@ _OFFLINE_PLAN_CACHE=""
 _OFFLINE_PLAN_CACHED=0
 offline_plan() {
     if [ "$_OFFLINE_PLAN_CACHED" -eq 0 ]; then
-        _OFFLINE_PLAN_CACHE="$(env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
-            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan)" || return 1
+        capture_print_plan _OFFLINE_PLAN_CACHE "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+            env -u REIFY_GATE_EXCLUDE_HEAVY DF_VERIFY_ROLE=offline \
+            bash "$REPO_ROOT/scripts/verify.sh" test --scope all --print-plan || return 1
         _OFFLINE_PLAN_CACHED=1
     fi
     printf '%s' "$_OFFLINE_PLAN_CACHE"
 }
 
-# heavy_atoms — the 8 `package(X) & binary(Y)` atoms parsed directly out of
+# offline_plan_cmds — offline_plan's command lines; fails when offline_plan does.
+offline_plan_cmds() {
+    local raw
+    raw="$(offline_plan)" || return 1
+    plan_strip_comments "$raw"
+}
+
+# offline_heavy_expr <release|debug> — the -E expression (the text between its
+# quotes) of the offline plan's heavy nextest pass in that profile, the
+# release pass being the one carrying ` --release `; empty when the plan has
+# no such pass. Fails when offline_plan does. The offline lane runs both
+# passes (task 10837), so every parser below reads ONE pass's expression, the
+# release one, and _offline_debug_expr_matches_release holds the debug pass's
+# to it byte for byte.
+offline_heavy_expr() {
+    local cmds _line _expr=""
+    cmds="$(offline_plan_cmds)" || return 1
+    while IFS= read -r _line; do
+        _has "$_line" 'cargo nextest run ' || continue
+        _has "$_line" ' -E "(' || continue
+        if _has "$_line" ' --release '; then
+            [ "$1" = release ] || continue
+        else
+            [ "$1" = debug ] || continue
+        fi
+        _expr="${_line#* -E \"}"
+        _expr="${_expr%%\"*}"
+        break
+    done <<< "$cmds"
+    printf '%s' "$_expr"
+}
+
+# heavy_atoms — the 9 `package(X) & binary(Y)` atoms parsed directly out of
 # REIFY_HEAVY_NEXTEST_FILTER (the lib source-of-truth, A1), one per line.
 # PREFIX-ONLY by design: a test-scoped atom's trailing ` & test(...)` clause
 # is not captured here, so this (and everything built on it) is a
@@ -282,12 +266,12 @@ offline_plan() {
 # is covered by heavy_test_scope_clauses() below plus
 # tests/infra/test_heavy_filter_atoms.sh Assertions C/F.
 #
-# 8 counts FILTER ATOMS, not distinct package+binary pairs. Since task 2930
+# 9 counts FILTER ATOMS, not distinct package+binary pairs. Since task 2930
 # added the 8th atom, TWO atoms (task 6368's and task 2930's) share the same
 # `package(reify-eval) & binary(harness_fea_solver_e2e)` prefix and differ
 # only in the ` & test(...)` clause this parser deliberately does not
-# capture -- so 8 atoms resolve to 7 DISTINCT binaries. That is exactly the
-# semantics of tests/infra/test_heavy_filter_atoms.sh's parser too, so 8 is
+# capture -- so 9 atoms resolve to 8 DISTINCT binaries. That is exactly the
+# semantics of tests/infra/test_heavy_filter_atoms.sh's parser too, so 9 is
 # the correct number for BOTH guards. Do not "fix" either parser to dedupe:
 # the two are deliberately independent drift guards, and deduping one would
 # desynchronise them.
@@ -304,8 +288,8 @@ heavy_test_scope_clauses() {
 }
 
 # parse_atoms_from_plan [text] — the `package(X) & binary(Y)` atoms parsed
-# directly out of the ACTUAL emitted offline plan's command lines (default:
-# offline_plan's command lines), or an explicit override (used by the
+# directly out of the ACTUAL emitted offline plan (default: its release
+# pass's -E expression, offline_heavy_expr release), or an explicit override (used by the
 # non-vacuity self-check below), one per line. Reused from
 # test_heavy_filter_atoms.sh's Assertion E parser, but sourced from the
 # ACTUAL emitted -E expression rather than REIFY_HEAVY_NEXTEST_FILTER
@@ -316,7 +300,7 @@ heavy_test_scope_clauses() {
 parse_atoms_from_plan() {
     local cmds
     if [ "$#" -eq 0 ]; then
-        cmds="$(offline_plan | grep -v '^#')" || return 1
+        cmds="$(offline_heavy_expr release)" || return 1
     else
         cmds="$1"
     fi
@@ -408,12 +392,12 @@ _no_overlap_ok() {
 }
 
 # _no_orphan_ok [expr-text] — 0 iff every atom from heavy_atoms is present
-# in <expr-text> (default: the ACTUAL offline plan's command lines).
+# in <expr-text> (default: the ACTUAL offline plan's release -E expression).
 # Accepts an explicit override for the non-vacuity self-check (step-5/6).
 _no_orphan_ok() {
     local expr
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || return 1
+        expr="$(offline_heavy_expr release)" || return 1
     else
         expr="$1"
     fi
@@ -432,7 +416,7 @@ _no_orphan_ok() {
 # emitted offline -E expression. Two distinct defects, one check:
 #   - clause DELETED from the lib -> the >=1 non-vacuity guard fires. This is
 #     the hole the header's coverage note names: every prefix-only parser in
-#     this file (count-8 / no-orphan / resolve-to-disk) stays green through
+#     this file (count-9 / no-orphan / resolve-to-disk) stays green through
 #     that deletion, because the atom keeps its package()/binary() prefix and
 #     its binary keeps resolving -- it has merely widened from one test to all
 #     247 in harness_fea_solver_e2e.
@@ -447,7 +431,7 @@ _no_orphan_ok() {
 # than also false-failing here.
 #
 # Takes an optional [expr-text] override (default: the ACTUAL offline plan's
-# command lines), matching _no_orphan_ok / _no_overlap_ok / _resolve_atoms_ok,
+# release -E expression), matching _no_orphan_ok / _no_overlap_ok / _resolve_atoms_ok,
 # so the non-vacuity self-check below can feed a synthetic clause-stripped
 # expression through the SAME check rather than a re-implementation of it.
 _test_scope_clauses_survive_ok() {
@@ -455,7 +439,7 @@ _test_scope_clauses_survive_ok() {
     clauses="$(heavy_test_scope_clauses)" || return 1
     [ -n "$clauses" ] || return 1
     if [ "$#" -eq 0 ]; then
-        expr="$(offline_plan | grep -v '^#')" || rc=$?
+        expr="$(offline_heavy_expr release)" || rc=$?
         if [ "$rc" -ne 0 ]; then
             _dump_plan_evidence "_test_scope_clauses_survive_ok (driver failed)" "$expr" "$rc"
             return 1
@@ -477,17 +461,34 @@ _test_scope_clauses_survive_ok() {
     return 0
 }
 
-_atom_count_is_8() {
+_atom_count_is_9() {
     local atoms n
     atoms="$(parse_atoms_from_plan)" || return 1
     n=0
     [ -n "$atoms" ] && n="$(printf '%s\n' "$atoms" | wc -l | tr -d '[:space:]')"
-    [ "$n" -eq 8 ]
+    [ "$n" -eq 9 ]
+}
+
+# _offline_debug_expr_matches_release — 0 iff the release pass's -E
+# expression is non-empty and the debug pass's is byte-identical to it, so
+# every check in this file on the release expression holds for the debug
+# pass too.
+_offline_debug_expr_matches_release() {
+    local release debug rc=0
+    release="$(offline_heavy_expr release)" || rc=$?
+    debug="$(offline_heavy_expr debug)" || rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$release" ] && [ "$debug" = "$release" ]; then
+        return 0
+    fi
+    _dump_plan_evidence "_offline_debug_expr_matches_release" "$(offline_plan)" "$rc"
+    return 1
 }
 
 # _resolve_atoms_ok [atom-list] — 0 iff <atom-list> (default:
 # parse_atoms_from_plan) is non-empty AND every atom resolves to a real
-# crates/<pkg>/tests/<bin>.rs file on disk. Accepts an explicit override so
+# binary root on disk: crates/<pkg>/tests/<bin>.rs, or <bin>/main.rs for a
+# binary Cargo discovers as a directory (eval_core is one; Cargo refuses a
+# binary that has both). Accepts an explicit override so
 # the non-vacuity self-check can feed a synthetic dangling atom through the
 # SAME check. Assumes package name == crates/ directory name (see the
 # caveat note in tests/infra/test_heavy_filter_atoms.sh Assertion E).
@@ -504,7 +505,8 @@ _resolve_atoms_ok() {
         [ -n "$_atom" ] || continue
         if [[ "$_atom" =~ $_atom_re ]]; then
             local _pkg="${BASH_REMATCH[1]}" _bin="${BASH_REMATCH[2]}"
-            [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin.rs" ] || return 1
+            [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin.rs" ] \
+                || [ -f "$REPO_ROOT/crates/$_pkg/tests/$_bin/main.rs" ] || return 1
         else
             return 1
         fi
@@ -551,9 +553,9 @@ assert_guard_rejects() {
     # wire. _test_scope_clauses_survive_ok must REJECT it. This is the break
     # that motivated the check: checks (1)-(3) above, and every prefix-only
     # parser in this file, ACCEPT this same input unchanged -- the atoms still
-    # count 8, still resolve to disk, still show no orphan and no overlap.
+    # count 9, still resolve to disk, still show no orphan and no overlap.
     local stripped_expr
-    stripped_expr="$(offline_plan | grep -v '^#' | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
+    stripped_expr="$(offline_heavy_expr release | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
     [ -n "$stripped_expr" ] || return 1
     # Self-check the fixture itself: the strip must actually have removed
     # something, or (4) would prove nothing.
@@ -580,30 +582,21 @@ assert_guard_rejects() {
 
 # ---------------------------------------------------------------------------
 # Assertion (b): knob EXACTLY "1" -> -E "not (<heavy>)" injected, for both
-# gate roles. Guarded on nextest availability (fallback cargo-test path
-# never emits -E).
+# gate roles.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Assertion (b): knob=1 -> $NOT_PATTERN injected (gate roles) ---"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    for _role in task merge; do
-        assert "role=$_role, knob=1: plan contains $NOT_PATTERN" \
-            _gate_has "$_role" 1 "$NOT_PATTERN"
-        assert "role=$_role, knob=1: plan contains a real heavy atom ($HEAVY_ATOM)" \
-            _gate_has "$_role" 1 "$HEAVY_ATOM"
-    done
-else
-    for _role in task merge; do
-        assert "role=$_role, knob=1, nextest unavailable: plan has NO $NOT_PATTERN (cargo-test fallback has no -E support)" \
-            _gate_lacks "$_role" 1 "$NOT_PATTERN"
-    done
-fi
+for _role in task merge; do
+    assert "role=$_role, knob=1: plan contains $NOT_PATTERN" \
+        _gate_has "$_role" 1 "$NOT_PATTERN"
+    assert "role=$_role, knob=1: plan contains a real heavy atom ($HEAVY_ATOM)" \
+        _gate_has "$_role" 1 "$HEAVY_ATOM"
+done
 
 # ---------------------------------------------------------------------------
 # Assertion (c): unset / empty / "0" / garbage -> NO exclusion, for both
-# gate roles. Always valid (asserts absence) regardless of nextest
-# availability.
+# gate roles.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Assertion (c): knob unset/empty/0/garbage -> NO $NOT_PATTERN injected (gate roles) ---"
@@ -627,11 +620,14 @@ done
 echo ""
 echo "--- Assertion (a): offline plan shape ---"
 
+# Run in this shell, so the certified capture also fills offline_plan's cache.
+assert "offline plan: plan capture is complete" offline_plan
+
 assert "offline plan: header shows role=offline" \
     _offline_header_has "role=offline"
 
-assert "offline plan: header shows profile=release" \
-    _offline_header_has "profile=release"
+assert "offline plan: header shows profile=both (debug and release passes, task 10837)" \
+    _offline_header_has "profile=both"
 
 assert "offline plan: at least 1 cargo command line (sanity)" \
     _offline_has_cargo_line
@@ -642,16 +638,11 @@ assert "offline plan: all cargo lines prefixed 'nice -n 19 ionice -c3 cargo' (id
 assert "offline plan: has NO 'export CARGO_MAKEFLAGS=' line (off the merge jobserver)" \
     _offline_lacks 'export CARGO_MAKEFLAGS='
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert 'offline plan: contains a positive heavy filter (-E "(")' \
-        _offline_cmds_has '-E "('
+assert 'offline plan: contains a positive heavy filter (-E "(")' \
+    _offline_cmds_has '-E "('
 
-    assert "offline plan: contains --run-ignored all" \
-        _offline_cmds_has '--run-ignored all'
-else
-    assert 'offline plan, nextest unavailable: plan has NO -E "(" (cargo-test fallback has no -E support)' \
-        _offline_lacks '-E "('
-fi
+assert "offline plan: contains --run-ignored all" \
+    _offline_cmds_has '--run-ignored all'
 
 # ---------------------------------------------------------------------------
 # Assertion (d): heavy (+) smoke partition -- no overlap, no orphan.
@@ -659,23 +650,10 @@ fi
 echo ""
 echo "--- Assertion (d): heavy (+) smoke partition -- no overlap, no orphan ---"
 
-# The orphan check parses the emitted -E expression, which only exists on the
-# nextest plan -- the cargo-test fallback (nextest=0, a host without
-# cargo-nextest installed) has no -E support at all, so the property is
-# genuinely nextest-only and cannot be recovered by widening a grep (task
-# 5599). Guarded with the same NEXTEST_AVAILABLE idiom already used for
-# assertions (b) and (c-bis) above; guarded by
-# tests/infra/test_verify_nextest_absent_suites.sh.
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "offline plan: no orphan -- every heavy atom is present in the emitted -E expression" \
-        _no_orphan_ok
-else
-    assert 'offline plan, nextest unavailable: no -E expression exists to orphan-check (cargo-test fallback has no -E support)' \
-        _offline_lacks '-E "('
-fi
+assert "offline plan: no orphan -- every heavy atom is present in the emitted -E expression" \
+    _no_orphan_ok
 
-# NOT guarded: reads the REIFY_HEAVY_NEXTEST_FILTER env manifest, not the
-# emitted plan, so it holds on both hosts.
+# Reads the REIFY_HEAVY_NEXTEST_FILTER env manifest, not the emitted plan.
 assert "REIFY_HEAVY_NEXTEST_FILTER has no overlap with solver_gate_smoke" \
     _no_overlap_ok
 
@@ -684,9 +662,11 @@ assert "crates/reify-solver-elastic/tests/solver_gate_smoke.rs exists on disk (r
 
 # ---------------------------------------------------------------------------
 # Assertion (e): resolve-to-disk -- every atom parsed from the ACTUAL
-# emitted offline -E expression maps to a real test file, and the parsed
-# count is exactly 8 (task 6368 added the 7th atom, task 2930 the 8th; both
-# are test-scoped, and both scope the same binary). Both are
+# emitted offline release pass's -E expression maps to a real test file (the
+# debug pass's expression must equal it byte for byte), and the parsed
+# count is exactly 9 (task 6368 added the 7th atom, task 2930 the 8th, both
+# test-scoped on the same binary; the 9th, the wider store-validity walk, is
+# test-scoped on eval_core, a directory binary). Both are
 # BINARY-MEMBERSHIP checks (prefix-only parsers, see the header note), so a
 # third check covers the part they structurally cannot: that the lib's
 # ` & test(...)` clauses survive verbatim into the emitted expression.
@@ -694,21 +674,17 @@ assert "crates/reify-solver-elastic/tests/solver_gate_smoke.rs exists on disk (r
 echo ""
 echo "--- Assertion (e): resolve-to-disk -- ACTUAL emitted offline plan atoms ---"
 
-# All three parse the ACTUAL emitted offline -E expression -- nextest-only,
-# same reasoning as assertion (d)'s orphan check above (task 5599).
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "offline plan atoms: exactly 8 parsed (no silent membership drift)" \
-        _atom_count_is_8
+assert "offline plan atoms: exactly 9 parsed (no silent membership drift)" \
+    _atom_count_is_9
 
-    assert "offline plan atoms: every parsed atom resolves to a real crates/<pkg>/tests/<bin>.rs file" \
-        _resolve_atoms_ok
+assert "offline plan: the debug heavy pass's -E expression is byte-identical to the release pass's" \
+    _offline_debug_expr_matches_release
 
-    assert "offline plan: >=1 test-scope clause in the lib, and every one survives verbatim into the emitted -E expression (a dropped clause widens its atom to the whole binary; the prefix-only parsers above cannot see that)" \
-        _test_scope_clauses_survive_ok
-else
-    assert 'offline plan atoms, nextest unavailable: no -E expression exists to parse atoms from (cargo-test fallback has no -E support)' \
-        _offline_lacks '-E "('
-fi
+assert "offline plan atoms: every parsed atom resolves to a real crates/<pkg>/tests/<bin>.rs or <bin>/main.rs file" \
+    _resolve_atoms_ok
+
+assert "offline plan: >=1 test-scope clause in the lib, and every one survives verbatim into the emitted -E expression (a dropped clause widens its atom to the whole binary; the prefix-only parsers above cannot see that)" \
+    _test_scope_clauses_survive_ok
 
 # ---------------------------------------------------------------------------
 # Non-vacuity self-check: the guard's own resolve-to-disk / orphan / overlap
@@ -718,38 +694,31 @@ fi
 echo ""
 echo "--- Non-vacuity self-check: guard detects an injected partition break ---"
 
-# Nextest-only: assert_guard_rejects mutates and re-checks the emitted -E
-# expression, which does not exist on the cargo-test fallback (task 5599).
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "guard checks reject a deliberately-broken partition (dangling atom / dropped atom / injected overlap / stripped test-scope clause), and still accept the real one" \
-        assert_guard_rejects
-else
-    echo "  (skipped: nextest unavailable -- no -E expression to break and re-check)"
-fi
+assert "guard checks reject a deliberately-broken partition (dangling atom / dropped atom / injected overlap / stripped test-scope clause), and still accept the real one" \
+    assert_guard_rejects
 
 # ---------------------------------------------------------------------------
-# Dump self-check: a forced oracle miss emits the full raw plan (header incl
-# nextest=) + driver rc to stderr (esc-4959-57/esc-4959-56). Mirrors the
+# Dump self-check: a forced oracle miss emits the full raw plan (header line
+# included) + driver rc to stderr (esc-4959-57/esc-4959-56). Mirrors the
 # assert_guard_rejects non-vacuity idiom above, but pins the Part-2
 # evidence-dump behavior instead of resolve-to-disk/orphan/overlap. RED on
 # base: the checkers currently print nothing on a miss.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Dump self-check: a forced oracle miss emits the full raw plan (header incl nextest=) + driver rc to stderr ---"
+echo "--- Dump self-check: a forced oracle miss emits the full raw plan (header line included) + driver rc to stderr ---"
 
 _MISS_NEEDLE='NEEDLE_THAT_CANNOT_APPEAR_ZZZ'
 
 # _probe_gate_miss_dumps -- forces a GUARANTEED _gate_has needle miss (this
 # needle can never appear in a real plan) and checks the stderr-only output
-# contains the plan-dump marker, the nextest= header token (host-agnostic --
-# the header always carries nextest=0/1), and a driver rc= field.
+# contains the plan-dump marker, the plan header line, and a driver rc= field.
 _probe_gate_miss_dumps() {
     local err
     if err="$(_gate_has task 1 "$_MISS_NEEDLE" 2>&1 1>/dev/null)"; then
         return 1
     fi
     case "$err" in *PLAN-DUMP*) ;; *) return 1 ;; esac
-    case "$err" in *"nextest="*) ;; *) return 1 ;; esac
+    case "$err" in *"# verify.sh plan — "*) ;; *) return 1 ;; esac
     case "$err" in *"rc="*) ;; *) return 1 ;; esac
     return 0
 }
@@ -762,14 +731,14 @@ _probe_offline_miss_dumps() {
         return 1
     fi
     case "$err" in *PLAN-DUMP*) ;; *) return 1 ;; esac
-    case "$err" in *"nextest="*) ;; *) return 1 ;; esac
+    case "$err" in *"# verify.sh plan — "*) ;; *) return 1 ;; esac
     case "$err" in *"rc="*) ;; *) return 1 ;; esac
     return 0
 }
 
-assert "gate oracle miss dumps full raw plan (header incl nextest=) + rc to stderr" \
+assert "gate oracle miss dumps full raw plan (header line included) + rc to stderr" \
     _probe_gate_miss_dumps
-assert "offline oracle miss dumps full raw plan (header incl nextest=) + rc to stderr" \
+assert "offline oracle miss dumps full raw plan (header line included) + rc to stderr" \
     _probe_offline_miss_dumps
 
 test_summary

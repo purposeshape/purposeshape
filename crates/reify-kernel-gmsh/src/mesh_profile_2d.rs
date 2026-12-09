@@ -2,13 +2,7 @@
 //!
 //! PRD reference: `docs/prds/v0_3/hex-wedge-meshing.md` task #6.
 //!
-//! This module exposes [`mesh_plane_2d`] in both `cfg(has_gmsh)` (real FFI)
-//! and `cfg(not(has_gmsh))` (stub returning `GeometryError::OperationFailed`)
-//! arms — mirroring the kernel-wide single-signature convention so callers
-//! in `reify-solver-elastic::mesher` don't need to cfg-gate at every
-//! call-site.
-//!
-//! The real arm parallels [`mesh_volume`](crate::mesh_volume)'s
+//! [`mesh_plane_2d`] parallels [`mesh_volume`](crate::mesh_volume)'s
 //! orchestrator template: acquire `init::GMSH_LOCK`, `ensure_initialized`,
 //! `clear`, build the model via the built-in CAD API
 //! (point → line → curve_loop → plane_surface), optionally enable
@@ -16,18 +10,6 @@
 //! quads (element type 3).
 
 use reify_ir::GeometryError;
-
-/// Marker substring embedded in the `GeometryError::OperationFailed` message
-/// returned by the stub-build (`cfg(not(has_gmsh))`) arm of [`mesh_plane_2d`].
-///
-/// Downstream orchestrators (e.g. `reify_solver_elastic::mesher::
-/// mesh_swept_profile_2d`) pattern-match on this constant via
-/// `msg.contains(STUB_UNAVAILABLE_MARKER)` to distinguish "libgmsh not present
-/// at build time" (configuration error) from "libgmsh failed at runtime"
-/// (operational error). Keeping the marker as a `pub const` removes the
-/// cross-crate magic-string coupling: any rewording of the stub message must
-/// go through this constant, which is itself referenced by the orchestrator.
-pub const STUB_UNAVAILABLE_MARKER: &str = "Gmsh not available";
 
 /// Output of [`mesh_plane_2d`]: a 2D mesh in flat-XY layout with separate
 /// triangle and quad index buffers.
@@ -69,10 +51,9 @@ pub struct MeshPlane2dResult {
 /// # Errors
 ///
 /// Returns `GeometryError::OperationFailed` on FFI failures (annotated
-/// with the failing gmsh function name) or, in stub builds, with the
-/// message "Gmsh not available" (mirroring the convention used by other
-/// kernel adapters). A failure inside the capture window also carries the
-/// tail of gmsh's captured Info/Warning stream (see [`crate::log_capture`]).
+/// with the failing gmsh function name). A failure inside the capture window
+/// also carries the tail of gmsh's captured Info/Warning stream (see
+/// [`crate::log_capture`]).
 #[cfg(has_gmsh)]
 pub fn mesh_plane_2d(
     outer: &[[f64; 2]],
@@ -139,7 +120,7 @@ pub fn mesh_plane_2d(
 /// it into the model, and apply the recombine request to that surface.
 ///
 /// The [`crate::init::GmshGuard`] is an admission ticket only, as in
-/// `kernel_real::build_meshable_region`: never touched, taken so holding
+/// `meshable_region::build_meshable_region`: never touched, taken so holding
 /// `GMSH_LOCK` is a precondition the compiler checks. Split out of
 /// [`mesh_plane_2d`] so this span's failures reach the caller's `LogCapture`
 /// at one seam.
@@ -305,7 +286,7 @@ fn read_back_plane_mesh(
 }
 
 /// Reject a readback holding no elements at all — the 2D form of the
-/// emptiness rejection `init::read_tet_connectivity` applies to the three tet
+/// emptiness rejection `tet_readback::read_tet_connectivity` applies to the three tet
 /// meshers.
 ///
 /// Gmsh can report a successful generate and hold nothing, and a
@@ -339,25 +320,6 @@ fn verify_plane_readback(
         )));
     }
     Ok(())
-}
-
-/// Stub-build companion: returns `GeometryError::OperationFailed` containing
-/// [`STUB_UNAVAILABLE_MARKER`]. Downstream callers
-/// (`reify-solver-elastic::mesher::mesh_swept_profile_2d`) detect the stub
-/// error by `msg.contains(STUB_UNAVAILABLE_MARKER)` and map it to
-/// `Mesh2dError::GmshUnavailable`.
-#[cfg(not(has_gmsh))]
-pub fn mesh_plane_2d(
-    _outer: &[[f64; 2]],
-    _holes: &[Vec<[f64; 2]>],
-    _mesh_size: Option<f64>,
-    _recombine: bool,
-    _deterministic: bool,
-) -> Result<MeshPlane2dResult, GeometryError> {
-    Err(GeometryError::OperationFailed(format!(
-        "mesh_plane_2d: {STUB_UNAVAILABLE_MARKER} in this build \
-         (libgmsh not detected at build time)"
-    )))
 }
 
 /// Both directions of [`verify_plane_readback`]: the rejection it exists for,

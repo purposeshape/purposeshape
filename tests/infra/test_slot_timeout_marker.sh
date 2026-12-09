@@ -1324,12 +1324,8 @@ echo "=== F: the deadline-capable roster is DERIVED (direct call sites + invocat
 #   through that hop. MEASURED over the tree today this hides NO member: the
 #   anchored-verb exec sites for scripts/verify.sh outside this file are
 #   test_occt_flock_gate.sh and test_verify_semaphore_e2e.sh -- both ALREADY
-#   roster members by their own direct call sites -- and
-#   test_verify_nextest_probe.sh, which is not a member and does not need to
-#   be: its exec (:207) is reached only through `run_verify`, and every one of
-#   that helper's call sites (:261, :280, :305, :327, :346) passes
-#   --print-plan via "$@", so verify.sh prints a plan and never runs the
-#   pipeline. Two further mentions are not invocations at all --
+#   roster members by their own direct call sites. Two further mentions are
+#   not invocations at all --
 #   test_verify_pipeline_guard.sh:91 feeds the STRING `scripts/verify.sh` to
 #   verify-pipeline-guard.sh as printf DATA, and test_hooks_call_verify.sh:35
 #   and :48 inspect the hook files with `bash -c "grep ... verify.sh ..."`.
@@ -1415,13 +1411,19 @@ D_ROSTER=(
     test_run_all_ambient_isolation.sh
     test_run_all_clock_marker_sanitize.sh
     test_run_all_content_skip.sh
+    test_run_all_member_lifetime.sh
+    test_run_all_member_tmpdir.sh
+    test_run_all_phase_log.sh
     test_run_all_pool_lock_host_global.sh
     test_run_all.sh
+    test_run_all_spawn_order.sh
     test_run_all_timing.sh
     test_slot_event_log.sh
     test_test_run_semaphore.sh
     test_verify_env_ambient_isolation.sh
     test_verify_events.sh
+    test_verify_executor_contract.sh
+    test_verify_policy.sh
     test_verify_semaphore_e2e.sh
 )
 
@@ -1542,6 +1544,37 @@ D_ROSTER=(
 #   the fixture INFRA_DIR's members never reach a pool deadline (private pool
 #   lock, concurrency 2). Kept static-only for the same wall-clock reason as
 #   test_run_all.sh: each class runs a nested run_all.sh.
+#   test_run_all_member_lifetime.sh (task 9441) -- bucket pool; route
+#   run_all.sh through its `.py` sibling (RUN_ALL bound at module level,
+#   exec'd as `["bash", str(RUN_ALL), ...]` by Fixture.argv). Two spawn
+#   funnels, both measured CLEAN on the SITE channel: Fixture.run's
+#   subprocess.run (capture_output=True) and Fixture.spawn's Popen
+#   (stdout=PIPE, stderr=STDOUT). Its fixture members never reach a pool
+#   deadline (private pool lock). Kept static-only for the same wall-clock
+#   reason as test_run_all_timing.sh: each class runs a nested run_all.sh.
+#   test_run_all_member_tmpdir.sh (task 10372) -- bucket pool; route
+#   run_all.sh through its `.py` sibling (RUN_ALL bound at module level,
+#   exec'd as `["bash", str(RUN_ALL), ...]` in RunAllWiring.setUpClass). Two
+#   spawn funnels, both measured CLEAN on the SITE channel: the subprocess.run
+#   calls (capture_output=True) and one Popen (stdout=PIPE, stderr=STDOUT) that
+#   runs the TMPDIR lib, not run_all.sh. Its fixture members never reach a
+#   pool deadline (private pool lock, concurrency 1). Kept static-only for the
+#   same wall-clock reason as test_run_all_member_lifetime.sh.
+#   test_run_all_phase_log.sh (task 10511) -- bucket pool; route run_all.sh
+#   through its `.py` sibling (RUN_ALL bound at module level, exec'd as
+#   `["bash", str(RUN_ALL), ...]` by Fixture.run and Fixture.spawn). Two spawn
+#   funnels, both measured CLEAN on the SITE channel: Fixture.run's
+#   subprocess.run (capture_output=True) and Fixture.spawn's Popen
+#   (stdout=PIPE, stderr=PIPE). Its fixture members never reach a pool
+#   deadline (private pool lock). Kept static-only for the same wall-clock
+#   reason as test_run_all_member_lifetime.sh.
+#   test_run_all_spawn_order.sh (task 11180) -- bucket pool; route run_all.sh
+#   through its `.py` sibling (RUN_ALL bound at module level, exec'd as
+#   `["bash", str(RUN_ALL), ...]` in RunAllFixture.run). Measured CLEAN on the
+#   SITE channel: its subprocess.run calls -- that funnel and call_lib, which
+#   sources the spawn-order lib -- pass capture_output=True. Its fixture
+#   members never reach a pool deadline (private pool lock, concurrency 1).
+#   Kept static-only for the same wall-clock reason as test_run_all_timing.sh.
 #   test_verify_env_ambient_isolation.sh -- bucket pool; route
 #   test_occt_flock_gate.sh (`bash "$SCRIPT_DIR/test_occt_flock_gate.sh"
 #   2>&1` :177). The capture at the site is correct (into $amb_out,
@@ -1561,6 +1594,22 @@ D_ROSTER=(
 #   record fields only, never captured stderr, and it assembles the sentinel
 #   prefix at runtime. Kept static-only for the wall clock, as
 #   test_run_all_timing.sh is.
+#   test_verify_executor_contract.sh (task 9101) -- bucket pool; direct route
+#   through its `.py` sibling, which runs `lib_test_semaphore.sh --hold`
+#   against a private lock with REIFY_TEST_SEMAPHORE_WAIT=0 and forces a
+#   REAL deadline (exit 75) on every green run by holding the one slot with a
+#   contender. Measured CLEAN on the SITE channel: G scores 2 sites / 0
+#   unredirected -- Watched's Popen (stderr=PIPE) and the contended run
+#   (capture_output=True). CLEAN on the DESCRIPTION channel: the contended
+#   case's failure message carries the exit code only, never that run's
+#   captured stderr. Kept static-only: its value is the protocol, not
+#   contention.
+#   test_verify_policy.sh (task 9101) -- bucket pool; direct route through
+#   its `.py` sibling, whose TestSemaphoreExemption runs lib_test_semaphore.sh
+#   against a private lock with REIFY_TEST_SEMAPHORE_WAIT=0. Nothing contends
+#   that lock, so no deadline fires on a green run. Measured CLEAN on the
+#   SITE channel: G scores 1 site / 0 unredirected -- the single _run funnel
+#   (capture_output=True). Kept static-only for the same reason.
 #   test_verify_semaphore_e2e.sh -- bucket intra-run-serial (run-all-
 #   classification.manifest:56 -- mutates the invoking lane's own shared
 #   state: CoW target/, working-tree parser.c). Section D forks its members
@@ -1789,11 +1838,10 @@ F_EDGE_VAR_SUF='\}?([^A-Za-z0-9_]|$)'
 # anchored verb grammar above; every function such a lib defines is then
 # treated as a forwarding call, so passing a node-bound variable to one is an
 # edge. Same-variable is load-bearing and was measured: the looser reading
-# ("binds SOME positional and execs SOME variable") admits SIX libs, among
-# them test_affected_crates_lib.sh, which defines a function named `cargo`,
-# and test_nextest_absent_lib.sh, which defines `cleanup`.
+# ("binds SOME positional and execs SOME variable") admits EIGHT libs, among
+# them test_affected_crates_lib.sh, which defines a function named `cargo`.
 # MEASURED over tests/infra today, EXACTLY ONE lib qualifies --
-# run_all_ambient_isolation_lib.sh. nextest_absent_lib.sh, plan_capture_lib.sh,
+# run_all_ambient_isolation_lib.sh. plan_capture_lib.sh,
 # occt_flock_gate_lib.sh, load_tolerance_lib.sh, copy_list_preflight_lib.sh,
 # lock_charter_harness_lib.sh and test_helpers.sh all fail the exec half.
 # That tightness is the whole point: it is what keeps `assert` and every
@@ -3123,6 +3171,19 @@ G_MEMBERS=(
     test_run_all_clock_marker_sanitize.sh
     # Route run_all.sh: RUN_ALL bound :25, invoked :86 and :387.
     test_run_all_content_skip.sh
+    # Route run_all.sh via its `.py` sibling (task 9441): RUN_ALL bound at
+    # module level, spawned by Fixture.run's subprocess.run and Fixture.spawn's
+    # Popen, which are therefore the sites -- see G_SCAN below.
+    test_run_all_member_lifetime.sh
+    # Route run_all.sh via its `.py` sibling (task 10372): RUN_ALL bound at
+    # module level, spawned by RunAllWiring.setUpClass's subprocess.run; the
+    # lib classes' subprocess.run and Popen calls are sites too -- see G_SCAN
+    # below.
+    test_run_all_member_tmpdir.sh
+    # Route run_all.sh via its `.py` sibling (task 10511): RUN_ALL bound at
+    # module level, spawned by Fixture.run's subprocess.run and Fixture.spawn's
+    # Popen, which are therefore the sites -- see G_SCAN below.
+    test_run_all_phase_log.sh
     # Route run_all.sh under a different variable name: REAL_RUN_ALL bound :69
     # (RUN_ALL there names a WRAPPER fixture, not the real thing -- hence the
     # distinct target), invoked :122 and :126.
@@ -3130,6 +3191,10 @@ G_MEMBERS=(
     # Route run_all.sh: RUN_ALL bound :19; Test 24 forces a real pool deadline
     # every green run (30s holder on slot-1 vs REIFY_RUN_ALL_POOL_WAIT=2).
     test_run_all.sh
+    # Route run_all.sh via its `.py` sibling (task 11180): RUN_ALL bound at
+    # module level, exec'd by RunAllFixture.run's subprocess.run, which is
+    # therefore the site -- see G_SCAN below.
+    test_run_all_spawn_order.sh
     # Route run_all.sh via its `.py` sibling (task 7424): RUN_ALL bound at
     # module level, exec'd by Fixture.run's single subprocess.run funnel, which
     # is therefore the site -- see G_SCAN below.
@@ -3147,6 +3212,14 @@ G_MEMBERS=(
     # SIGTERM case runs run_all.sh through one diverted Popen; those two spawns
     # are therefore the sites -- see G_SCAN below.
     test_verify_events.sh
+    # DIRECT route via its `.py` sibling (task 9101): `lib_test_semaphore.sh
+    # --hold` runs through Watched's Popen and one subprocess.run, which are
+    # therefore the sites -- see G_SCAN below.
+    test_verify_executor_contract.sh
+    # DIRECT route via its `.py` sibling (task 9101): lib_test_semaphore.sh
+    # runs through the module's single _run funnel, a subprocess.run, which is
+    # therefore the site -- see G_SCAN below.
+    test_verify_policy.sh
     # DECLARED, NOT DERIVABLE, and this is the member Section G exists for. Its
     # capability route is F_WAIT_RE (`export REIFY_TEST_SEMAPHORE_WAIT="$wait"`
     # :528), but its deadline-capable INVOCATION is scripts/verify.sh -- and
@@ -3164,11 +3237,17 @@ G_SITE=(
     '"\$_target"'
     '"\$RUN_ALL"'
     '"\$RUN_ALL"'
+    'subprocess\.(run|Popen)\('
+    'subprocess\.(run|Popen)\('
+    'subprocess\.(run|Popen)\('
     '"\$REAL_RUN_ALL"'
     '"\$RUN_ALL"'
     'subprocess\.run\('
+    'subprocess\.run\('
     '"\$(SEM|OCCT|LIB)"'
     'subprocess\.Popen\('
+    'subprocess\.(run|Popen)\('
+    'subprocess\.(run|Popen)\('
     'subprocess\.(run|Popen)\('
     '"\$REPO_ROOT/scripts/verify\.sh"'
 )
@@ -3218,11 +3297,18 @@ G_SITE=(
 G_SCAN=(
     ''
     run_all_ambient_isolation_lib.sh
-    '' '' '' ''
+    '' ''
+    test_run_all_member_lifetime.py
+    test_run_all_member_tmpdir.py
+    test_run_all_phase_log.py
+    '' ''
+    test_run_all_spawn_order.py
     test_run_all_timing.py
     ''
     test_verify_env_ambient_isolation.py
     test_verify_events.py
+    test_verify_executor_contract.py
+    test_verify_policy.py
     ''
 )
 

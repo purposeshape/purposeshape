@@ -9,10 +9,10 @@ gates (G3+G6 mechanized). Machine-readable twin:
 
 **Probe provenance.** Baseline probes executed this session with the
 2026-07-24 debug binary (`target/debug/reify`, built 14:59) on main
-`ef6863e770`; committed probe fixtures at `fixtures/placement_b3_operand_type.ri`,
-`fixtures/placement_b5_world_frame.ri`, `fixtures/placement_b8_min_clearance_structs.ri`,
-`fixtures/placement_b9_no_undeclared.ri` (captured outputs quoted per leaf below).
-Grammar gate: `fixtures/placement_relations_surfaces.ri` exercises every new
+`ef6863e770`; committed probe fixtures at `tests/prd-gate/fixtures/placement_b3_operand_type.ri`,
+`tests/prd-gate/fixtures/placement_b5_world_frame.ri`, `tests/prd-gate/fixtures/placement_b8_min_clearance_structs.ri`,
+`tests/prd-gate/fixtures/placement_b9_no_undeclared.ri` (captured outputs quoted per leaf below).
+Grammar gate: `tests/prd-gate/fixtures/placement_relations_surfaces.ri` exercises every new
 surface (`at auto`+relate, `.world_frame`, `in_frame`, `min_clearance` scalar+list
 forms, `self_clearance`, `self_interferes`, `no_undeclared_interference`, `wire`,
 `BeltPath`) — `tree-sitter parse --quiet` exit 0, zero ERROR nodes.

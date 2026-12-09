@@ -23,8 +23,9 @@
 # find -name or ls alike.
 inline-discovery-loop | test_["']?[*] | tests/infra/run_all.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
-# the one line carrying the git-env scrub, env isolation and FD hygiene.
-member-spawn-site | reify_git_env_scrub (bash|env) | tests/infra/run_all.sh | 1 | β #8681
+# the one line carrying the member budget, git-env scrub, env isolation and FD
+# hygiene.
+member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
 # _ra_record_result.
 result-fail-recorder | RESULT: FAIL | tests/infra/run_all.sh | 1 | β #8681
@@ -63,3 +64,81 @@ gc-inline-seed-stub | > *"?[$][{]?[A-Z0-9_]*SEED_STUB[}]?"? *<<|<<.*> *"?[$][{]?
 # ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
 # plan_header_field, order-independently; ξ #9113 lowers this to 0.
 ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
+# planner-fixture-name-literal: the planner derives its coupled fixture sets (D6), so no reify_verify module quotes a fixture name.
+planner-fixture-name-literal | [A-Za-z0-9_]+[.]ri['"] | scripts/reify_verify/*.py | 0 | S18 β #9097
+# gui-reload-pipeline: the reload pipeline runs once, in
+# EngineSession::reload_compiled, so only the definition and that call spell
+# the check helper.
+gui-reload-pipeline | check_with_solve_slot\( | gui/src-tauri/src/engine.rs | 2 | ζ #8942
+# auditcontext-struct-literal: the constructor in crates/reify-audit/src/model.rs
+# is the only struct literal; detectors, bins and tests build through AuditContext::new.
+auditcontext-struct-literal | AuditContext [{] | crates/reify-audit/**/*.rs | 1 | β #8807
+# test-path-baked-at-compile-time{,-gui,-tree-sitter}: a test source that bakes
+# a path with env!() is relinked by every warm-lane seed; the ERE mirrors
+# scripts/seed-warm-lane.sh's _ENV_PATH_MACRO_RE. Remedy: read the path at run
+# time with reify_test_support::test_package::{manifest_dir, bin_exe} or
+# workspace_root::workspace_root(). Lower a ceiling with each conversion.
+# The crates (18) and tree-sitter (4) residuals sit in crates without a
+# reify-test-support dev-dep; task #10422 lowers them.
+# test_seed_warm_lane.sh N13 asserts each row's ERE is the seed's
+# _ENV_PATH_MACRO_RE with its [:space:] class written as ' '.
+test-path-baked-at-compile-time | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | crates/*/tests/**/*.rs | 18 | #10170
+test-path-baked-at-compile-time-gui | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | gui/src-tauri/**/tests/**/*.rs | 0 | #10170
+test-path-baked-at-compile-time-tree-sitter | ^ *([^/ ].*|/([^/].*)?)?env!\("(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_[A-Za-z0-9_-]+)"\) | tree-sitter-reify/tests/**/*.rs | 4 | #10170
+# curated-prehydrate: realized-world-evaluation PRD §5.8 (docs/prds/v0_6/realized-world-evaluation.md); a curated selection resolves only through the realized world, so #5208's pre-resolve stays deleted.
+curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_ARG_NAMES|InlineSelectorMemo | crates/reify-eval/src/**/*.rs | 0 | α #10154
+# value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
+value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
+# shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
+shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 11 | α #10154
+# raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
+# capture_print_plan and certified by plan_capture_complete; a piped
+# '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
+# The ERE counts only a capture piped to grep on the same line;
+# unpiped-print-plan-capture counts the unpiped form.
+raw-print-plan-capture | --print-plan[^|]*[|] *grep | tests/infra/test_*.sh | 0 | θ3 #9107
+# unpiped-print-plan-capture: the unpiped "$(... --print-plan ...)" form of a
+# raw capture -- a line whose "$(" opener shares the line with --print-plan, or
+# whose `bash ... --print-plan` line also carries the closing )". Held at 0
+# since #11047. A capture through a helper function, or one whose opener and
+# closer sit on lines without --print-plan, is invisible to both rows.
+unpiped-print-plan-capture | [$][(][^)]*--print-plan|bash [^|]*--print-plan([^|(]|[|][|])*[)]" | tests/infra/test_*.sh | 0 | #11047
+# kernel-name-literal-set: #kernel(...) targets derive from KernelId::ALL filtered
+# by KernelId::is_pragma_target (crates/reify-core/src/kernel.rs), so
+# module_pragmas.rs quotes no kernel registry name outside a // comment.
+kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/reify-compiler/src/module_pragmas.rs | 0 | ι₁ #8987
+# jobserver-heredoc-import: the balancer's in-process unit oracle is
+# tests/infra/test_jobserver_balancer_units.py, which loads
+# scripts/jobserver-balancer.py once; the daemon-behaviour bash member loads it
+# in no heredoc.
+jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
+# verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox (introduced by ι #9108); the last hand copy, test_verify_pipeline_guard.sh's clause-3 fixture, went with that clause at the S18 cutover (ζ #9112).
+verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 0 | ι #9108
+# native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
+# A build script that detects a native dep calls reify_build_utils::require,
+# the one entry: it emits the dep's check-cfg, the rerun on both override env
+# vars and the cfg, and fails closed when the dep is absent. So no build.rs
+# hand-emits any of them or calls the retired find. The engine skips only
+# '#' lines, so a '//' comment in a build.rs counts as a hit.
+native-cfg-hand-emit-crates | rustc-cfg=has_ | crates/*/build.rs | 0 | β₁ #8935
+native-cfg-hand-emit-gui | rustc-cfg=has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-crates | rustc-check-cfg=cfg[(]has_ | crates/*/build.rs | 0 | β₁ #8935
+native-check-cfg-hand-emit-gui | rustc-check-cfg=cfg[(]has_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-crates | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | crates/*/build.rs | 0 | β₁ #8935
+native-env-rerun-literal-gui | rerun-if-env-changed=(OCCT|GMSH|OPENVDB)_ | gui/src-tauri/build.rs | 0 | β₁ #8935
+native-find-call-crates | reify_build_utils::find[(] | crates/*/build.rs | 0 | β₁ #8935
+native-find-call-gui | reify_build_utils::find[(] | gui/src-tauri/build.rs | 0 | β₁ #8935
+# bespoke-kernel-double-{eval,geometry,mesh-morph}: hand-written GeometryKernel
+# test doubles, counted per crate. δ₆ #8963 ships the shared building blocks
+# (AllErrorKernel, ObservingKernel and impl_all_error_kernel!) in
+# crates/reify-test-support/src/kernel_doubles.rs; δ₇ #8964 migrates the
+# replaceable doubles onto them and lowers each ceiling. The pattern counts
+# every GeometryKernel impl, not only doubles: the geometry row also counts the
+# production SingleKernelHolder (crates/reify-geometry/src/lib.rs) and the
+# forwarding guard's reference kernels RecordingKernel and Unregistered, so
+# its floor is not zero. Only Unregistered can move, onto
+# impl_all_error_kernel!(Unregistered, NO_KERNEL), which yields the same four
+# refusals.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 44 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
+bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964

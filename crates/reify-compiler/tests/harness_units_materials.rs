@@ -14,11 +14,11 @@
 //!     / cost / affine clusters it was swept with.
 //!
 //! Layout contract C1 (naming, the mandatory `#[path]`, kLOC cap, baseline ratchet):
-//! see `tests/infra/test_harness_kloc_cap.sh` C1 header and
+//! see `docs/contributor/harness-layout-contract.md` C1 and
 //! `docs/prds/merge-gate-compile-cost.md` §3 W1 / §5 C1 — kept there, not restated here.
 //!
 //! Test ids change with the layout (no `#[test]` fn added or removed, invariant I3) — see
-//! `tests/infra/test_harness_kloc_cap.sh` C1.
+//! `docs/contributor/harness-layout-contract.md` C1.
 //!
 //! Crate-local: this harness owns the shared `common` helper — declared ONCE here, because
 //! a per-file `mod common;` would load the same source repeatedly in one compile unit
@@ -63,6 +63,8 @@ mod money_arithmetic_tests;
 mod money_force_diagnostic_tests;
 #[path = "harness_units_materials/money_units_tests.rs"]
 mod money_units_tests;
+#[path = "harness_units_materials/prelude_unit_seeding_tests.rs"]
+mod prelude_unit_seeding_tests;
 #[path = "harness_units_materials/unit_declaration_tests.rs"]
 mod unit_declaration_tests;
 #[path = "harness_units_materials/unit_registry_tests.rs"]

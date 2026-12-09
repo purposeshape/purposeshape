@@ -9,13 +9,6 @@ use tower_lsp::lsp_types::Url;
 
 use crate::convert::is_ident_byte;
 
-/// Fixtures and helpers shared by several modules' `tests`, in their own file
-/// so no production module carries test data. Declared here, next to the
-/// `decl_name_and_span` oracle whose per-kind table is the largest of them.
-#[cfg(test)]
-#[path = "test_fixtures.rs"]
-pub(crate) mod test_fixtures;
-
 /// Extract a module name from a file URI.
 ///
 /// e.g., `file:///path/to/test.ri` → `"test"`.
@@ -163,12 +156,12 @@ fn nested_structures(decl: &Declaration) -> &[reify_ast::StructureDef] {
 /// WHY NAVIGATION TREATS THESE AS FILE-WIDE: the compiler puts the name in the
 /// MODULE-LEVEL structure namespace. `compile_builder::pre_pass`'s
 /// `Declaration::Purpose` arm registers each through
-/// `record_or_report_duplicate(…, "structure")` — so it COLLIDES with a
-/// same-named top-level structure — and `compile_builder::entities_phase`
-/// compiles it into the same `ctx.templates` as a top-level structure, scoping
-/// only AMBIENT-DEFAULT resolution to the purpose. Its one documented
-/// limitation, that `structure_refs` omits them so no function-signature
-/// skeleton is built, is a skeleton gap rather than a visibility rule.
+/// `record_or_report_duplicate(…, EntityNameKind::Template(EntityKind::Structure))`
+/// — so it COLLIDES with a same-named top-level structure — and
+/// `compile_builder::entities_phase` compiles it into the same `ctx.templates`
+/// as a top-level structure, scoping only AMBIENT-DEFAULT resolution to the
+/// purpose. A fn uses it exactly like a top-level structure, under the same
+/// declared-above rule.
 ///
 /// SINGLE-LEVEL, by construction and not by choice: the grammar allows
 /// `structure_definition` only one level under `purpose_member`, so there is no
@@ -254,8 +247,8 @@ pub fn name_token_span(source: &str, member_span: SourceSpan, name: &str) -> Sou
 
 #[cfg(test)]
 mod tests {
-    use super::test_fixtures::{NAMED_DECL_SNIPPETS, parse_one_clean};
     use super::*;
+    use crate::test_fixtures::{NAMED_DECL_SNIPPETS, parse_one_clean};
     use reify_core::ModulePath;
 
     // --- module_name_from_uri tests ---

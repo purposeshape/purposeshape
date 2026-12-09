@@ -1,8 +1,7 @@
 //! Tests for the OpenVDB Voxel→Mesh marching-cubes primitive and tessellate
 //! trait route.
 //!
-//! All `cfg(has_openvdb)` tests exercise the real FFI; companion
-//! `cfg(not(has_openvdb))` skip-stubs keep the test count stable.
+//! All tests exercise the real FFI.
 //!
 //! # Round-trip fixture
 //!
@@ -14,39 +13,10 @@
 // Shared mesh fixture (closed 2.0-unit cube centred at origin)
 // ---------------------------------------------------------------------------
 
-/// Build a closed 2.0-unit cube mesh centred at the origin (8 corner vertices,
-/// 12 outward-wound triangles). Identical to the cube fixture in
-/// `dispatcher_integration.rs::openvdb_two_stage_chain_voxelize_primitive_executes`.
+/// Closed 2.0-unit cube mesh centred at the origin.
 #[cfg(has_openvdb)]
 fn cube_2unit_mesh() -> reify_ir::Mesh {
-    reify_ir::Mesh {
-        vertices: vec![
-            -1.0_f32, -1.0, -1.0, // 0
-             1.0,     -1.0, -1.0, // 1
-             1.0,      1.0, -1.0, // 2
-            -1.0,      1.0, -1.0, // 3
-            -1.0,     -1.0,  1.0, // 4
-             1.0,     -1.0,  1.0, // 5
-             1.0,      1.0,  1.0, // 6
-            -1.0,      1.0,  1.0, // 7
-        ],
-        #[rustfmt::skip]
-        indices: vec![
-            // Bottom (-Z)
-            0, 2, 1,  0, 3, 2,
-            // Top (+Z)
-            4, 5, 6,  4, 6, 7,
-            // Front (-Y)
-            0, 1, 5,  0, 5, 4,
-            // Back (+Y)
-            2, 3, 7,  2, 7, 6,
-            // Left (-X)
-            0, 4, 7,  0, 7, 3,
-            // Right (+X)
-            1, 2, 6,  1, 6, 5,
-        ],
-        normals: None,
-    }
+    reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0)
 }
 
 /// Build a voxel grid from the closed cube mesh and return the kernel + handle.
@@ -132,14 +102,6 @@ fn marching_cubes_round_trips_cube_to_nonempty_wellformed_mesh() {
     }
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn marching_cubes_round_trips_cube_to_nonempty_wellformed_mesh() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // (b) marching_cubes_adaptive_knob_is_plumbed
 // ---------------------------------------------------------------------------
@@ -191,14 +153,6 @@ fn marching_cubes_adaptive_knob_is_plumbed() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn marching_cubes_adaptive_knob_is_plumbed() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // (c) tessellate_voxel_grid_returns_nonempty_mesh
 // ---------------------------------------------------------------------------
@@ -228,21 +182,11 @@ fn tessellate_voxel_grid_returns_nonempty_mesh() {
     assert_eq!(mesh.indices.len() % 3, 0, "tessellated indices must be % 3");
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn tessellate_voxel_grid_returns_nonempty_mesh() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // (d) realize_mesh_from_voxel_rejects_unregistered_handle
 // ---------------------------------------------------------------------------
 
-/// An invalid (unregistered) handle must return Err(GeometryError::OperationFailed).
-///
-/// RED: realize_mesh_from_voxel_with_options does not exist yet.
+/// An unregistered handle is dangling: Err(GeometryError::InvalidReference(handle)) (PRD L6).
 #[cfg(has_openvdb)]
 #[test]
 fn realize_mesh_from_voxel_rejects_unregistered_handle() {
@@ -257,18 +201,10 @@ fn realize_mesh_from_voxel_rejects_unregistered_handle() {
         &MarchingCubesOptions::default(),
     );
     assert!(
-        matches!(result, Err(GeometryError::OperationFailed(_))),
-        "realize_mesh_from_voxel_with_options must return OperationFailed for an \
-         unregistered handle; got {result:?}",
+        matches!(result, Err(GeometryError::InvalidReference(id)) if id == bad_handle),
+        "realize_mesh_from_voxel_with_options must return InvalidReference({bad_handle:?}) \
+         for an unregistered handle; got {result:?}",
     );
-}
-
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_mesh_from_voxel_rejects_unregistered_handle() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -298,14 +234,6 @@ fn realize_mesh_from_voxel_rejects_nonfinite_iso_level() {
              for non-finite iso_level={bad_iso}; got {result:?}",
         );
     }
-}
-
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_mesh_from_voxel_rejects_nonfinite_iso_level() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -341,14 +269,6 @@ fn export_stl_of_registered_mesh_handle_writes_its_triangles() {
             "axis {axis}: a 2 m cube must export as 2000 mm, got {extent} mm ({aabb:?})",
         );
     }
-}
-
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn export_stl_of_registered_mesh_handle_writes_its_triangles() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -387,10 +307,3 @@ fn export_stl_of_voxel_grid_matches_its_tessellation() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn export_stl_of_voxel_grid_matches_its_tessellation() {
-    println!("voxel_to_mesh_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}

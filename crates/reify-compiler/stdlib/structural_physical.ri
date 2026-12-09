@@ -14,6 +14,11 @@
 // ElectricResistivity) by task #3115.
 // UNCHANGED (D5): max_elastic_strain, plastic_strain (genuine dimensionless, stay Real).
 
+module std.structural.physical
+
+import std.materials.mechanical
+import std.si_units
+
 // ── Physical body trait ─────────────────────────────────────────────────────
 
 // Physical is the spec-shape body trait (PRD `geometry-handle-runtime.md` §1
@@ -24,7 +29,7 @@
 //     slot (Material is a struct now; the prior `MaterialSpec` trait edge has
 //     been removed — see materials_mechanical.ri §Trait Resolution Policy
 //     and SIR-α / task 3540 for the migration to struct-slot composition).
-//   - `let mass = volume(geometry) * material.density` — computed via the
+//   - `pub let mass = volume(geometry) * material.density` — computed via the
 //     PRD §1 frozen geometry-query family (Phase 1 typecheck-only; eval-time
 //     dispatch arrives in Phase 6 / GHR-ζ, currently produces `Value::Undef`).
 //   - `let centroid = centroid(geometry)` — same status as `mass`.
@@ -50,7 +55,7 @@
 trait Physical {
     param geometry : Solid
     param material : Material
-    let mass = volume(geometry) * material.density
+    pub let mass = volume(geometry) * material.density
     let centroid = centroid(geometry)
     constraint material.density > 0kg/m^3
 }
@@ -73,10 +78,11 @@ trait Physical {
 //   - `moi_principal` — eigenvalues of moment_of_inertia, sorted ascending.
 //     Used only for the positive-definiteness constraint.
 //
-// The PD constraint `moi_principal[0] > 0.0 * 1kg * 1m * 1m` replaces the
+// The PD constraint `moi_principal[0] > 0kg*m^2/rad^2` replaces the
 // former scalar `moment_of_inertia > 0` (which would be type-invalid against
-// a tensor member).  The dimensioned RHS `0.0*1kg*1m*1m` (= Scalar<MomentOfInertia>(0))
-// avoids relying on the polymorphic-zero coercion for an IndexAccess operand.
+// a tensor member).  The RHS is a single dimensioned literal,
+// Scalar<MomentOfInertia>(0) (kg·m²/rad², rad⁻² per #5825), so the IndexAccess
+// comparison does not lean on the polymorphic-zero coercion.
 //
 // Conformers no longer declare `param moment_of_inertia`; the tensor is
 // INDETERMINATE without OCCT (same status as Physical.mass) — compile-only
@@ -85,7 +91,7 @@ trait Rigid : Physical {
     let body_density = material.density
     let moment_of_inertia = moment_of_inertia(geometry, body_density)
     let moi_principal = eigenvalues(moment_of_inertia)
-    constraint moi_principal[0] > 0.0 * 1kg * 1m * 1m
+    constraint moi_principal[0] > 0kg*m^2/rad^2
 }
 
 // ── Flexibility ─────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 use super::*;
-use crate::decl_oracle::test_fixtures::{occurrences, span_of};
 use crate::references::walk::entity_members;
+use crate::test_fixtures::{occurrences, span_of};
 use reify_core::ModulePath;
 
 // --- κ step-1 (task 4210): single-file structure-name collector ---
@@ -286,7 +286,7 @@ fn use_inside_a_purpose_body_is_collected() {
 /// site whose name is a plain `String` rather than an expression.
 ///
 /// `ConstraintInstDecl { name: String, args, where_clause, span, … }`, and
-/// `for_each_member_direct_expr` yields only its `args` and `where_clause`,
+/// `MemberDecl::for_each_direct_expr` yields only its `args` and `where_clause`,
 /// so the instantiation NAME is structurally invisible to every ident walk —
 /// the exact same shape as `SubDecl.structure_name`, which is why this
 /// traversal exists at all.
@@ -384,5 +384,97 @@ fn constraint_def_instantiation_is_collected_as_a_use_site() {
                  the reference set, got {got:?}:\n{source}"
             );
         }
+    }
+}
+
+#[test]
+fn purpose_application_name_is_collected_as_a_use_site() {
+    let source = "\
+purpose robust(subject : Structure) {
+    constraint subject.t >= 3mm
+}
+structure Rig {
+    param thick : Bool = true
+    purpose robust(self)
+    where thick {
+        purpose robust(self)
+    }
+    purpose robust(self) where thick
+}";
+    let parsed = reify_syntax::parse(source, ModulePath::single("t"));
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean, got {:?}",
+        parsed.errors
+    );
+    let applies_robust = |members: &[MemberDecl]| {
+        members
+            .iter()
+            .filter(|m| matches!(m, MemberDecl::PurposeApplication(p) if p.name == "robust"))
+            .count()
+    };
+    let rig = parsed
+        .declarations
+        .iter()
+        .find_map(|decl| match decl {
+            Declaration::Structure(s) if s.name == "Rig" => Some(s),
+            _ => None,
+        })
+        .expect("Rig");
+    let in_guard = rig
+        .members
+        .iter()
+        .filter_map(|m| match m {
+            MemberDecl::GuardedGroup(g) => Some(applies_robust(&g.members)),
+            _ => None,
+        })
+        .sum::<usize>();
+    assert_eq!(
+        (applies_robust(&rig.members), in_guard),
+        (2, 1),
+        "fixture must really lower its three applications, or this test asserts nothing"
+    );
+
+    let got = collect_decl_name_spans(source, &parsed, "robust");
+    for use_at in occurrences(source, "robust").into_iter().skip(1) {
+        assert!(
+            got.contains(&span_of(use_at, "robust")),
+            "the application name token at {use_at} must be collected, got {got:?}"
+        );
+    }
+    for span in &got {
+        assert_eq!(
+            &source[span.start as usize..span.end as usize],
+            "robust",
+            "every collected span must cover exactly the name token, got {span:?}"
+        );
+    }
+}
+
+/// A derived sub's body is a child scope and its override values are direct
+/// expressions of the sub, so a type position in either is a use site of the
+/// type's declaration name (task #9324). `sub unit_a = Hole()` is the row's
+/// other use, collected through `SubDecl.structure_name`.
+#[test]
+fn derived_sub_type_positions_are_collected() {
+    const DECL: &str = "structure Hole {\n    param d: Length = 1mm\n}\n";
+    let rows: &[(&str, String, &str)] = &[
+        (
+            "derived-body LetDecl.type_expr",
+            format!(
+                "{DECL}structure A {{\n    sub unit_a = Hole()\n    sub unit_b = mirror of unit_a across plane_yz {{\n        let g : Hole = 1mm\n    }}\n}}"
+            ),
+            "Hole",
+        ),
+        (
+            "LambdaParam.type_expr in a derived override value",
+            format!(
+                "{DECL}structure A {{\n    sub unit_a = Hole()\n    sub unit_b = mirror of unit_a across plane_yz {{\n        z = |p: Hole| 1.0\n    }}\n}}"
+            ),
+            "Hole",
+        ),
+    ];
+    for (label, source, name) in rows {
+        assert_collects_every_occurrence(label, source, name);
     }
 }

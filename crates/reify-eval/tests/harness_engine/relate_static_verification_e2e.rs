@@ -34,7 +34,7 @@
 //!
 //! ## Signal is read through eval/build, NOT `reify check`
 //!
-//! `check_fails` (`crates/reify-cli/src/main.rs`) keys only on
+//! `check_fails` (`crates/reify-cli/src/check_verdict.rs`) keys only on
 //! `ConstraintOutcome` and ignores `Severity::Error` — gating `check`'s exit on
 //! Error severity is task #5403's leaf, not this one. `cmd_eval` and
 //! `build_is_success` DO gate on Error, which is what PRD B1's "reify eval/build
@@ -46,47 +46,24 @@
 //! cfg. Static verification compares REALIZED datums, so it needs a kernel; the
 //! no-kernel behaviour of the caller gate is deliberately out of scope.
 
-/// Workspace root, two levels above `crates/reify-eval`.
-fn workspace_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root is two levels above crates/reify-eval")
-        .to_path_buf()
-}
+use reify_test_support::workspace_root::workspace_root;
 
 /// Repo-relative path of the PRD's VIOLATED fixture (B1). Named so the panic in
 /// [`fixture_source`] and this module's header cannot drift apart from the
 /// actual `read_to_string`.
-const VIOLATED_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/dic_relate_static_violated.ri";
+const VIOLATED_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/dic_relate_static_violated.ri";
 
 /// Repo-relative path of the PRD's SATISFIED fixture (B2).
-const OK_FIXTURE_PATH: &str = "docs/prds/v0_6/fixtures/dic_relate_static_ok.ri";
+const OK_FIXTURE_PATH: &str = "tests/prd-gate/fixtures/dic_relate_static_ok.ri";
 
 /// Read one of this module's PRD fixtures from disk.
 ///
-/// # The coupling to `docs/` is ONE-DIRECTIONAL and ungated
-///
-/// Binding these tests to the PRD's literal artifacts is deliberate — the
-/// fixtures were authored as the PRD's own INV-SF-3 probe and this is the first
-/// test to consume them, so until now nothing in the tree would have caught a
-/// rename. But the gate is asymmetric: per CLAUDE.md, docs-only changes land via
-/// a `hooks/pre-commit` run on `main` that scopes `docs/` to no-heavy-checks, so
-/// an edit, rename or move of either `.ri` can land WITHOUT the Rust suite ever
-/// running. The next unrelated build then fails here, in a crate that has
-/// nothing to do with the change that broke it.
-///
-/// This is the same standing gap `let_tracing_transitive_e2e.rs` documents for
-/// `discrete_let_cont.ri`, with the same two sanctioned repairs (relocate under
-/// `crates/reify-eval/tests/fixtures/` and point the PRD at the new location, or
-/// add the path to `scripts/verify-pipeline-paths.txt`) and the same reason not
-/// to half-do it here: both edit files outside this task's lock set, and a
-/// relocation that leaves a copy behind is strictly WORSE than today because it
-/// reintroduces the stale-paraphrase failure the disk read exists to prevent.
-///
-/// What IS done is making the failure self-describing: the panic names the
-/// missing path, the sanctioned repairs, and the fact that a docs-only commit is
-/// the likely cause.
+/// Both fixtures live under `tests/prd-gate/fixtures/`. The verify planner
+/// derives their Rust coupling from the full paths in `VIOLATED_FIXTURE_PATH`
+/// and `OK_FIXTURE_PATH` (`scripts/reify_verify/scope.py::derive_fixture_coupling`),
+/// so an edit to either escalates the pre-commit hook to the Rust suite;
+/// `tests/infra/test_verify_scope_record.py`'s `TestDerivedFixtureCoupling`
+/// holds that derivation.
 ///
 /// # MEMOIZED
 ///
@@ -103,16 +80,13 @@ fn fixture_source(rel_path: &'static str, cache: &'static std::sync::OnceLock<St
                 "the DIC α fixture must be readable at {} ({e}).\n\
                  This test reads `{rel_path}` from disk on purpose, so that it \
                  tracks the PRD's literal artifact instead of pinning a stale \
-                 paraphrase. Nothing in the docs-only landing path runs the Rust \
-                 suite, so a rename/move/delete of that file lands green and \
-                 surfaces HERE. Repair by restoring the path, or — if the move \
-                 was intended — relocate the fixture under \
-                 `crates/reify-eval/tests/fixtures/`, point \
-                 `docs/prds/v0_6/declared-intent-consumption-accounting.md` at \
-                 the new location, and update the path constant. Do NOT paper \
-                 over it by inlining a copy of the source: the whole point of \
-                 this read is that the PRD and the acceptance test cannot \
-                 diverge.",
+                 paraphrase. Repair by restoring the path, or — if the move \
+                 was intended — update the path constant, keeping it a full \
+                 `tests/prd-gate/fixtures/<name>.ri` path so the verify planner \
+                 still derives the coupling. \
+                 Do NOT paper over it by inlining a copy of the source: the \
+                 whole point of this read is that the PRD and the acceptance \
+                 test cannot diverge.",
                 path.display()
             )
         })
@@ -143,6 +117,7 @@ fn ok_fixture_source() -> &'static str {
 fn occt_engine() -> reify_eval::Engine {
     let kernel = reify_kernel_occt::OcctKernelHandle::spawn();
     reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(reify_test_support::MockConstraintChecker::new()),
         Some(Box::new(kernel)),
     )
@@ -274,7 +249,7 @@ fn violated_fixture_emits_one_aggregated_static_relate_error() {
 /// direct `solve_scopes` call.
 ///
 /// Asserted through `build`, NOT `reify check`. `check_fails`
-/// (`crates/reify-cli/src/main.rs`) keys only on `ConstraintOutcome` and ignores
+/// (`crates/reify-cli/src/check_verdict.rs`) keys only on `ConstraintOutcome` and ignores
 /// `Severity::Error` — gating check's exit on Error severity is task #5403's leaf,
 /// not this one. `cmd_eval` and `build_is_success` both DO fail on any Error,
 /// which is what PRD B1's "reify eval/build emits the geometric violation Error"
@@ -508,7 +483,7 @@ fn autoful_scope_is_unperturbed_by_a_zero_auto_scope_in_the_same_module() {
     // The bound is the solver's own convergence rung: two runs of the same solve
     // agree to at least that, and anything coarser would not be a perturbation
     // test at all.
-    let tol = reify_constraints::relate_solve::RelateTolerance::kernel_default()
+    let tol = reify_constraints::scaling::RelateTolerance::kernel_default()
         .solver_convergence();
     for axis in 0..3 {
         assert!(

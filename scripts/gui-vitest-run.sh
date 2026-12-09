@@ -125,8 +125,9 @@ read_classified_suites() {
 # includes a space), while this validates one already-split TOKEN from a JSON
 # array (so a space is a rejection) and adds the two rules a file source
 # additionally needs — no absolute path, no parent-directory escape. The shared
-# part is the character class, and tests/infra/test_gui_vitest_rpc_hardening.sh
-# extracts both literals and compares them, so widening either side alone reds.
+# part is the character class: tests/infra/test_verify_plan_structure.py
+# TestGuiSpecAllowlistAgreement feeds both checks the same single tokens and
+# requires the same verdicts, so widening either side alone reds.
 is_safe_spec() {
     local tok="$1"
     [ -n "$tok" ] || return 1

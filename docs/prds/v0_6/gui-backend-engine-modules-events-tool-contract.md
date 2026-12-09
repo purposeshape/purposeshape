@@ -2,6 +2,17 @@
 
 **Milestone:** v0_6 · **Status:** active — authored 2026-10-13/14; decomposed 2026-10-14 (pass 2): α #8937 … τ #8955, ω #8956 close (ids in §10 and the sidecar); rulings OQ1–OQ5 applied (§7); gap-fill 2026-10-16: μ₂ #9278, λ #8947 / ξ #8950 notes · **Approach:** B + H
 
+**Hold (2026-12-02):** every pending leaf of this PRD (#8937–#8941, #8943–#8956, #9278) is held
+behind holder task #10937. Asked what should happen to the three GUI structure programs when the
+alpha gate resolved, Leo chose "Hold behind a new holder". This PRD was written before the
+decision of 2026-11-24 to build a new evaluation engine and does not account for it: `engine.rs`
+is the GUI's adapter onto the old engine, and the new engine's session layer (milestone #10551)
+switches the GUI over. The session-layer PRD session re-reads each held leaf against that design
+before it decomposes (#10551, requirement 21): released as written, rewritten, replaced, or
+cancelled. A leaf is released by removing its dependency on #10937. The study behind the ruling
+found the three leaves that could start (α #8937, λ #8947, ν #8949) to be structure only, and
+several leaf texts stale against main; re-check a leaf's anchors before releasing it.
+
 Authored 2026-10-13 by the S25 `/prd` session of program `review-all-reify-20261010`
 (`plans/review-all-program-reify-20261012.md`, stream **S25 GUI backend**, wave 2, mode spawn,
 L/high). Ruling source: the program doc §Resolved decisions → "S25 GUI backend: engine.rs
@@ -1098,9 +1109,10 @@ left to file locks. Subsumed and cancelled at filing (reason names the leaf): #8
 1. ο: whether the stamped kind is a `stamped_evaluation` sibling of `EvalRequest::evaluation` or
    `evaluation` itself replying `Stamped<T>` with the Tauri `set_active_fea_case` command mapping
    to `()` — the command's reply type must not change (S26 generates it).
-2. ν: `reify_get_eval_status` on the GUI host stays a constant `Idle` with no surface serving it
-   after ο; deleting the tool touches the "16 tools" docs and the chunk tests (#8763). ν may
-   propose it in its task record; not done here.
+2. ν: `reify_get_eval_status` on the GUI host reads the engine lane (`engine_activity::probe`:
+   `EvalQueue::progress()` less its own call's entry, plus engine-lock holders outside the queue;
+   backed by #9177) and has no surface serving it after ο; deleting the tool touches the
+   "16 tools" docs and the chunk tests (#8763). ν may propose it in its task record; not done here.
 3. ε: whether the residual `engine_tests.rs` needs a session-core split (measure at ε).
 4. τ: the export's pretty-printer key order (serialize structs, not `Value` maps).
 5. κ: whether `MechanismTree` exposes per-joint axis and range; if not, the read-only accessor
@@ -1133,7 +1145,7 @@ left to file locks. Subsumed and cancelled at filing (reason names the leaf): #8
   `QueuedEngine`'s SCC, the absent deny attribute); the weakened finding is re-scoped (§1); OQ1's
   Money residue is named (§4.10); the delivered checks this PRD would flip are corrected (§8).
 - **G7 design invariants.** *nothing-vacuous-and-unowned*: the eleven undelegated tools, the event
-  emitter and the constant `reify_get_eval_status` are stated with owners (§4.10, §12).
+  emitter and the unserved `reify_get_eval_status` are stated with owners (§4.10, §12).
   *INV-SF-6 diagnostics-carry-codes*: no new Diagnostic is introduced. *INV-ARCH-1*: `QueuedEngine`
   homed to avoid an SCC (§4.7). INV-GUI-1 keeps its compile-time classification (μ adds an arm,
   not an escape). INV-GUI-2 moves from a lexer to a type (§4.9).

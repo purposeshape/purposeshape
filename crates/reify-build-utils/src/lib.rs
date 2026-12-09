@@ -2,9 +2,13 @@
 //!
 //! Two responsibilities, consolidated here to prevent drift:
 //!
-//! 1. **Discovery** — locate the include/lib dirs for OCCT, Gmsh, and OpenVDB,
-//!    honouring environment overrides and falling back to each dep's ordered
-//!    candidate list. Each dep's discovery data is its row in
+//! 1. **Discovery** — [`require`] locates the include/lib dirs for OCCT, Gmsh
+//!    and OpenVDB, honouring each dep's environment overrides and falling back
+//!    to its ordered candidate list, and prints the directives that tie the
+//!    calling build script to them. It fails closed: a dep that does not
+//!    resolve panics the build script with a message naming the dep, its
+//!    overrides and `scripts/setup-dev.sh`, because there is no build without
+//!    it (kernel-interface PRD R5). Each dep's discovery data is its row in
 //!    `native-deps.toml`, decoded once.
 //!
 //! 2. **RPATH propagation to binary packages** — Cargo's `rustc-link-arg`
@@ -168,6 +172,15 @@ enum DirKind {
     Lib,
 }
 
+impl DirKind {
+    fn label(self) -> &'static str {
+        match self {
+            DirKind::Include => "include",
+            DirKind::Lib => "lib",
+        }
+    }
+}
+
 impl DepRow {
     fn env(&self, kind: DirKind) -> &str {
         match kind {
@@ -188,6 +201,26 @@ impl DepRow {
             DirKind::Include => &self.include_sentinel,
             DirKind::Lib => &self.lib_sentinel,
         }
+    }
+
+    /// Why `kind` did not resolve: its override was unset and nothing on its
+    /// search path held the sentinel.
+    fn unresolved_report(&self, kind: DirKind) -> String {
+        let mut searched = self.candidates(kind).to_vec();
+        if let Some(snap) = &self.snap {
+            searched.push(format!("{}/*/{}", snap.root, snap.subdir(kind)));
+        }
+        let searched = if searched.is_empty() {
+            "nothing to search".to_string()
+        } else {
+            format!("searched {}", searched.join(", "))
+        };
+        format!(
+            "{} dir: {} is unset or empty and no candidate holds {} ({searched})",
+            kind.label(),
+            self.env(kind),
+            self.sentinel(kind),
+        )
     }
 }
 
@@ -212,19 +245,77 @@ impl NativeDep {
     }
 }
 
-/// Locate the include and lib dirs for `dep`. Honours the env-var override
-/// (e.g. `OCCT_LIB_DIR`) when set; otherwise probes the canonical candidate
-/// list and selects the first one containing the sentinel header / library.
-/// Returns `None` if neither is found — kernel adapters use this to enter
-/// stub-only mode without failing the build.
-pub fn find(dep: NativeDep) -> Option<LibLoc> {
+/// Locate `dep`'s include and lib dirs for the calling build script, or panic:
+/// there is no build without a native dependency (kernel-interface PRD R5).
+///
+/// Each half honours its override env var (e.g. `OCCT_LIB_DIR`) when set and
+/// non-empty, and otherwise probes the row's candidates for its sentinel.
+/// Prints [`directives`] before the verdict, so the override env vars are
+/// declared rerun inputs whichever way it goes. The panic message names the
+/// dep, the half that did not resolve, both overrides and
+/// `scripts/setup-dev.sh`.
+pub fn require(dep: NativeDep) -> LibLoc {
     let row = dep.row();
-    let include_dir = find_dir(row, DirKind::Include);
-    let lib_dir = find_dir(row, DirKind::Lib);
-    match (include_dir, lib_dir) {
-        (Some(include_dir), Some(lib_dir)) => Some(LibLoc { lib_dir, include_dir }),
-        _ => None,
+    let include_override = env::var(&row.include_env).ok();
+    let lib_override = env::var(&row.lib_env).ok();
+    let located = locate(
+        dep.row_key(),
+        row,
+        include_override.as_deref(),
+        lib_override.as_deref(),
+    );
+    for directive in directives(row, located.is_ok()) {
+        println!("{directive}");
     }
+    located.unwrap_or_else(|msg| panic!("{msg}"))
+}
+
+/// Resolution core of [`require`] with the overrides passed in as values, so
+/// the verdict is testable without `env::set_var` racing libtest's threads.
+/// Both halves resolved is present; anything less is absent.
+fn locate(
+    key: &str,
+    row: &DepRow,
+    include_override: Option<&str>,
+    lib_override: Option<&str>,
+) -> Result<LibLoc, String> {
+    let include_dir = resolve_dir(include_override, row, DirKind::Include);
+    let lib_dir = resolve_dir(lib_override, row, DirKind::Lib);
+    let unresolved: Vec<String> = [
+        (DirKind::Include, include_dir.is_none()),
+        (DirKind::Lib, lib_dir.is_none()),
+    ]
+    .into_iter()
+    .filter(|&(_, missing)| missing)
+    .map(|(kind, _)| format!("  - {}", row.unresolved_report(kind)))
+    .collect();
+    match (include_dir, lib_dir) {
+        (Some(include_dir), Some(lib_dir)) => Ok(LibLoc { lib_dir, include_dir }),
+        _ => Err(format!(
+            "native dependency `{key}` not found, and the build fails closed: \
+             there is no build without it (kernel-interface PRD R5).\n{}\n\
+             Provision it with scripts/setup-dev.sh, or point {} and {} at an \
+             existing install.",
+            unresolved.join("\n"),
+            row.include_env,
+            row.lib_env,
+        )),
+    }
+}
+
+/// The build-script directives [`require`] prints for `row`, in order: the
+/// check-cfg declaring the row's cfg, a rerun on each override env var, and
+/// the cfg itself only when the dep was located.
+fn directives(row: &DepRow, located: bool) -> Vec<String> {
+    let mut lines = vec![
+        format!("cargo::rustc-check-cfg=cfg({})", row.cfg),
+        format!("cargo:rerun-if-env-changed={}", row.include_env),
+        format!("cargo:rerun-if-env-changed={}", row.lib_env),
+    ];
+    if located {
+        lines.push(format!("cargo:rustc-cfg={}", row.cfg));
+    }
+    lines
 }
 
 fn find_dir(row: &DepRow, kind: DirKind) -> Option<PathBuf> {
@@ -296,8 +387,12 @@ pub fn emit_rpath_for_bins(dep: NativeDep) -> bool {
 /// unscoped form which covers it.
 ///
 /// For packages with bins of their own (`reify-cli`, `reify-gui`), this
-/// also applies to those bins; that's identical in effect to
-/// [`emit_rpath_for_bins`] and harmless when both are called.
+/// also reaches those bins, at its place on the link line: cargo passes link
+/// args to the linker in `build.rs` emission order, scoped or not, and `ld`
+/// concatenates `-rpath` occurrences in that order. So such a package must
+/// emit its bin-scoped directives ([`emit_tbb_pin_for_bins`], then
+/// [`emit_rpath_for_bins`]) before any unscoped one, or the unscoped dir
+/// lands earlier in the bin's RUNPATH.
 pub fn emit_rpath_for_tests(dep: NativeDep) -> bool {
     let row = dep.row();
     println!("cargo:rerun-if-env-changed={}", row.lib_env);
@@ -321,9 +416,10 @@ fn tbb_pin_lib() -> PathBuf {
 
 /// Probe for the tbb-pin dir; if present, emit directives so the calling
 /// package's bin targets carry a DIRECT `NEEDED libtbb.so.12`, resolved via
-/// [`TBB_PIN_DIR`] prepended FIRST in RUNPATH. Fail-soft: no-op (returns
-/// `false`, the same posture as [`find`] returning `None`) when the pin dir
-/// is absent, so stub-only builds (no `/opt/reify-deps` host) still compile.
+/// [`TBB_PIN_DIR`] prepended FIRST in RUNPATH. Fail-soft: a no-op returning
+/// `false` when the pin dir is absent. The pin only orders which
+/// `libtbb.so.12` a binary loads; whether the native deps themselves are
+/// present is [`require`]'s verdict.
 ///
 /// Mechanism A″ (task #5192): a workspace binary's own RUNPATH can never
 /// redirect the *transitive* NEEDED `libtbb.so.12` pulled in by system
@@ -350,12 +446,12 @@ pub fn emit_tbb_pin_for_bins() -> bool {
 /// For packages with bins of their own (`reify-cli`, `reify-gui`) that call
 /// both this and [`emit_tbb_pin_for_bins`], the bin target receives the
 /// pin `-rpath` and the forced `--no-as-needed -l:libtbb.so.12 --as-needed`
-/// link-arg twice (once bin-scoped, once unscoped) — this is intentional,
-/// the same bin double-emission [`emit_rpath_for_tests`] documents for
-/// `-rpath` alone. A duplicate `-rpath` token is harmlessly idempotent; a
-/// duplicate direct `NEEDED libtbb.so.12` entry resolves identically at
-/// load time (both bind the same pin-dir copy) and is harmless to the
-/// loader, just slightly redundant in the ELF.
+/// link-arg twice (once bin-scoped, once unscoped). Both duplicates are
+/// harmless wherever they land: the pin dir holds only `libtbb.so.12`, so a
+/// second pin `-rpath` changes no other soname's resolution, and a duplicate
+/// direct `NEEDED libtbb.so.12` binds the same pin-dir copy. Where unscoped
+/// link args belong relative to bin-scoped ones is [`emit_rpath_for_tests`]'s
+/// ordering rule.
 pub fn emit_tbb_pin_for_tests() -> bool {
     emit_tbb_pin("cargo:rustc-link-arg")
 }
@@ -657,23 +753,121 @@ mod tests {
         assert_eq!(found.as_deref(), Some(tmp));
     }
 
+    /// The fixture row: empty candidate lists and no snap, so neither half can
+    /// resolve without an override.
+    fn unresolvable_fixture_row() -> DepRow {
+        parse_table(&minimal_row_toml("fixture"))
+            .remove("fixture")
+            .unwrap()
+    }
+
+    /// The real gmsh row with nothing left to probe but its overrides.
+    fn unresolvable_gmsh_row() -> DepRow {
+        let mut row = NativeDep::Gmsh.row().clone();
+        row.include_candidates.clear();
+        row.lib_candidates.clear();
+        row.snap = None;
+        row
+    }
+
+    #[test]
+    fn locate_with_no_candidates_fails_closed_naming_dep_overrides_and_setup_dev() {
+        let cases = [
+            (
+                "fixture",
+                unresolvable_fixture_row(),
+                ["REIFY_BUILD_UTILS_TEST_UNSET_INCLUDE", "REIFY_BUILD_UTILS_TEST_UNSET_VAR"],
+            ),
+            ("gmsh", unresolvable_gmsh_row(), ["GMSH_INCLUDE_DIR", "GMSH_LIB_DIR"]),
+        ];
+        for (key, row, [include_env, lib_env]) in cases {
+            let msg = locate(key, &row, None, None).expect_err("nothing to probe, so absent");
+            for needle in [key, include_env, lib_env, "scripts/setup-dev.sh"] {
+                assert!(msg.contains(needle), "[{key}] message lacks {needle:?}:\n{msg}");
+            }
+        }
+    }
+
+    /// Partial resolution is still absence, and the message reports the half
+    /// that did not resolve, not the one that did.
+    #[test]
+    fn locate_fails_when_only_one_half_resolves() {
+        let guard = tempdir();
+        let dir = guard.path().to_string_lossy().into_owned();
+        let row = unresolvable_fixture_row();
+
+        let msg = locate("fixture", &row, Some(&dir), None).expect_err("lib half unresolved");
+        assert!(msg.contains(&row.lib_env), "{msg}");
+        assert!(msg.contains(&row.lib_sentinel), "{msg}");
+        assert!(!msg.contains(&row.include_sentinel), "{msg}");
+
+        let msg = locate("fixture", &row, None, Some(&dir)).expect_err("include half unresolved");
+        assert!(msg.contains(&row.include_env), "{msg}");
+        assert!(msg.contains(&row.include_sentinel), "{msg}");
+        assert!(!msg.contains(&row.lib_sentinel), "{msg}");
+    }
+
+    #[test]
+    fn locate_routes_each_override_to_its_slot() {
+        let include_guard = tempdir();
+        let lib_guard = tempdir();
+        let include_dir = include_guard.path().to_string_lossy().into_owned();
+        let lib_dir = lib_guard.path().to_string_lossy().into_owned();
+
+        let located = locate(
+            "fixture",
+            &unresolvable_fixture_row(),
+            Some(&include_dir),
+            Some(&lib_dir),
+        );
+
+        assert_eq!(
+            located,
+            Ok(LibLoc {
+                include_dir: PathBuf::from(include_dir),
+                lib_dir: PathBuf::from(lib_dir),
+            })
+        );
+    }
+
+    fn expected_directives(row: &DepRow) -> Vec<String> {
+        vec![
+            format!("cargo::rustc-check-cfg=cfg({})", row.cfg),
+            format!("cargo:rerun-if-env-changed={}", row.include_env),
+            format!("cargo:rerun-if-env-changed={}", row.lib_env),
+            format!("cargo:rustc-cfg={}", row.cfg),
+        ]
+    }
+
+    #[test]
+    fn directives_emit_check_cfg_then_include_rerun_then_lib_rerun_then_cfg() {
+        let row = unresolvable_fixture_row();
+        assert_eq!(directives(&row, true), expected_directives(&row));
+    }
+
+    #[test]
+    fn directives_omit_cfg_when_not_located() {
+        let row = unresolvable_fixture_row();
+        assert_eq!(directives(&row, false), expected_directives(&row)[..3]);
+    }
+
     /// Printed by the child below only after it asserts, so the parent can
     /// tell a real pass from libtest's filter matching zero tests.
     const CHILD_ASSERTED: &str = "reify-build-utils: child asserted";
 
-    /// Covers what the seam-level test above deliberately bypasses: `find_dir`
-    /// reads the env var it is named, and `find` routes each override to the
+    /// Covers what the pure-core tests above deliberately bypass: `require`
+    /// reads the env vars the row names and routes each override to the
     /// matching `LibLoc` slot. No-op unless re-exec'd by the parent below,
     /// which supplies both vars at spawn.
     #[test]
-    fn find_gmsh_honours_env_overrides_child() {
+    fn require_gmsh_honours_env_overrides_child() {
         let (Ok(include_dir), Ok(lib_dir)) =
             (env::var("GMSH_INCLUDE_DIR"), env::var("GMSH_LIB_DIR"))
         else {
             return;
         };
 
-        let found = find(NativeDep::Gmsh).expect("both overrides set, so both dirs resolve");
+        let found = require(NativeDep::Gmsh);
         assert_eq!(found.include_dir, PathBuf::from(include_dir));
         assert_eq!(found.lib_dir, PathBuf::from(lib_dir));
         println!("{CHILD_ASSERTED}");
@@ -681,14 +875,16 @@ mod tests {
 
     /// Re-execs this test binary with the overrides set in the child's spawn
     /// environment; `env::set_var` in-process would race libtest's threads.
+    /// The child's stdout is what cargo would read from a build script, so the
+    /// directives must appear there, in order.
     #[test]
-    fn find_gmsh_honours_env_overrides() {
+    fn require_gmsh_honours_env_overrides() {
         let include_guard = tempdir();
         let lib_guard = tempdir();
 
         let exe = env::current_exe().expect("path to this test binary");
         let out = std::process::Command::new(exe)
-            .args(["--exact", "tests::find_gmsh_honours_env_overrides_child", "--nocapture"])
+            .args(["--exact", "tests::require_gmsh_honours_env_overrides_child", "--nocapture"])
             .env("GMSH_INCLUDE_DIR", include_guard.path())
             .env("GMSH_LIB_DIR", lib_guard.path())
             .output()
@@ -699,6 +895,24 @@ mod tests {
         assert!(
             stdout.contains(CHILD_ASSERTED),
             "child never reached its assertions (filter matched no test?):\n{stdout}"
+        );
+
+        let offsets: Vec<usize> = [
+            "cargo::rustc-check-cfg=cfg(has_gmsh)",
+            "cargo:rerun-if-env-changed=GMSH_INCLUDE_DIR",
+            "cargo:rerun-if-env-changed=GMSH_LIB_DIR",
+            "cargo:rustc-cfg=has_gmsh",
+        ]
+        .iter()
+        .map(|line| {
+            stdout
+                .find(&format!("{line}\n"))
+                .unwrap_or_else(|| panic!("child stdout lacks {line:?}:\n{stdout}"))
+        })
+        .collect();
+        assert!(
+            offsets.windows(2).all(|pair| pair[0] < pair[1]),
+            "directives out of order ({offsets:?}):\n{stdout}"
         );
     }
 
