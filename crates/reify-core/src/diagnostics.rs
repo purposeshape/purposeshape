@@ -561,7 +561,10 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_let_annotation_type`.
     ///
     /// Canonical message form:
-    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree"`.
+    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree<hint>"`,
+    /// where `<declared>`, `<init>` and `<hint>` are as for `ParamDefaultTypeMismatch`
+    /// (`Type::diagnostic_label` renderings; the Torque-vs-Energy teaching suffix from
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`, else empty).
     ///
     /// Emitted when a structure `let` binding has an explicit type annotation that is
     /// incompatible with the compiled initializer's `result_type`. This is the let

@@ -396,11 +396,11 @@ structure def MissingCrossing {
     param r     : Length = 2mm
     param known : Angle  = 2.5rad    // an angle that DID cross properly
 
-    // error: let binding 'theta' declared `Scalar[rad]` but its
+    // error: let binding 'theta' declared `Scalar[Angle]` but its
     //        initializer evaluates to `Real`
     let theta : Angle  = s / r
 
-    // error: let binding 'arc' declared `Scalar[m]` but its
+    // error: let binding 'arc' declared `Scalar[Length]` but its
     //        initializer evaluates to `Scalar[m·rad]`
     let arc   : Length = r * known
 }

@@ -277,8 +277,11 @@ fn check_let_annotation_type(
         diagnostics.push(
             Diagnostic::error(format!(
                 "let binding '{}' declared `{}` but its initializer evaluates to `{}`; \
-                 declared type and initializer type must agree",
-                name, declared, rhs.result_type
+                 declared type and initializer type must agree{}",
+                name,
+                declared.diagnostic_label(),
+                rhs.result_type.diagnostic_label(),
+                energy_torque_hint(declared, &rhs.result_type).unwrap_or_default()
             ))
             .with_code(DiagnosticCode::LetAnnotationTypeMismatch)
             .with_label(DiagnosticLabel::new(

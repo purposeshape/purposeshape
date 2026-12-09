@@ -22,7 +22,7 @@ import std.si_units
 // error. Putting the crossing on a producer's result IS caught:
 //
 //     let bad : Angle = atan(s / r) * 1rad
-//         -> error: declared `Scalar[rad]` but its initializer evaluates to
+//         -> error: declared `Scalar[Angle]` but its initializer evaluates to
 //            `Scalar[rad^2]`
 //
 // ANTI-PATTERN this replaces:
@@ -48,7 +48,7 @@ import std.si_units
 // enforced, not aspirational.
 //
 //     let   theta : Angle = s / r
-//         -> error: let binding 'theta' declared `Scalar[rad]` but its
+//         -> error: let binding 'theta' declared `Scalar[Angle]` but its
 //            initializer evaluates to `Real`; declared type and initializer
 //            type must agree
 //     param theta : Angle = s / r
@@ -56,9 +56,9 @@ import std.si_units
 //            initializer evaluates to `Real`; declared type and initializer
 //            dimension must agree
 //     let   arc   : Length = r * theta
-//         -> error: let binding 'arc' declared `Scalar[m]` but its initializer
-//            evaluates to `Scalar[m·rad]`; declared type and initializer type
-//            must agree
+//         -> error: let binding 'arc' declared `Scalar[Length]` but its
+//            initializer evaluates to `Scalar[m·rad]`; declared type and
+//            initializer type must agree
 //     let   x = 2.5 * 1 rad
 //         -> Parse error: syntax error in structure body — if `rad` in `x` is a unit, it must follow its number with no whitespace: write `1rad` in place of `1 rad`
 //
