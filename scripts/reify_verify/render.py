@@ -65,7 +65,7 @@ ENVIRONMENT_MARKER = (
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
 DEFERRED_FAILURE_NOTE = (
     "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
-    "defer still run, and the run stops with the first such failure at the next command that does not"
+    "defer still run, and the run stops with the first such failure before the next command that does not"
 )
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '

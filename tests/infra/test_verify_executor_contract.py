@@ -1212,10 +1212,16 @@ class DeferredSeen:
     release_manifest: tuple[str, ...] | None
     acquired: tuple[int, ...]
     released: tuple[int, ...]
+    runs: tuple[dict, ...]
 
     @property
     def nextest_runs(self) -> tuple[str, ...]:
         return tuple(line for line in self.stub_log.splitlines() if line.startswith("cargo nextest run "))
+
+    def phases_begun(self) -> list[str]:
+        """The phase of each step the run's one ledger record says began, in plan order."""
+        (run,) = self.runs
+        return [step["phase"] for step in run["steps"] if step["began_at"] is not None]
 
 
 def _written(path: Path) -> tuple[str, ...] | None:
@@ -1230,12 +1236,14 @@ def _deferred_seen(side) -> DeferredSeen:
         release_manifest=_written(side.confirm_manifest("release")),
         acquired=tuple(event_rows(events, "ACQUIRE")),
         released=tuple(event_rows(events, "RELEASE")),
+        runs=tuple(json.loads(line) for line in _lines(side.run_ledger)),
     )
 
 
 class TestDeferredRedPass(unittest.TestCase):
-    """A role that does not fail fast runs every test pass, then fails with the first red, once the slot is
-    released; a fail-fast role stops at the red pass (PRD D10, task 10837)."""
+    """A role that does not fail fast runs every test pass, then fails with the first red before the next step
+    that does not defer starts; a fail-fast role stops at the red pass. Either way the run's cleanup lets the
+    slot go (PRD D10, task 10837)."""
 
     BOTH = ("test", "--scope", "all", "--profile", "both")
     OFFLINE_RUN = stubbed("an offline run whose debug pass reds", *BOTH, **OFFLINE, setup=_red_debug_pass)
@@ -1279,7 +1287,11 @@ class TestDeferredRedPass(unittest.TestCase):
         self.assertEqual(sorted(seen.debug_manifest or ()), sorted(STILL_FAILING))
         self.assertEqual(seen.release_manifest, ())
 
-    def test_the_slot_is_released(self):
+    def test_the_run_ends_before_the_slot_release_step_starts(self):
+        begun = self.offline[1].phases_begun()
+        self.assertEqual(begun[-2:], ["debug_nextest", "release_nextest"], self.offline[1].runs)
+
+    def test_the_run_cleanup_lets_the_slot_go(self):
         seen = self.offline[1]
         self.assertEqual(len(seen.acquired), 1, seen)
         self.assertEqual(seen.released, seen.acquired)

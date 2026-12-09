@@ -19,11 +19,11 @@ environment:
 
 A step that defers its failure (Step.defers_failure, a test pass of a role
 that does not fail fast) does not end the run: the first such status is held
-and the run goes on, ending with it at the next step that does not defer,
-once that step has run. In the test region that step is the slot's release,
-so every pass runs and the slot is let go before the run fails. Each failing
-step still prints its own FAILED line, and a held failure prints no `all
-checks passed`.
+and the steps that also defer still run, so every pass of the test region
+runs. The run ends with the held status before the next step that does not
+defer starts, so a held failure ends the run as any failure does, and the
+cleanup lets the slot go. Each failing step still prints its own FAILED
+line, and a held failure prints no `all checks passed`.
 
 Only step.kind and the step's record route a step; no text of its render
 does.
@@ -287,13 +287,14 @@ def _run_plan(planned: build.Planned, live: Live, journal: Journal | NoJournal) 
         return 0
     held = 0
     for index, step in enumerate(plan.steps):
+        if held and not step.defers_failure:
+            return held
         journal.step_began(index)
         status = _run_step(step, live, journal.step_env(index))
         journal.step_ended(index, status)
-        if step.defers_failure:
-            held = held or status
-        elif held or status:
-            return held or status
+        if status and not step.defers_failure:
+            return status
+        held = held or status
     if held:
         return held
     emit((_all_checks_passed(plan),))
