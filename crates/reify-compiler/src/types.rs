@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet};
+use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
 
 use crate::port_path::PortPath;
 
@@ -2121,6 +2121,21 @@ pub const MATERIAL_TYPE_NAME: &str = "Material";
 /// exists only as a trait name.
 pub fn is_material_param_type(ty: &Type) -> bool {
     matches!(ty, Type::StructureRef(n) | Type::TraitObject(n) if n == MATERIAL_TYPE_NAME)
+}
+
+/// The single decision of which value cells a reflective purpose query admits, used by
+/// `compile_purpose` and the engine's activation fallback.
+pub fn reflective_query_admits(
+    kind: ReflectiveQueryKind,
+    cell_kind: &ValueCellKind,
+    cell_type: &Type,
+) -> bool {
+    matches!(cell_kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+        && match kind {
+            ReflectiveQueryKind::Params => true,
+            ReflectiveQueryKind::GeometricParams => is_geometric_param_type(cell_type),
+            ReflectiveQueryKind::MaterialParams => is_material_param_type(cell_type),
+        }
 }
 
 #[cfg(test)]
