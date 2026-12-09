@@ -2,31 +2,14 @@
 //! the trait object: a released handle is refused by every call that names it,
 //! even where a success was seeded for it, and a second release is an error.
 
+mod mock_kernel_fixtures;
+
+use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
-    ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel,
-    GeometryOp, GeometryQuery, QueryError, TessError, Value, VolumeConnectivity, VolumeMesh,
+    ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, QueryError, TessError, Value,
 };
 use reify_test_support::mocks::{CountingMockKernel, MockGeometryKernel};
-
-fn box_op() -> GeometryOp {
-    GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(2.0),
-        size_z: Value::Real(3.0),
-    }
-}
-
-fn unit_tet() -> VolumeMesh {
-    VolumeMesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-        connectivity: VolumeConnectivity::Tet {
-            indices: vec![0, 1, 2, 3],
-            order: ElementOrderTag::P1,
-        },
-        normals: None,
-        boundary: None,
-    }
-}
 
 #[test]
 fn released_handle_is_refused_and_a_second_release_is_an_error() {

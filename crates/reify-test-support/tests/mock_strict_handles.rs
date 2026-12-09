@@ -1,33 +1,24 @@
 //! `MockGeometryKernel::strict_handles()`: a strict mock treats as live exactly the ids it
-//! minted or a builder seeded, and refuses any other id on every handle-taking path, while
+//! minted or a builder seeded, and every handle-taking method refuses any other id, while
 //! the default mock still treats every unreleased id as live.
 
+mod mock_kernel_fixtures;
+
+use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
-    ElementOrderTag, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    GeometryQuery, QueryError, Value, VolumeConnectivity, VolumeMesh,
+    ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, QueryError, TessError, Value,
 };
 use reify_test_support::mocks::MockGeometryKernel;
 
 const UNKNOWN: GeometryHandleId = GeometryHandleId(42);
 
-fn box_op() -> GeometryOp {
-    GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(2.0),
-        size_z: Value::Real(3.0),
-    }
-}
-
-fn unit_tet() -> VolumeMesh {
-    VolumeMesh {
-        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-        connectivity: VolumeConnectivity::Tet {
-            indices: vec![0, 1, 2, 3],
-            order: ElementOrderTag::P1,
-        },
-        normals: None,
-        boundary: None,
-    }
+fn strict_mock() -> Box<dyn GeometryKernel> {
+    Box::new(
+        MockGeometryKernel::new()
+            .with_volume_mesh_output(unit_tet())
+            .strict_handles(),
+    )
 }
 
 #[test]
@@ -40,6 +31,10 @@ fn strict_mock_treats_every_handle_a_builder_names_as_live() {
             .with_extracted_faces(id(10), vec![id(11), id(12)])
             .with_volume_error(id(13), QueryError::QueryFailed("seeded failure".into()))
             .with_owner_body_result(id(14), id(15))
+            .with_query_result(id(16), Value::Real(3.0))
+            .with_extract_edges_error(id(17), QueryError::QueryFailed("seeded edges".into()))
+            .with_extract_faces_error(id(18), QueryError::QueryFailed("seeded faces".into()))
+            .with_extract_vertices_error(id(19), QueryError::QueryFailed("seeded vertices".into()))
             .strict_handles(),
     );
 
@@ -84,6 +79,28 @@ fn strict_mock_treats_every_handle_a_builder_names_as_live() {
         parent.is_ok(),
         "the parent an owner-body result names is live; got {parent:?}"
     );
+
+    let generic = kernel.query(&GeometryQuery::Volume(id(16)));
+    assert!(
+        matches!(generic, Ok(Value::Real(v)) if v == 3.0),
+        "a generic result seeded by with_query_result answers; got {generic:?}"
+    );
+
+    let edges = kernel.extract_edges(id(17));
+    assert!(
+        matches!(&edges, Err(QueryError::QueryFailed(msg)) if msg == "seeded edges"),
+        "a seeded edge-extraction error is answered, not refused; got {edges:?}"
+    );
+    let faces = kernel.extract_faces(id(18));
+    assert!(
+        matches!(&faces, Err(QueryError::QueryFailed(msg)) if msg == "seeded faces"),
+        "a seeded face-extraction error is answered, not refused; got {faces:?}"
+    );
+    let vertices = kernel.extract_vertices(id(19));
+    assert!(
+        matches!(&vertices, Err(QueryError::QueryFailed(msg)) if msg == "seeded vertices"),
+        "a seeded vertex-extraction error is answered, not refused; got {vertices:?}"
+    );
 }
 
 #[test]
@@ -103,13 +120,64 @@ fn strict_handles_is_order_independent() {
 }
 
 #[test]
-fn strict_mock_refuses_an_unknown_id_on_every_handle_taking_path() {
-    let mut kernel: Box<dyn GeometryKernel> = Box::new(
-        MockGeometryKernel::new()
-            .with_volume_mesh_output(unit_tet())
-            .strict_handles(),
-    );
+fn strict_mock_treats_only_the_ids_it_minted_as_live() {
+    let mut kernel = strict_mock();
+    let minted = kernel.execute(&box_op()).expect("mock execute").id;
+    assert_eq!(minted, GeometryHandleId(1), "the first minted id is 1");
 
+    let mesh = kernel.tessellate(minted, 0.1);
+    assert!(mesh.is_ok(), "the minted id is live; got {mesh:?}");
+    for unminted in [GeometryHandleId(0), GeometryHandleId(2)] {
+        let mesh = kernel.tessellate(unminted, 0.1);
+        assert!(
+            matches!(mesh, Err(TessError::InvalidHandle(id)) if id == unminted),
+            "an id the mock has not minted is refused; got {mesh:?}"
+        );
+    }
+}
+
+#[test]
+fn strict_mock_refuses_an_unknown_id_on_every_handle_taking_path() {
+    let mut kernel = strict_mock();
+
+    let union = kernel.execute(&GeometryOp::Union {
+        left: UNKNOWN,
+        right: UNKNOWN,
+    });
+    assert!(
+        matches!(union, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
+        "execute refuses an unknown operand; got {union:?}"
+    );
+    let volume = kernel.query(&GeometryQuery::Volume(UNKNOWN));
+    assert!(
+        matches!(volume, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
+        "query refuses an unknown handle; got {volume:?}"
+    );
+    let mesh = kernel.tessellate(UNKNOWN, 0.1);
+    assert!(
+        matches!(mesh, Err(TessError::InvalidHandle(id)) if id == UNKNOWN),
+        "tessellate refuses an unknown handle; got {mesh:?}"
+    );
+    let exported = kernel.export(UNKNOWN, ExportFormat::Step, &mut Vec::new());
+    assert!(
+        matches!(exported, Err(ExportError::InvalidHandle(id)) if id == UNKNOWN),
+        "export refuses an unknown handle; got {exported:?}"
+    );
+    let edges = kernel.extract_edges(UNKNOWN);
+    assert!(
+        matches!(edges, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
+        "extract_edges refuses an unknown handle; got {edges:?}"
+    );
+    let faces = kernel.extract_faces(UNKNOWN);
+    assert!(
+        matches!(faces, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
+        "extract_faces refuses an unknown handle; got {faces:?}"
+    );
+    let vertices = kernel.extract_vertices(UNKNOWN);
+    assert!(
+        matches!(vertices, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
+        "extract_vertices refuses an unknown handle; got {vertices:?}"
+    );
     let compound = kernel.make_compound(&[UNKNOWN]);
     assert!(
         matches!(compound, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
@@ -130,8 +198,51 @@ fn strict_mock_refuses_an_unknown_id_on_every_handle_taking_path() {
         matches!(released, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
         "release refuses an unknown handle; got {released:?}"
     );
+}
 
+#[test]
+fn strict_mock_accepts_a_minted_id_on_every_handle_taking_path() {
+    let mut kernel = strict_mock();
     let minted = kernel.execute(&box_op()).expect("mock execute").id;
+
+    let union = kernel.execute(&GeometryOp::Union {
+        left: minted,
+        right: minted,
+    });
+    assert!(
+        union.is_ok(),
+        "execute accepts a minted operand; got {union:?}"
+    );
+    let volume = kernel.query(&GeometryQuery::Volume(minted));
+    assert!(
+        !matches!(volume, Err(QueryError::InvalidHandle(_))),
+        "query accepts a minted handle; got {volume:?}"
+    );
+    let mesh = kernel.tessellate(minted, 0.1);
+    assert!(
+        mesh.is_ok(),
+        "tessellate accepts a minted handle; got {mesh:?}"
+    );
+    let exported = kernel.export(minted, ExportFormat::Step, &mut Vec::new());
+    assert!(
+        exported.is_ok(),
+        "export accepts a minted handle; got {exported:?}"
+    );
+    let edges = kernel.extract_edges(minted);
+    assert!(
+        !matches!(edges, Err(QueryError::InvalidHandle(_))),
+        "extract_edges accepts a minted handle; got {edges:?}"
+    );
+    let faces = kernel.extract_faces(minted);
+    assert!(
+        !matches!(faces, Err(QueryError::InvalidHandle(_))),
+        "extract_faces accepts a minted handle; got {faces:?}"
+    );
+    let vertices = kernel.extract_vertices(minted);
+    assert!(
+        !matches!(vertices, Err(QueryError::InvalidHandle(_))),
+        "extract_vertices accepts a minted handle; got {vertices:?}"
+    );
     let compound = kernel.make_compound(&[minted]);
     assert!(
         compound.is_ok(),
