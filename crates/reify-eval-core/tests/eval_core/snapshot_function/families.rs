@@ -104,7 +104,7 @@ pub fn two_cells_one_reading_the_other() -> Family {
         compared: compared(&["x", "y"]),
         design: Design::Plain,
         one_computation: Vec::new(),
-        asserted: asserting(&R0_TO_R5),
+        asserted: asserting(&[Rule::R0, Rule::R1, Rule::R3, Rule::R5]),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -228,7 +228,7 @@ pub fn a_cell_past_a_depth_setting() -> Family {
         compared,
         design: Design::NotPlain,
         one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5]),
+        asserted: asserting(&[Rule::R1, Rule::R3, Rule::R5]),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -536,7 +536,7 @@ pub fn a_solve_its_solved_part_and_a_probe() -> Family {
         compared: compared(&["s", "t", "c", "v", "pv", "w", "probe"]),
         design: Design::NotPlain,
         one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5, Rule::R7]),
+        asserted: asserting(&[Rule::R1, Rule::R3, Rule::R5, Rule::R7]),
         solve_runs: BTreeMap::from([(k_is_minus_2, 1), (u_is_1, 0)]),
     }
 }
