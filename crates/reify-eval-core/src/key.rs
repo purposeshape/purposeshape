@@ -157,7 +157,14 @@ impl Chain {
     /// chain is filed: the key it ends at, or, if it read through a view,
     /// the key of its first such read.
     pub fn into_parts(self) -> (Vec<Passed>, Key) {
-        (self.passed, self.viewed_at.unwrap_or(self.key))
+        let filed_at = self.filed_at();
+        (self.passed, filed_at)
+    }
+
+    /// Where the chain is filed: the key it ends at, or, if it read
+    /// through a view, the key of its first such read.
+    pub fn filed_at(&self) -> Key {
+        self.viewed_at.unwrap_or(self.key)
     }
 
     /// Whether the body has read through a view.

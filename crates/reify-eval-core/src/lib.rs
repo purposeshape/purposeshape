@@ -25,6 +25,7 @@ mod finish;
 mod hash;
 mod held;
 mod host;
+mod in_progress;
 mod index;
 mod input;
 mod job;

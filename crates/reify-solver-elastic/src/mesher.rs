@@ -7,8 +7,8 @@
 //! routing the actual Gmsh call through
 //! [`reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d`]. Pure-Rust quality
 //! helpers ([`compute_quad_skew`], [`recombine_quality_ok`],
-//! [`auto_mesh_size_from_boundary`]) live here so they remain unit-testable
-//! in stub builds without libgmsh present.
+//! [`auto_mesh_size_from_boundary`]) live here so they are unit-testable
+//! without a Gmsh call.
 
 use reify_ir::GeometryError;
 
@@ -99,7 +99,7 @@ pub struct ProfileBoundary {
     pub holes: Vec<Vec<[f64; 2]>>,
 }
 
-/// Errors on the 2-D cross-section meshing path: the four returned by
+/// Errors on the 2-D cross-section meshing path: the three returned by
 /// [`mesh_swept_profile_2d`] itself, plus [`Mesh2dError::ProfileUnresolvable`]
 /// for an upstream producer that could not build a [`ProfileBoundary`] to hand
 /// it in the first place.
@@ -114,10 +114,6 @@ pub enum Mesh2dError {
     /// Underlying Gmsh call failed. Wraps the original `GeometryError` for
     /// diagnostic chains.
     GmshFailed(GeometryError),
-    /// Gmsh is not available in this build (stub build — libgmsh not
-    /// detected at compile time). Callers can choose to fall back to a
-    /// different mesher or surface this as a configuration error.
-    GmshUnavailable,
     /// No [`ProfileBoundary`] could be produced for this body at all, so
     /// nothing was ever handed to [`mesh_swept_profile_2d`]. The payload names
     /// the producer-side reason.
@@ -180,8 +176,7 @@ impl Default for Mesh2dOptions {
 /// unsigned interior angle `atan2(|cross|, dot)` on the prev/next edge
 /// vectors emanating from that corner.
 ///
-/// Pure function, no allocation, no Gmsh dependency — unit-testable in
-/// stub builds.
+/// Pure function, no allocation, no Gmsh dependency.
 pub fn compute_quad_skew(quad: &[[f64; 2]; 4]) -> f64 {
     let half_pi = std::f64::consts::FRAC_PI_2;
     let mut max_dev: f64 = 0.0;
@@ -502,8 +497,6 @@ fn validate_boundary(boundary: &ProfileBoundary) -> Result<(), Mesh2dError> {
 /// - [`Mesh2dError::EmptyBoundary`] — outer ring is empty.
 /// - [`Mesh2dError::DegenerateBoundary`] — any ring has <3 points, or any
 ///   ring's absolute signed area is below [`DEGENERATE_RING_AREA_TOLERANCE`].
-/// - [`Mesh2dError::GmshUnavailable`] — this build was compiled without
-///   libgmsh (stub build).
 /// - [`Mesh2dError::GmshFailed`] — Gmsh returned an error during meshing.
 pub fn mesh_swept_profile_2d(
     boundary: &ProfileBoundary,
@@ -533,7 +526,7 @@ pub fn mesh_swept_profile_2d(
                 false,
                 options.deterministic,
             )
-            .map_err(map_geometry_error)?;
+            .map_err(Mesh2dError::GmshFailed)?;
 
             let vertices: Vec<f32> = result.vertices_xy.iter().map(|&v| v as f32).collect();
             Ok(Mesh2dReport {
@@ -555,7 +548,7 @@ pub fn mesh_swept_profile_2d(
                 true,
                 options.deterministic,
             )
-            .map_err(map_geometry_error)?;
+            .map_err(Mesh2dError::GmshFailed)?;
 
             let vertices: Vec<f32> = result.vertices_xy.iter().map(|&v| v as f32).collect();
 
@@ -623,7 +616,7 @@ pub fn mesh_swept_profile_2d(
                 false,
                 options.deterministic,
             )
-            .map_err(map_geometry_error)?;
+            .map_err(Mesh2dError::GmshFailed)?;
             let fb_vertices: Vec<f32> = fb.vertices_xy.iter().map(|&v| v as f32).collect();
             Ok(Mesh2dReport {
                 mesh: Mesh2d::Triangle {
@@ -637,26 +630,6 @@ pub fn mesh_swept_profile_2d(
                 recombine_quality_ok: false,
             })
         }
-    }
-}
-
-/// Map a `GeometryError` from `mesh_plane_2d` to the orchestrator's
-/// `Mesh2dError`. The stub arm of `mesh_plane_2d` returns a
-/// `GeometryError::OperationFailed` containing
-/// [`reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER`]; route that to
-/// `GmshUnavailable` so callers can distinguish "no libgmsh in this build"
-/// from "libgmsh failed at runtime". The substring check is anchored on the
-/// shared `pub const` rather than a duplicated literal, so a stub-message
-/// reword can only happen by editing the constant — which is itself
-/// referenced here, surfacing the contract at compile time.
-fn map_geometry_error(err: GeometryError) -> Mesh2dError {
-    match &err {
-        GeometryError::OperationFailed(msg)
-            if msg.contains(reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER) =>
-        {
-            Mesh2dError::GmshUnavailable
-        }
-        _ => Mesh2dError::GmshFailed(err),
     }
 }
 
@@ -728,7 +701,6 @@ mod tests {
         // field would fail to compile.
         let _empty = Mesh2dError::EmptyBoundary;
         let _degen = Mesh2dError::DegenerateBoundary;
-        let _unavail = Mesh2dError::GmshUnavailable;
         // GmshFailed wraps a GeometryError — construct the simplest variant.
         let _failed = Mesh2dError::GmshFailed(reify_ir::GeometryError::OperationFailed(
             "test".to_string(),
@@ -925,9 +897,8 @@ mod tests {
 
     // ---- step-9: mesh_swept_profile_2d input validation ----
     //
-    // Pinned BEFORE any Gmsh call so these run in both stub and real
-    // builds. The actual mesh-producing arms are tested under
-    // cfg(has_gmsh) in steps 19+.
+    // Pinned BEFORE any Gmsh call. The actual mesh-producing arms are
+    // tested under cfg(has_gmsh) in steps 19+.
 
     #[test]
     fn mesh_swept_profile_2d_rejects_empty_outer() {
@@ -1130,41 +1101,6 @@ mod tests {
         assert!(
             (h - 1.0).abs() < 1e-12,
             "mixed-duplicate ring h = {h}, expected 1.0",
-        );
-    }
-
-    // ---- amend: map_geometry_error stub-marker contract ----
-    //
-    // Pins the end-to-end contract between mesh_profile_2d's stub message
-    // and the orchestrator's GmshUnavailable routing without needing a
-    // real stub build. Any reword of `STUB_UNAVAILABLE_MARKER` that fails
-    // to keep `map_geometry_error` in sync will be caught here.
-    #[test]
-    fn map_geometry_error_routes_stub_marker_to_unavailable() {
-        let stub_msg = format!(
-            "mesh_plane_2d: {} in this build (libgmsh not detected at build time)",
-            reify_kernel_gmsh::STUB_UNAVAILABLE_MARKER,
-        );
-        let err = GeometryError::OperationFailed(stub_msg);
-        let mapped = map_geometry_error(err);
-        assert!(
-            matches!(mapped, Mesh2dError::GmshUnavailable),
-            "stub marker message must map to GmshUnavailable, got {mapped:?}",
-        );
-    }
-
-    #[test]
-    fn map_geometry_error_routes_runtime_failure_to_gmsh_failed() {
-        // A non-stub OperationFailed message must NOT match the marker —
-        // routes to GmshFailed instead, so callers can distinguish runtime
-        // failures from missing-libgmsh configuration errors.
-        let err = GeometryError::OperationFailed(
-            "mesh_plane_2d: get_nodes_all stride mismatch".to_string(),
-        );
-        let mapped = map_geometry_error(err);
-        assert!(
-            matches!(mapped, Mesh2dError::GmshFailed(_)),
-            "runtime failure must map to GmshFailed, got {mapped:?}",
         );
     }
 

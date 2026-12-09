@@ -7,9 +7,7 @@
 //! so an interior minimum is structurally unrepresentable there.
 //!
 //! The type is plain data with no FFI of its own, so it is deliberately NOT
-//! `cfg(has_gmsh)`-gated: both build arms of `refine_volume_with_size_field`
-//! take it as a parameter, and that uniform signature is the convention stated
-//! in [`crate::refine_volume`]'s module doc.
+//! `cfg(has_gmsh)`-gated.
 
 use reify_ir::{GeometryError, VolumeMesh};
 

@@ -2,8 +2,10 @@
 //! as a kind author see it (docs/evaluation-core-contract.md, Part A).
 //! Layout: toy.rs holds what several tests share (the toy kinds, the toy
 //! kernel, host-side helpers); probe.rs holds the probe, the logging
-//! view-opener several tests share; each other module holds the tests of
-//! one subject, with any kind only one of its tests uses.
+//! view-opener several tests share; fold.rs holds the fold several tests
+//! share; constant.rs holds the constant kind the edited snapshots share;
+//! each other module holds the tests of one subject, with any kind only one
+//! of its tests uses.
 
 mod belonging;
 mod bindings;
@@ -11,19 +13,23 @@ mod bodies;
 mod budgets;
 mod building;
 mod children;
+mod constant;
 mod contents;
 mod cycles;
 mod debug_mode;
 mod demand_changes;
 mod ending;
 mod failures;
+mod fold;
 mod growth;
 mod hash;
 mod inheritance;
 mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
+mod joining;
 mod last_waiter;
+mod limit_changes;
 mod limits;
 mod must_not_compile;
 mod nested_views;
@@ -39,6 +45,8 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod snapshot_function;
+mod snapshot_function_wider;
 mod snapshots;
 mod store;
 mod store_validity;

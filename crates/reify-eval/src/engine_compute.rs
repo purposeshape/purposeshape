@@ -382,9 +382,9 @@ impl crate::Engine {
         options: &Value,
         cancellation: &CancellationHandle,
         version: VersionId,
-        // task #3428 step-6: persistent-cache input key (from compute_cache_key).
-        // `ContentHash(0)` is inert (no-op when cache_dir is None, which is the
-        // default for all existing tests).
+        // task #3428 step-6: persistent-cache input key (from
+        // compute_cache_key::persistent_cache_key). compute_persist refuses
+        // `ContentHash(0)`: it neither reads nor writes an entry under it.
         cache_key: ContentHash,
     ) -> Result<(Value, Vec<Diagnostic>, Vec<StructuredComputeDetail>), DispatchError> {
         // Multi-output dispatch is not yet defined — see docstring.

@@ -6,7 +6,7 @@
 //! 3 production ComputeNodeData construction sites in engine_eval.rs populate
 //! `cache_key` with a real, input-content-addressed key instead of the
 //! placeholder `ContentHash(0)`. Post-review (task #3428) the stored key is the
-//! COMPLETE persistent key `Engine::persistent_cache_key` — `compute_cache_key`
+//! COMPLETE persistent key `compute_cache_key::persistent_cache_key` — `compute_cache_key`
 //! folded with a hash of the evaluated `arg_values` so loads/supports/options
 //! dropped by the shallow `value_inputs` walk still affect the key.
 //!
@@ -20,7 +20,10 @@
 
 use reify_core::{ContentHash, ValueCellId};
 use reify_eval::compute_cache_key;
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_ir::ExportFormat;
+use reify_test_support::{
+    make_engine_with_mock_kernel, make_simple_engine, parse_and_compile_with_stdlib,
+};
 
 // The cantilever smoke fixture — loaded at compile time so the test binary is
 // always in sync with the user-facing example file (single-source-of-truth).
@@ -30,12 +33,14 @@ static CANTILEVER_SRC: &str = include_str!("../../../../examples/fea_cantilever_
 /// `solver::elastic_static` ComputeNode.
 struct NodeFacts {
     /// `node.cache_key` as set by engine_eval.rs — the COMPLETE persistent key
-    /// (`Engine::persistent_cache_key`), not the bare `compute_cache_key`.
+    /// (`compute_cache_key::persistent_cache_key`), not the bare `compute_cache_key`.
     stored_key: ContentHash,
     /// `compute_cache_key(&node, &graph)` — the structural half only.
     computed_key: ContentHash,
     /// `node.value_inputs` verbatim, as emitted by the `@optimized` lowering.
     value_inputs: Vec<ValueCellId>,
+    /// `node.options_hash` as set by the `@optimized` lowering.
+    options_hash: ContentHash,
 }
 
 /// Eval `source` through the @optimized lowering path and read the facts above
@@ -70,6 +75,7 @@ fn eval_and_extract_node_facts(source: &str) -> NodeFacts {
         stored_key: node_data.cache_key,
         computed_key: compute_cache_key(node_data, &snapshot.graph),
         value_inputs: node_data.value_inputs.clone(),
+        options_hash: node_data.options_hash,
     }
 }
 
@@ -118,7 +124,7 @@ structure FeaDupCellSmoke {
 
 /// The stored `cache_key` must be non-zero AND must be the COMPLETE persistent
 /// key — the structural `compute_cache_key(node, &graph)` COMBINED with a hash of
-/// the evaluated `arg_values` (`Engine::persistent_cache_key`, task #3428 review
+/// the evaluated `arg_values` (`compute_cache_key::persistent_cache_key`, task #3428 review
 /// fix). It therefore intentionally DIFFERS from the bare `compute_cache_key`:
 /// the fold adds the loads/supports/options that the shallow `value_inputs` walk
 /// drops, so they can't cause a false persistent-cache hit.
@@ -216,7 +222,7 @@ fn cache_key_changes_when_input_changes() {
 /// list-literal arg that the shallow `value_inputs` walk DROPS (see the note on
 /// `cache_key_changes_when_input_changes`).
 ///
-/// Before `Engine::persistent_cache_key` folded the evaluated `arg_values` into
+/// Before `compute_cache_key::persistent_cache_key` folded the evaluated `arg_values` into
 /// the key, two solves differing only in load collided on the same key — a FALSE
 /// persistent-cache HIT that would return the 1000 N stress/displacement for a
 /// 2000 N solve. This test fails if that fold is ever removed.
@@ -292,7 +298,7 @@ fn duplicate_value_cell_arg_lowers_to_a_duplicate_free_value_inputs_set() {
 ///
 /// The signal deliberately does NOT come from the value bucket (both variants
 /// below yield the identical `{length, width, height}` set); it comes from
-/// `Engine::persistent_cache_key`'s fold over the ORDERED evaluated
+/// `compute_cache_key::persistent_cache_key`'s fold over the ORDERED evaluated
 /// `arg_values`. A future refactor that drops that fold — or that "restores"
 /// multiplicity to the value bucket to recover position — fails here.
 #[test]
@@ -335,5 +341,130 @@ fn stored_cache_key_still_distinguishes_argument_position() {
         facts_wh.computed_key, facts_hw.computed_key,
         "the bare compute_cache_key is order-invariant by design (3503); if this ever \
          differs, the value bucket has grown a position signal it is not supposed to have",
+    );
+}
+
+// ── Assertion 7: options reach options_hash, threads reaches no key ──────────
+
+const DEFAULT_OPTIONS_CALL: &str = "ElasticOptions()";
+
+/// The cantilever with its `ElasticOptions()` call replaced by `options_call`.
+fn cantilever_with_options(options_call: &str) -> String {
+    let source = CANTILEVER_SRC.replace(DEFAULT_OPTIONS_CALL, options_call);
+    assert_ne!(
+        source, CANTILEVER_SRC,
+        "fixture must contain `{DEFAULT_OPTIONS_CALL}` for this test to vary it",
+    );
+    source
+}
+
+#[test]
+fn options_hash_is_populated_from_the_options_argument() {
+    let facts = eval_and_extract_node_facts(CANTILEVER_SRC);
+    assert_ne!(
+        facts.options_hash,
+        reify_eval::NO_OPTIONS,
+        "a call passing ElasticOptions() must carry a real options_hash",
+    );
+}
+
+#[test]
+fn options_hash_changes_with_every_result_affecting_option() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC).options_hash;
+    for options_call in [
+        "ElasticOptions(element_order: ElementOrder.P2)",
+        "ElasticOptions(shell_force: ShellForce.Off)",
+        "ElasticOptions(deterministic: true)",
+    ] {
+        let facts = eval_and_extract_node_facts(&cantilever_with_options(options_call));
+        assert_ne!(facts.options_hash, base, "{options_call}");
+    }
+}
+
+/// Rulings 2026-09-14 and 2026-10-08: the thread count is not in any key.
+#[test]
+fn threads_changes_neither_options_hash_nor_stored_key() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC);
+    let threaded =
+        eval_and_extract_node_facts(&cantilever_with_options("ElasticOptions(threads: some(3))"));
+    assert_eq!(threaded.options_hash, base.options_hash);
+    assert_eq!(threaded.stored_key, base.stored_key);
+}
+
+/// Pins the 2026-09-14 ruling's element_order criterion and the C9
+/// `deterministic` inclusion on the @optimized lowering path.
+#[test]
+fn stored_key_changes_with_element_order_and_deterministic() {
+    let base = eval_and_extract_node_facts(CANTILEVER_SRC).stored_key;
+    for options_call in [
+        "ElasticOptions(element_order: ElementOrder.P2)",
+        "ElasticOptions(deterministic: true)",
+    ] {
+        let facts = eval_and_extract_node_facts(&cantilever_with_options(options_call));
+        assert_ne!(facts.stored_key, base, "{options_call}");
+    }
+}
+
+// ── Assertion 8: the body redispatch keys by the body's own dims ─────────────
+
+/// A body-overload cantilever whose one structure name never changes, so two
+/// variants differ ONLY in the body's `box(..)` height: the realization entity
+/// cannot tell them apart, only the body's evaluated dims can.
+fn body_cantilever(height: &str) -> String {
+    format!(
+        r#"
+structure FeaBody {{
+    let material = Steel_AISI_1045()
+    let body = box(1000mm, 100mm, {height})
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+    let result = solve_elastic_static(material, body, [tip_load], [mount], ElasticOptions())
+}}
+"#
+    )
+}
+
+/// The persistent key stored on the body solve's node after a mock-kernel
+/// `build()`, whose post-hydration redispatch re-keys the node by its
+/// hydrated body. No real solve is needed: the key is stored before the
+/// trampoline runs.
+fn redispatched_body_solve_key(source: &str) -> ContentHash {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_engine_with_mock_kernel();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    engine.build(&compiled, ExportFormat::Step);
+
+    let state = engine
+        .eval_state()
+        .expect("eval_state must be Some after build()");
+    let (_, node) = state
+        .snapshot
+        .graph
+        .compute_nodes
+        .iter()
+        .find(|(_, d)| d.target == "solver::elastic_static")
+        .expect("the body solve's solver::elastic_static node must exist after build()");
+    assert!(
+        !node.realization_inputs.is_empty(),
+        "the post-hydration redispatch must have recorded the realized body; \
+         otherwise the stored key is the eval-time one and says nothing about \
+         the redispatch",
+    );
+    node.cache_key
+}
+
+/// The reported repro: ONE structure name, a different `box(..)` per run. The
+/// body's dims reach the redispatch key through the hydrated handle's
+/// `upstream_values_hash` and the realization's content hash, not through the
+/// structure name; if neither carries them, the two runs share one persistent
+/// entry.
+#[test]
+fn body_redispatch_key_follows_the_body_dims_under_one_structure_name() {
+    let short = redispatched_body_solve_key(&body_cantilever("100mm"));
+    let tall = redispatched_body_solve_key(&body_cantilever("150mm"));
+    assert_ne!(
+        short, tall,
+        "two runs of one structure name whose bodies differ only in height must \
+         not share a persistent key; both keyed {short:?}",
     );
 }

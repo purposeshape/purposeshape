@@ -402,6 +402,8 @@ fn a_holder_without_its_deferred_watch_is_one_holder_state_finding() {
 fn a_holder_with_trigger_met_is_one_holder_state_finding() {
     let holder = TaskMetadata {
         trigger_met: true,
+        do_not_complete: false,
+        delivered_checks: vec![],
         ..healthy_holder()
     };
     assert_one_holder_state(&holder_state(holder), &["trigger_met"]);
@@ -413,6 +415,8 @@ fn every_holder_defect_is_named_in_one_finding() {
         status: "done".to_string(),
         has_deferred_watch: false,
         trigger_met: true,
+        do_not_complete: false,
+        delivered_checks: vec![],
         ..healthy_holder()
     };
     assert_one_holder_state(

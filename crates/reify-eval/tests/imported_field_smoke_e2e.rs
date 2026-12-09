@@ -11,12 +11,11 @@
 //!    `Engine::imported_field_provenance(path)` returns `Some` with the correct
 //!    `path`, `format`, `content_hash`, `ingestion_timestamp_secs > 0`, and
 //!    `declared_tolerance_si == None`. Exercises provenance wiring independent of
-//!    the OpenVDB kernel (both stub and real FFI paths hash the file before
-//!    attempting to parse it, so `imported_hash` is `Some` even on a parse failure).
+//!    the OpenVDB kernel (the FFI read path hashes the file before attempting
+//!    to parse it, so `imported_hash` is `Some` even on a parse failure).
 //!
 //! 2. **Consolidated end-to-end smoke** (`imported_field_smoke_e2e_grammar_to_provenance`) —
-//!    `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
-//!    Generates a cube-SDF VDB fixture, compiles+evals, and asserts the full
+//!    `cfg(has_openvdb)`. Generates a cube-SDF VDB fixture, compiles+evals, and asserts the full
 //!    grammar→ingestion→cache→provenance path: no errors, `Value::SampledField`
 //!    lambda, SDF sign probe, cache-hash recorded, provenance recorded.
 //!
@@ -25,14 +24,13 @@
 //!    `lambda == Value::Undef` and `DiagnosticCode::FieldImportFailed`.
 //!
 //! 4. **Grid-not-in-file diagnostic** (`imported_field_grid_not_in_file_emits_field_import_failed`) —
-//!    `cfg(has_openvdb)` real test + `cfg(not(has_openvdb))` skip-stub.
-//!    Generates a valid cube-SDF VDB under grid "density", but requests grid
+//!    `cfg(has_openvdb)`. Generates a valid cube-SDF VDB under grid "density", but requests grid
 //!    "missing_grid"; asserts `Value::Undef` and `DiagnosticCode::FieldImportFailed`.
 //!
 //! # Reuse
 //!
-//! The cube-SDF fixture recipe and `cfg(has_openvdb)` / skip-stub pattern are
-//! reused from `imported_field_e2e.rs`. The step-3 test is cfg-independent and
+//! The cube-SDF fixture recipe and `cfg(has_openvdb)` gating are reused from
+//! `imported_field_e2e.rs`. The step-3 test is cfg-independent and
 //! uses non-VDB bytes to avoid any dependency on the OpenVDB kernel.
 
 use reify_constraints::SimpleConstraintChecker;
@@ -88,8 +86,8 @@ fn make_cube_sdf_vdb_fixture() -> (tempfile::NamedTempFile, String) {
 /// - `ingestion_timestamp_secs > 0`,
 /// - `declared_tolerance_si` == `None`.
 ///
-/// cfg-independent: both the stub (`FfiNotImplemented`) and real (`FileReadError`)
-/// FFI paths hash the file before attempting to parse it, so `imported_hash` is
+/// The FFI read path (`FileReadError` on a bad file) hashes the file before
+/// attempting to parse it, so `imported_hash` is
 /// `Some` even when the VDB parse fails.  Provenance recording is gated on
 /// `imported_hash` being `Some`, not on parse success.
 ///
@@ -168,7 +166,7 @@ field def prov_test : Point3 -> Length {{
     );
 }
 
-// ── Test 2: Consolidated e2e smoke (cfg(has_openvdb) real + skip-stub) ───────
+// ── Test 2: Consolidated e2e smoke (cfg(has_openvdb)) ────────────────────────
 
 /// End-to-end smoke: grammar → ingestion → cache → provenance.
 ///
@@ -312,22 +310,14 @@ field def smoke_sdf : Point3 -> Length {{
     );
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_smoke_e2e_grammar_to_provenance() {
-    eprintln!("SKIP: has_openvdb not set — skipping grammar→provenance e2e smoke test");
-}
-
 // ── Test 3: Malformed-file diagnostic coverage (cfg-independent) ─────────────
 
 /// Asserts that a readable-but-invalid file produces `lambda == Value::Undef`
 /// and a `DiagnosticCode::FieldImportFailed` runtime error.
 ///
 /// Characterizes the existing uniform error path on the "file readable but
-/// content invalid" trigger.  cfg-independent: the stub returns
-/// `FfiNotImplemented`, the real body returns `FileReadError` for garbage
-/// bytes; both surface as `FieldImportFailed`.
+/// content invalid" trigger: `read_vdb_file` returns `FileReadError` for
+/// garbage bytes, which surfaces as `FieldImportFailed`.
 #[test]
 fn imported_field_malformed_file_emits_field_import_failed() {
     // Write garbage bytes (readable but not a valid VDB file).
@@ -492,9 +482,3 @@ field def wrong_grid : Point3 -> Length {{
     );
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-#[cfg(not(has_openvdb))]
-#[test]
-fn imported_field_grid_not_in_file_emits_field_import_failed() {
-    eprintln!("SKIP: has_openvdb not set — skipping grid-not-in-file diagnostic test");
-}

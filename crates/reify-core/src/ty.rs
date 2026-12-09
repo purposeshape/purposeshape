@@ -361,8 +361,8 @@ impl std::fmt::Display for SelectorKind {
 /// `strum::EnumDiscriminants` generates a fieldless `TypeDiscriminants` enum
 /// (one unit variant per `Type` variant, iterable via `EnumIter`, countable via
 /// `EnumCount`) — the only way to enumerate these field-carrying variants for
-/// completeness checking. Precedent: `GeometryOp` at
-/// `crates/reify-ir/src/geometry.rs:567`. Consumed by the compiler-type-hygiene
+/// completeness checking. Precedent: `GeometryOp` in
+/// `crates/reify-ir/src/geometry/op.rs`. Consumed by the compiler-type-hygiene
 /// ε2 MemberAccess completeness canary (INV-COMP-1) in
 /// `crates/reify-compiler/src/expr.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, strum::EnumDiscriminants)]

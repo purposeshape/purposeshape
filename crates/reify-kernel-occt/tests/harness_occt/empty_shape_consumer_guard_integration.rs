@@ -34,7 +34,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, Value,
+    GeometryQuery, KernelFault, Value,
 };
 use reify_kernel_occt::OcctKernel;
 
@@ -178,30 +178,26 @@ fn assert_volume_near(kernel: &OcctKernel, id: GeometryHandleId, expected: f64, 
     );
 }
 
-/// Assert `result` is `Err(GeometryError::OperationFailed(msg))` naming the
-/// input as `empty` and naming the argument role the guard reports
-/// (`role_word`, e.g. "profile"), so a designer reading it knows WHICH of their
-/// arguments collapsed.
+/// Assert `result` is the guard's `Err(GeometryError::ContractViolation)`
+/// whose detail names the argument role the guard reports (`role_word`, e.g.
+/// "profile"), so a designer reading it knows WHICH of their arguments
+/// collapsed.
 ///
-/// Substring matching is deliberately loose so re-wording the diagnostic does
-/// not make these tests brittle. Generic over the `Ok` type so one assertion
+/// The role word is the one substring kept: no structured field says which
+/// argument was empty. Generic over the `Ok` type so one assertion
 /// covers `execute(..)` (a `GeometryHandle`) and the with-history entry points
 /// (a `(GeometryHandle, …Records)` pair).
 fn assert_empty_input_rejected<T>(result: Result<T, GeometryError>, role_word: &str) {
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::ContractViolation { detail }) => {
             assert!(
-                msg.contains("empty"),
-                "expected a message naming the input as empty, got: {msg}"
-            );
-            assert!(
-                msg.contains(role_word),
-                "expected a message naming '{role_word}', got: {msg}"
+                detail.contains(role_word),
+                "expected a detail naming '{role_word}', got: {detail}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for an empty '{role_word}', got Ok"),
+        Ok(_) => panic!("expected ContractViolation for an empty '{role_word}', got Ok"),
         Err(other) => {
-            panic!("expected OperationFailed for an empty '{role_word}', got {other:?}")
+            panic!("expected ContractViolation for an empty '{role_word}', got {other:?}")
         }
     }
 }
@@ -522,37 +518,38 @@ fn execute_loft_of_real_profiles_still_succeeds() {
 // --- STEP export: the LAST line of defence ---
 //
 // A design whose whole product geometry collapsed reaches export even when no
-// sweep was involved, and `export_step` today DISCARDS `writer.Transfer`'s
-// `IFSelect_ReturnStatus` (unlike `writer.Write`, which checks it) — so it
-// returns Ok with header-only bytes and the CLI exits 0 on a phantom artifact.
+// sweep was involved, and `writer.Transfer` reports `IFSelect_RetDone` for an
+// empty compound (measured, OCCT 7.8), so `export_step`'s Transfer-status
+// check cannot see it: without the empty-input guard it would write a
+// geometry-free file and the CLI would exit 0 on a phantom artifact.
 //
 // The error TYPE differs from the sweep guards: this path returns
-// `ExportError::FormatError`, not `GeometryError::OperationFailed`
-// (src/lib.rs:4316 in `export`, :4366 in `export_with_options`), so
-// `assert_empty_input_rejected` does not apply and these get their own sibling
-// assertion rather than one helper straddling two error enums.
+// `ExportError::Kernel(KernelFault::ContractViolation)`, not
+// `GeometryError::ContractViolation`, so `assert_empty_input_rejected` does
+// not apply and these get their own sibling assertion rather than one helper
+// straddling two error enums.
 
-/// Assert an export was refused as `ExportError::FormatError` naming the shape
-/// as empty. On `Ok`, the panic REPORTS the phantom artifact that was written
+/// Assert an export was refused as a `ContractViolation` naming the shape as
+/// empty. On `Ok`, the panic REPORTS the phantom artifact that was written
 /// instead — byte count and `ADVANCED_FACE` count — so the pre-guard behaviour
 /// is measured by the test rather than asserted from memory.
 fn assert_export_rejected_as_empty<T>(result: Result<T, ExportError>, buf: &[u8], what: &str) {
     match result {
-        Err(ExportError::FormatError(msg)) => {
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => {
             assert!(
-                msg.contains("empty"),
-                "{what}: expected a message naming the shape as empty, got: {msg}"
+                detail.contains("empty"),
+                "{what}: expected a detail naming the shape as empty, got: {detail}"
             );
         }
         Ok(_) => panic!(
-            "{what}: expected ExportError::FormatError, got Ok — {} bytes written, \
+            "{what}: expected Kernel(ContractViolation), got Ok — {} bytes written, \
              {} ADVANCED_FACE",
             buf.len(),
             String::from_utf8_lossy(buf)
                 .matches("ADVANCED_FACE")
                 .count()
         ),
-        Err(other) => panic!("{what}: expected FormatError, got {other:?}"),
+        Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
     }
 }
 

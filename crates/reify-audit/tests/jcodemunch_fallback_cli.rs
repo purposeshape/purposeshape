@@ -9,9 +9,10 @@
 //!   is `jcodemunch handshake refused at`, so an operator is sent to start a
 //!   serve in the first case and to check what is listening on the port in
 //!   the second;
-//! - in the findings array, ONE run-level Low unexamined finding (empty
-//!   `task_id`) per affected detector, carrying that reason, so the run's
-//!   zero findings from that detector cannot read as a clean result.
+//! - in the findings array, ONE run-level Low unexamined finding (subject
+//!   the run, empty `subject_key`) per affected detector, carrying that
+//!   reason, so the run's zero findings from that detector cannot read as a
+//!   clean result.
 //!   `--no-jcodemunch` is a declared scope reduction and records nothing.
 //!
 //! Hermetic: the refusing endpoint is `common::net::unreachable_mcp_url()`,
@@ -232,7 +233,8 @@ fn findings_of_a_clean_exit(out: &Output) -> Vec<Value> {
 }
 
 /// `findings` holds exactly one `pattern` finding, and it is the run-level
-/// unexamined record: Low, empty `task_id`, its summary carrying `reason`.
+/// unexamined record: Low, the run subject (empty `subject_key`), its
+/// summary carrying `reason`.
 fn assert_one_run_level_unexamined(findings: &[Value], pattern: &str, reason: &str) {
     let all = Value::Array(findings.to_vec());
     let matching: Vec<&Value> = findings
@@ -344,7 +346,8 @@ fn phantom_done_tasks() -> Vec<Value> {
     vec![spanning_two_crates(phantom_done_task("3242", &[]))]
 }
 
-/// P5's provenance pass still reported phantom-done `task_id` High.
+/// P5's provenance pass still reported a High phantom-done finding whose
+/// subject is the task `task_id`.
 fn assert_phantom_done_reported(findings: &[Value], task_id: &str) {
     assert!(
         findings.iter().any(|f| f["pattern"] == "P5PhantomDone"

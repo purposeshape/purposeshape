@@ -1299,9 +1299,9 @@ pub(crate) fn check_builtin_arg_types(
                 //
                 // Two precedents make the same call elsewhere in the compiler,
                 // and this arm aligns with both rather than inventing a rule:
-                // `type_compat::is_mul_div_gradualism_skip` (type_compat.rs,
-                // cited from expr.rs:2037) already lists `ScalarParam`
-                // alongside `TypeParam` as a DEFER kind; and
+                // `operator_typing::is_gradual_operand` (operator_typing.rs)
+                // already lists `ScalarParam` alongside `TypeParam` as a
+                // DEFER kind; and
                 // `type_acceptance::scalar_param_arg_defers_at_scalar_slot`
                 // (task 5627 γ D4-5 / PRD invariant I5)
                 // makes the identical call at the struct-ctor layer.

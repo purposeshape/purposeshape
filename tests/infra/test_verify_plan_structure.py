@@ -9,7 +9,7 @@ D14).
 Every query runs `python3 -I -B scripts/verify.py` as a subprocess in
 scope_record_harness's shared clone of the tree under test, and a case that
 executes a plan runs it on executor_harness's stub farm. TestStepEnvironment
-runs scripts/verify.sh there too, while it is the production entrypoint. This
+also runs scripts/verify.sh there, the shim that is the production entrypoint. This
 module never imports reify_verify. run_all.sh discovers `test_*.sh` only; the
 gate runs this file through its thin wrapper
 tests/infra/test_verify_plan_structure.sh.
@@ -65,7 +65,7 @@ from verify_package_query import query_env, role_policy_records  # noqa: E402
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 STEP_KINDS = ("cargo", "tool", "builtin", "main_shell", "sentinel")
 UNSCRUBBED_KINDS = ("cargo", "builtin", "sentinel")
-CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "CargoTestRun"})
+CARGO_COMMANDS = frozenset({"Cargo", "NextestRun"})
 PRINT_JSON = "--print-plan=json"
 WIDE = ("--scope", "all", "--profile", "both")
 CORPUS_ACTIONS = (("all", "--include-infra"), ("test",), ("lint",), ("typecheck",))
@@ -518,7 +518,7 @@ class TestPsiGateKnobParity(unittest.TestCase):
 
 
 RELEASE_SKIP_PHASE = "release_skip_marker"
-RELEASE_PASS_PHASES = frozenset({"release_nextest", "release_cargo_test"})
+RELEASE_PASS_PHASES = frozenset({"release_nextest"})
 MERGE_DELTA_SKIP = {"DF_VERIFY_ROLE": "merge", "REIFY_RELEASE_DELTA_SKIP": "1"}
 DOCS_ONLY_CHANGE = "docs/verify-plan-structure-release-delta.md"
 WORKSPACE_GLOBAL_CHANGE = "Cargo.lock"
@@ -738,9 +738,8 @@ def stub_values(run: StepRun, name: str, labels) -> list[str | None]:
 
 class TestStepEnvironment(unittest.TestCase):
     """The environment each executed step sees, from one stub-farm run of a full test plan through
-    each side, scripts/verify.sh and scripts/verify.py (PRD D9, D10).
-
-    verify.sh is the production entrypoint until ζ retires it, so every claim holds of each side.
+    each side: the scripts/verify.sh shim, the production entrypoint, and scripts/verify.py
+    run direct (PRD D9, D10). Every claim holds of each side.
     The run's ambient carries a sentinel loader path and CARGO_INCREMENTAL=1, and no
     DF_VERIFY_ROLE; every stub records STUB_ENV_NAMES as it saw them. What the plan advertises
     is read from verify.py's JSON plan."""
@@ -761,7 +760,7 @@ class TestStepEnvironment(unittest.TestCase):
         apply_overlay([cls.SCENARIO])
         cls.plan = json_plan(cls.SCENARIO)
         cls.runs = {}
-        run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(bash=step_run(pair.bash), py=step_run(pair.py)))
+        run_both(cls.SCENARIO, keep=lambda pair: cls.runs.update(shim=step_run(pair.shim), py=step_run(pair.py)))
 
     def tool_step_programs(self) -> set[str]:
         """The stub labels of the programs the plan's TOOL steps run."""

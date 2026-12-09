@@ -421,6 +421,13 @@ impl Index {
         self.entries.get(&path).filter(|_| !self.is_settled(path))
     }
 
+    /// Each entry inherited and not confirmed yet, with its path.
+    pub fn unconfirmed_entries(&self) -> impl Iterator<Item = (PathId, &Entry)> {
+        let entries = self.entries.iter();
+        let unconfirmed = entries.filter(|(path, _)| !self.is_settled(**path));
+        unconfirmed.map(|(path, entry)| (*path, entry))
+    }
+
     fn is_settled(&self, path: PathId) -> bool {
         self.settled
             .as_ref()
@@ -1071,6 +1078,16 @@ impl Indexes {
             .declared_by_run
             .entry(path)
             .or_insert_with(|| declared.clone());
+    }
+
+    /// The snapshots with an index that `live` says are not live: those
+    /// whose indexes `prune` with `live` would drop.
+    pub fn not_live(&self, live: impl Fn(SnapshotId) -> bool) -> BTreeSet<SnapshotId> {
+        self.by_state
+            .keys()
+            .map(|state| state.snapshot)
+            .filter(|snapshot| !live(*snapshot))
+            .collect()
     }
 
     /// Drops the index of each state on a snapshot `live` says is not live,

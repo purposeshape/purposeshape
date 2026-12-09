@@ -46,6 +46,9 @@ pub(crate) mod elastic_result;
 /// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
 pub(crate) mod modal_result;
 pub mod multi_case;
+/// Task 7189: coordinate-addressed `PointSupport` targets and their
+/// resolution to FE nodes on the mesh a static or modal solve runs on.
+pub(crate) mod point_support;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.

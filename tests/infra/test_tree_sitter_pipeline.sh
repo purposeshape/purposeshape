@@ -446,20 +446,13 @@ run_ts_freshness() {
 # therefore exercises the retry loop and never reaches the shasum fallback.
 # Only genuine absence does.
 #
-# PRIOR ART, and why this is a new helper rather than a widening of it:
-# tests/infra/nextest_absent_lib.sh (task 5602, lifted from task 5599) already
-# implements a symlink-farm PATH shim, and its header records the measured trap
-# this helper must not re-step in — the naive `PATH="$STUB:/usr/bin:/bin"`
-# recipe strips unrelated toolchain wholesale (the tree-sitter CLI lives in the
-# cargo bin dir) and cost that task 5 spurious FAILs. The PATTERN is reused
-# here; the LIB is not, deliberately:
-#   - it simulates exactly one variable ("cargo-nextest is not installed"),
-#     whereas this masks an arbitrary named binary;
-#   - its temp-HOME / `env -u CARGO_HOME` machinery targets cargo SUBCOMMAND
-#     resolution and would work AGAINST this test, which needs the real cargo,
-#     rustup toolchain and cc all functioning under the mask;
-#   - it is nest-sensitive and shared by three suites, so widening it would
-#     charge unrelated tests for this one.
+# PRIOR ART: the symlink-farm recipe of the former nextest_absent_lib.sh
+# (task 5602, lifted from task 5599; removed by #11182), whose header recorded
+# the measured trap this helper must not re-step in — the naive
+# `PATH="$STUB:/usr/bin:/bin"` recipe strips unrelated toolchain wholesale (the
+# tree-sitter CLI lives in the cargo bin dir) and cost that task 5 spurious
+# FAILs. The PATTERN is reused here: this helper masks an arbitrary named
+# binary while the real cargo, rustup toolchain and cc keep functioning.
 #
 # Deliberately NOT named test_* (see the block header above).
 ts_masked_path_dir() {

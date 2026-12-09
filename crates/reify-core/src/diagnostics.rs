@@ -4068,6 +4068,72 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPressureFaceUnresolved,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
+    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted once per
+    /// `PointSupport` whose nearest mesh node lies farther from `at` than the
+    /// mesh's longest tet edge `h_max`: the point is off the body. Both the
+    /// static and the modal solve refuse before solving. The message names
+    /// the kind, `at`, the distance and `h_max`.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_OFF_BODY`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointOffBody,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
+    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted when a
+    /// static solve's support list holds only `PointSupport`s and their
+    /// restrained nodes leave rigid-body modes free; the solve is refused
+    /// before it runs. The message names the free-mode count.
+    ///
+    /// support-realization-policy δ #9383 folds this code into
+    /// `FeaSupportsUnderRestrained`.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `E_FEA_POINT_SUPPORTS_UNDER_RESTRAINED`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointSupportsUnderRestrained,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// shell route (#7189; coordinate-target-fea C9). `Severity::Error`,
+    /// emitted when a `PointSupport` is declared on a solve forced onto the
+    /// shell route (`ShellForce::On`): the shell solve cannot restrain a
+    /// coordinate patch, so the solve is refused rather than run without it.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_FEA_POINT_TARGET_REQUIRES_TET`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetRequiresTet,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// shell route (#7189; coordinate-target-fea C9). `Severity::Warning`,
+    /// emitted when a shell-classified body carries `PointSupport`s under
+    /// `ShellForce::Auto`: the solve falls back to the tet route so the
+    /// point supports are honoured.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_POINT_TARGET_SHELL_FALLBACK`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetShellFallback,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/elastic_static.rs`, the
+    /// a-posteriori branch (#7189; coordinate-target-fea C9).
+    /// `Severity::Warning`, emitted when `adaptive: true` is requested on a
+    /// solve with any `PointSupport`: adaptive refinement does not yet carry
+    /// point supports across refinements, so the single-shot solve is
+    /// returned instead.
+    ///
+    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `W_FEA_ADAPTIVE_DECLINED_POINT_TARGET`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaAdaptiveDeclinedPointTarget,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).

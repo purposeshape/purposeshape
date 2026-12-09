@@ -136,9 +136,9 @@ impl crate::Engine {
     ///  1. `subject.realization_ref` absent from `realization_handles` AND
     ///     `subject.kernel_handle == GeometryHandleId::INVALID` (resolution fails).
     ///  2. No `default_kernel_name` configured (no source kernel to tessellate).
-    ///  3. No kernel registered under `openvdb_kernel_name()` — absent in stub
-    ///     builds where the `cfg(any(has_openvdb, feature="stub_register"))` gate
-    ///     on `inventory::submit!` is not satisfied.  This is the D5 mechanism.
+    ///  3. No kernel registered under `openvdb_kernel_name()` — absent when the
+    ///     OpenVDB kernel is not linked into this binary or was never loaded.
+    ///     This is the D5 mechanism.
     ///  4. Either tessellation (the fixed-chord pass or the refinement),
     ///     `ingest_mesh_at_resolution`, or `densify_grid_to_sampled` returns
     ///     `Err` (chain failure).
@@ -199,8 +199,8 @@ impl crate::Engine {
         let source = self.default_kernel_name.clone()?;
 
         // ── 3. OpenVDB presence guard ─────────────────────────────────────────
-        // Absence means a stub build omitted the registration (D5) or the kernel
-        // was never loaded — honest None, no panic, no fabricated number.
+        // Absence means the kernel is not linked into this binary (D5) or was
+        // never loaded — honest None, no panic, no fabricated number.
         let openvdb_name = crate::kernel_registry::openvdb_kernel_name();
         let ovdb_present = self.geometry_kernels.get(openvdb_name);
         ovdb_present?;
@@ -278,7 +278,7 @@ mod tests {
         Engine::new(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None)
     }
 
-    // ── step-1 RED: degradation contract, cfg-independent + stub ─────────────
+    // ── step-1 RED: degradation contract ─────────────────────────────────────
     //
     // All three tests below reference `engine.realize_solid_sdf(subject)` which
     // does NOT exist yet — they compile-fail (RED) until step-2 wires the guards.
@@ -553,40 +553,6 @@ mod tests {
         assert!(
             engine.realize_solid_sdf(subject).is_none(),
             "densify Err path must return None (no panic)"
-        );
-    }
-
-    /// (c) Stub build: Engine::with_registered_kernels omits openvdb from the
-    /// registry (register.rs:157 cfg-gates the submit!) → no openvdb kernel in
-    /// geometry_kernels → realize_solid_sdf returns None, no fabricated field.
-    #[cfg(not(has_openvdb))]
-    #[test]
-    fn realize_solid_sdf_stub_build_returns_none_no_fabricated_field() {
-        let mut engine = Engine::with_registered_kernels(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()));
-
-        // Seed a resolvable subject so the only reason for None is missing openvdb.
-        // We also need a source kernel; in stub builds with_registered_kernels may
-        // have one (e.g. OCCT if it is registered) or none.  Add MockGeometryKernel
-        // as an explicit fallback source so the resolution + source guards pass.
-        engine.geometry_kernels.insert(
-            "occt-stub-source".to_string(),
-            Box::new(MockGeometryKernel::new()),
-        );
-        engine.default_kernel_name = Some("occt-stub-source".to_string());
-
-        let r0 = RealizationNodeId::new("stub-solid", 0);
-        engine
-            .realization_handles
-            .insert(r0.clone(), GeometryHandleId(42));
-        let subject = GeometryHandleRef {
-            realization_ref: r0,
-            upstream_values_hash: [0u8; 32],
-            kernel_handle: Some(GeometryHandleId(42)),
-        };
-
-        assert!(
-            engine.realize_solid_sdf(subject).is_none(),
-            "cfg(not(has_openvdb)) realize_solid_sdf must return None — no fabricated field"
         );
     }
 

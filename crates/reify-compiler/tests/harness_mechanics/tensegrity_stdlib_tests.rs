@@ -41,6 +41,26 @@ fn find_structure(name: &str) -> &'static TopologyTemplate {
         })
 }
 
+/// Look up a function by name within the `std/tensegrity` module.
+fn find_function(name: &str) -> &'static CompiledFunction {
+    let module = load_stdlib_module();
+    module
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "fn {} not found in std/tensegrity; available functions: {:?}",
+                name,
+                module
+                    .functions
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
 /// Collect the param-kind value cells (ignoring `let` and auto cells) from a
 /// template, returning them in the file order they were declared.
 fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
@@ -85,14 +105,11 @@ fn std_tensegrity_module_loads_with_no_errors() {
     );
 }
 
-/// The std/tensegrity module must declare exactly eight top-level structures:
+/// The std/tensegrity module must declare exactly nine top-level structures:
 /// Strut, Cable, Membrane, Tensegrity, TensegrityWire, TensegritySurface,
-/// FormFindResult, MembraneLoadResult.
-///
-/// Updated from seven to eight in task θ/#4419 when `structure def
-/// MembraneLoadResult` was added to tensegrity.ri.
+/// FormFindResult, MembraneLoadResult, TensegrityLoadResult.
 #[test]
-fn std_tensegrity_module_has_eight_structures() {
+fn std_tensegrity_module_has_nine_structures() {
     let module = load_stdlib_module();
 
     let structures: Vec<&str> = module
@@ -111,6 +128,7 @@ fn std_tensegrity_module_has_eight_structures() {
         "TensegritySurface",
         "FormFindResult",
         "MembraneLoadResult",
+        "TensegrityLoadResult",
     ];
     assert_eq!(
         structures.len(),
@@ -419,35 +437,12 @@ fn tensegrity_structure_has_nodes_struts_cables_surfaces_params() {
 
 // ─── step-1 (task-4151): form_find_free stdlib declaration ───────────────────
 
-/// Look up `form_find_free` in the `std/tensegrity` module's `functions` vec.
-///
-/// Panics if not found — the expected RED failure until step-2 adds the
-/// declaration to tensegrity.ri.
-fn find_form_find_free_fn() -> &'static CompiledFunction {
-    let module = load_stdlib_module();
-    module
-        .functions
-        .iter()
-        .find(|f| f.name == "form_find_free")
-        .unwrap_or_else(|| {
-            panic!(
-                "fn form_find_free not found in std/tensegrity; \
-                 available functions: {:?}",
-                module
-                    .functions
-                    .iter()
-                    .map(|f| f.name.as_str())
-                    .collect::<Vec<_>>()
-            )
-        })
-}
-
 /// Pin: `fn form_find_free` must carry `@optimized("solver::form_find_free")`.
 /// The @optimized → ComputeNode lowering fires only when this target is set;
 /// without it the function body is inlined and no trampoline is dispatched.
 #[test]
 fn form_find_free_has_optimized_target() {
-    let f = find_form_find_free_fn();
+    let f = find_function("form_find_free");
     assert_eq!(
         f.optimized_target,
         Some("solver::form_find_free".to_string()),
@@ -466,7 +461,7 @@ fn form_find_free_has_optimized_target() {
 /// needs to be updated in lock-step with this test.
 #[test]
 fn form_find_free_has_five_params() {
-    let f = find_form_find_free_fn();
+    let f = find_function("form_find_free");
     assert_eq!(
         f.params.len(),
         5,
@@ -481,7 +476,7 @@ fn form_find_free_has_five_params() {
 /// Pin: `fn form_find_free` param types and names match the δ contract (5 params).
 #[test]
 fn form_find_free_param_types_match_contract() {
-    let f = find_form_find_free_fn();
+    let f = find_function("form_find_free");
 
     let expected: &[(&str, Type)] = &[
         ("structure", Type::StructureRef("Tensegrity".to_string())),
@@ -525,7 +520,7 @@ fn form_find_free_param_types_match_contract() {
 /// Pin: `fn form_find_free` return type is `FormFindResult`.
 #[test]
 fn form_find_free_return_type_is_form_find_result() {
-    let f = find_form_find_free_fn();
+    let f = find_function("form_find_free");
     assert_eq!(
         f.return_type,
         Type::StructureRef("FormFindResult".to_string()),
@@ -536,34 +531,12 @@ fn form_find_free_return_type_is_form_find_result() {
 
 // ─── step-7 (task-4414): form_find (anchored) γ surface declaration ───────────
 
-/// Look up `form_find` in the `std/tensegrity` module's `functions` vec.
-///
-/// Panics if not found — used by the γ surface-extension pins below.
-fn find_form_find_fn() -> &'static CompiledFunction {
-    let module = load_stdlib_module();
-    module
-        .functions
-        .iter()
-        .find(|f| f.name == "form_find")
-        .unwrap_or_else(|| {
-            panic!(
-                "fn form_find not found in std/tensegrity; \
-                 available functions: {:?}",
-                module
-                    .functions
-                    .iter()
-                    .map(|f| f.name.as_str())
-                    .collect::<Vec<_>>()
-            )
-        })
-}
-
 /// Pin: `fn form_find` must keep `@optimized("solver::form_find")`. The γ
 /// surface extension is additive — the @optimized target (hence the
 /// ComputeNode lowering + trampoline dispatch) is unchanged.
 #[test]
 fn form_find_has_optimized_target() {
-    let f = find_form_find_fn();
+    let f = find_function("form_find");
     assert_eq!(
         f.optimized_target,
         Some("solver::form_find".to_string()),
@@ -584,7 +557,7 @@ fn form_find_has_optimized_target() {
 /// `surface_stresses : List<Real> = []`.
 #[test]
 fn form_find_has_four_params() {
-    let f = find_form_find_fn();
+    let f = find_function("form_find");
     assert_eq!(
         f.params.len(),
         4,
@@ -601,7 +574,7 @@ fn form_find_has_four_params() {
 /// RED (step-7): the 4th param does not exist yet.
 #[test]
 fn form_find_param_types_match_contract() {
-    let f = find_form_find_fn();
+    let f = find_function("form_find");
 
     let expected: &[(&str, Type)] = &[
         ("structure", Type::StructureRef("Tensegrity".to_string())),
@@ -652,7 +625,7 @@ fn form_find_param_types_match_contract() {
 /// RED (step-7): form_find has 3 params and no defaults — fails until step-8.
 #[test]
 fn form_find_surface_stresses_param_has_default() {
-    let f = find_form_find_fn();
+    let f = find_function("form_find");
     assert_eq!(
         f.param_defaults.len(),
         f.params.len(),
@@ -686,7 +659,7 @@ fn form_find_surface_stresses_param_has_default() {
 /// Pin: `fn form_find` return type is `FormFindResult` (unchanged by γ).
 #[test]
 fn form_find_return_type_is_form_find_result() {
-    let f = find_form_find_fn();
+    let f = find_function("form_find");
     assert_eq!(
         f.return_type,
         Type::StructureRef("FormFindResult".to_string()),
@@ -1020,4 +993,91 @@ structure def LoadCheck {
              (declared in stdlib); got {other:?} — step-2 not yet implemented"
         ),
     }
+}
+
+// ─── tensegrity_load stdlib declaration (analysis-stratum ι / #8990) ─────────
+
+fn scalar_of(dimension: DimensionVector) -> Type {
+    Type::Scalar { dimension }
+}
+
+fn vector3_of(dimension: DimensionVector) -> Type {
+    Type::Vector {
+        n: 3,
+        quantity: Box::new(scalar_of(dimension)),
+    }
+}
+
+fn list_of(element: Type) -> Type {
+    Type::List(Box::new(element))
+}
+
+/// `TensegrityLoadResult` declares exactly the five fields the
+/// `solver::tensegrity_load` trampoline's builder writes, none defaulted.
+#[test]
+fn tensegrity_load_result_declares_the_builder_fields() {
+    let template = find_structure("TensegrityLoadResult");
+    let params = param_cells(template);
+
+    let expected: &[(&str, Type)] = &[
+        (
+            "displacements",
+            list_of(vector3_of(DimensionVector::LENGTH)),
+        ),
+        ("member_forces", list_of(scalar_of(DimensionVector::FORCE))),
+        (
+            "member_force_deltas",
+            list_of(scalar_of(DimensionVector::FORCE)),
+        ),
+        ("slack", list_of(Type::Bool)),
+        ("converged", Type::Bool),
+    ];
+
+    let got: Vec<(&str, &Type)> = params
+        .iter()
+        .map(|vc| (vc.id.member.as_str(), &vc.cell_type))
+        .collect();
+    let want: Vec<(&str, &Type)> = expected.iter().map(|(n, t)| (*n, t)).collect();
+    assert_eq!(got, want, "TensegrityLoadResult fields");
+
+    for cell in &params {
+        assert!(
+            cell.default_expr.is_none(),
+            "TensegrityLoadResult.{} should have no default (trampoline-built only)",
+            cell.id.member
+        );
+    }
+}
+
+/// `fn tensegrity_load` dispatches to `solver::tensegrity_load` with the six
+/// inputs, in the order, the trampoline reads them, and returns
+/// `TensegrityLoadResult`.
+#[test]
+fn tensegrity_load_declares_the_trampoline_contract() {
+    let f = find_function("tensegrity_load");
+
+    assert_eq!(
+        f.optimized_target,
+        Some("solver::tensegrity_load".to_string()),
+        "fn tensegrity_load must be annotated @optimized(\"solver::tensegrity_load\")"
+    );
+
+    let expected: Vec<(String, Type)> = [
+        ("structure", Type::StructureRef("Tensegrity".to_string())),
+        ("prestress", list_of(scalar_of(DimensionVector::FORCE))),
+        ("youngs_modulus", scalar_of(DimensionVector::PRESSURE)),
+        ("area", scalar_of(DimensionVector::AREA)),
+        ("loads", list_of(vector3_of(DimensionVector::FORCE))),
+        ("supports", list_of(Type::Int)),
+    ]
+    .into_iter()
+    .map(|(name, ty)| (name.to_string(), ty))
+    .collect();
+    assert_eq!(f.params, expected, "tensegrity_load params");
+
+    assert_eq!(
+        f.return_type,
+        Type::StructureRef("TensegrityLoadResult".to_string()),
+        "fn tensegrity_load must return TensegrityLoadResult"
+    );
 }

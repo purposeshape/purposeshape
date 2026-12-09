@@ -6,7 +6,7 @@
 #![deny(clippy::iter_over_hash_type)]
 
 use crate::classifier::ConstraintClassifier;
-use crate::dependent_reads::{DependentCellReads, collect_value_refs, reach_of};
+use crate::dependent_reads::{DependentCellReads, reach_of, value_ref_ids_through_lambdas};
 use crate::domain::{DomainTable, ParamDomain};
 use crate::solver::ProblemParts;
 use reify_core::{ConstraintNodeId, ValueCellId};
@@ -326,7 +326,7 @@ pub(crate) fn decompose_into_components(
 
     for (ci, (_cid, expr)) in constraints.iter().enumerate() {
         let mut refs = HashSet::new();
-        collect_value_refs(expr, &mut refs);
+        value_ref_ids_through_lambdas(expr, &mut refs);
         // A constraint reading a derived cell references every auto that cell
         // transitively drives, foldable or not.
         let reach = reach_of(&refs, auto_reads);
@@ -512,7 +512,7 @@ mod tests {
     // -----------------------------------------------------------------------
     // LAYER 2 — union-find edges must follow `dependent_cells`
     //
-    // `collect_value_refs ∩ param_index` is ONE HOP. For
+    // `value_ref_ids_through_lambdas ∩ param_index` is ONE HOP. For
     // `let s = a + b; constraint s == 10.0` the constraint's ref set is `{s}`,
     // which intersects the auto params in NOTHING — so the constraint is
     // skipped entirely and the decomposition comes back EMPTY, exactly the

@@ -7,7 +7,7 @@ tasks:
     arm'
   capabilities:
   - name: target-surface-grammar-producer
-    binding: 'signal premise — committed fixture fixtures/indexed_sub_instantiation_surface.ri
+    binding: 'signal premise — committed fixture tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri
       FAILS today: tree-sitter ERROR confined to [17,14]–[17,25] (the indexer clause),
       hand parser rejects too (''Parse error: invalid sub''); α IS the grammar producer
       (grammar_confirmed=false; D3 re-verified 2026-07-25)'
