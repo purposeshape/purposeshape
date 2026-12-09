@@ -1021,19 +1021,14 @@ pub fn solve_elastic_static_trampoline(
     // coordinate cantilever BC. When no Load/Support carries a `target`
     // (production today — the dormant activation seam), `bc_override` is `None`
     // and the coordinate path runs unchanged (byte-identical, backward compatible).
+    route_diagnostics.extend(point_support_violations(
+        &points,
+        provided_mesh.as_ref(),
+        [length, width, height],
+        apply_face_clamp,
+    ));
     let bc_override = if let Some(h) = realized_handle {
         let (clamp, load, bc_diags) = loads_supports_to_bc_node_sets(h, loads, faces);
-        // A present target that matched no boundary node is a genuinely
-        // unsatisfiable BC (FeaFailure::SelectorNoMatch, Error severity). Surface
-        // it and Fail — never silently apply an empty boundary condition (task
-        // 4092 step-16; 2929 severity policy: Error → ComputeOutcome::Failed).
-        if bc_diags.iter().any(|d| d.severity == reify_core::Severity::Error) {
-            route_diagnostics.extend(bc_diags);
-            return ComputeOutcome::Failed {
-                diagnostics: route_diagnostics,
-                structured_detail: vec![],
-            };
-        }
         route_diagnostics.extend(bc_diags);
         if clamp.is_none() && load.is_none() {
             None
@@ -1044,6 +1039,22 @@ pub fn solve_elastic_static_trampoline(
     } else {
         None
     };
+
+    // The one pre-solve refusal. Every Error accrued so far fails the solve
+    // before it runs, never riding on a Completed: a present target that
+    // matched no boundary node (FeaFailure::SelectorNoMatch, task 4092
+    // step-16), an off-body or under-restrained point support (task 7189).
+    // Never silently apply an empty or singular boundary condition (2929
+    // severity policy: Error → ComputeOutcome::Failed).
+    if route_diagnostics
+        .iter()
+        .any(|d| d.severity == reify_core::Severity::Error)
+    {
+        return ComputeOutcome::Failed {
+            diagnostics: route_diagnostics,
+            structured_detail: vec![],
+        };
+    }
 
     let bcs = CantileverBcs {
         // Cloned (not moved): the task-4902 adaptive branch below reuses
@@ -2742,6 +2753,38 @@ pub(crate) fn synthetic_cantilever_mesh(
         tip_nodes,
         root_nodes,
     }
+}
+
+/// Point-support validation (task 7189) on the mesh the single-shot solve
+/// uses: the realized mesh, or the synthetic box from the same builder and
+/// grid. An off-body point is a `FeaPointOffBody` Error; a point-only model
+/// (`!apply_face_clamp`) whose points leave rigid-body modes free is a
+/// `FeaPointSupportsUnderRestrained` Error. Both fail before the solve
+/// instead of snapping silently or reaching CG singular.
+fn point_support_violations(
+    points: &[PointTarget],
+    provided_mesh: Option<&SolverMesh>,
+    [length, width, height]: [f64; 3],
+    apply_face_clamp: bool,
+) -> Vec<Diagnostic> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let synthetic;
+    let (coords, tets) = match provided_mesh {
+        Some((coords, tets)) => (coords, tets),
+        None => {
+            let grid = synthetic_grid_counts(length, height);
+            synthetic = synthetic_cantilever_mesh(length, width, height, grid);
+            (&synthetic.coords, &synthetic.tet_connectivity)
+        }
+    };
+    let h_max = point_support::max_tet_edge_length(coords, tets);
+    let mut violations = point_support::off_body_errors(points, coords, h_max);
+    if !apply_face_clamp {
+        violations.extend(point_support::rigid_restraint_error(points, coords));
+    }
+    violations
 }
 
 /// The fully clamped nodes of a cantilever solve: the face clamp (when it
