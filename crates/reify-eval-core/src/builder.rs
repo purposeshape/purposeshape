@@ -32,7 +32,7 @@ impl Builder {
     /// built. A result that holds a thing inside a resource is good only
     /// where a resource can reach that thing: a host that hands such a
     /// store to this core gives it such a resource. The core does not
-    /// check this.
+    /// check this (Leo's ruling of esc-10571-3, contract Part C).
     pub fn on_store(mut self, store: Store) -> Self {
         self.store = store;
         self

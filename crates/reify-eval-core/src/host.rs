@@ -150,7 +150,7 @@ impl Core {
     /// resource stays good only where a resource can reach that thing, as
     /// with `into_store`: a host that hands such a result to another core
     /// gives that core such a resource, or leaves the result out. The core
-    /// does not check this.
+    /// does not check this (Leo's ruling of esc-10571-3, contract Part C).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }
