@@ -16,6 +16,7 @@ use crate::trial_truth::families::count::a_count_on_trial;
 use crate::trial_truth::families::failure::a_failure_by_value;
 use crate::trial_truth::families::guard::a_guard_on_trial;
 use crate::trial_truth::families::instance::an_instance_given_an_argument;
+use crate::trial_truth::families::opener_inside_an_instance::an_opener_inside_an_instance;
 use crate::trial_truth::families::opener_met::an_opener_met_under_the_trial;
 use crate::trial_truth::families::shape::a_shape_under_the_trial;
 use crate::trial_truth::gate::{
@@ -23,7 +24,8 @@ use crate::trial_truth::gate::{
     CELLS_AS_A_SOLVE_FAMILY, COUNT_AS_A_PROBE_FAMILY, COUNT_AS_A_SOLVE_FAMILY,
     FAILURE_AS_A_PROBE_FAMILY, FAILURE_AS_A_SOLVE_FAMILY, GUARD_AS_A_PROBE_FAMILY,
     GUARD_AS_A_SOLVE_FAMILY, INSTANCE_AS_A_PROBE_FAMILY, INSTANCE_AS_A_SOLVE_FAMILY,
-    OPENER_MET_AS_A_PROBE_FAMILY, SHAPE_AS_A_PROBE_FAMILY, SHAPE_AS_A_SOLVE_FAMILY, walked,
+    OPENER_INSIDE_AS_A_PROBE_FAMILY, OPENER_INSIDE_AS_A_SOLVE_FAMILY, OPENER_MET_AS_A_PROBE_FAMILY,
+    SHAPE_AS_A_PROBE_FAMILY, SHAPE_AS_A_SOLVE_FAMILY, walked,
 };
 use crate::trial_truth::reached::Count;
 use crate::trial_truth::template::{Family, KindOfFamily};
@@ -115,6 +117,26 @@ fn a_solve_s_trials_over_an_instance_given_an_argument_are_the_truth_about_the_d
     solve_walked(
         &an_instance_given_an_argument(),
         &INSTANCE_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+#[ignore = "wider trial-truth walk, minutes of CPU: run it with --ignored"]
+fn a_probe_s_reads_from_inside_an_instance_through_passed_bindings_are_the_truth_about_the_supposed_design()
+ {
+    probe_walked(
+        &an_opener_inside_an_instance(),
+        &OPENER_INSIDE_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+#[ignore = "wider trial-truth walk, minutes of CPU: run it with --ignored"]
+fn a_solve_s_trials_from_inside_an_instance_through_passed_bindings_are_the_truth_about_the_decided_design()
+ {
+    solve_walked(
+        &an_opener_inside_an_instance(),
+        &OPENER_INSIDE_AS_A_SOLVE_FAMILY,
     );
 }
 
