@@ -128,9 +128,8 @@ struct Witness {
 enum LeafOutcome {
     /// A solution of the residual; its values do not yet include the leaf.
     Witness(Witness),
-    /// The residual has no solution, with the codes of the leaf's Error
-    /// diagnostics.
-    Failed(Vec<Option<DiagnosticCode>>),
+    /// The residual has no solution, with the leaf's Error diagnostics.
+    Failed(Vec<Diagnostic>),
     /// The inner solve declined to answer, and why.
     Undecided(String),
 }
@@ -144,9 +143,7 @@ impl LeafOutcome {
                 score: None,
                 reason: None,
             }),
-            SolveResult::Infeasible { diagnostics } => {
-                LeafOutcome::Failed(error_codes(&diagnostics))
-            }
+            SolveResult::Infeasible { diagnostics } => LeafOutcome::Failed(errors(diagnostics)),
             SolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
         }
     }
@@ -175,22 +172,28 @@ impl LeafOutcome {
                 }
             },
             RankedSolveResult::Infeasible { diagnostics } => {
-                LeafOutcome::Failed(error_codes(&diagnostics))
+                LeafOutcome::Failed(errors(diagnostics))
             }
             RankedSolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
         }
     }
 }
 
-/// The codes of a failed leaf's Error diagnostics, or one `None` when it has
-/// none, so a leaf without a code can never be read as sharing one.
-fn error_codes(diagnostics: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
-    let codes: Vec<_> = diagnostics
-        .iter()
+fn errors(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
         .filter(|d| d.severity == Severity::Error)
-        .map(|d| d.code)
-        .collect();
-    if codes.is_empty() { vec![None] } else { codes }
+        .collect()
+}
+
+/// The codes of a failed leaf's `errors`, or one `None` when it has none, so
+/// a leaf without a code can never be read as sharing one.
+fn error_codes(errors: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
+    if errors.is_empty() {
+        vec![None]
+    } else {
+        errors.iter().map(|d| d.code).collect()
+    }
 }
 
 /// Everything one mixed enumeration learned, in enumeration order.
@@ -198,6 +201,8 @@ fn error_codes(diagnostics: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
 struct Walk {
     witnesses: Vec<Witness>,
     failure_codes: Vec<Option<DiagnosticCode>>,
+    /// The first Error a failed leaf reported.
+    first_failure: Option<Diagnostic>,
     /// Whether some leaf failed because its strict residual has MANY
     /// solutions (`ConstraintNonUnique`) rather than none.
     non_unique_leaf: bool,
@@ -208,6 +213,16 @@ struct Walk {
 }
 
 impl Walk {
+    fn record_failure(&mut self, errors: Vec<Diagnostic>) {
+        self.non_unique_leaf |= errors
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::ConstraintNonUnique));
+        self.failure_codes.extend(error_codes(&errors));
+        if self.first_failure.is_none() {
+            self.first_failure = errors.into_iter().next();
+        }
+    }
+
     /// Whether the witnesses are every feasible pair there is: the walk ran
     /// to exhaustion, and each leaf it rejected is known to have no solution —
     /// none was undecided, and none was rejected for having many.
@@ -240,9 +255,8 @@ fn enumerate_residual_leaves(
                 walk.witnesses.push(witness);
                 LeafDecision::Accepted
             }
-            LeafOutcome::Failed(codes) => {
-                walk.non_unique_leaf |= codes.contains(&Some(DiagnosticCode::ConstraintNonUnique));
-                walk.failure_codes.extend(codes);
+            LeafOutcome::Failed(errors) => {
+                walk.record_failure(errors);
                 LeafDecision::Rejected
             }
             LeafOutcome::Undecided(reason) => {
@@ -404,8 +418,11 @@ fn aggregate_reason(
 /// place it is decided, for `solve` and the ranked path's nothing-scored arm.
 ///
 /// Per-leaf diagnostics never surface (PRD2 §4.3): they are pruning evidence.
-/// Only an exhausted walk in which every leaf's inner solve proved its
-/// residual infeasible is reported `Infeasible`, with one aggregate diagnostic.
+/// Only an exhausted walk in which every leaf's inner solve failed is reported
+/// `Infeasible`, with one aggregate diagnostic. When every failing leaf shared
+/// a code, the aggregate keeps that code and quotes the first leaf's own
+/// message, so a component whose every leaf was demoted for non-uniqueness, or
+/// refuted, still says so; otherwise it reports `ConstraintUnsatisfiable`.
 fn verdict(
     problem: &ResolutionProblem,
     split: &MixedSplit,
@@ -441,15 +458,22 @@ fn verdict(
             ),
         };
     }
+    let leaves = walk.leaves_tried;
+    let aggregate = match (shared_failure_code(&walk.failure_codes), walk.first_failure) {
+        (Some(code), Some(first)) => Diagnostic::error(format!(
+            "mixed solve: every one of the {leaves} assignments of the discrete autos \
+             {enumerated} failed the same way: {}",
+            first.message,
+        ))
+        .with_code(code),
+        _ => Diagnostic::error(format!(
+            "mixed solve: none of the {leaves} assignments of the discrete autos {enumerated} \
+             admits a solution for the remaining autos",
+        ))
+        .with_code(DiagnosticCode::ConstraintUnsatisfiable),
+    };
     SolveResult::Infeasible {
-        diagnostics: vec![
-            Diagnostic::error(format!(
-                "mixed solve: none of the {} assignments of the discrete autos {enumerated} \
-                 admits a solution for the remaining autos",
-                walk.leaves_tried,
-            ))
-            .with_code(aggregate_failure_code(&walk.failure_codes)),
-        ],
+        diagnostics: vec![aggregate],
     }
 }
 
@@ -464,22 +488,19 @@ fn enumerated_autos(problem: &ResolutionProblem, split: &MixedSplit) -> String {
     format!("[{}]", ids.join(", "))
 }
 
-/// The code an all-leaves-failed aggregate carries: the code every failing
-/// leaf's diagnostics shared, else `ConstraintUnsatisfiable`. A shared code is
-/// kept rather than relabelled, so a component whose every leaf was demoted
-/// for non-uniqueness, or refuted, still says so.
-fn aggregate_failure_code(codes: &[Option<DiagnosticCode>]) -> DiagnosticCode {
+/// The code every failing leaf's errors shared, if there is one.
+fn shared_failure_code(codes: &[Option<DiagnosticCode>]) -> Option<DiagnosticCode> {
     match codes.split_first() {
-        Some((Some(first), rest)) if rest.iter().all(|code| *code == Some(*first)) => *first,
-        _ => DiagnosticCode::ConstraintUnsatisfiable,
+        Some((Some(first), rest)) if rest.iter().all(|code| *code == Some(*first)) => Some(*first),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        MixedSplit, ResidualTemplate, aggregate_failure_code, aggregate_reason, solve,
-        solve_ranked, solve_ranked_with_budget, solve_with_budget,
+        MixedSplit, ResidualTemplate, aggregate_reason, shared_failure_code, solve, solve_ranked,
+        solve_ranked_with_budget, solve_with_budget,
     };
     use crate::DimensionalSolver;
     use crate::test_entity::{
@@ -895,6 +916,60 @@ mod tests {
     }
 
     #[test]
+    fn when_every_leaf_is_non_unique_the_aggregate_carries_their_diagnosis_not_infeasibility() {
+        let whole = problem(
+            vec![
+                bool_auto("up"),
+                strict_real_auto("a"),
+                strict_real_auto("b"),
+            ],
+            vec![eq(
+                binop(BinOp::Add, real_ref("a"), real_ref("b")),
+                real_if("up", 10.0, 20.0),
+            )],
+            Vec::new(),
+            None,
+        );
+        let leaf_error = pinned_leaf_error(&whole, a_b(), true);
+        for (up, error) in [
+            (true, &leaf_error),
+            (false, &pinned_leaf_error(&whole, a_b(), false)),
+        ] {
+            assert_eq!(
+                error.code,
+                Some(DiagnosticCode::ConstraintNonUnique),
+                "precondition: the up = {up} leaf's strict residual is a line, demoted for \
+                 having many solutions",
+            );
+        }
+
+        let result = solve(&whole, &MixedSplit::new(a_b()), None);
+
+        match result {
+            SolveResult::Infeasible { diagnostics } => {
+                assert_eq!(diagnostics.len(), 1, "got {diagnostics:?}");
+                assert_eq!(
+                    diagnostics[0].code,
+                    Some(DiagnosticCode::ConstraintNonUnique),
+                    "every leaf was demoted for non-uniqueness, so the aggregate says so",
+                );
+                let message = &diagnostics[0].message;
+                assert!(
+                    message.contains(&leaf_error.message),
+                    "the aggregate carries the leaves' own diagnosis, which points at the \
+                     fix; got {message:?}",
+                );
+                assert!(
+                    !message.contains("admits a solution"),
+                    "every leaf has many solutions, so the aggregate must not claim none \
+                     admits one; got {message:?}",
+                );
+            }
+            other => panic!("expected SolveResult::Infeasible; got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_truncated_enumeration_that_found_nothing_reports_no_progress_not_infeasible() {
         let result = solve_with_budget(
             &every_leaf_infeasible(),
@@ -911,31 +986,27 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_failure_code_is_the_shared_code_or_unsatisfiable() {
+    fn the_shared_failure_code_is_the_one_every_failing_leaf_reported() {
         assert_eq!(
-            aggregate_failure_code(&[
+            shared_failure_code(&[
                 Some(DiagnosticCode::ConstraintNonUnique),
                 Some(DiagnosticCode::ConstraintNonUnique),
             ]),
-            DiagnosticCode::ConstraintNonUnique,
-            "a code every failing leaf shared is kept, not relabelled",
+            Some(DiagnosticCode::ConstraintNonUnique),
         );
         assert_eq!(
-            aggregate_failure_code(&[
+            shared_failure_code(&[
                 Some(DiagnosticCode::ConstraintNonUnique),
                 Some(DiagnosticCode::ConstraintRefuted),
             ]),
-            DiagnosticCode::ConstraintUnsatisfiable,
+            None,
         );
         assert_eq!(
-            aggregate_failure_code(&[Some(DiagnosticCode::ConstraintRefuted), None]),
-            DiagnosticCode::ConstraintUnsatisfiable,
+            shared_failure_code(&[Some(DiagnosticCode::ConstraintRefuted), None]),
+            None,
             "a leaf with no code shares no code",
         );
-        assert_eq!(
-            aggregate_failure_code(&[]),
-            DiagnosticCode::ConstraintUnsatisfiable,
-        );
+        assert_eq!(shared_failure_code(&[]), None);
     }
 
     /// The model of the PRD's `discrete_mixed.ri` (B9): strict `up : Bool` and
