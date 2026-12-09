@@ -467,55 +467,21 @@ mod tests {
         solve_ranked, solve_ranked_with_budget, solve_with_budget,
     };
     use crate::DimensionalSolver;
+    use crate::test_entity::{
+        ENTITY, bool_auto, bool_ref, problem, real, real_auto, real_ref, strict_bool_auto,
+        strict_real_auto,
+    };
     use reify_core::{ConstraintNodeId, DiagnosticCode, Severity, Type, ValueCellId};
     use reify_ir::{
         AutoParam, BestFoundReason, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense,
         ObjectiveSet, OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem,
-        SolveResult, Value, ValueMap,
+        SolveResult, Value,
     };
     use reify_test_support::{
         binop, cnid, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
-
-    const ENTITY: &str = "S";
-
-    fn auto(member: &str, param_type: Type, free: bool) -> AutoParam {
-        AutoParam {
-            id: vcid(ENTITY, member),
-            param_type,
-            free,
-        }
-    }
-
-    fn bool_auto(member: &str) -> AutoParam {
-        auto(member, Type::Bool, true)
-    }
-
-    fn real_auto(member: &str) -> AutoParam {
-        auto(member, Type::dimensionless_scalar(), true)
-    }
-
-    fn strict_real_auto(member: &str) -> AutoParam {
-        auto(member, Type::dimensionless_scalar(), false)
-    }
-
-    fn strict_bool_auto(member: &str) -> AutoParam {
-        auto(member, Type::Bool, false)
-    }
-
-    fn bool_ref(member: &str) -> CompiledExpr {
-        value_ref_typed(ENTITY, member, Type::Bool)
-    }
-
-    fn real_ref(member: &str) -> CompiledExpr {
-        value_ref_typed(ENTITY, member, Type::dimensionless_scalar())
-    }
-
-    fn real(v: f64) -> CompiledExpr {
-        literal(Value::Real(v))
-    }
 
     /// `if <member> then <then_v> else <else_v>` over Real literals.
     fn real_if(member: &str, then_v: f64, else_v: f64) -> CompiledExpr {
@@ -524,27 +490,6 @@ mod tests {
 
     fn minimise(member: &str) -> ObjectiveSet {
         ObjectiveSet::single(ObjectiveSense::Minimize, real_ref(member))
-    }
-
-    /// A problem whose constraints are numbered `S#0, S#1, …` in the order
-    /// given.
-    fn problem(
-        auto_params: Vec<AutoParam>,
-        constraints: Vec<CompiledExpr>,
-        dependent_cells: Vec<(ValueCellId, CompiledExpr)>,
-        objective: Option<ObjectiveSet>,
-    ) -> ResolutionProblem {
-        ResolutionProblem {
-            auto_params,
-            constraints: (0u32..)
-                .zip(constraints)
-                .map(|(i, c)| (cnid(ENTITY, i), c))
-                .collect(),
-            current_values: ValueMap::new(),
-            objective,
-            functions: Vec::new().into(),
-            dependent_cells,
-        }
     }
 
     /// The `[up: Bool, t: Real]` problem over `constraints`, the shape of the

@@ -87,77 +87,29 @@ impl ConstraintSolver for DiscreteFirstFallback {
 mod tests {
     use super::DiscreteFirstFallback;
     use crate::mixed_solve::{self, MixedSplit};
+    use crate::test_entity::{
+        ENTITY, auto, bool_auto, bool_ref, problem, real, real_auto, real_ref,
+    };
     use crate::{CpSatSolver, DimensionalSolver};
     use reify_core::{DiagnosticCode, Type, ValueCellId};
     use reify_ir::{
         AutoParam, BinOp, CompiledExpr, Completeness, ConstraintSolver, ObjectiveSense,
         ObjectiveSet, OptimalityStatus, RankedSolveResult, ResolutionProblem, SolveResult, Value,
-        ValueMap,
     };
-    use reify_test_support::{
-        binop, cnid, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid,
-    };
+    use reify_test_support::{binop, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid};
     use std::collections::HashMap;
-
-    const ENTITY: &str = "S";
-
-    fn auto(member: &str, param_type: Type) -> AutoParam {
-        AutoParam {
-            id: vcid(ENTITY, member),
-            param_type,
-            free: true,
-        }
-    }
-
-    fn bool_auto(member: &str) -> AutoParam {
-        auto(member, Type::Bool)
-    }
-
-    fn real_auto(member: &str) -> AutoParam {
-        auto(member, Type::dimensionless_scalar())
-    }
 
     /// An `Int` auto exactly as the engine's `build_auto_param_list` emits
     /// every one today: with no explicit box, so CP-SAT enumerates it only
     /// where the constraints bound it on both sides.
     fn engine_int_auto(member: &str) -> AutoParam {
-        auto(member, Type::Int)
-    }
-
-    fn bool_ref(member: &str) -> CompiledExpr {
-        value_ref_typed(ENTITY, member, Type::Bool)
-    }
-
-    fn real_ref(member: &str) -> CompiledExpr {
-        value_ref_typed(ENTITY, member, Type::dimensionless_scalar())
-    }
-
-    fn real(v: f64) -> CompiledExpr {
-        literal(Value::Real(v))
+        auto(member, Type::Int, true)
     }
 
     /// `if <member> then 1.0 else -1.0` — a Bool reach into Real arithmetic,
     /// which is what makes a component CrossDomain rather than Logical.
     fn sign_of(member: &str) -> CompiledExpr {
         conditional_expr(bool_ref(member), real(1.0), real(-1.0))
-    }
-
-    fn problem(
-        auto_params: Vec<AutoParam>,
-        constraints: Vec<CompiledExpr>,
-        objective: Option<ObjectiveSet>,
-    ) -> ResolutionProblem {
-        ResolutionProblem {
-            auto_params,
-            constraints: (0u32..)
-                .zip(constraints)
-                .map(|(i, c)| (cnid(ENTITY, i), c))
-                .collect(),
-            current_values: ValueMap::new(),
-            objective,
-            functions: Vec::new().into(),
-            dependent_cells: Vec::new(),
-        }
     }
 
     /// A comparable projection of a solve outcome.
@@ -258,6 +210,7 @@ mod tests {
         let p = problem(
             vec![bool_auto("a"), bool_auto("b")],
             vec![balance.clone()],
+            Vec::new(),
             None,
         );
 
@@ -285,6 +238,7 @@ mod tests {
         let p = problem(
             vec![bool_auto("a"), bool_auto("b")],
             vec![balance],
+            Vec::new(),
             Some(minimise_a),
         );
         for ranked in [
@@ -319,7 +273,12 @@ mod tests {
         );
         let ceiling = le(real_ref("t"), real(10.0));
         let split = || MixedSplit::new(vec![real_auto("t")]);
-        let p = problem(autos(), vec![floor.clone(), ceiling.clone()], None);
+        let p = problem(
+            autos(),
+            vec![floor.clone(), ceiling.clone()],
+            Vec::new(),
+            None,
+        );
 
         assert_cpsat_cannot_answer(&p);
         let dimensional = DimensionalSolver.solve(&p);
@@ -338,7 +297,7 @@ mod tests {
         );
 
         let minimise_t = ObjectiveSet::single(ObjectiveSense::Minimize, real_ref("t"));
-        let p = problem(autos(), vec![floor, ceiling], Some(minimise_t));
+        let p = problem(autos(), vec![floor, ceiling], Vec::new(), Some(minimise_t));
         assert_same_ranked_outcome(
             DiscreteFirstFallback.solve_ranked(&p),
             mixed_solve::solve_ranked(&p, &split(), None),
@@ -356,6 +315,7 @@ mod tests {
         let p = problem(
             vec![real_auto("a"), real_auto("b")],
             vec![sum, difference],
+            Vec::new(),
             None,
         );
 
@@ -388,6 +348,7 @@ mod tests {
                 eq(bool_ref("flag"), literal(Value::Bool(true))),
                 ge(int_ref(), literal(Value::Int(2))),
             ],
+            Vec::new(),
             None,
         );
         let split = || MixedSplit::new(vec![engine_int_auto("n")]);
@@ -422,6 +383,7 @@ mod tests {
                 ge(int_ref(), literal(Value::Int(2))),
                 le(int_ref(), literal(Value::Int(4))),
             ],
+            Vec::new(),
             None,
         );
 

@@ -4571,24 +4571,9 @@ mod solve_ranked_override_tests {
 mod subset_enumeration_tests {
     use super::cpsat_test_fixtures::*;
     use super::*;
+    use crate::test_entity::{real, real_auto, real_ref};
     use reify_test_support::conditional_expr;
     use std::collections::HashMap;
-
-    fn real_auto(member: &str) -> AutoParam {
-        AutoParam {
-            id: ValueCellId::new("S", member),
-            param_type: Type::dimensionless_scalar(),
-            free: true,
-        }
-    }
-
-    fn real_ref(member: &str) -> CompiledExpr {
-        CompiledExpr::value_ref(ValueCellId::new("S", member), Type::dimensionless_scalar())
-    }
-
-    fn real(v: f64) -> CompiledExpr {
-        CompiledExpr::literal(Value::Real(v), Type::dimensionless_scalar())
-    }
 
     /// Every leaf `enumerate_leaves` hands over, in order, plus its `complete`
     /// flag — or a panic naming the refusal.
@@ -4670,7 +4655,6 @@ mod subset_enumeration_tests {
     #[test]
     fn a_rejected_leaf_does_not_count_toward_the_cap() {
         let p = problem(vec![bool_auto("a"), bool_auto("b")], Vec::new(), Vec::new());
-        let every_auto = |_: &AutoParam| true;
 
         let (leaves, complete) = walk(&p, &every_auto, 1, |index| {
             if index == 0 {

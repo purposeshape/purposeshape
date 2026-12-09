@@ -24,6 +24,8 @@ pub mod sketch;
 mod slvs_sys;
 mod solver;
 mod solvespace;
+#[cfg(test)]
+mod test_entity;
 // Test-only: every item in it is `#[cfg(test)]`; its module doc says why.
 mod test_support;
 mod trial;
