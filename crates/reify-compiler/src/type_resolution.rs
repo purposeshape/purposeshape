@@ -33,8 +33,8 @@ thread_local! {
     /// crate (including unit tests). Threading a new argument through all of them
     /// for a narrow fallback would be large churn with no behavioural change at the
     /// many sites that would pass it empty. Instead the resolver reads this ambient
-    /// map, installed (via [`EnumNameScope`]) at exactly four sites, each of which
-    /// has the module's `enum_defs` in scope:
+    /// map, installed (via [`EnumNameScope`]) at these sites, each of which has the
+    /// module's `enum_defs` in scope:
     ///
     ///   * `entity.rs`    — struct-param resolution (task 2998);
     ///   * `functions.rs` — fn param resolution;
@@ -42,9 +42,13 @@ thread_local! {
     ///   * `compile_builder/defs_phase.rs::phase_constraint_defs` —
     ///     constraint-def param resolution, installed once for the whole
     ///     declaration loop; `compile_constraint_def` documents the
-    ///     precondition it relies on (task 6416).
+    ///     precondition it relies on (task 6416);
+    ///   * `written_types.rs` — `WrittenTypes::resolve`;
+    ///   * `validate_pub_parametric_alias_def_site` — its name-existence check;
+    ///   * `conformance/checker.rs::trait_origin_scope` — `entity.rs`'s scope
+    ///     rebuilt under a narrowed hidden set for an imported trait's default code.
     ///
-    /// It is empty everywhere else, so type positions outside those four are
+    /// It is empty everywhere else, so type positions outside those sites are
     /// unaffected — the same param-position scoping precedent as qualified-assoc
     /// resolution (`entity.rs`). Keep this list in sync: `grep -rn
     /// 'EnumNameScope::new' crates/` is the authority.
@@ -99,7 +103,7 @@ thread_local! {
     /// Name-directed lookups ([`nameable_enums`]) skip them; type-directed ones
     /// (a `match` on a value of that type) still read the whole enum table.
     /// Installed for one module's compile by [`HiddenEnumNameScope`], empty
-    /// everywhere else.
+    /// everywhere else; narrowed while an imported trait's default code compiles.
     static HIDDEN_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
@@ -141,6 +145,12 @@ impl HiddenEnumNameScope {
     pub(crate) fn new(hidden: HashSet<String>) -> Self {
         let prev = HIDDEN_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), hidden));
         HiddenEnumNameScope { prev }
+    }
+
+    /// Installs the current hidden set minus `names`.
+    pub(crate) fn revealing(names: &HashSet<String>) -> Self {
+        let narrowed = HIDDEN_ENUM_NAMES.with(|s| s.borrow().difference(names).cloned().collect());
+        Self::new(narrowed)
     }
 }
 

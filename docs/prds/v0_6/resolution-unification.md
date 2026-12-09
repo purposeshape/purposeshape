@@ -545,7 +545,18 @@ runs against P1's landed net)
   positions, `EnumNameScope` and brace-form variant construction read. A direct import
   offers its `pub` enums and a std module every enum, so a direct import's non-pub enum is
   unknown at D-9's `E.V` (`unresolved name: <E>`), at a type position (`unresolved type:
-  <E>`) and in brace-form construction of its variants, for enums alone. `Type::Enum`
+  <E>`) and in brace-form construction of its variants, for enums alone.
+  Trait-origin code compiles under the trait's DEFINING module's visibility (esc-5525-9,
+  Leo's ruling: option B). Trait-origin code is a default fn signature or body, a param
+  default, a let or a constraint that an imported trait supplies to a conformer; when an
+  importer compiles it, the importer's hidden enum names minus the enums that module
+  declares apply. The mechanism is in `conformance/checker.rs`, keyed by `MergeContext`'s
+  per-default trait attribution and by the trait's binding origin, which
+  `compile_builder/traits_phase.rs`'s `trait_home_enum_names` maps to its module's own
+  enums. A local trait's defaults, the importer's ambient defaults and a conformer's
+  override bodies keep the importer's full hidden set, and an imported trait's default
+  still cannot name a third module's non-pub enum. The pins are the esc-5525-9 tests in
+  `cli_cross_kind_crossing.rs`. `Type::Enum`
   still names an enum without its module, so a same-named enum can capture the
   type-directed lookup and an enum two imports deep misses it; that is task #11339. A variant-payload field is a type position: before λ, a
   non-generic enum's payload type that resolved to nothing became `Type::Error` without

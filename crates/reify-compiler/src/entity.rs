@@ -1867,6 +1867,7 @@ pub(crate) fn compile_entity(
         check_trait_conformance(
             structure,
             trait_registry,
+            prelude.trait_home_enums,
             structure_names,
             trait_names,
             &mut scope,
