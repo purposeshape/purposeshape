@@ -104,6 +104,7 @@ DECODED_PARAM_STRUCTURES = (
     ("tensegrity", TENSEGRITY_PARAMS, "φ #9295"),
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
+SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
 PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
@@ -128,6 +129,12 @@ FLOAT_ZERO = r"(?:0\.0*(?:_?f64)?|0_?f64)(?![\w.])"
 # `unwrap_or_default()` counts whatever its type: the lexer cannot see an f64.
 SILENT_ZERO = re.compile(r"unwrap_or\(\s*" + FLOAT_ZERO + r"\s*\)|unwrap_or_default\(\)"
                          r"|=>\s*" + FLOAT_ZERO + r"|\[\s*0\.0\s*;\s*3\s*\]")
+# A hand-spelled Regular3D flattening: the three-term `i * nj * nk + j * nk + k`,
+# its Horner form `(i * nj + j) * nk + k`, or a call to a private `index_3d`. The
+# word boundary keeps `flat_index_3d`, the shared layout's name, out of it.
+GRID_INDEX = re.compile(r"\b\w+\s*\*\s*\w+\s*\*\s*\w+\s*\+\s*\w+\s*\*\s*\w+\s*\+\s*\w+\b"
+                        r"|\(\s*\w+\s*\*\s*\w+\s*\+\s*\w+\s*\)\s*\*\s*\w+\s*\+\s*\w+\b"
+                        r"|\bindex_3d\b")
 # A pattern, not a construction: the path a `let` binds, or a one-line body
 # that ends in a rest `..` or is followed by `=>`, `=` or `|`.
 INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
@@ -310,6 +317,15 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=(SHELL_EXTRACT, SHELL_EXTRACT_CHILDREN),
                 baseline=1, target=1, lowered_by="λ #8706"),
+        rcr.Row(row_id="grid-index",
+                construct=GRID_INDEX,
+                view=rcr.View.CODE,
+                paths=scan_set(root, (RUST_SOURCES,), (SAMPLED_FIELD_LAYOUT_OWNER,),
+                               SRC_TEST_ONLY_NAMES),
+                baseline=2, target=2,
+                lowered_by="hold: elastic_static.rs and modal_ops.rs number FE hex-mesh "
+                           "nodes z-outermost, not a SampledField grid; μ #8711 routed "
+                           "medial.rs and interp.rs through flat_index_3d"),
     )
 
 
@@ -331,6 +347,7 @@ FIXTURE_LINES = {
     "modal-silent-zero": "    let m = masses.get(i).copied().unwrap_or(0.0);",
     "inline-failed": FAILED_CONSTRUCTION,
     "inline-failed-shell-extract": FAILED_CONSTRUCTION,
+    "grid-index": "    let n = i * nj * nk + j * nk + k;",
 }
 
 PRODUCER = "crates/demo/src/producer.rs"
@@ -352,7 +369,8 @@ def sample_file(row_id):
             "read-scalar-si": MODAL_OPS,
             "modal-silent-zero": MODAL_OPS,
             "inline-failed": ELASTIC_STATIC,
-            "inline-failed-shell-extract": SHELL_EXTRACT}[row_id]
+            "inline-failed-shell-extract": SHELL_EXTRACT,
+            "grid-index": PRODUCER}[row_id]
 
 
 def write_clean_twin(root):
@@ -581,6 +599,17 @@ NOT_COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_NOT_COUNTED + (
         Case(rust_fn(FAILED_CONSTRUCTION), rel=ELASTIC_STATIC),
     ),
+    "grid-index": (
+        Case(rust_fn("    // let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn('    let s = "i * nj * nk + j * nk + k";')),
+        Case(rust_fn("    let n = sdf.flat_index_3d([i, j, k]);")),
+        Case(rust_fn("    let n = flat_index_3d(counts, [i, j, k]);")),
+        Case(rust_fn("    let n = i * nj + j;")),
+        Case(cfg_test_module("let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"), rel=SAMPLED_FIELD_LAYOUT_OWNER),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"),
+             rel="crates/reify-shell-extract/src/medial_tests.rs"),
+    ),
 }
 
 REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
@@ -705,6 +734,14 @@ COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_COUNTED + (
         (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT_PHASE_DIAGNOSTICS)),
     ),
+    "grid-index": (
+        (3, Case(rust_fn(
+            "    let a = i * nj * nk + j * nk + k;",
+            "    let b = (i * nj + j) * nk + k;",
+            "    let c = index_3d(i, j, k, ny, nz);"))),
+        (2, Case("fn index_3d(i: usize, j: usize, k: usize, ny: usize, nz: usize) -> usize "
+                 "{ i * ny * nz + j * nz + k }\n")),
+    ),
 }
 
 
@@ -737,7 +774,8 @@ class LiveTree(unittest.TestCase):
     def test_every_exclusion_names_a_live_path(self):
         allowlisted = tuple(rel for rels in PARAM_LABEL_ALLOWLIST.values() for rel in rels)
         owners = tuple(owner for _, _, owner, _ in RESULT_TYPE_STRUCTURES)
-        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS,) + allowlisted):
+        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS, SAMPLED_FIELD_LAYOUT_OWNER)
+                      + allowlisted):
             with self.subTest(entry):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 
