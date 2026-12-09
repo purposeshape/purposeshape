@@ -1,43 +1,57 @@
-//! The CrossDomain fallback strategy of PRD2 §4.1: an all-discrete component is
-//! answered by CP-SAT, anything else by `DimensionalSolver` exactly as before.
-//! The routing table lives in `docs/prds/v0_6/discrete-cost-minimisation.md` §4.1.
+//! The CrossDomain fallback strategy of PRD2 §4.1, with three routes: a
+//! component whose every auto CP-SAT can enumerate is answered by CP-SAT; one
+//! mixing such autos with autos it cannot enumerate by `mixed_solve`'s
+//! enumerate×residual loop; one with no enumerable auto by `DimensionalSolver`
+//! exactly as before. The routing table lives in
+//! `docs/prds/v0_6/discrete-cost-minimisation.md` §4.1.
 
+use crate::mixed_solve::{self, MixedSplit};
 use crate::{CpSatSolver, DimensionalSolver};
 use reify_ir::{
-    ComputeDispatch, ConstraintSolver, RankedSolveResult, ResolutionProblem, SolveResult,
+    AutoParam, ComputeDispatch, ConstraintSolver, RankedSolveResult, ResolutionProblem, SolveResult,
 };
 
 pub(crate) struct DiscreteFirstFallback;
 
-/// The one routing decision every trait method forwards through, so the four
-/// entry points cannot disagree about which solver owns a component.
-fn route(problem: &ResolutionProblem) -> &'static dyn ConstraintSolver {
-    if is_all_discrete(problem) {
-        &CpSatSolver
-    } else {
-        &DimensionalSolver
-    }
+enum Route {
+    CpSat,
+    Mixed(MixedSplit),
+    Dimensional,
 }
 
+/// The one routing decision every trait method forwards through, so the four
+/// entry points cannot disagree about which solver owns a component.
+///
 /// Discreteness is CP-SAT's enumeration CAPABILITY, judged against this
 /// component's own constraints and the feasible domains they bound its autos
-/// to — the same authority decompose routes on. A refuted component is not
-/// all-discrete: `DimensionalSolver` refutes it in turn.
-fn is_all_discrete(problem: &ResolutionProblem) -> bool {
+/// to — the same authority decompose routes on. A refuted component goes to
+/// `DimensionalSolver`, which refutes it in turn.
+fn route(problem: &ResolutionProblem) -> Route {
     if problem.auto_params.is_empty() {
-        return false;
+        return Route::Dimensional;
     }
     let Ok(table) = crate::solver::derive_domains(problem, None) else {
-        return false;
+        return Route::Dimensional;
     };
-    table
+    let unenumerable: Vec<AutoParam> = table
         .for_autos(&problem.auto_params)
-        .all(|(ap, domain)| crate::cpsat::can_enumerate(ap, &problem.constraints, || Some(domain)))
+        .filter(|(ap, domain)| {
+            !crate::cpsat::can_enumerate(ap, &problem.constraints, || Some(domain))
+        })
+        .map(|(ap, _)| ap.clone())
+        .collect();
+    if unenumerable.is_empty() {
+        Route::CpSat
+    } else if unenumerable.len() == problem.auto_params.len() {
+        Route::Dimensional
+    } else {
+        Route::Mixed(MixedSplit::new(unenumerable))
+    }
 }
 
 impl ConstraintSolver for DiscreteFirstFallback {
     fn solve(&self, problem: &ResolutionProblem) -> SolveResult {
-        route(problem).solve(problem)
+        self.solve_with_dispatch(problem, None)
     }
 
     fn solve_with_dispatch(
@@ -45,11 +59,15 @@ impl ConstraintSolver for DiscreteFirstFallback {
         problem: &ResolutionProblem,
         dispatch: Option<&dyn ComputeDispatch>,
     ) -> SolveResult {
-        route(problem).solve_with_dispatch(problem, dispatch)
+        match route(problem) {
+            Route::CpSat => CpSatSolver.solve_with_dispatch(problem, dispatch),
+            Route::Mixed(split) => mixed_solve::solve(problem, &split, dispatch),
+            Route::Dimensional => DimensionalSolver.solve_with_dispatch(problem, dispatch),
+        }
     }
 
     fn solve_ranked(&self, problem: &ResolutionProblem) -> RankedSolveResult {
-        route(problem).solve_ranked(problem)
+        self.solve_ranked_with_dispatch(problem, None)
     }
 
     fn solve_ranked_with_dispatch(
@@ -57,7 +75,11 @@ impl ConstraintSolver for DiscreteFirstFallback {
         problem: &ResolutionProblem,
         dispatch: Option<&dyn ComputeDispatch>,
     ) -> RankedSolveResult {
-        route(problem).solve_ranked_with_dispatch(problem, dispatch)
+        match route(problem) {
+            Route::CpSat => CpSatSolver.solve_ranked_with_dispatch(problem, dispatch),
+            Route::Mixed(split) => mixed_solve::solve_ranked(problem, &split, dispatch),
+            Route::Dimensional => DimensionalSolver.solve_ranked_with_dispatch(problem, dispatch),
+        }
     }
 }
 
