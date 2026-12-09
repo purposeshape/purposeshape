@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use reify_eval_core::{Answer, Path, Rederived, RequestError, Step};
+use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Rederived, RequestError, Step};
 
 use super::design::ModelPath;
 use super::expected::Invalid;
@@ -138,6 +138,16 @@ pub enum Mismatch {
         path: ModelPath,
         rederived: SeenRederived,
     },
+    /// The debug mode re-ran a body of kind `kind` at `path` that claimed
+    /// its result deterministic and found the claim false, as `failure`
+    /// says (contract 5.6).
+    ClaimFailed {
+        event: usize,
+        snapshot: usize,
+        path: Path,
+        kind: KindId,
+        failure: ClaimFailure,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -157,6 +167,7 @@ pub enum MismatchKind {
     OrderUnanswered,
     Invalid,
     Disagreed,
+    ClaimFailed,
 }
 
 impl Mismatch {
@@ -175,6 +186,7 @@ impl Mismatch {
             Mismatch::OrderUnanswered { .. } => MismatchKind::OrderUnanswered,
             Mismatch::Invalid { .. } => MismatchKind::Invalid,
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
+            Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
         }
     }
 }
@@ -308,6 +320,17 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, at {path:?} on snapshot {snapshot}: the debug mode, \
                  re-deriving the answer told from the core's index, found {rederived:?}"
+            ),
+            Mismatch::ClaimFailed {
+                event,
+                snapshot,
+                path,
+                kind,
+                failure,
+            } => write!(
+                f,
+                "after event {event}, at {path:?} on snapshot {snapshot}: the debug mode re-ran \
+                 a body of {kind:?} that claimed its result deterministic and found {failure:?}"
             ),
         }
     }

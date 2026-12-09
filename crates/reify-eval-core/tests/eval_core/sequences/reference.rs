@@ -675,7 +675,7 @@ impl Reference {
             ToyKind::Scope => self.members(path, &decl)?,
             ToyKind::Guard => self.guard(path, &decl)?,
             ToyKind::Collection => self.collection(path, &decl)?,
-            ToyKind::Shape => self.shape(path, &decl)?,
+            ToyKind::Shape(_) => self.shape(path, &decl)?,
             ToyKind::Measure => self.measure(path, &decl)?,
             ToyKind::Call => self.call(path, &decl)?,
             ToyKind::Solve => self.solve(path, &decl)?,
@@ -986,7 +986,10 @@ impl Reference {
         })
     }
 
-    /// A box whose volume is the cube of the i64 at "side".
+    /// A box whose volume is the cube of the i64 at "side", in either
+    /// mode: a result not claimed deterministic is one of the results a
+    /// run may give, and every box of a side measures the same, which is
+    /// the toy shape's tolerance (PRD 5.5 check 1).
     fn shape(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
         Ok(match typed_int(self.read_binding(at, decl, "side")?) {
             Typed::Value(side) => {

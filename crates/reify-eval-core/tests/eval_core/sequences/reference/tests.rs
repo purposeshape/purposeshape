@@ -331,20 +331,26 @@ fn a_shape_is_a_box_of_its_side_cubed_passing_absent_and_a_failure_through() {
     let design = kernel_r(held, int(3));
     assert_eq!(
         answer(&design, &at("r", &["s"])),
-        value(ToyKind::Shape, Out::Shape { volume: 27 })
+        value(
+            ToyKind::Shape(Claim::Deterministic),
+            Out::Shape { volume: 27 }
+        )
     );
     assert_eq!(
         answer(&kernel_r([], int(-2)), &at("r", &["s"])),
-        value(ToyKind::Shape, Out::Shape { volume: -8 })
+        value(
+            ToyKind::Shape(Claim::Deterministic),
+            Out::Shape { volume: -8 }
+        )
     );
     assert_eq!(
         answer(&design, &at("r", &["n"])),
-        absent(Some(ToyKind::Shape))
+        absent(Some(ToyKind::Shape(Claim::Deterministic)))
     );
     let (int, bool) = (type_name::<i64>(), type_name::<bool>());
     assert_eq!(
         answer(&design, &at("r", &["w"])),
-        failed(Some(ToyKind::Shape), int, bool)
+        failed(Some(ToyKind::Shape(Claim::Deterministic)), int, bool)
     );
     let by_zero = Failure::OfKind {
         kind: toy::Cell::ID,
@@ -353,9 +359,21 @@ fn a_shape_is_a_box_of_its_side_cubed_passing_absent_and_a_failure_through() {
     assert_eq!(
         answer(&design, &at("r", &["f"])),
         Ok(Expected {
-            node: Some(ToyKind::Shape),
+            node: Some(ToyKind::Shape(Claim::Deterministic)),
             outcome: Expect::Failure(by_zero),
         })
+    );
+}
+
+#[test]
+fn a_shape_in_its_non_deterministic_mode_is_the_same_box() {
+    let held = [(step("u"), nondet_shape(input("side")))];
+    assert_eq!(
+        answer(&kernel_r(held, int(3)), &at("r", &["u"])),
+        value(
+            ToyKind::Shape(Claim::NotDeterministic),
+            Out::Shape { volume: 27 }
+        )
     );
 }
 

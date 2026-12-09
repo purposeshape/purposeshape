@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId,
-    Produced, Store,
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId, Path,
+    Produced, Snapshot, Store,
 };
 
 use crate::toy::{self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, Watch};
@@ -256,5 +256,56 @@ fn seeded_reader_of_nondet_result_not_found_after_remake() {
         measures_run_after_remaking(toy::shape),
         0,
         "a deterministic shape made again has its first content, so the stored measure is found"
+    );
+}
+
+/// Shapes s, of side 2, and t, of side 3, each in its non-deterministic
+/// mode, and f, a measure of s, as members of root.
+fn two_shapes_and_a_measure() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("two", 2_i64), toy::named("three", 3_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("s", toy::nondet_shape("two")),
+            ("t", toy::nondet_shape("three")),
+            ("f", toy::measure(toy::sibling(&["s"]))),
+        ]),
+    ));
+    inputs
+}
+
+/// The answer at `at` to a request for it alone on `snapshot`, run until
+/// no section is, the request then ended.
+fn run_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
+    let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
+    core.run();
+    let answer = toy::the_answer(&core.take_events(), &request, at);
+    core.end(request);
+    answer
+}
+
+/// A shape holds a box inside the kernel that made it, so a core handed
+/// that shape reaches the box only through a kernel in the same world
+/// (task 10571's note of 2026-11-30, item 2). The second core makes t
+/// before it measures s, so a kernel of its own would hand t the handle s
+/// holds and measure 27.
+#[test]
+fn a_seeded_shape_is_measured_on_a_kernel_in_the_world_that_made_it() {
+    let world = toy::World::default();
+    let mut first = toy::ungated_in(toy::with_every_kind(), &Watch::default(), &world);
+    let on_first = first.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut first, &on_first, &toy::member("s"));
+
+    let seeded = toy::with_every_kind().on_store(first.selected_store(|_| true));
+    let mut second = toy::ungated_in(seeded, &Watch::default(), &world);
+    let on_second = second.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut second, &on_second, &toy::member("t"));
+    let f = run_alone(&mut second, &on_second, &toy::member("f"));
+
+    assert_eq!(toy::value_of::<i64>(f), 8);
+    assert_eq!(
+        second.counters().body_runs(toy::NondetShape::ID),
+        1,
+        "s is found in the store handed over, and only t is made"
     );
 }

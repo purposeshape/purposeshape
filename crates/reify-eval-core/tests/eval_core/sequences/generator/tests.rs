@@ -4,7 +4,7 @@ use reify_eval_core::Failure;
 
 use super::super::case::{Case, HostEvent, Then};
 use super::super::child_draws::ChildDraws;
-use super::super::design::{Bind, Decl, Key, ModelPath, PartType, ToyKind, Val};
+use super::super::design::{Bind, Claim, Decl, Key, ModelPath, PartType, ToyKind, Val};
 use super::super::expected::{Expect, Invalid};
 use super::super::reference::{Reference, first_invalid};
 use super::super::trials_rested_on::at_sibling_instances;
@@ -98,6 +98,7 @@ fn the_gate_runs_every_feature() {
         collection: true,
         divide: true,
         kernel: true,
+        nondeterministic_shapes: true,
         cycles: true,
         limits: true,
         budgets: true,
@@ -137,7 +138,10 @@ fn allows(features: Features, kind: ToyKind) -> bool {
         ToyKind::Scope => features.scope,
         ToyKind::Guard => features.guard,
         ToyKind::Collection => features.collection,
-        ToyKind::Shape | ToyKind::Measure => features.kernel,
+        ToyKind::Shape(Claim::Deterministic) | ToyKind::Measure => features.kernel,
+        ToyKind::Shape(Claim::NotDeterministic) => {
+            features.kernel && features.nondeterministic_shapes
+        }
         ToyKind::Call => features.call || features.toggled_child,
         ToyKind::Solve | ToyKind::Solved(_) => features.solve,
         ToyKind::Probe => features.probe,
@@ -152,6 +156,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         collection: false,
         divide: false,
         kernel: false,
+        nondeterministic_shapes: false,
         cycles: false,
         limits: false,
         budgets: false,
@@ -176,6 +181,10 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         },
         Features {
             kernel: false,
+            ..every
+        },
+        Features {
+            nondeterministic_shapes: false,
             ..every
         },
         Features {
@@ -855,7 +864,8 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
         ToyKind::Scope,
         ToyKind::Guard,
         ToyKind::Collection,
-        ToyKind::Shape,
+        ToyKind::Shape(Claim::Deterministic),
+        ToyKind::Shape(Claim::NotDeterministic),
         ToyKind::Measure,
         ToyKind::Call,
         ToyKind::Solve,

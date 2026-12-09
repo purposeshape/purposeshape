@@ -1377,6 +1377,18 @@ pub fn ungated(builder: Builder, watch: &Watch) -> Core {
     with_kernel(builder, watch, None)
 }
 
+/// Where the toy kernel keeps its boxes: every kernel made in one world
+/// reaches every box made in it, so a core handed a shape another core
+/// made can measure it.
+#[derive(Clone, Default)]
+pub struct World;
+
+/// A core whose toy kernel is in `world` and makes boxes without waiting.
+pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
+    let World = world;
+    ungated(builder, watch)
+}
+
 /// A core whose toy kernel holds each section on entry. The keeper comes
 /// second so that, bound as `let (core, keeper)`, it is dropped first.
 pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {

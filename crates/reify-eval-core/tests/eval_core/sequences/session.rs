@@ -7,13 +7,15 @@
 //! on a snapshot, and a fresh core asked for the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
-//! index fails the run (check 3). A request whose demand is replaced is
+//! index fails the run (check 3), as does a claim of determinism its re-run
+//! finds false (contract 5.6). A request whose demand is replaced is
 //! owed an answer at each path it then demands, and is told nothing more
 //! at a path it dropped; a path dropped and demanded again is told, and
 //! checked, again. What the run reached is counted, so a test can show it
 //! is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Path, Ref, Request,
@@ -22,12 +24,12 @@ use reify_eval_core::{
 
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
-use super::design::{Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
 use super::dropped_shapes;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
-use super::inherited_shapes::{self, Side, changed_keys};
+use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
@@ -135,6 +137,15 @@ fn trial_shapes(reference: &Reference, solve: &ModelPath) -> BTreeSet<Shape> {
     reached
 }
 
+/// Whether the node at `place` is a shape in its non-deterministic mode
+/// with a value, as `reference` answers it.
+fn is_nondeterministic_shape_value(reference: &mut Reference, place: &ModelPath) -> bool {
+    reference.answer(place).is_ok_and(|answer| {
+        answer.node == Some(ToyKind::Shape(Claim::NotDeterministic))
+            && matches!(answer.outcome, Expect::Value(_))
+    })
+}
+
 /// Whether `read` is the failure of a limit setting.
 fn is_limit_failure(read: &Expect) -> bool {
     matches!(
@@ -145,7 +156,8 @@ fn is_limit_failure(read: &Expect) -> bool {
 
 /// A core with every honest toy kind and the toy kernel, built on
 /// `store`, in the debug mode: every final answer it tells is re-derived
-/// from its snapshot's index (check 3).
+/// from its snapshot's index (check 3), and every body that claims its
+/// result deterministic is run again to check the claim.
 pub fn toy_core(store: Store) -> Core {
     core_with_probe::<Probe>(store)
 }
@@ -157,7 +169,7 @@ pub fn core_with_probe<P: Kind<Out = Log>>(store: Store) -> Core {
         toy::with_every_kind()
             .kind::<P>()
             .expect("the probe's id is not a toy kind's")
-            .debug_mode()
+            .rerun_claims(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
     )
@@ -426,36 +438,72 @@ impl Session {
             self.close(request, Then::End);
         }
         self.core.drain();
-        let rederived = self.core.counters().answers_rederived();
+        self.take_events(at)?;
+        let counters = self.core.counters();
+        let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
         self.reach.reached_times(Shape::AnswerRederived, rederived);
+        self.reach.reached_times(Shape::DeterminismRerun, reruns);
         Ok(())
     }
 
     /// A fresh core asked for every answered path gives the same answers.
-    /// Check 2 builds it on the session core's selection and asks in the
-    /// session's order. Every result is treated as deterministic until leaf
-    /// ο, so none is selected; ο selects those that are not. The order
-    /// check builds it on an empty store and asks latest first.
+    /// Check 2 builds it on the session core's selection of the results
+    /// not claimed deterministic (PRD 5.5 check 2) and asks in the
+    /// session's order, so its answers are those of an evaluation handed
+    /// the results the session's run gave. The order check builds it on an
+    /// empty store and asks latest first.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
         make_core: &dyn Fn(Store) -> Core,
     ) -> Result<(), Mismatch> {
+        let mut seeded_shapes = 0_u64;
         let (core, order) = match check {
-            FreshCheck::Selection => (
-                make_core(self.core.selected_store(|_| false)),
-                Order::Session,
-            ),
+            FreshCheck::Selection => {
+                let selected = self.core.selected_store(|result| {
+                    let kept = !result.deterministic();
+                    seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
+                    kept
+                });
+                (make_core(selected), Order::Session)
+            }
             FreshCheck::Order => (make_core(Store::default()), Order::Reverse),
         };
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
         let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)
             .map_err(|mismatch| self.fresh_mismatch(check, mismatch))?;
-        if let FreshCheck::Order = check {
-            let compared = u64::try_from(compared).expect("a count fits u64");
-            self.reach.reached_times(Shape::OrderComparison, compared);
+        match check {
+            FreshCheck::Order => {
+                let compared = u64::try_from(compared).expect("a count fits u64");
+                self.reach.reached_times(Shape::OrderComparison, compared);
+            }
+            FreshCheck::Selection if seeded_shapes > 0 => {
+                let downstream = self.downstream_of_nondeterministic_shapes();
+                self.reach
+                    .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
+            }
+            FreshCheck::Selection => {}
         }
         Ok(())
+    }
+
+    /// How many of the paths the session answered read, directly or
+    /// through what they read, a value of a shape in its non-deterministic
+    /// mode, as the reference decides it.
+    fn downstream_of_nondeterministic_shapes(&mut self) -> u64 {
+        let answered: Vec<(usize, ModelPath)> = self
+            .first
+            .iter()
+            .map(|first| (first.snapshot, self.model_path(&first.path)))
+            .collect();
+        let downstream = answered.into_iter().filter(|(snapshot, path)| {
+            let reference = self.reference(*snapshot);
+            let read = places_reached(reference, std::slice::from_ref(path));
+            read.iter()
+                .filter(|place| *place != path)
+                .any(|place| is_nondeterministic_shape_value(reference, place))
+        });
+        u64::try_from(downstream.count()).expect("a count fits u64")
     }
 
     /// `mismatch`, found by `check`, at the model path the session
@@ -513,6 +561,15 @@ impl Session {
             .get(path)
             .cloned()
             .expect("an answered path was demanded")
+    }
+
+    /// The index of the first snapshot the session made that the core
+    /// knows as `id`.
+    fn snapshot_index(&self, id: SnapshotId) -> usize {
+        self.snapshots
+            .iter()
+            .position(|snapshot| snapshot.id() == id)
+            .expect("the core tells only of snapshots this session made")
     }
 
     fn snapshot(&self, at: usize, index: usize) -> &Snapshot {
@@ -640,8 +697,19 @@ impl Session {
                         rederived: SeenRederived::of(rederived),
                     });
                 }
-                Event::ClaimFailed { .. } => {
-                    unreachable!("the session's cores are not set to re-run claims")
+                Event::ClaimFailed {
+                    snapshot,
+                    path,
+                    kind,
+                    failure,
+                } => {
+                    return Err(Mismatch::ClaimFailed {
+                        event: at,
+                        snapshot: self.snapshot_index(snapshot),
+                        path,
+                        kind,
+                        failure,
+                    });
                 }
                 Event::Progress { .. } => {}
             }
@@ -982,7 +1050,7 @@ impl Session {
                 }
             }
             (Some(ToyKind::Collection), Expect::Value(_)) => reached.push(Shape::CollectionValue),
-            (Some(ToyKind::Shape), Expect::Value(_)) => reached.push(Shape::BoxValue),
+            (Some(ToyKind::Shape(_)), Expect::Value(_)) => reached.push(Shape::BoxValue),
             (Some(ToyKind::Measure), Expect::Value(_)) => reached.push(Shape::MeasureValue),
             (Some(ToyKind::Call), Expect::Value(_)) => reached.push(Shape::CallValue),
             (Some(ToyKind::Solve), Expect::Value(_)) => reached.push(Shape::SolveValue),
