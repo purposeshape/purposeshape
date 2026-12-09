@@ -78,7 +78,7 @@ fn walked(walk: &Walk, kinds: Kinds) -> Result<Reached, Box<Mismatch>> {
         walk,
         kinds,
         meaning: Meaning::default(),
-        oracle: Oracle::default(),
+        oracle: Oracle::of(&walk.family),
         reached: Reached::default(),
         replays: Replays::default(),
     };

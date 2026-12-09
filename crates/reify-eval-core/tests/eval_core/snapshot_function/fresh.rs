@@ -6,9 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use reify_eval_core::{Budget, Demand, Store};
+use reify_eval_core::{Budget, Core, Demand, Store};
 
 use super::driver::{Driver, HeldDemand, kinds_counted, with_probe};
+use super::family::Family;
 use crate::sequences::design::{Inputs, ModelPath, to_core};
 use crate::toy::{self, Filed, Plain};
 
@@ -44,30 +45,49 @@ pub struct Answered {
     pub started: toy::Work,
 }
 
-/// What cold cores do, by the list of held demands they answered.
-#[derive(Default)]
+/// What cores answering a family's held demands do: cold ones, by the
+/// list of held demands they answered.
 pub struct Fresh {
     cold: BTreeMap<Vec<HeldPair>, Answered>,
+    /// Whether the family's design runs sections, so that its cores need
+    /// the toy kernel, which starts a thread.
+    kernel: bool,
 }
 
 impl Fresh {
+    pub fn of(family: &Family) -> Self {
+        Self {
+            cold: BTreeMap::new(),
+            kernel: family.has_sections(),
+        }
+    }
+
     /// What a core on an empty store does answering `held`.
     pub fn cold(&mut self, held: &[HeldPair]) -> &Answered {
         if !self.cold.contains_key(held) {
-            self.cold
-                .insert(held.to_vec(), on_store(Store::default(), held));
+            let answered = self.on_store(Store::default(), held);
+            self.cold.insert(held.to_vec(), answered);
         }
         &self.cold[held]
     }
+
+    /// What a core on `store` does answering `held`: each in order, on a
+    /// snapshot of its inputs made whole, asked without a budget, run to
+    /// rest and ended. The core has the plain toy kinds and the probe, a
+    /// toy kernel that makes boxes without waiting where the family's
+    /// design runs sections, and no debug mode.
+    pub fn on_store(&self, store: Store, held: &[HeldPair]) -> Answered {
+        let builder = with_probe::<Plain>(toy::with_every_kind()).on_store(store);
+        let core = match self.kernel {
+            true => toy::ungated(builder, &toy::Watch::default()),
+            false => builder.build(),
+        };
+        answered(core, held)
+    }
 }
 
-/// What a core on `store` does answering `held`: each in order, on a
-/// snapshot of its inputs made whole, asked without a budget, run to rest
-/// and ended. The core has the plain toy kinds and the probe, a toy kernel
-/// that makes boxes without waiting, and no debug mode.
-pub fn on_store(store: Store, held: &[HeldPair]) -> Answered {
-    let builder = with_probe::<Plain>(toy::with_every_kind()).on_store(store);
-    let mut core = toy::ungated(builder, &toy::Watch::default());
+/// What `core` does answering `held`.
+fn answered(mut core: Core, held: &[HeldPair]) -> Answered {
     for HeldPair { inputs, demand } in held {
         let snapshot = core.snapshot(to_core(inputs));
         let paths = demand.iter().map(ModelPath::to_core);
@@ -85,7 +105,7 @@ pub fn on_store(store: Store, held: &[HeldPair]) -> Answered {
 mod tests {
     use reify_eval_core::Kind;
 
-    use super::{Fresh, HeldPair, held_by, on_store};
+    use super::{Fresh, HeldPair, held_by};
     use crate::sequences::design::{Inputs, int, named};
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
@@ -111,7 +131,7 @@ mod tests {
     #[test]
     fn a_cold_core_asked_y_files_and_starts_the_root_x_and_y() {
         let family = two_cells_one_reading_the_other();
-        let mut fresh = Fresh::default();
+        let mut fresh = Fresh::of(&family);
         let answered = fresh.cold(&[y_on(&family, 1)]);
         let filed = (answered.filed.of(Scope::ID), answered.filed.of(Cell::ID));
         assert_eq!(filed, (1, 2), "{answered:?}");
@@ -126,7 +146,7 @@ mod tests {
     #[test]
     fn two_demands_on_two_snapshots_file_the_union_of_what_each_files() {
         let family = two_cells_one_reading_the_other();
-        let mut fresh = Fresh::default();
+        let mut fresh = Fresh::of(&family);
         let (on_1, on_2) = (y_on(&family, 1), y_on(&family, 2));
         let each = [&on_1, &on_2].map(|pair| fresh.cold(std::slice::from_ref(pair)).clone());
         assert_eq!(each[0].filed, each[1].filed, "a root, an x and a y each");
@@ -148,9 +168,10 @@ mod tests {
         driver.play(Step::Move(Move::Run));
         let held = held_by(&driver);
         assert_eq!(held, [y_on(&family, 1)]);
-        let on_the_session = on_store(driver.store_without_shapes(), &held);
+        let mut fresh = Fresh::of(&family);
+        let on_the_session = fresh.on_store(driver.store_without_shapes(), &held);
         assert_eq!(on_the_session.started.runs(), 0, "{on_the_session:?}");
-        assert_eq!(on_the_session.filed, Fresh::default().cold(&held).filed);
+        assert_eq!(on_the_session.filed, fresh.cold(&held).filed);
         assert_eq!(on_the_session.filed, driver.filed());
     }
 }

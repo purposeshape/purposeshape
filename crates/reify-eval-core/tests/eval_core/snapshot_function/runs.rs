@@ -10,7 +10,7 @@ use reify_eval_core::{Kind, KindId, Turn};
 
 use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
 use super::family::{Asks, EditId, Family, Rule, SnapshotNo};
-use super::fresh::{Answered, Fresh, HeldPair, held_by, on_store, pair_of};
+use super::fresh::{Answered, Fresh, HeldPair, held_by, pair_of};
 use super::judge::{Fault, QuietWork};
 use super::meaning::Meaning;
 use super::moves::{Move, On, RequestNo, Step, in_words};
@@ -20,10 +20,19 @@ use crate::toy::{self, Cell, Shape, Solve};
 
 /// What a walk keeps across its sessions for the run checks: what fresh
 /// cores file, and the held demands R0 has judged.
-#[derive(Default)]
 pub struct Oracle {
     fresh: Fresh,
     calibrated: BTreeSet<HeldPair>,
+}
+
+impl Oracle {
+    /// For the walks of `family`.
+    pub fn of(family: &Family) -> Self {
+        Self {
+            fresh: Fresh::of(family),
+            calibrated: BTreeSet::new(),
+        }
+    }
 }
 
 /// One kind's bodies, at a moment of a logged session.
@@ -191,7 +200,7 @@ impl RunsCheck {
             fresh: oracle.fresh.cold(&pairs).clone(),
         };
         judging.each_completion_files(&at_rest)?;
-        judging.nothing_past_fresh(&at_rest, &pairs, self.caused)?;
+        judging.nothing_past_fresh(&at_rest, &oracle.fresh, &pairs, self.caused)?;
         if !self.caused {
             judging.exactly_the_bodies_needed(&at_rest)?;
             self.exact_session(&at_rest, &mut judging, oracle);
@@ -730,6 +739,7 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn nothing_past_fresh(
         &mut self,
         at_rest: &Rest,
+        fresh: &Fresh,
         pairs: &[HeldPair],
         caused: bool,
     ) -> Result<(), Fault> {
@@ -737,7 +747,7 @@ impl<'a, 'f> Judging<'a, 'f> {
         let fault = match caused || self.kinds.iter().any(differs) {
             false => None,
             true => {
-                let on_the_store = on_store(self.driver.store_without_shapes(), pairs);
+                let on_the_store = fresh.on_store(self.driver.store_without_shapes(), pairs);
                 self.first_fault(|kind| {
                     let on_the_session_s_store = on_the_store.filed.of(*kind);
                     let on_an_empty_store = at_rest.fresh.filed.of(*kind);
