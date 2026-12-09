@@ -23,7 +23,7 @@ pub struct ConstructorSite {
     /// The definition the call makes an instance of.
     pub definition: DefinitionName,
     /// The chain the walk makes the call's instance at, as reify-expr's one
-    /// numbering rule names it (`reify_expr::call_chain`). `None` for a call
+    /// numbering rule names it (`reify_expr::call_chains`). `None` for a call
     /// in a lambda body or a quantifier's predicate, whose chain source does
     /// not fix.
     pub chain: Option<CallChain>,
@@ -52,14 +52,19 @@ impl ConstructorSites {
             constructs.len(),
             "a unit binds each constructor call it requests"
         );
+        let chains = reify_expr::call_chains(
+            tree,
+            requests.iter().map(|request| request.place.as_slice()),
+        );
         Self(
             requests
                 .iter()
                 .zip(constructs)
-                .map(|(request, definition)| ConstructorSite {
+                .zip(chains)
+                .map(|((request, definition), chain)| ConstructorSite {
                     place: request.place.clone(),
                     definition,
-                    chain: reify_expr::call_chain(tree, &request.place).map(|chain| {
+                    chain: chain.map(|chain| {
                         CallChain::new(chain).expect("a call's chain ends in its own number")
                     }),
                     arguments: request

@@ -99,7 +99,7 @@ impl Autos {
     ///
     /// # Panics
     ///
-    /// Where either fails: the static chain reify-expr's `call_chain` gave
+    /// Where either fails: the static chain reify-expr's `call_chains` gave
     /// has drifted from the chain the walk makes at, and the unknown read
     /// would be another call's.
     fn assert_made_at_their_sites(&self, request: &MakeRequest) {

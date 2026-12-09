@@ -33,10 +33,11 @@
 //! A constructor's, a user function's and a built-in's arguments are
 //! evaluated outside their sites, so of a tree's own nodes only a
 //! quantifier's predicate is inside a site, and a call there is made at an
-//! element's index: [`call_chain`] answers the chain source fixes.
+//! element's index: [`call_chains`] answers the chain source fixes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use reify_core::Type;
@@ -94,14 +95,34 @@ impl TreeNumbers {
     }
 }
 
-/// The chain the walk makes the call at `place` in `tree` at, in every
-/// evaluation of `tree`: the call's site number alone, for a call inside no
-/// site. `place` is the child indices from the root in
-/// [`CompiledExpr::for_each_child`] order. `None` where no node or no site
-/// stands there, where the node is inside a lambda body, which is numbered
-/// when it is applied, or inside a quantifier's predicate, which is made at
-/// each element's index.
-pub fn call_chain(tree: &CompiledExpr, place: &[usize]) -> Option<Vec<u64>> {
+/// The chain the walk makes the call at each of `places` in `tree` at, in
+/// every evaluation of `tree`, in `places`' order: the call's site number
+/// alone, for a call inside no site. A place is the child indices from the
+/// root in [`CompiledExpr::for_each_child`] order. `None` where no node or
+/// no site stands there, where the node is inside a lambda body, which is
+/// numbered when it is applied, or inside a quantifier's predicate, which is
+/// made at each element's index. The tree is numbered once, for them all.
+pub fn call_chains<'p>(
+    tree: &CompiledExpr,
+    places: impl IntoIterator<Item = &'p [usize]>,
+) -> Vec<Option<Vec<u64>>> {
+    let numbers = OnceCell::new();
+    places
+        .into_iter()
+        .map(|place| {
+            let node = outside_every_predicate(tree, place)?;
+            let numbers = numbers.get_or_init(|| TreeNumbers::of_tree(tree));
+            numbers.site(node).map(|number| vec![number])
+        })
+        .collect()
+}
+
+/// The node at `place` in `tree`, unless no node stands there or the way to
+/// it enters a quantifier's predicate.
+fn outside_every_predicate<'t>(
+    tree: &'t CompiledExpr,
+    place: &[usize],
+) -> Option<&'t CompiledExpr> {
     let mut node = tree;
     for &index in place {
         let child = nth_child(node, index)?;
@@ -110,22 +131,20 @@ pub fn call_chain(tree: &CompiledExpr, place: &[usize]) -> Option<Vec<u64>> {
         }
         node = child;
     }
-    TreeNumbers::of_tree(tree)
-        .site(node)
-        .map(|number| vec![number])
+    Some(node)
 }
 
 /// The child of `node` at `index` in [`CompiledExpr::for_each_child`] order.
 fn nth_child(node: &CompiledExpr, index: usize) -> Option<&CompiledExpr> {
     let mut position = 0;
-    let mut found = None;
-    node.for_each_child(&mut |child| {
+    node.try_for_each_child(&mut |child| {
         if position == index {
-            found = Some(child);
+            return ControlFlow::Break(child);
         }
         position += 1;
-    });
-    found
+        ControlFlow::Continue(())
+    })
+    .break_value()
 }
 
 /// Whether `child` is the predicate of the quantifier `node`, which the walk

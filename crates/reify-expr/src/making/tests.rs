@@ -12,7 +12,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    OpenRequest, PendingReader, UncalledFunction, call_chain, eval_expr, eval_expr_or_pending,
+    OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -559,16 +559,17 @@ fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
 // ── (10) a call's static chain, seen from outside the walk ──────────────────
 
 /// Each constructor node of `tree` by its place, the child indices from the
-/// root in `for_each_child` order, and whether it is inside a lambda body.
-fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, &CompiledExpr, bool)> {
-    fn visit<'t>(
-        node: &'t CompiledExpr,
+/// root in `for_each_child` order, with the definition it names and whether
+/// it is inside a lambda body.
+fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, String, bool)> {
+    fn visit(
+        node: &CompiledExpr,
         place: &mut Vec<usize>,
         in_lambda: bool,
-        found: &mut Vec<(Vec<usize>, &'t CompiledExpr, bool)>,
+        found: &mut Vec<(Vec<usize>, String, bool)>,
     ) {
-        if matches!(node.kind, CompiledExprKind::StructureInstanceCtor { .. }) {
-            found.push((place.clone(), node, in_lambda));
+        if let CompiledExprKind::StructureInstanceCtor { type_name, .. } = &node.kind {
+            found.push((place.clone(), type_name.clone(), in_lambda));
         }
         let in_lambda = in_lambda || matches!(node.kind, CompiledExprKind::Lambda { .. });
         let mut index = 0;
@@ -587,6 +588,7 @@ fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, &CompiledExpr,
 /// One constructor of a tree, seen from outside the walk.
 struct StaticChain {
     place: Vec<usize>,
+    definition: String,
     in_lambda: bool,
     chain: Option<Vec<u64>>,
 }
@@ -600,15 +602,32 @@ fn static_and_walked_chains(
 ) -> (Vec<StaticChain>, BTreeSet<Vec<u64>>) {
     let tree = compiled.cell(member);
     pending_eval(compiled, member, reader);
-    let statics = constructors_by_place(tree)
+    let constructors = constructors_by_place(tree);
+    let chains = call_chains(
+        tree,
+        constructors.iter().map(|(place, ..)| place.as_slice()),
+    );
+    let statics = constructors
         .into_iter()
-        .map(|(place, _, in_lambda)| StaticChain {
-            chain: call_chain(tree, &place),
+        .zip(chains)
+        .map(|((place, definition, in_lambda), chain)| StaticChain {
             place,
+            definition,
             in_lambda,
+            chain,
         })
         .collect();
     (statics, reader.chains().into_iter().collect())
+}
+
+/// The definition of each make `reader` was asked at `chain`.
+fn made_at(reader: &StubReader, chain: &[u64]) -> Vec<String> {
+    reader
+        .asked()
+        .into_iter()
+        .filter(|asked| matches!(&asked.at, MadeAt::Chain(at) if at == chain))
+        .map(|asked| asked.definition)
+        .collect()
 }
 
 #[test]
@@ -618,6 +637,7 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
     let (statics, walked) = static_and_walked_chains(&compiled, "numbered", &reader);
     for StaticChain {
         place,
+        definition,
         in_lambda,
         chain,
     } in &statics
@@ -629,10 +649,11 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
             );
         }
         if let Some(chain) = chain {
-            assert!(
-                walked.contains(chain),
-                "the constructor at {place:?} is statically at {chain:?}, \
-                 which the walk never asked: {walked:?}"
+            assert_eq!(
+                made_at(&reader, chain),
+                std::slice::from_ref(definition),
+                "the `{definition}` at {place:?} is statically at {chain:?}, so the walk \
+                 makes it there and nothing else: {walked:?}"
             );
         }
     }
@@ -654,9 +675,16 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
         .cloned()
         .collect();
     assert_eq!(static_chains, walked_at_no_site);
+    let by_definition: Vec<(&str, &[u64])> = statics
+        .iter()
+        .filter_map(|constructor| {
+            let chain = constructor.chain.as_deref()?;
+            Some((constructor.definition.as_str(), chain))
+        })
+        .collect();
     assert_eq!(
-        static_chains,
-        BTreeSet::from([vec![1], vec![2]]),
+        by_definition,
+        [("Wrap", &[1_u64][..]), ("Plate", &[2_u64][..])],
         "`mk` is site 0, `Wrap` 1, its `Plate` 2"
     );
     assert!(
@@ -687,6 +715,10 @@ fn a_call_in_a_quantifiers_predicate_has_no_static_chain() {
 fn a_place_holding_no_site_has_no_static_chain() {
     let compiled = compiled();
     let tree = compiled.cell("numbered");
-    assert_eq!(call_chain(tree, &[]), None, "the root is a sum");
-    assert_eq!(call_chain(tree, &[9, 9, 9]), None, "no node stands there");
+    let places: [&[usize]; 2] = [&[], &[9, 9, 9]];
+    assert_eq!(
+        call_chains(tree, places),
+        [None, None],
+        "the root is a sum, and no node stands at [9, 9, 9]"
+    );
 }
