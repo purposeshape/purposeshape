@@ -54,7 +54,7 @@ A designer who declares intent the engine cannot or does not consume today gets 
 - **Ad-hoc selector generation:** `connect.rs:587-619` generates `frame_align_{l}_{r}` as `Eq(left_frame, right_frame)`; `@face`/`@edge` placeholders at `reify-expr/src/lib.rs:1281`; companion warning `detect_unresolved_ad_hoc_selectors` (`engine_eval.rs:1076-1125`).
 - **Check accounting spine:** `report_constraint_results` → `ConstraintOutcome` → `check_fails` → `finish_check` (`main.rs:2370-2400`, `:2299-2305`, `:2719-2746`). ζ extends this spine; it does not fork it.
 
-### §2.2 — Empirical baseline (probes 2026-07-24; fixtures under `docs/prds/v0_6/fixtures/`)
+### §2.2 — Empirical baseline (probes 2026-07-24; fixtures now under `tests/prd-gate/fixtures/`, moved there by #6431)
 
 | Probe | Today's behaviour (verified) |
 |---|---|

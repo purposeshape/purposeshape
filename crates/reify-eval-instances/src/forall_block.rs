@@ -94,7 +94,7 @@ mod tests {
     use crate::elements::{Elements, ElementsBy};
     use crate::kind_ids;
     use crate::step_map;
-    use crate::test_support::{declared_steps, in_entry};
+    use crate::test_support::{declared_steps, in_entry, written_for};
     use crate::written_arguments::WrittenArguments;
 
     fn at(position: u64) -> Step {
@@ -136,7 +136,11 @@ mod tests {
     fn a_block_over_keys_steps_by_key_in_order() {
         let entry = |key: &str| WrittenEntry {
             key: PathKey::new(key),
-            arguments: WrittenArguments::new(in_entry("Manifold"), Vec::new()),
+            arguments: WrittenArguments::new(
+                in_entry("Manifold"),
+                written_for("vents"),
+                Vec::new(),
+            ),
             braces: None,
         };
         let block = over(ElementsBy::keys(vec![entry("intake"), entry("exhaust")]));

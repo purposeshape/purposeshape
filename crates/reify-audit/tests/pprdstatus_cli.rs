@@ -9,6 +9,9 @@
 //! corpus, and asserts on the exit code (the High-severity count) and the
 //! findings JSON on stderr. The `live_loader_*` cases instead serve the corpus
 //! through the live fused-memory loader, from `tests/common/mcp_mock.rs`.
+//! The `*_real_binarys_findings_*` cases feed that binary's findings to the two
+//! scripts that consume the PPRDSTATUS wire, `scripts/pprdstatus-escalate.py`
+//! and `scripts/docs-truth-sweep.py`, run as `python3` subprocesses.
 //!
 //! Fixture provenance: `fixtures/pprdstatus/kernel-seam-contracts.pre-edd9703fae.md`
 //! and `.post-edd9703fae.md` are verbatim excerpts of
@@ -134,18 +137,105 @@ fn audit_command(pattern: &str, repo: &Path, runs_db: &Path) -> Command {
 /// Run `reify-audit --pattern <pattern>` over a repo holding `prd_text`,
 /// against the `tasks` corpus, with every substrate pinned at a tempdir.
 fn run_reify_audit(pattern: &str, prd_text: &str, tasks: &[TaskMetadata]) -> Output {
+    run_reify_audit_kept(pattern, prd_text, tasks).out
+}
+
+/// One `reify-audit` run, with the repo and the aux dir holding its
+/// tasks.json and runs.db kept alive, so a consumer can re-read them.
+struct KeptRun {
+    repo: tempfile::TempDir,
+    aux: tempfile::TempDir,
+    tasks_file: PathBuf,
+    runs_db: PathBuf,
+    out: Output,
+}
+
+/// [`run_reify_audit`], keeping its substrates alive past the run.
+fn run_reify_audit_kept(pattern: &str, prd_text: &str, tasks: &[TaskMetadata]) -> KeptRun {
     let repo = tempfile::tempdir().expect("create repo tempdir");
     let aux = tempfile::tempdir().expect("create aux tempdir");
     repo_with_prd(repo.path(), prd_text);
     let tasks_file = write_tasks_json(aux.path(), tasks);
     let runs_db = write_empty_runs_db(aux.path());
-    audit_command(pattern, repo.path(), &runs_db)
+    let out = audit_command(pattern, repo.path(), &runs_db)
         .args([
             "--tasks-file",
             tasks_file.to_str().expect("utf-8 tasks.json path"),
         ])
         .output()
-        .unwrap_or_else(|e| panic!("invoke reify-audit --pattern {pattern}: {e}"))
+        .unwrap_or_else(|e| panic!("invoke reify-audit --pattern {pattern}: {e}"));
+    KeptRun {
+        repo,
+        aux,
+        tasks_file,
+        runs_db,
+        out,
+    }
+}
+
+/// The discard port: a script that lost its `--dry-run` fails fast here
+/// rather than filing into a live queue.
+const DISCARD_URL: &str = "http://127.0.0.1:9/mcp";
+
+/// `python3 -I <workspace>/<script>`, with no ambient git redirect, so the
+/// script's own git calls see the fixture repo. The caller appends the args.
+fn script_command(script: &str) -> Command {
+    let mut command = Command::new("python3");
+    reify_git_env::sanitize(&mut command)
+        .arg("-I")
+        .arg(reify_test_support::workspace_root::workspace_root().join(script));
+    command
+}
+
+/// `out`'s stdout as JSON, once it exited 0.
+fn stdout_json(script: &str, out: &Output) -> Value {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{script} failed; stderr:\n{stderr}"
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{script} stdout is not JSON: {e}\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+/// A JSON-encoded string field of `value`, decoded.
+fn decoded(value: &Value) -> Value {
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("not a string: {value:#}"));
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON: {e}\n{text}"))
+}
+
+/// An executable `/bin/sh` shim at `<run.aux>/reify-audit` that runs the real
+/// binary with `run`'s corpus and runs.db appended. `docs-truth-sweep.py`
+/// passes only `--pattern`, `--no-jcodemunch` and `--project-root`, so
+/// without it the binary would load its corpus from live fused-memory.
+fn corpus_pinning_shim(run: &KeptRun) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let quoted = |path: &Path| {
+        let text = path.to_str().expect("utf-8 path");
+        format!("'{}'", text.replace('\'', "'\\''"))
+    };
+    let binary = reify_test_support::test_package::bin_exe("reify-audit");
+    let shim = run.aux.path().join("reify-audit");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nexec {} \"$@\" --tasks-file {} --runs-db {}\n",
+            quoted(&binary),
+            quoted(&run.tasks_file),
+            quoted(&run.runs_db),
+        ),
+    )
+    .expect("write the reify-audit shim");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod the reify-audit shim");
+    shim
 }
 
 /// Run `reify-audit --pattern PPRDSTATUS` over a repo holding `prd_text`,
@@ -198,20 +288,114 @@ fn pattern_pprdstatus_reports_both_lanes_on_the_pre_fix_doc() {
         );
         assert_eq!(finding["severity"].as_str(), Some("High"), "{finding:#}");
     }
-    for prefix in ["stale-status-header:", "cite-status-contradiction:"] {
+    for kind in ["stale-status-header", "cite-status-contradiction"] {
         let matching = findings
             .iter()
-            .filter(|finding| {
-                finding["summary"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with(prefix))
-            })
+            .filter(|finding| finding["kind"] == kind)
             .count();
         assert_eq!(
             matching, 1,
-            "one {prefix} finding expected; stderr:\n{stderr}"
+            "one {kind} finding expected; stderr:\n{stderr}"
         );
     }
+}
+
+/// Each PPRDSTATUS finding names its kind and its PRD as typed fields, and
+/// carries no legacy `task_id` key.
+#[test]
+fn pprdstatus_findings_carry_kind_and_subject_key_and_no_task_id() {
+    let out = run_pprdstatus(PRE_FIX);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let findings = findings_from_stderr(&stderr);
+
+    assert_eq!(findings.len(), 2, "stderr:\n{stderr}");
+    for finding in &findings {
+        assert!(
+            matches!(
+                finding["kind"].as_str(),
+                Some("stale-status-header" | "cite-status-contradiction")
+            ),
+            "{finding:#}"
+        );
+        assert_eq!(finding["subject_key"], KERNEL_SEAM_CONTRACTS, "{finding:#}");
+        assert_eq!(
+            finding["subject"],
+            json!({"path": KERNEL_SEAM_CONTRACTS}),
+            "{finding:#}"
+        );
+        assert!(finding.get("task_id").is_none(), "{finding:#}");
+    }
+}
+
+/// `pprdstatus-escalate.py` raises the real binary's findings keyed by their
+/// `subject_key`, under the fixed subject "audit".
+#[test]
+fn pprdstatus_escalate_raises_the_real_binarys_findings_by_subject_key() {
+    let run = run_reify_audit_kept("PPRDSTATUS", PRE_FIX, &done_leaves());
+    let stderr = String::from_utf8_lossy(&run.out.stderr);
+    let findings = findings_from_stderr(&stderr);
+    assert_eq!(findings.len(), 2, "stderr:\n{stderr}");
+    let findings_file = run.aux.path().join("pprdstatus.stderr");
+    std::fs::write(&findings_file, &run.out.stderr).expect("write the captured stderr");
+
+    let script = "scripts/pprdstatus-escalate.py";
+    let out = script_command(script)
+        .arg("--findings-file")
+        .arg(&findings_file)
+        .args(["--escalation-url", DISCARD_URL, "--dry-run"])
+        .output()
+        .unwrap_or_else(|e| panic!("spawn python3 {script}: {e}"));
+    let arguments = stdout_json(script, &out);
+
+    assert_eq!(arguments["task_id"], "audit", "{arguments:#}");
+    let expected: Vec<Value> = findings
+        .iter()
+        .map(|f| json!({"path": f["subject_key"], "summary": f["summary"]}))
+        .collect();
+    assert_eq!(
+        decoded(&arguments["detail"]),
+        Value::Array(expected),
+        "{arguments:#}"
+    );
+}
+
+/// `docs-truth-sweep.py` plans one raise holding the real binary's PPRDSTATUS
+/// findings keyed by their `subject_key`; its PCITE member finds nothing in
+/// a repo with no capability manifest. The fixture repo is a real git repo,
+/// so no detector reports its tree unexamined.
+#[test]
+fn docs_truth_sweep_keys_the_real_binarys_findings_by_subject_key() {
+    let run = run_reify_audit_kept("PPRDSTATUS", PRE_FIX, &done_leaves());
+    let stderr = String::from_utf8_lossy(&run.out.stderr);
+    let findings = findings_from_stderr(&stderr);
+    assert_eq!(findings.len(), 2, "stderr:\n{stderr}");
+    let shim = corpus_pinning_shim(&run);
+    let state_file = run.aux.path().join("state.json");
+
+    let script = "scripts/docs-truth-sweep.py";
+    let out = script_command(script)
+        .arg("--reify-audit")
+        .arg(&shim)
+        .arg("--project-root")
+        .arg(run.repo.path())
+        .args(["--escalation-url", DISCARD_URL, "--state-file"])
+        .arg(&state_file)
+        .arg("--dry-run")
+        .output()
+        .unwrap_or_else(|e| panic!("spawn python3 {script}: {e}"));
+    let planned = stdout_json(script, &out);
+
+    let expected: Vec<Value> = findings
+        .iter()
+        .map(
+            |f| json!({"pattern": f["pattern"], "path": f["subject_key"], "summary": f["summary"]}),
+        )
+        .collect();
+    assert_eq!(
+        decoded(&planned["escalate_info"]["detail"]),
+        Value::Array(expected),
+        "{planned:#}"
+    );
 }
 
 #[test]
@@ -325,10 +509,14 @@ fn live_loader_stamps_shipped_when_the_landed_leaf_is_prd_path_tagged() {
     assert_eq!(out.status.code(), Some(1), "stderr:\n{stderr}");
     let findings = findings_from_stderr(&stderr);
     assert_eq!(findings.len(), 1, "{:#}", Value::Array(findings.clone()));
+    assert_eq!(
+        findings[0]["kind"], "stale-status-header",
+        "{:#}",
+        findings[0]
+    );
     let summary = findings[0]["summary"]
         .as_str()
         .expect("a finding's summary is a string");
-    assert!(summary.starts_with("stale-status-header:"), "{summary}");
     assert!(
         summary.contains("(1 done, 1 cancelled: #5102, #5103)"),
         "{summary}"

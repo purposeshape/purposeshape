@@ -375,7 +375,9 @@ mod tests {
     use reify_test_support::values::direction_val;
 
     use super::super::test_support::{fixed_support, named_target};
-    use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError, Target};
+    use super::super::{
+        DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError, SupportSpec, Target,
+    };
     use super::{BucklingMode, BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
@@ -878,11 +880,12 @@ mod tests {
         assert_eq!(absent.boundary_conditions_echo, Value::List(Vec::new()));
 
         let present = modal_decoded(&modal());
-        assert_eq!(present.boundary_conditions.len(), 1);
-        assert_eq!(present.boundary_conditions[0].kind, SupportKind::Fixed);
         assert_eq!(
-            present.boundary_conditions[0].target,
-            Target::Named("x_min".to_string())
+            present.boundary_conditions,
+            vec![SupportSpec::Face(FaceSupportSpec {
+                kind: SupportKind::Fixed,
+                target: Target::Named("x_min".to_string()),
+            })]
         );
         assert_eq!(present.boundary_conditions_echo, supports());
 

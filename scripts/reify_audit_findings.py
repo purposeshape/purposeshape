@@ -3,7 +3,10 @@
 run_pattern runs one offline single-token detector sweep of a checkout;
 parse_findings reads the findings array the binary prints last on stderr, and
 detector_preamble is whatever it wrote ahead of that array. The contract is
-.claude/skills/audit/references/cli-invocation.md §3.1.
+.claude/skills/audit/references/cli-invocation.md §3.1. Each finding is the
+record {pattern, kind, severity, subject, subject_key, summary, detail,
+evidence}: readers key on `kind` and `subject_key` and never parse `summary`,
+which is rendered text for humans.
 """
 
 import json

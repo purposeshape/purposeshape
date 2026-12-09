@@ -748,12 +748,8 @@ structure def Wrapper { sub o : Outer<GasketSeal> { let w = held } }
     assert_eq!(references.len(), 1, "{references:#?}");
     assert_eq!(
         references[0].steps,
-        vec![
-            PathStep::Member(name("whole")),
-            PathStep::Open(None),
-            PathStep::Member(name("n")),
-        ],
-        "`whole` is a value of the specialisation, opened to read `n`"
+        vec![PathStep::Member(name("whole"))],
+        "`whole` is a value; its `n` is a member read the unit's tree keeps"
     );
 
     let private_reads: Vec<_> = output
@@ -934,16 +930,14 @@ fn steps_of_only_reference(definition: &Definition, member: &str) -> Vec<PathSte
     references[0].steps.clone()
 }
 
-/// A value read of `seal`'s `thickness` through the members `through`.
-fn through_seal_to_thickness(through: &[&str]) -> Vec<PathStep> {
+/// The steps of a reference to the value `seal` through the members
+/// `through`. Its `thickness` is a member read the unit's tree keeps, not a
+/// step (κ₃, #10652).
+fn through_to_seal(through: &[&str]) -> Vec<PathStep> {
     through
         .iter()
+        .chain(&["seal"])
         .map(|member| PathStep::Member(name(member)))
-        .chain([
-            PathStep::Member(name("seal")),
-            PathStep::Open(None),
-            PathStep::Member(name("thickness")),
-        ])
         .collect()
 }
 
@@ -999,7 +993,7 @@ pub structure def Holder<S: Seal> { param seal : S }
     assert_no_error(&output);
     assert_eq!(
         steps_of_only_reference(top, "deep"),
-        through_seal_to_thickness(&["h"])
+        through_to_seal(&["h"])
     );
     assert_eq!(
         &member_named(&top.members, "deep").declared_type,
@@ -1022,8 +1016,8 @@ pub structure def Holder<S: Seal> { param seal : S }
     let top = listed(&output, &entry_definition("Top"));
     assert_eq!(
         steps_of_only_reference(top, "deep"),
-        through_seal_to_thickness(&["h"]),
-        "`seal` is a value of the user's `MySeal`, not opaque"
+        through_to_seal(&["h"]),
+        "`deep` reads the value `seal`"
     );
     let uses = &listed(&output, &holder).uses;
     assert!(uses.contains(&entry_definition("MySeal")), "{uses:?}");
@@ -1088,8 +1082,8 @@ structure def Top { sub h = Holder<MySeal>(seal: MySeal()) }
     let holder = listed(&output, &lib_holder_of_user_seal());
     assert_eq!(
         steps_of_only_reference(holder, "t"),
-        through_seal_to_thickness(&[]),
-        "the specialisation's own unit reads `seal` as a value of the user's `MySeal`"
+        through_to_seal(&[]),
+        "the specialisation's own unit reads the value `seal`"
     );
     assert_eq!(
         &member_named(&holder.members, "t").declared_type,

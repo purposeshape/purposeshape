@@ -1160,3 +1160,111 @@ fn an_answer_that_depends_on_history_is_reported_by_the_fresh_core_check() {
     };
     assert_eq!(check(&case, &counting_core), Err(expected));
 }
+
+/// Root scope r shaped like the on-trial root: the unknowns n and f, cells
+/// over the probe p, which read their opener; the guard g on f passing p
+/// down as "opener", over x, a cell over the opener, and m, a cell over x
+/// and the constant 1; list, a collection counting n of cells one less
+/// than their count; over_input, a cell over "i0" = 7; and p over n, f and
+/// g/x, trying (2, true, 1) and (a flag, false, 2), reading list/[1], g/m,
+/// g/x and over_input.
+fn on_trial_design() -> Inputs {
+    let opener = || declarer([step("p")]);
+    let mut g = guard(declarer([step("f")]), "g.m");
+    g.bindings.insert(String::from("opener"), opener());
+    let g_members = members([
+        (step("x"), cell([passed("opener", [])])),
+        (step("m"), cell([declarer([step("x")]), constant(int(1))])),
+    ]);
+    let less_one = cell([passed("count", []), constant(int(-1))]);
+    let unknowns = [
+        declarer([step("n")]),
+        declarer([step("f")]),
+        declarer([step("g"), step("x")]),
+    ];
+    let constraints = [
+        declarer([step("list"), index(1)]),
+        declarer([step("g"), step("m")]),
+        declarer([step("g"), step("x")]),
+        declarer([step("over_input")]),
+    ];
+    let candidates = [
+        vec![Part::Int(2), Part::Flag(true), Part::Int(1)],
+        vec![Part::Flag(true), Part::Flag(false), Part::Int(2)],
+    ];
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (
+            named("r.m"),
+            members([
+                (step("n"), cell([opener()])),
+                (step("f"), cell([opener()])),
+                (step("g"), g),
+                (
+                    step("list"),
+                    collection(declarer([step("n")]), input("elem")),
+                ),
+                (step("over_input"), cell([input("i0")])),
+                (step("p"), probe(input("problem"), unknowns, constraints)),
+            ]),
+        ),
+        (named("g.m"), g_members),
+        (named("elem"), declaration(less_one)),
+        (named("i0"), int(7)),
+        (named("problem"), problem(candidates, 4)),
+    ])
+}
+
+/// The shapes of the edited-snapshot comparison.
+const EDITED_TRIAL_SHAPES: [Shape; 5] = [
+    Shape::EditedTrialCountOnTrial,
+    Shape::EditedTrialGuardOnTrial,
+    Shape::EditedTrialSupposedBelowAbsentParent,
+    Shape::EditedTrialSupposedOtherType,
+    Shape::EditedTrialReadDidNotDepend,
+];
+
+/// What a run of the on-trial design reached, the probe told on the
+/// snapshots `on`, each in a request of its own, after the edit setting
+/// "i0" to 9 from snapshot 0.
+fn probe_told_on(on: &[usize]) -> Reach {
+    let mut events = vec![HostEvent::Edit {
+        from: 0,
+        changes: vec![(named("i0"), Some(int(9)))],
+    }];
+    events.extend(
+        on.iter()
+            .map(|on| evaluate_on(*on, vec![r(&["p"])], Then::End)),
+    );
+    let case = Case {
+        inputs: on_trial_design(),
+        events,
+    };
+    check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"))
+}
+
+#[test]
+fn a_probe_s_single_view_trials_are_compared_with_their_edited_snapshots_and_each_shape_counted() {
+    let reach = probe_told_on(&[0, 1]);
+    for shape in EDITED_TRIAL_SHAPES {
+        assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
+    }
+}
+
+#[test]
+fn a_probe_told_twice_on_one_snapshot_is_compared_once_and_on_two_snapshots_on_each() {
+    let once = probe_told_on(&[0, 0]);
+    let on_each = probe_told_on(&[0, 1]);
+    for shape in EDITED_TRIAL_SHAPES {
+        assert_eq!(
+            once.count(shape),
+            1,
+            "{shape:?}: compared once on snapshot 0"
+        );
+        assert_eq!(
+            on_each.count(shape),
+            2,
+            "{shape:?}: compared on snapshot 0 and on its edit"
+        );
+    }
+}

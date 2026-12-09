@@ -1,13 +1,17 @@
 //! The one numbering rule of call sites, which names a made instance by the
-//! sites its chain passes through (design 7.1, PRD 5.4).
+//! sites its chain passes through (design 7.1, PRD 5.4), and an instance
+//! opened from a value at a member read by the same chain.
 //!
 //! A site is a constructor call, a call of a function written in source, a
 //! quantifier, or a built-in call given a value of function type (the
-//! built-ins that may apply a lambda). The sites of a tree are numbered from
-//! 0 in pre-order of [`CompiledExpr::for_each_child`]. A lambda body is not
-//! part of the tree it is written in: it is its own tree, numbered when it
-//! is applied. A function body's trees are numbered as one: its `let`
-//! bindings in order, then its result.
+//! built-ins that may apply a lambda). A member read is an index by a string
+//! literal into an object whose static type is a structure, a trait object
+//! or a type parameter. The sites of a tree are numbered from 0 in pre-order
+//! of [`CompiledExpr::for_each_child`], and its member reads likewise, in a
+//! sequence of their own. A lambda body is not part of the tree it is
+//! written in: it is its own tree, numbered when it is applied. A function
+//! body's trees are numbered as one: its `let` bindings in order, then its
+//! result.
 //!
 //! A lambda application is numbered by the site it is applied at:
 //! - `map_or` and `map_err` are calls of functions written in source that
@@ -22,28 +26,38 @@
 //! A [`Chain`] is where one round's walk is among those sites: the site of
 //! each call it is inside, in the numbering of the tree that site is in,
 //! and after an iterating site the index of its element or application. A
-//! constructor call's chain is that, then the call's own number. A
-//! constructor reached through an iteration over a set, or through a link
-//! with no number, has no chain ([`MadeAt`]), and so makes nothing.
+//! constructor call's chain is that, then the call's own number; a member
+//! read's is that, then the read's own number. A constructor or a member
+//! read reached through an iteration over a set, or through a link with no
+//! number, has no chain ([`MadeAt`]), and so makes or opens nothing.
+//! A constructor's, a user function's and a built-in's arguments are
+//! evaluated outside their sites, so of a tree's own nodes only a
+//! quantifier's predicate is inside a site, and a call there is made at an
+//! element's index: [`call_chains`] answers the chain source fixes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use reify_core::Type;
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
-/// The number of each site of one tree, found by its node's address, as the
-/// walk meets the nodes.
-pub(crate) struct SiteNumbers(HashMap<*const CompiledExpr, u64>);
+/// The number of each site and of each member read of one tree, found by
+/// its node's address, as the walk meets the nodes.
+pub(crate) struct TreeNumbers {
+    sites: HashMap<*const CompiledExpr, u64>,
+    member_reads: HashMap<*const CompiledExpr, u64>,
+}
 
-impl SiteNumbers {
-    /// The sites of `tree`.
+impl TreeNumbers {
+    /// The sites and member reads of `tree`.
     pub(crate) fn of_tree(tree: &CompiledExpr) -> Self {
         Self::of_trees([tree])
     }
 
-    /// The sites of `function`'s body: its `let` bindings, then its result.
+    /// The sites and member reads of `function`'s body: its `let` bindings,
+    /// then its result.
     pub(crate) fn of_function(function: &CompiledFunction) -> Self {
         let body = &function.body;
         Self::of_trees(
@@ -55,34 +69,105 @@ impl SiteNumbers {
     }
 
     fn of_trees<'t>(trees: impl IntoIterator<Item = &'t CompiledExpr>) -> Self {
-        let mut numbers = HashMap::new();
-        let mut next = 0;
+        let mut numbers = Self {
+            sites: HashMap::new(),
+            member_reads: HashMap::new(),
+        };
+        let mut next = Next::default();
         for tree in trees {
-            number_sites(tree, &mut next, &mut |node, number| {
-                numbers.insert(node as *const CompiledExpr, number);
-            });
+            number_tree(tree, &mut next, &mut numbers);
         }
-        Self(numbers)
+        numbers
     }
 
     /// The number of the site `node`, or `None` when `node` is not a site of
     /// these trees.
-    pub(crate) fn number(&self, node: &CompiledExpr) -> Option<u64> {
-        self.0.get(&(node as *const CompiledExpr)).copied()
+    pub(crate) fn site(&self, node: &CompiledExpr) -> Option<u64> {
+        self.sites.get(&(node as *const CompiledExpr)).copied()
+    }
+
+    /// The number of the member read `node`, or `None` when `node` is not a
+    /// member read of these trees.
+    pub(crate) fn member_read(&self, node: &CompiledExpr) -> Option<u64> {
+        self.member_reads
+            .get(&(node as *const CompiledExpr))
+            .copied()
     }
 }
 
-/// Where a constructor call makes its instance: the chain that names it, or
-/// why no chain can.
+/// The chain the walk makes the call at each of `places` in `tree` at, in
+/// every evaluation of `tree`, in `places`' order: the call's site number
+/// alone, for a call inside no site. A place is the child indices from the
+/// root in [`CompiledExpr::for_each_child`] order. `None` where no node or
+/// no site stands there, where the node is inside a lambda body, which is
+/// numbered when it is applied, or inside a quantifier's predicate, which is
+/// made at each element's index. The tree is numbered once, for them all.
+pub fn call_chains<'p>(
+    tree: &CompiledExpr,
+    places: impl IntoIterator<Item = &'p [usize]>,
+) -> Vec<Option<Vec<u64>>> {
+    let numbers = OnceCell::new();
+    places
+        .into_iter()
+        .map(|place| {
+            let node = outside_every_predicate(tree, place)?;
+            let numbers = numbers.get_or_init(|| TreeNumbers::of_tree(tree));
+            numbers.site(node).map(|number| vec![number])
+        })
+        .collect()
+}
+
+/// The node at `place` in `tree`, unless no node stands there or the way to
+/// it enters a quantifier's predicate.
+fn outside_every_predicate<'t>(
+    tree: &'t CompiledExpr,
+    place: &[usize],
+) -> Option<&'t CompiledExpr> {
+    let mut node = tree;
+    for &index in place {
+        let child = nth_child(node, index)?;
+        if is_quantifier_predicate(node, child) {
+            return None;
+        }
+        node = child;
+    }
+    Some(node)
+}
+
+/// The child of `node` at `index` in [`CompiledExpr::for_each_child`] order.
+fn nth_child(node: &CompiledExpr, index: usize) -> Option<&CompiledExpr> {
+    let mut position = 0;
+    node.try_for_each_child(&mut |child| {
+        if position == index {
+            return ControlFlow::Break(child);
+        }
+        position += 1;
+        ControlFlow::Continue(())
+    })
+    .break_value()
+}
+
+/// Whether `child` is the predicate of the quantifier `node`, which the walk
+/// evaluates inside the quantifier's site, once per element.
+fn is_quantifier_predicate(node: &CompiledExpr, child: &CompiledExpr) -> bool {
+    matches!(
+        &node.kind,
+        CompiledExprKind::Quantifier { predicate, .. } if std::ptr::eq(child, &**predicate)
+    )
+}
+
+/// Where a constructor call makes its instance, or a member read opens a
+/// value: the chain that names it, or why no chain can.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MadeAt {
-    /// The sites and iteration indices from the unit's tree to the call.
+    /// The sites and iteration indices from the unit's tree to the call or
+    /// the member read, then its own number.
     Chain(Vec<u64>),
     /// Some iterating site on the way iterates a set, which has no order
     /// source can observe to index it by (Q-I11, esc-11203-2).
     InASetIteration,
-    /// Some site, application or the call itself on the way has no number:
-    /// an evaluation no call site numbers reached it.
+    /// Some site, application, or the call or read itself on the way has no
+    /// number: an evaluation no call site numbers reached it.
     Unnumbered,
 }
 
@@ -125,8 +210,8 @@ enum Link {
 /// whose sites it meets.
 pub(crate) struct Chain {
     links: RefCell<Vec<Link>>,
-    trees: RefCell<Vec<Rc<SiteNumbers>>>,
-    functions: RefCell<HashMap<*const CompiledFunction, Rc<SiteNumbers>>>,
+    trees: RefCell<Vec<Rc<TreeNumbers>>>,
+    functions: RefCell<HashMap<*const CompiledFunction, Rc<TreeNumbers>>>,
     asked: RefCell<BTreeSet<Vec<u64>>>,
 }
 
@@ -144,7 +229,7 @@ impl Chain {
     pub(crate) fn enter_tree(&self, tree: &CompiledExpr) {
         self.trees
             .borrow_mut()
-            .push(Rc::new(SiteNumbers::of_tree(tree)));
+            .push(Rc::new(TreeNumbers::of_tree(tree)));
     }
 
     pub(crate) fn leave_tree(&self) {
@@ -156,13 +241,13 @@ impl Chain {
             self.functions
                 .borrow_mut()
                 .entry(function as *const CompiledFunction)
-                .or_insert_with(|| Rc::new(SiteNumbers::of_function(function))),
+                .or_insert_with(|| Rc::new(TreeNumbers::of_function(function))),
         );
         self.trees.borrow_mut().push(numbers);
     }
 
     fn number(&self, node: &CompiledExpr) -> Option<u64> {
-        self.trees.borrow().last()?.number(node)
+        self.trees.borrow().last()?.site(node)
     }
 
     pub(crate) fn enter_site(&self, site: &CompiledExpr, iterating: Option<ChainOrder>) {
@@ -197,11 +282,28 @@ impl Chain {
         }
     }
 
-    /// Where the constructor call `ctor` makes. A set gives no name whatever
-    /// else is on the way, so it is checked first. A named chain is asked
-    /// once a round: two calls at one chain would be two instances with one
-    /// name.
+    /// Where the constructor call `ctor` makes. A named chain is asked once
+    /// a round: two calls at one chain would be two instances with one name.
     pub(crate) fn of_call(&self, ctor: &CompiledExpr) -> MadeAt {
+        let at = self.ending_in(self.number(ctor));
+        if let MadeAt::Chain(chain) = &at {
+            assert!(
+                self.asked.borrow_mut().insert(chain.clone()),
+                "two constructor calls of one round at the chain {chain:?}"
+            );
+        }
+        at
+    }
+
+    /// Where the member read `node` opens the value it reads.
+    pub(crate) fn of_member_read(&self, node: &CompiledExpr) -> MadeAt {
+        let number = self.trees.borrow().last().and_then(|t| t.member_read(node));
+        self.ending_in(number)
+    }
+
+    /// The chain of the walk's links, then `last`. A set gives no name
+    /// whatever else is on the way, so it is checked first.
+    fn ending_in(&self, last: Option<u64>) -> MadeAt {
         let links = self.links.borrow();
         let through_a_set = links.iter().any(|link| {
             matches!(
@@ -219,17 +321,10 @@ impl Chain {
             Link::Site { number, .. } => *number,
             Link::Index(index) => *index,
         });
-        let Some(chain) = numbers
-            .chain([self.number(ctor)])
-            .collect::<Option<Vec<u64>>>()
-        else {
-            return MadeAt::Unnumbered;
-        };
-        assert!(
-            self.asked.borrow_mut().insert(chain.clone()),
-            "two constructor calls of one round at the chain {chain:?}"
-        );
-        MadeAt::Chain(chain)
+        match numbers.chain([last]).collect::<Option<Vec<u64>>>() {
+            Some(chain) => MadeAt::Chain(chain),
+            None => MadeAt::Unnumbered,
+        }
     }
 }
 
@@ -250,19 +345,42 @@ fn is_site(node: &CompiledExpr) -> bool {
     }
 }
 
-/// Number the sites of `node`'s tree from `*next`, in pre-order, telling
-/// `found` each one's node and number. A lambda's body is skipped.
-fn number_sites<'t>(
-    node: &'t CompiledExpr,
-    next: &mut u64,
-    found: &mut dyn FnMut(&'t CompiledExpr, u64),
-) {
+/// Whether `node` is a member read: an index by a string literal into an
+/// object whose static type is a structure, a trait object or a type
+/// parameter. The one rule both of what the numbering counts and of where
+/// the evaluator asks an open (`crate::opening`).
+pub(crate) fn is_member_read(node: &CompiledExpr) -> bool {
+    let CompiledExprKind::IndexAccess { object, index } = &node.kind else {
+        return false;
+    };
+    matches!(index.kind, CompiledExprKind::Literal(Value::String(_)))
+        && matches!(
+            object.result_type,
+            Type::StructureRef(_) | Type::TraitObject(_) | Type::TypeParam(_)
+        )
+}
+
+/// The next number of each sequence of one numbering.
+#[derive(Default)]
+struct Next {
+    site: u64,
+    member_read: u64,
+}
+
+/// Number the sites and the member reads of `node`'s tree from `next`, in
+/// pre-order, into `numbers`. A lambda's body is skipped.
+fn number_tree(node: &CompiledExpr, next: &mut Next, numbers: &mut TreeNumbers) {
+    let key = node as *const CompiledExpr;
     if is_site(node) {
-        found(node, *next);
-        *next += 1;
+        numbers.sites.insert(key, next.site);
+        next.site += 1;
+    }
+    if is_member_read(node) {
+        numbers.member_reads.insert(key, next.member_read);
+        next.member_read += 1;
     }
     if matches!(node.kind, CompiledExprKind::Lambda { .. }) {
         return;
     }
-    node.for_each_child(&mut |child| number_sites(child, next, found));
+    node.for_each_child(&mut |child| number_tree(child, next, numbers));
 }

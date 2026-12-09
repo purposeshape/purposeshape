@@ -660,10 +660,9 @@ sets its own.
 `scripts/lib_slot_acquire.sh` sources `lib_event_log.sh` by a double-quoted
 literal path, so the encoder is in `scripts/verify.sh`'s transitive source
 closure (`verify.sh` → `lib_test_semaphore.sh` → `lib_slot_acquire.sh` →
-`lib_event_log.sh`). Every hand-maintained `--print-plan` fixture copy list
-must include it. When one does not,
-`copy_list_preflight_lib.sh::assert_source_closure_copied` names it with a
-`copy-list drift: missing lib_event_log.sh` line.
+`lib_event_log.sh`). `--print-plan` sandboxes are built by
+`copy_list_preflight_lib.sh::copy_verify_sandbox`, which copies that derived
+closure, so `lib_event_log.sh` arrives without a list edit.
 
 ## Assert behaviour, not source prose
 
@@ -733,8 +732,9 @@ A suite that probes trap behaviour owns two jobs:
 - **Detect** the residual case in the probe itself (no reset on this host, or a
   wrapper that re-ignores it) and report a loud `SKIP`, never a contract `FAIL`.
 
-Worked example: `test_nextest_absent_lib.sh` arm 10c, pinned hermetically by
-arms 10i–10l. `set -m` (`test_with_jcodemunch_serve.sh`) is a narrower tool:
+Worked example of the construct half: `tests/infra/canon_run_fixture.py`'s
+`AT_DEFAULT_SUPERVISED_SIGNALS`, the `env --default-signal` prefix its
+supervised children run under. `set -m` (`test_with_jcodemunch_serve.sh`) is a narrower tool:
 it avoids bash's OWN async-INT ignore for a child the suite launches, but
 cannot undo a disposition the suite inherited. To background a sweep, use the
 harness's own backgrounding or `( setsid cmd ) &`; a bare `setsid cmd &` still

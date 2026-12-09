@@ -273,7 +273,7 @@ plan_is_narrowing_axis_line() {
         *'--features gui'*) return 1 ;;
     esac
     # 4. Narrowable cargo subcommands (the three AFFECTED_ALL_FLAGS sites, plus
-    #    emit_nextest_pass's NEXTEST=0 `cargo test` fallback twin).
+    #    `cargo test `, the former NEXTEST=0 fallback twin, removed by #11182).
     case "$_line" in
         *'cargo clippy '* | *'cargo check '* | *'cargo test '* | *'cargo nextest run '*)
             return 0 ;;
@@ -363,10 +363,10 @@ plan_narrowing_axis_count() {
 # plan_capture_complete is retained as the cheap structural cross-check for
 # the case rc alone would miss: verify.sh exits non-zero with no plan at all
 # when its top-level nextest availability probe (`cargo nextest --version`,
-# retried under REIFY_NEXTEST_PROBE_RETRY_SLEEP) hard-fails with "cargo-nextest
-# is present on PATH but the availability probe … failed persistently", and a
-# caller's assertion reads far better against a capture certified empty than
-# against a silent one.
+# retried under REIFY_NEXTEST_PROBE_RETRY_SLEEP) refuses, either with
+# "cargo-nextest is not installed" or with "cargo-nextest is installed but the
+# availability probe … failed persistently", and a caller's assertion
+# reads far better against a capture certified empty than against a silent one.
 #
 # Always assigns <out_var> even on exhaustion so the caller's assertions
 # remain the visible failure surface rather than a set -e abort on rc=1.

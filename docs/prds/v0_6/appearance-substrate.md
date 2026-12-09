@@ -29,7 +29,7 @@ Two headless, CI-testable leaves (no GUI dependency):
 
 1. **Types parse + type-check.** A `.ri` instantiating `Color`, `Finish`, `Appearance`, and a material
    carrying an `Appearance` passes `reify check` (exit 0; **zero** `unresolved type` / `unresolved
-   name`). The committed gate fixture `docs/prds/v0_6/fixtures/appearance_surface.ri` already
+   name`). The committed gate fixture `tests/prd-gate/fixtures/appearance_surface.ri` already
    demonstrates this (§3).
 2. **Material color reaches a real file.** `reify build part.ri -o part.3mf` for a body whose material
    has a color writes **real per-body color** into the 3MF — the parent PRD's stubbed `include_colors`
@@ -87,7 +87,7 @@ Leo's open gate: prove the chosen `Color` shape — **rgb + optional named stand
 encoding, the only G3 risk) — parses **and** type-checks before committing to it. Validated 2026-06-24
 against `target/release/reify` (built this session) and `tree-sitter-reify`:
 
-Committed fixture **`docs/prds/v0_6/fixtures/appearance_surface.ri`** →
+Committed fixture **`tests/prd-gate/fixtures/appearance_surface.ri`** →
 `tree-sitter parse --quiet` exit 0 (0 ERROR nodes) **and** `reify check` exit 0
 ("All constraints satisfied.", **zero** `unresolved type` / `unresolved name`).
 
@@ -312,7 +312,7 @@ the "one material" is an inline `Material(appearance: …)` in δ's fixture (nee
   (unlocks β, γ, δ; cross-PRD unlocks PRD-2). *Signal:* a committed example
   (`examples/appearance_surface.ri`, auto-discovered by `examples_smoke`) instantiating
   `Color`/`Finish`/`Appearance` + a struct carrying `Appearance` passes `reify check` exit 0, **zero**
-  `unresolved type`/`unresolved name` (mirrors `docs/prds/v0_6/fixtures/appearance_surface.ri`, §3).
+  `unresolved type`/`unresolved name` (mirrors `tests/prd-gate/fixtures/appearance_surface.ri`, §3).
   *Prereqs:* —. `grammar_confirmed=true`.
 - **β — `Material : Visual` + Rust resolution seam.** *Modules:* `materials_mechanical.ri`
   (`Material : Visual` + defaulted `appearance`); Rust `resolve_color` + `resolve_appearance` (reify-eval

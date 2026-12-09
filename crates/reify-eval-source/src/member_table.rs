@@ -20,6 +20,7 @@ use reify_core::{
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
+use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
 use crate::definition_scope::DefinitionNames;
 use crate::forall_range::{self, ForallOver, Ranged};
@@ -67,6 +68,11 @@ pub struct Member {
     /// value, is written `auto`: an unknown of each instance (design 6.2 and
     /// 6.3), which has no unit, since an `auto` is no expression.
     pub unknown: bool,
+    /// The `auto`s its own expression's unit writes as constructor calls'
+    /// arguments, where rule F anchors them at the member: a named `param`'s
+    /// default or `let`'s value in a definition's own table
+    /// ([`crate::auto_anchors`]). Empty for every other member.
+    pub constructor_autos: Vec<ConstructorAuto>,
     /// The sense of an objective; `None` for every other form.
     pub objective: Option<Sense>,
     /// The arguments a sub or an applied constraint definition writes.
@@ -719,6 +725,7 @@ impl<'l> Lowering<'l> {
             parameter: matches!(decl, MemberDecl::Param(_)),
             unit,
             unknown: !rejected && is_unknown(decl),
+            constructor_autos: Vec::new(),
             objective: objective(decl),
             arguments,
             collection,

@@ -92,13 +92,17 @@ mod tests {
     use super::{Elements, ElementsBy};
     use crate::declarations::WrittenEntry;
     use crate::step_map;
-    use crate::test_support::in_entry;
+    use crate::test_support::{in_entry, written_for};
     use crate::written_arguments::WrittenArguments;
 
     fn entry(key: &str) -> WrittenEntry {
         WrittenEntry {
             key: PathKey::new(key),
-            arguments: WrittenArguments::new(in_entry("Manifold"), Vec::new()),
+            arguments: WrittenArguments::new(
+                in_entry("Manifold"),
+                written_for("vents"),
+                Vec::new(),
+            ),
             braces: None,
         }
     }

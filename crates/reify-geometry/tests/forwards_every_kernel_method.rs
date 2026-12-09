@@ -1,11 +1,12 @@
-//! `SingleKernelHolder` must forward every `GeometryKernel` method to its
-//! inner kernel, and with no kernel registered must return exactly what the
-//! trait default returns. Trait defaults silently mask a missing forward, so
-//! this guard enumerates the trait's methods from reify-ir's source: a new
-//! trait method fails `harness_calls_every_trait_method_exactly_once` until
-//! `call_every_method` calls it, and fails
-//! `holder_forwards_every_method_to_inner_kernel` until `RecordingKernel`
-//! overrides it and the holder forwards it.
+//! The delegating kernels `SingleKernelHolder` and test support's
+//! `ObservingKernel` must forward every `GeometryKernel` method to their
+//! inner kernel, and with no kernel registered `SingleKernelHolder` must
+//! return exactly what the trait default returns. Trait defaults silently
+//! mask a missing forward, so this guard enumerates the trait's methods from
+//! reify-ir's source: a new trait method fails
+//! `harness_calls_every_trait_method_exactly_once` until `call_every_method`
+//! calls it, and fails each `*_forwards_every_method_to_inner_kernel` test
+//! until `RecordingKernel` overrides it and the delegator forwards it.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -13,46 +14,16 @@ use std::sync::{Arc, Mutex};
 use reify_core::hash::ContentHash;
 use reify_geometry::SingleKernelHolder;
 use reify_ir::{
-    AttributeHistory, BRepKind, BoundaryTopology, DenseSdfGrid, ElementOrderTag, ExportError,
-    ExportFormat, ExportOptions, ExportWarning, FeatureId, GeometryError, GeometryHandle,
-    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions,
-    KernelAttributeHook, KernelAttributeOutcome, Mesh, QueryError, SampledField, TessError,
-    TessellatedBody, TopologyAttributeTable, Value, VolumeConnectivity, VolumeMesh,
-    VoxelResolution,
+    AttributeHistory, BRepKind, BRepProbe, BatchQuery, BoundaryTopology, DenseSdfGrid,
+    ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId,
+    GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
+    ImplicitOptions, KernelAttributeHook, KernelAttributeOutcome, Mesh, MeshIngest, MultiBody,
+    OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody,
+    TopologyAttributeTable, TopologyExtraction, TopologyTessellation, Value, VolumeConnectivity,
+    VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
 };
-
-const GEOMETRY_KERNEL_SOURCE: &str = include_str!("../../reify-ir/src/geometry/mod.rs");
-
-fn trait_method_names() -> BTreeSet<String> {
-    let file = syn::parse_file(GEOMETRY_KERNEL_SOURCE)
-        .expect("crates/reify-ir/src/geometry/mod.rs must parse as Rust");
-    let kernel_trait = file
-        .items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Trait(t) if t.ident == "GeometryKernel" => Some(t),
-            _ => None,
-        })
-        .expect(
-            "trait GeometryKernel is no longer defined in crates/reify-ir/src/geometry/mod.rs; \
-             point GEOMETRY_KERNEL_SOURCE at the file that now defines it",
-        );
-    let names: BTreeSet<String> = kernel_trait
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::TraitItem::Fn(f) => Some(f.sig.ident.to_string()),
-            _ => None,
-        })
-        .collect();
-    for required in ["execute", "query", "export", "tessellate"] {
-        assert!(
-            names.contains(required),
-            "enumerated GeometryKernel methods {names:?} lack required method `{required}`"
-        );
-    }
-    names
-}
+use reify_test_support::kernel_capabilities::geometry_kernel_method_names;
+use reify_test_support::kernel_doubles::ObservingKernel;
 
 /// Records every method invoked on it, and answers each with a value that is
 /// not the trait default's and is derived from its arguments, so a forward
@@ -121,8 +92,7 @@ impl GeometryKernel for RecordingKernel {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        self.record("execute_with_history");
-        Err(Self::echoed("execute_with_history", op))
+        <Self as OpHistory>::execute_with_history(self, op)
     }
 
     fn reset(&mut self) {
@@ -130,8 +100,7 @@ impl GeometryKernel for RecordingKernel {
     }
 
     fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
-        self.record("release");
-        Err(Self::echoed("release", &handle))
+        <Self as ShapeRelease>::release(self, handle)
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -140,11 +109,7 @@ impl GeometryKernel for RecordingKernel {
     }
 
     fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-        self.record("query_many");
-        Ok(queries
-            .iter()
-            .map(|q| Value::String(format!("query_many {q:?}")))
-            .collect())
+        <Self as BatchQuery>::query_many(self, queries)
     }
 
     fn export(
@@ -165,13 +130,7 @@ impl GeometryKernel for RecordingKernel {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        self.record("export_with_options");
-        write!(
-            writer,
-            "export_with_options {handle:?} {format:?} {options:?}"
-        )
-        .map_err(|e| ExportError::IoError(e.to_string()))?;
-        Ok(Vec::new())
+        <Self as OptionedExport>::export_with_options(self, handle, format, options, writer)
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
@@ -183,6 +142,250 @@ impl GeometryKernel for RecordingKernel {
         })
     }
 
+    fn tessellate_with_topology(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+    ) -> Result<TessellatedBody, GeometryError> {
+        <Self as TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
+    }
+
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as TopologyExtraction>::extract_edges(self, handle)
+    }
+
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as TopologyExtraction>::extract_faces(self, handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as TopologyExtraction>::extract_vertices(self, handle)
+    }
+
+    fn densify_grid_to_sampled(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<SampledField, QueryError> {
+        <Self as Voxelization>::densify_grid_to_sampled(self, handle)
+    }
+
+    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
+        <Self as MultiBody>::execute_split(self, op)
+    }
+
+    fn make_compound(
+        &mut self,
+        handles: &[GeometryHandleId],
+    ) -> Result<GeometryHandle, GeometryError> {
+        <Self as MultiBody>::make_compound(self, handles)
+    }
+
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as MeshIngest>::ingest_mesh(self, mesh)
+    }
+
+    fn ingest_mesh_at_resolution(
+        &mut self,
+        mesh: &Mesh,
+        resolution: VoxelResolution,
+    ) -> Result<GeometryHandle, GeometryError> {
+        <Self as Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
+    }
+
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as MeshIngest>::register_mesh_handle(self, mesh)
+    }
+
+    fn ingest_dense_sdf(
+        &mut self,
+        grid: &DenseSdfGrid,
+        opts: &ImplicitOptions,
+    ) -> Result<GeometryHandle, GeometryError> {
+        <Self as Voxelization>::ingest_dense_sdf(self, grid, opts)
+    }
+
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
+        self.record("attribute_hook");
+        Some(self)
+    }
+
+    fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
+        <Self as BRepProbe>::measure_mesh_deviation(self, handle, mesh)
+    }
+
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        <Self as VolumeMeshing>::volume_mesh(self, handle)
+    }
+
+    fn mesh_surface_to_volume(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        <Self as VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
+    }
+
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+        face_anchors: &[(GeometryHandleId, [f64; 3])],
+        match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        <Self as VolumeMeshing>::mesh_surface_to_volume_attributed(
+            self,
+            surface,
+            element_order,
+            face_anchors,
+            match_tolerance,
+        )
+    }
+
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        <Self as VolumeMeshing>::store_volume_mesh(self, vm)
+    }
+
+    fn closest_point_on_shape(
+        &self,
+        handle: GeometryHandleId,
+        point: [f64; 3],
+    ) -> Result<[f64; 3], QueryError> {
+        <Self as BRepProbe>::closest_point_on_shape(self, handle, point)
+    }
+
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        <Self as BRepProbe>::vertex_point(self, handle)
+    }
+
+    fn realize_mesh_from_voxel(
+        &self,
+        handle: GeometryHandleId,
+        iso_level: f64,
+        adaptive: bool,
+    ) -> Result<Mesh, GeometryError> {
+        <Self as VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
+    }
+
+    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
+        <Self as VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
+        self.record("topology_extraction");
+        Some(self)
+    }
+
+    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
+        self.record("multi_body");
+        Some(self)
+    }
+
+    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
+        self.record("op_history");
+        Some(self)
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
+        self.record("mesh_ingest");
+        Some(self)
+    }
+
+    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
+        self.record("voxelization");
+        Some(self)
+    }
+
+    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
+        self.record("shape_release");
+        Some(self)
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
+        self.record("voxel_surfacing");
+        Some(self)
+    }
+
+    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
+        self.record("volume_meshing");
+        Some(self)
+    }
+
+    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
+        self.record("brep_probe");
+        Some(self)
+    }
+
+    fn batch_query(&self) -> Option<&dyn BatchQuery> {
+        self.record("batch_query");
+        Some(self)
+    }
+
+    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
+        self.record("optioned_export");
+        Some(self)
+    }
+
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
+        self.record("topology_tessellation");
+        Some(self)
+    }
+}
+
+impl OpHistory for RecordingKernel {
+    fn execute_with_history(
+        &mut self,
+        op: &GeometryOp,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.record("execute_with_history");
+        Err(Self::echoed("execute_with_history", op))
+    }
+}
+
+impl ShapeRelease for RecordingKernel {
+    fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
+        self.record("release");
+        Err(Self::echoed("release", &handle))
+    }
+}
+
+impl BatchQuery for RecordingKernel {
+    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
+        self.record("query_many");
+        Ok(queries
+            .iter()
+            .map(|q| Value::String(format!("query_many {q:?}")))
+            .collect())
+    }
+}
+
+impl OptionedExport for RecordingKernel {
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError> {
+        self.record("export_with_options");
+        write!(
+            writer,
+            "export_with_options {handle:?} {format:?} {options:?}"
+        )
+        .map_err(|e| ExportError::IoError(e.to_string()))?;
+        Ok(Vec::new())
+    }
+}
+
+impl TopologyTessellation for RecordingKernel {
     fn tessellate_with_topology(
         &self,
         handle: GeometryHandleId,
@@ -203,7 +406,9 @@ impl GeometryKernel for RecordingKernel {
             },
         })
     }
+}
 
+impl TopologyExtraction for RecordingKernel {
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
@@ -227,17 +432,9 @@ impl GeometryKernel for RecordingKernel {
         self.record("extract_vertices");
         Ok(vec![handle, GeometryHandleId(12)])
     }
+}
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        self.record("densify_grid_to_sampled");
-        Err(QueryError::QueryFailed(format!(
-            "recorded densify for {handle:?}"
-        )))
-    }
-
+impl MultiBody for RecordingKernel {
     fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
         self.record("execute_split");
         Err(Self::echoed("execute_split", op))
@@ -250,12 +447,21 @@ impl GeometryKernel for RecordingKernel {
         self.record("make_compound");
         Err(Self::echoed("make_compound", &handles))
     }
+}
 
+impl MeshIngest for RecordingKernel {
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
         self.record("ingest_mesh");
         Ok(Self::solid(30 + mesh.vertices.len() as u64))
     }
 
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        self.record("register_mesh_handle");
+        Ok(Self::solid(mesh.vertices.len() as u64))
+    }
+}
+
+impl Voxelization for RecordingKernel {
     fn ingest_mesh_at_resolution(
         &mut self,
         mesh: &Mesh,
@@ -268,9 +474,14 @@ impl GeometryKernel for RecordingKernel {
         ))
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.record("register_mesh_handle");
-        Ok(Self::solid(mesh.vertices.len() as u64))
+    fn densify_grid_to_sampled(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<SampledField, QueryError> {
+        self.record("densify_grid_to_sampled");
+        Err(QueryError::QueryFailed(format!(
+            "recorded densify for {handle:?}"
+        )))
     }
 
     fn ingest_dense_sdf(
@@ -281,10 +492,12 @@ impl GeometryKernel for RecordingKernel {
         self.record("ingest_dense_sdf");
         Err(Self::echoed("ingest_dense_sdf", &(grid, opts)))
     }
+}
 
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        self.record("attribute_hook");
-        Some(self)
+impl BRepProbe for RecordingKernel {
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        self.record("vertex_point");
+        Ok([handle.0 as f64, 0.0, 0.0])
     }
 
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
@@ -292,6 +505,17 @@ impl GeometryKernel for RecordingKernel {
         Some(handle.0 as f64 + mesh.vertices.len() as f64)
     }
 
+    fn closest_point_on_shape(
+        &self,
+        handle: GeometryHandleId,
+        point: [f64; 3],
+    ) -> Result<[f64; 3], QueryError> {
+        self.record("closest_point_on_shape");
+        Ok([point[0] + handle.0 as f64, point[1], point[2]])
+    }
+}
+
+impl VolumeMeshing for RecordingKernel {
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         self.record("volume_mesh");
         Ok(Self::tets(vec![handle.0 as f32], ElementOrderTag::P1))
@@ -324,21 +548,9 @@ impl GeometryKernel for RecordingKernel {
         self.record("store_volume_mesh");
         Ok(GeometryHandleId(100 + vm.vertices.len() as u64))
     }
+}
 
-    fn closest_point_on_shape(
-        &self,
-        handle: GeometryHandleId,
-        point: [f64; 3],
-    ) -> Result<[f64; 3], QueryError> {
-        self.record("closest_point_on_shape");
-        Ok([point[0] + handle.0 as f64, point[1], point[2]])
-    }
-
-    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
-        self.record("vertex_point");
-        Ok([handle.0 as f64, 0.0, 0.0])
-    }
-
+impl VoxelSurfacing for RecordingKernel {
     fn realize_mesh_from_voxel(
         &self,
         handle: GeometryHandleId,
@@ -520,6 +732,54 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         "surface_options_content_hash",
         format!("{:?}", k.surface_options_content_hash(0.25, true)),
     ));
+    calls.push((
+        "topology_extraction",
+        format!("{:?}", k.topology_extraction().is_some()),
+    ));
+    calls.push((
+        "multi_body",
+        format!("{:?}", k.multi_body().is_some()),
+    ));
+    calls.push((
+        "op_history",
+        format!("{:?}", k.op_history().is_some()),
+    ));
+    calls.push((
+        "mesh_ingest",
+        format!("{:?}", k.mesh_ingest().is_some()),
+    ));
+    calls.push((
+        "voxelization",
+        format!("{:?}", k.voxelization().is_some()),
+    ));
+    calls.push((
+        "shape_release",
+        format!("{:?}", k.shape_release().is_some()),
+    ));
+    calls.push((
+        "voxel_surfacing",
+        format!("{:?}", k.voxel_surfacing().is_some()),
+    ));
+    calls.push((
+        "volume_meshing",
+        format!("{:?}", k.volume_meshing().is_some()),
+    ));
+    calls.push((
+        "brep_probe",
+        format!("{:?}", k.brep_probe().is_some()),
+    ));
+    calls.push((
+        "batch_query",
+        format!("{:?}", k.batch_query().is_some()),
+    ));
+    calls.push((
+        "optioned_export",
+        format!("{:?}", k.optioned_export().is_some()),
+    ));
+    calls.push((
+        "topology_tessellation",
+        format!("{:?}", k.topology_tessellation().is_some()),
+    ));
     calls
 }
 
@@ -548,7 +808,7 @@ fn harness_calls_every_trait_method_exactly_once() {
         "duplicate harness labels: {called:?}"
     );
 
-    let trait_methods = trait_method_names();
+    let trait_methods = geometry_kernel_method_names();
     let missing: Vec<&String> = trait_methods.difference(&called_set).collect();
     let extra: Vec<&String> = called_set.difference(&trait_methods).collect();
     assert!(
@@ -606,6 +866,108 @@ fn holder_forwards_every_method_to_inner_kernel() {
         "SingleKernelHolder must return its inner kernel's answer unchanged \
          (left: through holder, right: bare kernel):\n{}",
         mismatched.join("\n")
+    );
+}
+
+#[test]
+fn observing_kernel_forwards_every_method_to_inner_kernel() {
+    let (inner, observed_log) = RecordingKernel::new();
+    let mut observing = ObservingKernel::new(Box::new(inner));
+    let through_observing = call_every_method(&mut observing);
+
+    let (mut bare, _bare_log) = RecordingKernel::new();
+    let direct = call_every_method(&mut bare);
+
+    assert_eq!(
+        *observed_log.lock().unwrap(),
+        labels(&direct),
+        "ObservingKernel must forward each method to the same method of its inner kernel; \
+         forward the missing one in crates/reify-test-support/src/kernel_doubles.rs"
+    );
+
+    let mismatched = differing(&through_observing, &direct);
+    assert!(
+        mismatched.is_empty(),
+        "ObservingKernel must return its inner kernel's answer unchanged; forward the \
+         method in crates/reify-test-support/src/kernel_doubles.rs \
+         (left: through ObservingKernel, right: bare kernel):\n{}",
+        mismatched.join("\n")
+    );
+}
+
+#[test]
+fn observing_kernel_with_every_hook_set_forwards_every_method() {
+    let hooks_fired: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+    let (on_execute, on_export, on_tessellate, on_ingest_mesh) = (
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+    );
+    let (inner, observed_log) = RecordingKernel::new();
+    let mut observing = ObservingKernel::new(Box::new(inner))
+        .on_execute(move |_, _, result| {
+            on_execute
+                .lock()
+                .unwrap()
+                .push(("on_execute", format!("{result:?}")));
+        })
+        .on_export(move |_, _, _, result| {
+            on_export
+                .lock()
+                .unwrap()
+                .push(("on_export", format!("{result:?}")));
+        })
+        .on_tessellate(move |_, _, _, result| {
+            on_tessellate
+                .lock()
+                .unwrap()
+                .push(("on_tessellate", format!("{result:?}")));
+        })
+        .on_ingest_mesh(move |_, _, result| {
+            on_ingest_mesh
+                .lock()
+                .unwrap()
+                .push(("on_ingest_mesh", format!("{result:?}")));
+        });
+    let through_observing = call_every_method(&mut observing);
+
+    let (mut bare, _bare_log) = RecordingKernel::new();
+    let direct = call_every_method(&mut bare);
+
+    assert_eq!(
+        *observed_log.lock().unwrap(),
+        labels(&direct),
+        "hooks must not change which inner-kernel methods ObservingKernel calls"
+    );
+    let mismatched = differing(&through_observing, &direct);
+    assert!(
+        mismatched.is_empty(),
+        "hooks must not change ObservingKernel's answers \
+         (left: through ObservingKernel, right: bare kernel):\n{}",
+        mismatched.join("\n")
+    );
+
+    let direct_answer = |method: &str| -> String {
+        direct
+            .iter()
+            .find(|(name, _)| *name == method)
+            .map(|(_, rendering)| rendering.clone())
+            .unwrap_or_else(|| panic!("call_every_method calls {method}"))
+    };
+    assert_eq!(
+        *hooks_fired.lock().unwrap(),
+        vec![
+            ("on_execute", direct_answer("execute")),
+            ("on_execute", direct_answer("execute_with_history")),
+            ("on_export", "Ok(())".to_string()),
+            ("on_export", "Ok(())".to_string()),
+            ("on_tessellate", direct_answer("tessellate")),
+            ("on_ingest_mesh", direct_answer("ingest_mesh")),
+            ("on_ingest_mesh", direct_answer("ingest_mesh_at_resolution")),
+        ],
+        "each hook fires once per call of its family's flat methods, on the inner kernel's \
+         result, and no other method fires a hook"
     );
 }
 

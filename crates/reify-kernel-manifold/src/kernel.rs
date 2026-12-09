@@ -167,19 +167,32 @@ impl ManifoldKernel {
         }
     }
 
-    /// Look up a stored [`Manifold`] by handle, returning
-    /// [`GeometryError::InvalidReference`] when the id is not present.
+    /// Look up a stored [`Manifold`] by handle.
+    ///
+    /// An id the kernel never minted is [`GeometryError::InvalidReference`]
+    /// (a dangling handle, PRD L6). An id naming a stored face/edge sub-shape
+    /// is a live handle of the wrong kind, so it is
+    /// [`GeometryError::OperationFailed`]. Query and extract paths convert
+    /// either through reify-ir's `From<GeometryError> for QueryError`.
     ///
     /// Mirrors `OcctKernel::get_shape` (`crates/reify-kernel-occt/src/lib.rs:516-523`).
-    /// Centralising the lookup in one helper keeps the InvalidReference
-    /// surface uniform across `execute`'s boolean arms — `tessellate`
-    /// surfaces the same shape via [`TessError::InvalidHandle`] (the
-    /// per-trait variant; `GeometryError` and `TessError` are sibling
-    /// error enums).
     fn get_manifold(&self, id: GeometryHandleId) -> Result<&Manifold, GeometryError> {
-        self.shapes
-            .get(&id.0)
-            .ok_or(GeometryError::InvalidReference(id))
+        if let Some(manifold) = self.shapes.get(&id.0) {
+            return Ok(manifold);
+        }
+        if self.sub_shapes.contains_key(&id.0) {
+            return Err(GeometryError::OperationFailed(format!(
+                "manifold: handle {} names a face/edge sub-shape, not a stored solid",
+                id.0
+            )));
+        }
+        Err(GeometryError::InvalidReference(id))
+    }
+
+    /// Whether `id` names anything this kernel minted: a stored solid or an
+    /// extracted face/edge sub-shape.
+    fn is_live_handle(&self, id: GeometryHandleId) -> bool {
+        self.shapes.contains_key(&id.0) || self.sub_shapes.contains_key(&id.0)
     }
 
     /// Store an extracted [`SubShape`] (face triangle / edge segment) under a
@@ -203,9 +216,7 @@ impl ManifoldKernel {
         &self,
         shape: GeometryHandleId,
     ) -> Result<crate::queries::PlanarFaceTopology, QueryError> {
-        let m = self
-            .get_manifold(shape)
-            .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+        let m = self.get_manifold(shape)?;
         let (verts, tris) = crate::queries::mesh_geometry(m);
         Ok(crate::queries::PlanarFaceTopology::of_mesh(&verts, &tris))
     }
@@ -425,12 +436,8 @@ impl GeometryKernel for ManifoldKernel {
             // touching/interpenetrating; returns the true gap for disjoint solids.
             // PRD §9 KGQ-α / task 3610; generalised to min_gap by KGQ-ο / task 3624.
             GeometryQuery::Distance { from, to } => {
-                let a = self
-                    .get_manifold(*from)
-                    .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
-                let b = self
-                    .get_manifold(*to)
-                    .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+                let a = self.get_manifold(*from)?;
+                let b = self.get_manifold(*to)?;
                 let d = crate::queries::distance(a, b);
                 // queries::distance returns f64::INFINITY when one or both
                 // meshes have no usable vertices (extract_xyz is empty).
@@ -457,9 +464,7 @@ impl GeometryKernel for ManifoldKernel {
                 pz,
                 tolerance,
             } => {
-                let m = self
-                    .get_manifold(*handle)
-                    .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+                let m = self.get_manifold(*handle)?;
                 Ok(Value::Bool(crate::queries::contains(m, *px, *py, *pz, *tolerance)))
             }
             // Topology-signature + sampled-vertex geometric equivalence check.
@@ -469,12 +474,8 @@ impl GeometryKernel for ManifoldKernel {
                 right,
                 tolerance,
             } => {
-                let l = self
-                    .get_manifold(*left)
-                    .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
-                let r = self
-                    .get_manifold(*right)
-                    .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+                let l = self.get_manifold(*left)?;
+                let r = self.get_manifold(*right)?;
                 Ok(Value::Bool(crate::queries::geo_equiv(l, r, *tolerance)))
             }
             // Surface area. Mirrors OCCT's SurfaceArea -> Value::Real
@@ -627,9 +628,7 @@ impl GeometryKernel for ManifoldKernel {
             // mesh (V≈0) => QueryFailed. (KGQ-π / task 3625.)
             GeometryQuery::CenterOfMass { handle, density: _ } => {
                 let (verts, tris) = {
-                    let m = self
-                        .get_manifold(*handle)
-                        .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+                    let m = self.get_manifold(*handle)?;
                     crate::queries::mesh_geometry(m)
                 };
                 match crate::queries::mass_properties(&verts, &tris) {
@@ -648,9 +647,7 @@ impl GeometryKernel for ManifoldKernel {
             GeometryQuery::InertiaTensor { handle, density } => {
                 let rho = *density;
                 let (verts, tris) = {
-                    let m = self
-                        .get_manifold(*handle)
-                        .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+                    let m = self.get_manifold(*handle)?;
                     crate::queries::mesh_geometry(m)
                 };
                 match crate::queries::mass_properties(&verts, &tris) {
@@ -669,6 +666,9 @@ impl GeometryKernel for ManifoldKernel {
                     )),
                 }
             }
+            other if !self.is_live_handle(other.primary_handle()) => {
+                Err(QueryError::InvalidHandle(other.primary_handle()))
+            }
             other => Err(unsupported_query(other, KernelId::Manifold)),
         }
     }
@@ -679,6 +679,9 @@ impl GeometryKernel for ManifoldKernel {
         format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        if !self.is_live_handle(handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
         match format {
             ExportFormat::Stl => {
                 // Manifold tessellate ignores tolerance (exact meshes); pass 0.0.
@@ -705,10 +708,6 @@ impl GeometryKernel for ManifoldKernel {
         }
     }
 
-    /// Override [`GeometryKernel::export_with_options`] for the 3MF arm:
-    /// threads `options.color` and `include_*` flags into [`write_3mf`] and
-    /// maps [`ThreeMfWarning::NoMaterials`] → [`ExportWarning::ThreeMfNoMaterials`].
-    /// All other formats delegate to [`export`](Self::export).
     fn export_with_options(
         &self,
         handle: GeometryHandleId,
@@ -716,31 +715,7 @@ impl GeometryKernel for ManifoldKernel {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        match format {
-            ExportFormat::ThreeMF => {
-                // Manifold tessellate ignores tolerance (exact meshes); pass 0.0.
-                let mesh = self
-                    .tessellate(handle, 0.0)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                let warnings = write_3mf(
-                    &mesh,
-                    ThreeMfOptions {
-                        color: options.color,
-                        include_materials: options.include_materials,
-                        include_colors: options.include_colors,
-                    },
-                    writer,
-                )
-                .map_err(|e| ExportError::IoError(e.to_string()))?;
-                Ok(warnings
-                    .into_iter()
-                    .map(|w| match w {
-                        ThreeMfWarning::NoMaterials => ExportWarning::ThreeMfNoMaterials,
-                    })
-                    .collect())
-            }
-            _ => self.export(handle, format, writer).map(|()| Vec::new()),
-        }
+        <Self as reify_ir::OptionedExport>::export_with_options(self, handle, format, options, writer)
     }
 
     /// Materialise the stored [`Manifold`] as a `reify_types::Mesh`.
@@ -758,11 +733,12 @@ impl GeometryKernel for ManifoldKernel {
     /// only meshes this kernel ingests; we extract only the first three
     /// properties per vertex to stay robust against manifold internally
     /// growing the property block (e.g. merge-tag layers).
+    ///
+    /// The handle resolves through `get_manifold`: a never-minted id
+    /// is `TessError::InvalidHandle`, and a face/edge sub-shape id is
+    /// `TessError::TessellationFailed` (a live handle of the wrong kind).
     fn tessellate(&self, handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        let manifold = self
-            .shapes
-            .get(&handle.0)
-            .ok_or(TessError::InvalidHandle(handle))?;
+        let manifold = self.get_manifold(handle)?;
 
         let (vert_props_f64, n_props, tri_indices_u64) = manifold.to_mesh_f64();
 
@@ -829,6 +805,60 @@ impl GeometryKernel for ManifoldKernel {
             normals: None,
         })
     }
+
+    fn extract_faces(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+    }
+
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+    }
+
+    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
+    }
+
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
+    }
+
+    fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+        Some(self)
+    }
+
+    fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+        Some(self)
+    }
+
+    fn optioned_export(&self) -> Option<&dyn reify_ir::OptionedExport> {
+        Some(self)
+    }
+
+    /// Override the trait default to advertise that ManifoldKernel implements
+    /// [`KernelAttributeHook`]. Per PRD line 70, ManifoldKernel is the first
+    /// concrete impl: returning `Some(self)` here is what makes the engine-
+    /// side dispatcher (`reify-eval::propagate_via_kernel_attribute_hook`)
+    /// route attribute propagation to [`Self::propagate_attributes`] rather
+    /// than `KernelAttributeOutcome::FellThrough`.
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
+        Some(self)
+    }
+}
+
+impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// Extract the mesh faces of the stored Manifold as coalesced planar-face
     /// sub-handles (task-4262 steps 2 + 4).
     ///
@@ -872,9 +902,7 @@ impl GeometryKernel for ManifoldKernel {
         // Read the parent mesh, dropping the immutable borrow before the
         // mutable store_sub_shape calls below.
         let (verts, tris) = {
-            let m = self
-                .get_manifold(handle)
-                .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+            let m = self.get_manifold(handle)?;
             crate::queries::mesh_geometry(m)
         };
         if verts.is_empty() || tris.is_empty() {
@@ -935,9 +963,7 @@ impl GeometryKernel for ManifoldKernel {
         // Read the parent mesh, dropping the immutable borrow before the
         // mutable store_sub_shape calls below.
         let (verts, tris) = {
-            let m = self
-                .get_manifold(handle)
-                .map_err(|e| QueryError::QueryFailed(format!("{e:?}")))?;
+            let m = self.get_manifold(handle)?;
             crate::queries::mesh_geometry(m)
         };
         if verts.is_empty() || tris.is_empty() {
@@ -957,9 +983,20 @@ impl GeometryKernel for ManifoldKernel {
         Ok(edges)
     }
 
-    // extract_vertices, execute_with_history, and query_many use the trait
-    // defaults — they error in the standard "not supported" fashion.
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        if !self.is_live_handle(handle) {
+            return Err(QueryError::InvalidHandle(handle));
+        }
+        Err(QueryError::QueryFailed(
+            "ManifoldKernel does not extract vertices".into(),
+        ))
+    }
+}
 
+impl reify_ir::MeshIngest for ManifoldKernel {
     /// Ingest an externally-supplied [`Mesh`] into the kernel, converting it
     /// to a `Manifold` and storing it under a fresh handle.
     ///
@@ -1010,14 +1047,51 @@ impl GeometryKernel for ManifoldKernel {
         Ok(self.store(manifold))
     }
 
-    /// Override the trait default to advertise that ManifoldKernel implements
-    /// [`KernelAttributeHook`]. Per PRD line 70, ManifoldKernel is the first
-    /// concrete impl: returning `Some(self)` here is what makes the engine-
-    /// side dispatcher (`reify-eval::propagate_via_kernel_attribute_hook`)
-    /// route attribute propagation to [`Self::propagate_attributes`] rather
-    /// than `KernelAttributeOutcome::FellThrough`.
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        Some(self)
+    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
+    }
+}
+
+impl reify_ir::OptionedExport for ManifoldKernel {
+    /// The 3MF arm threads `options.color` and `include_*` flags into
+    /// [`write_3mf`] and maps [`ThreeMfWarning::NoMaterials`] →
+    /// [`ExportWarning::ThreeMfNoMaterials`]. All other formats delegate to
+    /// [`export`](GeometryKernel::export) and report no warnings.
+    fn export_with_options(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        options: &ExportOptions,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<Vec<ExportWarning>, ExportError> {
+        if !self.is_live_handle(handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
+        match format {
+            ExportFormat::ThreeMF => {
+                // Manifold tessellate ignores tolerance (exact meshes); pass 0.0.
+                let mesh = self
+                    .tessellate(handle, 0.0)
+                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
+                let warnings = write_3mf(
+                    &mesh,
+                    ThreeMfOptions {
+                        color: options.color,
+                        include_materials: options.include_materials,
+                        include_colors: options.include_colors,
+                    },
+                    writer,
+                )
+                .map_err(|e| ExportError::IoError(e.to_string()))?;
+                Ok(warnings
+                    .into_iter()
+                    .map(|w| match w {
+                        ThreeMfWarning::NoMaterials => ExportWarning::ThreeMfNoMaterials,
+                    })
+                    .collect())
+            }
+            _ => self.export(handle, format, writer).map(|()| Vec::new()),
+        }
     }
 }
 
@@ -1212,21 +1286,6 @@ impl KernelAttributeHook for ManifoldKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Pins the keepable structural property that the macro
-    /// `reify_test_support::assert_stub_kernel_errors!` was previously
-    /// generating: `ManifoldKernel` is `Send + Sync` and round-trips through a
-    /// `Box<dyn GeometryKernel>` upcast. The macro's other generated tests
-    /// (which pinned "every method returns Err with substring 'Manifold'") are
-    /// intentionally NOT preserved here — they directly contradict the
-    /// post-FFI contract where Union/Difference/Intersection succeed on valid
-    /// handles.
-    #[test]
-    fn manifold_kernel_implements_geometry_kernel_trait() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<ManifoldKernel>();
-        let _boxed: Box<dyn reify_ir::GeometryKernel> = Box::new(ManifoldKernel::new());
-    }
 
     // The `unit_cube_mesh` helper used by the boolean-op tests below
     // lives in [`crate::test_fixtures`] so the same fixture is shared by
@@ -1432,11 +1491,10 @@ mod tests {
     /// reserved for `execute`'s handle-lookup path).
     ///
     /// `execute_union_with_unknown_handle_returns_invalid_reference` above
-    /// pins the `execute` side; this test pins the `tessellate` side so
-    /// the asymmetry between the two trait surfaces (`GeometryError` vs
-    /// `TessError`) is locked in. A regression that unifies the two error
-    /// types or reroutes `tessellate` through `get_manifold` (which returns
-    /// `GeometryError`) would silently change the surfaced variant.
+    /// pins the `execute` side; this test pins the `tessellate` side, which
+    /// resolves through `get_manifold` and converts its `InvalidReference`
+    /// via reify-ir's `From<GeometryError> for TessError`. A regression that
+    /// maps the lookup error by hand to `TessellationFailed` reds here.
     ///
     /// Added during amendment round 2 (was previously uncovered).
     #[test]
@@ -2967,5 +3025,42 @@ mod tests {
         // `Rebuild` exist for parity with the occt/gmsh state-inventory leaves.
         let _taxonomy =
             [StateDisposition::Persist, StateDisposition::Clear, StateDisposition::Rebuild];
+    }
+
+    #[test]
+    fn manifold_serves_exactly_the_capabilities_it_overrides() {
+        use reify_ir::KernelCapability;
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = ManifoldKernel::new();
+        assert_served_capabilities_match_source(&mut k, include_str!("kernel.rs"), "ManifoldKernel");
+        assert_eq!(
+            served_capabilities(&mut k),
+            std::collections::BTreeSet::from([
+                KernelCapability::TopologyExtraction,
+                KernelCapability::MeshIngest,
+                KernelCapability::OptionedExport,
+                KernelCapability::KernelAttributeHook,
+            ]),
+        );
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn extract_vertices_names_manifold_and_is_query_failed() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh fixture must be a valid manifold")
+            .id;
+        match kernel.extract_vertices(cube) {
+            Err(QueryError::QueryFailed(msg)) => assert!(
+                msg.contains("Manifold") && msg.contains("vertices"),
+                "the refusal must name Manifold and vertices: {msg}",
+            ),
+            other => panic!("expected Err(QueryFailed) naming Manifold, got {other:?}"),
+        }
     }
 }

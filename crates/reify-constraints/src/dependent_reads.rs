@@ -14,14 +14,21 @@ use reify_core::ValueCellId;
 use reify_ir::{AutoParam, CompiledExpr, CompiledExprKind};
 use std::collections::{HashMap, HashSet};
 
-/// Collect all ValueCellIds referenced in an expression tree.
+/// Collect the `ValueRef` ids that occur anywhere in an expression tree.
 ///
-/// `ValueRef` ids ONLY. Not `CompiledExpr::collect_value_refs`, which also
-/// collects `CrossSubGeometryRef` ids and would change which refs count.
+/// Two rules, stated here once:
+/// - `ValueRef` ids ONLY: a `CrossSubGeometryRef` id is not collected.
+/// - It DESCENDS into `Lambda` bodies (via `CompiledExpr::walk`), so a lambda
+///   contributes the refs its body reads, not just its captures.
 ///
-/// Delegates child traversal to `CompiledExpr::walk` — when new
-/// `CompiledExprKind` variants are added, only `walk()` needs updating.
-pub(crate) fn collect_value_refs(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
+/// `CompiledExpr::collect_value_refs` is not a drop-in substitute: it uses
+/// dependency semantics, defined once on reify-ir's
+/// `CompiledExpr::try_for_each_value_ref`, which disagree with these rules on
+/// more than one variant.
+///
+/// Child traversal is `CompiledExpr::walk`'s — when new `CompiledExprKind`
+/// variants are added, only `walk()` needs updating.
+pub(crate) fn value_ref_ids_through_lambdas(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
     expr.walk(&mut |node| {
         if let CompiledExprKind::ValueRef(id) = &node.kind {
             out.insert(id.clone());
@@ -152,7 +159,7 @@ pub(crate) fn dependent_cell_auto_reads(
     let mut child_cells: Vec<Vec<usize>> = Vec::with_capacity(n);
     for (_id, expr) in dependent_cells {
         let mut refs = HashSet::new();
-        collect_value_refs(expr, &mut refs);
+        value_ref_ids_through_lambdas(expr, &mut refs);
 
         let mut autos = HashSet::new();
         let mut children = Vec::new();
@@ -360,7 +367,7 @@ mod tests {
     fn collect_refs_from_value_ref() {
         let expr = CompiledExpr::value_ref(ValueCellId::new("Part", "x"), Type::length());
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 1);
         assert!(refs.contains(&ValueCellId::new("Part", "x")));
     }
@@ -371,7 +378,7 @@ mod tests {
         let right = CompiledExpr::value_ref(ValueCellId::new("P", "b"), Type::length());
         let expr = CompiledExpr::binop(BinOp::Gt, left, right, Type::Bool);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 2);
     }
 
@@ -379,8 +386,42 @@ mod tests {
     fn collect_refs_from_literal_is_empty() {
         let expr = CompiledExpr::literal(Value::Int(42), Type::Int);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn collect_refs_descends_into_a_lambda_body() {
+        let inner = ValueCellId::new("P", "inner");
+        let lambda = CompiledExpr::lambda(
+            vec![],
+            vec![],
+            CompiledExpr::value_ref(inner.clone(), Type::length()),
+            vec![],
+            Type::length(),
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&lambda, &mut refs);
+        assert_eq!(
+            refs,
+            HashSet::from([inner]),
+            "a ref the lambda body reads is collected even when it is not \
+             among the lambda's captures"
+        );
+    }
+
+    #[test]
+    fn collect_refs_skips_a_cross_sub_geometry_ref() {
+        let expr = CompiledExpr::cross_sub_geometry_ref(
+            ValueCellId::new("Asm.child", "shape"),
+            Type::Geometry,
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&expr, &mut refs);
+        assert!(
+            refs.is_empty(),
+            "only `ValueRef` ids are collected, never a `CrossSubGeometryRef` id"
+        );
     }
 
     fn auto(name: &str) -> AutoParam {

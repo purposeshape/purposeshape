@@ -16,12 +16,11 @@
 //! falls exactly on a sample plane (h = 0.25) and the mask came back EMPTY
 //! before #7527, while `z0 ∈ {0.0625, 0.125}` measured correctly all along.
 //!
-//! # Dual-cfg shape
+//! # Shape
 //!
 //! Follows the shape documented in
 //! `crates/reify-kernel-openvdb/tests/mesh_to_voxel_resolution_tests.rs`
-//! ("Dual-cfg shape"): the real-FFI assertions are `cfg(has_openvdb)`, and a
-//! stub build asserts honest degradation instead of silently passing.
+//! ("Shape"): the real-FFI assertions are `cfg(has_openvdb)`.
 //!
 //! # Footprint
 //!
@@ -125,24 +124,3 @@ fn medial_measurements_are_alignment_invariant_on_the_real_voxelizer() {
     }
 }
 
-/// Honest degradation on a stub build: without the OpenVDB FFI there is no grid
-/// to measure, and the kernel must say so rather than hand back an empty one.
-#[cfg(not(has_openvdb))]
-#[test]
-fn min_feature_ingest_degrades_honestly_without_openvdb() {
-    use reify_ir::{GeometryError, GeometryKernel, VoxelResolution};
-    use reify_kernel_openvdb::{OpenVdbKernel, test_fixtures::axis_aligned_box};
-
-    let plate = axis_aligned_box([0.0, 0.0, 0.0], [10.0, 10.0, 1.0]);
-    let mut kernel = OpenVdbKernel::new();
-    let requested = GeometryKernel::ingest_mesh_at_resolution(
-        &mut kernel,
-        &plate,
-        VoxelResolution::MinFeature(1.0),
-    );
-
-    assert!(
-        matches!(requested, Err(GeometryError::OperationFailed(_))),
-        "MinFeature must degrade to OperationFailed on the stub kernel; got {requested:?}"
-    );
-}

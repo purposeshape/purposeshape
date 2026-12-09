@@ -1,31 +1,147 @@
-//! Shared scaffolding for the detector lanes that read the task DB.
+//! Shared scaffolding for the status lanes: the detector lanes that ask what
+//! state a task is in.
 //!
-//! Two lanes walk `.taskmaster/tasks/tasks.db` asking the same question of
-//! different metadata fields — PTODO's ζ inverse lane over `metadata.files`,
-//! and [`crate::pdcheck`] over `metadata.delivered_checks[].paths`. What they
-//! share is everything except the question: which tasks to consider, how
-//! permissively to read their metadata, what "this path still exists" means,
-//! and how to ask git about one that does not without re-spawning a
-//! subprocess per citation.
+//! PTODO's liveness, inverse (ζ) and G-allow lanes and [`crate::pdcheck`] all
+//! read task statuses, which reach them through ONE handle per run: a
+//! [`StatusSource`], fetched once from the task API before any detector runs
+//! and either [`StatusSource::Open`] with the whole census or
+//! [`StatusSource::Unavailable`] with the cause. A lane never opens a status
+//! source of its own. Whether a status-reading detector's run is degraded, and
+//! WHY, is decided by one rule, [`tasks_db_degraded`], from the row's
+//! declaration, the handle and the detector's own [`DbUse`] report. Only its
+//! [`Degradation::SourceUnavailable`] reason means "task statuses unavailable".
 //!
-//! That shared half lives here so a fix to the terminal-status set, the memo
-//! keying, or the never-existed arm is made ONCE. Each lane keeps only its own
-//! quantifier and finding construction.
+//! The inverse lane and PDCHECK also share everything except the question they
+//! ask of a task's metadata: which tasks to consider, what "this path still
+//! exists" means, and how to ask git about one that does not without
+//! re-spawning a subprocess per citation. That shared half lives here too, so
+//! a fix to the terminal-status set, the memo keying, or the never-existed arm
+//! is made ONCE. Each lane keeps only its own quantifier and finding
+//! construction.
+//!
+//! This module imports neither `model` nor `fused_memory_client`: the run
+//! context holds a [`StatusSource`], and the live opener
+//! (`fused_memory_client::open_status_source`) sits one layer up and returns
+//! this lower type.
 
 use crate::{GitCommit, GitOps};
 use std::collections::{HashMap, HashSet};
 
 /// §8.4 terminal statuses: a cite resolving to one of these is "dead" and
 /// orphans its marker. Every other present status (pending / in-progress /
-/// blocked / deferred) is nominally live — but see `metadata_do_not_complete`:
-/// a non-terminal task carrying `do_not_complete == true` is classified as
-/// `parked-on-anchor` (Medium) rather than live (task ι, #4644). η flips
-/// `orphaned` to High; β keeps all other liveness kinds Medium.
+/// blocked / deferred) is nominally live — but a non-terminal task whose
+/// corpus entry carries `do_not_complete` is classified as `parked-on-anchor`
+/// (Medium) rather than live (task ι, #4644). η flips `orphaned` to High; β
+/// keeps all other liveness kinds Medium.
 ///
-/// Both DB lanes apply this same skip: only a task that can still land can
+/// The inverse lane and PDCHECK apply this same skip, through
+/// [`TaskStatuses::is_non_terminal`]: only a task that can still land can
 /// block a dependent.
 pub(crate) fn is_terminal_status(status: &str) -> bool {
     status == "done" || status == "cancelled"
+}
+
+/// One run's census of task statuses: task id → status, as the task API's
+/// `get_statuses` serves it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskStatuses {
+    by_id: HashMap<String, String>,
+}
+
+impl TaskStatuses {
+    /// The status the census records for `id`, or `None` when the census has
+    /// no such task.
+    pub fn status(&self, id: &str) -> Option<&str> {
+        self.by_id.get(id).map(String::as_str)
+    }
+
+    /// `true` when the census holds `id` in a status that can still land. A
+    /// task the census does not know is not non-terminal: the lanes skip it.
+    pub fn is_non_terminal(&self, id: &str) -> bool {
+        self.status(id)
+            .is_some_and(|status| !is_terminal_status(status))
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+}
+
+impl FromIterator<(String, String)> for TaskStatuses {
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        Self {
+            by_id: iter.into_iter().collect(),
+        }
+    }
+}
+
+/// The run's one handle on task statuses, opened before any detector runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusSource {
+    /// The complete census.
+    Open(TaskStatuses),
+    /// No census this run; `cause` says why, for the breadcrumb or refusal.
+    Unavailable { cause: String },
+}
+
+impl StatusSource {
+    /// The census, when the source is open.
+    pub fn statuses(&self) -> Option<&TaskStatuses> {
+        match self {
+            StatusSource::Open(statuses) => Some(statuses),
+            StatusSource::Unavailable { .. } => None,
+        }
+    }
+
+    /// Why there is no census, when there is none.
+    pub fn unavailable_cause(&self) -> Option<&str> {
+        match self {
+            StatusSource::Open(_) => None,
+            StatusSource::Unavailable { cause } => Some(cause),
+        }
+    }
+}
+
+/// A detector's own report of whether its run read task statuses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DbUse {
+    #[default]
+    NotRead,
+    Read,
+}
+
+/// Why a status-reading detector row is not backed by the run's census.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Degradation<'s> {
+    /// The run had no census; `cause` is the source's own.
+    SourceUnavailable { cause: &'s str },
+    /// The census was open, but the detector reports its status lanes did not
+    /// read it, e.g. the dispatcher could not enumerate the tree and recorded
+    /// the detector unexamined.
+    LanesNotRun,
+}
+
+/// The single degradation rule, naming WHY a row is not status-backed: a row
+/// that declares it reads task statuses is [`Degradation::SourceUnavailable`]
+/// when the run had no census, and otherwise [`Degradation::LanesNotRun`] when
+/// the detector reports it did not read the census. A row that reads no
+/// statuses, or read an open census, is `None`.
+pub fn tasks_db_degraded(
+    reads_tasks_db: bool,
+    source: &StatusSource,
+    used: DbUse,
+) -> Option<Degradation<'_>> {
+    if !reads_tasks_db {
+        return None;
+    }
+    if let Some(cause) = source.unavailable_cause() {
+        return Some(Degradation::SourceUnavailable { cause });
+    }
+    (used != DbUse::Read).then_some(Degradation::LanesNotRun)
 }
 
 /// Membership test shared by both lanes: `true` when `path` (trailing-slash-
@@ -57,54 +173,6 @@ pub(crate) fn path_present_in_tracked(path: &str, tracked: &HashSet<String>) -> 
     // `partition_point`-based prefix search to reduce this to O(log n).
     let prefix = format!("{}/", path);
     tracked.iter().any(|f| f.starts_with(&prefix))
-}
-
-/// Every non-terminal `master` task, paired with its parsed metadata.
-///
-/// Metadata is read permissively because it is written by another repo: NULL
-/// or unparseable JSON lands as [`serde_json::Value::Null`], on which every
-/// [`metadata_array`] lookup is empty. Nothing here may fail a task — let
-/// alone panic — over a shape it does not recognise.
-///
-/// Fail-soft on DB errors, propagated as `Err` for the caller to degrade.
-pub(crate) fn non_terminal_master_tasks(
-    conn: &rusqlite::Connection,
-) -> rusqlite::Result<Vec<(i64, serde_json::Value)>> {
-    let mut stmt = conn.prepare("SELECT id, status, metadata FROM tasks WHERE tag = 'master'")?;
-    let rows: Vec<(i64, String, Option<String>)> = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    Ok(rows
-        .into_iter()
-        .filter(|(_, status, _)| !is_terminal_status(status))
-        .map(|(id, _, metadata)| {
-            let parsed = metadata
-                .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
-                .unwrap_or(serde_json::Value::Null);
-            (id, parsed)
-        })
-        .collect())
-}
-
-/// A task-metadata array field. A missing key, a null, and a non-array value
-/// are all the empty slice — see [`non_terminal_master_tasks`] on why every
-/// shape must be inert rather than fatal.
-pub(crate) fn metadata_array<'a>(
-    metadata: &'a serde_json::Value,
-    key: &str,
-) -> &'a [serde_json::Value] {
-    metadata
-        .get(key)
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
 }
 
 /// Per-run memo over what git knows about paths a lane has found absent.
@@ -154,5 +222,53 @@ impl PathHistory {
             // cannot drift from the one that found the path absent.
             .filter(|target| path_present_in_tracked(target, tracked));
         Some((commit, rename_target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> StatusSource {
+        StatusSource::Open(TaskStatuses::default())
+    }
+
+    fn unavailable() -> StatusSource {
+        StatusSource::Unavailable {
+            cause: "c".to_string(),
+        }
+    }
+
+    /// The degradation rule's whole truth table: a row reading no statuses is
+    /// never degraded; a missing census is `SourceUnavailable` carrying the
+    /// source's own cause whatever the detector reports; an open census the
+    /// detector did not read is `LanesNotRun`; an open census it read is clean.
+    #[test]
+    fn the_degradation_rule_names_why_a_row_is_not_status_backed() {
+        for source in [open(), unavailable()] {
+            for used in [DbUse::Read, DbUse::NotRead] {
+                assert_eq!(
+                    tasks_db_degraded(false, &source, used),
+                    None,
+                    "a row reading no statuses: {source:?}, {used:?}"
+                );
+            }
+        }
+
+        let source = unavailable();
+        for used in [DbUse::Read, DbUse::NotRead] {
+            assert_eq!(
+                tasks_db_degraded(true, &source, used),
+                Some(Degradation::SourceUnavailable { cause: "c" }),
+                "a reading row with no census: {used:?}"
+            );
+        }
+
+        let source = open();
+        assert_eq!(tasks_db_degraded(true, &source, DbUse::Read), None);
+        assert_eq!(
+            tasks_db_degraded(true, &source, DbUse::NotRead),
+            Some(Degradation::LanesNotRun)
+        );
     }
 }

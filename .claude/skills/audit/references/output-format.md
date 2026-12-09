@@ -38,7 +38,9 @@ Use UTC (`Z` suffix). `ls data/audit-runs/` produces chronological order because
       "finding_id": "f-<timestamp>-<n>",     // e.g. "f-20260516T073045Z-0" (0-indexed within run)
       "severity": "High",                    // "High" | "Medium" | "Low"
       "pattern": "P5PhantomDone",            // from Finding.pattern (CLI value)
-      "task_id": "3242",                     // from Finding.task_id
+      "kind": "phantom-done",                // from Finding.kind
+      "subject": {"task": "3242"},           // from Finding.subject
+      "subject_key": "3242",                 // from Finding.subject_key
       "summary": "task marked done but …",   // from Finding.summary
       "evidence_refs": [{/* EvidenceRef */}],  // from Finding.evidence (list of EvidenceRef tagged-enum objects; see EvidenceRef enum in crates/reify-audit/src/model.rs)
 
@@ -124,7 +126,9 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
       "finding_id": "f-20260516T073045Z-0",
       "severity": "High",
       "pattern": "P5PhantomDone",
-      "task_id": "3242",
+      "kind": "phantom-done",
+      "subject": {"task": "3242"},
+      "subject_key": "3242",
       "summary": "task marked done but metadata files missing",
       "evidence_refs": [{"RunsDb": {"table": "task_runs", "key": "task_id=3242"}}],
       "action_taken": "escalated",
@@ -134,7 +138,9 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
       "finding_id": "f-20260516T073045Z-1",
       "severity": "Medium",
       "pattern": "P2ConsumerStub",
-      "task_id": "3301",
+      "kind": "consumer-stub",
+      "subject": {"task": "3301"},
+      "subject_key": "3301",
       "summary": "stub AuditReporter introduced but no consumer wired",
       "evidence_refs": [{"File": {"path": "src/audit/reporter.rs"}}],
       "action_taken": "filed",
@@ -144,7 +150,9 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
       "finding_id": "f-20260516T073045Z-2",
       "severity": "Medium",
       "pattern": "P1ProducerOrphan",
-      "task_id": "3288",
+      "kind": "producer-orphan",
+      "subject": {"task": "3288"},
+      "subject_key": "3288",
       "summary": "SchedulePolicy exported but no downstream consumer",
       "evidence_refs": [{"File": {"path": "crates/reify-planner/src/schedule.rs"}}],
       "action_taken": "deduped",
@@ -154,7 +162,9 @@ The `scope` field carries exactly the flags used for the invocation. When flags 
       "finding_id": "f-20260516T073045Z-3",
       "severity": "Low",
       "pattern": "P1ProducerOrphan",
-      "task_id": "3210",
+      "kind": "producer-orphan",
+      "subject": {"task": "3210"},
+      "subject_key": "3210",
       "summary": "Cargo.lock-only change, no symbol orphan",
       "evidence_refs": [{"File": {"path": "Cargo.lock"}}],
       "action_taken": "logged"
@@ -207,23 +217,23 @@ Emitted to the user when `--format markdown` is given. Not written to disk (the 
 
 ## High
 
-| task_id | pattern | summary | action_taken |
-|---------|---------|---------|--------------|
-| 3242 | P5PhantomDone | task marked done but metadata files missing | escalated |
+| subject | pattern | kind | summary | action_taken |
+|---------|---------|------|---------|--------------|
+| 3242 | P5PhantomDone | phantom-done | task marked done but metadata files missing | escalated |
 
 ## Medium
 
-| task_id | pattern | summary | action_taken |
-|---------|---------|---------|--------------|
-| 3301 | P2ConsumerStub | stub AuditReporter introduced but no consumer wired | filed (→ task 3902) |
-| 3288 | P1ProducerOrphan | SchedulePolicy exported but no downstream consumer | deduped (prior: f-20260510T120000Z-1) |
+| subject | pattern | kind | summary | action_taken |
+|---------|---------|------|---------|--------------|
+| 3301 | P2ConsumerStub | consumer-stub | stub AuditReporter introduced but no consumer wired | filed (→ task 3902) |
+| 3288 | P1ProducerOrphan | producer-orphan | SchedulePolicy exported but no downstream consumer | deduped (prior: f-20260510T120000Z-1) |
 ```
 
 **Rules:**
 - Open with `# /audit run <timestamp>` (use the filesystem-safe form with dashes, matching the artifact filename).
 - Summary line: `N findings (X high, Y medium, Z low)`. Count findings from all three severities; omit zero-count severities from the summary if desired (e.g. "1 high, 2 medium" rather than "1 high, 2 medium, 0 low").
 - One `## <Severity>` section per severity with findings; **omit empty sections entirely**.
-- Within each section, a markdown table with columns: `task_id | pattern | summary | action_taken`.
+- Within each section, a markdown table with columns: `subject | pattern | kind | summary | action_taken`. The `subject` cell is the finding's `subject_key`, or `run` for a run-level finding (whose `subject_key` is empty).
 - In `action_taken`, expand with context where useful: `filed (→ task <id>)` for filed findings, `deduped (prior: <finding_id>)` for deduped findings.
 
 ### Slice-2 (deferred)

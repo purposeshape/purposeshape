@@ -248,7 +248,8 @@ pub fn assert_valid_volume_mesh(vm: &reify_ir::VolumeMesh) {
 /// `GeometryQuery::Centroid` and parse the kernel's `{"x":..,"y":..,"z":..}`
 /// JSON payload into `[f64; 3]`. Mirrors the realization edge's own
 /// `build_face_anchors` (`reify-eval/src/compute_targets/bc_resolve.rs:97-127`,
-/// referenced from `reify-ir/src/geometry.rs:4389-4393`), simplified for test
+/// referenced from the `GeometryKernel::mesh_surface_to_volume_attributed`
+/// doc in `reify-ir/src/geometry/kernel.rs`), simplified for test
 /// use: panics instead of collecting diagnostics (there is no honest-
 /// degradation contract to exercise here — a query failure means the fixture
 /// itself is broken).

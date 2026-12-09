@@ -784,7 +784,13 @@ fn sweep_solid_path_returns_error() {
         path: box_h.id,
     });
     // `make_pipe` downcasts only the path to a wire, so this names the path.
-    assert_operation_fails_with(result, "TopoDS::Wire");
+    match result {
+        Err(GeometryError::KernelFailure { op, detail }) => {
+            assert_eq!(op, "make_pipe");
+            assert!(detail.contains("TopoDS::Wire"), "got: {detail}");
+        }
+        other => panic!("expected make_pipe's KernelFailure naming TopoDS::Wire, got {other:?}"),
+    }
 }
 
 #[test]

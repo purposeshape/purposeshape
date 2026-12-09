@@ -461,16 +461,16 @@ fn apply_transform_to_handle_non_unit_quaternion_returns_err() {
             "non-unit quaternion (|q|² = 4.0) should have been rejected by build_trsf, \
              but apply_transform_to_handle returned Ok"
         ),
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::KernelFailure { detail, .. }) => {
             assert!(
-                msg.contains("quaternion"),
-                "expected error message to mention 'quaternion' so the user can \
-                 diagnose the cause; got: {msg}"
+                detail.contains("quaternion"),
+                "expected the detail to mention 'quaternion' so the user can \
+                 diagnose the cause; got: {detail}"
             );
         }
         Err(other) => panic!(
-            "expected GeometryError::OperationFailed with a 'quaternion' message; \
-             got: {other:?}"
+            "expected build_trsf's GeometryError::KernelFailure with a 'quaternion' \
+             detail; got: {other:?}"
         ),
     }
 }

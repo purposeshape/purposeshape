@@ -66,7 +66,7 @@ tasks:
     injection'
   capabilities:
   - name: pragma-grammar
-    binding: grammar-fixture — docs/prds/v0_6/fixtures/thread_repr_pragma.ri parses,
+    binding: grammar-fixture — tests/prd-gate/fixtures/thread_repr_pragma.ri parses,
       0 ERROR nodes (2026-07-24)
     verdict: PASS
     delivered_check:
@@ -100,7 +100,7 @@ tasks:
     + five hole/bore structures + DFM constraints'
   capabilities:
   - name: stdlib-structure-ctor-derived-lets
-    binding: 'signal premise (probe) — fixtures/thread_spec_ctor_derived_lets.ri:
+    binding: 'signal premise (probe) — tests/prd-gate/fixtures/thread_spec_ctor_derived_lets.ri:
       reify eval prints Test.td = 0.0042 m; let-path, named args, no re-declaration'
     verdict: PASS
     delivered_check:
@@ -110,7 +110,7 @@ tasks:
       - crates/reify-compiler/stdlib
       expect: present
   - name: match-enum-in-let
-    binding: signal premise (probe) — fixtures/fit_match_enum_let.ri evals (Fit.Medium
+    binding: signal premise (probe) — tests/prd-gate/fixtures/fit_match_enum_let.ri evals (Fit.Medium
       → 0.5mm); if-then-else twin fixture; ports_mechanical.ri:58-62 comment stale
     verdict: PASS
     delivered_check:
@@ -148,7 +148,7 @@ tasks:
         asserted by γ's tests
   - name: stdlib-enum-ctor-binding
     binding: signal premise (probe) — stdlib enums bind via ctor (thread_spec fixture);
-      user-module wart (fixtures/fit_enum_user_module_wart.ri) NOT on γ's path; fix
+      user-module wart (tests/prd-gate/fixtures/fit_enum_user_module_wart.ri) NOT on γ's path; fix
       = uniform-member-access 5429, no edge
     verdict: PASS
     delivered_check:
@@ -209,7 +209,7 @@ tasks:
   - name: instance-cutter-consumption
     binding: capability→producer (task-5426, upstream dep) — uniform-member-access
       γ delivers difference(body, h.cutter) on let-instances; today's rejection captured
-      in fixtures/hole_cutter_member_gap.ri
+      in tests/prd-gate/fixtures/hole_cutter_member_gap.ri
     verdict: PASS
     delivered_check:
       kind: grep

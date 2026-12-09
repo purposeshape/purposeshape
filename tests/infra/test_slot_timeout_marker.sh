@@ -1324,12 +1324,8 @@ echo "=== F: the deadline-capable roster is DERIVED (direct call sites + invocat
 #   through that hop. MEASURED over the tree today this hides NO member: the
 #   anchored-verb exec sites for scripts/verify.sh outside this file are
 #   test_occt_flock_gate.sh and test_verify_semaphore_e2e.sh -- both ALREADY
-#   roster members by their own direct call sites -- and
-#   test_verify_nextest_probe.sh, which is not a member and does not need to
-#   be: its exec (:207) is reached only through `run_verify`, and every one of
-#   that helper's call sites (:261, :280, :305, :327, :346) passes
-#   --print-plan via "$@", so verify.sh prints a plan and never runs the
-#   pipeline. Two further mentions are not invocations at all --
+#   roster members by their own direct call sites. Two further mentions are
+#   not invocations at all --
 #   test_verify_pipeline_guard.sh:91 feeds the STRING `scripts/verify.sh` to
 #   verify-pipeline-guard.sh as printf DATA, and test_hooks_call_verify.sh:35
 #   and :48 inspect the hook files with `bash -c "grep ... verify.sh ..."`.
@@ -1427,7 +1423,6 @@ D_ROSTER=(
     test_verify_env_ambient_isolation.sh
     test_verify_events.sh
     test_verify_executor_contract.sh
-    test_verify_executor_parity.sh
     test_verify_policy.sh
     test_verify_semaphore_e2e.sh
 )
@@ -1608,17 +1603,6 @@ D_ROSTER=(
 #   (capture_output=True). CLEAN on the DESCRIPTION channel: the contended
 #   case's failure message carries the exit code only, never that run's
 #   captured stderr. Kept static-only: its value is the protocol, not
-#   contention.
-#   test_verify_executor_parity.sh (task 9101) -- bucket pool; direct route
-#   through its `.py` sibling, whose TestRegionParity runs bash verify.sh and
-#   verify.py with REIFY_TEST_SEMAPHORE_WAIT=0 against a private lock a
-#   contender holds, forcing a REAL deadline (exit 75) on every green run.
-#   Both sides run through scope_record_harness.run_command, so that funnel
-#   is the site. Measured CLEAN on the SITE channel: G scores 2 sites / 0
-#   unredirected in scope_record_harness.py -- run_command and the staged-
-#   index reader, both capture_output=True. CLEAN on the DESCRIPTION
-#   channel: a parity failure names the first differing line, which on a
-#   green run is never printed. Kept static-only: its value is parity, not
 #   contention.
 #   test_verify_policy.sh (task 9101) -- bucket pool; direct route through
 #   its `.py` sibling, whose TestSemaphoreExemption runs lib_test_semaphore.sh
@@ -1854,11 +1838,10 @@ F_EDGE_VAR_SUF='\}?([^A-Za-z0-9_]|$)'
 # anchored verb grammar above; every function such a lib defines is then
 # treated as a forwarding call, so passing a node-bound variable to one is an
 # edge. Same-variable is load-bearing and was measured: the looser reading
-# ("binds SOME positional and execs SOME variable") admits SIX libs, among
-# them test_affected_crates_lib.sh, which defines a function named `cargo`,
-# and test_nextest_absent_lib.sh, which defines `cleanup`.
+# ("binds SOME positional and execs SOME variable") admits EIGHT libs, among
+# them test_affected_crates_lib.sh, which defines a function named `cargo`.
 # MEASURED over tests/infra today, EXACTLY ONE lib qualifies --
-# run_all_ambient_isolation_lib.sh. nextest_absent_lib.sh, plan_capture_lib.sh,
+# run_all_ambient_isolation_lib.sh. plan_capture_lib.sh,
 # occt_flock_gate_lib.sh, load_tolerance_lib.sh, copy_list_preflight_lib.sh,
 # lock_charter_harness_lib.sh and test_helpers.sh all fail the exec half.
 # That tightness is the whole point: it is what keeps `assert` and every
@@ -3233,10 +3216,6 @@ G_MEMBERS=(
     # --hold` runs through Watched's Popen and one subprocess.run, which are
     # therefore the sites -- see G_SCAN below.
     test_verify_executor_contract.sh
-    # DIRECT route via its `.py` sibling (task 9101): its contended verify runs
-    # go through scope_record_harness.run_command, a subprocess.run, which is
-    # therefore the site -- see G_SCAN below.
-    test_verify_executor_parity.sh
     # DIRECT route via its `.py` sibling (task 9101): lib_test_semaphore.sh
     # runs through the module's single _run funnel, a subprocess.run, which is
     # therefore the site -- see G_SCAN below.
@@ -3267,7 +3246,6 @@ G_SITE=(
     'subprocess\.run\('
     '"\$(SEM|OCCT|LIB)"'
     'subprocess\.Popen\('
-    'subprocess\.(run|Popen)\('
     'subprocess\.(run|Popen)\('
     'subprocess\.(run|Popen)\('
     'subprocess\.(run|Popen)\('
@@ -3330,7 +3308,6 @@ G_SCAN=(
     test_verify_env_ambient_isolation.py
     test_verify_events.py
     test_verify_executor_contract.py
-    scope_record_harness.py
     test_verify_policy.py
     ''
 )

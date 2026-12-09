@@ -722,8 +722,8 @@ fn execute_fillet_radius_too_large_returns_error() {
         radius: Value::Real(100.0),
     });
     match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { .. }) => {}
+        Err(other) => panic!("expected OCCT's KernelFailure, got {:?}", other),
         Ok(_) => panic!("expected error for too-large fillet radius"),
     }
 }

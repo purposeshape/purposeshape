@@ -57,8 +57,8 @@ fi
 
 # ---- 1. preflight -------------------------------------------------------------
 step "preflight"
-# Absent native deps compile a kernel-less binary silently (that script's
-# header, THE SILENT-VACUITY RULE), which must never become a release asset.
+# Absent native deps fail the build (that script's header, THE FAIL-CLOSED
+# RULE); the preflight names the missing dep before any compile.
 bash scripts/check-manifold-deps.sh || fail "native deps preflight failed (scripts/check-manifold-deps.sh)"
 cargo tauri --version >/dev/null 2>&1 || fail "cargo tauri (tauri-cli) is not on PATH"
 bash scripts/docker-create-probe.sh || fail "docker preflight failed (scripts/docker-create-probe.sh above); scripts/bundle_closure.py probes a reference container"

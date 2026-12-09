@@ -17,13 +17,13 @@
 # Every row must be well-formed and name a `pool` member of
 # run-all-classification.manifest; test_run_all_spawn_order.sh checks both.
 test_verify_scope.sh 524
-test_verify_plan_parity.sh 392
 test_verify_narrowing_selection.sh 328
 test_verify_scope_record.sh 290
-test_verify_plan_parity_region.sh 278
 test_verify_print_gates.sh 271
 test_warm_lane_audit.sh 265
 test_tree_sitter_parse_isolation.sh 255
+# Not in that window (task 9112 added it after): one local run's wall at load ~90, until re-measured.
+test_verify_plan_cases.sh 254
 test_warm_lane_gc.sh 244
 test_run_all_ambient_isolation.sh 217
 test_seed_warm_lane.sh 212
@@ -33,10 +33,6 @@ test_with_jcodemunch_serve.sh 170
 test_proc_reaper.sh 164
 test_verify_executor_contract.sh 152
 test_compute_trampoline_registration_wired.sh 140
-test_verify_plan_parity_test.sh 133
-test_verify_plan_parity_lint.sh 128
-test_verify_plan_parity_typecheck.sh 128
-test_verify_plan_parity_all.sh 122
 test_task_branch_contamination_sweep.sh 121
 test_trampoline_decode_ratchet.sh 120
 test_verify_policy.sh 120
@@ -49,13 +45,11 @@ test_refresh_warm_base.sh 85
 test_no_prebuilt_reify_bin_spawn.sh 83
 test_git_rerere_guard.sh 82
 test_run_all_member_lifetime.sh 82
-test_verify_executor_parity.sh 81
 test_run_gui_scripts.sh 80
 test_agent_cargo_shim.sh 79
 test_verify_pipeline_guard.sh 79
 test_lib_task_citation.sh 71
 test_harness_kloc_cap.sh 65
-test_verify_plan_parity_retry.sh 65
 test_verify_background_sweep_ledger.sh 61
 test_cited_test_paths_resolve.sh 60
 test_tree_sitter_abi_pin.sh 60

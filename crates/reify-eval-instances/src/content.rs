@@ -63,6 +63,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         parameter,
         unit,
         unknown,
+        constructor_autos,
         objective,
         arguments,
         collection,
@@ -79,6 +80,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     parameter.hash(state);
     hash_unit(*unit, state);
     unknown.hash(state);
+    constructor_autos.hash(state);
     hash_objective(*objective, state);
     hash_arguments(arguments, state);
     hash_collection(collection.as_ref(), state);
@@ -125,6 +127,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         guard,
         unit,
         unknown,
+        constructor_autos,
     } = argument;
     parameter.hash(state);
     match written {
@@ -134,6 +137,7 @@ fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     hash_guard(*guard, state);
     hash_unit(*unit, state);
     unknown.hash(state);
+    constructor_autos.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {
