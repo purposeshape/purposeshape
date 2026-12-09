@@ -89,6 +89,7 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use super::{DIRECTION_DISPATCH_NAMES, eval_direction};
     use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity};
     use reify_ir::{UnitVec3, Value};
 
@@ -267,5 +268,23 @@ mod tests {
     fn valid_calls_and_other_names_are_not_diagnosed() {
         assert!(crate::direction_diagnose("dir", &ints([0, 1, 0])).is_none());
         assert!(crate::direction_diagnose("normalize", &[real_vec3([0.0, 0.0, 0.0])]).is_none());
+    }
+
+    #[test]
+    fn eval_direction_evaluates_exactly_its_dispatch_list() {
+        for &name in DIRECTION_DISPATCH_NAMES {
+            assert!(
+                eval_direction(name, &[]).is_some(),
+                "DIRECTION_DISPATCH_NAMES carries {name:?} but eval_direction \
+                 does not claim it"
+            );
+        }
+        for name in ["frame3", "orient_identity", "not_a_builtin"] {
+            assert!(
+                eval_direction(name, &[]).is_none(),
+                "eval_direction must decline {name:?}: it is not on \
+                 DIRECTION_DISPATCH_NAMES"
+            );
+        }
     }
 }

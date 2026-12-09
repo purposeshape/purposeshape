@@ -2542,7 +2542,7 @@ fn diagnose_bbox_corners(min: &Value, max: &Value) -> Option<reify_core::Diagnos
 mod tests {
     use std::sync::Arc;
 
-    use super::construct_point_or_vector;
+    use super::{GEOMETRY_DISPATCH_NAMES, construct_point_or_vector, eval_geometry};
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
@@ -9803,6 +9803,24 @@ mod tests {
                 "{label}: the arity-3 offset is the γ relation, not this gate's \
                  to reject; got {:?}",
                 super::diagnose("offset", &args)
+            );
+        }
+    }
+
+    #[test]
+    fn eval_geometry_evaluates_exactly_its_dispatch_list() {
+        for &name in GEOMETRY_DISPATCH_NAMES {
+            assert!(
+                eval_geometry(name, &[]).is_some(),
+                "GEOMETRY_DISPATCH_NAMES carries {name:?} but eval_geometry \
+                 has no arm for it"
+            );
+        }
+        for name in ["orient_identity", "orient_log", "dir", "not_a_builtin"] {
+            assert!(
+                eval_geometry(name, &[]).is_none(),
+                "eval_geometry must decline {name:?}: it is not on \
+                 GEOMETRY_DISPATCH_NAMES"
             );
         }
     }
