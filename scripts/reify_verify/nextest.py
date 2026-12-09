@@ -2,9 +2,8 @@
 
 emit_pass builds every test pass, the gui-feature pass included: what varies
 per pass is its PassSpec, and what the role sets for all of them is the
-TestRunner. Without nextest the pass falls back to cargo test. A spec's
-PassKind says which pass it is: its ledger phase, and whether it records
-failing ids for --confirm-failed.
+TestRunner. A spec's PassKind says which pass it is: its ledger phase, and
+whether it records failing ids for --confirm-failed.
 
 generate_config is the package's only call of gen-nextest-config.sh.
 nextest_config_path calls it in execute mode: the test region asks once per
@@ -24,7 +23,6 @@ from reify_verify.diagnostics import ERROR
 from reify_verify.gatepaths import CrateGuard
 from reify_verify.plan import (
     CONFIRM_RECORDER,
-    CargoTestRun,
     ConfirmRecorded,
     NextestFlags,
     NextestRun,
@@ -223,14 +221,11 @@ class ConfirmRecording:
 class TestRunner:
     """What the role sets for every pass alike.
 
-    nextest says whether cargo-nextest or the cargo-test fallback runs the
-    passes; config is the file every nextest pass names, None when no pass
-    will name one.
+    config is the file every nextest pass names, None when no pass will name one.
     """
 
     prio: str
     test_threads: int | None
-    nextest: bool
     config: NextestConfig | None
     heavy_filter: str
     no_fail_fast: bool
@@ -238,69 +233,55 @@ class TestRunner:
 
     def __post_init__(self):
         refuse_fail_fast_recording("TestRunner", self.confirm is not None, not self.no_fail_fast)
-        if not self.nextest and self.config is not None:
-            raise ValueError(
-                f"TestRunner: the cargo-test fallback names no nextest config (config={self.config!r})"
-            )
-        if not self.nextest and self.confirm is not None:
-            raise ValueError(
-                f"TestRunner: the cargo-test fallback records no confirm manifest (confirm={self.confirm!r})"
-            )
 
 
 def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     """The one test pass `spec` describes, run as `runner` runs every pass.
 
-    A nextest pass names the runner's config, so a nextest runner holding none
-    is refused. A recording runner wraps a nextest pass of a recording kind in
-    the confirm recorder; the cargo-test fallback records nothing. The pass
-    runs without the semaphore slot's descriptor, and a runner that does not
-    fail fast defers its failure, so the passes after it still run.
+    A pass names the runner's config, so a runner holding none is refused. A
+    recording runner wraps a pass of a recording kind in the confirm recorder.
+    The pass runs without the semaphore slot's descriptor, and a runner that
+    does not fail fast defers its failure, so the passes after it still run.
     """
-    release = bool(PROFILE_TABLE[spec.profile].cargo_release_flag)
-    gate_path = None
-    if not runner.nextest:
-        run = CargoTestRun(
-            spec.selector, release, spec.features, spec.wall, runner.prio, runner.test_threads or 1
-        )
-    elif runner.config is None:
+    if runner.config is None:
         raise ValueError(
             "emit_pass: a nextest runner names its --config-file, and this one holds none "
             f"(spec kind={spec.kind.value}, profile={spec.profile.value})"
         )
-    else:
-        flags = NextestFlags(
-            spec.heavy,
-            runner.heavy_filter,
-            spec.run_ignored,
-            runner.no_fail_fast,
-            runner.test_threads,
-            spec.retry_ids,
-        )
-        run = NextestRun(
-            spec.selector, release, spec.features, spec.wall, runner.prio, flags, runner.config.path
-        )
-        if runner.confirm is not None and spec.kind.records:
-            paths = runner.confirm.paths(spec.profile)
-            run = ConfirmRecorded(run, runner.confirm.junit, paths.manifest, paths.sidecar, spec.profile)
-            gate_path = CONFIRM_RECORDER
+    release = bool(PROFILE_TABLE[spec.profile].cargo_release_flag)
+    gate_path = None
+    flags = NextestFlags(
+        spec.heavy,
+        runner.heavy_filter,
+        spec.run_ignored,
+        runner.no_fail_fast,
+        runner.test_threads,
+        spec.retry_ids,
+    )
+    run = NextestRun(
+        spec.selector, release, spec.features, spec.wall, runner.prio, flags, runner.config.path
+    )
+    if runner.confirm is not None and spec.kind.records:
+        paths = runner.confirm.paths(spec.profile)
+        run = ConfirmRecorded(run, runner.confirm.junit, paths.manifest, paths.sidecar, spec.profile)
+        gate_path = CONFIRM_RECORDER
     guard_file = None
     if spec.guard is not None:
         owner = f"emit_pass(kind={spec.kind.value}, profile={spec.profile.value})"
         _refuse_guard_on_claimed_gate_path(owner, gate_path, spec.guard)
         run = spec.guard.around(run)
         gate_path, guard_file = spec.guard.setup.path, spec.guard.manifest
-    phase = _phase(spec, nextest=runner.nextest)
+    phase = _phase(spec)
     return Step(
         StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file,
         defers_failure=runner.no_fail_fast,
     )
 
 
-def _phase(spec: PassSpec, nextest: bool) -> Phase:
-    """The ledger phase: the gui-feature pass, else the profile's pass; run by nextest or cargo test."""
+def _phase(spec: PassSpec) -> Phase:
+    """The ledger phase: the gui-feature pass, else the profile's pass."""
     if spec.kind is PassKind.GUI_FEATURE:
-        return Phase.GUI_FEATURE_NEXTEST if nextest else Phase.GUI_FEATURE_CARGO_TEST
+        return Phase.GUI_FEATURE_NEXTEST
     if spec.profile is Profile.RELEASE:
-        return Phase.RELEASE_NEXTEST if nextest else Phase.RELEASE_CARGO_TEST
-    return Phase.DEBUG_NEXTEST if nextest else Phase.DEBUG_CARGO_TEST
+        return Phase.RELEASE_NEXTEST
+    return Phase.DEBUG_NEXTEST

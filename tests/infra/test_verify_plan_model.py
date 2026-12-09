@@ -80,7 +80,6 @@ from reify_verify.plan import (  # noqa: E402
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
-    CargoTestRun,
     Chain,
     ConfirmRecorded,
     Guarded,
@@ -586,7 +585,7 @@ class TestPlanInputsTestRegion(unittest.TestCase):
 
     def region(self) -> testregion.TestRegion:
         runner = nextest.TestRunner(
-            prio="", test_threads=None, nextest=False, config=None, heavy_filter="H",
+            prio="", test_threads=None, config=None, heavy_filter="H",
             no_fail_fast=False, confirm=None,
         )
         return testregion.TestRegion(
@@ -673,7 +672,7 @@ def nextest_run(**overrides) -> NextestRun:
 
 def recording_runner(**overrides) -> TestRunner:
     fields = dict(
-        prio="", test_threads=None, nextest=True, config=OVERRIDE_CONFIG, heavy_filter="H",
+        prio="", test_threads=None, config=OVERRIDE_CONFIG, heavy_filter="H",
         no_fail_fast=True, confirm=RECORDING,
     )
     fields.update(overrides)
@@ -694,7 +693,6 @@ def region_inputs(role: Role, raw_env=None, **overrides) -> testregion.RegionInp
         prio="",
         test_threads=None,
         heavy_filter="H",
-        nextest=True,
         executing=False,
         raw_env=env,
         planning_env=env,
@@ -709,11 +707,10 @@ class TestSlotFdClosed(unittest.TestCase):
 
     def test_a_bare_or_guarded_test_pass_is_held(self):
         nextest_pass = nextest_run()
-        cargo_test_pass = CargoTestRun(Workspace(), False, (), "60m", "", 1)
         recorded_pass = ConfirmRecorded(nextest_pass, "j.xml", "m.txt", "s.json", Profile.DEBUG)
-        bare = (nextest_pass, cargo_test_pass, recorded_pass)
+        bare = (nextest_pass, recorded_pass)
         # the bodies emit_pass puts behind a crate guard: a recording pass carries none
-        guarded = (nextest_pass, cargo_test_pass)
+        guarded = (nextest_pass,)
         shapes = [(record, False) for record in bare] + [(record, True) for record in guarded]
         for record, is_guarded in shapes:
             with self.subTest(record=type(record).__name__, guarded=is_guarded):
@@ -796,7 +793,6 @@ class TestPassInvariants(unittest.TestCase):
         gui = PassSpec(PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m")
         cases = (
             (gui, runner, Phase.GUI_FEATURE_NEXTEST),
-            (gui, dataclasses.replace(runner, nextest=False, config=None), Phase.GUI_FEATURE_CARGO_TEST),
             (PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m", features=("x",)), runner, Phase.DEBUG_NEXTEST),
             (PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), runner, Phase.RELEASE_NEXTEST),
         )
@@ -825,7 +821,7 @@ class TestDeferredFailure(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def plan(self, steps) -> Plan:
-        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, True, Role.OFFLINE)
+        header = PlanHeader(Action.TEST, ProfileSelection.BOTH, Scope.ALL, False, Role.OFFLINE)
         return Plan(
             retry_marker=None, header=header, selective_infra_note=False, scope=self.inputs.decision,
             narrowing=self.inputs.narrowing, heavy_partition=None, steps=steps,
@@ -869,8 +865,7 @@ class TestDeferredFailure(unittest.TestCase):
 
 
 class TestRunnerArm(unittest.TestCase):
-    """The runner states whether nextest or the cargo-test fallback runs its passes; config None
-    only means no pass names a config."""
+    """Every pass the runner emits names its config; config None only means no pass names a config."""
 
     def test_a_nextest_runner_without_a_config_refuses_to_emit_a_pass(self):
         runner = recording_runner(config=None, confirm=None, no_fail_fast=False)
@@ -882,44 +877,19 @@ class TestRunnerArm(unittest.TestCase):
         self.assertIn("kind=profile", message)
         self.assertIn("profile=release", message)
 
-    def test_the_cargo_test_fallback_names_no_config(self):
-        with self.assertRaises(ValueError) as raised:
-            recording_runner(nextest=False, confirm=None, no_fail_fast=False)
-        message = str(raised.exception)
-        self.assertIn("TestRunner", message)
-        self.assertIn("config", message)
-
-    def test_the_cargo_test_fallback_records_nothing(self):
-        with self.assertRaises(ValueError) as raised:
-            recording_runner(nextest=False, config=None)
-        message = str(raised.exception)
-        self.assertIn("TestRunner", message)
-        self.assertIn("confirm", message)
-
-    def test_the_fallback_runs_cargo_test(self):
-        runner = recording_runner(nextest=False, config=None, confirm=None, no_fail_fast=False)
-        step = nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
-        self.assertIsInstance(step.command, SlotFdClosed)
-        self.assertIsInstance(step.command.body, CargoTestRun)
-        self.assertEqual(step.phase, Phase.DEBUG_CARGO_TEST)
-
     def test_a_region_with_no_pass_naming_a_config_keeps_its_arm(self):
-        for has_nextest in (True, False):
-            with self.subTest(nextest=has_nextest):
-                region = testregion.resolve(
-                    region_inputs(
-                        Role.MERGE, profiles=(Profile.RELEASE,), release_delta_skips=True,
-                        reaches_gui=False, nextest=has_nextest,
-                    )
-                )
-                self.assertIsInstance(region, testregion.TestRegion)
-                self.assertFalse(
-                    any(isinstance(spec, PassSpec) for spec in region.passes),
-                    "premise: the release-delta decision skipped the only pass",
-                )
-                self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
-                self.assertIsNone(region.runner.config)
-                self.assertIs(region.runner.nextest, has_nextest)
+        region = testregion.resolve(
+            region_inputs(
+                Role.MERGE, profiles=(Profile.RELEASE,), release_delta_skips=True, reaches_gui=False,
+            )
+        )
+        self.assertIsInstance(region, testregion.TestRegion)
+        self.assertFalse(
+            any(isinstance(spec, PassSpec) for spec in region.passes),
+            "premise: the release-delta decision skipped the only pass",
+        )
+        self.assertIsNone(region.gui_feature, "premise: no gui-feature pass")
+        self.assertIsNone(region.runner.config)
 
 
 class TestRolePolicyInvariants(unittest.TestCase):
@@ -1086,13 +1056,8 @@ class TestQuotedPathKnobs(unittest.TestCase):
 
     def test_only_the_paths_a_pass_records_to_are_read(self):
         env = base_env(REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE='target/m"x')
-        for label, overrides in (
-            ("debug only", {"profiles": (Profile.DEBUG,)}),
-            ("cargo test records nothing", {"nextest": False}),
-        ):
-            with self.subTest(label):
-                outcome = testregion.resolve(region_inputs(Role.OFFLINE, env, **overrides))
-                self.assertIsInstance(outcome, testregion.TestRegion)
+        outcome = testregion.resolve(region_inputs(Role.OFFLINE, env, profiles=(Profile.DEBUG,)))
+        self.assertIsInstance(outcome, testregion.TestRegion)
 
 
 class TestRetrySubsetLines(unittest.TestCase):

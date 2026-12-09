@@ -51,7 +51,6 @@ from reify_verify.bashcall import BashCall, BashExport, PlannerInput
 from reify_verify.diagnostics import ERROR, WARNING, error_prefix
 from reify_verify.environment import (
     NextestAbsent,
-    NextestAvailable,
     NextestBroken,
     ProbeSleepFailed,
     StepEnvironment,
@@ -212,10 +211,10 @@ def plan_invocation(
     if isinstance(decided, Refused):
         return Refused((*started.diagnostics, *decided.lines), decided.exit_code)
     diagnostics = (*started.diagnostics, *decided.diagnostics)
-    nextest = _probe(decided.step_env.planning, repo_root)
-    if isinstance(nextest, Refused):
-        return Refused((*diagnostics, *nextest.lines), nextest.exit_code)
-    composed = _compose(invocation, action, started, decided, nextest, env, repo_root)
+    unrunnable = _probe(decided.step_env.planning, repo_root)
+    if unrunnable is not None:
+        return Refused((*diagnostics, *unrunnable.lines), unrunnable.exit_code)
+    composed = _compose(invocation, action, started, decided, env, repo_root)
     if isinstance(composed, Refused):
         return Refused((*diagnostics, *composed.lines), composed.exit_code)
     return replace(composed, diagnostics=(*diagnostics, *composed.diagnostics))
@@ -301,7 +300,7 @@ def _decide(
     )
 
 
-def _probe(planning: Mapping[str, str], repo_root: Path) -> bool | Refused:
+def _probe(planning: Mapping[str, str], repo_root: Path) -> Refused | None:
     """cargo-nextest must run: an absent or broken one refuses."""
     match environment.nextest_probe(planning, repo_root):
         case NextestAbsent() as absent:
@@ -310,8 +309,7 @@ def _probe(planning: Mapping[str, str], repo_root: Path) -> bool | Refused:
             return Refused((broken.error,), 1)
         case ProbeSleepFailed(result=result) as failed:
             return Refused(result.stderr_lines, failed.exit_code)
-        case probe:
-            return isinstance(probe, NextestAvailable)
+    return None
 
 
 def _compose(
@@ -319,7 +317,6 @@ def _compose(
     action: Action,
     started: Started,
     decided: Decided,
-    nextest: bool,
     env: Mapping[str, str],
     repo_root: Path,
 ) -> Planned | Refused:
@@ -338,7 +335,6 @@ def _compose(
         profile_selection=invocation.profile_arg or role_policy.default_profile,
         scope=decided.decision.mode,
         include_infra=invocation.include_infra,
-        nextest=nextest,
         role=invocation.role,
     )
     region = None
@@ -441,7 +437,6 @@ def _region_inputs(
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
-        nextest=header.nextest,
         executing=invocation.plan_format is None,
         raw_env=env,
         planning_env=decided.step_env.planning,

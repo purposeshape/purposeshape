@@ -26,7 +26,6 @@ from reify_verify.plan import (
     Cargo,
     CargoEnvMissing,
     CargoEnvSourced,
-    CargoTestRun,
     Chain,
     Command,
     ConfirmRecorded,
@@ -115,7 +114,6 @@ def _header_data(header: PlanHeader) -> dict:
         "profiles": [profile.value for profile in header.profiles],
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
-        "nextest": int(header.nextest),
         "role": header.role.value,
     }
 
@@ -198,12 +196,6 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NextestRun():
             return _nextest_run(command)
-        case CargoTestRun():
-            return (
-                f"{KILL_AFTER} {command.wall} {command.prio}cargo test "
-                f"{_test_target(command.selector, command.release, command.features)}"
-                f" -- --test-threads={command.test_threads}"
-            )
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -368,8 +360,7 @@ def _header(plan: Plan) -> tuple[str, ...]:
     lines = [
         f"# verify.sh plan — action={header.action.value} "
         f"profile={header.profile_selection.value} scope={header.scope.value} "
-        f"include_infra={int(header.include_infra)} nextest={int(header.nextest)} "
-        f"role={header.role.value}",
+        f"include_infra={int(header.include_infra)} role={header.role.value}",
     ]
     if plan.selective_infra_note:
         lines.append(

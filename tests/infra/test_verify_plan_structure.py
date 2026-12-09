@@ -65,7 +65,7 @@ from verify_package_query import query_env, role_policy_records  # noqa: E402
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 STEP_KINDS = ("cargo", "tool", "builtin", "main_shell", "sentinel")
 UNSCRUBBED_KINDS = ("cargo", "builtin", "sentinel")
-CARGO_COMMANDS = frozenset({"Cargo", "NextestRun", "CargoTestRun"})
+CARGO_COMMANDS = frozenset({"Cargo", "NextestRun"})
 PRINT_JSON = "--print-plan=json"
 WIDE = ("--scope", "all", "--profile", "both")
 CORPUS_ACTIONS = (("all", "--include-infra"), ("test",), ("lint",), ("typecheck",))
@@ -518,7 +518,7 @@ class TestPsiGateKnobParity(unittest.TestCase):
 
 
 RELEASE_SKIP_PHASE = "release_skip_marker"
-RELEASE_PASS_PHASES = frozenset({"release_nextest", "release_cargo_test"})
+RELEASE_PASS_PHASES = frozenset({"release_nextest"})
 MERGE_DELTA_SKIP = {"DF_VERIFY_ROLE": "merge", "REIFY_RELEASE_DELTA_SKIP": "1"}
 DOCS_ONLY_CHANGE = "docs/verify-plan-structure-release-delta.md"
 WORKSPACE_GLOBAL_CHANGE = "Cargo.lock"
