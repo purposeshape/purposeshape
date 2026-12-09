@@ -389,12 +389,15 @@ fn needed(missing: Vec<(ValueCellId, Ref)>) -> Vec<Needed> {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{DimensionVector, PathElement, PathName};
+    use reify_core::{
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DimensionVector, PathElement, PathName,
+    };
     use reify_eval_core::Ref;
     use reify_eval_source::{InstanceQuery, Unit};
-    use reify_ir::Value;
+    use reify_ir::{CompiledExprKind, Value};
 
     use super::{Next, Rounds};
+    use crate::auto_sites::AutosAt;
     use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, PLACE, WRITER};
@@ -1164,5 +1167,110 @@ mod tests {
             "the zero direction's diagnostic, once: {:?}",
             result.diagnostics
         );
+    }
+
+    /// Steps `unit`, the constructor `auto`s it writes named at the member
+    /// `member`, to its end, answering each read 2 mm and each make a
+    /// plate, and gives the end, every read and the chain of every make.
+    fn with_autos_of(unit: &Unit, member: &str) -> (Next, Vec<Ref>, Vec<Vec<u64>>) {
+        let name = PathName::new(member).expect("an identifier");
+        let mut rounds = Rounds::new(unit, Some(&AutosAt::of_member(&name)));
+        let plate = StructureValue::new(in_entry("Plate")).into_value();
+        let (mut reads, mut makes) = (Vec::new(), Vec::new());
+        for _ in 0..10 {
+            match rounds.next() {
+                Next::Need(need) => {
+                    let answers = need
+                        .reads
+                        .iter()
+                        .map(|_| Answered::Value(length(2.0), None))
+                        .collect();
+                    let made = need
+                        .makes
+                        .iter()
+                        .map(|_| Answered::Value(plate.clone(), None))
+                        .collect();
+                    reads.extend(need.reads);
+                    makes.extend(need.makes.into_iter().map(|make| make.chain));
+                    rounds.answer(answers, made);
+                }
+                end => return (end, reads, makes),
+            }
+        }
+        panic!("the rounds end")
+    }
+
+    /// The core ref of the unknown of the `auto` written as the argument
+    /// `argument` of the call at `chain` in the member `member`.
+    fn constructor_auto(member: &str, chain: &[u64], argument: &str) -> Ref {
+        let site = AutoSite::new(
+            AutoAnchor::Member {
+                name: PathName::new(member).expect("an identifier"),
+                key: None,
+            },
+            vec![
+                AutoSiteSegment::Chain(CallChain::new(chain.to_vec()).expect("an index")),
+                AutoSiteSegment::Argument(PathName::new(argument).expect("an identifier")),
+            ],
+        )
+        .expect("a chain then an argument is a whole site");
+        Ref::binding(INSTANCE).step(step_map::auto(&site))
+    }
+
+    /// An `auto` written as a constructor call's argument that rule F
+    /// anchors reads its unknown's cell, below the instance the unit's
+    /// names are read through, and the call is made at the chain its site
+    /// names. A call around it, its argument holding that call and so
+    /// having read that `auto` alone, is made too, before it in pre-order.
+    #[test]
+    fn a_constructor_auto_reads_its_unknown_and_a_call_around_its_call_is_made() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def Widget { param p : Plate }\n\
+             structure def A { let d = Widget(p: Plate(t: auto)) }\n",
+        );
+        let (end, reads, makes) = with_autos_of(member_unit(&definitions, "A", "d"), "d");
+        assert!(matches!(end, Next::Finished(_)), "{end:?}");
+        assert_eq!(reads, [constructor_auto("d", &[1], "t")]);
+        assert_eq!(makes, [vec![1], vec![0]]);
+    }
+
+    /// `unit` with the two elements of the list its tree is swapped: the
+    /// walk then numbers the two calls the other way round from the static
+    /// chains the unit holds.
+    fn swapped(unit: &Unit) -> Unit {
+        let mut swapped = unit.clone();
+        let CompiledExprKind::ListLiteral(elements) = &mut swapped.tree.kind else {
+            panic!("the unit's tree is a list, not {:?}", swapped.tree.kind);
+        };
+        elements.swap(0, 1);
+        swapped
+    }
+
+    /// A static chain drifted from the walk's, so the call made at the chain
+    /// an `auto`'s site names is not the one given it, panics at the make
+    /// rather than read another call's unknown.
+    #[test]
+    #[should_panic(expected = "made at the chain its site names")]
+    fn a_call_made_at_an_autos_site_but_not_given_it_panics() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             structure def A { let d = [Plate(t: 1mm), Plate(t: auto)] }\n",
+        );
+        with_autos_of(&swapped(member_unit(&definitions, "A", "d")), "d");
+    }
+
+    /// A static chain drifted from the walk's, so the call given an `auto`
+    /// is made after the chain its site names in pre-order, where no call
+    /// around it can be, panics at the make.
+    #[test]
+    #[should_panic(expected = "made at the chain its site names")]
+    fn a_call_given_an_auto_after_its_site_panics() {
+        let definitions = compiled(
+            "structure def Plate { param t : Length }\n\
+             fn f(x : Length) -> Length { x }\n\
+             structure def A { let d = [Plate(t: auto), f(1mm)] }\n",
+        );
+        with_autos_of(&swapped(member_unit(&definitions, "A", "d")), "d");
     }
 }

@@ -8,10 +8,10 @@
 //! not here yet, with each of those missing, before; one round records both.
 //! An `auto` written as a constructor call's argument that rule F anchors
 //! reads the unknown's cell at its site below the instance the unit's names
-//! are read through ([`Autos`]); any other reads as no kind builds it. A
-//! make given such an `auto` as an argument is asked at the chain its site
-//! names, or the static numbering has drifted from the walk's, and the
-//! make panics rather than read another unknown.
+//! are read through ([`Autos`]); any other reads as no kind builds it. The
+//! call written with such an `auto` is made at the chain its site names, or
+//! the static numbering has drifted from the walk's, and the make panics
+//! rather than read another call's unknown.
 //! A node read's core ref is the subject's holder, then
 //! `/constrained[name]`. A read no kind builds yet is not here yet, and the
 //! first one asked is recorded.
@@ -37,7 +37,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use reify_core::{PathStep, ValueCellId};
+use reify_core::{PathName, PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{
     ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
@@ -91,40 +91,50 @@ impl Autos {
         )
     }
 
-    /// Asserts that each argument of `request` that is the read of an
-    /// anchored `auto` is made at the chain, and for the parameter, its
-    /// site names.
+    /// Asserts that the call written with each anchored `auto` is made at
+    /// the chain its site names. The call made there is given that `auto`,
+    /// read alone, for the argument the site names; a call given it so
+    /// anywhere else is one around it, whose argument holds that call, and
+    /// is numbered before it in pre-order.
     ///
     /// # Panics
     ///
-    /// Where one is not: the static chain reify-expr's `call_site_number`
+    /// Where either fails: the static chain reify-expr's `call_site_number`
     /// gave has drifted from the chain the walk makes at, and the unknown
     /// read would be another call's.
     fn assert_made_at_their_sites(&self, request: &MakeRequest) {
-        for argument in request.arguments {
-            let ArgumentOrigin::Computed { reads, .. } = &argument.origin else {
-                continue;
+        let MadeAt::Chain(at) = request.at else {
+            return;
+        };
+        for (read, anchored) in &self.0 {
+            let named = anchored.auto.chain.indices();
+            let given = given_alone(request, &anchored.auto.argument, read);
+            let drifted = if at.as_slice() == named {
+                !given
+            } else {
+                given && at.as_slice() > named
             };
-            let [read] = reads.as_slice() else {
-                continue;
-            };
-            let Some(anchored) = self.0.get(read) else {
-                continue;
-            };
-            let named = &anchored.auto;
             assert!(
-                *request.at == MadeAt::Chain(named.chain.indices().to_vec())
-                    && argument.parameter == named.argument.as_str(),
-                "the `auto` read as {read:?} is named at the chain {:?} for `{}`, but `{}` \
-                 makes at {:?} for `{}`",
-                named.chain.indices(),
-                named.argument.as_str(),
+                !drifted,
+                "the call written with the `auto` read as {read:?} is not made at the chain \
+                 its site names, {named:?} for `{}`: `{}` is made at {at:?}, {}",
+                anchored.auto.argument.as_str(),
                 request.definition,
-                request.at,
-                argument.parameter
+                if given { "given it" } else { "not given it" },
             );
         }
     }
+}
+
+/// Whether `request` is given the read of `read` alone for `parameter`.
+fn given_alone(request: &MakeRequest, parameter: &PathName, read: &ValueCellId) -> bool {
+    request.arguments.iter().any(|argument| {
+        argument.parameter == parameter.as_str()
+            && matches!(
+                &argument.origin,
+                ArgumentOrigin::Computed { reads, .. } if reads.as_slice() == std::slice::from_ref(read)
+            )
+    })
 }
 
 /// What a round's reader reads from the rounds so far.
