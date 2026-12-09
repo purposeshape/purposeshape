@@ -144,15 +144,16 @@ class PassSpec:
     wall: str
     features: tuple[str, ...] = ()
     heavy: HeavyPartition = HeavyPartition.INCLUDED
+    run_ignored: bool = False
     retry_ids: tuple[str, ...] = ()
     guard: CrateGuard | None = None
 
     def __post_init__(self):
-        filtered = self.heavy is not HeavyPartition.INCLUDED or self.retry_ids
+        filtered = self.heavy is not HeavyPartition.INCLUDED or self.run_ignored or self.retry_ids
         if self.kind is PassKind.GUI_FEATURE and filtered:
             raise ValueError(
                 f"PassSpec: the gui-feature pass carries no filter (heavy={self.heavy.value}, "
-                f"retry_ids={self.retry_ids!r})"
+                f"run_ignored={self.run_ignored}, retry_ids={self.retry_ids!r})"
             )
         if self.kind.records:
             _refuse_guard_on_claimed_gate_path(
@@ -253,7 +254,8 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     A nextest pass names the runner's config, so a nextest runner holding none
     is refused. A recording runner wraps a nextest pass of a recording kind in
     the confirm recorder; the cargo-test fallback records nothing. The pass
-    runs without the semaphore slot's descriptor.
+    runs without the semaphore slot's descriptor, and a runner that does not
+    fail fast defers its failure, so the passes after it still run.
     """
     release = bool(PROFILE_TABLE[spec.profile].cargo_release_flag)
     gate_path = None
@@ -268,7 +270,12 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
         )
     else:
         flags = NextestFlags(
-            spec.heavy, runner.heavy_filter, runner.no_fail_fast, runner.test_threads, spec.retry_ids
+            spec.heavy,
+            runner.heavy_filter,
+            spec.run_ignored,
+            runner.no_fail_fast,
+            runner.test_threads,
+            spec.retry_ids,
         )
         run = NextestRun(
             spec.selector, release, spec.features, spec.wall, runner.prio, flags, runner.config.path
@@ -284,7 +291,10 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
         run = spec.guard.around(run)
         gate_path, guard_file = spec.guard.setup.path, spec.guard.manifest
     phase = _phase(spec, nextest=runner.nextest)
-    return Step(StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file)
+    return Step(
+        StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file,
+        defers_failure=runner.no_fail_fast,
+    )
 
 
 def _phase(spec: PassSpec, nextest: bool) -> Phase:
