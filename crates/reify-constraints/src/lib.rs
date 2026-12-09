@@ -15,6 +15,7 @@ pub mod hc4;
 mod inequality;
 pub mod interval;
 pub mod linalg;
+mod mixed_solve;
 mod predicates;
 pub mod relate_solve;
 mod registry;
