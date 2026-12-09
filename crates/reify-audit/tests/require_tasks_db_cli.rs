@@ -466,9 +466,6 @@ fn live_statuses_run_the_status_lanes() {
     );
 }
 
-/// Only PTODO and PDCHECK read task statuses. A run set with neither has no
-/// lane to guard, so the flag is an argument conflict (125), not a refusal
-/// (255) and not a silent no-op that reads as "the status requirement held".
 /// A root `git ls-files` cannot enumerate, with statuses available, is not a
 /// task-store outage: each status-reading row is recorded `unexamined` (High)
 /// and the run exits on that count, with or without the flag. The breadcrumb
@@ -526,6 +523,9 @@ fn an_unenumerable_tree_is_unexamined_not_refused_under_the_flag() {
     }
 }
 
+/// Only PTODO and PDCHECK read task statuses. A run set with neither has no
+/// lane to guard, so the flag is an argument conflict (125), not a refusal
+/// (255) and not a silent no-op that reads as "the status requirement held".
 #[test]
 fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
     let repo = tempfile::tempdir().expect("create repo tempdir");
