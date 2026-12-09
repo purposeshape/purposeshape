@@ -832,30 +832,19 @@ fn names_on_one_side_only(side: &str, a: &[NamedList], b: &[NamedList]) -> Vec<S
         .collect()
 }
 
-const ORIENTATION_TYPED: NamedList = (
-    "reify_compiler::ORIENTATION_TYPED_FN_NAMES",
-    reify_compiler::ORIENTATION_TYPED_FN_NAMES,
-);
-const ORIENTATION_DECOMPOSER: NamedList = (
-    "reify_compiler::ORIENTATION_DECOMPOSER_FN_NAMES",
-    reify_compiler::ORIENTATION_DECOMPOSER_FN_NAMES,
-);
-const DATUM_CONSTRUCTOR: NamedList = (
-    "reify_compiler::DATUM_CONSTRUCTOR_NAMES",
-    reify_compiler::DATUM_CONSTRUCTOR_NAMES,
-);
-const ORIENTATION_DISPATCH: NamedList = (
-    "reify_stdlib::ORIENTATION_DISPATCH_NAMES",
-    reify_stdlib::ORIENTATION_DISPATCH_NAMES,
-);
-const GEOMETRY_DISPATCH: NamedList = (
-    "reify_stdlib::GEOMETRY_DISPATCH_NAMES",
-    reify_stdlib::GEOMETRY_DISPATCH_NAMES,
-);
-const DIRECTION_DISPATCH: NamedList = (
-    "reify_stdlib::DIRECTION_DISPATCH_NAMES",
-    reify_stdlib::DIRECTION_DISPATCH_NAMES,
-);
+/// The list at `$p`, labelled with that same path.
+macro_rules! named {
+    ($p:path) => {
+        (stringify!($p), $p)
+    };
+}
+
+const ORIENTATION_TYPED: NamedList = named!(reify_compiler::ORIENTATION_TYPED_FN_NAMES);
+const ORIENTATION_DECOMPOSER: NamedList = named!(reify_compiler::ORIENTATION_DECOMPOSER_FN_NAMES);
+const DATUM_CONSTRUCTOR: NamedList = named!(reify_compiler::DATUM_CONSTRUCTOR_NAMES);
+const ORIENTATION_DISPATCH: NamedList = named!(reify_stdlib::ORIENTATION_DISPATCH_NAMES);
+const GEOMETRY_DISPATCH: NamedList = named!(reify_stdlib::GEOMETRY_DISPATCH_NAMES);
+const DIRECTION_DISPATCH: NamedList = named!(reify_stdlib::DIRECTION_DISPATCH_NAMES);
 
 /// Every name the compiler types as an orientation producer or decomposer is
 /// evaluated by reify-stdlib's orientation or geometry dispatcher (the rigid
