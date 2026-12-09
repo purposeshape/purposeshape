@@ -254,7 +254,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 17;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -633,7 +633,7 @@ impl Declared {
     /// guards of the member it is written for.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
-        let declaration = declarations::unknown(place, auto.braces_guard_steps().as_deref());
+        let declaration = declarations::unknown(place, auto.written_under.as_deref());
         Some(declarations::under_guards(declaration, &auto.guards))
     }
 

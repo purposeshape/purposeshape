@@ -10,10 +10,11 @@
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathKey, PathName};
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{Argument, ArgumentScope, Guard, UnitId};
 
+use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,14 +36,15 @@ pub(crate) struct WrittenFor {
 impl WrittenFor {
     /// The site of the unknown an `auto` written here for `parameter` is.
     pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
-        AutoSite::new(
-            AutoAnchor::Member {
-                name: self.member.clone(),
-                key: self.key.clone(),
-            },
-            vec![AutoSiteSegment::Argument(parameter.clone())],
-        )
-        .expect("an auto site of one segment")
+        self.autos_at(parameter)
+            .whole_argument()
+            .expect("an argument's own site")
+    }
+
+    /// Where the unknowns the argument for `parameter` written here writes
+    /// are named.
+    pub(crate) fn autos_at(&self, parameter: &PathName) -> AutosAt {
+        AutosAt::of_argument(&self.member, self.key.as_ref(), parameter)
     }
 }
 
