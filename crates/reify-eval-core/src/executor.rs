@@ -1882,29 +1882,25 @@ impl Executor {
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
-        if let Some(transcript) = transcript
-            && claim == Claim::Deterministic
-        {
-            let kind = finished.declaration.kind();
-            let kind = self.kinds.get(kind).expect("a body ran of this kind");
-            let first = First {
-                node: key,
-                path: self.paths.path(key.path),
-                key: finished.chain.key().hash(),
-                outcome: &outcome,
-            };
-            let sections = Sections {
-                in_flight: &mut self.in_flight,
-                resources: &mut self.resources,
-            };
-            self.counters.count_determinism_rerun();
-            let told = Told {
-                events: &mut self.events,
-                counters: &mut self.counters,
-            };
-            self.reruns.rerun(first, transcript, kind, sections, told);
-        }
         let kind = finished.declaration.kind();
+        let first = First {
+            node: key,
+            kind,
+            key: finished.chain.key().hash(),
+            outcome: &outcome,
+            claim,
+        };
+        let sections = Sections {
+            in_flight: &mut self.in_flight,
+            resources: &mut self.resources,
+        };
+        let told = Told {
+            events: &mut self.events,
+            counters: &mut self.counters,
+        };
+        let (kinds, paths) = (&self.kinds, &self.paths);
+        self.reruns
+            .rerun(first, transcript, kinds, paths, sections, told);
         let filed = finish::filed(
             finished,
             outcome,

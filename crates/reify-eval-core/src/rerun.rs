@@ -25,6 +25,7 @@ use crate::kinds::Kinds;
 use crate::mailbox::{Ask, Mailbox, Posted, Reply, SectionAsk, Viewed};
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
+use crate::path_table::PathTable;
 use crate::produced::{Claim, Produced};
 use crate::resource::Resources;
 use crate::serve::section::{Delivery, InFlight};
@@ -105,13 +106,15 @@ impl Transcript {
     }
 }
 
-/// The finished run whose claim of determinism is checked: its node, the
-/// path of that node, the key it was filed at and what it returned.
+/// A finished run, whose claim of determinism the debug mode may check:
+/// its node, its kind, the key it was filed at, what it returned and what
+/// it claimed.
 pub(crate) struct First<'a> {
     pub node: NodeKey,
-    pub path: Path,
+    pub kind: KindId,
     pub key: Hash128,
     pub outcome: &'a Outcome<Erased>,
+    pub claim: Claim,
 }
 
 /// Where a re-run's sections run: on the resources' threads, among the
@@ -121,9 +124,9 @@ pub(crate) struct Sections<'a> {
     pub resources: &'a mut Resources,
 }
 
-/// Where a re-run's end is told: how its first run's claim proved false,
-/// among the events, and a re-run that could compare its requests alone,
-/// among the counters.
+/// Where a re-run is told: that it ran, and whether it compared its
+/// requests alone, among the counters; how its first run's claim proved
+/// false, among the events.
 pub(crate) struct Told<'a> {
     pub events: &'a mut Vec<Event>,
     pub counters: &'a mut Counters,
@@ -157,19 +160,27 @@ impl Reruns {
         sampled.then(Transcript::default)
     }
 
-    /// Runs the body of `kind` again for the run `first`, which ended
-    /// claiming its result deterministic after the exchanges of
-    /// `transcript`, until it ends or waits on a section it starts among
-    /// `sections`; tells in `told` how it ended, if it did by then.
+    /// Checks the claim of the run `first` if it claimed its result
+    /// deterministic and was sampled, recording `transcript`: runs its body
+    /// again until it ends or waits on a section it starts among
+    /// `sections`, and tells in `told` that it re-ran and how it ended, if
+    /// it did by then.
     pub fn rerun(
         &mut self,
         first: First<'_>,
-        transcript: Transcript,
-        kind: &dyn ErasedKind,
+        transcript: Option<Transcript>,
+        kinds: &Kinds,
+        paths: &PathTable,
         sections: Sections<'_>,
         told: Told<'_>,
     ) {
-        let rerun = Rerun::start(first, transcript, kind);
+        let (Some(transcript), Claim::Deterministic) = (transcript, first.claim) else {
+            return;
+        };
+        let kind = kinds.get(first.kind).expect("a body ran of this kind");
+        told.counters.count_determinism_rerun();
+        let path = paths.path(first.node.path);
+        let rerun = Rerun::start(first, path, transcript, kind);
         self.go_on(rerun, kind, sections, told);
     }
 
@@ -273,14 +284,14 @@ struct Rerun {
 }
 
 impl Rerun {
-    fn start(first: First<'_>, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
+    fn start(first: First<'_>, path: Path, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
         let content = Content::of_deterministic(first.outcome, kind, first.key);
         let mailbox = Arc::new(Mailbox::new());
         let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
         Self {
             node: first.node,
-            path: first.path,
-            kind: kind.recipe().kind,
+            path,
+            kind: first.kind,
             key: first.key,
             content,
             exchanges: transcript.exchanges.into_iter(),
