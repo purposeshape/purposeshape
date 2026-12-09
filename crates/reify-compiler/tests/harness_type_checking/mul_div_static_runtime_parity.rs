@@ -4,9 +4,9 @@
 //! they cannot silently drift:
 //! - β1 (runtime): `crates/reify-expr/tests/mul_div_runtime_truth_table.rs`
 //!   — `eval_mul`/`eval_div` pinned through public `eval_expr`.
-//! - β2 (static): `infer_mul_div_result` (`type_compat.rs:1601`) — the
-//!   `Some(T)`=accept / `None`=reject partition that `infer_binop_type`'s
-//!   Mul/Div arm delegates to.
+//! - β2 (static): `infer_mul_div_result` (`operator_typing.rs`) — the
+//!   `Some(T)`=accept / `None`=reject partition that `compile_binop`'s
+//!   Mul/Div typing delegates to.
 //!
 //! Cites `docs/prds/v0_6/compiler-type-hygiene.md` §7.2 (the parity
 //! contract, lines 72-77) and §3 decision 4 (the exemption ledger, line
@@ -29,13 +29,12 @@
 //!
 //! ## Access to the static table
 //!
-//! `infer_mul_div_result` is `pub(crate)` in `reify-compiler`, unreachable
-//! from an integration test (a separate external crate). This test reaches
-//! it through the `test-support`-gated
-//! `reify_compiler::__infer_mul_div_result_for_parity_test` shim (mirrors
-//! `__validate_annotations_for_parity_test`, `lib.rs:127-140`); the
-//! self-pull dev-dependency that activates `feature = "test-support"` for
-//! this integration test target already exists (`Cargo.toml:24-30`).
+//! The static side is `compile()`'s observable answer, read by
+//! [`compiled_mul_div_result`]: it compiles `let v = l OP r` over params of
+//! the row's operand types and reads the `BinOp`'s `result_type`, which
+//! `compile_binop` takes from `infer_mul_div_result`. An accepted pairing
+//! yields its result type (`Some(T)`); a refused one is poisoned to
+//! `Type::Error` with a coded diagnostic (`None`).
 //!
 //! ## Reuse note
 //!
@@ -45,12 +44,10 @@
 //! crates cannot import each other's `tests/` modules, so this is
 //! reuse-by-pattern (identical shape, not a shared import).
 
-#![cfg(feature = "test-support")]
-
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 use reify_expr::{eval_expr, EvalContext};
-use reify_ir::{BinOp, CompiledExpr, Value, ValueMap};
-use reify_test_support::{compile_source, direction_val};
+use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, Value, ValueMap};
+use reify_test_support::{compile_source, direction_val, errors_only};
 
 // ── Runtime driver (re-authored from β1, mul_div_runtime_truth_table.rs:49-55) ──
 
@@ -65,6 +62,129 @@ fn eval_binop(op: BinOp, lv: Value, rv: Value) -> Value {
     let expr = CompiledExpr::binop(op, left, right, Type::dimensionless_scalar());
     let values = ValueMap::new();
     eval_expr(&expr, &EvalContext::simple(&values))
+}
+
+// ── Static oracle: compile() ────────────────────────────────────────────────
+
+/// The static result type `compile()` gives `l OP r` for operands of types
+/// `lt` and `rt`: `Some(T)` when it types the product/quotient as `T`, `None`
+/// when it refuses the pairing (result poisoned to `Type::Error` with an
+/// `ArithOperandKind` or `DimensionExponentOverflow` error).
+///
+/// Panics when the compiled operands are not of the requested types, so a
+/// drifting `.ri` spelling fails loudly instead of testing another pair.
+fn compiled_mul_div_result(op: BinOp, lt: &Type, rt: &Type) -> Option<Type> {
+    let op_token = match op {
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        other => panic!("compiled_mul_div_result covers Mul/Div only, got {other:?}"),
+    };
+    let (l_decl, l_expr) = operand_spelling("l", lt);
+    let (r_decl, r_expr) = operand_spelling("r", rt);
+    let source = format!(
+        "structure def P {{\n    {l_decl}\n    {r_decl}\n    let v = {l_expr} {op_token} {r_expr}\n}}\n"
+    );
+    let row = format!("{op:?}({lt:?}, {rt:?})");
+
+    let module = compile_source(&source);
+    let template = module
+        .templates
+        .iter()
+        .find(|t| t.name == "P")
+        .unwrap_or_else(|| panic!("{row}: template `P` not found in:\n{source}"));
+    let v = template
+        .value_cells
+        .iter()
+        .find(|vc| vc.id.member.as_str() == "v")
+        .and_then(|vc| vc.default_expr.as_ref())
+        .unwrap_or_else(|| panic!("{row}: cell `v` with a default not found in:\n{source}"));
+    let CompiledExprKind::BinOp {
+        op: compiled_op,
+        left,
+        right,
+    } = &v.kind
+    else {
+        panic!(
+            "{row}: `v` did not compile to a BinOp: {:?}\n{source}",
+            v.kind
+        );
+    };
+    assert_eq!(
+        *compiled_op, op,
+        "{row}: compiled operator differs\n{source}"
+    );
+    assert_eq!(
+        (&left.result_type, &right.result_type),
+        (lt, rt),
+        "{row}: the fixture's operands compiled to other types; fix operand_spelling\n{source}"
+    );
+
+    if v.result_type == Type::Error {
+        let errors = errors_only(&module);
+        assert!(
+            !errors.is_empty()
+                && errors.iter().all(|d| matches!(
+                    d.code,
+                    Some(
+                        DiagnosticCode::ArithOperandKind
+                            | DiagnosticCode::DimensionExponentOverflow
+                    )
+                )),
+            "{row}: a refused pairing must carry only ArithOperandKind / \
+             DimensionExponentOverflow errors, got {errors:?}\n{source}"
+        );
+        None
+    } else {
+        assert!(
+            errors_only(&module).is_empty(),
+            "{row}: an accepted pairing must compile without errors, got {:?}\n{source}",
+            errors_only(&module)
+        );
+        Some(v.result_type.clone())
+    }
+}
+
+/// The param declaration and operand expression that give an operand of type
+/// `ty`. `Complex` has no type-annotation spelling, so a `Complex<Q>` operand
+/// is `complex(name, name)` over a param of `Q`.
+fn operand_spelling(name: &str, ty: &Type) -> (String, String) {
+    match ty {
+        Type::Complex(quantity) => (
+            format!("param {name} : {}", type_spelling(quantity)),
+            format!("complex({name}, {name})"),
+        ),
+        _ => (
+            format!("param {name} : {}", type_spelling(ty)),
+            name.to_string(),
+        ),
+    }
+}
+
+/// How `ty` is written as a `.ri` type annotation. A dimensioned Scalar is
+/// written by its canonical dimension name (`Length`, `AbsorptionCoeff`, …).
+fn type_spelling(ty: &Type) -> String {
+    match ty {
+        Type::Int => "Int".to_string(),
+        Type::Bool => "Bool".to_string(),
+        Type::String => "String".to_string(),
+        Type::Direction => "Direction".to_string(),
+        Type::Transform(3) => "Transform3".to_string(),
+        Type::Scalar { dimension } if dimension.is_dimensionless() => "Real".to_string(),
+        Type::Scalar { dimension } => dimension
+            .canonical_name()
+            .unwrap_or_else(|| panic!("no named dimension spells {ty:?}; add a spelling"))
+            .to_string(),
+        Type::Vector { n: 3, quantity } => format!("Vector3<{}>", type_spelling(quantity)),
+        Type::Point { n: 3, quantity } => format!("Point3<{}>", type_spelling(quantity)),
+        Type::Tensor { rank, n, quantity } => {
+            format!("Tensor<{rank}, {n}, {}>", type_spelling(quantity))
+        }
+        Type::Matrix { m, n, quantity } => {
+            format!("Matrix<{m}, {n}, {}>", type_spelling(quantity))
+        }
+        Type::List(element) => format!("List<{}>", type_spelling(element)),
+        other => panic!("no .ri spelling for operand type {other:?}; add one to type_spelling"),
+    }
 }
 
 // ── Representative Value constructors (re-authored from β1) ────────────────
@@ -307,10 +427,10 @@ fn positive_parity_batch() {
     }
 }
 
-/// Asserts `infer_mul_div_result` accepts (`accepted == true`) or rejects the
-/// row, so a batch cannot pass on the classifier's other parity branch.
+/// Asserts the static side accepts (`accepted == true`) or rejects the row,
+/// so a batch cannot pass on the classifier's other parity branch.
 fn assert_static_partition(op: BinOp, lt: &Type, rt: &Type, accepted: bool, label: &str) {
-    let static_result = reify_compiler::__infer_mul_div_result_for_parity_test(op, lt, rt);
+    let static_result = compiled_mul_div_result(op, lt, rt);
     assert_eq!(
         static_result.is_some(),
         accepted,
@@ -499,7 +619,7 @@ fn assert_parity_or_ledgered_divergence(
     label: &str,
 ) {
     let runtime = eval_binop(op, lv.clone(), rv.clone());
-    let static_result = reify_compiler::__infer_mul_div_result_for_parity_test(op, &lt, &rt);
+    let static_result = compiled_mul_div_result(op, &lt, &rt);
     match (runtime.is_undef(), &static_result) {
         // Both sides "accept": clean parity if kinds agree, else the
         // divergence must be a documented exemption.
@@ -541,11 +661,7 @@ fn int_int_nondivisible_division_is_a_ledgered_divergence() {
         !runtime.is_undef(),
         "expected non-Undef runtime result for Div(Int(7), Int(2)), got Undef"
     );
-    let static_result = reify_compiler::__infer_mul_div_result_for_parity_test(
-        BinOp::Div,
-        &Type::Int,
-        &Type::Int,
-    );
+    let static_result = compiled_mul_div_result(BinOp::Div, &Type::Int, &Type::Int);
     let static_ty = static_result.expect("expected static Some(Type::Int) for Div(Int, Int)");
     assert!(
         !value_kind_matches_type(&runtime, &static_ty),
@@ -589,7 +705,7 @@ fn data_driven_undef_rows_are_excluded_from_structural_reject_rule() {
         "expected Int(5)/Int(0) to be runtime Undef (data-driven)"
     );
     assert_eq!(
-        reify_compiler::__infer_mul_div_result_for_parity_test(BinOp::Div, &Type::Int, &Type::Int),
+        compiled_mul_div_result(BinOp::Div, &Type::Int, &Type::Int),
         Some(Type::Int),
         "Int/Int stays statically Some(Type::Int) regardless of the runtime divisor's value — \
          Int/0's Undef-ness is data-driven, not a static-typing rejection"
@@ -602,11 +718,7 @@ fn data_driven_undef_rows_are_excluded_from_structural_reject_rule() {
         "expected Scalar[L](5.0)/Int(0) to be runtime Undef (data-driven)"
     );
     assert_eq!(
-        reify_compiler::__infer_mul_div_result_for_parity_test(
-            BinOp::Div,
-            &Type::length(),
-            &Type::Int
-        ),
+        compiled_mul_div_result(BinOp::Div, &Type::length(), &Type::Int),
         Some(Type::length()),
         "Scalar[L]/Int stays statically Some(Scalar[L]) regardless of the runtime divisor's \
          value — Scalar/0's Undef-ness is data-driven, not a static-typing rejection"
@@ -617,17 +729,12 @@ fn data_driven_undef_rows_are_excluded_from_structural_reject_rule() {
 
 /// Smoke row proving the harness wiring end-to-end: `Int × Int` is the
 /// simplest INTENTIONAL row on both sides — runtime `Value::Int(42)`,
-/// static `Some(Type::Int)`, reached through the
-/// `__infer_mul_div_result_for_parity_test` shim.
+/// static `Some(Type::Int)`, reached through `compiled_mul_div_result`.
 #[test]
 fn smoke_int_times_int_parity() {
     let runtime = eval_binop(BinOp::Mul, Value::Int(6), Value::Int(7));
     assert_eq!(runtime, Value::Int(42));
 
-    let static_result = reify_compiler::__infer_mul_div_result_for_parity_test(
-        BinOp::Mul,
-        &Type::Int,
-        &Type::Int,
-    );
+    let static_result = compiled_mul_div_result(BinOp::Mul, &Type::Int, &Type::Int);
     assert_eq!(static_result, Some(Type::Int));
 }
