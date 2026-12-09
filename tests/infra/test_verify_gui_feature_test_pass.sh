@@ -2,9 +2,8 @@
 # verify.sh's TEST plan EXECUTES the gui-feature-gated suite.
 #
 # scripts/verify.sh's add_test_passes emits a gui-feature TEST pass,
-# `_gui_feat_cmd`: `cargo nextest run -p reify-gui --features gui`, or the
-# `cargo test` fallback when cargo-nextest is absent. That pass EXECUTES the
-# #[cfg(feature = "gui")] tests. It is distinct from build_plan's lint-side
+# `_gui_feat_cmd`: `cargo nextest run -p reify-gui --features gui`. That pass
+# EXECUTES the #[cfg(feature = "gui")] tests. It is distinct from build_plan's lint-side
 # "gui-feature compile-check" (`cargo check -p reify-gui --features gui --tests`),
 # which runs nothing. This member pins the test pass's shape, its placement in
 # the plan, and its narrowing on the affected-crate axis.
@@ -12,13 +11,6 @@
 # The INV-FEA-1 static gate (gui/src-tauri/src/engine.rs's
 # MorphRegistration::Enabled arm) lives in
 # tests/infra/test_compute_trampoline_registration_wired.sh.
-#
-# HOST-INDEPENDENCE.  Every match below uses `cargo (test|nextest run)`, never
-# the bare literal `cargo nextest run`.  verify.sh falls back to `cargo test`
-# when cargo-nextest is absent from PATH and both arms of emit_nextest_pass's
-# if/else are shape-identical; tests/infra/test_verify_nextest_absent_suites.sh
-# holds the canonical statement of that idiom.  A literal-only grep here would
-# match nothing — and therefore pass vacuously — on a nextest-less host.
 
 set -euo pipefail
 

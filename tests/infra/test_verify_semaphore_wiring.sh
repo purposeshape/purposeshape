@@ -76,18 +76,6 @@ assert "task plan: acquire marker ordered AFTER psi-gate" \
         [ -n "$PSI_IDX" ] && [ -n "$ACQ_IDX" ] && [ "$ACQ_IDX" -gt "$PSI_IDX" ]
     ' _ "$TASK_FULL"
 
-# HOST-INDEPENDENCE (task 5599). The test-line greps in (1f)-(1i), (1k), (1m)
-# and (1o) match `cargo (test|nextest run)` rather than the bare
-# `cargo nextest run`, so they hold on a host WITHOUT cargo-nextest, where
-# verify.sh gracefully falls back to emitting `cargo test` (plan header
-# nextest=0). Every property asserted below is a plan-SHAPE fact — ordering
-# relative to the ACQUIRE/RELEASE markers (which are emitted on the fallback
-# plan too), the trailing FD-close, the absence of --no-run — none of which is
-# nextest-specific. Before the widening, (1f)-(1i)/(1o) FAILED on such a host
-# and (1k)/(1m) passed VACUOUSLY (their grep matched no line at all). Same
-# alternation as tests/infra/test_verify_role_prio.sh; guarded by
-# tests/infra/test_verify_nextest_absent_suites.sh.
-#
 # (1f) first test pass index > acquire marker index (build+exec pass AFTER acquire).
 # Post-4862 revert: all test passes are inside the slot; no --no-run filter needed.
 assert "task plan: first test pass ordered AFTER acquire marker" \

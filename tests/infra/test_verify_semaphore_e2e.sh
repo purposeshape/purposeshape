@@ -1380,9 +1380,7 @@ assert "all plan: every test run line BETWEEN acquire and release markers (task 
         [ -n "$ACQ" ] && [ -n "$REL" ] && [ -n "$FIRST" ] && [ -n "$LAST" ]
         [ "$FIRST" -gt "$ACQ" ] && [ "$LAST" -lt "$REL" ]
     ' _ "$PLAN_ALL_FULL"
-# Vacuity hardening (task 5599): the bare `cargo nextest run` form made this
-# grep match nothing on a nextest-less host, so it passed while asserting
-# nothing. No --no-run line exists in any plan post-4862 on either host.
+# No --no-run line exists in any plan post-4862.
 assert "all plan: NO 'cargo (test|nextest run) ... --no-run' line before acquire marker (task 4862 revert: build inside slot)" \
     bash -c '! printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--no-run"' _ "$PLAN_ALL_FULL"
 
@@ -1816,8 +1814,7 @@ assert "T3c: 3-arg form's capture file is PRIVATE (not the explicit path from T3
 # stderr from $_G0_EXPLICIT, which already holds exactly the text T5b greps.
 # The load-independence argument is unchanged: cpu_admit reads only the injected
 # PSI/mem fixtures, never a loadavg axis, so the observation is the same whoever
-# made it.  This suite is re-run wholesale by
-# test_verify_nextest_absent_suites.sh's S4, so a redundant spawn is paid twice.
+# made it.
 assert "T5a: G0 root-cause: an already-cleared PSI fixture admits on the first poll (exit 0; got ${_G0_EXPLICIT_RC}) — same run as T3b" \
     test "$_G0_EXPLICIT_RC" -eq 0
 assert "T5b: G0 root-cause: that admit emits NO clock marker at all (the 5839 failure signature)" \

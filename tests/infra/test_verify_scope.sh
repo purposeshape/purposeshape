@@ -1155,17 +1155,8 @@ plan_for staged crates/reify-doc/src/lib.rs
 assert "reify-doc: scope decision RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0" \
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=0"' _ "$PLAN_OUT"
 assert "reify-doc: clippy present" plan_has 'cargo clippy --workspace'
-# RUNNER-AGNOSTIC PLAN-SHAPE ASSERTS (task 5604). From here on, every
-# plan_has/plan_lacks that names the test pass matches the ERE alternation
-# `cargo (test|nextest run)` rather than the literal `cargo nextest run`, so
-# these asserts check plan SHAPE rather than runner identity. Rationale and
-# verify.sh's two emission branches: see the "WHY THE FALLBACK IS
-# SHAPE-IDENTICAL" block in tests/infra/test_verify_nextest_absent_suites.sh,
-# which is the canonical copy and is what pins this suite (S5, floor 153).
-# Runner identity itself is pinned separately by the `nextest=N` plan header,
-# which tests/infra/test_verify_nextest_probe.sh owns.
-# The assert TITLES still say "nextest" — deliberately left alone, so they
-# keep matching the FAIL lines recorded in that guard's audit trail.
+# Runner identity: verify refuses to plan without cargo-nextest
+# (test_verify_plan_cases.py TestStartup).
 assert "reify-doc: nextest workspace pass present (no --exclude, OCCT folded in, task 4451)" plan_has 'cargo (test|nextest run) --workspace'
 assert "reify-doc: nextest workspace pass has NO --exclude (task 4451: OCCT in pool)" plan_lacks 'cargo (test|nextest run) --workspace.*--exclude'
 assert "reify-doc: gated OCCT pass ABSENT" plan_lacks 'cargo-test-occt-gated\.sh'

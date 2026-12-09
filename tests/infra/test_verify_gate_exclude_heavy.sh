@@ -177,7 +177,7 @@ echo ""
 echo "--- heavy partition header (task 7912): the plan states the RESOLVED effect, not the env ---"
 
 HEAVY_HEADER_PREFIX='# heavy partition — '
-# A test pass on either path: nextest, or the cargo-test fallback.
+# A test pass line.
 TEST_PASS_PATTERN='cargo (nextest run|test) '
 
 _heavy_header() {
