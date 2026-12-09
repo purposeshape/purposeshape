@@ -768,6 +768,64 @@ mod tests {
         }
     }
 
+    /// T12 (PRD §5): the real `shell-extract::extract` trampoline, fed
+    /// `build_slab_sdf(H)` exactly as the production shell route feeds it,
+    /// places the mid-surface on the slab's `z = 0` mid-plane at thickness
+    /// `H`, both to within one voxel of the slab's own grid (G6: the bound is
+    /// the grid's resolution, read from the returned field).
+    #[test]
+    fn build_slab_sdf_extracts_its_mid_plane_at_thickness_h() {
+        const H: f64 = 0.001;
+        let slab = build_slab_sdf(H);
+        let voxel = match &slab {
+            Value::SampledField(sf) => sf.spacing[2],
+            other => panic!("build_slab_sdf must return Value::SampledField, got {other:?}"),
+        };
+
+        let outcome = crate::shell_extract_compute::shell_extract_compute_fn(
+            &[
+                reify_test_support::stdlib_defaults::stdlib_default_instance("ElasticOptions"),
+                slab,
+            ],
+            &[],
+            &Value::Undef,
+            None,
+            &crate::CancellationHandle::new(),
+        );
+        let result = match outcome {
+            crate::ComputeOutcome::Completed { result, .. } => result,
+            other => panic!("shell-extract on the slab must complete, got {other:?}"),
+        };
+        let mid_surface = crate::shell_extract_compute::value_to_shell_extraction_result(&result)
+            .expect("the completed result must decode as a ShellExtractionResult")
+            .mid_surface;
+
+        assert!(
+            !mid_surface.vertices.is_empty(),
+            "the slab's extracted mid-surface must be non-empty"
+        );
+        let in_voxels = |values: &mut dyn Iterator<Item = f64>| {
+            values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v / voxel), hi.max(v / voxel))
+            })
+        };
+        let (z_min, z_max) = in_voxels(&mut mid_surface.vertices.iter().map(|v| v[2]));
+        let (t_min, t_max) = in_voxels(&mut mid_surface.thickness.iter().map(|t| t - H));
+        let measured = format!(
+            "measured over {} vertices: z/voxel in [{z_min:.3}, {z_max:.3}], \
+             (t − H)/voxel in [{t_min:.3}, {t_max:.3}]",
+            mid_surface.vertices.len()
+        );
+        assert!(
+            mid_surface.vertices.iter().all(|v| v[2].abs() <= voxel),
+            "every mid-surface vertex must lie within one voxel of z = 0; {measured}"
+        );
+        assert!(
+            mid_surface.thickness.iter().all(|t| (t - H).abs() <= voxel),
+            "every per-vertex thickness must lie within one voxel of H = {H}; {measured}"
+        );
+    }
+
     // ── step-3 RED (task ε #3837): is_too_thick_for_shell helper ────────────
     //
     // Pins the `is_too_thick_for_shell(length, width, height, shell_threshold)
