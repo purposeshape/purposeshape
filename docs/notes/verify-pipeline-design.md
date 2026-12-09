@@ -6,7 +6,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 
 **Pointers** take the form `scripts/reify_verify/<module>.py::<symbol>`, with `Class.member` for a property or method. Cite by symbol, never by line.
 
-**Where the rest lives.** Knob names, parsers, defaults and the admission-gate tables are in `docs/notes/verify-pipeline-knobs.md`; this note names a knob and points there. The scope contracts C1–C5 are defined in `docs/prds/verify-scope-contract.md`; this note cites them by name.
+**Where the rest lives.** Knob names, parsers, defaults and the admission-gate tables are in `docs/notes/verify-pipeline-knobs.md`; this note names a knob and points there. The scope contracts (C1–C7) are defined in `docs/prds/verify-scope-contract.md`; this note cites them by name.
 
 ## Entry point & contracts
 
@@ -38,14 +38,14 @@ Guard: `tests/infra/test_verify_policy.py` (`TestUsage`, `TestForcedScopeInTreeU
 
 ### compile_gate is a thin cpu_admit call with a higher threshold and no window
 
-`compile_gate` resolves the `REIFY_COMPILE_GATE_*` knobs and makes one `cpu_admit admit` call. Unlike `psi_gate` it has no spacing window and no dispatch file: compiles already run concurrently under the jobserver, which owns their throttling, and serialising compile starts would duplicate it. Its CPU threshold sits well above `psi_gate`'s, so that one admission-exempt merge holding its reserved core share does not by itself trip it; only sustained multi-lane oversubscription does. The threshold reasoning is in the knobs doc § "The three verify-pipeline admission controls". A role the role table marks `admission_exempt` (merge) passes straight through: the merge gate never waits.
+`compile_gate` resolves the `REIFY_COMPILE_GATE_*` knobs and makes one `cpu_admit admit` call. Unlike `psi_gate` it has no spacing window and no dispatch file: compiles already run concurrently under the jobserver, which owns their throttling. A role the role table marks `admission_exempt` (merge) passes straight through. Its threshold, its two PSI dimensions and their reasoning are in the knobs doc § "The three verify-pipeline admission controls" (the `compile_gate()` bullet).
 
 Symbol: `scripts/reify_verify/admission.py::_compile_gate`
 Guard: `tests/infra/test_verify_plan_structure.py` (`TestAdmissionGatesPerRole`)
 
 ### compile_gate holds until pressure drops, inside clock-stop scope, and never exits 75
 
-`compile_gate` sets cpu_admit's clock reason, so admit mode holds until PSI falls below both the CPU and the memory ceiling, rather than admitting on a timeout. It never exits 75, so it can delay a compile but never requeue a task (task 4920). A contended wait emits the `@@REIFY_CLOCK_STOP@@` / `@@REIFY_CLOCK_HEARTBEAT@@` / `@@REIFY_CLOCK_START@@` markers with `reason=psi_pressure`. That reason token is `psi_gate`'s: dark-factory's clock-stop parser has recognised it since the 2026-06-27 deploy (task 4838), and it is marker-based and gate-agnostic, so bringing compile_gate into clock-stop scope needed no dark-factory change. `REIFY_COMPILE_GATE_MAX_WAIT` no longer bounds the hold. Under permanent host saturation the hold is indefinite by design and heartbeats rather than hangs. The memory ceiling is far easier to trip than the CPU one, so on a busy host a long hold usually means ambient memory pressure: read `/proc/pressure/{cpu,memory}` before suspecting a wedge. Forward progress under sustained saturation is a dispatch-admission problem, not a verify-layer one (`docs/prds/verify-admission-wait-clock-stop.md`).
+`compile_gate` sets cpu_admit's clock reason, so it holds until pressure drops rather than admitting on a timeout, and it never exits 75: it can delay a compile but never requeue a task (task 4920). A contended wait reuses `psi_gate`'s `reason=psi_pressure` clock-stop token, so dark-factory's marker-based parser needed no change to bring compile_gate into clock-stop scope. The markers, the indefinite hold under saturation and why the memory ceiling is the likelier trigger are in the knobs doc § "The three verify-pipeline admission controls" (the `compile_gate()` bullet) and § "Exit-75 premise correction & clock-stop seam".
 
 Symbol: `scripts/reify_verify/admission.py::_compile_gate`, `scripts/reify_verify/admission.py::CLOCK_REASON`
 Guard: `tests/infra/test_verify_compile_gate.sh` (X1, X2)
@@ -339,7 +339,7 @@ Guard: `tests/infra/test_verify_confirm_failed.sh`, `tests/infra/test_verify_exe
 
 ### The private log takes fds 1 and 2 before anything else runs
 
-The confirm runner makes stdout and stderr a private log under `target/` before it resolves anything else, and every child it starts writes there; only the answer reaches the caller, through the descriptors saved first. Dispatch routes a `--confirm-failed` invocation to this runner before any planning starts. Many diagnostics fire early in an ordinary run (priority-tool warnings, forced-scope notices, the retry pipeline's refusal lines), and any of them on the merged stream would become a bogus test id. Redirecting once, first, makes stream purity structural: it does not depend on having listed every diagnostic verify can print, now or later.
+The confirm runner makes stdout and stderr a private log (by default under `target/`) before it resolves anything but the log's own path, and every child it starts writes there; only the answer reaches the caller, through the descriptors saved first. Dispatch routes a `--confirm-failed` invocation to this runner before any planning starts. Many diagnostics fire early in an ordinary run (priority-tool warnings, forced-scope notices, the retry pipeline's refusal lines), and any of them on the merged stream would become a bogus test id. Redirecting once, first, makes stream purity structural: it does not depend on having listed every diagnostic verify can print, now or later.
 
 Symbol: `scripts/reify_verify/confirm.py::_private_log`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmPurity`)
@@ -362,7 +362,7 @@ Guard: `tests/infra/test_verify_confirm_failed.sh`
 
 ### The harness-layout baseline gate is diff-scoped
 
-Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans keep zero command steps.
+Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
 
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
 Guard: `tests/infra/test_harness_baseline_registration_gate.sh`
@@ -404,7 +404,7 @@ Guard: `tests/infra/test_verify_gui_feature_check.sh`
 
 ### The wholesale infra pool runs at the merge tier only
 
-The full `tests/infra/run_all.sh` pool runs for roles whose infra tier is wholesale (merge and background), and never on a task lane, whatever `--include-infra` says (task 5125). It used to be gated on `--include-infra`, which every task lane passes and the merge hook does not, so the full suite ran on every task lane and never at merge, starving the shared pool until outer walls fired. Each run gets either the wholesale pool or the selective subset, never both and never neither. The cost is accepted: ratchets that live in the pool (the PTODO fingerprint ratchet among them) give merge-time feedback rather than task-time feedback, which is latency, not a coverage gap, since the merge gate still blocks landing. The pool is suppressed when verify itself runs nested inside an infra suite (`REIFY_INFRA_SUITE_ACTIVE`), which breaks the recursion an infra test driving a real merge-role verify would otherwise start. That sentinel is set only at the recursion source, never broadcast onto the pool step, where it would leak into every member.
+The full `tests/infra/run_all.sh` pool runs for roles whose infra tier is wholesale (merge and background), and never on a task lane, whatever `--include-infra` says (task 5125). It used to be gated on `--include-infra`, which every task lane passes and the merge hook does not, so the full suite ran on every task lane and never at merge, starving the shared pool until outer walls fired. Each role's infra tier is exactly one of wholesale or selective, so no run gets both. A run can get neither: verify nested inside an infra suite, a plan with no test family, or a selective-tier run that selected no leaf. The cost is accepted: ratchets that live in the pool (the PTODO fingerprint ratchet among them) give merge-time feedback rather than task-time feedback, which is latency, not a coverage gap, since the merge gate still blocks landing. The pool is suppressed when verify itself runs nested inside an infra suite (`REIFY_INFRA_SUITE_ACTIVE`), which breaks the recursion an infra test driving a real merge-role verify would otherwise start. That sentinel is set only at the recursion source, never broadcast onto the pool step, where it would leak into every member.
 
 Symbol: `scripts/reify_verify/build.py::_infra_pool`, `scripts/reify_verify/policy.py::InfraTier`
 Guard: `tests/infra/test_run_all_tiering.sh`, `tests/infra/test_verify_scope.sh` (VS-incl)
@@ -428,9 +428,9 @@ Guard: `tests/infra/test_verify_executor_contract.py` (`TestReleaseArtifactAsser
 After the `reify-cli` pre-build, the plan writes HEAD to `target/.reify-bin-sha`, provided the binary exists (task 5133). The PRD-gate members inside the pool use whatever `target/*/reify` exists, and in the shared merge-verify lane that can be a leftover built by a sibling merge candidate. The stamp lets them prove the binary matches the current candidate, and refuse a verdict (a clean skip) when it does not. It must come before the pool step, and it never stamps a missing binary.
 
 Symbol: `scripts/reify_verify/build.py::CLI_BINARY_STAMP`
-Guard: `tests/infra/test_prd_gate_corpus.sh`
+Guard: `tests/infra/test_reify_bin_freshness.sh` (Check 18, the plan ordering); `tests/infra/test_prd_gate_corpus.sh` consumes the stamp
 
-### The run_all envelope carries a backstop and three tokens only
+### The run_all envelope carries exactly three tokens, one of them a backstop
 
 The pool step runs `tests/infra/run_all.sh` under one envelope wall with three environment tokens. `REIFY_AUDIT_NO_COLD_BUILD=1` is the backstop: if the pre-build was bypassed, the freshness guard skips rather than cold-building inside the wall. `REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1` keeps host-exclusive members on their own lane. `REIFY_RUN_ALL_CONTENT_SKIP=1` arms run_all's content-addressed member skip, which run_all applies only for an inbound merge role. Each member is bounded inside the envelope by run_all.sh's own per-member timeout. Stderr is merged into stdout so dark-factory archives it; run_all's classifier markers stay intact, each being one write. The loader scrub stays a leading statement ahead of the `if`, never a fourth token beside these three: `tests/infra/test_run_all_ambient_isolation.sh` derives the injected-variable set from that window (knobs doc § "Loader path").
 
