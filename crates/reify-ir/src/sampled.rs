@@ -4,6 +4,101 @@
 //! `reify-kernel-openvdb` (imported OpenVDB grids) need the same
 //! axis-grid builder.  This module is the single canonical home so
 //! that the two call-sites share one implementation and one cap constant.
+//!
+//! It is also the single home of the `Regular3D` data layout:
+//! [`flat_index_3d`] states where node `(i, j, k)` sits in
+//! [`SampledField::data`], and [`SampledField::at_3d`] and
+//! [`SampledField::from_fn_3d`] read and write through it, so no caller
+//! restates the order.
+
+use crate::value::{InterpolationKind, SampledField, SampledGridKind};
+use std::sync::atomic::AtomicBool;
+
+/// Position of node `idx = [i, j, k]` in the flat data of a `Regular3D`
+/// grid holding `counts = [ni, nj, nk]` nodes per axis.
+///
+/// Axis 0 is outermost and axis 2 varies fastest:
+/// `i * nj * nk + j * nk + k`.
+pub fn flat_index_3d(counts: [usize; 3], idx: [usize; 3]) -> usize {
+    debug_assert!(
+        idx.iter().zip(counts).all(|(&n, count)| n < count),
+        "flat_index_3d: index {idx:?} is out of range for counts {counts:?}"
+    );
+    let [_, nj, nk] = counts;
+    let [i, j, k] = idx;
+    i * nj * nk + j * nk + k
+}
+
+impl SampledField {
+    /// Position of node `idx` in [`SampledField::data`], by [`flat_index_3d`]
+    /// over this field's per-axis node counts.
+    ///
+    /// # Panics
+    ///
+    /// When the field does not hold exactly three axis grids.
+    pub fn flat_index_3d(&self, idx: [usize; 3]) -> usize {
+        let [x, y, z] = self.axis_grids.as_slice() else {
+            panic!(
+                "SampledField::flat_index_3d: field `{}` is {:?} with {} axis grids, not 3",
+                self.name,
+                self.kind,
+                self.axis_grids.len()
+            );
+        };
+        flat_index_3d([x.len(), y.len(), z.len()], idx)
+    }
+
+    /// The sample stored at node `idx` of a three-axis field.
+    pub fn at_3d(&self, idx: [usize; 3]) -> f64 {
+        self.data[self.flat_index_3d(idx)]
+    }
+
+    /// A `Regular3D`, linearly interpolated field of `counts[a]` nodes along
+    /// axis `a`, starting at `origin[a]` and `spacing[a]` apart, holding
+    /// `phi` at every node's world position.
+    ///
+    /// # Panics
+    ///
+    /// When any count is zero.
+    pub fn from_fn_3d(
+        name: impl Into<String>,
+        origin: [f64; 3],
+        spacing: [f64; 3],
+        counts: [usize; 3],
+        mut phi: impl FnMut([f64; 3]) -> f64,
+    ) -> SampledField {
+        assert!(
+            counts.iter().all(|&count| count >= 1),
+            "SampledField::from_fn_3d: every axis needs at least one node, got counts {counts:?}"
+        );
+        let axis_grids: Vec<Vec<f64>> = (0..3)
+            .map(|a| {
+                (0..counts[a])
+                    .map(|n| origin[a] + n as f64 * spacing[a])
+                    .collect()
+            })
+            .collect();
+        let mut data = vec![0.0; counts.iter().product()];
+        for (i, &x) in axis_grids[0].iter().enumerate() {
+            for (j, &y) in axis_grids[1].iter().enumerate() {
+                for (k, &z) in axis_grids[2].iter().enumerate() {
+                    data[flat_index_3d(counts, [i, j, k])] = phi([x, y, z]);
+                }
+            }
+        }
+        SampledField {
+            name: name.into(),
+            kind: SampledGridKind::Regular3D,
+            bounds_min: origin.to_vec(),
+            bounds_max: axis_grids.iter().map(|grid| grid[grid.len() - 1]).collect(),
+            spacing: spacing.to_vec(),
+            axis_grids,
+            interpolation: InterpolationKind::Linear,
+            data,
+            oob_emitted: AtomicBool::new(false),
+        }
+    }
+}
 
 /// Maximum number of intervals allowed per axis in [`linspace_inclusive`].
 ///
@@ -273,7 +368,11 @@ mod regular_3d_layout_tests {
         assert_eq!(field.at_3d([1, 0, 0]), 12.0);
         assert_eq!(field.at_3d([1, 2, 3]), 23.0);
         for idx in every_index(COUNTS) {
-            assert_eq!(field.flat_index_3d(idx), flat_index_3d(COUNTS, idx), "at {idx:?}");
+            assert_eq!(
+                field.flat_index_3d(idx),
+                flat_index_3d(COUNTS, idx),
+                "at {idx:?}"
+            );
         }
     }
 
@@ -294,7 +393,11 @@ mod regular_3d_layout_tests {
             assert_eq!(field.axis_grids[a], expected, "axis {a}");
         }
         assert_eq!(field.bounds_min, origin.to_vec());
-        let last_nodes: Vec<f64> = field.axis_grids.iter().map(|grid| grid[grid.len() - 1]).collect();
+        let last_nodes: Vec<f64> = field
+            .axis_grids
+            .iter()
+            .map(|grid| grid[grid.len() - 1])
+            .collect();
         assert_eq!(field.bounds_max, last_nodes);
         assert_eq!(field.spacing, spacing.to_vec());
         assert_eq!(field.data.len(), 24);

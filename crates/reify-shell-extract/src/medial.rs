@@ -2585,11 +2585,16 @@ mod tests {
     fn analytic_l_bracket(web_mm: f64, h: f64, n: usize) -> SampledField {
         assert!(n >= 2, "L-bracket grid needs ≥ 2 voxels per axis");
         let half_web = web_mm / 2.0;
-        centred_cube_field(format!("l-bracket-{web_mm}mm-h{h}-n{n}"), h, n, |[x, _, z]| {
-            let phi_z = z.abs() - half_web; // horizontal slab
-            let phi_x = x.abs() - half_web; // vertical slab
-            phi_z.min(phi_x) // union = minimum SDF
-        })
+        centred_cube_field(
+            format!("l-bracket-{web_mm}mm-h{h}-n{n}"),
+            h,
+            n,
+            |[x, _, z]| {
+                let phi_z = z.abs() - half_web; // horizontal slab
+                let phi_x = x.abs() - half_web; // vertical slab
+                phi_z.min(phi_x) // union = minimum SDF
+            },
+        )
     }
 
     /// PRD §3b / δ=4424 step-1a:
