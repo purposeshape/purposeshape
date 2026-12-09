@@ -275,7 +275,7 @@ done
 # Validate --critical-free-gib is a non-negative integer (misconfiguration is
 # a wiring bug, not transient pressure — exit 2 so it's loud rather than
 # silently comparing against a bogus floor). Mirrors warm-lane-disk-guard.sh's
-# MIN_FREE_GIB validation (scripts/warm-lane-disk-guard.sh:130-138).
+# MIN_FREE_GIB validation (its `Validate threshold integers` block).
 if ! printf '%s\n' "$CRITICAL_FREE_GIB" | grep -qE '^[0-9]+$'; then
     _warn "REIFY_WARM_LANE_GC_SWEEP_CRITICAL_FREE_GIB (or --critical-free-gib) is not a valid integer: '$CRITICAL_FREE_GIB'."
     _warn "Run '$(basename "$0") --help' for usage."
