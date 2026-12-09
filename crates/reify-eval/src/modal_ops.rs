@@ -57,7 +57,7 @@ use crate::arg_acceptance::{
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
-use crate::compute_targets::point_support::nearest_node;
+use crate::compute_targets::point_support::{self, PointTarget, nearest_node};
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
@@ -1490,7 +1490,7 @@ pub(crate) fn run_modal_analysis(
     let mesh = build_beam_mesh(length, width, height);
 
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
-    let PartitionedSupports { faces, .. } = partition_supports(options.boundary_conditions);
+    let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
     let supports = match support_targets(&faces) {
         Ok(supports) => supports,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
@@ -1525,8 +1525,21 @@ pub(crate) fn run_modal_analysis(
     // BC selection reads only node coordinates, so it takes the order-correct node
     // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or
     // the promoted P2 node set, whichever `modal_mesh` carries.
+    // Task 7189: a point provably off the beam fails the solve rather than
+    // snapping to its nearest node. `h_max` comes from the P1 corners: P2
+    // promotion adds midpoints, never a longer edge, so it bounds the test on
+    // either node set. Modal has no rigid-body guard (coordinate-target-fea
+    // C5): an under-restrained model keeps W_ModalRigidBodyMode.
+    let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
+    let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
+    if !off_body.is_empty() {
+        return ModalTrampolineRun {
+            outcome: modal_failure(off_body),
+            reused_assembly: false,
+        };
+    }
     let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
-        build_dirichlet_bcs(&supports, modal_mesh.nodes(), length, width, height);
+        build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
     let eigen_opts = EigenSolverOptions {
         n_modes: options.n_modes,
         tol: options.tol,
@@ -3384,6 +3397,11 @@ fn plan_modal_damping(
 ///     including the two ends, is realized per-face exactly as in any other
 ///     configuration.
 ///
+///   • **`PointSupport`s** (task 7189) — the three translational DOFs of every
+///     node in each point's patch, unioned on top of the face realization.
+///     Points name no face, so they never enter `targets` and never give a
+///     face [`FaceCompany`]: adding one cannot re-realize a pinned end face.
+///
 /// **Why the kind matters here, even though a face-pin equals a face-clamp on a
 /// solid tet body** (`reify-solver-elastic/src/shell_boundary.rs:133-140`,
 /// `(Tet, Pinned) => (3, 3, PinnedOnTetEquivalentToFixed)`): that equivalence is
@@ -3426,6 +3444,7 @@ fn plan_modal_damping(
 /// is a reporting channel only.
 fn build_dirichlet_bcs(
     targets: &[(SupportKind, String)],
+    points: &[PointTarget],
     nodes: &[[f64; 3]],
     length: f64,
     width: f64,
@@ -3504,6 +3523,11 @@ fn build_dirichlet_bcs(
     if simply_supported {
         bcs.push(pin_pin_axial_anchor(nodes, height));
     }
+    bcs.extend(
+        point_support::point_support_dofs(points, nodes)
+            .into_iter()
+            .map(|dof| DirichletBc { dof, value: 0.0 }),
+    );
     DirichletRealization {
         bcs: normalize_bcs(bcs),
         diagnostics,
