@@ -49,7 +49,7 @@ use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
-use crate::rerun::{First, Reruns};
+use crate::rerun::{First, Reruns, Sections};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -1888,13 +1888,18 @@ impl Executor {
             let kind = finished.declaration.kind();
             let kind = self.kinds.get(kind).expect("a body ran of this kind");
             let first = First {
-                snapshot: key.state.snapshot,
+                node: key,
                 path: self.paths.path(key.path),
                 key: finished.chain.key().hash(),
                 outcome: &outcome,
             };
+            let sections = Sections {
+                in_flight: &mut self.in_flight,
+                resources: &mut self.resources,
+            };
             self.counters.count_determinism_rerun();
-            self.reruns.rerun(first, transcript, kind, &mut self.events);
+            self.reruns
+                .rerun(first, transcript, kind, sections, &mut self.events);
         }
         let entry = finish::filed(
             finished,
@@ -1991,10 +1996,21 @@ impl Executor {
         }
     }
 
-    /// Gives a finished section's product to the task still waiting on it,
-    /// or ends that task's node with the section's failure. With no task
+    /// Gives a finished section's product to the re-run waiting on it, if
+    /// one does (`Reruns::deliver`), or to the task still waiting on it, or
+    /// ends that task's node with the section's failure. With no task
     /// waiting, the product is dropped here, which releases what it holds.
     fn hand_over(&mut self, delivery: Delivery) {
+        let sections = Sections {
+            in_flight: &mut self.in_flight,
+            resources: &mut self.resources,
+        };
+        let delivered = self
+            .reruns
+            .deliver(delivery, &self.kinds, sections, &mut self.events);
+        let Some(delivery) = delivered else {
+            return;
+        };
         let Delivery {
             key,
             serial,
@@ -2069,13 +2085,14 @@ fn around<'a>(
 }
 
 impl Drop for Executor {
-    /// Bodies, lookups, the reads they wait on, indexes, the store and
-    /// untaken answers go before the resources, so what they hold is queued
-    /// for release before each resource thread stops.
+    /// Bodies, re-runs, lookups, the reads they wait on, indexes, the store
+    /// and untaken answers go before the resources, so what they hold is
+    /// queued for release before each resource thread stops.
     fn drop(&mut self) {
         for (_, task) in mem::take(&mut self.tasks) {
             task.discard();
         }
+        self.reruns.clear();
         self.lookups.clear();
         self.confirming = Confirming::default();
         self.readings.clear();

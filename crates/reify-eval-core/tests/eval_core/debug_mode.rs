@@ -611,56 +611,61 @@ fn told_running_sections(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (i6
     (value, events)
 }
 
-/// What a core from `builder`, on an ungated toy kernel, shows for
-/// root/m, a measure of root/s, a shape of side 2: the volume told, the
-/// false claims told, the sides the kernel saw, the sections counted, and
-/// the boxes live once drained.
-fn measured_shape(
-    builder: Builder,
-) -> (i64, Vec<(Path, KindId, ClaimFailure)>, Vec<i64>, u64, usize) {
-    let watch = Watch::default();
-    let mut core = toy::ungated(builder, &watch);
-    let mut inputs = vec![toy::named("side", 2_i64)];
-    inputs.extend(toy::root_scope(
-        "root",
-        toy::members([
-            ("s", toy::shape("side")),
-            ("m", toy::measure(toy::sibling(&["s"]))),
-        ]),
-    ));
-    let snapshot = core.snapshot(inputs);
-    let (volume, events) = told_running_sections(&mut core, &snapshot, &toy::member("m"));
-    core.drain();
-    let sections = core.counters().sections();
-    (
-        volume,
-        claims_failed(&events),
-        watch.sides_in_order(),
-        sections,
-        watch.live_boxes(),
-    )
+/// What a core shows for root/m, a measure of root/s, a shape of side 2:
+/// the volume told, the false claims told, the sides the kernel saw, the
+/// sections counted, and the boxes live once drained.
+struct Measured {
+    volume: i64,
+    failed: Vec<(Path, KindId, ClaimFailure)>,
+    sides: Vec<i64>,
+    sections: u64,
+    live: usize,
+}
+
+impl Measured {
+    /// What a core from `builder`, on an ungated toy kernel, shows.
+    fn by(builder: Builder) -> Self {
+        let watch = Watch::default();
+        let mut core = toy::ungated(builder, &watch);
+        let mut inputs = vec![toy::named("side", 2_i64)];
+        inputs.extend(toy::root_scope(
+            "root",
+            toy::members([
+                ("s", toy::shape("side")),
+                ("m", toy::measure(toy::sibling(&["s"]))),
+            ]),
+        ));
+        let snapshot = core.snapshot(inputs);
+        let (volume, events) = told_running_sections(&mut core, &snapshot, &toy::member("m"));
+        core.drain();
+        Self {
+            volume,
+            failed: claims_failed(&events),
+            sides: watch.sides_in_order(),
+            sections: core.counters().sections(),
+            live: watch.live_boxes(),
+        }
+    }
 }
 
 #[test]
 fn a_rerun_of_shapes_and_measures_runs_their_sections_again_and_reports_nothing() {
-    let (volume, failed, sides, sections, live) =
-        measured_shape(rerunning_every_claim(toy::with_every_kind()));
-    assert_eq!(volume, 8);
-    assert_eq!(failed, [], "the shape and the measure claim truly");
+    let rerun = Measured::by(rerunning_every_claim(toy::with_every_kind()));
+    assert_eq!(rerun.volume, 8);
+    assert_eq!(rerun.failed, [], "the shape and the measure claim truly");
     assert_eq!(
-        sides,
+        rerun.sides,
         [2, 2],
         "the shape's re-run makes its box again; the measure's measures the first box"
     );
-    let (_, _, plain_sides, plain_sections, plain_live) =
-        measured_shape(toy::with_every_kind().debug_mode());
-    assert_eq!(plain_sides, [2]);
+    let plain = Measured::by(toy::with_every_kind().debug_mode());
+    assert_eq!(plain.sides, [2]);
     assert_eq!(
-        sections, plain_sections,
+        rerun.sections, plain.sections,
         "a re-run's section is not counted"
     );
     assert_eq!(
-        (live, plain_live),
+        (rerun.live, plain.live),
         (1, 1),
         "the store holds the first box; the re-run's is released"
     );
