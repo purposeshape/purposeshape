@@ -608,9 +608,9 @@ assert "S6b: the global merge counter is NOT bumped on a failed run (stays 7)" \
 #   content-skip flag REIFY_RUN_ALL_CONTENT_SKIP is injected by verify.sh's
 #   run_all plan line (step-16), so its ledger row co-lands there — the
 #   set-equality guard forces that co-landing and needs no edit itself.
-#   REIFY_RUN_ALL_SKIP_STATE is deliberately NOT asserted here: its ledger row
-#   co-lands with task δ's yaml verify_env wiring (design decision), because its
-#   live source lands in δ, not γ. RED until step-16 adds the flag's ledger row.
+#   The state path's activation, REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT, is
+#   live-sourced from the yaml verify_env block, so its row co-lands with that
+#   line (task 11421).
 # ===========================================================================
 echo ""
 echo "--- Section 8 (step-15): REIFY_RUN_ALL_CONTENT_SKIP declared in run-all-ambient-vars.manifest ---"
@@ -626,31 +626,24 @@ assert "S8: run-all-ambient-vars.manifest exists" \
 assert "S8: REIFY_RUN_ALL_CONTENT_SKIP is a declared ambient-vars key row (task 5273)" \
     bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_CONTENT_SKIP[[:space:]]*" "$1"' _ "$S8_MANIFEST"
 
-# Contract co-landing guard (task δ / 5276 supplies this row): REIFY_RUN_ALL_SKIP_STATE's
+# Contract co-landing guard (task 11421): REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT's
 # live source (dark-factory-orchestrator.yaml verify_env) AND this ledger row
-# co-land in δ's single diff, keeping test_run_all_ambient_isolation.sh's
-# set-equality guard balanced. This was the γ-era negative assertion (row must
-# be ABSENT); δ flips it to the S8a-shaped positive form (the declared bare-key
-# row is PRESENT). RED until step-2 adds the row to run-all-ambient-vars.manifest.
-assert "S8: REIFY_RUN_ALL_SKIP_STATE is a declared ambient-vars key row (task δ / 5276)" \
-    bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_SKIP_STATE[[:space:]]*" "$1"' _ "$S8_MANIFEST"
+# co-land in one diff, keeping test_run_all_ambient_isolation.sh's set-equality
+# guard balanced.
+assert "S8: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT is a declared ambient-vars key row (task 11421)" \
+    bash -c 'grep -qxE "[[:space:]]*REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT[[:space:]]*" "$1"' _ "$S8_MANIFEST"
 
 # ===========================================================================
-# Section 9 (task δ / 5276): REIFY_RUN_ALL_SKIP_STATE durable verify_env wiring.
-#   The content-skip engine stays inert until REIFY_RUN_ALL_SKIP_STATE names a
-#   state file (run_all.sh two-key + state-path gate). Task δ wires that path
-#   into dark-factory-orchestrator.yaml's verify_env block at a DURABLE
-#   main-checkout ABSOLUTE path under data/verify-logs/, so the keys-only
-#   ledger survives warm-lane reseeds and accumulates at the merge tier — the
-#   anti-amnesia contract of docs/prds/merge-gate-riders.md §4.3 (mirrors the
-#   REIFY_RUN_ALL_FLAKY_LEDGER durable-path precedent). The keys-only
-#   set-equality guard in test_run_all_ambient_isolation.sh proves the var is
-#   WIRED but never that its VALUE is the durable absolute path; this Section is
-#   the sole guard that a future edit cannot silently revert it to a relative /
-#   in-lane value. RED until step-2 adds the verify_env line.
+# Section 9 (task δ / 5276, task 11421): the skip state's verify_env activation.
+#   The content-skip engine's state path is activated per host by
+#   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1, which keeps it in each verify
+#   host's own main checkout (docs/prds/merge-gate-riders.md §4.3 amnesia
+#   lesson: never the reseeded lane). verify_env must carry no explicit
+#   ledger path: the merge spec ships verify_env to every remote verify host and
+#   wins over the host's own, so one path would pin every host (task 11421).
 # ===========================================================================
 echo ""
-echo "--- Section 9 (task δ): REIFY_RUN_ALL_SKIP_STATE durable verify_env wiring ---"
+echo "--- Section 9 (task 11421): ledger activation in verify_env, no explicit ledger path ---"
 
 # verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
 # form of the parse contract stated in the docstring of
@@ -693,34 +686,20 @@ S9_VERIFY_ENV_KV="$(verify_env_exports "$S9_YAML")"
 assert "S9: verify_env block parse is non-empty" \
     test -n "$S9_VERIFY_ENV_KV"
 
-# Parser sanity: the durable-path SIBLING already wired by W5a must be visible
-# to this parser, so an S9 SKIP_STATE miss below is a real absence, not a
-# parser-shape regression.
-assert "S9: verify_env parse sees REIFY_RUN_ALL_FLAKY_LEDGER (durable-path sibling sanity)" \
-    bash -c 'grep -qE "^REIFY_RUN_ALL_FLAKY_LEDGER=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
+# Parser sanity: a known-wired sibling must be visible to this parser, so a
+# miss below is a real absence, not a parser-shape regression.
+assert "S9: verify_env parse sees REIFY_RUN_ALL_EXCLUDE_HOST_INFRA (sibling sanity)" \
+    bash -c 'grep -qE "^REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
 
-# (1) KEY presence — task δ wires REIFY_RUN_ALL_SKIP_STATE into verify_env.
-#     RED now (the yaml line lands in step-2).
-assert "S9: REIFY_RUN_ALL_SKIP_STATE is wired into the yaml verify_env block (task δ)" \
-    bash -c 'grep -qE "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
-
-# (2) durable-path VALUE — must be the main-checkout ABSOLUTE path under
-#     /home/leo/src/reify/data/verify-logs/ (PRD §4.3 amnesia lesson: a
-#     relative / in-lane default is wiped on every warm-lane reseed and never
-#     accumulates). Prefix-only assertion: the basename/extension is cosmetic
-#     (design decision — the .json label is honored but opaque to the reader)
-#     and deliberately NOT asserted. Self-contained (grep + case inside the
-#     bash -c), so an absent key yields empty → exit 1 (clean RED), never a
-#     set -e abort of the outer suite.
-assert "S9: REIFY_RUN_ALL_SKIP_STATE value is the durable main-checkout path (/home/leo/src/reify/data/verify-logs/…)" \
+assert "S9: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT is wired with value exactly \"1\"" \
     bash -c '
-        val="$(grep -E "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1" | head -n1)"
-        val="${val#REIFY_RUN_ALL_SKIP_STATE=}"
-        case "$val" in
-            /home/leo/src/reify/data/verify-logs/*) exit 0 ;;
-            *) exit 1 ;;
-        esac
+        val="$(grep -E "^REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=" <<< "$1" | head -n1)"
+        [ "$val" = "REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1" ]
     ' _ "$S9_VERIFY_ENV_KV"
+assert "S9: verify_env carries no explicit REIFY_RUN_ALL_SKIP_STATE path" \
+    bash -c '! grep -qE "^REIFY_RUN_ALL_SKIP_STATE=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
+assert "S9: verify_env carries no explicit REIFY_RUN_ALL_FLAKY_LEDGER path" \
+    bash -c '! grep -qE "^REIFY_RUN_ALL_FLAKY_LEDGER=" <<< "$1"' _ "$S9_VERIFY_ENV_KV"
 
 # ===========================================================================
 # Section 10 (task 11421): the skip state lives in the verify host's OWN main
