@@ -70,7 +70,7 @@ use std::process::ExitCode;
 use reify_audit::{
     AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
-    task_rows::{DbUse, StatusSource, tasks_db_degraded},
+    task_rows::{DbUse, Degradation, StatusSource, tasks_db_degraded},
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -218,12 +218,48 @@ fn tasks_db_refusal(cause: &str) -> String {
     )
 }
 
-/// The fail-soft breadcrumb for one status-reading row that ran degraded.
+/// The fail-soft breadcrumb for one status-reading row whose run had no
+/// census.
 fn tasks_db_degraded_breadcrumb(token: &str, cause: &str) -> String {
     format!(
         "reify-audit: {token}: task statuses unavailable — {cause}; its status \
          lanes degraded, so its findings are NOT a clean bill of health"
     )
+}
+
+/// The breadcrumb for one status-reading row that ran none of its status
+/// lanes although the census was open. Deliberately free of the "statuses
+/// unavailable" and "lanes degraded" phrases, which consumers read as "no
+/// census".
+fn status_lanes_not_run_breadcrumb(token: &str) -> String {
+    format!(
+        "reify-audit: {token}: its status lanes did not run although task statuses \
+         were available; its findings are NOT a clean bill of health"
+    )
+}
+
+/// Report one row's [`Degradation`]. Only a missing census is refused under
+/// `require_tasks_db`, as the rendered `Err`; every other reason is one
+/// stderr breadcrumb, because the statuses were there to read.
+fn report_status_degradation(
+    token: &str,
+    degradation: Option<Degradation<'_>>,
+    require_tasks_db: bool,
+) -> Result<(), String> {
+    match degradation {
+        Some(Degradation::SourceUnavailable { cause }) if require_tasks_db => {
+            Err(tasks_db_refusal(cause))
+        }
+        Some(Degradation::SourceUnavailable { cause }) => {
+            eprintln!("{}", tasks_db_degraded_breadcrumb(token, cause));
+            Ok(())
+        }
+        Some(Degradation::LanesNotRun) => {
+            eprintln!("{}", status_lanes_not_run_breadcrumb(token));
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 /// The run's one status source, opened before the task load and before any
@@ -913,7 +949,9 @@ impl RunSet {
 struct DetectorOutput {
     findings: Vec<Finding>,
     /// Whether the detector's status lanes read the run's task statuses;
-    /// [`DbUse::NotRead`] for one that reads none or was not run.
+    /// [`DbUse::NotRead`] for one that reads none or was not run. On a
+    /// status-reading row with an open census, `NotRead` is
+    /// [`Degradation::LanesNotRun`]: breadcrumbed, never refused.
     tasks_db: DbUse,
 }
 
@@ -949,9 +987,10 @@ type Enumeration = OnceCell<Result<TrackedFiles, EnumerationError>>;
 ///
 /// The tracked tree is enumerated once, when the first [`Check::Tree`] row
 /// actually runs, and every Tree row reads that one listing. A
-/// status-reading row that ran degraded ([`tasks_db_degraded`]) is refused
-/// under `--require-tasks-db`, as the rendered `Err` returned before any
-/// findings are reported, and otherwise gets one stderr breadcrumb.
+/// status-reading row that is not status-backed ([`tasks_db_degraded`]) is
+/// handled by [`report_status_degradation`]: a missing census is refused under
+/// `--require-tasks-db`, as the rendered `Err` returned before any findings
+/// are reported; anything else gets one stderr breadcrumb.
 fn dispatch<'d>(
     detectors: impl IntoIterator<Item = &'d Detector>,
     ctx: &AuditContext<'_>,
@@ -962,16 +1001,12 @@ fn dispatch<'d>(
     let mut findings = Vec::new();
     for detector in detectors {
         let output = run_detector(detector, ctx, &enumeration);
-        if tasks_db_degraded(detector.reads_tasks_db, ctx.status_source(), output.tasks_db) {
-            let cause = ctx
-                .status_source()
-                .unavailable_cause()
-                .unwrap_or("the detector did not read them");
-            if require_tasks_db {
-                return Err(tasks_db_refusal(cause));
-            }
-            eprintln!("{}", tasks_db_degraded_breadcrumb(detector.token, cause));
-        }
+        let degradation = tasks_db_degraded(
+            detector.reads_tasks_db,
+            ctx.status_source(),
+            output.tasks_db,
+        );
+        report_status_degradation(detector.token, degradation, require_tasks_db)?;
         findings.extend(output.findings);
         if let Some(reason) = seam_unavailable
             && let Some(unexamined) = detector.unexamined(ctx, &reason.to_string())

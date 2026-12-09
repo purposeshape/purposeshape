@@ -53,11 +53,11 @@
 //! A binary predating this contract emits no such line, so a stale/reverted
 //! generator fails the floor on evidence rather than on a freshness heuristic.
 //!
-//! `tasks_db` is `absent` iff `task_rows::tasks_db_degraded` holds for this
-//! run: no status source, or PTODO's status lanes (β, ζ, G-allow) did not read
-//! it; `present` otherwise. It is an ADDITIVE field under §6.6's extensibility
-//! rule, so the vacuity floor and `parse_scan_line`'s required-field check
-//! ignore it. Scenario (a)'s DB-absent floor in the same shell test requires
+//! `tasks_db` is `absent` iff `task_rows::tasks_db_degraded` reports a
+//! degradation for this run (no census, or PTODO's status lanes (β, ζ,
+//! G-allow) did not read it); `present` otherwise. It is an ADDITIVE field
+//! under §6.6's extensibility rule, so the vacuity floor and
+//! `parse_scan_line`'s required-field check ignore it. Scenario (a)'s DB-absent floor in the same shell test requires
 //! `tasks_db=absent` (PRD §19).
 //!
 //! The human-readable `N fingerprint(s) emitted` line is kept alongside it as
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
     let ctx = AuditContext::new(root, &conn, &git, &jc).with_status_source(status_source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
-    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), stats.tasks_db) {
+    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), stats.tasks_db).is_some() {
         "absent"
     } else {
         "present"

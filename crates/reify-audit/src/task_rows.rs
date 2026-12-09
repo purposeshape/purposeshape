@@ -6,9 +6,10 @@
 //! [`StatusSource`], fetched once from the task API before any detector runs
 //! and either [`StatusSource::Open`] with the whole census or
 //! [`StatusSource::Unavailable`] with the cause. A lane never opens a status
-//! source of its own. Whether a status-reading detector's run is degraded is
-//! decided by one rule, [`tasks_db_degraded`], from the row's declaration, the
-//! handle and the detector's own [`DbUse`] report.
+//! source of its own. Whether a status-reading detector's run is degraded, and
+//! WHY, is decided by one rule, [`tasks_db_degraded`], from the row's
+//! declaration, the handle and the detector's own [`DbUse`] report. Only its
+//! [`Degradation::SourceUnavailable`] reason means "task statuses unavailable".
 //!
 //! The inverse lane and PDCHECK also share everything except the question they
 //! ask of a task's metadata: which tasks to consider, what "this path still
@@ -113,12 +114,34 @@ pub enum DbUse {
     Read,
 }
 
-/// The single degradation rule: a detector row that declares it reads task
-/// statuses ran degraded when the run had no census, or when the detector
-/// reports it did not read one. A row that reads no statuses is never
-/// degraded by them.
-pub fn tasks_db_degraded(reads_tasks_db: bool, source: &StatusSource, used: DbUse) -> bool {
-    reads_tasks_db && (source.statuses().is_none() || used != DbUse::Read)
+/// Why a status-reading detector row is not backed by the run's census.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Degradation<'s> {
+    /// The run had no census; `cause` is the source's own.
+    SourceUnavailable { cause: &'s str },
+    /// The census was open, but the detector reports its status lanes did not
+    /// read it, e.g. the dispatcher could not enumerate the tree and recorded
+    /// the detector unexamined.
+    LanesNotRun,
+}
+
+/// The single degradation rule, naming WHY a row is not status-backed: a row
+/// that declares it reads task statuses is [`Degradation::SourceUnavailable`]
+/// when the run had no census, and otherwise [`Degradation::LanesNotRun`] when
+/// the detector reports it did not read the census. A row that reads no
+/// statuses, or read an open census, is `None`.
+pub fn tasks_db_degraded(
+    reads_tasks_db: bool,
+    source: &StatusSource,
+    used: DbUse,
+) -> Option<Degradation<'_>> {
+    if !reads_tasks_db {
+        return None;
+    }
+    if let Some(cause) = source.unavailable_cause() {
+        return Some(Degradation::SourceUnavailable { cause });
+    }
+    (used != DbUse::Read).then_some(Degradation::LanesNotRun)
 }
 
 /// Membership test shared by both lanes: `true` when `path` (trailing-slash-
