@@ -1,9 +1,12 @@
 //! `ReflectiveQueryKind` is the closed set of reflective schema queries a
 //! purpose can name as `purpose_param.<member>`. These tests pin its source
-//! spellings, the member-name parse that must never drift from them, and the
-//! `Display` rendering the GUI and the engine's tracing rely on.
+//! spellings, the member-name parse that must never drift from them, the
+//! `Display` rendering the GUI and the engine's tracing rely on, and the
+//! placeholder content hash, which must stay byte-identical to the one built
+//! from the literal spelling.
 
-use reify_ir::ReflectiveQueryKind;
+use reify_core::{ContentHash, Type};
+use reify_ir::{CompiledExpr, CompiledExprKind, ReflectiveQueryKind};
 use strum::IntoEnumIterator;
 
 /// Every kind with the source spelling it carries today. Written by hand, so
@@ -60,5 +63,26 @@ fn from_member_name_rejects_unhandled_members() {
 fn display_matches_as_str() {
     for kind in ReflectiveQueryKind::iter() {
         assert_eq!(format!("{kind}"), kind.as_str());
+    }
+}
+
+#[test]
+fn purpose_reflective_aggregation_hash_equals_literal_string_hash() {
+    for (kind, spelling) in SPELLINGS {
+        let expr = CompiledExpr::purpose_reflective_aggregation(
+            "subject".to_string(),
+            kind,
+            Type::List(Box::new(Type::dimensionless_scalar())),
+        );
+        let literal_hash = ContentHash::of(&[25u8])
+            .combine(ContentHash::of_str("subject"))
+            .combine(ContentHash::of_str(spelling));
+        assert_eq!(expr.content_hash, literal_hash, "hash of {kind:?}");
+        match expr.kind {
+            CompiledExprKind::PurposeReflectiveAggregation { query_kind, .. } => {
+                assert_eq!(query_kind, kind)
+            }
+            other => panic!("expected PurposeReflectiveAggregation, got {other:?}"),
+        }
     }
 }
