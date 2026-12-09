@@ -147,7 +147,7 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 mod tests {
     use super::census;
     use crate::failure::Unbuilt;
-    use crate::test_support::{compiled, in_entry, member_of, member_unit};
+    use crate::test_support::{compiled, compiled_with_imports, in_entry, member_of, member_unit};
 
     const SOURCE: &str = "structure def Plate { param t : Length = 1mm }\n\
                           fn twice(x : Length) -> Length { x * 2 }\n\
@@ -280,5 +280,26 @@ mod tests {
             assert_eq!(unit.unresolved_call(), None, "{member}");
             assert_eq!(census(unit), None, "{member}");
         }
+    }
+
+    /// Two library modules' private `helper`s, one name and the same
+    /// parameter types: `both` reaches the two, `one` reaches a's only.
+    #[test]
+    fn two_functions_the_evaluator_cannot_tell_apart_are_not_built() {
+        let main = "module main\nimport a\nimport b\n\
+                    structure def A { param t : Length = 1mm  \
+                    let both = doubled(t) + tripled(t)  let one = doubled(t) }\n";
+        let a = "module a\n\
+                 fn helper(x : Length) -> Length { x * 2 }\n\
+                 pub fn doubled(x : Length) -> Length { helper(x) }\n";
+        let b = "module b\n\
+                 fn helper(x : Length) -> Length { x * 3 }\n\
+                 pub fn tripled(x : Length) -> Length { helper(x) }\n";
+        let definitions = compiled_with_imports(main, &[("a.ri", a), ("b.ri", b)]);
+        assert_eq!(
+            census(member_unit(&definitions, "A", "both")),
+            Some(Unbuilt::IndistinguishableFunctions)
+        );
+        assert_eq!(census(member_unit(&definitions, "A", "one")), None);
     }
 }
