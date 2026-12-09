@@ -1,16 +1,18 @@
-//! What the judge holds a log against (design 3, 4): the reference once
-//! it has answered the opener, for the structure of each trial and what
-//! each trial's working-out reached; `Fresh(S, q)`, what an oracle core
-//! answers on the snapshot itself; and per trial the edited snapshot, the
-//! reads it speaks for and `Fresh(Edited(S, σ), q)`. An oracle core is a
-//! fresh core on an empty store that the kind of family builds; it is
-//! asked as a host asks, and opens no view at the reads compared.
+//! What the judges hold a case against: the reference once it has answered
+//! the opener, for the structure of each trial and what each trial's
+//! working-out reached; `Fresh(S, q)`, what an oracle core answers on the
+//! snapshot itself; and per trial the edited snapshot, the reads it speaks
+//! for and `Fresh(Edited(S, σ), q)`. An oracle core is a fresh core on an
+//! empty store with the same kinds under the toy ids as the core under
+//! test; it is asked as a host asks, and opens no view at the reads K1
+//! compares.
 //!
-//! What an oracle core answers at a family's read depends only on the
-//! filling, and on an edited snapshot only on the slots on trial and the
-//! substitution as well, never on the problem, the order of reads or the
-//! route (design 5.5, "Cost"): so `Oracles`, one per filling, asks each
-//! once and shares it.
+//! What an oracle core answers on an edited snapshot depends only on the
+//! filling, the slots on trial and the substitution, never on the problem,
+//! the order of reads or the route; what it answers on the snapshot itself
+//! depends on the filling, and where a place reads the opener on the
+//! opener's decision as well (`Surrounding`). So `Oracles`, one per filling
+//! and opener, asks each once and shares it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -26,18 +28,34 @@ use crate::sequences::reference::{Reference, Trial};
 use crate::sequences::single_view_reads::{Read, compared};
 use crate::sequences::under_r::probed;
 
+use super::problem::Candidate;
+
 /// What an oracle core answered at each of a family's reads.
 pub type Sights = BTreeMap<ModelPath, Sight>;
 
 /// A substitution: the part supposed at each place on trial.
 type Substitution = Vec<(ModelPath, Part)>;
 
-/// The oracle cores' answers for the cases of one filling, each asked
-/// once.
+/// What `Fresh(S, q)` at a family's reads depends on beside the filling.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Surrounding {
+    /// Nothing more: no place reads the opener.
+    TheFilling,
+    /// The opener's decision, which its parts read: the places it
+    /// supposes, its candidates and the reads that decide.
+    TheDecision {
+        unknowns: Vec<ModelPath>,
+        candidates: Vec<Candidate>,
+        deciding: Vec<ModelPath>,
+    },
+}
+
+/// The oracle cores' answers for the cases of one filling and opener,
+/// each asked once.
 pub struct Oracles {
     oracle_core: fn() -> Core,
     reads: Vec<ModelPath>,
-    surrounding: Option<Rc<Sights>>,
+    surrounding: BTreeMap<Surrounding, Rc<Sights>>,
     edited: BTreeMap<Substitution, Rc<Sights>>,
     runs: u64,
 }
@@ -49,7 +67,7 @@ pub struct Edited {
     pub sights: Rc<Sights>,
 }
 
-/// What the judge holds the log of one case against.
+/// What the judges hold one case against.
 pub struct Truth {
     reference: Reference,
     opener: ModelPath,
@@ -69,6 +87,21 @@ impl Truth {
     }
 }
 
+/// One case as the oracles see it.
+pub struct Asked<'a> {
+    /// The snapshot S the core under test answers.
+    pub design: &'a Inputs,
+    /// The design the reference interprets for the trials: S, or S with
+    /// its opener declared a probe, whose trials read every constraint of
+    /// every candidate.
+    pub interpreted: &'a Inputs,
+    pub opener: &'a ModelPath,
+    /// The places the opener supposes, in order.
+    pub unknowns: &'a [ModelPath],
+    pub candidates: &'a [Candidate],
+    pub surrounding: Surrounding,
+}
+
 impl Oracles {
     /// The oracles of one filling whose family reads `reads`, each oracle
     /// core built by `oracle_core`.
@@ -76,7 +109,7 @@ impl Oracles {
         Oracles {
             oracle_core,
             reads: reads.to_vec(),
-            surrounding: None,
+            surrounding: BTreeMap::new(),
             edited: BTreeMap::new(),
             runs: 0,
         }
@@ -87,50 +120,48 @@ impl Oracles {
         self.runs
     }
 
-    /// The truth of the design `design`, whose opener at `opener` supposes
-    /// `unknowns` to be each of `candidates` in turn.
+    /// The truth of the case `asked`: each trial the reference ran for its
+    /// opener stands for the candidate of its number, since the opener
+    /// tries its candidates in order, each in a trial of its own.
     ///
     /// # Panics
     ///
-    /// Where the reference ran another number of trials than there are
-    /// candidates: every candidate opens a trial with a read.
-    pub fn truth(
-        &mut self,
-        design: &Inputs,
-        opener: &ModelPath,
-        unknowns: &[ModelPath],
-        candidates: &[Vec<Part>],
-    ) -> Truth {
-        let reference = probed(design, opener);
-        let trials = reference.trials(opener);
-        assert_eq!(
-            trials.len(),
-            candidates.len(),
-            "the reference ran a trial for each candidate"
+    /// Where the reference ran more trials than there are candidates.
+    pub fn truth(&mut self, asked: Asked) -> Truth {
+        let reference = probed(asked.interpreted, asked.opener);
+        let trials = reference.trials(asked.opener);
+        assert!(
+            trials.len() <= asked.candidates.len(),
+            "the reference ran a trial for each candidate at most"
         );
-        let surrounding = self.surrounding(design);
+        let surrounding = self.surrounding(asked.design, asked.surrounding);
         let mut edited = Vec::new();
         let mut trace_depended = Vec::new();
-        for (trial, candidate) in trials.iter().zip(candidates) {
-            let substitution = unknowns.iter().cloned().zip(candidate.iter().copied());
-            edited.push(self.edited(design, opener, trial, substitution.collect()));
+        for (trial, candidate) in trials.iter().zip(asked.candidates) {
+            let substitution = asked
+                .unknowns
+                .iter()
+                .cloned()
+                .zip(candidate.iter().copied());
+            let substitution = substitution.collect();
+            edited.push(self.edited(asked.design, asked.opener, trial, substitution));
             trace_depended.push(depended(trial.reference(), &trial.own_seeds()));
         }
         Truth {
             reference,
-            opener: opener.clone(),
+            opener: asked.opener.clone(),
             surrounding,
             edited,
             depended: trace_depended,
         }
     }
 
-    fn surrounding(&mut self, design: &Inputs) -> Rc<Sights> {
-        if let Some(sights) = &self.surrounding {
+    fn surrounding(&mut self, design: &Inputs, key: Surrounding) -> Rc<Sights> {
+        if let Some(sights) = self.surrounding.get(&key) {
             return Rc::clone(sights);
         }
         let sights = Rc::new(self.fresh(to_core(design)));
-        self.surrounding = Some(Rc::clone(&sights));
+        self.surrounding.insert(key, Rc::clone(&sights));
         sights
     }
 

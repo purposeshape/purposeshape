@@ -1,18 +1,12 @@
-//! How the opener reads (design 5.3), as two values that vary apart: the
-//! order the reads are made in, which is the order of the opener's
-//! constraint bindings and so a change of the design; and which opener
-//! reads them, which is the kind registered as the opener in the core
-//! under test.
+//! The order an opener makes its reads in, which is the order of its
+//! constraint bindings and so a change of the design. It varies apart
+//! from which opener reads them (`openers`).
 
-use reify_eval_core::{Core, Store};
-
-use crate::probe::Probe;
 use crate::sequences::design::ModelPath;
-use crate::sequences::session::core_with_probe;
 
 use super::template::shown;
 
-/// The order the opener makes a family's reads in.
+/// The order the opener makes its reads in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reading {
     InOrder,
@@ -26,7 +20,7 @@ pub enum Reading {
 impl Reading {
     pub const EVERY: [Reading; 3] = [Reading::InOrder, Reading::Reversed, Reading::Twice];
 
-    /// `reads`, a family's in order, in this reading's order.
+    /// `reads`, in the family's order, in this reading's order.
     pub fn of(self, reads: &[ModelPath]) -> Vec<ModelPath> {
         match self {
             Reading::InOrder => reads.to_vec(),
@@ -51,29 +45,6 @@ impl Reading {
             .map(|(at, read)| format!("c{at} = {}", shown(read)))
             .collect();
         format!("{order}: {}", reads.join(", "))
-    }
-}
-
-/// The kind registered as the opener in the core under test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opener {
-    /// The probe (`crate::probe`): every read of every trial, logged.
-    Probe,
-}
-
-impl Opener {
-    /// The core under test: every honest toy kind and this opener, in the
-    /// debug mode, on an ungated toy kernel and an empty store.
-    pub fn core(self) -> Core {
-        match self {
-            Opener::Probe => core_with_probe::<Probe>(Store::default()),
-        }
-    }
-
-    pub fn in_words(self) -> &'static str {
-        match self {
-            Opener::Probe => "the probe",
-        }
     }
 }
 

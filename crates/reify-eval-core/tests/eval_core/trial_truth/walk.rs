@@ -1,39 +1,83 @@
 //! The walk: every combination an extent names over one family as one
-//! kind of family (design 5.5). Each case is a design of the family, an
-//! opener and a route: the route is played on a core under test, the log
-//! the opener told is judged against the truth of the design, and what
-//! the case reached is counted. The first mismatch of each check is kept
-//! and the walk goes on, so that a failure shows every check it fails.
+//! kind of family. Each case is a design of the family, an opener, the
+//! reads that decide, a problem, an order of reads and a route: the route
+//! is played on a core under test, what the opener told is judged against
+//! the truth of the design, and what the case reached is counted. Which
+//! combinations are played is data of the extent and of the family. The
+//! first mismatch of each check is kept and the walk goes on, so that a
+//! failure shows every check it fails.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use reify_eval_core::Core;
 
-use crate::sequences::design::{ModelPath, Part, to_core};
+use crate::sequences::design::{Inputs, ModelPath, Part, to_core};
 
-use super::judge::{Check, Fault, Mismatch, Shown, judge, log_of};
-use super::oracle::Oracles;
-use super::problem::{Candidate, Problems, domain, on_trial};
+use super::judge::{judge, lined_up, not_lined_up};
+use super::mismatch::{Check, Fault, Mismatch, Shown};
+use super::openers::Opener;
+use super::oracle::{Asked, Oracles};
+use super::problem::{Candidate, Problems, SetsOnTrial, domain};
 use super::reached::{Count, Reached};
-use super::reading::{Opener, Reading};
+use super::reading::Reading;
 use super::route::{Route, play};
-use super::template::{Designed, Family, Filling, KindOfFamily, OnTrial};
+use super::solve_judge::{self, Solve};
+use super::template::{Designed, Family, Filling, Fillings, KindOfFamily, OnTrial, OpenerDeclared};
 
-/// One line of an extent: with every set of slots on trial, each of
-/// `problems` read in each of `readings` by `opener`, on each of `routes`.
-pub struct Line {
-    pub opener: Opener,
-    pub problems: Vec<Problems>,
-    pub readings: Vec<Reading>,
-    pub routes: Vec<Route>,
+/// One way a line plays a domain: its problems, each read in one order,
+/// on one route.
+#[derive(Debug, Clone, Copy)]
+pub struct Play {
+    pub problems: Problems,
+    pub reading: Reading,
+    pub route: Route,
 }
 
-/// Which fillings of a family a walk plays.
-pub enum Fillings {
+impl Play {
+    /// Each of `problems` read in each of `readings`, on the cold route.
+    pub fn cold(problems: &[Problems], readings: &[Reading]) -> Vec<Play> {
+        let each = problems.iter().flat_map(|problems| {
+            readings.iter().map(|reading| Play {
+                problems: *problems,
+                reading: *reading,
+                route: Route::Cold,
+            })
+        });
+        each.collect()
+    }
+}
+
+/// Which of a family's deciding lists a line plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deciding {
+    /// None: the opener decides nothing.
+    Nothing,
+    TheFirst,
+    AllButTheFirst,
     Every,
-    /// The first ones of the family's order, as many as given.
-    TheFirst(usize),
+}
+
+impl Deciding {
+    /// The lists of `family` this plays; one empty list for `Nothing`.
+    fn lists(self, family: &Family) -> Vec<&[ModelPath]> {
+        let lists = family.deciding.iter().map(Vec::as_slice);
+        match self {
+            Deciding::Nothing => vec![&[]],
+            Deciding::TheFirst => lists.take(1).collect(),
+            Deciding::AllButTheFirst => lists.skip(1).collect(),
+            Deciding::Every => lists.collect(),
+        }
+    }
+}
+
+/// One line of an extent: with each set of slots on trial `sets` names,
+/// for each deciding list `deciding` names, each of `plays` by `opener`.
+pub struct Line {
+    pub opener: Opener,
+    pub sets: SetsOnTrial,
+    pub deciding: Deciding,
+    pub plays: Vec<Play>,
 }
 
 /// What a walk plays: each of `lines` over each of `fillings`.
@@ -47,8 +91,9 @@ pub struct Extent {
 pub struct Failures(BTreeMap<Check, Mismatch>);
 
 impl Failures {
-    pub fn checks(&self) -> Vec<Check> {
-        self.0.keys().copied().collect()
+    /// The first mismatch of each check failed, in the order of checks.
+    pub fn mismatches(&self) -> impl Iterator<Item = &Mismatch> {
+        self.0.values()
     }
 }
 
@@ -65,6 +110,7 @@ struct Case<'a> {
     kind: KindOfFamily,
     filling: &'a Filling,
     on_trial: &'a OnTrial,
+    deciding: &'a [ModelPath],
     problems: Problems,
     candidates: &'a [Candidate],
     reading: Reading,
@@ -73,17 +119,33 @@ struct Case<'a> {
 }
 
 impl Case<'_> {
+    /// The opener's reads, in the order it makes them.
     fn reads(&self) -> Vec<ModelPath> {
-        self.reading.of(&self.family.reads)
+        let reads = self.opener.reads(&self.family.reads, self.deciding);
+        self.reading.of(reads)
     }
 
-    fn designed<'b>(&'b self, reads: &'b [ModelPath]) -> Designed<'b> {
+    /// The design of the case, its opener declared as `declared` says.
+    fn design(&self, declared: OpenerDeclared) -> Inputs {
+        let reads = self.reads();
+        self.family
+            .design(self.kind, &self.designed(&reads, declared))
+    }
+
+    fn designed<'b>(&'b self, reads: &'b [ModelPath], declared: OpenerDeclared) -> Designed<'b> {
         Designed {
             filling: self.filling,
             on_trial: self.on_trial,
             candidates: self.candidates,
             reads,
+            deciding: self.deciding,
+            declared,
         }
+    }
+
+    /// The paths the host asks after the opener.
+    fn afterwards(&self) -> Vec<ModelPath> {
+        self.kind.asked_after_the_opener(&self.family.reads)
     }
 }
 
@@ -99,7 +161,8 @@ impl fmt::Display for Case<'_> {
         writeln!(f, "filling: {}", family.template.described(self.filling))?;
         writeln!(f, "the design: the root scope r over \"r.m\", holding")?;
         let reads = self.reads();
-        for member in family.members(self.kind, &self.designed(&reads)) {
+        let designed = self.designed(&reads, OpenerDeclared::AsItsKind);
+        for member in family.members(self.kind, &designed) {
             writeln!(f, "  {} = {}", member.name, member.words)?;
         }
         let on_trial: Vec<_> = self
@@ -123,14 +186,20 @@ impl fmt::Display for Case<'_> {
             });
             writeln!(f, "  trial {at}: {}", parts.collect::<Vec<_>>().join(", "))?;
         }
+        let opener_reads = self.opener.reads(&family.reads, self.deciding);
         writeln!(
             f,
             "the opener: {}, reading {}",
             self.opener.in_words(),
-            self.reading.in_words(&family.reads)
+            self.reading.in_words(opener_reads)
         )?;
+        if !self.deciding.is_empty() {
+            let deciding: Vec<_> = self.deciding.iter().map(super::template::shown).collect();
+            writeln!(f, "what decides: {}", deciding.join(", "))?;
+        }
         write!(f, "the route, {}:", self.route.in_words())?;
-        for (at, call) in self.route.script(&self.kind.opener()).iter().enumerate() {
+        let script = self.route.script(&self.kind.opener(), &self.afterwards());
+        for (at, call) in script.iter().enumerate() {
             write!(f, "\n  {}. {}", at + 1, call.in_words())?;
         }
         Ok(())
@@ -165,97 +234,136 @@ impl Walk<'_> {
     }
 
     /// Plays and judges `case`: how many bodies the core under test ran
-    /// for it, none where the opener told no log to judge.
+    /// for it, none where the opener told nothing to judge.
     fn case(&mut self, case: &Case, oracles: &mut Oracles) -> Option<u64> {
         let _printed = PrintedIfPanicking(case);
-        let reads = case.reads();
-        let design = self.family.design(self.kind, &case.designed(&reads));
+        let design = case.design(OpenerDeclared::AsItsKind);
+        let interpreted = case.design(case.opener.declared_for_the_reference());
         let opener = self.kind.opener();
         let core = (self.core_under_test)(case.opener);
         self.reached.add(Count::RunsOfTheCoreUnderTest, 1);
-        let told = match play(&case.route.script(&opener), core, to_core(&design)) {
+        let script = case.route.script(&opener, &case.afterwards());
+        let told = match play(&script, core, to_core(&design)) {
             Ok(told) => told,
             Err(broken) => {
                 let shown = Shown::Broken(broken);
-                self.failed(
-                    Fault {
-                        check: Check::Always,
-                        shown,
-                    },
-                    case,
-                );
+                let check = Check::Always;
+                self.failed(Fault { check, shown }, case);
                 return None;
             }
         };
         let unknowns = self.family.unknowns(case.on_trial);
-        let truth = oracles.truth(&design, &opener, &unknowns, case.candidates);
+        let surrounding = case
+            .opener
+            .surrounding(unknowns.clone(), case.candidates, case.deciding);
+        let truth = oracles.truth(Asked {
+            design: &design,
+            interpreted: &interpreted,
+            opener: &opener,
+            unknowns: &unknowns,
+            candidates: case.candidates,
+            surrounding,
+        });
         let told_at_opener = told.first(&opener).expect("a route asks for the opener");
-        let log = match log_of(told_at_opener, &truth) {
+        let opened = match case.opener.told(told_at_opener, case.candidates) {
+            Ok(opened) => opened,
+            Err(sight) => {
+                self.failed(not_lined_up(format!("{sight:?}"), &truth), case);
+                return None;
+            }
+        };
+        let log = match opened.log.map(|log| lined_up(log, &truth)).transpose() {
             Ok(log) => log,
             Err(fault) => {
                 self.failed(fault, case);
                 return None;
             }
         };
-        let bound = (self.family.k1_bound)(case.filling, case.on_trial);
-        for fault in judge(&log, &truth, bound) {
-            self.failed(fault, case);
+        self.reached.add(Count::Cases, 1);
+        if let Some(log) = &log {
+            let bound = (self.family.k1_bound)(case.filling, case.on_trial);
+            for fault in judge(log, &truth, bound) {
+                self.failed(fault, case);
+            }
+            self.reached.log(log, &truth, case.candidates);
         }
-        self.reached.case(&log, &truth, case.candidates);
+        if let Some(decision) = &opened.decision {
+            let solve = Solve {
+                decision,
+                deciding: case.deciding,
+                candidates: case.candidates.len(),
+                log: log.as_ref(),
+            };
+            let judged = solve_judge::judge(&solve, &truth, &told);
+            self.reached.solve(decision, case.candidates.len(), &judged);
+            for fault in judged.faults {
+                self.failed(fault, case);
+            }
+        }
         Some(told.body_runs)
     }
 
-    /// Plays every case of `extent` over `filling`.
+    /// Plays every line of `extent` over `filling`, one oracle per opener.
     fn filling(&mut self, filling: &Filling, extent: &Extent) {
-        let mut oracles = Oracles::new(self.kind.oracle_core(), &self.family.reads);
-        for on_trial in on_trial(self.family.slots.len()) {
-            let outcomes: Vec<&[Part]> = on_trial
-                .iter()
-                .map(|at| self.kind.outcomes(&self.family.slots[*at]))
-                .collect();
-            let domain = domain(&outcomes);
-            for line in &extent.lines {
-                self.line(filling, &on_trial, &domain, line, &mut oracles);
-            }
+        let family = self.family;
+        let mut oracles: BTreeMap<Opener, Oracles> = BTreeMap::new();
+        for line in &extent.lines {
+            let opener = line.opener;
+            let oracles = oracles
+                .entry(opener)
+                .or_insert_with(|| Oracles::new(opener.oracle_core(), &family.reads));
+            self.line(filling, line, oracles);
         }
-        self.reached.add(Count::RunsOfAnOracleCore, oracles.runs());
+        let runs = oracles.values().map(Oracles::runs).sum();
+        self.reached.add(Count::RunsOfAnOracleCore, runs);
     }
 
-    fn line(
-        &mut self,
-        filling: &Filling,
-        on_trial: &OnTrial,
-        domain: &[Candidate],
-        line: &Line,
-        oracles: &mut Oracles,
-    ) {
-        for reading in &line.readings {
-            for route in &line.routes {
+    fn line(&mut self, filling: &Filling, line: &Line, oracles: &mut Oracles) {
+        let family = self.family;
+        for on_trial in line.sets.of(family.slots.len()) {
+            let outcomes: Vec<Vec<Part>> = on_trial
+                .iter()
+                .map(|at| self.kind.outcomes(&family.slots[*at]))
+                .collect();
+            let outcomes: Vec<&[Part]> = outcomes.iter().map(Vec::as_slice).collect();
+            let domain = domain(&outcomes);
+            for deciding in line.deciding.lists(family) {
                 let mut bodies = BTreeMap::new();
-                for problems in &line.problems {
-                    for candidates in problems.of(domain) {
+                for play in &line.plays {
+                    for candidates in play.problems.of(&domain) {
                         let case = Case {
-                            family: self.family,
+                            family,
                             kind: self.kind,
                             filling,
-                            on_trial,
-                            problems: *problems,
+                            on_trial: &on_trial,
+                            deciding,
+                            problems: play.problems,
                             candidates: &candidates,
-                            reading: *reading,
+                            reading: play.reading,
                             opener: line.opener,
-                            route: *route,
+                            route: play.route,
                         };
                         if let Some(runs) = self.case(&case, oracles) {
-                            bodies.insert(*problems, runs);
+                            bodies.insert((play.reading, play.route, play.problems), runs);
                         }
                     }
                 }
-                let (once, twice) = (Problems::InOrder, Problems::Doubled);
-                if let (Some(once), Some(twice)) = (bodies.get(&once), bodies.get(&twice)) {
-                    let no_more = u64::from(twice <= once);
-                    self.reached
-                        .add(Count::TwiceRanNoMoreBodiesThanOnce, no_more);
-                }
+                self.twice_against_once(&bodies);
+            }
+        }
+    }
+
+    /// Counts each reading and route on which the problem with each
+    /// candidate twice ran no more bodies than the problem in order.
+    fn twice_against_once(&mut self, bodies: &BTreeMap<(Reading, Route, Problems), u64>) {
+        let once = bodies
+            .iter()
+            .filter(|((_, _, problems), _)| *problems == Problems::InOrder);
+        for ((reading, route, _), once) in once {
+            if let Some(twice) = bodies.get(&(*reading, *route, Problems::Doubled)) {
+                let no_more = u64::from(twice <= once);
+                self.reached
+                    .add(Count::TwiceRanNoMoreBodiesThanOnce, no_more);
             }
         }
     }
@@ -277,12 +385,7 @@ pub fn walk(
         reached: Reached::default(),
         failures: BTreeMap::new(),
     };
-    let fillings = family.template.fillings();
-    let played = match extent.fillings {
-        Fillings::Every => fillings.len(),
-        Fillings::TheFirst(count) => count.min(fillings.len()),
-    };
-    for filling in &fillings[..played] {
+    for filling in &family.fillings(extent.fillings) {
         walk.filling(filling, extent);
     }
     match walk.failures.is_empty() {

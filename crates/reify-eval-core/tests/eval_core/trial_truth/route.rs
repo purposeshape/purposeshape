@@ -1,8 +1,7 @@
-//! A route (design 5.4): a fixed short script of host calls on one core,
-//! each ask a request of `evaluate`, then `Core::run`, then `take_events`;
-//! and what the host was told. Playing a route checks the line "Always" of
-//! design section 4: no disagreement of the debug mode, and every answer
-//! told final.
+//! A route: a fixed short script of host calls on one core, each ask a
+//! request of `evaluate`, then `Core::run`, then `take_events`; and what
+//! the host was told. Playing a route checks the line "Always": no
+//! disagreement of the debug mode, and every answer told final.
 
 use std::fmt;
 
@@ -41,16 +40,21 @@ impl HostCall {
 /// Which script a host plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Route {
-    /// The opener asked on a core that has answered nothing.
+    /// The opener asked on a core that has answered nothing; then, in a
+    /// request of their own, the paths asked after the opener, if any.
     Cold,
 }
 
 impl Route {
     /// The host calls of this route over a design whose opener is at
-    /// `opener`.
-    pub fn script(self, opener: &ModelPath) -> Vec<HostCall> {
+    /// `opener`, where the host asks `afterwards` after the opener.
+    pub fn script(self, opener: &ModelPath, afterwards: &[ModelPath]) -> Vec<HostCall> {
         match self {
-            Route::Cold => vec![HostCall::Ask(vec![opener.clone()])],
+            Route::Cold => [vec![opener.clone()], afterwards.to_vec()]
+                .into_iter()
+                .filter(|paths| !paths.is_empty())
+                .map(HostCall::Ask)
+                .collect(),
         }
     }
 
@@ -82,8 +86,8 @@ impl Told {
     }
 }
 
-/// How the line "Always" of design section 4 was broken, at the call
-/// numbered `call` from one.
+/// How the line "Always" was broken, at the call numbered `call` from
+/// one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Broken {
     Disagreed {

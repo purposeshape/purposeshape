@@ -1,10 +1,10 @@
-//! What a walk reached, counted (design 6), so that a walk that passed
-//! because nothing it names was ever met shows. These are the counts a
-//! probe family on the cold route can reach, and those the shape of the
-//! reference's trials shows for any family; the counts of a solve, of the
-//! other routes and of the shapes particular to other templates (a count
-//! or a guard the trial changes, a child declared under the trial, a
-//! section under the view) are not here.
+//! What a walk reached, counted, so that a walk that passed because
+//! nothing it names was ever met shows. These are the counts a family on
+//! the cold route can reach, those the shape of the reference's trials
+//! shows for any family, and those of a solve; the counts of the other
+//! routes and of the shapes particular to other templates (a count or a
+//! guard the trial changes, a child declared under the trial, a section
+//! under the view) are not here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +17,9 @@ use crate::sequences::design::{ModelPath, Part};
 use crate::sequences::expected::Expect;
 use crate::sequences::reference::Trial;
 
+use super::openers::Decision;
 use super::oracle::Truth;
+use super::solve_judge::Judged;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Count {
@@ -50,12 +52,22 @@ pub enum Count {
     /// A run with each candidate twice that ran no more bodies than the
     /// run with each once.
     TwiceRanNoMoreBodiesThanOnce,
+    Decided,
+    DecidedNotAtTheFirst,
+    DecidedNotAtTheLast,
+    NoCandidateHolds,
+    /// A candidate up to the decision rejected, on its edited snapshot,
+    /// by a deciding constraint that is not the first of its list.
+    RejectedNotByTheFirstDeciding,
+    K6NotJudged,
+    ComparedByK8,
+    ComparedByK9,
     RunsOfTheCoreUnderTest,
     RunsOfAnOracleCore,
 }
 
 impl Count {
-    pub const EVERY: [Count; 20] = [
+    pub const EVERY: [Count; 28] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -74,6 +86,14 @@ impl Count {
         Count::DependedOfAPlaceAnsweredEarlier,
         Count::DependedOfANodeDeclaredAlike,
         Count::TwiceRanNoMoreBodiesThanOnce,
+        Count::Decided,
+        Count::DecidedNotAtTheFirst,
+        Count::DecidedNotAtTheLast,
+        Count::NoCandidateHolds,
+        Count::RejectedNotByTheFirstDeciding,
+        Count::K6NotJudged,
+        Count::ComparedByK8,
+        Count::ComparedByK9,
         Count::RunsOfTheCoreUnderTest,
         Count::RunsOfAnOracleCore,
     ];
@@ -104,6 +124,16 @@ impl Count {
                 "depended, of a node declared like one an earlier read worked out"
             }
             Count::TwiceRanNoMoreBodiesThanOnce => "candidates twice ran no more bodies",
+            Count::Decided => "solves decided",
+            Count::DecidedNotAtTheFirst => "decided at a candidate not the first",
+            Count::DecidedNotAtTheLast => "decided at a candidate not the last",
+            Count::NoCandidateHolds => "solves where no candidate holds",
+            Count::RejectedNotByTheFirstDeciding => {
+                "candidates rejected by a deciding constraint not the first"
+            }
+            Count::K6NotJudged => "solves K6 did not judge",
+            Count::ComparedByK8 => "paths K8 compared",
+            Count::ComparedByK9 => "reads K9 compared",
             Count::RunsOfTheCoreUnderTest => "runs of the core under test",
             Count::RunsOfAnOracleCore => "runs of an oracle core",
         }
@@ -128,10 +158,28 @@ impl Reached {
         zero.copied().collect()
     }
 
-    /// Counts one case: `log`, judged against `truth`, whose trials
-    /// supposed `candidates` in turn.
-    pub fn case(&mut self, log: &Log, truth: &Truth, candidates: &[Vec<Part>]) {
-        self.add(Count::Cases, 1);
+    /// Counts one solve of `candidates` candidates, as the solve judge
+    /// `judged` it, which decided `decision`.
+    pub fn solve(&mut self, decision: &Decision, candidates: usize, judged: &Judged) {
+        let decided = decision.candidate();
+        self.add(Count::Decided, u64::from(decided.is_some()));
+        self.add(Count::NoCandidateHolds, u64::from(decided.is_none()));
+        let not_first = decided.is_some_and(|at| at > 0);
+        self.add(Count::DecidedNotAtTheFirst, u64::from(not_first));
+        let not_last = decided.is_some_and(|at| at + 1 < candidates);
+        self.add(Count::DecidedNotAtTheLast, u64::from(not_last));
+        self.add(
+            Count::RejectedNotByTheFirstDeciding,
+            judged.rejected_not_by_the_first,
+        );
+        self.add(Count::K6NotJudged, u64::from(!judged.k6_judged));
+        self.add(Count::ComparedByK8, judged.by_k8);
+        self.add(Count::ComparedByK9, judged.by_k9);
+    }
+
+    /// Counts one log, judged against `truth`, whose trials supposed
+    /// `candidates` in turn.
+    pub fn log(&mut self, log: &Log, truth: &Truth, candidates: &[Vec<Part>]) {
         let trials = truth.trials().iter().zip(&log.0).zip(candidates);
         for (at, ((trial, row), candidate)) in trials.enumerate() {
             self.trial(truth, at, trial, row, candidate);

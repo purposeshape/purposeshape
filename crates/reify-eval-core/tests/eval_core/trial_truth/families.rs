@@ -1,5 +1,4 @@
-//! The families of the check (design 5.1). Three rules for writing a
-//! template:
+//! The families of the check. Three rules for writing a template:
 //!
 //! - a cell's terms are a list, read in order, and a cell stops at its
 //!   first absent or failed term: where a hole says "a and the other
@@ -10,7 +9,7 @@
 //!   distinct, so that a node computed under the trial is found in the
 //!   store from the snapshot's own answers only where the family means it.
 
-use crate::sequences::design::{Bind, Part, cell};
+use crate::sequences::design::{Bind, Part, PartType, cell};
 use crate::sequences::under_r::{at, read};
 
 use super::template::{Family, Filling, Hole, K1Bound, Member, Slot, Template};
@@ -37,6 +36,15 @@ impl Term {
             Term::TheOtherCell => other,
         }
     }
+
+    /// The term with the slots a and b swapped.
+    fn swapped(self) -> Term {
+        match self {
+            Term::A => Term::B,
+            Term::B => Term::A,
+            other => other,
+        }
+    }
 }
 
 /// Every list of one or two distinct terms, order counting.
@@ -47,6 +55,26 @@ fn term_lists() -> Vec<Vec<Term>> {
         seconds.map(move |second| vec![*first, *second])
     });
     ones.chain(twos).collect()
+}
+
+/// The list the gate plays in the place of `terms`: two terms that cannot
+/// ring, a, b and i, in the order of `TERMS`, since their order changes
+/// nothing but which is read first; any other list itself. With the other
+/// cell, the order decides whether the ring is entered before or after a
+/// slot is read.
+fn in_the_gate_as(terms: &[Term]) -> Vec<Term> {
+    let rank = |term: &Term| TERMS.iter().position(|of| of == term);
+    let mut played = terms.to_vec();
+    if !terms.contains(&Term::TheOtherCell) {
+        played.sort_by_key(rank);
+    }
+    played
+}
+
+/// The index of `terms` among `lists`.
+fn index_of(lists: &[Vec<Term>], terms: &[Term]) -> usize {
+    let found = lists.iter().position(|list| list == terms);
+    found.expect("every list of one or two distinct terms is a choice")
 }
 
 /// `terms` in words, in a cell whose other cell is `other`.
@@ -76,13 +104,31 @@ fn cell_over(name: &'static str, terms: &[Term], other: &'static str) -> Member 
 /// within one trial; a ring between x and y under the view; a supposed
 /// value of another type; a read that depended and gives the surrounding
 /// state's answer; three trials or more in one run.
+///
+/// The gate plays a pair of a, b and i in one order only, and of two
+/// fillings the same up to the swap, one: a filling is the same as
+/// another up to the swap where it is that filling with a and b exchanged
+/// in the terms of x and of y, a pair of a, b and i taken in either order.
 pub fn cells_over_the_unknowns() -> Family {
     let lists = term_lists();
+    let gate: Vec<usize> = lists
+        .iter()
+        .map(|terms| index_of(&lists, &in_the_gate_as(terms)))
+        .collect();
     let hole = |name, other| Hole {
         name,
         choices: lists.iter().map(|terms| in_words(terms, other)).collect(),
+        in_the_gate_as: gate.clone(),
     };
     let holes = vec![hole("Tx", "y"), hole("Ty", "x")];
+    let swapping = lists.clone();
+    let swapped = move |filling: &Filling| {
+        let swap = |choice: usize| {
+            let terms: Vec<Term> = swapping[choice].iter().map(|term| term.swapped()).collect();
+            index_of(&swapping, &terms)
+        };
+        Filling(filling.0.iter().map(|choice| swap(*choice)).collect())
+    };
     let members = move |filling: &Filling| {
         vec![
             cell_over("x", &lists[filling.choice(0)], "y"),
@@ -98,11 +144,13 @@ pub fn cells_over_the_unknowns() -> Family {
         slots: vec![
             Slot {
                 name: "a",
+                of_type: PartType::Int,
                 held: 2,
                 outcomes: vec![Part::Int(2), Part::Int(7), Part::Int(-40), Part::Flag(true)],
             },
             Slot {
                 name: "b",
+                of_type: PartType::Int,
                 held: 3,
                 outcomes: vec![
                     Part::Int(3),
@@ -121,11 +169,13 @@ pub fn cells_over_the_unknowns() -> Family {
             edit_built: true,
             left_out: 0,
         }),
+        swapped: Box::new(swapped),
     }
 }
 
 mod tests {
     use super::{TERMS, cells_over_the_unknowns, term_lists};
+    use crate::trial_truth::template::Fillings;
 
     #[test]
     fn the_term_lists_are_each_term_alone_and_each_ordered_pair_of_two() {
@@ -143,5 +193,33 @@ mod tests {
             .filter(|read| !family.reads.contains(read))
             .collect();
         assert!(unread.is_empty(), "{unread:?}");
+    }
+
+    /// Of 13 lists per hole, 5 are their own swap ([i], [x or y], [a, b],
+    /// and i with the other cell either way) and 8 are 4 pairs: so 25
+    /// fillings are their own swap and the other 144 are 72 pairs. Tx
+    /// orders a pair first, so of the 4 pairs of lists only the first of
+    /// each is played at Tx.
+    #[test]
+    fn the_gate_plays_thirteen_lists_per_hole_and_one_filling_of_each_swapped_pair() {
+        let family = cells_over_the_unknowns();
+        let gates = family.fillings(Fillings::TheGates);
+        assert_eq!(gates.len(), 25 + 72);
+        let lists = |hole: usize| {
+            let mut chosen: Vec<_> = gates.iter().map(|filling| filling.choice(hole)).collect();
+            chosen.sort();
+            chosen.dedup();
+            chosen.len()
+        };
+        assert_eq!((lists(0), lists(1)), (13 - 4, 13));
+        let described: Vec<_> = gates
+            .iter()
+            .map(|filling| family.template.described(filling))
+            .collect();
+        assert!(described.contains(&"Tx = [a, i], Ty = [x]".to_owned()));
+        assert!(!described.contains(&"Tx = [b, i], Ty = [x]".to_owned()));
+        assert!(!described.contains(&"Tx = [i, a], Ty = [x]".to_owned()));
+        assert!(described.contains(&"Tx = [y, a], Ty = [b, x]".to_owned()));
+        assert_eq!(family.fillings(Fillings::Every).len(), 16 * 16);
     }
 }

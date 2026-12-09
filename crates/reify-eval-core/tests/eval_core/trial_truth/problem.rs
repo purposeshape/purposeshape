@@ -1,18 +1,31 @@
 //! The sets of slots put on trial, the domain of a set, and the problems
-//! over a domain (design 5.2).
+//! over a domain.
 
 use crate::sequences::design::Part;
 
 /// One candidate: a part for each slot on trial, in order.
 pub type Candidate = Vec<Part>;
 
-/// Each set of slots put on trial, out of `slots` slots: each one alone,
-/// then each pair.
-pub fn on_trial(slots: usize) -> Vec<Vec<usize>> {
-    let ones = (0..slots).map(|slot| vec![slot]);
-    let pairs =
-        (0..slots).flat_map(|first| (first + 1..slots).map(move |second| vec![first, second]));
-    ones.chain(pairs).collect()
+/// Which sets of slots a line of a walk puts on trial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetsOnTrial {
+    /// Each slot alone.
+    Singles,
+    /// Each slot alone, then each pair.
+    SinglesAndPairs,
+}
+
+impl SetsOnTrial {
+    /// The sets, out of `slots` slots, each by the slots' indices.
+    pub fn of(self, slots: usize) -> Vec<Vec<usize>> {
+        let ones = (0..slots).map(|slot| vec![slot]);
+        let pairs =
+            (0..slots).flat_map(|first| (first + 1..slots).map(move |second| vec![first, second]));
+        match self {
+            SetsOnTrial::Singles => ones.collect(),
+            SetsOnTrial::SinglesAndPairs => ones.chain(pairs).collect(),
+        }
+    }
 }
 
 /// The cross product of `outcomes`, each list the outcomes of one slot on
@@ -84,13 +97,13 @@ impl Problems {
 }
 
 mod tests {
-    use super::{Problems, domain, on_trial};
+    use super::{Problems, SetsOnTrial, domain};
     use crate::sequences::design::Part;
 
     #[test]
     fn the_sets_on_trial_are_each_slot_alone_and_each_pair() {
         assert_eq!(
-            on_trial(3),
+            SetsOnTrial::SinglesAndPairs.of(3),
             [
                 vec![0],
                 vec![1],
@@ -100,6 +113,7 @@ mod tests {
                 vec![1, 2]
             ]
         );
+        assert_eq!(SetsOnTrial::Singles.of(3), [vec![0], vec![1], vec![2]]);
     }
 
     #[test]
