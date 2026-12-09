@@ -37,12 +37,10 @@
 //! scale-free and shape-free, and a guessed constant would reject legitimate
 //! curved geometry. The regression guard for #6200 lives in this crate's tests.
 //!
-//! # Gating
+//! # No FFI
 //!
-//! Deliberately unconditional (no `cfg(has_gmsh)` gate), following the
-//! precedent set by the pure helpers in [`crate::mesh_volume`]: this module is
-//! `reify_ir` arithmetic with no FFI, so it compiles and is unit-testable in
-//! stub builds on hosts without libgmsh.
+//! Like the pure helpers in [`crate::mesh_volume`], this module is `reify_ir`
+//! arithmetic with no FFI, so it is unit-testable without driving libgmsh.
 
 use reify_ir::{ElementOrderTag, Mesh, VolumeMesh};
 

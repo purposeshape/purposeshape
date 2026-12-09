@@ -40,7 +40,7 @@ use reify_ir::{CapabilityDescriptor, KernelId, Operation, ReprKind};
 
 /// Proves that `reify_eval::kernel_registry::registry()` contains `"gmsh"`
 /// when the gmsh adapter is linked in (i.e. the `inventory::submit!` in
-/// `register.rs` fires unconditionally in this task's stub-only build).
+/// `register.rs` fires unconditionally).
 ///
 /// Then asserts that calling `dispatcher::dispatch(...)` for
 /// `(Convert{from: Mesh}, VolumeMesh)` with `{Mesh}` as the available-repr

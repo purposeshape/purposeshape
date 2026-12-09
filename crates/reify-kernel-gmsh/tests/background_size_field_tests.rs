@@ -2,9 +2,8 @@
 //! serialiser that carries a per-volume-vertex size field into gmsh as a
 //! `"SS"` (scalar-on-tetrahedron) post-view buffer.
 //!
-//! Deliberately NOT gated on `cfg(has_gmsh)`. The type is plain data with no
-//! FFI of its own, and both arms of `refine_volume_with_size_field` take it as
-//! a parameter, so it must compile and be testable in stub builds too.
+//! The type is plain data with no FFI of its own, and both arms of
+//! `refine_volume_with_size_field` take it as a parameter.
 //!
 //! The layout assertion below is the load-bearing one: `gmshViewAddListData`
 //! returns `ierr = 0` for a wrongly-grouped buffer and produces a
