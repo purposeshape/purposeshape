@@ -587,6 +587,49 @@ impl GeometryQuery {
             GeometryQuery::ShapeLocalTolerance(_) => "ShapeLocalTolerance",
         }
     }
+
+    /// The handle this query is about; for a two-operand query, the first
+    /// operand. A kernel checks it before answering, so a dangling handle is
+    /// reported as `QueryError::InvalidHandle` whatever the kind (PRD L6).
+    pub fn primary_handle(&self) -> GeometryHandleId {
+        match self {
+            GeometryQuery::Volume(id) => *id,
+            GeometryQuery::SurfaceArea(id) => *id,
+            GeometryQuery::Centroid(id) => *id,
+            GeometryQuery::BoundingBox(id) => *id,
+            GeometryQuery::Distance { from, .. } => *from,
+            GeometryQuery::MomentOfInertia { handle, .. } => *handle,
+            GeometryQuery::AdjacentFaces { shape, .. } => *shape,
+            GeometryQuery::AncestorFacesOfEdge { shape, .. } => *shape,
+            GeometryQuery::SharedEdges { shape, .. } => *shape,
+            GeometryQuery::IsWatertight(id) => *id,
+            GeometryQuery::IsManifold(id) => *id,
+            GeometryQuery::IsOrientable(id) => *id,
+            GeometryQuery::IsClosed(id) => *id,
+            GeometryQuery::IsConnected(id) => *id,
+            GeometryQuery::IsBounded(id) => *id,
+            GeometryQuery::CenterOfMass { handle, .. } => *handle,
+            GeometryQuery::InertiaTensor { handle, .. } => *handle,
+            GeometryQuery::EdgeLength(id) => *id,
+            GeometryQuery::EdgeTangent(id) => *id,
+            GeometryQuery::FaceNormal(id) => *id,
+            GeometryQuery::FaceSurfaceKind(id) => *id,
+            GeometryQuery::EdgeCurveKind(id) => *id,
+            GeometryQuery::OwnerBody(id) => *id,
+            GeometryQuery::ClosestPointOnShape { handle, .. } => *handle,
+            GeometryQuery::PointOnShape { handle, .. } => *handle,
+            GeometryQuery::Contains { handle, .. } => *handle,
+            GeometryQuery::GeoEquiv { left, .. } => *left,
+            GeometryQuery::SurfaceAngle { face_a, .. } => *face_a,
+            GeometryQuery::FaceNormalAt { handle, .. } => *handle,
+            GeometryQuery::CurveCurvatureAt { handle, .. } => *handle,
+            GeometryQuery::SurfaceCurvatureAt { handle, .. } => *handle,
+            GeometryQuery::MaxDeviation { actual, .. } => *actual,
+            GeometryQuery::FaceAnalyticDatum(id) => *id,
+            GeometryQuery::EdgeAnalyticDatum(id) => *id,
+            GeometryQuery::ShapeLocalTolerance(id) => *id,
+        }
+    }
 }
 
 /// Per-query capability flag: which geometry representations a query can

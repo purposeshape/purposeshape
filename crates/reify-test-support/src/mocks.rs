@@ -835,52 +835,6 @@ impl QueryKey {
     }
 }
 
-/// Extract the "primary" handle associated with `query` — the handle used
-/// both for the generic (handle-only) fallback lookup in
-/// `MockGeometryKernel::query` and for the `fail_after_n_dispatches` gate
-/// (task #6471). For multi-handle queries this picks the same representative
-/// handle the generic fallback historically used (e.g. `from` for `Distance`,
-/// `actual` for `MaxDeviation`).
-fn primary_handle(query: &GeometryQuery) -> GeometryHandleId {
-    match query {
-        GeometryQuery::Volume(id) => *id,
-        GeometryQuery::SurfaceArea(id) => *id,
-        GeometryQuery::Centroid(id) => *id,
-        GeometryQuery::BoundingBox(id) => *id,
-        GeometryQuery::Distance { from, .. } => *from,
-        GeometryQuery::MomentOfInertia { handle, .. } => *handle,
-        GeometryQuery::AdjacentFaces { shape, .. } => *shape,
-        GeometryQuery::AncestorFacesOfEdge { shape, .. } => *shape,
-        GeometryQuery::SharedEdges { shape, .. } => *shape,
-        GeometryQuery::IsWatertight(id) => *id,
-        GeometryQuery::IsManifold(id) => *id,
-        GeometryQuery::IsOrientable(id) => *id,
-        GeometryQuery::IsClosed(id) => *id,
-        GeometryQuery::IsConnected(id) => *id,
-        GeometryQuery::IsBounded(id) => *id,
-        GeometryQuery::CenterOfMass { handle, .. } => *handle,
-        GeometryQuery::InertiaTensor { handle, .. } => *handle,
-        GeometryQuery::EdgeLength(id) => *id,
-        GeometryQuery::EdgeTangent(id) => *id,
-        GeometryQuery::FaceNormal(id) => *id,
-        GeometryQuery::FaceSurfaceKind(id) => *id,
-        GeometryQuery::EdgeCurveKind(id) => *id,
-        GeometryQuery::OwnerBody(id) => *id,
-        GeometryQuery::ClosestPointOnShape { handle, .. } => *handle,
-        GeometryQuery::PointOnShape { handle, .. } => *handle,
-        GeometryQuery::Contains { handle, .. } => *handle,
-        GeometryQuery::GeoEquiv { left, .. } => *left,
-        GeometryQuery::SurfaceAngle { face_a, .. } => *face_a,
-        GeometryQuery::FaceNormalAt { handle, .. } => *handle,
-        GeometryQuery::CurveCurvatureAt { handle, .. } => *handle,
-        GeometryQuery::SurfaceCurvatureAt { handle, .. } => *handle,
-        GeometryQuery::MaxDeviation { actual, .. } => *actual,
-        GeometryQuery::FaceAnalyticDatum(id) => *id,
-        GeometryQuery::EdgeAnalyticDatum(id) => *id,
-        GeometryQuery::ShapeLocalTolerance(id) => *id,
-    }
-}
-
 /// The canned interchange mesh the mock kernels hand back from `tessellate`
 /// and `realize_mesh_from_voxel`: a closed, consistently outward-wound unit
 /// tetrahedron (V0=(0,0,0), V1=(1,0,0), V2=(0,1,0), V3=(0,0,1)).
@@ -963,9 +917,9 @@ pub struct MockGeometryKernel {
     /// same effect by leaving `handle` unseeded and relying on the generic
     /// "no mock result for …" fallback (seed-range starvation).
     typed_query_errors: HashMap<QueryKey, QueryError>,
-    /// When `Some(n)`, every query whose [`primary_handle`] has an id greater
-    /// than `n` fails, regardless of query type or whether `typed_queries` /
-    /// `queries` also has an entry for that handle. Set via
+    /// When `Some(n)`, every query whose [`GeometryQuery::primary_handle`]
+    /// has an id greater than `n` fails, regardless of query type or whether
+    /// `typed_queries` / `queries` also has an entry for that handle. Set via
     /// `fail_after_n_dispatches` (task #6471) — the coarser sibling of
     /// `typed_query_errors`: states "queries past handle `n` fail" directly,
     /// replacing the seed-range-starvation mechanism where a test picked a
@@ -1255,8 +1209,9 @@ impl MockGeometryKernel {
         self
     }
 
-    /// Configure the mock to FAIL every query whose [`primary_handle`] has an
-    /// id GREATER THAN `n`, regardless of query type and regardless of whether
+    /// Configure the mock to FAIL every query whose
+    /// [`GeometryQuery::primary_handle`] has an id GREATER THAN `n`,
+    /// regardless of query type and regardless of whether
     /// `typed_queries` / `queries` also has a (now-shadowed) entry for that
     /// handle (task #6471).
     ///
@@ -1960,7 +1915,7 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        self.resident(primary_handle(query))?;
+        self.resident(query.primary_handle())?;
         // Explicit per-query-type FAILURE seeding (task #6471) takes
         // precedence over everything else — a test that configured this
         // wants the failure enforced, not shadowed by a coincidentally
@@ -1982,7 +1937,7 @@ impl GeometryKernel for MockGeometryKernel {
         // `typed_queries`) cannot shadow it, which would otherwise leave the
         // gate inert against the ordinary seeding path.
         if let Some(ceiling) = self.fail_queries_after_dispatch {
-            let handle = primary_handle(query);
+            let handle = query.primary_handle();
             if handle.0 > ceiling {
                 return Err(QueryError::QueryFailed(format!(
                     "MockGeometryKernel: query for {handle:?} explicitly failed — \
@@ -2011,11 +1966,10 @@ impl GeometryKernel for MockGeometryKernel {
             )));
         }
 
-        // Fall back to generic handle-only map. `primary_handle` is the same
-        // handle-extraction table this match used to inline (task #6471
-        // factored it out so the `fail_after_n_dispatches` gate above shares
-        // it rather than duplicating the arms).
-        let handle_id = primary_handle(query);
+        // Fall back to generic handle-only map, keyed by
+        // `GeometryQuery::primary_handle` (the same handle the resident check
+        // and the `fail_after_n_dispatches` gate above use).
+        let handle_id = query.primary_handle();
 
         self.queries
             .get(&handle_id)
