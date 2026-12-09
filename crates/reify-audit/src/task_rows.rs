@@ -1,15 +1,19 @@
-//! Shared scaffolding for the status lanes: the detector lanes that ask what
-//! state a task is in.
+//! The run's handles on task facts and the one rule for when a detector row
+//! is degraded by them: the status source for task statuses, and [`RunsDb`]
+//! for the orchestrator's runs.db event log.
 //!
 //! PTODO's liveness, inverse (ζ) and G-allow lanes and [`crate::pdcheck`] all
 //! read task statuses, which reach them through ONE handle per run: a
 //! [`StatusSource`], fetched once from the task API before any detector runs
 //! and either [`StatusSource::Open`] with the whole census or
 //! [`StatusSource::Unavailable`] with the cause. A lane never opens a status
-//! source of its own. Whether a status-reading detector's run is degraded, and
+//! source of its own. P5 reads task-completion events the same way, through
+//! the run's one [`RunsDb`], opened read-only and schema-probed before any
+//! detector runs. Whether a status-reading detector's run is degraded, and
 //! WHY, is decided by one rule, [`tasks_db_degraded`], from the row's
 //! declaration, the handle and the detector's own [`DbUse`] report. Only its
-//! [`Degradation::SourceUnavailable`] reason means "task statuses unavailable".
+//! [`Degradation::SourceUnavailable`] reason means "task statuses
+//! unavailable".
 //!
 //! The inverse lane and PDCHECK also share everything except the question they
 //! ask of a task's metadata: which tasks to consider, what "this path still
@@ -20,12 +24,13 @@
 //! construction.
 //!
 //! This module imports neither `model` nor `fused_memory_client`: the run
-//! context holds a [`StatusSource`], and the live opener
+//! context holds a [`StatusSource`], and the live status opener
 //! (`fused_memory_client::open_status_source`) sits one layer up and returns
-//! this lower type.
+//! this lower type. [`RunsDb`] needs only rusqlite.
 
 use crate::{GitCommit, GitOps};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// §8.4 terminal statuses: a cite resolving to one of these is "dead" and
 /// orphans its marker. Every other present status (pending / in-progress /
@@ -103,6 +108,79 @@ impl StatusSource {
             StatusSource::Open(_) => None,
             StatusSource::Unavailable { cause } => Some(cause),
         }
+    }
+}
+
+/// Where runs.db lives when the run names no other path, relative to the
+/// project root.
+pub const DEFAULT_RUNS_DB: &str = "data/orchestrator/runs.db";
+
+/// The run's one handle on runs.db, opened read-only before any detector runs.
+///
+/// Its state is private, so an open handle has always passed the probe: the
+/// file opened without being created and its `events` table answered a read.
+#[derive(Debug)]
+pub struct RunsDb {
+    path: PathBuf,
+    state: Result<rusqlite::Connection, String>,
+}
+
+impl RunsDb {
+    /// Open `override_path` as given, or `<project_root>/`[`DEFAULT_RUNS_DB`],
+    /// read-only. A missing file is unavailable, never created.
+    pub fn open(project_root: &Path, override_path: Option<&Path>) -> RunsDb {
+        let path = match override_path {
+            Some(path) => path.to_path_buf(),
+            None => project_root.join(DEFAULT_RUNS_DB),
+        };
+        let state = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())
+        .and_then(probed);
+        RunsDb::with_state(path, state)
+    }
+
+    /// A handle over an already-open connection, probed as [`RunsDb::open`]
+    /// probes a file; `path` names it in the cause.
+    pub fn from_connection(path: impl Into<PathBuf>, conn: rusqlite::Connection) -> RunsDb {
+        RunsDb::with_state(path.into(), probed(conn))
+    }
+
+    /// The handle of a run that opened no runs.db.
+    pub fn not_opened() -> RunsDb {
+        RunsDb {
+            path: PathBuf::new(),
+            state: Err("no runs.db was opened for this run".to_string()),
+        }
+    }
+
+    fn with_state(path: PathBuf, state: Result<rusqlite::Connection, String>) -> RunsDb {
+        let state = state.map_err(|e| format!("'{}': {e}", path.display()));
+        RunsDb { path, state }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Why the handle is unusable, naming its path, when it is.
+    pub fn unavailable_cause(&self) -> Option<&str> {
+        self.state.as_ref().err().map(String::as_str)
+    }
+
+    pub(crate) fn conn(&self) -> Option<&rusqlite::Connection> {
+        self.state.as_ref().ok()
+    }
+}
+
+/// Executes, not merely prepares, a read of the `events` table: that forces
+/// the read lock, so an unreadable WAL surfaces here rather than mid-run.
+fn probed(conn: rusqlite::Connection) -> Result<rusqlite::Connection, String> {
+    match conn.query_row("SELECT 1 FROM events LIMIT 1", [], |_| Ok(())) {
+        Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(conn),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -304,12 +382,18 @@ mod tests {
         let explicit = root.join("runs.db");
         let runs_db = RunsDb::open(root, Some(&explicit));
         assert_unavailable_naming(&runs_db, &explicit);
-        assert!(!explicit.exists(), "a read-only open must not create the file");
+        assert!(
+            !explicit.exists(),
+            "a read-only open must not create the file"
+        );
 
         let default = root.join("data/orchestrator/runs.db");
         let runs_db = RunsDb::open(root, None);
         assert_unavailable_naming(&runs_db, &default);
-        assert!(!default.exists(), "a read-only open must not create the file");
+        assert!(
+            !default.exists(),
+            "a read-only open must not create the file"
+        );
     }
 
     #[test]
