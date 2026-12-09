@@ -6,8 +6,8 @@
 
 use crate::support::make_box_20_10_5;
 use reify_ir::{
-    ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, KernelFault, QueryError, Value,
+    ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandleId,
+    GeometryOp, GeometryQuery, KernelFault, QueryError, Value,
 };
 use reify_kernel_occt::OcctKernel;
 
@@ -177,6 +177,37 @@ fn max_deviation_of_an_unknown_actual_is_invalid_handle() {
     }) {
         Err(QueryError::InvalidHandle(id)) => assert_eq!(id, actual),
         other => panic!("expected InvalidHandle({actual:?}), got {other:?}"),
+    }
+}
+
+/// A sink that refuses every write.
+struct FailingWriter;
+
+impl FailingWriter {
+    fn refusal() -> std::io::Error {
+        std::io::Error::other("sink refused")
+    }
+}
+
+impl std::io::Write for FailingWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(Self::refusal())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A STEP export whose sink refuses the bytes is an `IoError` carrying the
+/// sink's own `io::Error` text — the writer failed, not the kernel.
+#[test]
+fn export_into_a_refusing_sink_is_an_io_error_carrying_the_sink_error() {
+    let mut kernel = OcctKernel::new();
+    let solid = make_box_20_10_5(&mut kernel);
+    match kernel.export(solid, ExportFormat::Step, &mut FailingWriter) {
+        Err(ExportError::IoError(m)) => assert_eq!(m, FailingWriter::refusal().to_string()),
+        other => panic!("expected IoError from the refusing sink, got {other:?}"),
     }
 }
 

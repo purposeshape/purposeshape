@@ -14,7 +14,7 @@
 
 #![cfg(all(has_occt, feature = "test-fixtures"))]
 
-use reify_ir::{ExportError, GeometryHandleId, GeometryOp, Value};
+use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault, Value};
 use reify_kernel_occt::{OcctKernel, StepGuardFault};
 
 /// A 10 × 20 × 30 mm box: one `Solid`, the simplest shape that transfers.
@@ -39,9 +39,9 @@ fn a_transfer_that_does_not_return_done_is_refused_naming_the_status() {
         "AP214",
         StepGuardFault::TransferNullShape,
     ) {
-        Err(ExportError::FormatError(msg)) => msg,
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => detail,
         Err(other) => panic!(
-            "a failed Transfer must be refused as ExportError::FormatError; \
+            "a failed Transfer must be refused as Reify's own ContractViolation; \
              got Err({other:?})"
         ),
         Ok(probe) => panic!(
@@ -75,12 +75,12 @@ fn the_reporting_hook_does_not_soften_a_failed_transfer() {
     let (kernel, id) = box_kernel();
 
     match kernel.step_guard_probe_for_test(id, "AP214", StepGuardFault::TransferNullShape) {
-        Err(ExportError::FormatError(msg)) => assert!(
-            msg.contains("IFSelect_RetVoid"),
-            "the refusal must name the status Transfer returned; got: {msg}"
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => assert!(
+            detail.contains("IFSelect_RetVoid"),
+            "the refusal must name the status Transfer returned; got: {detail}"
         ),
         Err(other) => panic!(
-            "a failed Transfer must be refused as ExportError::FormatError; \
+            "a failed Transfer must be refused as Reify's own ContractViolation; \
              got Err({other:?})"
         ),
         Ok(probe) => panic!(

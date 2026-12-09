@@ -34,7 +34,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, Value,
+    GeometryQuery, KernelFault, Value,
 };
 use reify_kernel_occt::OcctKernel;
 
@@ -524,32 +524,32 @@ fn execute_loft_of_real_profiles_still_succeeds() {
 // geometry-free file and the CLI would exit 0 on a phantom artifact.
 //
 // The error TYPE differs from the sweep guards: this path returns
-// `ExportError::FormatError`, not `GeometryError::OperationFailed`
-// (src/lib.rs:4316 in `export`, :4366 in `export_with_options`), so
-// `assert_empty_input_rejected` does not apply and these get their own sibling
-// assertion rather than one helper straddling two error enums.
+// `ExportError::Kernel(KernelFault::ContractViolation)`, not
+// `GeometryError::ContractViolation`, so `assert_empty_input_rejected` does
+// not apply and these get their own sibling assertion rather than one helper
+// straddling two error enums.
 
-/// Assert an export was refused as `ExportError::FormatError` naming the shape
-/// as empty. On `Ok`, the panic REPORTS the phantom artifact that was written
+/// Assert an export was refused as a `ContractViolation` naming the shape as
+/// empty. On `Ok`, the panic REPORTS the phantom artifact that was written
 /// instead — byte count and `ADVANCED_FACE` count — so the pre-guard behaviour
 /// is measured by the test rather than asserted from memory.
 fn assert_export_rejected_as_empty<T>(result: Result<T, ExportError>, buf: &[u8], what: &str) {
     match result {
-        Err(ExportError::FormatError(msg)) => {
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => {
             assert!(
-                msg.contains("empty"),
-                "{what}: expected a message naming the shape as empty, got: {msg}"
+                detail.contains("empty"),
+                "{what}: expected a detail naming the shape as empty, got: {detail}"
             );
         }
         Ok(_) => panic!(
-            "{what}: expected ExportError::FormatError, got Ok — {} bytes written, \
+            "{what}: expected Kernel(ContractViolation), got Ok — {} bytes written, \
              {} ADVANCED_FACE",
             buf.len(),
             String::from_utf8_lossy(buf)
                 .matches("ADVANCED_FACE")
                 .count()
         ),
-        Err(other) => panic!("{what}: expected FormatError, got {other:?}"),
+        Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
     }
 }
 
