@@ -16,10 +16,14 @@ use crate::snapshot_function::gate::{
     a_measure_over_a_shape_as_requests, a_picker_beside_a_held_shape_after_a_held_edit,
     a_picker_leaving_a_costly_arm_as_a_chain, a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_a_chain,
-    a_ring_that_an_input_opens_as_requests, a_solve_its_solved_part_and_a_probe_as_a_chain,
-    two_cells_apart_with_budgets, two_cells_one_reading_the_other_as_a_chain,
-    two_cells_one_reading_the_other_as_requests, two_cells_one_reading_the_other_branching,
-    two_cells_one_reading_the_other_four_snapshots_deep,
+    a_ring_that_an_input_opens_as_requests, a_sibling_no_demand_reaches_as_a_chain,
+    a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain,
+    a_solve_its_solved_part_and_a_probe_as_a_chain, a_trial_that_makes_a_box_as_a_chain,
+    twins_asked_reader_first_as_a_chain, two_cells_apart_with_budgets,
+    two_cells_one_reading_the_other_as_a_chain, two_cells_one_reading_the_other_as_requests,
+    two_cells_one_reading_the_other_branching, two_cells_one_reading_the_other_four_snapshots_deep,
+    two_instances_of_one_solve_as_a_chain, two_instances_of_one_solve_as_requests,
+    two_shapes_of_one_side_as_a_chain, two_shapes_of_one_side_as_requests,
 };
 
 #[test]
@@ -150,4 +154,60 @@ fn a_ring_that_an_input_opens_walked_as_requests() {
     a_ring_that_an_input_opens_as_requests()
         .one_longer()
         .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn two_shapes_of_one_side_walked_as_a_chain() {
+    two_shapes_of_one_side_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn two_shapes_of_one_side_walked_as_requests() {
+    two_shapes_of_one_side_as_requests().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn a_sibling_no_demand_reaches_walked_as_a_chain() {
+    a_sibling_no_demand_reaches_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn twins_asked_reader_first_walked_as_a_chain() {
+    twins_asked_reader_first_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain() {
+    a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn two_instances_of_one_solve_walked_as_a_chain() {
+    two_instances_of_one_solve_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn two_instances_of_one_solve_walked_as_requests() {
+    two_instances_of_one_solve_as_requests()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: run it with --ignored"]
+fn a_trial_that_makes_a_box_walked_as_a_chain() {
+    a_trial_that_makes_a_box_as_a_chain().one_longer().walked();
 }

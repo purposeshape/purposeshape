@@ -84,7 +84,6 @@ pub struct OneComputation {
 pub enum Sort {
     /// They read the same places: the second lookup joins or follows the
     /// first run, and one body runs.
-    #[expect(dead_code, reason = "no family yet has a joining group")]
     Joining,
     /// Two of them can be bodies at once: twins, one reading the other and
     /// asked for the reader first; passers, whose equal reads resolve to
