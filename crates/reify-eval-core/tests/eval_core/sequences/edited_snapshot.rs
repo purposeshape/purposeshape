@@ -8,7 +8,8 @@
 //! The edit is made in place: a supposed place's declaration is replaced in
 //! the members input its parent scope or guard binds, or a root's in its
 //! root input. A place whose declaration has another source, as an element
-//! of a collection has, declines the edit. Whatever else reads an edited
+//! of a collection has, declines the edit, as do two supposed places whose
+//! parents bind one members input at one step. Whatever else reads an edited
 //! members input sees the edit too, so `single_view_reads` decides which
 //! reads of the trial the edited snapshot speaks for.
 
@@ -33,10 +34,12 @@ pub struct EditedSnapshot {
 impl EditedSnapshot {
     /// The edited snapshot of `trial`, opened in the snapshot of
     /// `snapshot`; none where a place the trial supposes is declared other
-    /// than by a members input or a root input. A place whose parent no
-    /// read of the trial declared is left as it is, as is a place its
-    /// parent's members do not hold: no read of the trial reached a node
-    /// there.
+    /// than by a members input or a root input, or where two places it
+    /// supposes are declared at one step of one members input, as sibling
+    /// instances are, since one edit would stand for both. A place whose
+    /// parent no read of the trial declared is left as it is, as is a place
+    /// its parent's members do not hold: no read of the trial reached a
+    /// node there.
     pub fn of(snapshot: &Inputs, trial: &Trial) -> Option<Self> {
         let mut roots = BTreeMap::new();
         let mut edits: BTreeMap<&String, BTreeMap<Step, Declaration>> = BTreeMap::new();
@@ -53,10 +56,15 @@ impl EditedSnapshot {
                 continue;
             };
             let name = members_input(parent)?;
-            if let Some(Val::Members(members)) = snapshot.get(&Key::Named(name.clone()))
-                && members.contains_key(step)
-            {
-                edits.entry(name).or_default().insert(step.clone(), held);
+            let Some(Val::Members(members)) = snapshot.get(&Key::Named(name.clone())) else {
+                continue;
+            };
+            if !members.contains_key(step) {
+                continue;
+            }
+            let shared = edits.entry(name).or_default().insert(step.clone(), held);
+            if shared.is_some() {
+                return None;
             }
         }
         let replaced = edits
@@ -331,6 +339,34 @@ mod tests {
         assert!(
             EditedSnapshot::of(&design, &trials(&reference)[0]).is_none(),
             "an element's declaration is the collection's, shared by every element"
+        );
+    }
+
+    #[test]
+    fn two_sibling_instances_supposed_apart_decline_the_edit() {
+        let k = |at| declarer([step("elems"), index(at), step("k")]);
+        let design = r(
+            [
+                ("elems", collection(constant(int(2)), input("elem"))),
+                ("p", probe(input("problem"), [k(0), k(1)], [k(0), k(1)])),
+            ],
+            [
+                (named("elem"), declaration(scope("elem.m"))),
+                (
+                    named("elem.m"),
+                    members([(step("k"), cell([constant(int(1))]))]),
+                ),
+                (
+                    named("problem"),
+                    problem([vec![Part::Int(5), Part::Int(7)]], 2),
+                ),
+            ],
+        );
+        let reference = probed(&design);
+        assert!(
+            EditedSnapshot::of(&design, &trials(&reference)[0]).is_none(),
+            "elems/[0]/k and elems/[1]/k share the declaration at \"elem.m\" k, which one \
+             edit cannot hold as both 5 and 7"
         );
     }
 
