@@ -31,9 +31,8 @@ pub fn parse_findings_from_stderr(stderr: &str) -> Vec<serde_json::Value> {
 }
 
 /// Whether stderr carries a parseable findings array — non-panicking, for
-/// asserting the ABSENCE of one. This is the property the `/audit` skill's
-/// exit-125 disambiguator reads: a run emits an array, an error path never
-/// does.
+/// asserting the ABSENCE of one. This property separates a run from an
+/// infrastructure refusal: a run emits an array, a refusal never does.
 #[allow(dead_code)]
 pub fn stderr_has_parseable_findings_array(stderr: &str) -> bool {
     find_findings_array_start(stderr).is_some_and(|start| {
