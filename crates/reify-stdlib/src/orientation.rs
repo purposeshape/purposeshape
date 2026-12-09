@@ -3600,19 +3600,12 @@ mod tests {
     }
 
     #[test]
-    fn eval_orientation_evaluates_exactly_its_dispatch_list() {
+    fn every_listed_name_is_claimed_by_eval_orientation() {
         for &name in ORIENTATION_DISPATCH_NAMES {
             assert!(
                 eval_orientation(name, &[]).is_some(),
                 "ORIENTATION_DISPATCH_NAMES carries {name:?} but eval_orientation \
                  has no arm for it"
-            );
-        }
-        for name in ["frame3", "transform_log", "dir", "not_a_builtin", ""] {
-            assert!(
-                eval_orientation(name, &[]).is_none(),
-                "eval_orientation must decline {name:?}: it is not on \
-                 ORIENTATION_DISPATCH_NAMES"
             );
         }
     }

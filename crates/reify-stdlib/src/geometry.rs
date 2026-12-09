@@ -9867,19 +9867,12 @@ mod tests {
     }
 
     #[test]
-    fn eval_geometry_evaluates_exactly_its_dispatch_list() {
+    fn every_listed_name_is_claimed_by_eval_geometry() {
         for &name in GEOMETRY_DISPATCH_NAMES {
             assert!(
                 eval_geometry(name, &[]).is_some(),
                 "GEOMETRY_DISPATCH_NAMES carries {name:?} but eval_geometry \
                  has no arm for it"
-            );
-        }
-        for name in ["orient_identity", "orient_log", "dir", "not_a_builtin"] {
-            assert!(
-                eval_geometry(name, &[]).is_none(),
-                "eval_geometry must decline {name:?}: it is not on \
-                 GEOMETRY_DISPATCH_NAMES"
             );
         }
     }

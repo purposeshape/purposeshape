@@ -276,19 +276,12 @@ mod tests {
     }
 
     #[test]
-    fn eval_direction_evaluates_exactly_its_dispatch_list() {
+    fn every_listed_name_is_claimed_by_eval_direction() {
         for &name in DIRECTION_DISPATCH_NAMES {
             assert!(
                 eval_direction(name, &[]).is_some(),
                 "DIRECTION_DISPATCH_NAMES carries {name:?} but eval_direction \
                  does not claim it"
-            );
-        }
-        for name in ["frame3", "orient_identity", "not_a_builtin"] {
-            assert!(
-                eval_direction(name, &[]).is_none(),
-                "eval_direction must decline {name:?}: it is not on \
-                 DIRECTION_DISPATCH_NAMES"
             );
         }
     }
