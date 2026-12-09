@@ -7429,8 +7429,8 @@ fn member_access_on_structure_like(
             // which `Engine::activate_purpose` (in
             // `crates/reify-eval/src/engine_purposes.rs`) walks and
             // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. For the
-            // `params` query that yields the bound entity's param cells,
+            // built from `CompiledPurpose.resolved_queries`. Each
+            // reflective query yields the bound entity's admitted cells,
             // flipping `forall p in subject.params: determined(p)` from
             // a vacuous-true result to a real check.
             //

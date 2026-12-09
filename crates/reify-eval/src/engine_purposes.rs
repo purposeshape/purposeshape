@@ -780,8 +780,8 @@ fn purpose_binding_token(bindings: &[(String, String)]) -> String {
 ///      `eval_expr`, `crates/reify-expr/src/lib.rs`).
 ///   3. Falls back to `Type::dimensionless_scalar()` for release-build anti-cascade safety.
 ///
-/// This is qualitatively different from the empty-list case (absent
-/// `ResolvedSchemaQuery` — intentional vacuous-true) and the present-cell
+/// This is qualitatively different from the empty-list case (no admitted
+/// cell on the bound entity — vacuous-true) and the present-cell
 /// case (normal cell-type lockstep): a missing cell means the template
 /// and the runtime entity diverged, or a wiring bug picked the wrong
 /// `entity_ref`. The order — warn first, debug_assert second, fallback
