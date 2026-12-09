@@ -35,15 +35,15 @@
 //! to `reify eval` over `examples/tolerancing/gdt_oracle_inside.ri` and
 //! requires exit 0 with no `Error:` line.
 //!
-//! Ten tests in four roles. LEGALITY PINS: two realize an empty boolean with
+//! Eight tests in four roles. LEGALITY PINS: two realize an empty boolean with
 //! no consumer downstream and must be silent. GD&T ORACLE: one asserts the
 //! ratified INSIDE verdict (`pokeout` exactly 0.0 m³) through the artifact-free
 //! entry point, so the semantic the gate depends on is held locally too.
-//! CONSUMER GUARD: three build-path failures — an empty profile fed to
+//! CONSUMER GUARD: two build-path failures — an empty profile fed to
 //! `extrude`, and an empty compound as a design's only product body, built to
-//! STEP and to the mesh formats (STL, 3MF). FALSE-POSITIVE CONTROLS: four
-//! builds that must keep succeeding, holding "the operands do not touch" apart
-//! from "the result is empty".
+//! every format in [`BUILD_FORMATS`]. FALSE-POSITIVE CONTROLS: three booleans
+//! that must keep succeeding, holding "the operands do not touch" apart from
+//! "the result is empty".
 //!
 //! All tests are guarded by `reify_kernel_occt::OCCT_AVAILABLE` and skip if
 //! the OCCT library is not present.
@@ -52,6 +52,12 @@ use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Value};
 use reify_test_support::parse_and_compile_with_stdlib;
+use reify_test_support::stl_bytes::binary_stl_aabb;
+
+/// Every format `reify build` can write through the OCCT kernel. OBJ is absent
+/// because no kernel writes it.
+const BUILD_FORMATS: [ExportFormat; 3] =
+    [ExportFormat::Step, ExportFormat::Stl, ExportFormat::ThreeMF];
 
 /// Compile `source`, stand up the real OCCT kernel behind a fresh `Engine`, and
 /// hand both to `terminal`. Returns `None` when OCCT is unavailable.
@@ -88,10 +94,8 @@ fn on_occt(
 /// Phase-B to serialize the product bodies into `geometry_output`. This is what
 /// `reify build` does, so it is the path on which an empty shape is fatal —
 /// there is no artifact to mint from nothing.
-fn build_with_occt(source: &str) -> Option<reify_eval::BuildResult> {
-    on_occt(source, |engine, compiled| {
-        engine.build(compiled, ExportFormat::Step)
-    })
+fn build_with_occt(source: &str, format: ExportFormat) -> Option<reify_eval::BuildResult> {
+    on_occt(source, |engine, compiled| engine.build(compiled, format))
 }
 
 /// The ARTIFACT-FREE path: `Engine::realize_for_check` (engine_build.rs:4087)
@@ -162,7 +166,11 @@ fn assert_error_diagnostic_mentions(result: &reify_eval::BuildResult, words: &[&
 /// Assert the build produced no Error diagnostics and emitted real geometry.
 /// Used by the false-positive controls: these booleans are legitimate and the
 /// empty-result guard must not fire on them.
-fn assert_clean_non_empty_build(result: &reify_eval::BuildResult, what: &str) {
+fn assert_clean_non_empty_build(
+    result: &reify_eval::BuildResult,
+    format: ExportFormat,
+    what: &str,
+) {
     let errors = error_messages(result);
     assert!(
         errors.is_empty(),
@@ -172,7 +180,27 @@ fn assert_clean_non_empty_build(result: &reify_eval::BuildResult, what: &str) {
         .geometry_output
         .as_ref()
         .unwrap_or_else(|| panic!("{what}: expected geometry output"));
-    assert!(!output.is_empty(), "{what}: geometry output was empty");
+    assert!(
+        carries_geometry(output, format),
+        "{what}: the {format:?} artifact carries no geometry ({} bytes)",
+        output.len()
+    );
+}
+
+/// Whether an artifact holds any geometry, read in its format's own terms. A
+/// byte count cannot tell: the phantom artifacts this file is about — a
+/// header-only STEP, an 84-byte zero-triangle STL, a 3MF package with no
+/// triangles — are all non-empty.
+fn carries_geometry(output: &[u8], format: ExportFormat) -> bool {
+    let contains = |needle: &[u8]| output.windows(needle.len()).any(|w| w == needle);
+    match format {
+        ExportFormat::Step => contains(b"ADVANCED_FACE"),
+        ExportFormat::Stl => binary_stl_aabb(output).triangles > 0,
+        // `write_3mf` stores every part uncompressed, so the model XML is
+        // readable in the raw package bytes.
+        ExportFormat::ThreeMF => contains(b"<triangle "),
+        ExportFormat::Obj => panic!("no kernel writes OBJ, so no build produces one"),
+    }
 }
 
 // --- LEGALITY PINS: an empty boolean result is a legal kernel value ---
@@ -196,10 +224,14 @@ fn disjoint_intersection_alone_is_legal_and_silent() {
 
 /// `difference` whose tool fully contains the target consumes it entirely.
 /// Boxes are centred on the origin (`make_box` in occt_wrapper.cpp), so a
-/// 50mm cube fully swallows a concentric 5mm cube.
-///
-/// Realizing that is legal and silent — it is the shape of the GD&T "inside"
-/// verdict, where an empty cut IS the answer.
+/// 50mm cube fully swallows a concentric 5mm cube. One design, read by the two
+/// tests whose opposite verdicts on it are the ruling's boundary.
+const DIFFERENCE_FULLY_CONSUMING_TARGET: &str = r#"structure P {
+    let empty = difference(box(5mm, 5mm, 5mm), box(50mm, 50mm, 50mm))
+}"#;
+
+/// Realizing [`DIFFERENCE_FULLY_CONSUMING_TARGET`] is legal and silent — it is
+/// the shape of the GD&T "inside" verdict, where an empty cut IS the answer.
 ///
 /// PAIRED with `empty_boolean_as_the_only_body_fails_the_build_with_a_diagnostic`
 /// below: SAME `.ri`, opposite verdicts. `realize_for_check` (what `reify
@@ -209,10 +241,7 @@ fn disjoint_intersection_alone_is_legal_and_silent() {
 /// look at the other.
 #[test]
 fn difference_fully_consuming_target_alone_is_legal_and_silent() {
-    let source = r#"structure P {
-    let empty = difference(box(5mm, 5mm, 5mm), box(50mm, 50mm, 50mm))
-}"#;
-    let Some(result) = realize_with_occt(source) else {
+    let Some(result) = realize_with_occt(DIFFERENCE_FULLY_CONSUMING_TARGET) else {
         return;
     };
     assert_silent(
@@ -309,7 +338,7 @@ fn disjoint_intersection_then_extrude_emits_error_diagnostic() {
     let empty = intersection(a, b)
     let solid = extrude(empty, 10mm)
 }"#;
-    let Some(result) = build_with_occt(source) else {
+    let Some(result) = build_with_occt(source, ExportFormat::Step) else {
         return;
     };
     assert_error_diagnostic_mentions(
@@ -327,46 +356,20 @@ fn disjoint_intersection_then_extrude_emits_error_diagnostic() {
 /// The build-path counterpart of
 /// `difference_fully_consuming_target_alone_is_legal_and_silent` above: SAME
 /// `.ri`, opposite verdict. No extrude here, so the sweep guard is NOT what
-/// fires — the empty compound is the design's ONLY product body, and Phase-B's
-/// `product_bodies.len() == 1` arm (engine_build.rs:4945-4978) hands it
-/// straight to `export_with_options`. Exporting it writes a header-only STEP
-/// and exits 0, which is a phantom artifact.
+/// fires — the empty compound is the design's ONLY product body, and
+/// `export_product_bodies`' one-body arm (engine_build.rs) hands it straight to
+/// `export_with_options`. Unguarded, that writes a phantom artifact and exits 0
+/// in every format: a header-only STEP, or a zero-triangle STL or 3MF (both
+/// written from a tessellation, which accepts an empty shape). The export guard
+/// does not depend on the format, so the designer gets the same diagnostic
+/// whichever format they build to.
 ///
 /// This is the test that distinguishes the export guard from the sweep guards;
 /// without it the export half has no designer-facing evidence.
 #[test]
 fn empty_boolean_as_the_only_body_fails_the_build_with_a_diagnostic() {
-    let source = r#"structure P {
-    let empty = difference(box(5mm, 5mm, 5mm), box(50mm, 50mm, 50mm))
-}"#;
-    let Some(result) = build_with_occt(source) else {
-        return;
-    };
-    assert_error_diagnostic_mentions(
-        &result,
-        &["export error", "empty"],
-        "empty boolean as the only product body",
-    );
-    assert!(
-        result.geometry_output.is_none(),
-        "a failed export must yield no geometry, got {:?} bytes",
-        result.geometry_output.as_ref().map(|o| o.len())
-    );
-}
-
-/// The same design built to the MESH formats. STL and 3MF are written from a
-/// tessellation, which accepts an empty shape and yields an empty mesh, so
-/// without the guard the build writes a zero-triangle artifact and reports no
-/// error. The export guard does not depend on the format, so the designer gets
-/// the same diagnostic whichever format they build to.
-#[test]
-fn empty_boolean_as_the_only_body_fails_mesh_format_builds_with_a_diagnostic() {
-    let source = r#"structure P {
-    let empty = difference(box(5mm, 5mm, 5mm), box(50mm, 50mm, 50mm))
-}"#;
-    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
-        let Some(result) = on_occt(source, |engine, compiled| engine.build(compiled, format))
-        else {
+    for format in BUILD_FORMATS {
+        let Some(result) = build_with_occt(DIFFERENCE_FULLY_CONSUMING_TARGET, format) else {
             return;
         };
         assert_error_diagnostic_mentions(
@@ -392,39 +395,27 @@ fn union_of_disjoint_solids_still_succeeds() {
     let source = r#"structure P {
     let u = union(box(10mm, 10mm, 10mm), translate(box(10mm, 10mm, 10mm), 100mm, 0mm, 0mm))
 }"#;
-    let Some(result) = build_with_occt(source) else {
+    let Some(result) = build_with_occt(source, ExportFormat::Step) else {
         return;
     };
-    assert_clean_non_empty_build(&result, "union of disjoint solids");
+    assert_clean_non_empty_build(&result, ExportFormat::Step, "union of disjoint solids");
 }
 
 /// A cut whose tool misses the target entirely returns the target unchanged —
-/// non-empty, and must not be rejected.
+/// non-empty, and must not be rejected. The export guard runs for every format,
+/// so this control builds to every format too.
 #[test]
 fn difference_with_non_intersecting_tool_still_succeeds() {
     let source = r#"structure P {
     let d = difference(box(10mm, 10mm, 10mm), translate(box(2mm, 2mm, 2mm), 100mm, 0mm, 0mm))
 }"#;
-    let Some(result) = build_with_occt(source) else {
-        return;
-    };
-    assert_clean_non_empty_build(&result, "difference with non-intersecting tool");
-}
-
-/// The mesh-format twin of the control above: the export guard runs for every
-/// format, so it must leave a real body alone in every format.
-#[test]
-fn difference_with_non_intersecting_tool_still_builds_to_mesh_formats() {
-    let source = r#"structure P {
-    let d = difference(box(10mm, 10mm, 10mm), translate(box(2mm, 2mm, 2mm), 100mm, 0mm, 0mm))
-}"#;
-    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
-        let Some(result) = on_occt(source, |engine, compiled| engine.build(compiled, format))
-        else {
+    for format in BUILD_FORMATS {
+        let Some(result) = build_with_occt(source, format) else {
             return;
         };
         assert_clean_non_empty_build(
             &result,
+            format,
             &format!("difference with non-intersecting tool, built to {format:?}"),
         );
     }
@@ -440,8 +431,8 @@ fn overlapping_intersection_still_succeeds() {
     let ok = intersection(a, b)
     let solid = extrude(ok, 10mm)
 }"#;
-    let Some(result) = build_with_occt(source) else {
+    let Some(result) = build_with_occt(source, ExportFormat::Step) else {
         return;
     };
-    assert_clean_non_empty_build(&result, "overlapping intersection");
+    assert_clean_non_empty_build(&result, ExportFormat::Step, "overlapping intersection");
 }
