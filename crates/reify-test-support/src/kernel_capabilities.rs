@@ -3,8 +3,10 @@
 //!
 //! A capability's *flat twins* are the `GeometryKernel` methods its sub-trait
 //! mirrors. A kernel source agrees with itself when, for every capability, it
-//! either implements the sub-trait and overrides all of the flat twins, or
-//! does neither.
+//! either implements the sub-trait and overrides each flat twin with a single
+//! `<Self as Sub>::method(..)` forward to the same-named sub-trait method, or
+//! does neither. The forward is what keeps one home per body, so the flat path
+//! and the accessor path cannot answer differently.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -79,13 +81,8 @@ pub fn geometry_kernel_method_names() -> BTreeSet<String> {
     seam().kernel_methods.clone()
 }
 
-/// Every method the sub-trait named after `capability` declares.
-pub fn sub_trait_method_names(capability: KernelCapability) -> BTreeSet<String> {
-    seam().sub_trait_methods[&capability].clone()
-}
-
 /// The `GeometryKernel` methods that `capability`'s sub-trait mirrors.
-pub fn flat_twins(capability: KernelCapability) -> BTreeSet<String> {
+fn flat_twins(capability: KernelCapability) -> BTreeSet<String> {
     let seam = seam();
     seam.sub_trait_methods[&capability]
         .intersection(&seam.kernel_methods)
@@ -100,11 +97,40 @@ pub fn served_capabilities(kernel: &mut dyn GeometryKernel) -> BTreeSet<KernelCa
         .collect()
 }
 
-/// One trait impl for the kernel type: the trait's last path segment and the
-/// names of the methods the impl defines.
+/// One trait impl for the kernel type: the trait's last path segment and,
+/// for each method the impl defines, the call its whole body forwards to.
 struct TraitImpl {
     trait_name: String,
-    method_names: BTreeSet<String>,
+    methods: BTreeMap<String, Option<UfcsForward>>,
+}
+
+/// A fn body that is exactly one `<Self as Trait>::method(..)` call, named by
+/// the trait's last path segment and the method.
+#[derive(PartialEq, Eq)]
+struct UfcsForward {
+    trait_name: String,
+    method: String,
+}
+
+fn ufcs_forward(body: &syn::Block) -> Option<UfcsForward> {
+    let [syn::Stmt::Expr(syn::Expr::Call(call), None)] = body.stmts.as_slice() else {
+        return None;
+    };
+    let syn::Expr::Path(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let qself = callee.qself.as_ref()?;
+    if last_type_segment(&qself.ty).as_deref() != Some("Self") {
+        return None;
+    }
+    let segments = &callee.path.segments;
+    if qself.position == 0 || segments.len() != qself.position + 1 {
+        return None;
+    }
+    Some(UfcsForward {
+        trait_name: segments[qself.position - 1].ident.to_string(),
+        method: segments[qself.position].ident.to_string(),
+    })
 }
 
 fn trait_impls_for(kernel_source: &str, kernel_type: &str) -> Vec<TraitImpl> {
@@ -130,11 +156,13 @@ fn collect_trait_impls(items: &[syn::Item], kernel_type: &str, found: &mut Vec<T
                 };
                 found.push(TraitImpl {
                     trait_name: trait_segment.ident.to_string(),
-                    method_names: imp
+                    methods: imp
                         .items
                         .iter()
                         .filter_map(|item| match item {
-                            syn::ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
+                            syn::ImplItem::Fn(f) => {
+                                Some((f.sig.ident.to_string(), ufcs_forward(&f.block)))
+                            }
                             _ => None,
                         })
                         .collect(),
@@ -193,26 +221,43 @@ pub enum FlatOverrideFinding {
         capability: KernelCapability,
         method: String,
     },
+    /// The sub-trait is implemented and this flat twin is overridden, but its
+    /// body is not a single `<Self as Sub>::method(..)` call to the same
+    /// method on the capability's sub-trait, so the flat path and the
+    /// accessor path can answer differently.
+    TwinNotForwarded {
+        capability: KernelCapability,
+        method: String,
+    },
 }
 
 fn flat_override_findings_in(impls: &[TraitImpl]) -> Vec<FlatOverrideFinding> {
     let implemented = implemented_in(impls);
-    let overridden: BTreeSet<&String> = impls
+    let overridden: BTreeMap<&String, &Option<UfcsForward>> = impls
         .iter()
         .filter(|imp| imp.trait_name == GEOMETRY_KERNEL_TRAIT)
-        .flat_map(|imp| &imp.method_names)
+        .flat_map(|imp| &imp.methods)
         .collect();
     let mut findings = Vec::new();
     for capability in KernelCapability::iter() {
         let is_implemented = implemented.contains(&capability);
         for method in flat_twins(capability) {
-            match (is_implemented, overridden.contains(&method)) {
-                (true, false) => {
+            match (is_implemented, overridden.get(&method)) {
+                (true, None) => {
                     findings.push(FlatOverrideFinding::TwinNotOverridden { capability, method })
                 }
-                (false, true) => findings
+                (false, Some(_)) => findings
                     .push(FlatOverrideFinding::OverrideWithoutSubTrait { capability, method }),
-                _ => {}
+                (true, Some(forward)) => {
+                    let expected = UfcsForward {
+                        trait_name: <&'static str>::from(capability).to_string(),
+                        method: method.clone(),
+                    };
+                    if forward.as_ref() != Some(&expected) {
+                        findings.push(FlatOverrideFinding::TwinNotForwarded { capability, method });
+                    }
+                }
+                (false, None) => {}
             }
         }
     }
@@ -228,7 +273,8 @@ pub fn flat_override_findings(kernel_source: &str, kernel_type: &str) -> Vec<Fla
 
 /// Asserts that `kernel` serves exactly the capabilities whose sub-traits
 /// `kernel_source` implements for `kernel_type`, and that every capability's
-/// flat twins are overridden all-or-nothing in step with its impl.
+/// flat twins are overridden all-or-nothing in step with its impl, each
+/// override forwarding to its sub-trait method.
 pub fn assert_served_capabilities_match_source(
     kernel: &mut dyn GeometryKernel,
     kernel_source: &str,
@@ -247,7 +293,8 @@ pub fn assert_served_capabilities_match_source(
     assert!(
         served == implemented && findings.is_empty(),
         "{kernel_type} must serve exactly the capabilities whose sub-traits it implements, \
-         and override each implemented capability's flat twins all-or-nothing\n\
+         and override each implemented capability's flat twins all-or-nothing, each by a \
+         `<Self as Sub>::method(..)` forward\n\
          served (accessor returns Some): {served:?}\n\
          implemented (sub-trait impls in source): {implemented:?}\n\
          flat-override findings: {findings:#?}",
@@ -302,8 +349,12 @@ mod tests {
         let source = r#"
             impl GeometryKernel for K {
                 fn execute(&mut self, op: &GeometryOp) -> R { x }
-                fn extract_edges(&mut self, h: GeometryHandleId) -> R { x }
-                fn extract_faces(&mut self, h: GeometryHandleId) -> R { x }
+                fn extract_edges(&mut self, h: GeometryHandleId) -> R {
+                    <Self as TopologyExtraction>::extract_edges(self, h)
+                }
+                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
+                    <Self as TopologyExtraction>::extract_faces(self, h)
+                }
                 fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
                     Some(self)
                 }
@@ -339,9 +390,15 @@ mod tests {
     fn agreeing_overrides_and_impls_yield_no_finding() {
         let source = r#"
             impl GeometryKernel for K {
-                fn extract_edges(&mut self, h: GeometryHandleId) -> R { x }
-                fn extract_faces(&mut self, h: GeometryHandleId) -> R { x }
-                fn extract_vertices(&mut self, h: GeometryHandleId) -> R { x }
+                fn extract_edges(&mut self, h: GeometryHandleId) -> R {
+                    <Self as TopologyExtraction>::extract_edges(self, h)
+                }
+                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
+                    <Self as reify_ir::TopologyExtraction>::extract_faces(self, h)
+                }
+                fn extract_vertices(&mut self, h: GeometryHandleId) -> R {
+                    <Self as TopologyExtraction>::extract_vertices(self, h)
+                }
                 fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> { Some(self) }
             }
             impl TopologyExtraction for K {}
@@ -352,6 +409,40 @@ mod tests {
         "#;
         assert_eq!(flat_override_findings(source, "K"), vec![]);
         assert!(flat_override_findings("", "K").is_empty());
+    }
+
+    #[test]
+    fn a_flat_twin_that_does_not_forward_to_its_sub_trait_method_is_reported() {
+        let source = r#"
+            impl GeometryKernel for K {
+                fn extract_edges(&mut self, h: GeometryHandleId) -> R { own_body(h) }
+                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
+                    <Self as TopologyExtraction>::extract_edges(self, h)
+                }
+                fn extract_vertices(&mut self, h: GeometryHandleId) -> R {
+                    <Self as MultiBody>::extract_vertices(self, h)
+                }
+                fn query_many(&self, q: &[GeometryQuery]) -> R {
+                    let r = <Self as BatchQuery>::query_many(self, q);
+                    r
+                }
+            }
+            impl TopologyExtraction for K {}
+            impl BatchQuery for K {}
+        "#;
+        let not_forwarded = |capability, method: &str| FlatOverrideFinding::TwinNotForwarded {
+            capability,
+            method: method.to_string(),
+        };
+        assert_eq!(
+            flat_override_findings(source, "K"),
+            vec![
+                not_forwarded(KernelCapability::TopologyExtraction, "extract_edges"),
+                not_forwarded(KernelCapability::TopologyExtraction, "extract_faces"),
+                not_forwarded(KernelCapability::TopologyExtraction, "extract_vertices"),
+                not_forwarded(KernelCapability::BatchQuery, "query_many"),
+            ],
+        );
     }
 
     #[test]
@@ -369,7 +460,7 @@ mod tests {
             );
         }
         for capability in KernelCapability::iter() {
-            let methods = sub_trait_method_names(capability);
+            let methods = &seam().sub_trait_methods[&capability];
             if capability == KernelCapability::KernelAttributeHook {
                 continue;
             }
@@ -381,7 +472,6 @@ mod tests {
                 methods.is_subset(&kernel_methods),
                 "{capability:?}'s methods {methods:?} are not all GeometryKernel methods",
             );
-            assert_eq!(flat_twins(capability), methods);
         }
     }
 

@@ -23,17 +23,6 @@ use reify_ir::{
 };
 use reify_test_support::kernel_capabilities::geometry_kernel_method_names;
 
-fn trait_method_names() -> BTreeSet<String> {
-    let names = geometry_kernel_method_names();
-    for required in ["execute", "query", "export", "tessellate"] {
-        assert!(
-            names.contains(required),
-            "enumerated GeometryKernel methods {names:?} lack required method `{required}`"
-        );
-    }
-    names
-}
-
 /// Records every method invoked on it, and answers each with a value that is
 /// not the trait default's and is derived from its arguments, so a forward
 /// that drops the call, substitutes the default, or passes the wrong argument
@@ -817,7 +806,7 @@ fn harness_calls_every_trait_method_exactly_once() {
         "duplicate harness labels: {called:?}"
     );
 
-    let trait_methods = trait_method_names();
+    let trait_methods = geometry_kernel_method_names();
     let missing: Vec<&String> = trait_methods.difference(&called_set).collect();
     let extra: Vec<&String> = called_set.difference(&trait_methods).collect();
     assert!(
