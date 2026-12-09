@@ -14,7 +14,6 @@
 //! reported as `InvalidHandle` before the kind is refused
 //! (`dangling_handle_taxonomy.rs`).
 
-#[cfg(has_openvdb)]
 fn assert_names_variant_and_kernel(msg: &str, token: &str) {
     assert!(
         msg.contains(token),
@@ -26,7 +25,6 @@ fn assert_names_variant_and_kernel(msg: &str, token: &str) {
     );
 }
 
-#[cfg(has_openvdb)]
 fn kernel_with_live_mesh() -> (
     reify_kernel_openvdb::OpenVdbKernel,
     reify_ir::GeometryHandleId,
@@ -41,7 +39,6 @@ fn kernel_with_live_mesh() -> (
     (kernel, live)
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn execute_rejects_op_openvdb_does_not_run_naming_its_kind() {
     use reify_ir::{GeometryError, GeometryHandleId, GeometryKernel, GeometryOp, Value};
@@ -73,7 +70,6 @@ fn execute_rejects_op_openvdb_does_not_run_naming_its_kind() {
     }
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn query_rejects_every_query_naming_its_kind() {
     use reify_ir::{GeometryKernel, GeometryQuery, QueryError};
@@ -97,7 +93,6 @@ fn query_rejects_every_query_naming_its_kind() {
     }
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn export_rejects_format_openvdb_does_not_write_naming_it() {
     use reify_ir::{ExportError, ExportFormat, GeometryKernel};
