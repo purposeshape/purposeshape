@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn below_floor_rejects_with_rust_guard_marker() {
+    fn below_floor_rejects() {
         // Derive a below-floor dx so that dist_sq = dx² < RUST_LINE_WIRE_MIN_LENGTH_SQ.
         // Using 0.9 × floor gives a 10% margin that survives fp round-trip.
         let below_dx = (0.9 * RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
@@ -102,18 +102,11 @@ mod tests {
         );
 
         let result = line_segment_rust_guard(below_dx, 0.0, 0.0);
-        match result {
-            Err(msg) => {
-                assert!(
-                    msg.contains(RUST_GUARD_MARKER),
-                    "below-floor rejection must contain the '[rust-guard]' marker, got: {msg:?}"
-                );
-            }
-            Ok(()) => panic!(
-                "below-floor case (dist_sq = 0.9 × RUST_LINE_WIRE_MIN_LENGTH_SQ) \
-                 should return Err, got Ok"
-            ),
-        }
+        assert!(
+            result.is_err(),
+            "below-floor case (dist_sq = 0.9 × RUST_LINE_WIRE_MIN_LENGTH_SQ) \
+             should return Err, got Ok"
+        );
     }
 
     #[test]

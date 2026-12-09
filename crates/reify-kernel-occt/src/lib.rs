@@ -1791,7 +1791,6 @@ impl OcctKernel {
 #[cfg(all(test, has_occt))]
 mod tests {
     use super::*;
-    use crate::floor_constants::RUST_GUARD_MARKER;
 
     /// The `OperationFailed` cause `ShapeStore::get` reports for a corrupted handle.
     fn store_get_cause(kernel: &OcctKernel, h: GeometryHandleId) -> String {
@@ -1947,11 +1946,11 @@ mod tests {
     #[test]
     fn rust_guard_above_floor_does_not_fire() {
         // Exercises the above-floor case via `OcctKernel::execute`:
-        //   dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ — the `[rust-guard]` marker must NOT
-        //   appear in any error. `Ok` is not required: CPP_LINE_WIRE_MIN_LENGTH_SQ is 100×
-        //   above the Rust floor, so the C++ layer still rejects this input; an
-        //   `OperationFailed` without the marker is acceptable.
-        // See `floor_constants::tests::below_floor_rejects_with_rust_guard_marker` and
+        //   dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ — the Rust guard's
+        //   `ContractViolation` must NOT be the error. `Ok` is not required:
+        //   CPP_LINE_WIRE_MIN_LENGTH_SQ is 100× above the Rust floor, so the C++ layer
+        //   still rejects this input with a plain runtime_error, a different variant.
+        // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
 
@@ -1971,20 +1970,11 @@ mod tests {
             y2: 0.0,
             z2: 0.0,
         });
-        match above_result {
-            Err(GeometryError::OperationFailed(msg)) => {
-                assert!(
-                    !msg.contains(RUST_GUARD_MARKER),
-                    "above-floor case must not fire the Rust guard; marker '[rust-guard]' must \
-                     be absent in error (C++ rejection expected here), got: {msg:?}. This \
-                     indicates the Rust guard was widened to fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
-                );
-            }
-            Ok(_) => { /* stronger than needed but acceptable */ }
-            Err(other) => panic!(
-                "above-floor case should be Ok or OperationFailed, got {:?}",
-                other
-            ),
-        }
+        assert!(
+            !matches!(above_result, Err(GeometryError::ContractViolation { .. })),
+            "above-floor case must not fire the Rust guard (C++ rejection or Ok expected \
+             here), got: {above_result:?}. This indicates the Rust guard was widened to \
+             fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
+        );
     }
 }
