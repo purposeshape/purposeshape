@@ -12,7 +12,7 @@ use super::families::{
     two_cells_one_reading_the_other,
 };
 use super::family::{DemandId, Family, SnapshotNo};
-use super::moves::{Alphabet, Move, On, RequestNo};
+use super::moves::{Alphabet, Move, On, RequestNo, Step, in_words};
 use super::reached::Count;
 use super::sessions::{Walk, walk};
 
@@ -45,21 +45,35 @@ impl GateWalk {
 
     /// Walks it, failing on a mismatch, or where a required count is zero.
     pub(crate) fn walked(&self) {
-        let Walk {
-            family, alphabet, ..
-        } = &self.walk;
+        let label = self.label();
         let reached = walk(&self.walk).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        println!("{}, {}: {reached}", family.name, alphabet.name);
+        println!("{label}: {reached}");
         let unreached = reached.unreached().into_iter();
         let missed: Vec<Count> = unreached
             .filter(|count| self.required.contains(count))
             .collect();
         assert!(
             missed.is_empty(),
-            "{}, {}: the walk left these counts at zero: {missed:?}",
-            family.name,
-            alphabet.name
+            "{label}: the walk left these counts at zero: {missed:?}"
         );
+    }
+
+    /// The walk's family and alphabet, and its setup in words where it has
+    /// one, which tells apart two walks of one family and alphabet.
+    fn label(&self) -> String {
+        let Walk {
+            family,
+            alphabet,
+            setup,
+            ..
+        } = &self.walk;
+        let named = format!("{}, {}", family.name, alphabet.name);
+        if setup.is_empty() {
+            return named;
+        }
+        let steps: Vec<Step> = setup.iter().copied().map(Step::Move).collect();
+        let words = in_words(family, &steps);
+        format!("{named} (after {})", words.steps.join("; "))
     }
 }
 
@@ -629,26 +643,22 @@ fn the_measure_requests_walk_replaces_and_ends_against_a_running_section() {
 
 /// After a request for [m] given a turn, which leaves s's section running,
 /// and a request for [m] on the edit of u, whose lookup of s meets the run
-/// of that box on the snapshot it was edited from: up to three more moves,
-/// as in the measure requests walk. The next turn or run joins the run in
+/// of that box on the snapshot it was edited from: up to three more moves
+/// of the measure requests walk. The next turn or run joins the run in
 /// flight; after it, the joined run's own request ended while the joiner
 /// waits on it, the joiner's demand replaced, or a further edit.
 pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
-    let family = a_measure_over_a_shape();
+    let requests = a_measure_over_a_shape_as_requests().walk;
+    let family = &requests.family;
     let m = family.demand_labelled("[m]");
     let on_u = On::Edited {
         from: FIRST,
         edit: family.edit_labelled("u := 1"),
     };
-    let alphabet = Alphabet {
-        edits: family.edit_ids().collect(),
-        ..Alphabet::requests(&family)
-    };
     let walk = Walk {
-        alphabet,
-        family,
         setup: vec![open(On::Held(FIRST), m), Move::Turn, open(on_u, m)],
         longest: 3,
+        ..requests
     };
     let required = [
         Count::StaleAnswerPossible,
