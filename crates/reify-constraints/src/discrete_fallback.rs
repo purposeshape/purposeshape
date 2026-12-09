@@ -287,10 +287,16 @@ mod tests {
             "precondition: DimensionalSolver alone does not answer the mixed \
              component; got {dimensional:?}"
         );
-        assert_same_outcome(
-            DiscreteFirstFallback.solve(&p),
-            mixed_solve::solve(&p, &split(), None),
-        );
+        let solved = DiscreteFirstFallback.solve(&p);
+        match &solved {
+            SolveResult::Solved { values, .. } => assert_eq!(
+                values.get(&vcid(ENTITY, "up")),
+                Some(&Value::Bool(true)),
+                "the first leaf, up = true, has a feasible t, and up resolves to an exact Bool"
+            ),
+            other => panic!("expected Solved; got {other:?}"),
+        }
+        assert_same_outcome(solved, mixed_solve::solve(&p, &split(), None));
         assert_same_outcome(
             DiscreteFirstFallback.solve_with_dispatch(&p, None),
             mixed_solve::solve(&p, &split(), None),
@@ -298,10 +304,18 @@ mod tests {
 
         let minimise_t = ObjectiveSet::single(ObjectiveSense::Minimize, real_ref("t"));
         let p = problem(autos(), vec![floor, ceiling], Vec::new(), Some(minimise_t));
-        assert_same_ranked_outcome(
-            DiscreteFirstFallback.solve_ranked(&p),
-            mixed_solve::solve_ranked(&p, &split(), None),
-        );
+        let ranked = DiscreteFirstFallback.solve_ranked(&p);
+        match &ranked {
+            RankedSolveResult::Ranked { candidates, .. } => assert_eq!(
+                candidates
+                    .first()
+                    .and_then(|c| c.values.get(&vcid(ENTITY, "up"))),
+                Some(&Value::Bool(true)),
+                "the up = true leaf allows the lower t, so it ranks first; got {candidates:?}"
+            ),
+            other => panic!("expected Ranked; got {other:?}"),
+        }
+        assert_same_ranked_outcome(ranked, mixed_solve::solve_ranked(&p, &split(), None));
         assert_same_ranked_outcome(
             DiscreteFirstFallback.solve_ranked_with_dispatch(&p, None),
             mixed_solve::solve_ranked(&p, &split(), None),
