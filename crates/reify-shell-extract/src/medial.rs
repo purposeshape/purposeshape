@@ -206,9 +206,10 @@ pub enum MedialError {
     },
     /// The flat `data` vector length does not match `nx * ny * nz`
     /// (where `nx/ny/nz = axis_grids[i].len()`). Defends the inner
-    /// triple-nested loop's `sample_at_index` (`data[i*nj*nk + j*nk + k]`)
-    /// from a caller-side construction error that would otherwise produce
-    /// an opaque out-of-bounds panic mid-iteration.
+    /// triple-nested loop's `sample_at_index` (a `data` read at
+    /// [`SampledField::flat_index_3d`]) from a caller-side construction
+    /// error that would otherwise produce an opaque out-of-bounds panic
+    /// mid-iteration.
     DataLengthMismatch {
         /// The required flat-data length: `nx * ny * nz`.
         expected: usize,
@@ -218,11 +219,12 @@ pub enum MedialError {
     /// The product `nx * ny * nz` (where `nx/ny/nz = axis_grids[i].len()`)
     /// overflows `usize` when computing the expected flat-data length.
     ///
-    /// Defends the `DataLengthMismatch` check (and downstream `data[i*nj*nk
-    /// + j*nk + k]` indexing) from a wrapped-product false-positive: without
-    /// this variant, an overflow would fall back to `unwrap_or(usize::MAX)`
-    /// and surface as a spurious `DataLengthMismatch { expected: usize::MAX,
-    ///   found: actual }` — a confusing sentinel that lies about which condition
+    /// Defends the `DataLengthMismatch` check (and the downstream `data`
+    /// reads at [`SampledField::flat_index_3d`]) from a wrapped-product
+    /// false-positive: without this variant, an overflow would fall back to
+    /// `unwrap_or(usize::MAX)` and surface as a spurious
+    /// `DataLengthMismatch { expected: usize::MAX, found: actual }` — a
+    /// confusing sentinel that lies about which condition
     /// fired. The dedicated variant carries the actual extent values so
     /// callers can report precisely why the product cannot fit in `usize`.
     AxisExtentsOverflow {
@@ -972,12 +974,11 @@ pub(crate) fn gradient_at_index(sdf: &SampledField, idx: [usize; 3]) -> [f64; 3]
     [component(0), component(1), component(2)]
 }
 
-/// Pre-compute a dense gradient grid: one `[f64; 3]` entry per voxel,
-/// laid out row-major as `grid[i*ny*nz + j*nz + k]` matching the
-/// `SampledField::data` convention.
+/// Pre-compute a dense gradient grid: one `[f64; 3]` entry per voxel, at
+/// the voxel's [`SampledField::flat_index_3d`].
 ///
 /// **Gated semantics.** The layout is still dense (one slot per voxel;
-/// O(1) lookup via `i*ny*nz + j*nz + k`).
+/// O(1) lookup via `flat_index_3d`).
 ///
 /// - **In-band slots** (`|φ(v)| ≤ band_width`) equal
 ///   `gradient_at_index(sdf, [i, j, k])` exactly (bit-for-bit, same
@@ -1027,9 +1028,12 @@ pub(crate) fn precompute_gradient_grid(sdf: &SampledField, band_width: f64) -> V
     //
     // `i_indices.chunks(chunk_size)` and `grid.chunks_mut(chunk_size*ny*nz)`
     // are zipped: the k-th i-chunk pairs with the k-th sub-slice, which are
-    // non-overlapping by the guarantee of `chunks_mut`. Each `dst` borrow is
-    // valid for the scope lifetime (≤ lifetime of `grid`), and
-    // `&mut [[f64;3]]: Send` (since `[f64;3]: Send + Sync`).
+    // non-overlapping by the guarantee of `chunks_mut`. The sub-slice holds
+    // exactly its chunk's slots because `flat_index_3d` puts axis 0
+    // outermost: each i owns the `ny*nz` contiguous slots starting at
+    // `flat_index_3d([i, 0, 0])`. Each `dst` borrow is valid for the scope
+    // lifetime (≤ lifetime of `grid`), and `&mut [[f64;3]]: Send` (since
+    // `[f64;3]: Send + Sync`).
     //
     // Determinism: handles joined in spawn order = chunk-iteration order =
     // ascending i order; writes target non-overlapping slices. Per Task-2544:
@@ -2080,7 +2084,7 @@ mod tests {
     }
 
     /// Contract test: `precompute_gradient_grid` must return a flat Vec
-    /// whose entry at `i*ny*nz + j*nz + k` equals
+    /// whose entry at `sdf.flat_index_3d([i, j, k])` equals
     /// `gradient_at_index(sdf, [i, j, k])` exactly (bit-for-bit, not
     /// approximately).
     ///
