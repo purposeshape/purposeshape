@@ -51,6 +51,7 @@ from reify_verify.bashcall import BashCall, BashExport, PlannerInput
 from reify_verify.diagnostics import ERROR, WARNING, error_prefix
 from reify_verify.environment import (
     NextestAbsent,
+    NextestAvailable,
     NextestBroken,
     ProbeSleepFailed,
     StepEnvironment,
@@ -302,14 +303,15 @@ def _decide(
 
 def _probe(planning: Mapping[str, str], repo_root: Path) -> Refused | None:
     """cargo-nextest must run: an absent or broken one refuses."""
-    match environment.nextest_probe(planning, repo_root):
-        case NextestAbsent() as absent:
-            return Refused((absent.error,), 1)
-        case NextestBroken() as broken:
-            return Refused((broken.error,), 1)
+    match verdict := environment.nextest_probe(planning, repo_root):
+        case NextestAvailable():
+            return None
+        case NextestAbsent() | NextestBroken() as unrunnable:
+            return Refused((unrunnable.error,), 1)
         case ProbeSleepFailed(result=result) as failed:
             return Refused(result.stderr_lines, failed.exit_code)
-    return None
+        case _:
+            raise TypeError(f"_probe: not a NextestProbe: {verdict!r}")
 
 
 def _compose(
