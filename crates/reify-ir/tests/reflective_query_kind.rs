@@ -31,13 +31,23 @@ fn as_str_keeps_todays_spellings() {
 #[test]
 fn from_member_name_round_trips_every_kind() {
     for kind in ReflectiveQueryKind::iter() {
-        assert_eq!(ReflectiveQueryKind::from_member_name(kind.as_str()), Some(kind));
+        assert_eq!(
+            ReflectiveQueryKind::from_member_name(kind.as_str()),
+            Some(kind)
+        );
     }
 }
 
 #[test]
 fn from_member_name_rejects_unhandled_members() {
-    for member in ["ports", "sub_entities", "constraints", "", "Params", "params "] {
+    for member in [
+        "ports",
+        "sub_entities",
+        "constraints",
+        "",
+        "Params",
+        "params ",
+    ] {
         assert_eq!(
             ReflectiveQueryKind::from_member_name(member),
             None,
