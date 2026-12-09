@@ -14,8 +14,8 @@ returns a frozen StepEnvironment holding two envs, never touching os.environ:
 The plan loader path comes from lib_native_ld_path.sh's cargo-target class;
 no loader directory is named here (PRD D9, D15).
 
-nextest_probe asks, under the planning env, whether cargo-nextest runs, as
-bash's availability probe does before it plans.
+nextest_probe asks, under the planning env, whether cargo-nextest runs before
+verify plans; an absent or broken cargo-nextest refuses the plan.
 """
 
 import os
@@ -51,6 +51,7 @@ PROC = Path("/proc")
 UNKNOWN_BOOT = "-"
 STEP_DROPPED_ENV = ("BASH_ENV", "ENV")
 NEXTEST_PROBE = ("cargo", "nextest", "--version")
+NEXTEST_INSTALL = ("cargo", "install", "cargo-nextest", "--locked")
 NEXTEST_PROBE_RETRIES = 3
 SIGNALLED = 128
 _DIGITS = re.compile(r"[0-9]+", re.ASCII)
@@ -203,7 +204,15 @@ class NextestAvailable:
 
 @dataclass(frozen=True)
 class NextestAbsent:
-    """cargo nextest fails and no cargo-nextest is on PATH: the plan falls back to cargo test."""
+    """cargo nextest fails and no cargo-nextest is on PATH, so verify refuses."""
+
+    @property
+    def error(self) -> str:
+        return (
+            f"{ERROR}cargo-nextest is not installed: `{' '.join(NEXTEST_PROBE)}` failed and no "
+            "cargo-nextest is on PATH. A verify host requires it; install it with "
+            f"`{' '.join(NEXTEST_INSTALL)}`"
+        )
 
 
 @dataclass(frozen=True)
@@ -220,9 +229,8 @@ class NextestBroken:
             f"{ERROR}cargo-nextest is present on PATH but the availability probe "
             f"(`{' '.join(NEXTEST_PROBE)}`) failed persistently across "
             f"{self.attempts}/{NEXTEST_PROBE_RETRIES} retries ({self.attempts + 1} probes total, "
-            f"including the initial attempt; last retry rc={self.returncode}) — refusing to "
-            "silently fall back to the cargo-test plan (no -E support) while cargo-nextest is "
-            f"installed. Last probe stderr: {self.stderr}"
+            f"including the initial attempt; last retry rc={self.returncode}) — a verify host "
+            f"requires a working cargo-nextest. Last probe stderr: {self.stderr}"
         )
 
 

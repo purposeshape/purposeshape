@@ -16,7 +16,8 @@ plan_invocation joins the diagnostics in stage order:
 - decide: the scope and the step environment, then the selection, the
   narrowing, the release-sensitive crate list and the release-delta skip,
   which bash reads and decides at load for every action;
-- probe: nextest availability, under the planning env, as bash's probe runs;
+- probe: nextest availability, under the planning env; an absent or broken
+  cargo-nextest refuses;
 - compose: the plan's inputs (the test region among them, when the plan runs
   the test family over the Rust crates), header and steps. A nextest config
   execute mode generated for the region is removed again if composing fails
@@ -49,6 +50,7 @@ from reify_verify import (
 from reify_verify.bashcall import BashCall, BashExport, PlannerInput
 from reify_verify.diagnostics import ERROR, WARNING, error_prefix
 from reify_verify.environment import (
+    NextestAbsent,
     NextestAvailable,
     NextestBroken,
     ProbeSleepFailed,
@@ -300,8 +302,10 @@ def _decide(
 
 
 def _probe(planning: Mapping[str, str], repo_root: Path) -> bool | Refused:
-    """Whether the plan runs nextest; a cargo-nextest that is installed yet never runs refuses."""
+    """cargo-nextest must run: an absent or broken one refuses."""
     match environment.nextest_probe(planning, repo_root):
+        case NextestAbsent() as absent:
+            return Refused((absent.error,), 1)
         case NextestBroken() as broken:
             return Refused((broken.error,), 1)
         case ProbeSleepFailed(result=result) as failed:
