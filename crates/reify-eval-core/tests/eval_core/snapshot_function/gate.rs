@@ -18,7 +18,7 @@ use super::sessions::{Walk, walk};
 
 /// A walk and the counts it must reach above zero.
 pub(crate) struct GateWalk {
-    walk: Walk,
+    pub(crate) walk: Walk,
     required: Vec<Count>,
 }
 
@@ -215,11 +215,11 @@ fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
 }
 
-const FIRST: SnapshotNo = SnapshotNo(0);
+pub(crate) const FIRST: SnapshotNo = SnapshotNo(0);
 const SECOND: SnapshotNo = SnapshotNo(1);
 
 /// A request for `demand` on `on`, with no budget.
-fn open(on: On, demand: DemandId) -> Move {
+pub(crate) fn open(on: On, demand: DemandId) -> Move {
     Move::Open {
         on,
         demand,
