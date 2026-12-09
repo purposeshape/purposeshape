@@ -1,3 +1,102 @@
+//! Answers a MIXED component — one holding both autos CP-SAT can enumerate and
+//! autos it cannot — by enumerating the enumerable autos with the one CP-SAT
+//! backtracker and, at each leaf, solving the remaining autos as a residual
+//! sub-problem through `DimensionalSolver`, unchanged (PRD2 §4.3,
+//! `docs/prds/v0_6/discrete-cost-minimisation.md`).
+
+use crate::dependent_reads::{dependent_cell_auto_reads, reach_of, value_ref_ids_through_lambdas};
+use reify_core::{ConstraintNodeId, ValueCellId};
+use reify_ir::{AutoParam, CompiledExpr, ComputeDispatch, ResolutionProblem, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// How a mixed component's autos divide: the `residual` autos — those CP-SAT
+/// cannot enumerate, in declaration order — are solved per leaf; every other
+/// auto of the problem is enumerated.
+pub(crate) struct MixedSplit {
+    residual: Vec<AutoParam>,
+}
+
+impl MixedSplit {
+    pub(crate) fn new(residual: Vec<AutoParam>) -> Self {
+        Self { residual }
+    }
+
+    pub(crate) fn is_residual(&self, id: &ValueCellId) -> bool {
+        self.residual.iter().any(|ap| &ap.id == id)
+    }
+}
+
+/// The leaf-independent half of every leaf's residual sub-problem, computed
+/// once per mixed solve: the residual autos, and the constraints that reach
+/// one of them — directly, or transitively through dependent cells — in stored
+/// order.
+///
+/// A constraint reading only enumerated autos is left out: the outer
+/// enumeration's forward-check already decided it, and re-deciding it under the
+/// inner solver's residual semantics could make the two layers disagree. What
+/// remains is exactly the problem a standalone solve with the enumerated autos
+/// pinned would see.
+struct ResidualTemplate {
+    autos: Vec<AutoParam>,
+    constraints: Vec<(ConstraintNodeId, CompiledExpr)>,
+}
+
+impl ResidualTemplate {
+    fn new(problem: &ResolutionProblem, split: &MixedSplit) -> Self {
+        let reads = dependent_cell_auto_reads(&problem.dependent_cells, &problem.auto_params);
+        let reaches_residual = |expr: &CompiledExpr| {
+            let mut refs = HashSet::new();
+            value_ref_ids_through_lambdas(expr, &mut refs);
+            refs.iter().any(|id| split.is_residual(id))
+                || reach_of(&refs, &reads)
+                    .all()
+                    .any(|id| split.is_residual(id))
+        };
+        Self {
+            autos: split.residual.clone(),
+            constraints: problem
+                .constraints
+                .iter()
+                .filter(|(_, expr)| reaches_residual(expr))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The residual sub-problem at one enumerated `leaf`.
+    ///
+    /// The leaf is fixed into `current_values` and folded through the
+    /// dependent cells by `build_scoring_values`, the crate's one overlay. The
+    /// objective, functions and dependent cells are the problem's own: the
+    /// inner solve re-folds every listed cell per trial with the leaf fixed.
+    ///
+    /// Built field by field, never by spreading `problem`, so a new
+    /// `ResolutionProblem` field is a compile error here rather than a value
+    /// silently carried over.
+    fn at_leaf(
+        &self,
+        problem: &ResolutionProblem,
+        leaf: &HashMap<ValueCellId, Value>,
+        dispatch: Option<&dyn ComputeDispatch>,
+    ) -> ResolutionProblem {
+        ResolutionProblem {
+            auto_params: self.autos.clone(),
+            constraints: self.constraints.clone(),
+            current_values: crate::trial::build_scoring_values(
+                &problem.current_values,
+                leaf,
+                &problem.dependent_cells,
+                &problem.functions,
+                dispatch,
+            ),
+            objective: problem.objective.clone(),
+            functions: Arc::clone(&problem.functions),
+            dependent_cells: problem.dependent_cells.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MixedSplit, ResidualTemplate};
