@@ -1210,10 +1210,10 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
 ///
 /// This is the **single source of truth** for the intrinsic→query mapping.
 /// It is consulted by:
-/// 1. `traits.rs::desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
+/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
 /// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
 ///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_member(name: &str) -> Option<ReflectiveQueryKind> {
+pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
     match name {
         "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
         "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
@@ -2502,7 +2502,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
             // literal; do NOT fall through to overload resolution (invariant A3).
-            if determinacy_intrinsic_member(name).is_some() {
+            if determinacy_intrinsic_query(name).is_some() {
                 return make_poison_literal(
                     diagnostics,
                     Diagnostic::error(format!(

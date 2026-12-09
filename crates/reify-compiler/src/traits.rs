@@ -13,7 +13,7 @@ use crate::annotations::{
     deprecation_message, emit_deprecation_warning, lower_annotations, validate_annotations,
     validate_pragmas,
 };
-use crate::expr::{compile_expr, determinacy_intrinsic_member};
+use crate::expr::{compile_expr, determinacy_intrinsic_query};
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
 use crate::type_resolution::{
@@ -400,7 +400,7 @@ pub(crate) fn compile_trait(
 /// Desugar a determinacy intrinsic call to its reflective `forall` form (task-4197 α).
 ///
 /// When a purpose-body constraint expression is a `FunctionCall` whose name is a
-/// recognized determinacy intrinsic (`determinacy_intrinsic_member(name).is_some()`)
+/// recognized determinacy intrinsic (`determinacy_intrinsic_query(name).is_some()`)
 /// AND the single argument is a bare `Ident` that resolves to a registered purpose
 /// parameter via `scope.purpose_param_root`, this function rewrites the call to the
 /// equivalent `forall __p in <param>.<member>: determined(__p)` AST.
@@ -429,7 +429,7 @@ fn try_desugar_determinacy_intrinsic(
     let reify_ast::ExprKind::FunctionCall { name, args, .. } = &expr.kind else {
         return None;
     };
-    let query_kind = determinacy_intrinsic_member(name.as_str())?;
+    let query_kind = determinacy_intrinsic_query(name.as_str())?;
 
     // ── Arg/arity validation (step-8) ─────────────────────────────────────────
     // From here on the name is a recognized intrinsic. Any mismatch emits
