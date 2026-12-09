@@ -722,3 +722,18 @@ fn unnamed_composed_dimension_keeps_its_composed_form() {
         "an unnamed dimension must keep its composed rendering, got: {message:?}"
     );
 }
+
+#[test]
+fn alias_dimension_annotation_is_named_by_its_first_registered_name() {
+    let message = assert_single_declaration_error(
+        "structure S { param p : Momentum = 5kg }",
+        DiagnosticCode::ParamDefaultTypeMismatch,
+        "param",
+        "p",
+    );
+    assert!(
+        message.contains("declared `Scalar[Impulse]`"),
+        "a `Momentum` annotation renders under Impulse, the first-registered name of \
+         its dimension, got: {message:?}"
+    );
+}

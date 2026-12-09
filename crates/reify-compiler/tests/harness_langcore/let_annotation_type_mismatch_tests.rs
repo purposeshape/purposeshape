@@ -492,6 +492,7 @@ fn torque_and_energy_let_spellings_the_hints_teach_compile_clean() {
     for source in [
         "structure def S { let t : Torque = 5Nm }",
         "structure def S { let t : Torque = 5N*m/rad }",
+        "structure def S { let e : Energy = 5N*m }",
         "structure def S { let e : Energy = 5J }",
     ] {
         let module = compile_source_with_stdlib(source);

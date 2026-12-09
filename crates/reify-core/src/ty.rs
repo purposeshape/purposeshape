@@ -644,6 +644,10 @@ impl Type {
 
     /// Renders this type for a diagnostic: a top-level dimensioned scalar is named by its
     /// canonical dimension (`Scalar[Energy]`); every other type keeps its `Display` form.
+    ///
+    /// The name comes from the dimension vector, not from the source annotation, so a
+    /// dimension with alias names renders under its first-registered one: a `Momentum`
+    /// annotation reads `Scalar[Impulse]`, a `TranslationalStiffness` one `Scalar[Stiffness]`.
     pub fn diagnostic_label(&self) -> String {
         match self {
             Type::Scalar { dimension } if !dimension.is_dimensionless() => {
@@ -2458,6 +2462,18 @@ mod tests {
         assert_eq!(
             scalar(DimensionVector::LENGTH).diagnostic_label(),
             "Scalar[Length]"
+        );
+
+        assert_eq!(
+            scalar(DimensionVector::IMPULSE).diagnostic_label(),
+            "Scalar[Impulse]",
+            "an alias dimension (Impulse/Momentum) renders under its first-registered name"
+        );
+        assert_eq!(
+            scalar(DimensionVector::TRANSLATIONAL_STIFFNESS).diagnostic_label(),
+            "Scalar[Stiffness]",
+            "an alias dimension (Stiffness/TranslationalStiffness) renders under its \
+             first-registered name"
         );
 
         let unnamed = scalar(DimensionVector::LENGTH.mul(&DimensionVector::ANGLE));
