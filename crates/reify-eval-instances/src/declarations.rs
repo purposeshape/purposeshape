@@ -173,9 +173,11 @@ pub(crate) const WRITTEN_UNDER: &str = "written_under";
 /// The site of the unknown of the writer that a parameter given an `auto`
 /// argument reads, below its writer.
 pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
-/// Where the `auto`s a cell's unit writes as constructor calls' arguments
-/// are named, below the instance its names are read through; bound only on
-/// a cell whose unit writes one that rule F anchors.
+/// Where the constructor `auto`s of the cell's own unit are named, below
+/// the instance its names are read through: for a cell under a braces
+/// argument's guard, of its own default. Bound only on a cell whose unit
+/// writes one that rule F anchors; the guarded argument's own unit is a
+/// braces assignment, which is unanchored, and is evaluated with none.
 pub(crate) const AUTOS_AT: &str = "autos_at";
 /// The member of its instance a `constrained` node answers for.
 pub(crate) const SUBJECT: &str = "subject";
@@ -321,8 +323,12 @@ pub(crate) enum GuardedArgument {
 /// that guard is false.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum GuardedDefault {
-    /// Its own default, the unit at this key.
-    Unit(InputKey),
+    /// Its own default, the unit at `unit`, and where the constructor
+    /// `auto`s it writes are named, if any.
+    Unit {
+        unit: InputKey,
+        autos_at: Option<AutosAt>,
+    },
     /// Its own default `auto`: the decision its instance's solve made for
     /// it, at its own step below that solve.
     Decision,
@@ -464,9 +470,10 @@ pub(crate) fn cell(source: &CellSource, place: &UnitPlace<'_>) -> Declaration {
                 GuardedArgument::WritersUnknown(site) => writers_unknown(guarded, site),
             };
             match default {
-                GuardedDefault::Unit(default) => {
-                    guarded.bind(DEFAULT, Binding::Input(default.clone()))
-                }
+                GuardedDefault::Unit { unit, autos_at } => writing_autos(
+                    guarded.bind(DEFAULT, Binding::Input(unit.clone())),
+                    autos_at.as_ref(),
+                ),
                 GuardedDefault::Decision => guarded.bind(
                     DECISION,
                     Binding::Declarer(vec![step_map::solves(), place.step.clone()]),

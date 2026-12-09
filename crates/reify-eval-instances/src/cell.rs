@@ -35,9 +35,10 @@
 //! it answers the argument it was made with, which holds why it is
 //! undefined where it is ([`crate::made_arguments`]).
 //!
-//! A cell whose unit writes `auto`s as constructor calls' arguments that
-//! rule F anchors reads each at its site below the instance its names are
-//! read through, the owner that declares that unknown's cell
+//! A cell whose own unit writes `auto`s as constructor calls' arguments
+//! that rule F anchors, its own default under a false braces guard
+//! included, reads each at its site below the instance its names are read
+//! through, the owner that declares that unknown's cell
 //! ([`crate::auto_sites`]).
 //!
 //! A cell whose value is exactly one its unit's last round made answers,
@@ -76,19 +77,14 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 11;
+    const VERSION: u32 = 12;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         if let Err(answered) = guards::hold(cx, Self::ID).await {
             return answered;
         }
         match core_seam::optional::<Unit, _>(cx, &Ref::binding(UNIT)).await {
-            Ok(Some(unit)) => {
-                match core_seam::optional::<AutosAt, _>(cx, &Ref::binding(AUTOS_AT)).await {
-                    Ok(autos_at) => evaluated(cx, &unit, autos_at.as_deref()).await,
-                    Err(answered) => answered,
-                }
-            }
+            Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
             Ok(None) => {
                 match core_seam::optional::<MadeArgument, _>(cx, &Ref::binding(MADE_ARGUMENT)).await
                 {
@@ -202,7 +198,7 @@ async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
 /// else with no value given.
 async fn own_default(cx: &Cx) -> Produced<CellResult> {
     match core_seam::optional::<Unit, _>(cx, &Ref::binding(DEFAULT)).await {
-        Ok(Some(unit)) => evaluated(cx, &unit, None).await,
+        Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
         Ok(None) => match core_seam::optional::<Decision, _>(cx, &Ref::binding(DECISION)).await {
             Ok(Some(decision)) => core_seam::value(decision.cell_result()),
             Ok(None) => no_value_given(cx).await,
@@ -226,6 +222,15 @@ async fn from_unit(cx: &Cx, unit: &str) -> Produced<CellResult> {
 async fn no_value_given(cx: &Cx) -> Produced<CellResult> {
     match core_seam::optional::<AtRoot, _>(cx, &Ref::binding(AT_ROOT)).await {
         Ok(at_root) => core_seam::value(CellResult::no_value_given(at_root.is_some())),
+        Err(answered) => answered,
+    }
+}
+
+/// The cell evaluated from its own unit `unit`, the constructor `auto`s it
+/// writes named where its binding `AUTOS_AT` says, where it is bound one.
+async fn own_unit_evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
+    match core_seam::optional::<AutosAt, _>(cx, &Ref::binding(AUTOS_AT)).await {
+        Ok(autos_at) => evaluated(cx, unit, autos_at.as_deref()).await,
         Err(answered) => answered,
     }
 }

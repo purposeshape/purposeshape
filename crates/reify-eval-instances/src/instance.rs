@@ -109,7 +109,7 @@ use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, InstanceQuery, KeyedEntry,
-    Member, MemberKind, MemberTable,
+    Member, MemberKind, MemberTable, UnitId,
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -257,7 +257,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -1163,7 +1163,10 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
         argument,
         guard: k,
         default: match member.unit {
-            Some(unit) => GuardedDefault::Unit(scope.site.unit(unit)),
+            Some(unit) => {
+                let (unit, autos_at) = own_unit(member, unit, scope.site);
+                GuardedDefault::Unit { unit, autos_at }
+            }
             None if member.unknown => GuardedDefault::Decision,
             None => GuardedDefault::Nothing,
         },
@@ -1176,19 +1179,24 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
 /// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
-        Some(unit) => Evaluation::Cell(match (&member.name, site) {
-            (Some(name), TableSite::Definition(_)) if !member.constructor_autos.is_empty() => {
-                CellSource::Own {
-                    unit: site.unit(unit),
-                    autos_at: Some(AutosAt::of_member(name)),
-                }
+        Some(unit) => Evaluation::Cell(match site {
+            TableSite::Definition(_) => {
+                let (unit, autos_at) = own_unit(member, unit, site);
+                CellSource::Own { unit, autos_at }
             }
-            _ => site.cell(unit),
+            TableSite::Braces { .. } => site.cell(unit),
         }),
         None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
     }
+}
+
+/// `member`'s own unit `unit`, written at `site`, by its key, and where the
+/// constructor `auto`s it writes are named, where it writes any: the one
+/// pairing every evaluation of a member's own unit takes.
+fn own_unit(member: &Member, unit: UnitId, site: TableSite<'_>) -> (InputKey, Option<AutosAt>) {
+    (site.unit(unit), AutosAt::of_own_unit(member))
 }
 
 fn no_kind_supplied(member: &Member, under_guard: bool) -> InstanceFailure {

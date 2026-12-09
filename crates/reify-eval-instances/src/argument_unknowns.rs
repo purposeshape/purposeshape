@@ -73,11 +73,15 @@ pub(crate) fn of_member(
         guards: guards.clone(),
         written_under,
     };
-    let own = AutosAt::of_member(name);
-    let mut unknowns: Vec<ArgumentUnknown> = member
-        .constructor_autos
+    let own = AutosAt::of_own_unit(member);
+    let mut unknowns: Vec<ArgumentUnknown> = own
         .iter()
-        .map(|auto| unknown(own.site(auto), None))
+        .flat_map(|own| {
+            member
+                .constructor_autos
+                .iter()
+                .map(|auto| unknown(own.site(auto), None))
+        })
         .collect();
     let at = step_map::member(name);
     let written = |key: Option<&PathKey>, written_for: Vec<Step>, arguments: &[Argument]| {

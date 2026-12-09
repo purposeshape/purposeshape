@@ -8,7 +8,7 @@
 //! `/auto[sub.parameter#chain.argument]`.
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
-use reify_eval_source::ConstructorAuto;
+use reify_eval_source::{ConstructorAuto, Member};
 
 /// Where the unknowns one unit writes are named.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -19,6 +19,14 @@ pub(crate) struct AutosAt {
 }
 
 impl AutosAt {
+    /// Those of `member`'s own unit, where it writes any: reify-eval-source
+    /// records a member's constructor `auto`s only where rule F anchors its
+    /// own unit, so this derives the prefix and does not decide the anchor.
+    pub(crate) fn of_own_unit(member: &Member) -> Option<Self> {
+        let name = member.name.as_ref()?;
+        (!member.constructor_autos.is_empty()).then(|| Self::of_member(name))
+    }
+
     /// Those of the member `name`'s own expression.
     pub(crate) fn of_member(name: &PathName) -> Self {
         Self {
