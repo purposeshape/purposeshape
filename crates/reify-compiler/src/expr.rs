@@ -57,10 +57,9 @@ use crate::datum_projection::{
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
-    is_comparison_op, is_equatable_kind, is_mul_div_gradualism_skip, is_orderable_scalar,
-    is_syntactic_zero_literal, modulo_operands_are_int, mul_div_result_or_placeholder,
-    resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
+    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
+    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
 };
 use crate::overload_resolution::{
     OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
@@ -2295,7 +2294,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `infer_mul_div_result` a second time.
                     //
                     // Gradualism: skip (no poison, no diagnostic) when either operand
-                    // matches `operator_typing::is_mul_div_gradualism_skip` — mirrors the
+                    // matches `operator_typing::is_gradual_operand` — mirrors the
                     // Cmp/logical guards' Error/TypeParam skip (PRD decision 3 / §8 row 8),
                     // extended to also defer on `Projection`/`ScalarParam` operands. See
                     // that predicate's doc for the full per-variant rationale, including
@@ -2316,8 +2315,8 @@ fn compile_expr_guarded_with_expected_inner(
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
                     if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_mul_div_gradualism_skip(&compiled_left.result_type)
-                        && !is_mul_div_gradualism_skip(&compiled_right.result_type)
+                        && !is_gradual_operand(&compiled_left.result_type)
+                        && !is_gradual_operand(&compiled_right.result_type)
                     {
                         result_type = poison_arith_operand_kind(
                             diagnostics,
@@ -10328,7 +10327,7 @@ structure S {
     /// `scalar_param_order_comparison_in_generic_fn_is_accepted` (the Cmp
     /// guard's sibling regression for the same `std.fields::threshold<D, Q:
     /// Dimension>`-shaped body), but for the Mul/Div guard's own
-    /// `is_mul_div_gradualism_skip` check, which was previously exercised only
+    /// `is_gradual_operand` check, which was previously exercised only
     /// at the `infer_mul_div_result`/`mul_div_result_or_placeholder` unit
     /// level, never through the actual guard in `compile_binop`.
     #[test]

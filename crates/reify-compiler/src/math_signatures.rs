@@ -22,6 +22,8 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
+use crate::operator_typing::is_gradual_operand;
+
 /// The complete set of math-linalg **construction** builtin names recognised
 /// by the compiler. Single source of truth — imported into the `units.rs` test
 /// module to pin disjointness from the geometry / dynamics families.
@@ -234,9 +236,11 @@ fn emit_trig_dimension_mismatch(
 /// iteration order is a language-design question (Q-I11), not a type fix.
 ///
 /// A `Field` first argument selects the reduction forms (`max(field)`,
-/// `max(field, bbox)`) and is not policed further here. Unresolved types
-/// (`Error`, `TypeParam`, `ScalarParam`, `StructureRef`, `TraitObject`, `Union`)
-/// pass, as in the sibling checks. Like them, this only pushes diagnostics.
+/// `max(field, bbox)`) and is not policed further here. Unresolved or poisoned
+/// operands defer via `operator_typing::is_gradual_operand`. Every other
+/// non-numeric type, nominal structure types included, is rejected: eval's
+/// scalar `min`/`max` yields `Value::Undef` for it. Like the sibling checks,
+/// this only pushes diagnostics.
 pub(crate) fn check_min_max_arg_types(
     name: &str,
     compiled_args: &[CompiledExpr],
@@ -269,17 +273,7 @@ pub(crate) fn check_min_max_arg_types(
 
 /// Can `ty` be a `min`/`max` scalar operand — or is it too unresolved to say?
 fn is_min_max_scalar_operand(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Int
-            | Type::Scalar { .. }
-            | Type::ScalarParam(_)
-            | Type::TypeParam(_)
-            | Type::StructureRef(_)
-            | Type::TraitObject(_)
-            | Type::Union(_)
-            | Type::Error
-    )
+    matches!(ty, Type::Int | Type::Scalar { .. }) || is_gradual_operand(ty)
 }
 
 /// A math builtin whose result dimension has an exponent outside `Rational`.
@@ -2707,7 +2701,11 @@ mod tests {
 
     fn assert_min_max_rejected(name: &str, args: &[CompiledExpr], expected_errors: usize) {
         let diagnostics = min_max_diagnostics(name, args);
-        assert_eq!(diagnostics.len(), expected_errors, "{name}: {diagnostics:?}");
+        assert_eq!(
+            diagnostics.len(),
+            expected_errors,
+            "{name}: {diagnostics:?}"
+        );
         for d in &diagnostics {
             assert_eq!(d.code, Some(reify_core::DiagnosticCode::ArgTypeMismatch));
             assert_eq!(d.severity, reify_core::Severity::Error);
