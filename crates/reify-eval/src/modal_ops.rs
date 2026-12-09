@@ -1522,9 +1522,6 @@ pub(crate) fn run_modal_analysis(
         None => ModalMesh::P1(&mesh),
         Some((nodes, tets)) => ModalMesh::P2 { nodes, tets },
     };
-    // BC selection reads only node coordinates, so it takes the order-correct node
-    // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or
-    // the promoted P2 node set, whichever `modal_mesh` carries.
     // Task 7189: a point provably off the beam fails the solve rather than
     // snapping to its nearest node. `h_max` comes from the P1 corners: P2
     // promotion adds midpoints, never a longer edge, so it bounds the test on
@@ -1538,6 +1535,9 @@ pub(crate) fn run_modal_analysis(
             reused_assembly: false,
         };
     }
+    // BC selection reads only node coordinates, so it takes the order-correct node
+    // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or
+    // the promoted P2 node set, whichever `modal_mesh` carries.
     let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
         build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
     let eigen_opts = EigenSolverOptions {
