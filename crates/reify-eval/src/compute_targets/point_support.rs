@@ -3,7 +3,13 @@
 //! static or modal solve. Pure and kernel-less, so both solve paths share one
 //! definition. Semantics and limits: docs/notes/fea-point-supports.md.
 
-use reify_core::SourceSpan;
+use std::collections::BTreeSet;
+
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+
+/// The stdlib structure a [`PointTarget`] is decoded from, as its
+/// diagnostics name it.
+const POINT_SUPPORT: &str = "PointSupport";
 
 /// One decoded `PointSupport` (coordinate-target-fea C2): the SI point `at`,
 /// the SI patch `radius` (finite, non-negative), and the construction-site
@@ -13,6 +19,250 @@ pub(crate) struct PointTarget {
     pub at: [f64; 3],
     pub radius: f64,
     pub span: Option<SourceSpan>,
+}
+
+/// Every node within `target.radius` of `target.at` (boundary inclusive),
+/// else the single nearest node: a patch is never empty. Sorted ascending.
+pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usize> {
+    let radius2 = target.radius * target.radius;
+    let patch: Vec<usize> = coords
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| distance2(p, &target.at) <= radius2)
+        .map(|(i, _)| i)
+        .collect();
+    if patch.is_empty() {
+        vec![nearest_node(coords, target.at)]
+    } else {
+        patch
+    }
+}
+
+/// The three translational DOFs of every node in the union of the targets'
+/// patches, sorted and duplicate-free (Dirichlet elimination requires both).
+pub(crate) fn point_support_dofs(targets: &[PointTarget], coords: &[[f64; 3]]) -> Vec<usize> {
+    let nodes: BTreeSet<usize> = targets
+        .iter()
+        .flat_map(|target| patch_nodes(target, coords))
+        .collect();
+    nodes
+        .into_iter()
+        .flat_map(|n| [3 * n, 3 * n + 1, 3 * n + 2])
+        .collect()
+}
+
+/// The longest edge over the corner connectivity of `tets`.
+pub(crate) fn max_tet_edge_length(coords: &[[f64; 3]], tets: &[[usize; 4]]) -> f64 {
+    const EDGES: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    tets.iter()
+        .flat_map(|tet| EDGES.iter().map(move |&(a, b)| (tet[a], tet[b])))
+        .map(|(a, b)| distance2(&coords[a], &coords[b]).sqrt())
+        .fold(0.0, f64::max)
+}
+
+/// A point whose nearest mesh node lies `distance` away, farther than the
+/// mesh's longest tet edge `h_max`: provably off the body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OffBody {
+    pub distance: f64,
+    pub h_max: f64,
+}
+
+/// `Err` when `target.at` is provably outside the meshed body: a point
+/// inside lies in some tet, hence within that tet's diameter (≤ `h_max`) of
+/// a node.
+pub(crate) fn check_on_body(
+    target: &PointTarget,
+    coords: &[[f64; 3]],
+    h_max: f64,
+) -> Result<(), OffBody> {
+    let nearest = nearest_node(coords, target.at);
+    let distance = distance2(&coords[nearest], &target.at).sqrt();
+    if distance <= h_max {
+        Ok(())
+    } else {
+        Err(OffBody { distance, h_max })
+    }
+}
+
+/// One `FeaPointOffBody` Error per target provably off the body (longest
+/// tet edge `h_max`), labelled at the target's span.
+pub(crate) fn off_body_errors(
+    targets: &[PointTarget],
+    coords: &[[f64; 3]],
+    h_max: f64,
+) -> Vec<Diagnostic> {
+    targets
+        .iter()
+        .filter_map(|target| {
+            let OffBody { distance, h_max } = check_on_body(target, coords, h_max).err()?;
+            let message = format!(
+                "{POINT_SUPPORT} at {:?} m lies off the body: its nearest mesh node is \
+                 {distance:.6} m away, farther than the longest element edge \
+                 h_max = {h_max:.6} m",
+                target.at
+            );
+            Some(labelled(
+                Diagnostic::error(message).with_code(DiagnosticCode::FeaPointOffBody),
+                target.span,
+            ))
+        })
+        .collect()
+}
+
+/// The `FeaPointSupportsUnderRestrained` Error when the targets alone leave
+/// rigid-body modes of the body free (a singular stiffness the solver cannot
+/// take), labelled at the first target's span; `None` when they hold it.
+pub(crate) fn rigid_restraint_error(
+    targets: &[PointTarget],
+    coords: &[[f64; 3]],
+) -> Option<Diagnostic> {
+    let free = unrestrained_rigid_body_modes(coords, &point_support_dofs(targets, coords));
+    if free == 0 {
+        return None;
+    }
+    let message = format!(
+        "{POINT_SUPPORT}s alone leave {free} rigid-body mode(s) of the body unrestrained, \
+         so its stiffness is singular: pin at least 3 non-collinear points or add a face \
+         support"
+    );
+    Some(labelled(
+        Diagnostic::error(message).with_code(DiagnosticCode::FeaPointSupportsUnderRestrained),
+        targets.first().and_then(|target| target.span),
+    ))
+}
+
+/// `diagnostic`, labelled with its own message at `span` when there is one.
+fn labelled(diagnostic: Diagnostic, span: Option<SourceSpan>) -> Diagnostic {
+    match span {
+        Some(span) => {
+            let message = diagnostic.message.clone();
+            diagnostic.with_label(DiagnosticLabel::new(span, message))
+        }
+        None => diagnostic,
+    }
+}
+
+/// How many of the 6 rigid-body motions leave every DOF in `dofs` (node
+/// `dof / 3`, axis `dof % 3`) at zero: 6 − rank of the rigid-mode Gram matrix
+/// over those DOFs, computed in centred, length-normalised coordinates.
+pub(crate) fn unrestrained_rigid_body_modes(coords: &[[f64; 3]], dofs: &[usize]) -> usize {
+    if dofs.is_empty() {
+        return 6;
+    }
+    let (centre, scale) = centre_and_scale(coords, dofs);
+    let mut gram = faer::Mat::<f64>::zeros(6, 6);
+    for &dof in dofs {
+        let (node, axis) = (dof / 3, dof % 3);
+        let q: [f64; 3] = std::array::from_fn(|k| (coords[node][k] - centre[k]) / scale);
+        let row = rigid_mode_row(q, axis);
+        for i in 0..6 {
+            for j in 0..6 {
+                gram[(i, j)] += row[i] * row[j];
+            }
+        }
+    }
+    let Ok(eigenvalues) = gram.self_adjoint_eigenvalues(faer::Side::Lower) else {
+        return 6; // fail closed: an unsolvable Gram establishes no restraint
+    };
+    let largest = eigenvalues
+        .iter()
+        .copied()
+        .fold(f64::MIN_POSITIVE, f64::max);
+    eigenvalues.iter().filter(|&&l| l < 1e-10 * largest).count()
+}
+
+/// Component `axis` of the displacement each rigid mode (3 translations, then
+/// rotations about x, y, z) produces at the normalised position `q`.
+fn rigid_mode_row(q: [f64; 3], axis: usize) -> [f64; 6] {
+    let mut row = [0.0; 6];
+    row[axis] = 1.0;
+    for k in 0..3 {
+        let mut e = [0.0; 3];
+        e[k] = 1.0;
+        row[3 + k] = cross(e, q)[axis];
+    }
+    row
+}
+
+fn centre_and_scale(coords: &[[f64; 3]], dofs: &[usize]) -> ([f64; 3], f64) {
+    let nodes: BTreeSet<usize> = dofs.iter().map(|dof| dof / 3).collect();
+    let count = nodes.len() as f64;
+    let centre: [f64; 3] =
+        std::array::from_fn(|k| nodes.iter().map(|&n| coords[n][k]).sum::<f64>() / count);
+    let scale = nodes
+        .iter()
+        .map(|&n| distance2(&coords[n], &centre).sqrt())
+        .fold(0.0, f64::max);
+    (centre, if scale > 0.0 { scale } else { 1.0 })
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
+    (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum()
+}
+
+/// Index of the mesh node nearest `target` in Euclidean distance; an exact tie
+/// resolves to the lowest index.
+///
+/// Fail-closed, never panics (PRD `compute-fea-hardening.md` Resolved design
+/// decision 5): normalizes a non-finite squared distance to `+INFINITY` so a
+/// non-finite node/target coordinate can never win an [`f64::total_cmp`]
+/// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
+/// non-overflowing range — an extreme but finite coordinate that overflows
+/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
+/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
+pub(crate) fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
+    let dist2 = |p: &[f64; 3]| -> f64 {
+        let dx = p[0] - target[0];
+        let dy = p[1] - target[1];
+        let dz = p[2] - target[2];
+        dx * dx + dy * dy + dz * dz
+    };
+
+    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
+    // or overflowing coordinate) for the WARN below, and normalizes NaN to
+    // +INFINITY so it can never win the total_cmp pick (see doc comment).
+    let saw_non_finite = std::cell::Cell::new(false);
+    let key = |p: &[f64; 3]| -> f64 {
+        let d = dist2(p);
+        if !d.is_finite() {
+            saw_non_finite.set(true);
+        }
+        if d.is_nan() { f64::INFINITY } else { d }
+    };
+
+    // Precompute each node's key once, rather than inside the `min_by`
+    // comparator (which would otherwise re-run it ~2(n-1) times over the
+    // node set for a single pick).
+    let nearest = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, key(p)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(i, _)| i)
+        .expect("mesh has at least one node");
+
+    if saw_non_finite.get() {
+        tracing::warn!(
+            target: "reify_eval::compute_targets::point_support",
+            reason = "non_finite_squared_distance",
+            n_nodes = nodes.len(),
+            "nearest_node: non-finite squared distance (non-finite or \
+             overflowing node/target coordinate); falling back to total_cmp \
+             for a deterministic nearest-node pick (a support anchor may be \
+             mis-placed)"
+        );
+    }
+
+    nearest
 }
 
 #[cfg(test)]
@@ -159,7 +409,11 @@ mod tests {
         let (cube, tets) = freudenthal_row(1);
         let h_max = max_tet_edge_length(&cube, &tets);
         for at in [[0.5, 0.5, 0.5], [0.5, 0.5, 1.5]] {
-            assert_eq!(check_on_body(&target(at, 0.0), &cube, h_max), Ok(()), "{at:?}");
+            assert_eq!(
+                check_on_body(&target(at, 0.0), &cube, h_max),
+                Ok(()),
+                "{at:?}"
+            );
         }
     }
 
@@ -179,7 +433,10 @@ mod tests {
         let h_max = max_tet_edge_length(&cube, &tets);
         let span = SourceSpan::new(12, 48);
         let errors = off_body_errors(
-            &[target([0.5, 0.5, 0.5], 0.0), spanned([0.5, 0.5, 11.0], span)],
+            &[
+                target([0.5, 0.5, 0.5], 0.0),
+                spanned([0.5, 0.5, 11.0], span),
+            ],
             &cube,
             h_max,
         );
@@ -227,14 +484,18 @@ mod tests {
             target([1.0, 0.0, 0.0], 0.0),
             target([0.0, 1.0, 0.0], 0.0),
         ];
-        assert_eq!(rigid_restraint_error(&points, &cube), None);
+        let error = rigid_restraint_error(&points, &cube);
+        assert!(error.is_none(), "{error:?}");
     }
 
     #[test]
     fn two_collinear_points_are_a_coded_under_restraint_error() {
         let (cube, _) = freudenthal_row(1);
         let first = SourceSpan::new(3, 30);
-        let points = [spanned([0.0, 0.0, 0.0], first), target([1.0, 1.0, 1.0], 0.0)];
+        let points = [
+            spanned([0.0, 0.0, 0.0], first),
+            target([1.0, 1.0, 1.0], 0.0),
+        ];
         let error = rigid_restraint_error(&points, &cube)
             .expect("two points leave the spin about their axis free");
         assert_coded_error(

@@ -57,6 +57,7 @@ use crate::arg_acceptance::{
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
+use crate::compute_targets::point_support::nearest_node;
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
     DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
@@ -3774,65 +3775,6 @@ fn pin_pin_axial_anchor(nodes: &[[f64; 3]], height: f64) -> DirichletBc {
     }
 }
 
-/// Index of the mesh node nearest `target` in Euclidean distance.
-///
-/// Used by [`end_face_neutral_axis_node`] to place the beam-end anchors
-/// robustly — by coordinate, independent of `build_beam_mesh`'s internal node
-/// numbering (mirroring the unit tests' coordinate-based face selection).
-///
-/// Fail-closed, never panics (PRD `compute-fea-hardening.md` Resolved design
-/// decision 5): normalizes a non-finite squared distance to `+INFINITY` so a
-/// non-finite node/target coordinate can never win an [`f64::total_cmp`]
-/// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
-/// non-overflowing range — an extreme but finite coordinate that overflows
-/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
-/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
-fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
-    let dist2 = |p: &[f64; 3]| -> f64 {
-        let dx = p[0] - target[0];
-        let dy = p[1] - target[1];
-        let dz = p[2] - target[2];
-        dx * dx + dy * dy + dz * dz
-    };
-
-    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
-    // or overflowing coordinate) for the WARN below, and normalizes NaN to
-    // +INFINITY so it can never win the total_cmp pick (see doc comment).
-    let saw_non_finite = std::cell::Cell::new(false);
-    let key = |p: &[f64; 3]| -> f64 {
-        let d = dist2(p);
-        if !d.is_finite() {
-            saw_non_finite.set(true);
-        }
-        if d.is_nan() { f64::INFINITY } else { d }
-    };
-
-    // Precompute each node's key once, rather than inside the `min_by`
-    // comparator (which would otherwise re-run it ~2(n-1) times over the
-    // node set for a single pick).
-    let nearest = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i, key(p)))
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(i, _)| i)
-        .expect("beam mesh has at least one node");
-
-    if saw_non_finite.get() {
-        tracing::warn!(
-            target: "reify_eval::modal_ops",
-            reason = "non_finite_squared_distance",
-            n_nodes = nodes.len(),
-            "nearest_node: non-finite squared distance (non-finite or \
-             overflowing node/target coordinate); falling back to total_cmp \
-             for a deterministic nearest-node pick (a simply-supported BC \
-             anchor may be mis-placed)"
-        );
-    }
-
-    nearest
-}
-
 /// What a support actually constrains on its target face, after
 /// [`face_realization`] has interpreted the declared kind in context.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4108,7 +4050,6 @@ mod tests {
         extract_loss_factor, face_company, face_realization,
         frobenius_norm,
         modal_convergence_warning,
-        nearest_node,
         nodal_shape,
         plan_modal_damping,
         resolve_location_node, rigid_body_mode_diagnostic, run_modal_analysis,
