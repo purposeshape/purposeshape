@@ -1401,33 +1401,33 @@ mod tests {
     /// `z = 0` plane.
     fn slab_sdf_3d(half_thickness_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "slab grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
+        unit_cube_field(
+            format!("slab-3d-h{half_thickness_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[_, _, z]| z.abs() - half_thickness_voxels,
+        )
+    }
 
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half_thickness_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-3d-h{half_thickness_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+    /// A `voxel_count³` Regular3D field centred on the origin with unit
+    /// spacing, holding `phi` at every world node.
+    fn unit_cube_field(
+        name: String,
+        voxel_count: usize,
+        phi: impl FnMut([f64; 3]) -> f64,
+    ) -> SampledField {
+        centred_cube_field(name, 1.0, voxel_count, phi)
+    }
+
+    /// An `n³` Regular3D field centred on the origin with spacing `h` on
+    /// every axis, holding `phi` at every world node.
+    fn centred_cube_field(
+        name: String,
+        h: f64,
+        n: usize,
+        phi: impl FnMut([f64; 3]) -> f64,
+    ) -> SampledField {
+        let bounds_min = -(n as f64 - 1.0) / 2.0 * h;
+        SampledField::from_fn_3d(name, [bounds_min; 3], [h; 3], [n; 3], phi)
     }
 
     /// Slab `φ = |z| − 3` on a 16×16×16 grid: the medial axis is the
@@ -1481,36 +1481,13 @@ mod tests {
     /// along x that the z-slab test would miss.
     fn slab_sdf_3d_along_x(half_thickness_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "x-slab grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        // Note `x` is now the OUTER loop variable so the φ value
-        // depends on the leading index i — the algorithm must walk in
+        // φ depends on the leading index i, so the algorithm must walk in
         // the i-direction (NOT k) to find the medial axis.
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &_z in &axis_grid {
-                    data.push(x.abs() - half_thickness_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-x-3d-h{half_thickness_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("slab-x-3d-h{half_thickness_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, _, _]| x.abs() - half_thickness_voxels,
+        )
     }
 
     /// Slab `φ = |x| − 3` on a 16×16×16 grid — second positive
@@ -1569,34 +1546,11 @@ mod tests {
     /// grid center, NOT a ring or shell.
     fn sphere_sdf_3d(radius_voxels: f64, voxel_count: usize) -> SampledField {
         assert!(voxel_count >= 2, "sphere grid needs ≥ 2 voxels per axis");
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &y in &axis_grid {
-                for &z in &axis_grid {
-                    let r = (x * x + y * y + z * z).sqrt();
-                    data.push(r - radius_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("sphere-3d-r{radius_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("sphere-3d-r{radius_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, y, z]| (x * x + y * y + z * z).sqrt() - radius_voxels,
+        )
     }
 
     /// Sphere `φ = |p| − 5` on a 16×16×16 grid — **negative-signal-only**
@@ -1709,34 +1663,11 @@ mod tests {
             voxel_count >= 2,
             "thick block grid needs ≥ 2 voxels per axis"
         );
-        let n = voxel_count;
-        let spacing: f64 = 1.0;
-        let half_extent = (n as f64 - 1.0) / 2.0;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> = (0..n).map(|i| bounds_min + (i as f64) * spacing).collect();
-        // Row-major flat layout: data[i*n*n + j*n + k] at index (i,j,k).
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &y in &axis_grid {
-                for &z in &axis_grid {
-                    let m = x.abs().max(y.abs()).max(z.abs());
-                    data.push(m - half_size_voxels);
-                }
-            }
-        }
-        SampledField {
-            name: format!("thick-block-3d-h{half_size_voxels}-n{voxel_count}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![spacing, spacing, spacing],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        unit_cube_field(
+            format!("thick-block-3d-h{half_size_voxels}-n{voxel_count}"),
+            voxel_count,
+            |[x, y, z]| x.abs().max(y.abs()).max(z.abs()) - half_size_voxels,
+        )
     }
 
     /// Tightening `distance_tolerance` must monotonically shrink the
@@ -2305,29 +2236,7 @@ mod tests {
     /// A `Regular3D` field of 5 samples per axis from the origin, axis `a`
     /// spaced `ANISOTROPIC_SPACING[a]` apart, holding `phi` at every node.
     fn anisotropic_five_sample_field(name: &str, phi: impl Fn([f64; 3]) -> f64) -> SampledField {
-        let axis_grids: Vec<Vec<f64>> = ANISOTROPIC_SPACING
-            .iter()
-            .map(|&h| (0..5).map(|i| f64::from(i) * h).collect())
-            .collect();
-        let mut data = Vec::with_capacity(125);
-        for &x in &axis_grids[0] {
-            for &y in &axis_grids[1] {
-                for &z in &axis_grids[2] {
-                    data.push(phi([x, y, z]));
-                }
-            }
-        }
-        SampledField {
-            name: name.to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0; 3],
-            bounds_max: axis_grids.iter().map(|grid| grid[4]).collect(),
-            spacing: ANISOTROPIC_SPACING.to_vec(),
-            axis_grids,
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        SampledField::from_fn_3d(name, [0.0; 3], ANISOTROPIC_SPACING, [5; 3], phi)
     }
 
     /// `gradient_at_world` on an affine field `φ = 0.48x − 0.6y + 0.64z − 1`
@@ -2660,31 +2569,12 @@ mod tests {
     fn analytic_slab_box(thickness_mm: f64, h: f64, n: usize) -> SampledField {
         assert!(n >= 2, "slab grid needs ≥ 2 voxels per axis");
         let half_thickness = thickness_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &_x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    data.push(z.abs() - half_thickness);
-                }
-            }
-        }
-        SampledField {
-            name: format!("slab-box-{thickness_mm}mm-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(
+            format!("slab-box-{thickness_mm}mm-h{h}-n{n}"),
+            h,
+            n,
+            |[_, _, z]| z.abs() - half_thickness,
+        )
     }
 
     /// Build an L-bracket Regular3D `SampledField` as the union (minimum) of
@@ -2695,33 +2585,11 @@ mod tests {
     fn analytic_l_bracket(web_mm: f64, h: f64, n: usize) -> SampledField {
         assert!(n >= 2, "L-bracket grid needs ≥ 2 voxels per axis");
         let half_web = web_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    let phi_z = z.abs() - half_web; // horizontal slab
-                    let phi_x = x.abs() - half_web; // vertical slab
-                    data.push(phi_z.min(phi_x)); // union = minimum SDF
-                }
-            }
-        }
-        SampledField {
-            name: format!("l-bracket-{web_mm}mm-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(format!("l-bracket-{web_mm}mm-h{h}-n{n}"), h, n, |[x, _, z]| {
+            let phi_z = z.abs() - half_web; // horizontal slab
+            let phi_x = x.abs() - half_web; // vertical slab
+            phi_z.min(phi_x) // union = minimum SDF
+        })
     }
 
     /// PRD §3b / δ=4424 step-1a:
@@ -2880,33 +2748,16 @@ mod tests {
         assert!(n >= 2, "rib-and-plate grid needs ≥ 2 voxels per axis");
         let half_rib = rib_mm / 2.0;
         let half_plate = plate_mm / 2.0;
-        let half_extent = (n as f64 - 1.0) / 2.0 * h;
-        let bounds_min = -half_extent;
-        let bounds_max = half_extent;
-
-        let axis_grid: Vec<f64> =
-            (0..n).map(|i| bounds_min + (i as f64) * h).collect();
-        let mut data = Vec::with_capacity(n * n * n);
-        for &x in &axis_grid {
-            for &_y in &axis_grid {
-                for &z in &axis_grid {
-                    let phi_x = x.abs() - half_rib; // rib: thin in x
-                    let phi_z = z.abs() - half_plate; // plate: thick in z
-                    data.push(phi_x.min(phi_z)); // union = minimum SDF
-                }
-            }
-        }
-        SampledField {
-            name: format!("rib-plate-r{rib_mm}-p{plate_mm}-h{h}-n{n}"),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![bounds_min, bounds_min, bounds_min],
-            bounds_max: vec![bounds_max, bounds_max, bounds_max],
-            spacing: vec![h, h, h],
-            axis_grids: vec![axis_grid.clone(), axis_grid.clone(), axis_grid],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        centred_cube_field(
+            format!("rib-plate-r{rib_mm}-p{plate_mm}-h{h}-n{n}"),
+            h,
+            n,
+            |[x, _, z]| {
+                let phi_x = x.abs() - half_rib; // rib: thin in x
+                let phi_z = z.abs() - half_plate; // plate: thick in z
+                phi_x.min(phi_z) // union = minimum SDF
+            },
+        )
     }
 
     /// PRD §3b / ε=4425 step-1b:

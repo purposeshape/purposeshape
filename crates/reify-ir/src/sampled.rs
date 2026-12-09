@@ -223,3 +223,95 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod regular_3d_layout_tests {
+    use super::flat_index_3d;
+    use crate::value::{InterpolationKind, SampledField, SampledGridKind};
+    use std::sync::atomic::AtomicBool;
+
+    /// Non-cubic, so a layout that swapped two axes lands on other indices.
+    const COUNTS: [usize; 3] = [2, 3, 4];
+
+    fn every_index(counts: [usize; 3]) -> impl Iterator<Item = [usize; 3]> {
+        (0..counts[0]).flat_map(move |i| {
+            (0..counts[1]).flat_map(move |j| (0..counts[2]).map(move |k| [i, j, k]))
+        })
+    }
+
+    fn counting_field() -> SampledField {
+        let axis_grids: Vec<Vec<f64>> = COUNTS
+            .iter()
+            .map(|&n| (0..n).map(|i| i as f64).collect())
+            .collect();
+        SampledField {
+            name: "counting".to_string(),
+            kind: SampledGridKind::Regular3D,
+            bounds_min: vec![0.0; 3],
+            bounds_max: axis_grids.iter().map(|grid| grid[grid.len() - 1]).collect(),
+            spacing: vec![1.0; 3],
+            axis_grids,
+            interpolation: InterpolationKind::Linear,
+            data: (0..24).map(f64::from).collect(),
+            oob_emitted: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn flat_index_walks_axis_0_outermost_and_the_last_axis_fastest() {
+        let flat: Vec<usize> = every_index(COUNTS)
+            .map(|idx| flat_index_3d(COUNTS, idx))
+            .collect();
+        assert_eq!(flat, (0..24).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_field_reads_its_data_through_the_shared_layout() {
+        let field = counting_field();
+        assert_eq!(field.at_3d([0, 0, 1]), 1.0);
+        assert_eq!(field.at_3d([0, 1, 0]), 4.0);
+        assert_eq!(field.at_3d([1, 0, 0]), 12.0);
+        assert_eq!(field.at_3d([1, 2, 3]), 23.0);
+        for idx in every_index(COUNTS) {
+            assert_eq!(field.flat_index_3d(idx), flat_index_3d(COUNTS, idx), "at {idx:?}");
+        }
+    }
+
+    #[test]
+    fn from_fn_3d_samples_phi_at_every_world_node() {
+        let origin = [-1.0, 0.5, 2.0];
+        let spacing = [0.5, 0.25, 1.0];
+        let phi = |[x, y, z]: [f64; 3]| x + 10.0 * y + 100.0 * z;
+        let field = SampledField::from_fn_3d("f", origin, spacing, COUNTS, phi);
+
+        assert_eq!(field.name, "f");
+        assert_eq!(field.kind, SampledGridKind::Regular3D);
+        assert_eq!(field.interpolation, InterpolationKind::Linear);
+        for a in 0..3 {
+            let expected: Vec<f64> = (0..COUNTS[a])
+                .map(|n| origin[a] + n as f64 * spacing[a])
+                .collect();
+            assert_eq!(field.axis_grids[a], expected, "axis {a}");
+        }
+        assert_eq!(field.bounds_min, origin.to_vec());
+        let last_nodes: Vec<f64> = field.axis_grids.iter().map(|grid| grid[grid.len() - 1]).collect();
+        assert_eq!(field.bounds_max, last_nodes);
+        assert_eq!(field.spacing, spacing.to_vec());
+        assert_eq!(field.data.len(), 24);
+        for idx @ [i, j, k] in every_index(COUNTS) {
+            let world = [
+                field.axis_grids[0][i],
+                field.axis_grids[1][j],
+                field.axis_grids[2][k],
+            ];
+            assert_eq!(field.at_3d(idx), phi(world), "at {idx:?}");
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "index [0, 3, 0] is out of range for counts [2, 3, 4]")]
+    fn an_out_of_range_index_names_itself_and_the_counts() {
+        flat_index_3d(COUNTS, [0, 3, 0]);
+    }
+}
