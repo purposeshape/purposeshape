@@ -202,7 +202,6 @@ pub(crate) fn half_space(
     nz: f64,
 ) -> Result<GeometryHandleId, GeometryError> {
     let shape = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
-        .map_err(FfiFault::from)
-        .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+        .map_err(FfiFault::from)?;
     Ok(store.insert(shape, ReprPolicy::Fixed(BRepKind::Solid))?.id)
 }

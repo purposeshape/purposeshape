@@ -64,8 +64,7 @@ pub(crate) enum ReprPolicy {
 /// on `ShapeType()` sees COMPOUND where `repr_of` says Solid.
 pub(crate) fn brep_kind_of_shape(shape: &ffi::ffi::OcctShape) -> Result<BRepKind, GeometryError> {
     let kind = ffi::ffi::body_shape_kind(shape)
-        .map_err(FfiFault::from)
-        .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+        .map_err(FfiFault::from)?;
     BRepKind::try_from(kind)
 }
 

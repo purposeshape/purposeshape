@@ -403,8 +403,10 @@ impl OcctKernel {
     ///
     /// Returns `Err(GeometryError::OperationFailed)` when:
     /// - `handles` is empty, or
-    /// - any handle is unknown, or
-    /// - the underlying OCCT fuse fails.
+    /// - any handle is unknown.
+    ///
+    /// A failing OCCT fuse surfaces as its typed fault (`ContractViolation` /
+    /// `KernelFailure`).
     pub fn fuse_all(
         &mut self,
         handles: &[GeometryHandleId],
@@ -501,10 +503,10 @@ impl OcctKernel {
     /// # Errors
     /// - `GeometryError::InvalidReference(handle)` if `handle` is unknown to
     ///   this kernel.
-    /// - `GeometryError::OperationFailed(msg)` if the quaternion stored in `t`
-    ///   is not a unit quaternion (|q|² outside [1−1e-6, 1+1e-6]) — the message
-    ///   contains "quaternion". Any other OCCT failure is also surfaced via
-    ///   `OperationFailed`.
+    /// - `GeometryError::KernelFailure` if the quaternion stored in `t` is not
+    ///   a unit quaternion (|q|² outside [1−1e-6, 1+1e-6]) — the detail
+    ///   contains "quaternion" — and `ContractViolation` / `KernelFailure` for
+    ///   any other OCCT failure.
     pub fn apply_transform_to_handle(
         &mut self,
         handle: GeometryHandleId,
@@ -837,8 +839,8 @@ impl OcctKernel {
     /// topology attributes onto the result handles.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2590, step-14). Cut and
     /// Common siblings land in task 8 per docs/prds/v0_2/persistent-naming-v2.md.
@@ -859,8 +861,8 @@ impl OcctKernel {
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2656, step-2).
     pub fn boolean_cut_with_history(
@@ -880,8 +882,8 @@ impl OcctKernel {
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2656, step-4).
     pub fn boolean_common_with_history(
@@ -972,7 +974,8 @@ impl OcctKernel {
     ///   rejected rather than silently shelling all faces).
     /// - `OperationFailed` if any handle in `faces` is not a member of
     ///   `target`'s canonical face enumeration (foreign-face guard).
-    /// - `OperationFailed` if the underlying OCCT operation fails.
+    /// - `ContractViolation` / `KernelFailure` if the underlying OCCT operation
+    ///   fails.
     pub fn shell_solid_faces(
         &mut self,
         target: GeometryHandleId,
@@ -1395,8 +1398,7 @@ impl OcctKernel {
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
         let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
-            .map_err(FfiFault::from)
-            .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+            .map_err(FfiFault::from)?;
         topological_weld::tessellated_body(raw)
     }
 

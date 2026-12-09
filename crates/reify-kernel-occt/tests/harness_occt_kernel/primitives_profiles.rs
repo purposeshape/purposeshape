@@ -688,7 +688,7 @@ fn ellipse_profile_nonpositive_axis_returns_error() {
 /// rejects (MakePolygon.IsDone() or MakeFace.IsDone() fails, or the GProp Mass()<=0
 /// guard fires).  Exercising this through OcctKernel::execute() confirms that the
 /// kernel-level PolygonProfile arm correctly propagates the C++ rejection as
-/// OperationFailed rather than panicking or returning Ok with an invalid handle.
+/// KernelFailure rather than panicking or returning Ok with an invalid handle.
 ///
 /// The FFI-level analogue is make_polygon_face_ffi_collinear_points_returns_err;
 /// this test adds coverage at the kernel-execute layer.
@@ -700,8 +700,8 @@ fn polygon_profile_collinear_points_returns_error() {
         points: vec![[0.0, 0.0], [0.01, 0.0], [0.02, 0.0]],
     });
     match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Ok(_) => panic!("expected OperationFailed for collinear polygon points, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { .. }) => {}
+        Ok(_) => panic!("expected KernelFailure for collinear polygon points, got Ok"),
+        Err(other) => panic!("expected KernelFailure, got {:?}", other),
     }
 }
