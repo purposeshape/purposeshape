@@ -401,11 +401,8 @@ mod tests {
         assert!(store.get(box_id).is_ok());
 
         match store.get(GeometryHandleId(42)) {
-            Err(GeometryError::OperationFailed(msg)) => assert!(
-                msg.to_lowercase().contains("null"),
-                "error should mention null, got: {msg}"
-            ),
-            Err(other) => panic!("expected OperationFailed, got {other:?}"),
+            Err(GeometryError::CorruptHandle(id)) => assert_eq!(id, GeometryHandleId(42)),
+            Err(other) => panic!("expected CorruptHandle(42), got {other:?}"),
             Ok(_) => panic!("expected error for null shape, got Ok"),
         }
 

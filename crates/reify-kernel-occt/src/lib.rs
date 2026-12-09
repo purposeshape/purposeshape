@@ -1790,37 +1790,30 @@ impl OcctKernel {
 #[cfg(all(test, has_occt))]
 mod tests {
     use super::*;
+    use reify_ir::KernelFault;
 
-    /// The `OperationFailed` cause `ShapeStore::get` reports for a corrupted handle.
-    fn store_get_cause(kernel: &OcctKernel, h: GeometryHandleId) -> String {
-        match kernel.store.get(h) {
-            Err(GeometryError::OperationFailed(msg)) => msg,
-            Err(other) => panic!("store.get({h:?}): expected OperationFailed, got {other:?}"),
-            Ok(_) => panic!("store.get({h:?}): expected OperationFailed, got Ok"),
-        }
-    }
-
-    /// One handle of each corrupted-but-present kind — IsNull topology and a
-    /// null `UniquePtr` — paired with the cause `ShapeStore::get` reports for it.
-    fn corrupted_handles(kernel: &mut OcctKernel) -> Vec<(GeometryHandleId, String)> {
+    /// One handle of each corrupted-but-present kind: IsNull topology and a
+    /// null `UniquePtr`.
+    fn corrupted_handles(kernel: &mut OcctKernel) -> [GeometryHandleId; 2] {
         let null_topology = kernel.store_null_topology_for_test();
         let null_pointer = GeometryHandleId(4000);
         kernel.store.insert_null_for_test(null_pointer.0, BRepKind::Solid);
         [null_topology, null_pointer]
-            .into_iter()
-            .map(|h| (h, store_get_cause(kernel, h)))
-            .collect()
     }
 
-    fn assert_query_cause<T: std::fmt::Debug>(r: Result<T, QueryError>, cause: &str, what: &str) {
+    fn assert_query_cause<T: std::fmt::Debug>(
+        r: Result<T, QueryError>,
+        h: GeometryHandleId,
+        what: &str,
+    ) {
         match r {
-            Err(QueryError::QueryFailed(m)) if m == cause => {}
-            other => panic!("{what}: expected QueryFailed({cause:?}), got {other:?}"),
+            Err(QueryError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
+            other => panic!("{what}: expected Kernel(CorruptHandle({h:?})), got {other:?}"),
         }
     }
 
-    /// Both corrupted-handle kinds report `ShapeStore::get`'s cause through the
-    /// query entry points, not `InvalidHandle`.
+    /// Both corrupted-handle kinds report `ShapeStore::get`'s `CorruptHandle`
+    /// through the query entry points, not `InvalidHandle`.
     #[test]
     fn queries_on_a_corrupted_handle_report_the_cause() {
         let mut kernel = OcctKernel::new();
@@ -1832,25 +1825,21 @@ mod tests {
             })
             .expect("Box creation must succeed")
             .id;
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             assert_query_cause(
                 kernel.query(&GeometryQuery::Volume(h)),
-                &cause,
+                h,
                 &format!("Volume({h:?})"),
             );
             assert_query_cause(
                 kernel.volume_measurement(h),
-                &cause,
+                h,
                 &format!("volume_measurement({h:?})"),
             );
-            assert_query_cause(
-                kernel.extract_edges(h),
-                &cause,
-                &format!("extract_edges({h:?})"),
-            );
+            assert_query_cause(kernel.extract_edges(h), h, &format!("extract_edges({h:?})"));
             assert_query_cause(
                 kernel.shapes_intersect(good_box, h),
-                &cause,
+                h,
                 &format!("shapes_intersect(box, {h:?})"),
             );
         }
@@ -1859,12 +1848,12 @@ mod tests {
     fn assert_export_cause<T: std::fmt::Debug>(
         r: Result<T, ExportError>,
         written: &[u8],
-        cause: &str,
+        h: GeometryHandleId,
         what: &str,
     ) {
         match r {
-            Err(ExportError::FormatError(m)) if m == cause => {}
-            other => panic!("{what}: expected FormatError({cause:?}), got {other:?}"),
+            Err(ExportError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
+            other => panic!("{what}: expected Kernel(CorruptHandle({h:?})), got {other:?}"),
         }
         assert!(
             written.is_empty(),
@@ -1874,30 +1863,31 @@ mod tests {
     }
 
     /// Export, tessellation and mesh-deviation of either corrupted-handle kind
-    /// report `ShapeStore::get`'s cause, through both export entry points and for
-    /// every format — not `InvalidHandle`, which means the id is unknown.
+    /// report `ShapeStore::get`'s `CorruptHandle`, through both export entry
+    /// points and for every format — not `InvalidHandle`, which means the id is
+    /// unknown.
     #[test]
     fn export_and_tessellate_of_a_corrupted_handle_report_the_cause_not_invalid_handle() {
         let mut kernel = OcctKernel::new();
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             for format in [ExportFormat::Step, ExportFormat::Stl, ExportFormat::ThreeMF] {
                 let mut buf = Vec::new();
                 let r = kernel.export(h, format, &mut buf);
-                assert_export_cause(r, &buf, &cause, &format!("export({h:?}, {format:?})"));
+                assert_export_cause(r, &buf, h, &format!("export({h:?}, {format:?})"));
 
                 let mut buf = Vec::new();
                 let r = kernel.export_with_options(h, format, &ExportOptions::default(), &mut buf);
                 assert_export_cause(
                     r,
                     &buf,
-                    &cause,
+                    h,
                     &format!("export_with_options({h:?}, {format:?})"),
                 );
             }
             match kernel.tessellate(h, 0.1) {
-                Err(TessError::TessellationFailed(m)) if m == cause => {}
+                Err(TessError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
                 other => panic!(
-                    "tessellate({h:?}): expected TessellationFailed({cause:?}), got {other:?}"
+                    "tessellate({h:?}): expected Kernel(CorruptHandle({h:?})), got {other:?}"
                 ),
             }
             let empty_mesh = Mesh {
@@ -1907,15 +1897,15 @@ mod tests {
             };
             assert_query_cause(
                 kernel.measure_mesh_deviation(h, &empty_mesh),
-                &cause,
+                h,
                 &format!("measure_mesh_deviation({h:?})"),
             );
         }
     }
 
     /// `execute_split` reports exactly what `ShapeStore::get` found: an unknown
-    /// target is `InvalidReference`, a corrupted one its `OperationFailed`
-    /// cause — never a corrupted handle mislabelled as unknown.
+    /// target is `InvalidReference`, a corrupted one `CorruptHandle` — never a
+    /// corrupted handle mislabelled as unknown.
     #[test]
     fn execute_split_reports_the_store_lookup_cause() {
         let split = |target| GeometryOp::Split {
@@ -1930,12 +1920,12 @@ mod tests {
             other => panic!("unknown target: expected InvalidReference(999), got {other:?}"),
         }
 
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             match kernel.execute_split(&split(h)) {
-                Err(GeometryError::OperationFailed(m)) if m == cause => {}
-                other => panic!(
-                    "execute_split({h:?}): expected OperationFailed({cause:?}), got {other:?}"
-                ),
+                Err(GeometryError::CorruptHandle(id)) if id == h => {}
+                other => {
+                    panic!("execute_split({h:?}): expected CorruptHandle({h:?}), got {other:?}")
+                }
             }
         }
     }

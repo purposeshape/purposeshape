@@ -7,7 +7,7 @@
 use crate::support::make_box_20_10_5;
 use reify_ir::{
     ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, QueryError, Value,
+    GeometryQuery, KernelFault, QueryError, Value,
 };
 use reify_kernel_occt::OcctKernel;
 
@@ -90,17 +90,21 @@ fn moment_of_inertia_box() {
 }
 
 /// Twin of `assert_query_cause` in `src/lib.rs`'s `mod tests`; the two live in different crates.
-fn assert_query_cause<T: std::fmt::Debug>(r: Result<T, QueryError>, cause: &str, what: &str) {
+fn assert_query_cause<T: std::fmt::Debug>(
+    r: Result<T, QueryError>,
+    h: GeometryHandleId,
+    what: &str,
+) {
     match r {
-        Err(QueryError::QueryFailed(m)) if m == cause => {}
-        other => panic!("{what}: expected QueryFailed({cause:?}), got {other:?}"),
+        Err(QueryError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
+        other => panic!("{what}: expected Kernel(CorruptHandle({h:?})), got {other:?}"),
     }
 }
 
 /// Structural boundary guard: a NON-null `OcctShape` wrapping null (IsNull)
 /// topology must be rejected at `get_shape`, and every query path that
 /// flows through `get_shape` must report that rejection's cause as
-/// `QueryFailed` — never a hardware SIGSEGV, and never `InvalidHandle`,
+/// `Kernel(CorruptHandle)` — never a hardware SIGSEGV, and never `InvalidHandle`,
 /// which is reserved for an id the kernel does not hold.
 ///
 /// The input is `store_null_topology_for_test()`, which stores
@@ -119,33 +123,24 @@ fn get_shape_rejects_null_topology_and_queries_return_err() {
     let good_box = make_box_20_10_5(&mut kernel);
 
     // Structural chokepoint: get_shape refuses null/empty topology loudly.
-    let cause = match kernel.execute(&GeometryOp::Translate {
+    match kernel.execute(&GeometryOp::Translate {
         target: h,
         dx: 1.0,
         dy: 0.0,
         dz: 0.0,
     }) {
-        Err(GeometryError::OperationFailed(cause)) => cause,
-        other => panic!("Translate({h:?}): expected OperationFailed, got {other:?}"),
-    };
-    let low = cause.to_lowercase();
-    assert!(
-        low.contains("null") || low.contains("empty"),
-        "error should mention null/empty topology, got: {cause}"
-    );
+        Err(GeometryError::CorruptHandle(id)) if id == h => {}
+        other => panic!("Translate({h:?}): expected CorruptHandle({h:?}), got {other:?}"),
+    }
 
     // Every query path routes through get_shape, so each reports its
     // cause (never SIGSEGV). Volume is the guaranteed crash vector.
-    assert_query_cause(kernel.query(&GeometryQuery::Volume(h)), &cause, "Volume");
-    assert_query_cause(kernel.volume_measurement(h), &cause, "volume_measurement");
-    assert_query_cause(
-        kernel.query(&GeometryQuery::Centroid(h)),
-        &cause,
-        "Centroid",
-    );
+    assert_query_cause(kernel.query(&GeometryQuery::Volume(h)), h, "Volume");
+    assert_query_cause(kernel.volume_measurement(h), h, "volume_measurement");
+    assert_query_cause(kernel.query(&GeometryQuery::Centroid(h)), h, "Centroid");
     assert_query_cause(
         kernel.query(&GeometryQuery::BoundingBox(h)),
-        &cause,
+        h,
         "BoundingBox",
     );
     assert_query_cause(
@@ -153,15 +148,11 @@ fn get_shape_rejects_null_topology_and_queries_return_err() {
             handle: h,
             density: 1000.0,
         }),
-        &cause,
+        h,
         "InertiaTensor",
     );
-    assert_query_cause(kernel.extract_faces(h), &cause, "extract_faces");
-    assert_query_cause(
-        kernel.shapes_intersect(h, good_box),
-        &cause,
-        "shapes_intersect",
-    );
+    assert_query_cause(kernel.extract_faces(h), h, "extract_faces");
+    assert_query_cause(kernel.shapes_intersect(h, good_box), h, "shapes_intersect");
 
     // Contrast: an id the kernel does not hold is the invalid-handle case.
     match kernel.query(&GeometryQuery::Volume(GeometryHandleId(999))) {
