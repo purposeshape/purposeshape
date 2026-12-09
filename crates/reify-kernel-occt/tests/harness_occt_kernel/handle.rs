@@ -7,7 +7,7 @@
 
 use reify_ir::{
     BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryOp,
-    GeometryQuery, QueryError, TessError, Value,
+    GeometryQuery, KernelFault, QueryError, TessError, Value,
 };
 use reify_kernel_occt::{ActorState, OcctKernelHandle};
 
@@ -1081,12 +1081,31 @@ fn unit_box() -> GeometryOp {
     }
 }
 
-/// `message` names both the panic payload and the refused op.
-fn assert_names(message: &str, payload: &str, op: &str) {
+/// The `(op, detail)` of a kernel-thread refusal, which is a `KernelFailure`.
+fn refusal_parts<'a>(fault: &'a KernelFault, what: &str) -> (&'a str, &'a str) {
+    match fault {
+        KernelFault::KernelFailure { op, detail } => (op, detail),
+        other => panic!("{what}: expected KernelFailure, got {other:?}"),
+    }
+}
+
+/// `fault` refuses the request `op`, its detail carrying the panic `payload`.
+fn assert_refusal(fault: &KernelFault, payload: &str, op: &str) {
+    let (refused_op, detail) = refusal_parts(fault, op);
+    assert_eq!(refused_op, op, "the refusal must name the request's op");
     assert!(
-        message.contains(payload) && message.contains(op),
-        "expected a refusal naming payload {payload:?} and op {op:?}, got {message:?}"
+        detail.contains(payload),
+        "{op}: expected a detail carrying payload {payload:?}, got {detail:?}"
     );
+}
+
+/// The kernel fault a refused `GeometryError`-returning request carries.
+fn geometry_refusal<T>(r: Result<T, GeometryError>, what: &str) -> KernelFault {
+    match r {
+        Err(e) => KernelFault::try_from(e)
+            .unwrap_or_else(|e| panic!("{what}: expected a kernel fault, got {e:?}")),
+        Ok(_) => panic!("{what}: expected a refusal, got Ok"),
+    }
 }
 
 #[test]
@@ -1097,12 +1116,11 @@ fn a_fresh_handle_is_running() {
 #[test]
 fn a_panicking_request_names_its_payload_and_op_and_records_panicked() {
     let handle = OcctKernelHandle::spawn();
-    match handle.panic_on_kernel_thread_for_test(Box::new("boom-9305")) {
-        Err(GeometryError::OperationFailed(m)) => {
-            assert_names(&m, "boom-9305", "panic_on_kernel_thread_for_test")
-        }
-        other => panic!("expected OperationFailed, got {other:?}"),
-    }
+    let fault = geometry_refusal(
+        handle.panic_on_kernel_thread_for_test(Box::new("boom-9305")),
+        "panic_on_kernel_thread_for_test",
+    );
+    assert_refusal(&fault, "boom-9305", "panic_on_kernel_thread_for_test");
     assert_eq!(
         handle.actor_state(),
         ActorState::Panicked {
@@ -1127,32 +1145,29 @@ fn after_a_panic_every_error_family_refuses_with_the_recorded_payload_and_its_ow
     let id = handle.execute(&box_op).unwrap().id;
     let _ = handle.panic_on_kernel_thread_for_test(Box::new("boom-9305"));
 
-    match handle.execute(&box_op) {
-        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute"),
-        other => panic!("execute: expected OperationFailed, got {other:?}"),
-    }
-    match handle.release(id) {
-        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "release"),
-        other => panic!("release: expected OperationFailed, got {other:?}"),
-    }
+    let fault = geometry_refusal(handle.execute(&box_op), "execute");
+    assert_refusal(&fault, "boom-9305", "execute");
+    let fault = geometry_refusal(handle.release(id), "release");
+    assert_refusal(&fault, "boom-9305", "release");
     match handle.query(&GeometryQuery::Volume(id)) {
-        Err(QueryError::QueryFailed(m)) => assert_names(&m, "boom-9305", "query"),
-        other => panic!("query: expected QueryFailed, got {other:?}"),
+        Err(QueryError::Kernel(fault)) => assert_refusal(&fault, "boom-9305", "query"),
+        other => panic!("query: expected Kernel(KernelFailure), got {other:?}"),
     }
     let mut buf = Vec::new();
     match handle.export(id, ExportFormat::Step, &mut buf) {
-        Err(ExportError::IoError(m)) => assert_names(&m, "boom-9305", "export"),
-        other => panic!("export: expected IoError, got {other:?}"),
+        Err(ExportError::Kernel(fault)) => assert_refusal(&fault, "boom-9305", "export"),
+        other => panic!("export: expected Kernel(KernelFailure), got {other:?}"),
     }
     match handle.tessellate(id, 0.1) {
-        Err(TessError::TessellationFailed(m)) => assert_names(&m, "boom-9305", "tessellate"),
-        other => panic!("tessellate: expected TessellationFailed, got {other:?}"),
+        Err(TessError::Kernel(fault)) => assert_refusal(&fault, "boom-9305", "tessellate"),
+        other => panic!("tessellate: expected Kernel(KernelFailure), got {other:?}"),
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    match runtime.block_on(handle.execute_async(&box_op)) {
-        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute_async"),
-        other => panic!("execute_async: expected OperationFailed, got {other:?}"),
-    }
+    let fault = geometry_refusal(
+        runtime.block_on(handle.execute_async(&box_op)),
+        "execute_async",
+    );
+    assert_refusal(&fault, "boom-9305", "execute_async");
     drop(runtime);
     handle.reset();
 }
@@ -1167,15 +1182,17 @@ fn a_request_after_shutdown_names_its_op_and_reports_shutdown() {
 
     // After the same close, shutting_down_after_a_panic_keeps_the_panic_as_the_cause
     // refuses `execute` with its payload; with no panic recorded, none rides here.
-    match handle.execute(&box_op) {
-        Err(GeometryError::OperationFailed(m)) => {
-            assert!(m.contains("execute") && !m.contains("boom-9305"), "{m:?}")
-        }
-        other => panic!("execute: expected OperationFailed, got {other:?}"),
-    }
+    let fault = geometry_refusal(handle.execute(&box_op), "execute");
+    let (op, detail) = refusal_parts(&fault, "execute");
+    assert_eq!(op, "execute");
+    assert!(!detail.contains("boom-9305"), "{detail:?}");
     match handle.query(&GeometryQuery::Volume(GeometryHandleId(1))) {
-        Err(QueryError::QueryFailed(m)) => assert!(m.contains("query"), "{m:?}"),
-        other => panic!("query: expected QueryFailed, got {other:?}"),
+        Err(QueryError::Kernel(fault)) => {
+            let (op, detail) = refusal_parts(&fault, "query");
+            assert_eq!(op, "query");
+            assert!(!detail.contains("boom-9305"), "{detail:?}");
+        }
+        other => panic!("query: expected Kernel(KernelFailure), got {other:?}"),
     }
 }
 
@@ -1190,10 +1207,8 @@ fn shutting_down_after_a_panic_keeps_the_panic_as_the_cause() {
             payload: "boom-9305".into()
         }
     );
-    match handle.execute(&unit_box()) {
-        Err(GeometryError::OperationFailed(m)) => assert_names(&m, "boom-9305", "execute"),
-        other => panic!("execute: expected OperationFailed, got {other:?}"),
-    }
+    let fault = geometry_refusal(handle.execute(&unit_box()), "execute");
+    assert_refusal(&fault, "boom-9305", "execute");
 }
 
 #[test]
