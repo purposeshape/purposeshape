@@ -9,8 +9,12 @@ build on this engine; its contract lives here so it outlives any one of them.
 
 import os
 import re
+import shlex
+import shutil
 import sys
+import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +31,27 @@ def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
     return rcr.Row(row_id=row_id, construct=re.compile(construct), view=view,
                    paths=paths, baseline=baseline, target=target,
                    lowered_by=lowered_by)
+
+
+@contextmanager
+def counted_runs(*commands):
+    """Put a shim for each command first on PATH that logs one line per run,
+    then execs the real binary resolved before PATH is patched. Yields a
+    function from a command name to its run count so far."""
+    with tempfile.TemporaryDirectory() as shim_dir:
+        logs = {}
+        for command in commands:
+            real = shutil.which(command)
+            log = Path(shim_dir) / f"{command}.log"
+            log.touch()
+            shim = Path(shim_dir) / command
+            shim.write_text(f"#!/bin/sh\necho run >> {shlex.quote(str(log))}\n"
+                            f'exec {shlex.quote(real)} "$@"\n')
+            shim.chmod(0o755)
+            logs[command] = log
+        path = f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            yield lambda command: len(logs[command].read_text().splitlines())
 
 
 class Views(TempRoot):
@@ -223,6 +248,59 @@ class LexFailure(TempRoot):
             with self.assertRaises(rcr.LexError) as caught:
                 rcr.evaluate((demo_row(r"\bneedle\(", "src/a.rs"),), self.root)
         self.assertIn("src/a.rs", str(caught.exception))
+
+    def test_unbalanced_file_in_a_batch_names_that_file(self):
+        self.write("src/a.rs", rust_fn("    needle();"))
+        self.write("src/b.rs", "fn open() {\n    needle(1);\n")
+        with self.assertRaises(rcr.LexError) as caught:
+            rcr.evaluate((demo_row(r"\bneedle\(", "src/*.rs"),), self.root)
+        self.assertIn("src/b.rs", str(caught.exception))
+        self.assertNotIn("src/a.rs", str(caught.exception))
+
+
+class LexerRuns(TempRoot):
+
+    def test_one_evaluation_lexes_every_file_in_one_production_pass_and_one_probe_pass(self):
+        self.write("src/a.rs", rust_fn("    needle();", '    let s = "alpha_x";'))
+        self.write("src/b.rs", rust_fn('    let t = "alpha_y";', '    let u = "beta_z";'))
+        self.write("src/c.rs", rust_fn('    let v = "beta_w";'))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="code"),
+                demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"),
+                demo_row('"beta_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="beta"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 2)
+        self.assertEqual({result.row.row_id: result.hits for result in results}, {
+            "code": ("src/a.rs:2",),
+            "alpha": ("src/a.rs:3", "src/b.rs:2"),
+            "beta": ("src/b.rs:3", "src/c.rs:2"),
+        })
+
+    def test_code_rows_alone_lex_in_one_pass(self):
+        for name in ("a", "b", "c"):
+            self.write(f"src/{name}.rs", rust_fn("    needle();", "    other();"))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="needle"),
+                demo_row(r"\bother\(", "src/*.rs", row_id="other"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 1)
+        self.assertEqual([result.count for result in results], [3, 3])
+
+    def test_files_no_row_needs_lexed_start_no_lexer(self):
+        for name in ("a", "b"):
+            self.write(f"src/{name}.rs", rust_fn("    other();"))
+        rows = (demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"),
+                demo_row('"beta_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="beta"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 0)
+        self.assertEqual([result.count for result in results], [0, 0])
+
+    def test_a_dangling_test_gate_does_not_hide_the_next_files_code(self):
+        self.write("src/a.rs", rust_fn("    other();") + "#[cfg(test)]\n")
+        self.write("src/b.rs", "mod helpers {\n    fn f() {\n        needle();\n    }\n}\n")
+        result = self.evaluate_one(demo_row(r"\bneedle\(", "src/*.rs"))
+        self.assertEqual(result.hits, ("src/b.rs:3",))
 
 
 class RowIdentity(TempRoot):
