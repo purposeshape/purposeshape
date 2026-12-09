@@ -36,9 +36,10 @@
 
 mod ignore_attribute;
 
+pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
 use crate::cite_grammar::{
-    PRD_RELATIVE_MAX_ID, canonical_cite_spans, extract_cites, has_canonical_cite,
-    has_malformed_cite, legacy_task_cite_occurrences,
+    canonical_cite_spans, extract_cites, has_canonical_cite, has_malformed_cite,
+    legacy_task_cite_occurrences,
 };
 use crate::ptodo_promise::is_owner_position;
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
