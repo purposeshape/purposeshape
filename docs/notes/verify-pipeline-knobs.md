@@ -245,7 +245,7 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. When #87
 - `data/verify-logs/<task>/attempt-*.remote-laptop.pass-summary-*.json`, which records `merge_verify_breadth` and `merge_verify_workspace` for the run; the matching `attempt-*.plan-*.json` records each slot's `scope_kind` (a dropped test leg reads `skipped`).
 - **Not** `data/verify-logs/verify-runs.jsonl`: it holds only runs executed on this host, so `runner=laptop` merges never appear in it.
 
-**Offline-deep rows are not whole-tree evidence.** An offline-role `test all` ledger row runs one release nextest step filtered to the heavy-partition binary list, so its PASS says nothing about other crates' lib tests.
+**Offline-deep rows are not whole-tree evidence.** An offline-role `test all` ledger row runs a debug and a release nextest step, each filtered to the heavy partition (task 10837), so its PASS says nothing about other crates' lib tests.
 
 **Activation.** The knob is **red tier** (restart-only): a reload accepts it into the file but it stays inert until the next orchestrator restart or redeploy after landing. Guard: `tests/infra/test_merge_verify_workspace_seam.sh` pins the knob and checks that the merge-role `test_command` still plans `cargo nextest run --workspace`.
 
