@@ -824,7 +824,7 @@ pub(crate) fn module_key(name: &str) -> String {
 ///
 /// Both put the possibly-stem-only spelling FIRST and the real path SECOND:
 ///
-///  * `debug_server::filter_diagnostics_for_file` —
+///  * `debug_protocol::filter_diagnostics_for_file` —
 ///    `f(&d.file_path, requested)`: the STAMPED key is the loose side, the
 ///    caller's path the strict one.
 ///  * `commands::update_source_target_matches_active` —
@@ -3413,7 +3413,7 @@ impl EngineSession {
     /// compile — and catastrophic for a write-back, which would replace a
     /// user's canonical `.ri` with source that does not compile (task #5097 δ,
     /// review finding; the interlock lives in
-    /// `debug_server::reify_save_file_on_engine_and_refresh_baseline`).
+    /// `debug_protocol::reify_save_file_on_engine_and_refresh_baseline`).
     ///
     /// Gated on `is_some()` regardless of [`CompileFailureKind`]: `ColdStart`
     /// reaches `files_early` by the same route, so a kind-specific guard would

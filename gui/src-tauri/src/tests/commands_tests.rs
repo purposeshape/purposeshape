@@ -568,10 +568,10 @@ fn export_via_mcp_context_refuses_a_module_declaring_an_unenforced_representatio
     );
 }
 
-/// Caller 3 of 3 — `debug_server::reify_export_on_engine_and_refresh_baseline`, the
+/// Caller 3 of 3 — `debug_protocol::reify_export_on_engine_and_refresh_baseline`, the
 /// engine-routing core of the `reify_export` AI write tool.
 ///
-/// Its own test (`debug_server::tests::write_tools::reify_export_writes_a_non_empty_file`)
+/// Its own test (`tests::debug_protocol_tests::write_tools::reify_export_writes_a_non_empty_file`)
 /// covers success only, so without this the third caller's delegation would be the one
 /// unpinned leg of the chokepoint claim.
 ///

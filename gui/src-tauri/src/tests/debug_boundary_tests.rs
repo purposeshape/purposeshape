@@ -415,7 +415,7 @@ async fn write_tool_payload_carries_a_flipped_constraint_status() {
 // debug tool can return a delta. The invariant is therefore only observable
 // where `compute_delta` and `last_state` both are, and it is already pinned
 // there, driving the real production seam:
-// `debug_server::tests::write_tools::write_helper_refreshes_the_delta_baseline`
+// `tests::debug_protocol_tests::write_tools::write_helper_refreshes_the_delta_baseline`
 // calls `write_on_engine_and_refresh_baseline` on a tempdir-backed engine and
 // asserts the baseline moved to S1 AND that a second diff against S1 emits no
 // events at all — which is exactly "no spurious over-reporting".

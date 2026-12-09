@@ -631,7 +631,7 @@ export function findEditableParams(source, cellNames) {
  *
  * The no-op half is asserted as source BYTE-IDENTITY either side of the save,
  * not by reading a flag: `reify_save_file`'s envelope is a bare
- * `{success: true}` (debug_server.rs `reify_save_file_envelope`) and carries no
+ * `{success: true}` (debug_protocol.rs `reify_save_file_envelope`) and carries no
  * "changed" field to read instead.
  *
  * @param {{source?: unknown, expected?: unknown, saveFile?: unknown,
@@ -1375,7 +1375,7 @@ function cellReading(values, cell) {
  *   `engine_state`    → `{meshes: [...], values: [{cell_id, si_value, freshness, …}],
  *                         constraints: [{node_id, status, parameter_ids, …}], …}`
  *   `store_state`     → `{editor: {activeFile, dirtyFiles, openFiles}, …}`
- *   `reify_open_file` → `{success, source}`  (debug_server.rs reify_open_file_envelope)
+ *   `reify_open_file` → `{success, source}`  (debug_protocol.rs reify_open_file_envelope)
  *   `demand_dispatch` → `{dispatch_by_realization, eval_set, full_scope}`
  *
  * An extraction failure means the invariant was NEVER TESTED — an outage, not a

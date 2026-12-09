@@ -1861,7 +1861,7 @@ pub fn reify_write_optional_str_param(params: &Value, field: &str) -> Result<Opt
 // rather than a run of `reify_write_str_param` calls inline in the handler.
 //
 // The handlers themselves need a `DebugServerState`/`AppHandle` and so cannot
-// be driven headlessly (see `debug_server/tests/write_tools.rs`), which left
+// be driven headlessly (see `tests/debug_protocol_tests/write_tools.rs`), which left
 // the param NAMES each one reads unchecked against the schema its own
 // `ToolDef` advertises: they were bare string literals in the handler body. A handler
 // that read `"path"` while its ToolDef advertised `"output_path"` would leave
@@ -1874,10 +1874,10 @@ pub fn reify_write_optional_str_param(params: &Value, field: &str) -> Result<Opt
 // which builds each tool's params object out of its own schema's property
 // names.
 //
-// `reify_open_file`'s extractor is `open_file_path_param`, which lives beside
-// `handle_reify_open_file` because accepting BOTH spellings is what makes it
-// one funnel with the debug-native `open_file`; the table-driven test covers
-// it there.
+// `reify_open_file`'s extractor is `open_file_path_param`, which lives in
+// `debug_server.rs` beside `handle_reify_open_file` because accepting BOTH
+// spellings is what makes it one funnel with the debug-native `open_file`; the
+// table-driven test covers it in `tests/debug_server_tests.rs`.
 
 /// `reify_set_parameter` → `(cell_id, value)`. Both REQUIRED.
 pub fn reify_set_parameter_params(params: &Value) -> Result<(String, String), String> {
@@ -1915,7 +1915,7 @@ pub fn reify_export_params(params: &Value) -> Result<(String, String), String> {
 //
 // Each write tool's success reply, built by a PURE function rather than inline
 // in its handler. The handlers themselves need a `DebugServerState`/`AppHandle`
-// and so cannot be driven headlessly (see `debug_server/tests/write_tools.rs`),
+// and so cannot be driven headlessly (see `tests/debug_protocol_tests/write_tools.rs`),
 // which left the response SHAPES — the half of the contract an AI client actually reads —
 // untested: dropping `new_value`, or letting `diagnostics_count` drift from
 // `diagnostics`, changed the wire shape with the whole suite green. Extracted

@@ -24,7 +24,7 @@
 //! margin.
 //!
 //! The claim is stated in prose — and NOT restated here — at point (a) on
-//! `write_on_engine_and_refresh_baseline` in `gui/src-tauri/src/debug_server.rs`
+//! `write_on_engine_and_refresh_baseline` in `gui/src-tauri/src/debug_protocol.rs`
 //! and in `docs/debug-mcp-contract.md`'s "Two seams, ONE stated exception".
 //! Note its shape: "one of the TWO shared seams", not "all five route through
 //! `write_on_engine_and_refresh_baseline`". Citations here are SYMBOL names,
@@ -32,9 +32,9 @@
 //! checks them: a gate that exists to resist drift cannot itself ship
 //! pointers that go stale on the next edit above them.
 //!
-//! This reads `debug_server.rs` as TEXT and links nothing, so unlike
-//! `debug_boundary_tests` it carries NO `#[cfg(feature = "gui")]` gate. The
-//! benefit that holds on EVERY scope is LINTING: `verify.sh` runs
+//! This reads `debug_server.rs` and `debug_protocol.rs` as TEXT and links
+//! nothing, so it carries NO `#[cfg(feature = "gui")]` gate although
+//! `debug_server` has one. The benefit that holds on EVERY scope is LINTING: `verify.sh` runs
 //! `cargo clippy --workspace --all-targets -- -D warnings` without
 //! `--features gui`, so gui-gated code is type-checked but never
 //! lint-checked — the open gap owned by task #5841 — while an ungated module
@@ -201,7 +201,7 @@ fn arm_handler(after_arrow: &str, following: &[&str]) -> Option<String> {
 /// `[A-Za-z0-9_]+` run immediately followed by `(`, in source order.
 ///
 /// This is what distinguishes INVOKING a fn from merely naming one, and
-/// `debug_server.rs`'s seam and hop checks both rest on the difference: a
+/// this module's seam and hop checks both rest on the difference: a
 /// seam named as a value, in dead code or in an unreachable branch runs no
 /// refresh, so it must not satisfy a check about where state reaches the
 /// baseline. A method call (`state.push_gui_state(`) yields its method name,
@@ -298,8 +298,8 @@ fn parse_fn_name(trimmed: &str) -> Option<&str> {
 /// `--scope staged` path.
 ///
 /// A fn's span runs from its signature line through the next line that is
-/// exactly `}` in column 0. That terminator is sound for `debug_server.rs`,
-/// which indents every nested block, so no inner brace can reach column 0; a
+/// exactly `}` in column 0. That terminator is sound for both scanned files,
+/// which indent every nested block, so no inner brace can reach column 0; a
 /// top-level fn's own closing brace is the first that does. A file violating
 /// that convention truncates the body early, which loses seam matches and
 /// therefore false-POSITIVES — red, never silently green.
@@ -423,9 +423,9 @@ fn reaches_a_seam(index: &FnIndex, name: &str) -> bool {
 /// of these is a second emission path running alongside the shared seam.
 ///
 /// One point of truth for the grammar, with each entry carrying its own
-/// reachability against today's `debug_server.rs`, so a reader learns which
-/// arms can actually fire from the tokens themselves. None of the three has
-/// any textual occurrence in that file today, so the set is a widening of
+/// reachability against today's `debug_server.rs` and `debug_protocol.rs`, so
+/// a reader learns which arms can actually fire from the tokens themselves.
+/// None of the three occurs in either file's code today, so the set is a widening of
 /// what the gate catches and not of what it reds on.
 const PRIVATE_EMIT_IDENTIFIERS: [&str; 3] = [
     // The library's sanctioned `pub fn` wrapper (`crate::event_bus`), whose
@@ -525,8 +525,8 @@ fn char_literal_end(raw: &[u8], at: usize) -> Option<usize> {
 /// It is a scanner, not a Rust lexer: it tracks `"` string literals — the only
 /// literal in this corpus that can contain a `//` (`"http://…"`) — with `\`
 /// escapes, across line boundaries, and steps over char literals so a `'"'`
-/// cannot open one. Raw strings (`r"…"`, `r#"…"#`), which `debug_server.rs`
-/// does not use, are still not special-cased.
+/// cannot open one. Raw strings (`r"…"`, `r#"…"#`), which neither scanned
+/// file uses, are still not special-cased.
 ///
 /// KNOWN SPOT COST: this is the third hand-rolled Rust source scanner among
 /// the arch gates, beside
