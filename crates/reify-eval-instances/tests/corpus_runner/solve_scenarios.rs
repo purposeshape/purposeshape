@@ -385,3 +385,119 @@ fn a_sub_s_solve_is_reused_at_a_second_place() {
         );
     }
 }
+
+/// Scenario S6: an owner's solve nests the solve of an instance below it.
+/// A made instance given the owner's unknown is decided again under each of
+/// the owner's trials, so its `depth` follows the `w` the owner takes. A
+/// constraint in a sub's braces that reads the owner's unknown is read by
+/// the sub's solve under the owner's trial, before that solve opens its
+/// view, so the two are decided together with no cycle.
+#[test]
+fn scenario_s6() {
+    const MADE: &str = "structure def Slot { param width : Length   param depth : Length = auto \
+                        constraint depth == width / 2 }\nstructure def Asm { let w : Length = \
+                        auto   constraint w == 8mm   let c = Slot(width: w)   let dd = c.depth \
+                        }\n";
+    let solving = candidates(&[
+        ("Asm.w", &[mm(6.0), mm(8.0)]),
+        ("Asm.c/made[0].depth", &[mm(3.0), mm(4.0)]),
+    ]);
+    assert_in_both_orders(
+        MADE,
+        "Asm",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Asm.w", HostAnswer::Value(mm(8.0))),
+            ("Asm.c/made[0].depth", HostAnswer::Value(mm(4.0))),
+            ("Asm.dd", HostAnswer::Value(mm(4.0))),
+        ],
+    );
+
+    const BRACES: &str = "structure def Motor { param shaft_d : Length = auto   constraint \
+                          shaft_d >= 4mm   constraint shaft_d <= 20mm }\nstructure def Rig { let \
+                          w : Length = auto   constraint w == 10mm   sub m : Motor { constraint \
+                          shaft_d == w + 5mm } }\n";
+    let solving = candidates(&[
+        ("Rig.w", &[mm(5.0), mm(10.0)]),
+        ("Rig.m.shaft_d", &[mm(10.0), mm(15.0)]),
+    ]);
+    assert_in_both_orders(
+        BRACES,
+        "Rig",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Rig.w", HostAnswer::Value(mm(10.0))),
+            ("Rig.m.shaft_d", HostAnswer::Value(mm(15.0))),
+            ("Rig.m/braces/constraint[0]", satisfied()),
+        ],
+    );
+}
+
+/// Scenario S9 (design 6.4, requirement 2): an owner's unknown given to a
+/// sub whose own constraints hold for one argument only is decided there.
+/// Under `len := 10mm` the sub's solve finds no `k`, so the owner rejects
+/// that trial and takes 48 mm, where the sub takes 2 mm.
+#[test]
+fn scenario_s9() {
+    const SOURCE: &str = "structure def Beam { param len : Length   param k : Length = auto   \
+                          constraint k == 2mm   constraint len + k == 50mm }\nstructure def Asm { \
+                          sub a : Beam { len = auto } }\n";
+    let solving = candidates(&[
+        ("Asm/auto[a.len]", &[mm(10.0), mm(48.0)]),
+        ("Asm.a.k", &[mm(2.0)]),
+    ]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Asm",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Asm.a.len", HostAnswer::Value(mm(48.0))),
+            ("Asm.a.k", HostAnswer::Value(mm(2.0))),
+            ("Asm.a/constraint[1]", satisfied()),
+        ],
+    );
+}
+
+/// Scenario S10 (PRD 5.6 item 6): a sub's solve reads only what its own
+/// problem lists. `m`'s constraints never read `note`, so writing the
+/// owner's unknown `w` for it leaves `m`'s solve outside `Asm`'s: deciding
+/// `m.d` runs exactly as many solves as with `note` a constant. The count
+/// is the core's own, never a clock.
+#[test]
+fn scenario_s10() {
+    let source = |note: &str| {
+        format!(
+            "structure def Motor {{ param d : Length = auto   param note : Length = 0mm   \
+             constraint d >= 4mm   constraint d <= 4mm }}\nstructure def Asm {{ let w : Length \
+             = auto   constraint w == self.m.d * 2   sub m : Motor {{ note = {note} }} }}\n"
+        )
+    };
+    let solving = candidates(&[("Asm.w", &[mm(8.0)]), ("Asm.m.d", &[mm(4.0)])]);
+
+    assert_in_both_orders(
+        &source("w"),
+        "Asm",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Asm.w", HostAnswer::Value(mm(8.0))),
+            ("Asm.m.d", HostAnswer::Value(mm(4.0))),
+        ],
+    );
+    let runs_for = |note: &str| {
+        let (mut host, loaded) = solving_host(&source(note), &["Asm"], &solving);
+        answer_and_solve_runs(&mut host, &loaded, "Asm.m.d")
+    };
+    let (written_w, runs_with_w) = runs_for("w");
+    let (written_constant, runs_with_constant) = runs_for("1mm");
+    assert_eq!(written_w, HostAnswer::Value(mm(4.0)));
+    assert_eq!(written_constant, HostAnswer::Value(mm(4.0)));
+    assert_eq!(
+        runs_with_w, runs_with_constant,
+        "`m`'s solve never reads `note`, so `Asm`'s is not run for it"
+    );
+}
