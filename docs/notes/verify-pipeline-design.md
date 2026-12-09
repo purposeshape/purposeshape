@@ -357,3 +357,98 @@ A profile whose sidecar does not pin HEAD's tree is **refused**, never skipped. 
 
 Symbol: `scripts/reify_verify/confirm.py::_confirm_profile`
 Guard: `tests/infra/test_verify_confirm_failed.sh`
+
+## Lint/build side & infra emitters
+
+### The harness-layout baseline gate is diff-scoped
+
+Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans keep zero command steps.
+
+Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
+Guard: `tests/infra/test_harness_baseline_registration_gate.sh`
+
+### Force a tree-sitter parser rebuild before any cargo step
+
+The static gate `scripts/tree-sitter-freshness.sh ensure` runs before the compile gate and every cargo step. cargo re-runs a build script only when a watched path's mtime moves, and warm-lane seeding rewinds source mtimes, so without it the gate could link a parser archive built from different `grammar.js` or `src/scanner.c` bytes than the tree it verifies: a false GREEN (task 5629, esc-5392-1). `ensure` repairs, bumping the watched inputs' mtimes so cargo must rebuild, rather than failing. Its position is load-bearing: a bump applied after the compile repairs nothing.
+
+Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
+Guard: `tests/infra/test_tree_sitter_pipeline.sh` (`test_verify_plan_brackets_the_cargo_wave_with_freshness`)
+
+### Assert parser freshness after the last cargo step
+
+`ensure` only **attempts** the repair, and by design never fails for a condition it believes it repaired. So the plan's last step is `scripts/tree-sitter-freshness.sh check`, which asserts that the archives cargo built match the sources on disk. Without it a failed mtime force would go green having linked an archive it never compiled, the same false GREEN one level up. It must follow the last cargo step that can compile the parser: clippy builds into a different fingerprint directory than the test build, and under `--profile both` each nextest pass compiles the parser again, so an earlier check would attest an archive no test binary linked. It is emitted whenever a Rust-family plan runs lint, typecheck or test, because every one of those compiles the parser. `check` asserts over every fingerprint directory this run's build touched; untouched ones, of which a checkout carries several, stay notes, or a whole-tree assertion would be permanently red.
+
+Symbol: `scripts/reify_verify/build.py::_freshness_check`, `scripts/reify_verify/build.py::FRESHNESS_CHECK`
+Guard: `tests/infra/test_tree_sitter_pipeline.sh` (`test_verify_plan_brackets_the_cargo_wave_with_freshness`)
+
+### The node lane typechecks on the test side too, and overlaps clippy
+
+The node lane (the gui, sidecar and tree-sitter npm projects) runs when the gui family runs and the action is test or lint. A pure typecheck action skips it: verify's `typecheck` action means `cargo check`, and the frontend has no equivalent. `npm run typecheck` runs on the test side as well as the lint side, because the task-lane inner loop runs `verify.sh test`, and a type-only break that renders fine at runtime would otherwise stay invisible until lint or merge, where every task inheriting it goes red (task 4448). The lane is built once per plan, so action=all typechecks once. It runs before the test region, so a broken typecheck fails in minutes, not after the long Rust build and test. When the plan also runs clippy, the lane starts in the background before clippy and is joined after the gui-feature compile check. npm uses no jobserver tokens, so the overlap costs nothing in compile contention. Otherwise its projects run in the foreground, one step each.
+
+Symbol: `scripts/reify_verify/build.py::NodeLane`, `scripts/reify_verify/build.py::_node_lane_start`, `scripts/reify_verify/build.py::_node_lane_join`
+Guard: `tests/infra/test_verify_executor_contract.py` (`TestNodeLane`), `tests/infra/test_verify_failfast_order.sh`
+
+### Retry specs reach vitest only as path characters
+
+On the test side the gui project runs vitest through `scripts/gui-vitest-run.sh` when the vitest lane is earned. On dark-factory's narrowed retry, `REIFY_GUI_RETRY_SPECS` names the gui-relative spec paths to re-run, and they are forwarded to the runner. The specs reach a `bash -c '…'` string raw, so they are word-split, globbed and evaluated there. The value is therefore accepted only if every character is in `[A-Za-z0-9._/ -]` and no token begins with `-`, which vitest would parse as an option. A rejected value runs the full suite with a warning, the same loud fallback as an empty value. The runner, its bounded worker-RPC retry and its markers are described in the knobs doc § "GUI worker-RPC starvation marker & bounded retry (task 7630)".
+
+Symbol: `scripts/reify_verify/build.py::VitestArm`
+Guard: `tests/infra/test_verify_gui_retry_specs.sh`, `tests/infra/test_verify_plan_structure.py` (`TestGuiVitestArm`, `TestGuiSpecAllowlistAgreement`)
+
+### The gui-feature compile check sits on the lint side
+
+`cargo check -p reify-gui --features gui --tests` compile-checks the `#[cfg(feature = "gui")]` code that no workspace check, clippy or nextest pass reaches. It sits on the lint side beside clippy: it is a compile check, and the lint side runs on every gate path. It runs when the Rust family runs, not when the gui family does, because only a Rust change can break gui-gated Rust; frontend-only and docs-only commits stay fast. `scripts/ensure-gui-sidecar-placeholder.sh` runs first, because the tauri build script panics when the sidecar binary is absent; the placeholder satisfies it without clobbering a real built sidecar.
+
+Symbol: `scripts/reify_verify/build.py::_gui_feature_check`
+Guard: `tests/infra/test_verify_gui_feature_check.sh`
+
+### The wholesale infra pool runs at the merge tier only
+
+The full `tests/infra/run_all.sh` pool runs for roles whose infra tier is wholesale (merge and background), and never on a task lane, whatever `--include-infra` says (task 5125). It used to be gated on `--include-infra`, which every task lane passes and the merge hook does not, so the full suite ran on every task lane and never at merge, starving the shared pool until outer walls fired. Each run gets either the wholesale pool or the selective subset, never both and never neither. The cost is accepted: ratchets that live in the pool (the PTODO fingerprint ratchet among them) give merge-time feedback rather than task-time feedback, which is latency, not a coverage gap, since the merge gate still blocks landing. The pool is suppressed when verify itself runs nested inside an infra suite (`REIFY_INFRA_SUITE_ACTIVE`), which breaks the recursion an infra test driving a real merge-role verify would otherwise start. That sentinel is set only at the recursion source, never broadcast onto the pool step, where it would leak into every member.
+
+Symbol: `scripts/reify_verify/build.py::_infra_pool`, `scripts/reify_verify/policy.py::InfraTier`
+Guard: `tests/infra/test_run_all_tiering.sh`, `tests/infra/test_verify_scope.sh` (VS-incl)
+
+### Release pre-builds run outside the run_all envelope
+
+Before the pool runs, the plan builds `reify-audit` and `reify-cli` in release, each under the pre-build wall, so the cold native build happens outside run_all's wall and the pool's in-wall freshness guard finds the binaries fresh (task 4624). The wall's derivation is in the header section. These steps sit outside the admission gates because of where they fall in the plan, not because of any per-role exemption. That is harmless for merge, which is exempt anyway, but not for background, which is otherwise non-exempt; what bounds background here is its idle priority, a scheduler mitigation rather than admission control. cargo's diagnostics go to stderr, and dark-factory archives only stdout, so each pre-build merges stderr into stdout (task 5139).
+
+Symbol: `scripts/reify_verify/build.py::_release_prebuild`, `scripts/reify_verify/build.py::RELEASE_PREBUILDS`
+Guard: `tests/infra/test_verify_failfast_order.sh`
+
+### Assert the reify-audit binary exists after its pre-build
+
+After the `reify-audit` pre-build, a step fails the run with `ERROR(#4624): reify-audit binary missing after pre-build step …` when the crate's manifest exists but `target/release/reify-audit` does not. Without it, a removed or reordered pre-build would leave the pool's PTODO gate silently skipping under its no-cold-build backstop. The message goes to stdout with the rest, so a fired assertion leaves archived evidence.
+
+Symbol: `scripts/reify_verify/build.py::AUDIT_BINARY_MISSING`
+Guard: `tests/infra/test_verify_executor_contract.py` (`TestReleaseArtifactAssertion`)
+
+### Stamp the reify-cli binary with the HEAD it was built from
+
+After the `reify-cli` pre-build, the plan writes HEAD to `target/.reify-bin-sha`, provided the binary exists (task 5133). The PRD-gate members inside the pool use whatever `target/*/reify` exists, and in the shared merge-verify lane that can be a leftover built by a sibling merge candidate. The stamp lets them prove the binary matches the current candidate, and refuse a verdict (a clean skip) when it does not. It must come before the pool step, and it never stamps a missing binary.
+
+Symbol: `scripts/reify_verify/build.py::CLI_BINARY_STAMP`
+Guard: `tests/infra/test_prd_gate_corpus.sh`
+
+### The run_all envelope carries a backstop and three tokens only
+
+The pool step runs `tests/infra/run_all.sh` under one envelope wall with three environment tokens. `REIFY_AUDIT_NO_COLD_BUILD=1` is the backstop: if the pre-build was bypassed, the freshness guard skips rather than cold-building inside the wall. `REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1` keeps host-exclusive members on their own lane. `REIFY_RUN_ALL_CONTENT_SKIP=1` arms run_all's content-addressed member skip, which run_all applies only for an inbound merge role. Each member is bounded inside the envelope by run_all.sh's own per-member timeout. Stderr is merged into stdout so dark-factory archives it; run_all's classifier markers stay intact, each being one write. The loader scrub stays a leading statement ahead of the `if`, never a fourth token beside these three: `tests/infra/test_run_all_ambient_isolation.sh` derives the injected-variable set from that window (knobs doc § "Loader path").
+
+Symbol: `scripts/reify_verify/build.py::RUN_ALL_POOL_ENV`, `scripts/reify_verify/build.py::RUN_ALL_POOL_WALL`
+Guard: `tests/infra/test_run_all_tiering.sh`, `tests/infra/test_run_all_ambient_isolation.sh`
+
+### Selective infra leaves run before the long pole
+
+On a task-tier test run, each selected infra glob becomes one loop step that runs every matching member. The steps come before the test region, so a broken infra guard fails before the long Rust build and test. The glob is kept literal in the plan and expands at execution time, at the repo root, so a member added since planning is still run. Each member runs under the git-environment scrub and its own wall. The steps are suppressed when the infra suite is already active (the same re-entrancy guard as the pool), and under the merge and background roles, which run the wholesale pool, so each test runs once. Per-member walls: knobs doc § "Selective-infra leaf walls (task 10313)".
+
+Symbol: `scripts/reify_verify/build.py::_selective_infra`, `scripts/reify_verify/build.py::EMITTERS`, `scripts/reify_verify/render.py::_infra_leaf_loop`
+Guard: `tests/infra/test_verify_plan_structure.py` (`TestSelectiveInfraSteps`), `tests/infra/test_verify_plan_cases.py` (`TestSelectiveInfraLeafWalls`)
+
+## Ledgers
+
+### A completed background run records its verdict in the main checkout
+
+dark-factory's main-tip integrity sweep runs verify with `DF_VERIFY_ROLE=background` inside an ephemeral worktree that it removes afterwards, and returns silently on every path that finds no drift. A passing sweep therefore leaves no trace, and "passed" cannot be told from "never ran". Yet reify's merge gate defers work to that sweep (the release-delta skip relies on it as its backstop). So each run of a role with `sweep_ledger` set appends one JSON verdict line to a ledger in the **main checkout**, never in the running worktree, whose files die with it (task 7423, GAP 2). Every failure (no main checkout, an unwritable path) writes nothing and leaves the exit code untouched: an observation channel must never gate the gate it observes. A pass-path signal on the dark-factory side remains the better long-term fix (`docs/notes/main-tip-sweep-observation.md`). The ledger path is in the knobs registry.
+
+Symbol: `scripts/reify_verify/sweep.py::background_verdict`
+Guard: `tests/infra/test_verify_background_sweep_ledger.sh`
