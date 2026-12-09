@@ -26,14 +26,14 @@
 //! | Exit code | Meaning |
 //! |-----------|---------|
 //! | 0         | No High-severity findings |
-//! | 1–254     | Count of High-severity findings (capped at 254) |
+//! | 1–123     | Exact count of High-severity findings |
+//! | 124       | 124 or more High-severity findings (the count is the JSON array's) |
 //! | 125       | Infrastructure/setup error (arg parse, IO, serialization, empty task corpus for a corpus-only run set) |
 //! | 255       | `--require-tasks-db` and task statuses are unavailable to a status-reading detector |
 //!
-//! Exit code 125 is reserved for errors so it never collides with a
-//! finding-count result — callers (D-1 hook, T-5 skill) can branch on
-//! `exit == 125` to detect misconfigured invocations without misreading
-//! them as "125 phantom-done tasks".
+//! The High count saturates at 124, so a finding count never reaches 125:
+//! 125 is always an infrastructure error, and 126–254 are never produced.
+//! Callers (D-1 hook, T-5 skill) branch on the exit code alone.
 //!
 //! ### Why JSON on stderr?
 //!
@@ -143,12 +143,13 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Output:");
     let _ = writeln!(out, "  stderr: JSON array of Finding objects");
     let _ = writeln!(out, "  stdout: human-readable summary");
-    let _ = writeln!(out, "  exit 0:    no High-severity findings");
-    let _ = writeln!(out, "  exit 1-254: count of High-severity findings (capped at 254)");
-    let _ = writeln!(out, "  exit 125:  infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
-    let _ = writeln!(out, "             empty task corpus when every selected detector needs it)");
-    let _ = writeln!(out, "  exit 255:  --require-tasks-db and task statuses unavailable to a status-reading");
-    let _ = writeln!(out, "             detector");
+    let _ = writeln!(out, "  exit 0:     no High-severity findings");
+    let _ = writeln!(out, "  exit 1-123: count of High-severity findings");
+    let _ = writeln!(out, "  exit 124:   124 or more High-severity findings (the count is in the JSON array)");
+    let _ = writeln!(out, "  exit 125:   infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
+    let _ = writeln!(out, "              empty task corpus when every selected detector needs it)");
+    let _ = writeln!(out, "  exit 255:   --require-tasks-db and task statuses unavailable to a status-reading");
+    let _ = writeln!(out, "              detector");
     let _ = writeln!(out);
     let _ = writeln!(out, "Note: --tasks-file must be a JSON array of TaskMetadata objects");
     let _ = writeln!(out, "(all 9 fields required: task_id, status, files, done_provenance,");
@@ -323,31 +324,31 @@ fn status_reading_tokens() -> String {
 
 /// Infrastructure/setup error exit code.
 ///
-/// Reserved so it never collides with a High-severity finding count.
-/// D-1 hook and T-5 skill should branch on `exit == ERROR_EXIT` to detect
-/// misconfigured invocations separately from finding counts.
+/// The High count saturates at 124 ([`high_severity_exit_code`]), so no
+/// finding count reaches 125. Callers (D-1 hook, T-5 skill) read 125 as an
+/// infrastructure/setup error without parsing stderr.
 const ERROR_EXIT: u8 = 125;
 
 /// `--require-tasks-db`'s refusal when task statuses are unavailable to a
 /// status-reading detector.
 ///
-/// Dedicated: outside the 1–254 High-count band, and distinct from
+/// Dedicated: outside the 0–124 High-count channel, and distinct from
 /// [`ERROR_EXIT`], which PRD §6.7 forbids for absent statuses. Its consumer is
 /// dark-factory 5796's cadenced sweep, which must tell an unreachable task
 /// store from a clean run without parsing stderr.
 const STATUSES_UNAVAILABLE_EXIT: u8 = 255;
 
-/// Count High-severity findings and clamp to u8.
+/// The exit code for a completed run: 0 when clean, the exact High count for
+/// 1–123, and 124 for 124 or more, where the findings array holds the count.
 ///
-/// Capped at **254** (not 255) so that exit code 125 remains unambiguously
-/// reserved for infrastructure errors. A run with 255+ High findings returns
-/// 254, which is still a clear "many problems" signal to the caller.
+/// 124 is the largest code below [`ERROR_EXIT`], so every exit code means
+/// one outcome.
 fn high_severity_exit_code(findings: &[Finding]) -> u8 {
     let count = findings
         .iter()
         .filter(|f| f.severity() == Severity::High)
         .count();
-    count.min(254) as u8
+    count.min(124) as u8
 }
 
 // -----------------------------------------------------------------------
@@ -1229,8 +1230,8 @@ fn main() -> ExitCode {
     };
 
     // Returns before any findings array is serialized, so the refusal emits no
-    // parseable JSON on stderr: the /audit skill's exit-125 disambiguator and
-    // scripts/pprdstatus-escalate.py both read that as "nothing was checked".
+    // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
+    // "nothing was checked".
     if task_metadata.is_empty() && task_corpus_only_run_set(&args) {
         eprintln!(
             "reify-audit: the task corpus is empty and every selected detector \
@@ -1322,7 +1323,6 @@ fn main() -> ExitCode {
     // Emit human-readable summary on stdout.
     print_summary(&findings);
 
-    // Exit code = high-severity count, capped at 254 (125 reserved for errors).
     let code = high_severity_exit_code(&findings);
     ExitCode::from(code)
 }
