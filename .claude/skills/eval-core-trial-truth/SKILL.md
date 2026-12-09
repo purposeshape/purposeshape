@@ -1,0 +1,280 @@
+---
+name: eval-core-trial-truth
+description: "Check a change to how the new evaluation core (crates/reify-eval-core) opens a view, answers a read through it and tells the opener whether the answer depended on what was supposed, against its promise that a trial is the truth about the supposed design. Use when a change touches src/view.rs, substitution.rs, dependence.rs, serve/view_read.rs, serve/read.rs, serve/child.rs, record.rs, resolve.rs, the view parts of index.rs (open_view, supposed, Entry::supposed, opener_runs_in), of task.rs (start, answer_read, dependence, view, opened) or of lookup.rs (new, advance, found), or read_through_view, open_view, close, work_out, defer, pass_on, declare, dependence_so_far, break_rings, the ViewRead arm of advance or step_check of executor.rs, or tests/eval_core/trial_truth/; when that test fails; or when asked whether a solver can accept a candidate on a picture of the design that the real design does not match, or whether the dependence flag can be wrong. NOT for: a view inside a view (tests/eval_core/nested_views.rs, task #11251), a stored view-opener found on another core's store or under another kind version (use eval-core-store-validity), stale answers after an edit in general (use eval-core-snapshot-function), the old engine (crates/reify-eval), a real solver or the instance layer."
+---
+
+# A trial is the truth about the supposed design (the evaluation core)
+
+**The property.** For every snapshot, substitution and path: what a body reads through a view equals the answer in the design where the supposed places hold the supposed values; a read flagged "did not depend" read no supposed place on the way and gives the surrounding state's answer; and once a solve decides, the real design gives at every path what the trial of the decided values saw. (Contract 6; statement T3 of the model-checking catalogue.)
+
+**The harm when it breaks.** A solver accepts a candidate on a picture of the design that the real design does not match, and nothing reports it.
+
+A **view** is the core's what-if: a body calls `cx.suppose(substitution)` and reads through the handle. The node that opens it is its **opener**. A solver tries each candidate through a view; each try is a **trial**. Each read through a view returns `Viewed { outcome, depended }`; `depended` is the **dependence flag**.
+
+The check is a bounded exhaustive enumeration on the real crate through its public interface, judged by fresh cores that answer an edited snapshot. It is not a model and not a proof: a pass covers the designs, substitutions, reads, routes and bounds below and nothing else. It enumerates designs, substitutions and paths because those are what the property quantifies over. It can be exhaustive because, on the toy kernel run to rest, what a view read gives is decided on the calling thread from the snapshot, the substitution, what was read before and what the store holds. No verifier that runs on Rust is installed on this host, and a hand model of built code would only show that the model is right.
+
+It complements three checks that are already there. The random-sequence test (`sequences::g0`) makes the same comparisons on random designs with two fixed probe shapes (`sequences/edited_trials.rs`, `sequences/dependence.rs`). `tests/eval_core/nested_views.rs` pins the rule for a view inside a view by named tests. The store-validity walk (skill `eval-core-store-validity`) checks where a stored view-opener is found.
+
+**Shared files.** `executor.rs`, `index.rs`, `record.rs`, `lookup.rs`, `key.rs` and `task.rs` are also in the coverage records of the skills `eval-core-store-validity` and `eval-core-snapshot-function`. For a change to one of them, follow each skill whose record names what you changed.
+
+## Run it
+
+```
+cargo test -p reify-eval-core --test eval_core trial_truth::gate -- --nocapture
+```
+
+Twenty-eight tests: eighteen walks and ten wrong kinds. About 9,500 cases, 45,000 trials and 350,000 reads judged, 322,000 of them against an edited snapshot; 3,900 solves that decide and 1,200 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds, and 2.5 to 4 minutes of wall time, on 32 cores at a load average above 200 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
+
+To run one walk, give its test's name, for example `trial_truth::gate::a_solve_s_trials_over_a_guard_on_trial_are_the_truth_about_the_decided_design`.
+
+The wider walks are the same template families with nothing narrowed, in `crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs`. They are `#[ignore]`d, so the gate skips them, and nothing else runs them: they are not in the offline deep-test lane's filterset. Run one by hand for a change to the covered code that you want checked harder:
+
+```
+cargo test --release -p reify-eval-core --test eval_core trial_truth_wider::<test name> -- --ignored --nocapture
+```
+
+In release on 2026-12-09, each alone: the shape family 468 cases as a probe family and 900 as a solve family, about one CPU-second each; the failure family 3,672 and 14,256 cases, 7 and 20 CPU-seconds; the family of an opener met under the trial 468 cases, one CPU-second. The wider walks of the cells, guard, count, call and instance families were not run. The cells family's is the largest: 256 fillings where the gate plays 97, each on every route.
+
+## Which views have a meaning, and what a failure is
+
+Leo's rulings of 2026-12-08 (contract Part C, "One rule for every view"; `docs/evaluation-core-ruled-examples.md`, 1.2 and 1.4):
+
+- "A view supposes only places that read its opener" is a duty on kinds, which the core does not check. Meaning is defined only for a view that keeps it: one that supposes only places that take its opener's answer, as a solved part takes its solve's.
+- For a view that breaks it, the engine follows the same rule and gives the same answers as a fresh engine in any order: "The standing checks keep their footing."
+- The test probe (`tests/eval_core/probe.rs`) cannot keep it: its answer is a log, which no place can take.
+- That an opener reached again under its own view answers "cycle" is what the engine does, and is not settled as meaning.
+
+So every family is walked as one of two kinds, and every failure prints, on its second line, which of five things it is. `mismatch.rs::grade` is the one place that decides. The names below are the first words of what a failure prints.
+
+| A failure of | In a solve family | In a probe family |
+|---|---|---|
+| K1, K2, "the opener's answer lines up with the trials" | **a defect of the engine** | **a finding that the engine does not follow its own rule**, with no claim that the answer expected is ratified meaning |
+| K6 to K9 | **a defect of the engine** | not judged: a probe decides nothing |
+| "the trials leave no trace in the real design", "Always" | not judged: the solve's parts change the real design, and K8 judges it | **a defect of the engine** ("Always" in both kinds) |
+| K3, K4 | **a question for the project owner**, Leo | the same |
+| what cannot be supposed | a defect of the engine | a finding that the engine does not follow its own rule |
+| a ring at the opener | **a change in what the engine does**: it is reported, and is not by itself a defect | |
+| the bound of K1 | **a fault of the check's own bound**: the family, or the test bed it reads, changed | the same |
+
+Why K3 and K4 are questions. The contract states one direction of the flag only (section 6, fourth bullet: an answer that did not depend is an answer of the state the view was opened in), and that is K2. K3 and K4 pin the rule the core follows today: an answer depended exactly when its working-out read a supposed place, directly or through other places. No flag is ratified, and writing the definition of "depended" is task #11412. The other candidate meaning is "would have been different without the supposition".
+
+## What it does
+
+Code: `crates/reify-eval-core/tests/eval_core/trial_truth/`.
+
+A **template** (`template.rs`) is a small design with holes, under one root scope `r`. A **family** (`families/`, one file each) is a template with: what each hole ranges over; its **slots**, the places a view may suppose, each with the outcomes a trial may suppose there; its **reads** (every member of `r` but the opener, the paths below members it names, and one path where nothing is declared); and its **deciding lists**. A **filling** is one choice for every hole. A walk enumerates the fillings. For each, every non-empty set of one or two slots is put **on trial**, and the **domain** is every combination of their outcomes.
+
+**As a probe family** every slot is a plain cell over an input of its own, and the opener is the probe `p`, whose unknowns are the slots on trial and whose constraints are the reads.
+
+**As a solve family** the opener is a solve `s`, each slot on trial is a solved part of it, and its constraints are the reads. The solve is the **reading solve** (`openers.rs`), a kind of the check's own registered under the toy solve's id, with its parts under the solved kinds' ids. It reads every constraint of every candidate through that candidate's view, whatever each gives, and logs each read as the probe does. It decides as the toy solve does: on the first candidate whose deciding constraints all hold (absent, or an int of zero or more). Its parts take their part of its decision, so its views keep the requirement on kinds. The reference interpreter is given the same design with the opener declared a probe, which gives it a trial, with what each node reached, for every candidate and every read. The toy solve itself (`toy::Solve`) is walked too, with a deciding list as its only constraints.
+
+A **case** is a design (a filling, the slots on trial, a problem, an order of reads), an opener, a way of holding views, and a route. Each case runs on a core of its own, on an empty store, in the debug mode.
+
+| Varied | Over |
+|---|---|
+| the problem (`problem.rs`) | each substitution alone; the whole domain in order, reversed, and with each candidate twice in a row |
+| the order of reads (`reading.rs`) | in order; reversed; each read twice in a row. The first read of a place in a view waits; a read of a place an earlier read's work answered is replied to at once, by other lines of the core |
+| the views (`reading.rs`) | one at a time; or every candidate's view opened first and the reads made constraint by constraint across them |
+| the route (`route.rs`) | cold; the rest of the design asked first; asked after; asked in one request with the opener; the opener asked again across an edit of one int input, with the earlier request left live (the edited snapshot inherits) or ended (only the store is left), and then back |
+
+The judge (`judge.rs`, `solve_judge.rs`) reads every log the host is told. An **oracle core** is a fresh core on an empty store, with the constant kinds and the same kinds under the toy ids as the core under test, asked as a host asks (`oracle.rs`). The **edited snapshot** of a trial is the snapshot with each supposed place holding its supposed outcome as a constant (`sequences/edited_snapshot.rs`). At the reads compared, an oracle core answers it without opening a view.
+
+- **K1, the edited snapshot.** Each read of a trial that its edited snapshot speaks for (`sequences/single_view_reads.rs` decides which) gave what an oracle core answers at that path on the edited snapshot.
+- **The bound of K1.** Each family states, for each trial, whether its edited snapshot is built and which reads it leaves out. The walk fails on anything else: a read silently left out is a read not checked.
+- **K2, not depended, so the surrounding state's.** Every read of a node flagged "did not depend" gave what an oracle core answers at that path on the snapshot itself, whether or not K1 judged the read.
+- **K3, did not depend only if no supposed place was read on the way.** Where the reference's trace of the trial reached a supposed place while working out the read (`sequences/dependence.rs`), the flag says "depended".
+- **K4, the flag is not over-cautious.** Where the trace reached none, the flag says "did not depend".
+- **K6, the decision is the one the meaning gives.** A solve decides on the first candidate whose deciding constraints all hold on that candidate's edited snapshot, or that no candidate holds.
+- **K7, a decided solve's constraints hold in the real design.** Each deciding constraint, asked by the host with no view after the solve, holds.
+- **K8, the real design is the accepted trial's design.** After the solve decides, the host's answer at each read equals an oracle core's on the edited snapshot of the decided candidate.
+- **K9, the real design is what the accepted trial saw.** Each read of the log's row for the decided candidate gave what the host is told at that path with no view.
+- **The trials leave no trace in the real design.** In a probe family, wherever a route asks the rest of the design, the host's answers equal an oracle core's on the same snapshot.
+- **The opener's answer lines up with the trials.** The opener's answer is of its kind's shape, and its log has a row for each trial the reference ran and a read for each constraint.
+- **Always.** The debug mode never disagrees; every answer told is final; a panic of the core fails the walk and prints the case.
+
+There is no K5. K1 to K4 judge each read against something that does not depend on the route, so "the flag and the outcome are the same on every route" needs no check of its own: on each route one of them holds or fails.
+
+Each walk counts what it reached (`reached.rs`), and its gate test fails where a count it must reach is zero, so a walk that passes without reaching what it is for shows.
+
+## Families and walks
+
+Each template family is walked as a probe family and as a solve family, each one gate test (`gate.rs`). `a`, `b`, `n` are int slots and `f` a flag slot; `i` is a cell over an input that no view supposes. A slot written with a path (`g/x`, `list/[0]`, `m/<1>`) is a place below a member, and goes on trial as a probe family only.
+
+| Family | Template | Holes | Slots, and what a trial may suppose there | Deciding lists | What it is for |
+|---|---|---|---|---|---|
+| cells over the unknowns | `x = cell[Tx]`, `y = cell[Ty]` | Tx, Ty: each list of one or two of a, b, i and the other cell, the order counting | a, b: the plain cell's own int, another int, a negative int; as a probe family also a flag | x and y; x and b | dependence through values at one and two removes; a read that never depended; two nodes declared alike, the second found in the store within one trial; a ring between x and y under the view, entered before or after a slot is read; a supposed value of another type; a read that depended and gives the surrounding state's answer; three trials or more in one run |
+| a guard on trial | `g = guard(C, members)`, `y = cell[g/x, Ty]` | C: f, true, false; members: `x` over a constant, over a, over i, or `x` and `w` reading each other; Ty: nothing, a | f: true, false, and as a probe family an int; a: two ints; g/x: an int | y; a | a guard the trial opens and closes; a node that exists only under the trial and reads nothing supposed; a ring that exists only under the trial; a supposed place below a parent the trial makes absent, and below one absent in every trial |
+| a count on trial | `list = collection(N, elem)`, `z = picker(K, list)` | N: n, a constant, i; K: a, a constant; elem: a cell over a constant, a cell over a passed down | n: 0 to 3, the plain n holding 1; a: two ints; list/[0]: two ints | z; n | a count larger and smaller than the surrounding one; an element that exists only under the trial; a read whose way to a supposed place a value decides; a place on trial that no edited snapshot can hold |
+| a failure by value | `d = divided(cell[i], D)`, `e = cell[d]` | D: a, b, i | a, b: 0, a positive int, a negative int | e; d | an operation that has no value because of the trial, and what is blocked behind it |
+| a call declaring a child | `m = call([Tm], sites)`, `k = cell[m's first child]` | Tm: a, i, both in either order; sites: one declaring always; one declaring only while f, bound at the call's "when", holds; one child per term; three sites, the middle one's callee reading the slot through a passed binding | a: 0, 1, 2; f: true, false, and as a probe family an int; m/<1>: two ints | k; m | a child a body declares under the trial, declared before and after its run first depended; a child that exists only under the trial; a place on trial that no edited snapshot can hold |
+| an instance given an argument | `inst = scope({w = cell[passed k]})` with the binding k | k: a, i, a constant; inst: a member of `r`, or a member of a guard on f | a: two ints; f: true, false, and as a probe family an int | inst/w and g/inst/w | a passed binding read through its declarer, the declarer's declaration depending or not |
+| a shape under the trial | `sh = shape(Ts)`, `ms = measure(sh)` | Ts: a, i | a: two positive ints and a negative one | ms | a read through a view that waits on a section of the kernel |
+
+Four families are a few designs each, with no holes worth a template or no log to judge:
+
+| Family | Designs | What is judged |
+|---|---|---|
+| an opener met under the trial that took in nothing of it (`families/opener_met.rs`; a probe family) | `q`, a probe over a plain cell of its own whose trial reads a cell over p's slot; p reads q | p's read of q is flagged "did not depend" and gives the log q has in the snapshot: K2 (the last bullet of contract 6). K1 leaves the read of q out, and the family's bound says so. The reference follows the core's own rule for a view-opener met under a trial, so K3 and K4 witness nothing on that read |
+| what cannot be supposed (`fixed/unsupposable.rs`) | an unknown bound to an input; to a constant; two unknowns naming one place; as the probe and as the toy solve | the opener answers the failure "not supposable" at the unknown that names no place of its own (contract 6, second bullet), and every answer told equals the reference's, on four routes |
+| a ring at the opener (`fixed/ring.rs`; the toy solve) | a constraint reads `s` itself; a constraint reads a part the problem does not suppose | the solve answers "cycle" (contract 7.7), every part is blocked, nothing is decided, and every answer told equals the reference's, on four routes |
+| an unassigned unknown (`fixed/unassigned.rs`) | a cell over the slot; a guard on it; a collection counted by it; an opener of the check's own (`openers.rs::SupposingAny`) that supposes absent, a failure, and an int as a control | K1 on every read, against an edited snapshot made by hand with `constant::constant_absent` and `constant_failure`, and K2. No reference, so no K3 or K4. Contract 8: "A solver that assigns unknowns one at a time gives the unassigned ones an outcome that says so" |
+
+**What the gate plays** (`gate.rs`; the extents are data), per template family and kind of family:
+
+1. every filling, each single slot on trial, each substitution alone, every read in order, cold;
+2. every filling, every set of slots on trial: the whole domain in order with the reads in order, reversed and twice; the whole domain reversed, and with each candidate twice, with the reads in order; cold;
+3. the cells family, over its fillings whose two cells have one term each, and the family of an opener met under the trial: the whole domain in order, on every route but cold; across an edit, the input "i0" one up and one down with the earlier request live, and the own input of the first slot on trial, which that opener's trials do not read because the slot is supposed, one up, live and ended. The shape family also on the route "the rest asked first";
+4. the same two families, over the same fillings: views held together, the whole domain in order, cold;
+5. solve families: the toy solve itself on each deciding list, the whole domain in order, cold.
+
+In a solve family lines 1 and 2 are played with the family's first deciding list, and its other lists on the whole domain in order with the reads in order. A deciding list changes the decision and nothing a trial reads.
+
+**What the gate narrows, and the wider walks keep.**
+
+- In the cells family: thirteen of the sixteen term lists (a pair of a, b and i in one order only: neither can ring, so the order changes only which is read first); one of each two fillings that differ by swapping the slots a and b, 97 of 256, which drops the difference between a's and b's outcomes in the swapped half; a pair's substitutions alone; the routes and held views on the fillings with more than one term in a cell.
+- In the failure family: D = b, the swap of D = a.
+- Everywhere: the cross product of the problems with the orders of reads; every int input edited; the ended request on an edit of "i0"; the routes and held views on the guard, count, failure, call and instance families.
+
+A wider walk plays every filling, every set on trial, every problem read every way, views held together on every problem, and every route over every int input, one up and one down, live and ended. The three families under `fixed/` have no wider walk: the gate plays each whole.
+
+## Coverage record
+
+Last confirmed on 2026-12-09 against the crate source of main `0a8783542a` (its last source commit is `184550f03c`): every walk passed with its required counts above zero, and each variant under "Shown to fail" was applied there. The check and this skill land with the merge of `task/t3-trial-truth-check`, which changes no file under `crates/reify-eval-core/src/`.
+
+The check describes these, in `crates/reify-eval-core/src/`:
+
+| File | What |
+|---|---|
+| `view.rs`, `cx.rs`, `mailbox.rs`, `substitution.rs` | `Cx::suppose`, `View::read`, a view's ordinal, `Mailbox::open_view` and `drop_view`, `Ask::ViewRead`, `Viewed`, `Substitution::of` |
+| `serve/view_read.rs` | `opens` (a body under a view opens its view inside it or defers), `open` (what a substitution's refs name; what is not supposable), `serve`, `Opener::target` |
+| `serve/read.rs`, `serve/child.rs` | `settle` (a place already answered in the view is replied to at once, with its level); the level of a declared child |
+| `dependence.rs` | `Dependence`: `NONE`, `inside`, `is_own` |
+| `record.rs` | `Reading::settled`, `awaits`, `reply`; `Answers::depended`, `dependence`, `into_viewed` |
+| `resolve.rs` | `target`, `declared_below` (a path's declaration has the level of its parent's answer), `recorded`, `declaration_of` |
+| `index.rs` | `Indexes::open_view` (a view's index, its level, what it supposes), `Index::supposed`, `level`, `parent`, `opener`, `Entry::supposed`, `Indexes::opener_runs_in`, `file_declared_by_run` |
+| `executor.rs` | `read_through_view`, `open_view`, `close`, `ensure`, `resolve`, `work_out` (the depth limit, the opener's own path, the supposed outcome, the lookup, an absent declaration, in that order), `await_opener`, `defer`, `pass_on`, `declare`, `dependence_so_far`, `await_reading`, `resume_reader`, the `ViewRead` arm of `advance` and its closing of dropped views, `break_rings` as far as it gives a ring's nodes a level, `follow` and `step_check` as far as a lookup under a view defers or misses and a stored opener is found again |
+| `task.rs` | `Task::start`, `answer_read`, `dependence`, `view`, `opened`, `views`, `finish` |
+| `lookup.rs` | `Lookup::new`, `advance`, `found`, `dependence` (a result found in the store gets the level of the lookup that found it; the store holds no level) |
+| `key.rs`, `content.rs` | `Key::through_view`, `read_viewed`; `Content::of_supposed` (a supposed outcome's content is in the key of whatever reads it) |
+| `cycle.rs`, `finish.rs` | `cycle::entry`; `finish::filed` (the level of a finished answer) |
+
+The check also reads these of the test bed, and a change to one changes what the check judges: `tests/eval_core/sequences/edited_snapshot.rs` (the edited snapshot), `single_view_reads.rs` (which reads it speaks for), `dependence.rs` (the trace's rule for K3 and K4), `reference.rs` (each trial's structure), `edited_trials.rs` (`sight`), `tests/eval_core/probe.rs` (`logged_trials`, the walk of reads), `tests/eval_core/toy.rs` (`holds`, `part_as`, the toy kinds) and `tests/eval_core/constant.rs`.
+
+To see whether the covered code moved since the record was confirmed:
+
+```
+git diff --stat 0a8783542a -- crates/reify-eval-core/src/{view,cx,mailbox,substitution,dependence,record,resolve,index,executor,task,lookup,key,content,cycle,finish}.rs crates/reify-eval-core/src/serve
+git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t3-trial-truth-check into main' main)" -- crates/reify-eval-core/tests/eval_core/{probe,toy,constant}.rs crates/reify-eval-core/tests/eval_core/sequences/{edited_snapshot,single_view_reads,dependence,reference,edited_trials}.rs
+```
+
+The second command's probe prints nothing until the merge is on main, and `git diff` then fails on an empty revision. If either command prints a file, read the diff against this record before trusting a pass. Move the record forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the check passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
+
+## Shown to fail
+
+**In the tree.** Ten tests of `gate.rs` run a walk on a core with a wrong kind in a right kind's place, and assert the check and the grade it fails:
+
+| Wrong kind, in the core under test only | Fails |
+|---|---|
+| a cell that answers one more than its sum | K1 |
+| a probe that flags every read "did not depend" | K2 where the answer differs from the surrounding state's, K3 where it does not |
+| a probe that flags every read "depended" | K4 |
+| a reading solve that decides on its first candidate whatever its deciding constraints give | K6, and K7 where the real design violates one |
+| a solved part that answers one more than its part | K8, K9 |
+| views held together but each candidate read through the next candidate's view | K1 |
+| a probe that opens no view | what cannot be supposed |
+| a solve that tries nothing | a ring at the opener |
+| a probe that adds one to every int of a log it read | K2, in the family of an opener met under the trial |
+| an opener that supposes absent where its plan says a failure | K1, in the family of an unassigned unknown |
+
+No scratch variant below is caught by K4 or by K8 alone, so the wrong kinds are what shows those two able to fail.
+
+**As scratch changes to the crate.** Each of 27 variants was applied to `crates/reify-eval-core/src` on 2026-12-09, at main `0a8783542a` with the test code of this skill's own commit, built into a test binary of its own, the gate run, and the change dropped. The gate catches 22. "Fails" gives what a walk reports: in a solve family K1 and K2 are graded a defect, in a probe family a finding that the engine does not follow its own rule; K3 is a question wherever it appears, and appears beside K2 in every row that has K2.
+
+**How a view is opened, and what it holds**
+
+| Broken variant | Caught by |
+|---|---|
+| `Indexes::open_view` keeps only the first of two supposed places | twelve walks. K1 in the cells family as a probe family: the read of the cell over the forgotten place gives the surrounding state's answer. As a solve family the forgotten part reads its own solve under the view, so the solve answers "cycle" and tells no log: "the opener's answer lines up with the trials" |
+| `serve::view_read::open` accepts a substitution that names one place twice | "what cannot be supposed": the opener tells a log where it must answer "not supposable" |
+| `serve::view_read::open` turns a supposed failure into absent | K1 in the family of an unassigned unknown, and nowhere else: no other opener supposes a failure |
+| `View::read` asks for view 0 whatever the view's ordinal (from the third trial on, an earlier trial's view answers); and its form that never closes a view | sixteen walks each. K1 everywhere; in the solve families also K6: the solve decides on a candidate whose constraints held only in another candidate's view |
+| `serve::view_read::open` gives every supposed outcome one content, so a reader of a supposed place finds an earlier trial's result in the store | sixteen walks. K1; in the solve families K6 and K9: the solve accepts a candidate on a stale constraint that the real design violates |
+| `Executor::work_out` honours a supposed outcome at a path the view does not declare | the guard family with g/x on trial, and the call family with the call's child on trial, both as probe families: K1 and K2. With the guard closed by the trial, the cell over g/x gives the supposed 50 where the edited snapshot gives 0 |
+| `serve::view_read::serve` settles a read in the opener's own index where the place is answered there | sixteen walks: the core panics "at rest with no ring of waits left, live requests still want" |
+
+**The level of an answer, and the flag**
+
+| Broken variant | Caught by |
+|---|---|
+| `Indexes::open_view` gives a supposed place the level of the enclosing state | twenty walks, K2: a read of the place, or of anything over it, is flagged "did not depend" and gives what the snapshot does not |
+| `Task::answer_read` does not raise a body's level by what it read | twenty walks, K2 |
+| `Reading::reply` takes a read that waited at level 0 | twenty walks, K2 |
+| `Answers::into_viewed` tells the body "did not depend" whatever the level | twenty walks, K2 |
+| `Lookup::found` gives a result found in the store level 0 | twenty walks, K2: a second node declared like one the trial already worked out, and a repeated candidate |
+| `serve::read::settle` takes a place already answered in the view at level 0 | twenty walks, K2: the reads made in reverse and twice |
+| `Executor::read_through_view` stamps a read replied to at once with the opener's level | seventeen walks, K2 |
+| `resolve::declared_below` drops the level of a declaration | ten walks, K2: a node that exists only under the trial and reads nothing supposed, in the guard, count, call and instance families and under an unassigned unknown. The cells family passes |
+| `Task::start` starts a body below its declaration's level | the same ten walks, K2 |
+| `Executor::declare` gives a child a run declares level 0 | the call family, both kinds, K2: the read of a child declared from a term on trial |
+| `Executor::break_rings` gives a ring's nodes level 0 | the cells and guard families, both kinds, K2 and K3: a ring that exists only under the trial |
+
+**Another opener, and the opener's own answer found again**
+
+| Broken variant | Caught by |
+|---|---|
+| `serve::view_read::opens` never defers, so an opener that took in nothing of the trial opens its view inside it | the family of an opener met under the trial, K2, and no other walk: the read of that opener is flagged "did not depend" and gives a log the snapshot does not have |
+| `Executor::step_check` does not compare a record member's content | three walks (the cells family as both kinds, and the family of an opener met under the trial), K1, on the route across an edit of "i0" with the earlier request live: on the edited snapshot the opener tells the log it told before the edit, a read of `i` giving 1000 where the edit made it 1001 |
+| `Entry::outside` gives an inherited opener nothing its views read outside them | the same three walks, K1, by the same case: the inherited log is confirmed across the edit |
+
+**Not caught**, five:
+
+- **`Executor::step_check` does not check a record member's flag.** It needs the opener found in the store across two snapshots that differ only in whether a read reaches the place on trial, with the same content. No template has such a pair. The store-validity check has the family (`an_opaque_view_opener_telling_whether_its_read_depended`) and the row.
+- **`Executor::read_through_view` resolves a read against the view's index, not the opener's.** It changes no answer. It panics where an opener's first read through a view names a passed binding, and no family has an opener inside an instance.
+- **Three that need a view inside a view**: `Indexes::open_view` letting the outer outcome win at a place both views name; `Answers::depended` taking the flag from the deepest level read; `serve::view_read::opens` deferring always. See "Not covered".
+
+What the 22 caught do not show: the wider walks were not run against the variants, and a variant that changes only how often a body runs or the store is probed, with every answer and flag as before, passes this check.
+
+To apply a variant again: make the edit, run the command under "Run it", read the printed case against the row, and `git checkout -- crates/reify-eval-core/src`.
+
+## Reading a failure
+
+A failure prints, for the first case that failed each check: the check, in words; what a failure of it is (the table under "Which views have a meaning"); the family, the kind of family and the filling; the design, member by member; which slots are on trial and what each trial supposed; the opener and the order of its reads, and in a solve family what decides; the route as numbered host calls, and which call and snapshot the log was judged on; then the read, what it gave and its flag, and what the oracle gives, naming the oracle. Cases are walked in a fixed order, so the same fault prints the same case.
+
+To replay a case by hand, write the printed design with `sequences::under_r::r` as the tests of `template.rs` do, build a core as `openers.rs::Opener::core` does, and make the printed host calls.
+
+Real fault or fault in the check:
+
+- **Suspect the core** on K1 where the read gave the surrounding state's answer, or another trial's, and the edited snapshot's answer is what you expect from the design: the view did not hold what was supposed. On K2 where a read flagged "did not depend" gave something the surrounding state does not answer. On K6 to K9: a solve decided on what the real design does not show. On "the trials leave no trace in the real design": a trial left one. On "the opener's answer lines up with the trials" in a solve family: the solve answered a failure, most often "cycle", where its trials should have run.
+- **Suspect the check** when the oracle's answer looks wrong too: a family's template, a toy kind (`tests/eval_core/toy.rs`), the edited snapshot or the reference changed. On "the bound of K1": the family states which reads of a trial the edited snapshot leaves out, and that changed. Find which read and why before touching the bound. On "the walk left these counts at zero": a walk no longer reaches what it is for. Find out why before touching a required count.
+- **K3 or K4 alone** means the flag and the reference's trace disagree while every outcome is right. Work the read out by hand from the four clauses at the head of `sequences/dependence.rs`. If the trace is right, the core's rule for the flag changed, and that is a question for Leo, whichever way it moved.
+- **Many walks fail at once** where the change is to something every view read passes through. The first walk in the printed output is not special. Read a solve family's failure first: there a wrong outcome is a defect with no qualification.
+- **The oracle is not view-free everywhere.** An oracle core opens no view at the reads K1 compares. On the snapshot itself it opens views wherever a path is, or reaches, a view-opener: in a solve family a read that reaches a solved part runs the solve. A read flagged "did not depend" reaches none on a correct core, so K2's oracle is view-free exactly where K2 passes.
+
+**A finding stays a finding.** A failure under your own change is a fault in that change. If the code on main breaks a check, do not weaken a family, a check, a bound or a count, and do not fix the core in the same breath. Report the printed case and what kind of failure it is, search the task store for it (`search_tasks`, and `get_task` on ids you were given), and bring it to Leo. Only Leo changes `docs/evaluation-core-contract.md`.
+
+## When a change is intended
+
+- **How a view is opened, or how a read through it is answered**: the answers must still agree. Add a hole, a family or a route in which the new rule decides something, and show that removing the rule from the source makes the walk fail. Add the row to "Shown to fail".
+- **How the level of an answer is worked out, or how it becomes the flag**: if a flag changes, K3 or K4 fails. That is a change to what "depended" means, which the contract does not state and task #11412 owns. Bring it to Leo before touching `sequences/dependence.rs`. If no flag changes, show that the variant for the line you changed still fails.
+- **A new way for a body to read through a view** (a read of several refs at once; a read before the view that the view must hold fixed): add a walk of reads beside the two in `reading.rs`, or an opener in `openers.rs`. A way of reading that no opener of the check uses is not covered.
+- **A new toy kind, or a change to one**: give it a template if a view can change what it answers. The reference interpreter must know the kind first (`sequences/reference.rs`).
+- **The edited snapshot or `single_view_reads.rs`**: a family's bound on K1 may move. A read newly left out needs a reason you can state. A place newly holdable belongs on trial in a solve family.
+- **A change after which a view's answer differs from the edited snapshot's on purpose**: that is a change to what a view means (contract 6). Bring it to Leo before touching a family or an oracle.
+- **A row of "Shown to fail" whose function you changed**: apply the variant again and see it fail. Where the rule it breaks is gone, take the row out and say so in the commit message. The store-validity skill has rows for `step_check` too: bring both tables into line.
+- **Cost**: a family's cases are its fillings, times the sets on trial, times what the gate plays. Prefer narrowing a hole in the gate, and keeping it in the wider walk, over dropping a line. Never drop what a family is for. Keep the gate near its present time.
+- **A new family** supplies its template, the gate's list for each hole, what a swap of two slots is (or none), its smallest fillings, each slot's type and seat, its deciding lists and its bound on K1. It gets a gate test for each kind with the counts it must reach, and a wider walk.
+
+## Not covered
+
+- **Views inside views**, beyond what three tests at three levels of view show (`a_solve_deferred_from_inside_two_views_answers_in_the_enclosing_view_s_state`, `a_solve_follows_only_a_view_whose_own_substitution_it_took_in` and `a_view_opened_inside_two_views_supposes_both_outer_substitutions`, in `tests/eval_core/nested_views.rs`). One family here has a view-opener that another's trial reads, and it defers; none has one that follows a trial. The edited-snapshot comparison at three levels is task #11251. For a view inside a view the plain edited snapshot is not the meaning: an answer the opener took in before its view stays as taken in (contract 6; Part C, "One rule for every view"). A suspected wrong "did not depend" at an outer-supposed place that exists only under the inner trial is task #10924.
+- **The oracle for views that shares no rule with the core** is the edited snapshot of task #11059, walked here at one level of view. The skill `eval-core-snapshot-function` still says, under "Not covered", that this oracle "waits on task #10893". That sentence is stale, and task #11251 carries the note to correct it.
+- **The solver on a real solve kind**: the instance layer's test solver (tasks #10655, #10656) and the solve design (#10610). The reading solve and the toy solve try candidates from a list. That the value returned was tried whole (catalogue S2) holds of them by construction and says nothing of a real solver. That the real design is what the accepted trial saw (S3) is checked for deterministic toy kinds with no trimming (#10571, #10573). An inner solve under an outer trial (S9) is a view inside a view.
+- **A view that supposes absent or a failure**, beyond three fixed designs judged by K1 and K2. The reference interpreter and the toy solve cannot suppose them, so there is no flag reference and no solve there.
+- **A value that is not an int, seen as itself.** Every opener here reads a constraint as an int, so a flag or a members value is seen only by its type, and a supposed flag is judged through the structure it controls. A supposed value of another type at a node whose kind declares children is read by nothing.
+- **A body that reads a node before it opens its view**, and what it took in: the probe and the solves read only data first.
+- **Places the edited snapshot cannot hold**: an element of a collection, a child a call declared, a member of a scope whose members are not an input, two sibling instances supposed apart. Two probe families suppose the first two and are judged by K2 to K4; K1 has no oracle there. A solve family puts only members of `r` on trial.
+- **A view-opener's answer found again, in general.** The route across an edit asks the opener again after one input changed. Where a stored opener applies across kind versions and on another core's store is the store-validity check's, and what a new snapshot inherits is the snapshot-function check's.
+- **Limit settings and budgets under a view.**
+- **Schedules.** One order of ready bodies and of delivered sections: the kernel is ungated and every ask is run to rest.
+- **What "depended" means.** K3 and K4 pin the rule the core follows today against the reference's trace. Task #11412 owns the definition. The trace shares the test bed's reading of contract 6 on three points: a supposed place that does not exist under the trial seeds nothing; a read that reaches the opener counts as depending; a read of an input or a constant never depends.
+- Designs outside the templates, more than two slots on trial, results that are not deterministic (#10571), the instance layer.
