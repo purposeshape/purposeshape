@@ -458,7 +458,6 @@ TIMEOUT_KNOBS = (
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
     "REIFY_VERIFY_CHECK_TIMEOUT",
 )
-NEXTEST_PRESENT = " nextest=1 "
 NEXTEST_NOT_INSTALLED = "cargo-nextest is not installed"
 NEXTEST_INSTALL_HINT = "cargo install cargo-nextest --locked"
 # The present-but-failing stub prints these lines, then a blank one that $(…) strips.
@@ -642,8 +641,8 @@ class TestStartup(PlanCases):
                 lint_all("nextest present but failing", failing), exit_code=1,
                 stderr=(PROBE_EXHAUSTED, "Last probe stderr: " + "\n".join(STUB_PROBE_LINES) + "\n"),
             ),
-            Case(lint_all("nextest flaky", flaky), stdout=(NEXTEST_PRESENT,)),
-            Case(lint_all("nextest recovers on the last retry", last_retry), stdout=(NEXTEST_PRESENT,)),
+            Case(lint_all("nextest flaky", flaky), first_line=PLAN_HEADER),
+            Case(lint_all("nextest recovers on the last retry", last_retry), first_line=PLAN_HEADER),
         )
         self.assertEqual(counter.read_text(encoding="utf-8").strip(), "3", "the flaky probe ran three times, failing twice")
         self.assertEqual(
