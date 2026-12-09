@@ -38,6 +38,7 @@ THRESHOLD_ARGS = {
     "--window-days": "14",
     "--max-passing-median-min": "49",
     "--max-gates-per-landed": "2.26",
+    "--max-coverage-age-days": "7",
 }
 
 # The columns the tool reads: a subset of dark-factory's real `events` schema.
@@ -237,6 +238,84 @@ class TestSavings(PredicateCase):
         result = self.run_cli(self.project.args(omit=("--max-gates-per-landed",)))
         self.assertExit(result, 2)
         self.assertIn("--max-gates-per-landed", result.stderr)
+
+
+class TestCoverage(PredicateCase):
+
+    def test_stale_heavy_leg_fails_its_lane(self):
+        self.project.healthy(legs=("legacy_infra",))
+        self.project.offline_pass("legacy_numeric", age_days=8)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["verdict"], "regression")
+        self.assertIn("heavy_and_ignored", result.verdict["failed"])
+        self.assertNotIn("host_infra", result.verdict["failed"])
+
+    def test_killed_passes_are_not_execution(self):
+        self.project.healthy(legs=("legacy_infra",))
+        for _ in range(3):
+            self.project.offline_pass("legacy_numeric", ended_by="signal")
+        self.project.offline_pass("legacy_numeric", age_days=8)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("heavy_and_ignored", result.verdict["failed"])
+
+    def test_in_flight_pass_proves_nothing_yet(self):
+        self.project.healthy(legs=("legacy_infra",))
+        self.project.offline_record("legacy_numeric", {"detect": None})
+        self.project.offline_pass("legacy_numeric", age_days=8)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("heavy_and_ignored", result.verdict["failed"])
+
+    def test_lane_that_never_ran_is_a_regression_not_unreadable(self):
+        self.project.healthy(legs=("legacy_numeric",))
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("host_infra", result.verdict["failed"])
+        self.assertIsNone(result.verdict["coverage_age_h"]["host_infra"])
+        self.assertIn("never_ran", result.stderr)
+
+    def test_completed_red_pass_counts_as_executing(self):
+        self.project.healthy(legs=("legacy_numeric",))
+        self.project.offline_pass("legacy_infra", returncode=1)
+        self.assertExit(self.run_cli(), 0)
+
+    def test_unparseable_record_is_skipped_not_trusted(self):
+        self.project.healthy()
+        self.project.offline_record("legacy_numeric", "{ not json")
+        self.assertExit(self.run_cli(), 0)
+
+    def test_pass_without_record_is_skipped(self):
+        self.project.healthy()
+        self.project.pass_dir("legacy_infra")
+        self.assertExit(self.run_cli(), 0)
+
+    def test_unusable_detect_blocks_are_skipped(self):
+        self.project.healthy()
+        self.project.offline_record("legacy_numeric", {"detect": ["exit"]})
+        self.project.offline_record("legacy_numeric", {"detect": {"ended_by": "exit"}})
+        self.project.offline_record(
+            "legacy_infra", {"detect": {"ended_by": "exit", "ended_at": "yesterday"}})
+        self.assertExit(self.run_cli(), 0)
+
+    def test_healthy_verdict_reports_both_lanes_within_the_note_cap(self):
+        self.project.healthy()
+        result = self.run_cli()
+        self.assertExit(result, 0)
+        self.assertEqual(result.verdict["verdict"], "pass")
+        self.assertEqual(
+            set(result.verdict["coverage_age_h"]), {"heavy_and_ignored", "host_infra"})
+        self.assertLessEqual(len(result.last_line), NOTE_CAP_CHARS)
+
+    def test_every_check_failing_still_fits_the_note_cap(self):
+        self.project.healthy(passing=0, landings=0, legs=())
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(
+            set(result.verdict["failed"]),
+            {"passing_gate_median", "gates_per_landed", "heavy_and_ignored", "host_infra"})
+        self.assertLessEqual(len(result.last_line), NOTE_CAP_CHARS)
 
 
 if __name__ == "__main__":
