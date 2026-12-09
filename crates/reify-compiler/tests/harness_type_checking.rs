@@ -25,10 +25,6 @@
 //! (tests/infra/harness-layout-lib.sh) and deliberately not pinned here, where nothing
 //! would recompute it.
 //!
-//! `mul_div_static_runtime_parity` carries its own `#![cfg(feature = "test-support")]`
-//! inner attribute. It belongs to that member and must stay inside it: hoisting it here
-//! would silently gate all 20 members on the feature.
-//!
 //! Routing vs. the two sibling roots added by this same leaf — the line is subsystem,
 //! not filename. THIS root asks whether an EXPRESSION type-checks.
 //! `harness_structure_declarations` holds the user-declared structure shapes and their
