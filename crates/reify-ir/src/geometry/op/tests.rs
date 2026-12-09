@@ -618,7 +618,7 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
         (
             "Pipe",
             GeometryOp::Pipe {
-                path: GeometryHandleId(1),
+                path: GeometryHandleId(2),
                 radius: Value::Real(0.002),
             },
         ),
@@ -920,6 +920,22 @@ fn with_parents_rewritten(mut op: GeometryOp) -> GeometryOp {
         *h = GeometryHandleId(h.0 + 1000);
     }
     op
+}
+
+#[test]
+fn one_op_per_variant_drives_every_variant() {
+    use strum::IntoEnumIterator;
+    let driven: std::collections::HashSet<GeometryOpDiscriminants> = one_op_per_variant()
+        .iter()
+        .map(|(_, op)| GeometryOpDiscriminants::from(op))
+        .collect();
+    let all: std::collections::HashSet<GeometryOpDiscriminants> =
+        GeometryOpDiscriminants::iter().collect();
+    let missing: Vec<_> = all.difference(&driven).collect();
+    assert!(
+        missing.is_empty(),
+        "one_op_per_variant has no op for {missing:?}"
+    );
 }
 
 #[test]

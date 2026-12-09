@@ -792,12 +792,14 @@ impl GeometryOp {
     /// (edges, faces, the draft plane, the offset reference, open faces) are
     /// not parents. The projection is one exhaustive match, so a new variant
     /// does not compile until it is classified there.
+    // G-allow: consumers are the realize kind of the new evaluation engine, designed under #10611, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510
     pub fn parents(&self) -> GeometryOpParents<&GeometryHandleId, &[GeometryHandleId]> {
         project_parents!(self, as_slice)
     }
 
     /// [`parents`](Self::parents) with mutable handles, so each parent can be
     /// rewritten in place without reshaping the op.
+    // G-allow: consumer is parent substitution in the realize kind of the new evaluation engine, designed under #10611; the old engine's substitute_op_parents is held behind #10510
     pub fn parents_mut(
         &mut self,
     ) -> GeometryOpParents<&mut GeometryHandleId, &mut [GeometryHandleId]> {
@@ -805,6 +807,7 @@ impl GeometryOp {
     }
 
     /// The [`ParentRole`] implied by [`parents`](Self::parents).
+    // G-allow: consumer is the realize kind of the new evaluation engine, designed under #10611, which replaces the held descriptor_for(..).parent_role reads (#10510)
     pub fn parent_role(&self) -> ParentRole {
         self.parents().role()
     }
@@ -843,26 +846,23 @@ pub struct OpDescriptor {
     pub names: &'static [&'static str],
 }
 
-/// Descriptor table with one row per [`GeometryOp`] variant.
+/// Descriptor table with one row per [`GeometryOp`] variant: the per-variant
+/// classification facts of Axis 1 of the geometry-op dispatch registry
+/// (PRD §3/§9), readable by discriminant alone.
 ///
-/// Single source of truth for per-variant classification facts (Axis 1 of
-/// the geometry-op dispatch registry, PRD §3/§9).
-///
-/// Fact sources:
-/// - `operation`: `geometry_op_to_operation` in `reify-eval/src/engine_build.rs`
-/// - `parent_role`: [`GeometryOp::parents`] in this file, via
-///   [`GeometryOp::parent_role`]
-/// - `kind_token`: [`GeometryOp::kind_name`] in this file
-/// - `names`: compiler dispatch lists in `reify-compiler/src/geometry.rs`
+/// Where each column's fact lives:
+/// - `kind_token`: here; [`GeometryOp::kind_name`] reads it.
+/// - `names`: copied from the compiler dispatch lists in
+///   `reify-compiler/src/geometry.rs`.
+/// - `operation`: copied from `geometry_op_to_operation` in
+///   `reify-eval/src/engine_build.rs`, unverified (see the drift risk below).
+/// - `parent_role`: a test-pinned copy of [`GeometryOp::parent_role`], which
+///   derives it from [`GeometryOp::parents`] (see [`OpDescriptor::parent_role`]).
 ///
 /// Use [`descriptor_for`] for keyed lookup.  The completeness test
 /// `geometry_op_descriptors_table_is_complete` asserts exactly one row per
 /// [`GeometryOpDiscriminants`] discriminant — adding a new [`GeometryOp`]
 /// variant without a matching row hard-fails that test.
-///
-/// The `parent_role` column is a verified copy:
-/// `descriptor_parent_role_column_matches_derived_parent_role` asserts every
-/// row equals [`GeometryOp::parent_role`].
 ///
 /// # Drift risk: `operation` (unverified copy until L2)
 ///
