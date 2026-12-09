@@ -1193,7 +1193,12 @@ pub fn solve_elastic_static_trampoline(
     // refinement — see `CantileverAdaptiveProblem`'s module docs + the plan
     // design decisions) ────────────────────────────────────────────────────
     //
-    // Three-way branch on `(adaptive, model)`:
+    // Four-way branch on `(adaptive, point supports, model)`:
+    //   - `adaptive && PointSupport` → declined with a
+    //     FeaAdaptiveDeclinedPointTarget warning (task 7189): both lanes
+    //     re-derive their BCs by a root-face rule (a root-clamped synthetic
+    //     box, or a remesh), so their estimates would describe another model.
+    //     θ #8257 lifts this.
     //   - `adaptive && Isotropic`  → run the real refinement loop.
     //   - `adaptive && !Isotropic` → `compute_zz_indicator` is P1-isotropic-
     //     only, so the request cannot be honoured; warn and fall back to the
@@ -1264,7 +1269,18 @@ pub fn solve_elastic_static_trampoline(
     // FFI call and is not).
     let adaptive_request = options.map(|options| options.adaptive);
     let (aposteriori, refined_solve): (AposterioriParts, Option<CantileverFeaSolve>) =
-        if let Some(adaptive_params) = adaptive_request
+        if adaptive_request.is_some_and(|params| params.adaptive)
+            && !bcs.point_supports.is_empty()
+        {
+            route_diagnostics.push(
+                Diagnostic::warning(
+                    "adaptive refinement is not yet supported with PointSupport; returning the \
+                     single-shot solve",
+                )
+                .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
+            );
+            (AposterioriParts::single_shot(), None)
+        } else if let Some(adaptive_params) = adaptive_request
             && adaptive_params.adaptive
             && let MaterialModel::Isotropic(iso) = &model
         {
