@@ -36,6 +36,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 
 echo "=== verify.sh LD_LIBRARY_PATH scope guard (task 5730) ==="
 
@@ -459,15 +461,52 @@ for _tool in git grep sed cut dirname cat ls; do
     ln -s "$SHIM_DIR/wrapper" "$SHIM_DIR/bin/$_tool"
 done
 
-# Same ambient pin and invocation envelope as the Section A capture, so these
-# assertions are a function of verify.sh alone (esc-5730-2). DF_VERIFY_ROLE=task
-# is load-bearing: merge/background force --scope all (scripts/reify_verify/scope.py::resolve_scope),
-# skipping the very scope-decision git calls this probe exists to observe.
+# build_shim_branch_fixture <dir> — a verify sandbox committed as `main`, plus a
+# `task-branch` whose fixed diff adds one crate source and one prd-gate fixture.
+# --scope branch diffs the branch against main, so that diff, not the checkout
+# this suite runs in, decides which planner seams fork: the crate path seeds the
+# crate-seeded OCCT declared-set read, the fixture path reaches the
+# fixture-coupling `git grep`. Every command is chained, because the caller
+# invokes this in an `||` context where `set -e` is suspended.
+build_shim_branch_fixture() {
+    local dir="$1"
+    copy_verify_sandbox "$dir" || return 1
+    git -C "$dir" init -q || return 1
+    git -C "$dir" config user.email "test@test.com" || return 1
+    git -C "$dir" config user.name "Test" || return 1
+    git -C "$dir" add -A || return 1
+    git -C "$dir" commit -q -m "base" || return 1
+    git -C "$dir" branch -M main || return 1
+    git -C "$dir" checkout -q -b task-branch || return 1
+    mkdir -p "$dir/crates/reify-core/src" "$dir/tests/prd-gate/fixtures" || return 1
+    printf '// ld shim probe\n' > "$dir/crates/reify-core/src/lib.rs" || return 1
+    printf 'x\n' > "$dir/tests/prd-gate/fixtures/ld_shim_probe.ri" || return 1
+    git -C "$dir" add crates/reify-core/src/lib.rs tests/prd-gate/fixtures/ld_shim_probe.ri || return 1
+    git -C "$dir" commit -q -m "task changes" || return 1
+}
+
+# Built BEFORE the shim dir joins PATH (below), so no setup git call is recorded,
+# and under $SHIM_DIR so the file's one exit trap removes it. A build failure is
+# an assert, never an exit: the seam asserts then fail on the empty log and
+# Sections G onward still run.
+_SHIM_REPO="$SHIM_DIR/repo"
+_SHIM_FIXTURE_RC=0
+build_shim_branch_fixture "$_SHIM_REPO" || _SHIM_FIXTURE_RC=$?
+assert "Section F fixture: copy_verify_sandbox built a branch fixture (main + task-branch; rc $_SHIM_FIXTURE_RC)" \
+    test "$_SHIM_FIXTURE_RC" -eq 0
+
+# Same ambient pin and invocation envelope as the Section A capture. The pin and
+# the fixture's fixed diff together make these assertions a function of
+# verify.sh alone (esc-5730-2): the diff is chosen to reach the crate-seeded
+# OCCT set and the prd-gate fixture coupling on every branch.
+# DF_VERIFY_ROLE=task is load-bearing: merge/background force --scope all
+# (scripts/reify_verify/scope.py::resolve_scope), skipping the very
+# scope-decision git calls this probe exists to observe.
 _SHIM_PLAN="$SHIM_DIR/plan.out"
 _SHIM_RC=0
 PATH="$SHIM_DIR/bin:$PATH" env -u REIFY_INFRA_SUITE_ACTIVE LD_LIBRARY_PATH="$LD_AMBIENT_SENTINEL" \
     DF_VERIFY_ROLE=task REIFY_NEXTEST_PROBE_RETRY_SLEEP=0 \
-    bash "$REPO_ROOT/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
+    bash "$_SHIM_REPO/scripts/verify.sh" test --scope branch --print-plan >"$_SHIM_PLAN" 2>/dev/null || _SHIM_RC=$?
 
 # Fork-free tally (a redirect, not a pipe — esc-4574-42 house style), with a
 # bounded sample of offenders kept for the failure message and one flag per
