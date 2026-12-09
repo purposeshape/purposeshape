@@ -117,6 +117,18 @@ impl DimensionalSolver {
         let meter = ProgressMeter::new(progress);
         self.solve_with_meta(problem, dispatch, Some(&meter)).0
     }
+
+    /// [`ConstraintSolver::solve_ranked_with_dispatch`], reporting the solve's
+    /// Nelder-Mead progress to `progress` as it runs.
+    pub fn solve_ranked_with_progress(
+        &self,
+        problem: &ResolutionProblem,
+        dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+        progress: Arc<dyn SolveProgressSink>,
+    ) -> reify_ir::RankedSolveResult {
+        let meter = ProgressMeter::new(progress);
+        self.solve_ranked_impl(problem, dispatch, Some(&meter))
+    }
 }
 
 impl ConstraintSolver for DimensionalSolver {
