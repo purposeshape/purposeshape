@@ -23,7 +23,8 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
-from rust_construct_ratchet_fixtures import TempRoot, cfg_test_module, rust_fn  # noqa: E402
+from rust_construct_ratchet_fixtures import (  # noqa: E402
+    TempRoot, cfg_test_module, reverted_edit, rust_fn)
 
 
 def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
@@ -311,6 +312,34 @@ class LexerRuns(TempRoot):
         self.write("src/b.rs", "mod helpers {\n    fn f() {\n        needle();\n    }\n}\n")
         result = self.evaluate_one(demo_row(r"\bneedle\(", "src/*.rs"))
         self.assertEqual(result.hits, ("src/b.rs:3",))
+
+
+class RevertedEdit(TempRoot):
+
+    def test_an_append_is_visible_inside_the_block_and_undone_after_it(self):
+        before = self.write("src/a.rs", rust_fn("    a();")).read_bytes()
+        with reverted_edit(self.root, "src/a.rs", "extra();\n") as path:
+            self.assertEqual(path, self.root / "src/a.rs")
+            self.assertEqual(path.read_bytes(), before + b"extra();\n")
+        self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
+
+    def test_a_created_file_and_every_directory_it_needed_are_removed_after_the_block(self):
+        self.write("src/a.rs", rust_fn())
+        with reverted_edit(self.root, "src/new/deeper/b.rs", "fn b() {}\n") as path:
+            self.assertEqual(path.read_text(encoding="utf-8"), "fn b() {}\n")
+        self.assertFalse((self.root / "src/new").exists())
+        self.assertEqual(sorted(p.relative_to(self.root).as_posix()
+                                for p in self.root.rglob("*")), ["src", "src/a.rs"])
+
+    def test_both_restorations_happen_when_the_block_raises(self):
+        before = self.write("src/a.rs", rust_fn("    a();")).read_bytes()
+        for rel in ("src/a.rs", "src/new/deeper/b.rs"):
+            with self.subTest(rel):
+                with self.assertRaises(RuntimeError):
+                    with reverted_edit(self.root, rel, "extra();\n"):
+                        raise RuntimeError("the case failed")
+        self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
+        self.assertFalse((self.root / "src/new").exists())
 
 
 class RowIdentity(TempRoot):
