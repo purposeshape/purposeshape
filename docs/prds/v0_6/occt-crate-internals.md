@@ -60,7 +60,7 @@ crates/reify-kernel-occt/src/
                     `pub struct OcctKernel { store: ShapeStore, .. }` and its thin pub facade
   shape_store.rs    pub(crate) ShapeStore: shapes, reprs, next_id, sub-shape caches, parent map;
                     insert(shape, ReprPolicy), get(id), repr_of, sub_shapes(parent, kind),
-                    indices_of(parent, selection, kind), parent_of, clear  (ε)
+                    indices_of(parent, selection, kind), parent_of, clear, release  (ε; release: #10550)
   op_args.rs        extract_f64, extract_length_f64, validate_positive_finite, validate_uv_finite,
                     validate_pipe_start_tangent, validate_revolve_params, validate_extrude_distance,
                     AXIS_MAG_SQ_MIN, ANGLE_ABS_MIN  (γ1)
@@ -75,14 +75,14 @@ crates/reify-kernel-occt/src/
   fixtures.rs       cfg(feature = "test-fixtures") constructors over the ShapeStore API  (ι)
   handle.rs         transport only: Job = Box<dyn FnOnce(&mut OcctKernel) + Send>, call<R>, call_async<R>,
                     one-line inherent methods, GeometryKernel/WarmStartable impls  (θ)
-  stubs.rs          OCCT-free mirror, doc states its real contract  (θ)
   ffi.rs + cpp/     one shared records struct per op-history type  (δ)
+  ffi_fault.rs      FfiFault: the one decoder of wrap_occt_call's fault envelope  (λ1 #9304)
 tests/
   harness_occt*/    every test that needs only the public surface (α, β), plus
                     inline_pattern_ratchet.rs (γ1 creates; γ2, ε, θ, δ add rows)
 ```
 
-**[Amended 2026-10-20, retro-critic R11]** Module DAG (ι; INV-ARCH-1 holds the crate's empty SCC baseline row, so no edge may close a cycle): execute → {history, shape_store, op_args, sweep_pose, floor_constants, types, ffi}; history → {shape_store, history_decode, op_args, sweep_pose, ffi}; query → {shape_store, queries, op_args, types, ffi}; fixtures → {shape_store, ffi}. **[Amended 2026-12-05, #9655]** The `types` and `op_args` edges record ι #8684's code: execute names `Transform3` and query names `Curvature` and `Transform3` from `types`, and query's `surface_normal_at` and `curvature_at` call `op_args::validate_uv_finite`. Both targets are leaves (`types` imports nothing from the crate; `op_args` imports only `reify_ir` and `ffi`'s `Point3`, and `ffi` imports nothing from the crate), so neither edge can close a cycle; `python3 scripts/assert-module-scc.py check` stays green. The op→history dispatcher (`execute_with_history`, whose `_ => self.execute(op)` arm calls back into execute) stays in `lib.rs` or `execute.rs`, never `history.rs`, so history never imports execute.
+**[Amended 2026-10-20, retro-critic R11]** Module DAG (ι; INV-ARCH-1 holds the crate's empty SCC baseline row, so no edge may close a cycle): execute → {history, shape_store, op_args, sweep_pose, floor_constants, types, ffi, ffi_fault}; history → {shape_store, history_decode, op_args, sweep_pose, ffi, ffi_fault}; query → {shape_store, queries, op_args, types, ffi, ffi_fault}; fixtures → {shape_store, ffi, ffi_fault}. **[Amended 2026-12-05, #9655]** The `types` and `op_args` edges record ι #8684's code: execute names `Transform3` and query names `Curvature` and `Transform3` from `types`, and query's `surface_normal_at` and `curvature_at` call `op_args::validate_uv_finite`. Both targets are leaves (`types` imports nothing from the crate; `op_args` imports only `reify_ir` and `ffi`'s `Point3`, and `ffi` imports nothing from the crate), so neither edge can close a cycle; `python3 scripts/assert-module-scc.py check` stays green. **[Amended 2026-12-09, #8688]** All four modules also name `crate::ffi_fault::FfiFault`, an edge λ1 #9304 and λ2 #9306 added after the #9655 amendment. `ffi_fault` is a leaf: it imports only `crate::ffi::ffi::FfiFaultTag`, and `ffi` imports nothing from the crate, so the edge cannot close a cycle and `python3 scripts/assert-module-scc.py check` stays green. The tree's `stubs.rs` row was removed because β₁ #8935 deleted `stubs.rs` (ad8f472643, "delete the OCCT stub arm"): a build without OCCT now fails. The `shape_store.rs` row gains `release` (#10550, 5ce95d95ed). The op→history dispatcher (`execute_with_history`, whose `_ => self.execute(op)` arm calls back into execute) stays in `lib.rs` or `execute.rs`, never `history.rs`, so history never imports execute.
 
 Data flow after the stream: `OcctKernelHandle::execute_with_history(op)` runs `call(move |k| k.execute_with_history(&op))`. `OcctKernel::execute_with_history` picks the history-aware primitive per op. The primitive decodes its arguments once through `op_args.rs`, builds the shape plus records, and stores it once through `ShapeStore::insert(shape, policy)`. The plain `execute` path calls the **same** per-op builder and drops the records.
 
