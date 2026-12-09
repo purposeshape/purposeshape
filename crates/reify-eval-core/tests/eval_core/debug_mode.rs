@@ -10,12 +10,12 @@ use std::cell::Cell as Counted;
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Binding, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128, Input,
-    InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Space, Step,
-    StepKey, Wanted,
+    Answer, Binding, Budget, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128,
+    Input, InputKey, Kind, KindId, Limit, Outcome, Path, Produced, Ref, Request, Snapshot, Space,
+    Step, StepKey, Substitution, Wanted,
 };
 
-use crate::toy::{self, Contented};
+use crate::toy::{self, Contented, Part, Solution, Watch};
 
 /// Members of root scope "root" of every structural kind: cells, one
 /// reading another; a scope; a guard that is absent and one that is
@@ -431,6 +431,8 @@ thread_local! {
     static GROWING: Counted<i64> = const { Counted::new(0) };
     /// How many runs of `Wavering` have started on this thread.
     static WAVERING: Counted<i64> = const { Counted::new(0) };
+    /// How many runs of `WaveringTrials` have started on this thread.
+    static WAVERING_TRIALS: Counted<i64> = const { Counted::new(0) };
 }
 
 /// The next number of `runs`, counted from 1.
@@ -596,4 +598,222 @@ fn honest_reruns_report_nothing_and_move_no_counter_g1_reads() {
         debugged,
         "a re-run moves no counter but its own"
     );
+}
+
+/// The i64 a core told at `at` on a fresh request on `snapshot`, run until
+/// no section is, and every event told.
+fn told_running_sections(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (i64, Vec<Event>) {
+    let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    let value = toy::value_of(toy::the_answer(&events, &request, at));
+    core.end(request);
+    (value, events)
+}
+
+/// What a core from `builder`, on an ungated toy kernel, shows for
+/// root/m, a measure of root/s, a shape of side 2: the volume told, the
+/// false claims told, the sides the kernel saw, the sections counted, and
+/// the boxes live once drained.
+fn measured_shape(
+    builder: Builder,
+) -> (i64, Vec<(Path, KindId, ClaimFailure)>, Vec<i64>, u64, usize) {
+    let watch = Watch::default();
+    let mut core = toy::ungated(builder, &watch);
+    let mut inputs = vec![toy::named("side", 2_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("s", toy::shape("side")),
+            ("m", toy::measure(toy::sibling(&["s"]))),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let (volume, events) = told_running_sections(&mut core, &snapshot, &toy::member("m"));
+    core.drain();
+    let sections = core.counters().sections();
+    (
+        volume,
+        claims_failed(&events),
+        watch.sides_in_order(),
+        sections,
+        watch.live_boxes(),
+    )
+}
+
+#[test]
+fn a_rerun_of_shapes_and_measures_runs_their_sections_again_and_reports_nothing() {
+    let (volume, failed, sides, sections, live) =
+        measured_shape(rerunning_every_claim(toy::with_every_kind()));
+    assert_eq!(volume, 8);
+    assert_eq!(failed, [], "the shape and the measure claim truly");
+    assert_eq!(
+        sides,
+        [2, 2],
+        "the shape's re-run makes its box again; the measure's measures the first box"
+    );
+    let (_, _, plain_sides, plain_sections, plain_live) =
+        measured_shape(toy::with_every_kind().debug_mode());
+    assert_eq!(plain_sides, [2]);
+    assert_eq!(
+        sections, plain_sections,
+        "a re-run's section is not counted"
+    );
+    assert_eq!(
+        (live, plain_live),
+        (1, 1),
+        "the store holds the first box; the re-run's is released"
+    );
+}
+
+/// How many sections it has run: what each section on it returns.
+struct Ticker(i64);
+
+/// Reads the i64 at "x", then answers what a section on the `Ticker`
+/// returns, how many sections it has run. It claims determinism falsely.
+struct Ticking;
+
+impl Kind for Ticking {
+    type Out = i64;
+    const ID: KindId = KindId("test.ticking");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        if let Err(failure) = toy::read_int(cx, "x").await {
+            return Produced::Deterministic(Outcome::Failure(failure));
+        }
+        let ticks = cx
+            .exclusive(|ticker: &mut Ticker, _| {
+                ticker.0 += 1;
+                ticker.0
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(ticks))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+#[test]
+fn a_rerun_whose_section_returns_otherwise_is_reported() {
+    let mut core = rerunning_every_claim(toy::with_scope())
+        .kind::<Ticking>()
+        .expect("a kind of the test's own")
+        .build();
+    core.add_resource(|| Ticker(0));
+    let mut inputs = vec![toy::named("x", 0_i64)];
+    let ticking = Declaration::new(Ticking::ID).bind("x", toy::input("x"));
+    inputs.extend(toy::root_scope("root", toy::members([("t", ticking)])));
+    let snapshot = core.snapshot(inputs);
+    let t = toy::member("t");
+    let (ticks, events) = told_running_sections(&mut core, &snapshot, &t);
+    assert_eq!(ticks, 1, "the first run's answer");
+    assert_eq!(
+        claims_failed(&events),
+        [(t, Ticking::ID, ClaimFailure::OtherContent)],
+        "the re-run's section returns 2"
+    );
+    core.drain();
+}
+
+/// Root scope "root": u over the input "u0", k = u + "shift", and `opener`.
+fn over_u_and_k(opener: (&str, Declaration)) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("u0", 0_i64),
+        toy::named("shift", -3_i64),
+        toy::named("problem", toy::ints(1..=5, 1)),
+    ];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("u", toy::cell(&["u0"])),
+            (
+                "k",
+                toy::cell_over([toy::sibling(&["u"]), toy::input("shift")]),
+            ),
+            opener,
+        ]),
+    ));
+    inputs
+}
+
+#[test]
+fn a_rerun_of_a_toy_solve_replays_its_view_reads_and_reports_nothing() {
+    let mut core = rerunning_every_claim(toy::with_every_kind()).build();
+    let solve = toy::solve(
+        toy::input("problem"),
+        [toy::sibling(&["u"])],
+        [toy::sibling(&["k"])],
+    );
+    let snapshot = core.snapshot(over_u_and_k(("solve", solve)));
+    let at = toy::member("solve");
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&at]);
+    assert_eq!(
+        toy::value_of::<Solution>(toy::the_answer(&events, &request, &at)),
+        Solution(vec![Part::Int(3)]),
+        "the first candidate under which k = u - 3 is not negative"
+    );
+    assert_eq!(claims_failed(&events), [], "the solve claims truly");
+    assert_eq!(toy::disagreements(&events).len(), 0);
+    core.end(request);
+}
+
+/// Reads k through a view supposing u to be 1, then through one supposing
+/// u to be 2 on its odd runs on this thread and 3 on its even ones, and
+/// answers the sum of what it read. It claims determinism falsely: its
+/// second trial depends on how often it ran.
+struct WaveringTrials;
+
+impl Kind for WaveringTrials {
+    type Out = i64;
+    const ID: KindId = KindId("test.wavering_trials");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let run = next_run(&WAVERING_TRIALS);
+        let second = if run % 2 == 1 { 2 } else { 3 };
+        let mut sum = 0;
+        for supposed in [1, second] {
+            let view = cx.suppose(Substitution::of([(
+                Ref::binding("u"),
+                toy::supposed(supposed),
+            )]));
+            if let Outcome::Value(k) = view.read::<i64>(&Ref::binding("k")).await.outcome {
+                sum += *k;
+            }
+        }
+        Produced::Deterministic(Outcome::of(sum))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+#[test]
+fn a_rerun_of_a_view_opener_whose_trial_asks_otherwise_is_reported() {
+    WAVERING_TRIALS.with(|runs| runs.set(0));
+    let mut core = rerunning_every_claim(toy::with_scope())
+        .kind::<WaveringTrials>()
+        .expect("a kind of the test's own")
+        .build();
+    let opener = Declaration::new(WaveringTrials::ID)
+        .bind("u", toy::sibling(&["u"]))
+        .bind("k", toy::sibling(&["k"]));
+    let snapshot = core.snapshot(over_u_and_k(("w", opener)));
+    let w = toy::member("w");
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&w]);
+    assert_eq!(
+        toy::the_answer(&events, &request, &w).downcast::<i64>(),
+        Answer::Final(Outcome::of(-3_i64)),
+        "the first run's trials: k is -2 under u = 1 and -1 under u = 2"
+    );
+    assert_eq!(
+        claims_failed(&events),
+        [(w, WaveringTrials::ID, ClaimFailure::OtherRequest { at: 1 })],
+        "the re-run's second trial supposes u = 3 where its first run's supposed u = 2"
+    );
+    core.end(request);
 }
