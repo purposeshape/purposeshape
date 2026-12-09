@@ -17,19 +17,6 @@ use fault_diagnosis::{
     first_error_or_missing_descendant, is_faulty, last_let_anchor_before, node_ids,
 };
 
-/// Check a child node for errors before lowering it. If the node has errors, refuse it
-/// through [`Lowering::refuse_if_faulty`] and return None. Otherwise, evaluate the lowering
-/// expression.
-macro_rules! check_and_lower {
-    ($self:ident, $child:ident, $label:expr, $lower:expr) => {
-        if $self.refuse_if_faulty($child, $label) {
-            None
-        } else {
-            $lower
-        }
-    };
-}
-
 /// Parse source text into a `ParsedModule` using tree-sitter.
 ///
 /// Equivalent to [`parse_with_prelude_enums(source, module_path, &[])`](parse_with_prelude_enums).
@@ -251,20 +238,34 @@ impl<'a> Lowering<'a> {
         self.push_fault_error(node, format!("{what}: {}", self.snippet(node)));
     }
 
-    /// Report `node` as `invalid <label>: <excerpt>` if it carries a CST fault, and return
-    /// whether it did: a faulty node's lowered AST would no longer match its source, so it
-    /// must not be lowered. This is the refusal `check_and_lower!` applies before every
-    /// lowering it guards.
+    /// Lower the LEAF `node` through `lower`, refusing it when it carries a CST fault: the one
+    /// refusal policy (docs/prds/v0_6/syntax-lowering-contract.md §6.2, D3, D4; INV-SF-7
+    /// `parse-is-value-faithful`, docs/legibility/design-invariants.md, tasks #5392, #6156).
     ///
-    /// The excerpt is bounded, never the raw node text, and the report is located at the
-    /// node's first fault (see [`Self::push_fault_error_with_excerpt`] — INV-SF-7, tasks
-    /// #5392 and #6156).
-    fn refuse_if_faulty(&self, node: tree_sitter::Node, label: &str) -> bool {
-        let faulty = is_faulty(node);
-        if faulty {
+    /// `lower` always runs FIRST, so a specific, well-located message it emits (e.g. "syntax
+    /// error in type argument list", or the fn-body separator diagnostics) survives verbatim.
+    /// A faulty node then yields `None`, so no AST that disagrees with its source is kept. The
+    /// refusal speaks for itself, as `invalid <label>: <bounded excerpt>` at the node's first
+    /// fault ([`Self::push_fault_error_with_excerpt`]), only when `lower` stayed silent: a
+    /// blanket pre-emptive guard would REPLACE the precise message with a vague one.
+    ///
+    /// Leaves only. A container (structure, occurrence, trait, purpose, constraint
+    /// definition, guarded block) is lowered member by member and never refused whole.
+    fn lower_guarded<T>(
+        &mut self,
+        node: tree_sitter::Node,
+        label: &str,
+        lower: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let before = self.errors.borrow().len();
+        let lowered = lower(self);
+        if !is_faulty(node) {
+            return lowered;
+        }
+        if self.errors.borrow().len() == before {
             self.push_fault_error_with_excerpt(node, &format!("invalid {label}"));
         }
-        faulty
+        None
     }
 
     /// Diagnose an `ERROR` node, anchoring the report to the `let` binding whose missing `;`
@@ -421,39 +422,6 @@ impl<'a> Lowering<'a> {
                 self.span(fault),
             );
         }
-    }
-
-    /// Lower a `function_definition` / `function_signature` subtree, refusing it outright
-    /// when it carries a CST fault and guaranteeing that such a fault always produces at
-    /// least one diagnostic.
-    ///
-    /// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md),
-    /// task #5392. Two properties, both required:
-    ///
-    /// - **Refusal.** A faulty subtree yields `None`, so the caller never pushes a
-    ///   declaration whose AST disagrees with its source. This matches what every other
-    ///   member kind already gets from `check_and_lower!`; the fn arms were the sole
-    ///   exception, which is how a nested MISSING node evaporated a `let` binding in
-    ///   silence.
-    /// - **Loudness.** The inner lowering is still run FIRST, purely for its diagnostics,
-    ///   so specific, well-located messages it already emits (e.g. "syntax error in type
-    ///   argument list", or the fn-body separator diagnostics) are preserved verbatim.
-    ///   `push_fault_error` fires only as a backstop, when that pass stayed silent — a
-    ///   blanket pre-emptive guard would REPLACE the precise message with a vague one.
-    ///
-    /// A well-formed bodyless `function_signature` is not faulty and lowers unchanged to
-    /// `body: None`.
-    fn lower_function_checked(&self, node: tree_sitter::Node) -> Option<FnDef> {
-        if !is_faulty(node) {
-            return self.lower_function(node);
-        }
-        let before = self.errors.borrow().len();
-        // Run for diagnostics only; the result is deliberately discarded.
-        let _ = self.lower_function(node);
-        if self.errors.borrow().len() == before {
-            self.push_fault_error(node, "syntax error in function definition");
-        }
-        None
     }
 
     /// Extract the source text for a node.
@@ -619,7 +587,7 @@ impl<'a> Lowering<'a> {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let cfg_predicates = std::mem::take(&mut pending_cfg);
                     if let Some(mut decl) =
-                        check_and_lower!(self, child, "import", self.lower_import(child))
+                        self.lower_guarded(child, "import", |s| s.lower_import(child))
                     {
                         decl.annotations = annotations;
                         decl.cfg_predicates = cfg_predicates;
@@ -629,22 +597,25 @@ impl<'a> Lowering<'a> {
                 "enum_declaration" => {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_enum(child) {
+                    if let Some(mut decl) =
+                        self.lower_guarded(child, "enum declaration", |s| s.lower_enum(child))
+                    {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::Enum(decl));
                     }
                 }
                 // INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md),
-                // task #5392: routed through `lower_function_checked` so a faulty subtree is
-                // refused AND diagnosed, like every sibling arm's `check_and_lower!`. Without
-                // that guard a `function_definition` carrying a nested MISSING node (e.g.
-                // `fn f(x: Int) -> Int { let y = ; x }`) lowered cleanly with the malformed
-                // binding silently dropped — zero diagnostics for a module whose values no
-                // longer match its source.
+                // task #5392: guarded like every sibling leaf, so a faulty subtree is refused
+                // AND diagnosed. Without that guard a `function_definition` carrying a nested
+                // MISSING node (e.g. `fn f(x: Int) -> Int { let y = ; x }`) lowered cleanly
+                // with the malformed binding silently dropped — zero diagnostics for a module
+                // whose values no longer match its source.
                 "function_definition" => {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_function_checked(child) {
+                    if let Some(mut decl) = self
+                        .lower_guarded(child, "function definition", |s| s.lower_function(child))
+                    {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::Function(decl));
                     }
@@ -660,7 +631,9 @@ impl<'a> Lowering<'a> {
                 "field_definition" => {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
-                    if let Some(mut decl) = self.lower_field(child) {
+                    if let Some(mut decl) =
+                        self.lower_guarded(child, "field definition", |s| s.lower_field(child))
+                    {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::Field(decl));
                     }
@@ -685,7 +658,7 @@ impl<'a> Lowering<'a> {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
                     if let Some(mut decl) =
-                        check_and_lower!(self, child, "unit declaration", self.lower_unit(child))
+                        self.lower_guarded(child, "unit declaration", |s| s.lower_unit(child))
                     {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::Unit(decl));
@@ -695,7 +668,7 @@ impl<'a> Lowering<'a> {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
                     if let Some(mut decl) =
-                        check_and_lower!(self, child, "type alias", self.lower_type_alias(child))
+                        self.lower_guarded(child, "type alias", |s| s.lower_type_alias(child))
                     {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::TypeAlias(decl));
@@ -705,7 +678,7 @@ impl<'a> Lowering<'a> {
                     let annotations = std::mem::take(&mut pending_annotations);
                     let _ = std::mem::take(&mut pending_cfg);
                     if let Some(mut decl) =
-                        check_and_lower!(self, child, "joint definition", self.lower_joint(child))
+                        self.lower_guarded(child, "joint definition", |s| s.lower_joint(child))
                     {
                         decl.annotations = annotations;
                         self.declarations.push(Declaration::Joint(decl));
@@ -737,22 +710,23 @@ impl<'a> Lowering<'a> {
                             cfg.span,
                         );
                     }
-                    if let Some(decl) = check_and_lower!(
-                        self,
-                        child,
-                        "default declaration",
-                        self.lower_default_decl(child)
-                    ) {
+                    if let Some(decl) = self.lower_guarded(child, "default declaration", |s| {
+                        s.lower_default_decl(child)
+                    }) {
                         self.declarations.push(Declaration::Default(decl));
                     }
                 }
                 "annotation" => {
-                    if let Some(annotation) = self.lower_annotation(child) {
+                    if let Some(annotation) =
+                        self.lower_guarded(child, "annotation", |s| s.lower_annotation(child))
+                    {
                         pending_annotations.push(annotation);
                     }
                 }
                 "pragma" => {
-                    if let Some(pragma) = self.lower_pragma(child) {
+                    if let Some(pragma) =
+                        self.lower_guarded(child, "pragma", |s| s.lower_pragma(child))
+                    {
                         if pragma.name == "cfg" {
                             pending_cfg.push(pragma.clone());
                         }
@@ -761,21 +735,10 @@ impl<'a> Lowering<'a> {
                 }
                 "module_declaration" => {
                     // Top-of-file `module a.b.c` declaration.
-                    // Extract the dotted path by collecting `identifier` children
-                    // of the `path` (import_path) field — mirrors lower_import's
-                    // segment-collection loop.
                     let _ = std::mem::take(&mut pending_cfg);
-                    if !self.refuse_if_faulty(child, "module declaration")
-                        && let Some(path_node) = child.child_by_field_name("path")
-                    {
-                        let mut segments = Vec::new();
-                        let mut seg_cursor = path_node.walk();
-                        for seg in path_node.children(&mut seg_cursor) {
-                            if seg.kind() == "identifier" {
-                                segments.push(self.node_text(seg).to_string());
-                            }
-                        }
-                        let dotted = segments.join(".");
+                    if let Some(dotted) = self.lower_guarded(child, "module declaration", |s| {
+                        s.module_declaration_path(child)
+                    }) {
                         let span = self.span(child);
                         // Only treat this as a valid top-of-file declaration if
                         // nothing precedes it: no declaration, no error and no
@@ -830,6 +793,19 @@ impl<'a> Lowering<'a> {
             self.diagnose_error_root(node, &debris);
         }
         debris
+    }
+
+    /// The dotted path of a `module_declaration`: the `identifier` children of its `path`
+    /// (import_path) field, joined by `.` — mirrors `lower_import`'s segment-collection loop.
+    fn module_declaration_path(&self, node: tree_sitter::Node) -> Option<String> {
+        let path_node = node.child_by_field_name("path")?;
+        let mut cursor = path_node.walk();
+        let segments: Vec<&str> = path_node
+            .children(&mut cursor)
+            .filter(|seg| seg.kind() == "identifier")
+            .map(|seg| self.node_text(seg))
+            .collect();
+        Some(segments.join("."))
     }
 
     /// Diagnose an `ERROR` root once, after its declarations were dispatched, reading only
@@ -1090,29 +1066,6 @@ impl<'a> Lowering<'a> {
         // Detect 'pub' keyword by checking anonymous children
         let is_pub = self.has_pub_keyword(node);
 
-        // Emit exactly ONE aggregated diagnostic when the enum_declaration CST
-        // contains any ERROR or MISSING node (mirrors the task-3725 type_arg_list
-        // idiom).  This robustly covers two distinct tree-sitter error-recovery
-        // shapes for malformed variant field declarations:
-        //   • Sibling-ERROR shape: `{ field }` (no type annotation) — the variant
-        //     collapses to Unit and `{ field }` is hoisted into a sibling ERROR
-        //     node that is a direct child of enum_declaration.
-        //   • MISSING-inside-variant shape: `{ field: }` (colon, no type) — a
-        //     variant_field_decl IS produced, but its 'type' child contains a
-        //     MISSING identifier; there is NO sibling ERROR node.
-        // Narrowing the fault span to first_error_or_missing_descendant keeps
-        // the span tightly focused on the fault rather than the whole enum.
-        // Lowering continues after the diagnostic so callers get a partial AST.
-        if node.has_error() {
-            let fault_span = first_error_or_missing_descendant(node)
-                .map(|n| self.span(n))
-                .unwrap_or_else(|| self.span(node));
-            self.push_error(
-                "syntax error in enum declaration".to_string(),
-                fault_span,
-            );
-        }
-
         // Iterate enum_variant children (grammar production introduced in task α,
         // step-4).  Each enum_variant holds a name field and optionally
         // variant_field_decl children for named-field payloads.
@@ -1163,9 +1116,8 @@ impl<'a> Lowering<'a> {
                     // `variant_field_decl` without the expected 'field' child.
                     // Silently elide the affected field rather than panic; a
                     // Named variant whose fields all elide collapses to Unit.
-                    // The malformed-declaration diagnostic is emitted by the
-                    // enum-level `has_error()` check in `lower_enum` before
-                    // this function is called.
+                    // A faulty enum is refused whole, and diagnosed, by its
+                    // top-level `lower_guarded`.
                     None => continue,
                 };
                 let type_node = match child.child_by_field_name("type") {
@@ -2087,34 +2039,38 @@ impl<'a> Lowering<'a> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
+                // Each closure RETURNS its value and only a `Some` is kept: the guard runs
+                // the closure even on a faulty node, so pushing inside it would keep a
+                // refused node in the AST.
                 "param_declaration" => {
-                    let _ = check_and_lower!(
-                        self,
-                        child,
-                        "constraint param",
-                        self.lower_param(child).map(|p| params.push(p))
-                    );
+                    if let Some(param) =
+                        self.lower_guarded(child, "constraint param", |s| s.lower_param(child))
+                    {
+                        params.push(param);
+                    }
                 }
                 "let_declaration" => {
                     // let declarations in constraint def body are ignored for now
                     // (captured in params/predicates separation; future: add lets field),
                     // but a FAULTY let is still refused loudly: its recovery can absorb the
                     // following predicate (INV-SF-7).
-                    self.refuse_if_faulty(child, "constraint let");
+                    let _ = self.lower_guarded(child, "constraint let", |_| Some(()));
                 }
                 "constraint_def_predicate" => {
-                    let _ = check_and_lower!(
-                        self,
-                        child,
-                        "constraint predicate",
-                        child
-                            .child_by_field_name("expr")
-                            .and_then(|e| self.lower_expr(e))
-                            .map(|p| predicates.push(p))
-                    );
+                    if let Some(predicate) =
+                        self.lower_guarded(child, "constraint predicate", |s| {
+                            child
+                                .child_by_field_name("expr")
+                                .and_then(|e| s.lower_expr(e))
+                        })
+                    {
+                        predicates.push(predicate);
+                    }
                 }
                 "pragma" => {
-                    if let Some(pragma) = self.lower_pragma(child) {
+                    if let Some(pragma) =
+                        self.lower_guarded(child, "pragma", |s| s.lower_pragma(child))
+                    {
                         pragmas.push(pragma);
                     }
                 }
@@ -2419,11 +2375,15 @@ impl<'a> Lowering<'a> {
                 // default_declaration, or (task 4639) structure_definition.
                 if let Some(inner) = child.named_child(0) {
                     if inner.kind() == "pragma" {
-                        if let Some(pragma) = self.lower_pragma(inner) {
+                        if let Some(pragma) =
+                            self.lower_guarded(inner, "pragma", |s| s.lower_pragma(inner))
+                        {
                             pragmas.push(pragma);
                         }
                     } else if inner.kind() == "default_declaration" {
-                        if let Some(decl) = self.lower_default_decl(inner) {
+                        if let Some(decl) = self.lower_guarded(inner, "default declaration", |s| {
+                            s.lower_default_decl(inner)
+                        }) {
                             defaults.push(decl);
                         }
                     } else if inner.kind() == "structure_definition" {
@@ -2529,7 +2489,7 @@ impl<'a> Lowering<'a> {
         // EXISTS and merely failed to lower, so "has no result expression" would be factually
         // wrong; and `lower_expr` has usually already pushed a more specific, better-located
         // message, which this must not duplicate. Same growth check as
-        // `lower_function_checked`: speak only when the inner pass stayed silent.
+        // `lower_guarded`: speak only when the inner pass stayed silent.
         let before = self.errors.borrow().len();
         let lowered = self.lower_expr(result_node);
         let Some(result_expr) = lowered else {
@@ -2584,14 +2544,18 @@ impl<'a> Lowering<'a> {
                     // pragma.
                     if let Some(inner) = child.named_child(0) {
                         if inner.kind() == "annotation" {
-                            if let Some(annotation) = self.lower_annotation(inner) {
+                            if let Some(annotation) = self
+                                .lower_guarded(inner, "annotation", |s| s.lower_annotation(inner))
+                            {
                                 pending_annotations.push(annotation);
                             }
                         } else if inner.kind() == "pragma" {
                             // Annotations before a pragma are consumed/dropped — no defined
                             // semantics.
                             let _ = std::mem::take(&mut pending_annotations);
-                            if let Some(pragma) = self.lower_pragma(inner) {
+                            if let Some(pragma) =
+                                self.lower_guarded(inner, "pragma", |s| s.lower_pragma(inner))
+                            {
                                 pragmas.push(pragma);
                             }
                         } else {
@@ -2647,129 +2611,83 @@ impl<'a> Lowering<'a> {
     }
 
     /// Lower a single member node (used by both lower_structure and lower_guarded_block).
+    ///
+    /// Every member kind is a leaf, lowered through [`Self::lower_guarded`], except the
+    /// guarded block, a container whose faulty members are refused one by one.
     fn lower_member(&mut self, child: tree_sitter::Node) -> Option<MemberDecl> {
         match child.kind() {
-            "param_declaration" => check_and_lower!(
-                self,
-                child,
-                "param",
-                self.lower_param(child).map(MemberDecl::Param)
-            ),
-            "let_declaration" => check_and_lower!(
-                self,
-                child,
-                "let",
-                self.lower_let(child).map(MemberDecl::Let)
-            ),
-            "constraint_declaration" => check_and_lower!(
-                self,
-                child,
-                "constraint",
-                self.lower_constraint(child).map(MemberDecl::Constraint)
-            ),
-            "sub_declaration" => check_and_lower!(
-                self,
-                child,
-                "sub",
-                self.lower_sub(child).map(MemberDecl::Sub)
-            ),
-            "minimize_declaration" => check_and_lower!(
-                self,
-                child,
-                "minimize",
-                self.lower_minimize(child).map(MemberDecl::Minimize)
-            ),
-            "maximize_declaration" => check_and_lower!(
-                self,
-                child,
-                "maximize",
-                self.lower_maximize(child).map(MemberDecl::Maximize)
-            ),
-            "guarded_block" => check_and_lower!(
-                self,
-                child,
-                "guarded block",
-                self.lower_guarded_block(child)
-            ),
-            "relate_block" => check_and_lower!(
-                self,
-                child,
-                "relate block",
-                self.lower_relate_block(child).map(MemberDecl::Relate)
-            ),
-            "sketch_block" => check_and_lower!(
-                self,
-                child,
-                "sketch block",
-                self.lower_sketch_block(child).map(MemberDecl::Sketch)
-            ),
-            "associated_type" => self
-                .lower_associated_type(child)
-                .map(MemberDecl::AssociatedType),
+            "param_declaration" => self.lower_guarded(child, "param", |s| {
+                s.lower_param(child).map(MemberDecl::Param)
+            }),
+            "let_declaration" => {
+                self.lower_guarded(child, "let", |s| s.lower_let(child).map(MemberDecl::Let))
+            }
+            "constraint_declaration" => self.lower_guarded(child, "constraint", |s| {
+                s.lower_constraint(child).map(MemberDecl::Constraint)
+            }),
+            "sub_declaration" => {
+                self.lower_guarded(child, "sub", |s| s.lower_sub(child).map(MemberDecl::Sub))
+            }
+            "minimize_declaration" => self.lower_guarded(child, "minimize", |s| {
+                s.lower_minimize(child).map(MemberDecl::Minimize)
+            }),
+            "maximize_declaration" => self.lower_guarded(child, "maximize", |s| {
+                s.lower_maximize(child).map(MemberDecl::Maximize)
+            }),
+            "guarded_block" => self.lower_guarded_block(child),
+            "relate_block" => self.lower_guarded(child, "relate block", |s| {
+                s.lower_relate_block(child).map(MemberDecl::Relate)
+            }),
+            "sketch_block" => self.lower_guarded(child, "sketch block", |s| {
+                s.lower_sketch_block(child).map(MemberDecl::Sketch)
+            }),
+            "associated_type" => self.lower_guarded(child, "associated type", |s| {
+                s.lower_associated_type(child)
+                    .map(MemberDecl::AssociatedType)
+            }),
             // Trait-body fn members: `fn f(self) -> T { ... }` (function_definition)
             // or `fn req(self) -> T` (bodyless function_signature).
             //
             // INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md),
-            // task #5392: this was the ONE member kind without a `has_error()` guard, so a
-            // fault inside a member fn body evaporated silently. Routed through
-            // `lower_function_checked` rather than `check_and_lower!` so a more specific
-            // inner message is not overwritten by a vague outer one. A bodyless
+            // task #5392: this was once the ONE member kind without a fault guard, so a
+            // fault inside a member fn body evaporated silently. A bodyless
             // `function_signature` is well-formed and lowers to `body: None` as before —
             // the guard fires on CST faults, never on a legitimately absent body.
-            "function_definition" | "function_signature" => {
-                self.lower_function_checked(child).map(MemberDecl::Fn)
+            "function_definition" => self.lower_guarded(child, "function definition", |s| {
+                s.lower_function(child).map(MemberDecl::Fn)
+            }),
+            "function_signature" => self.lower_guarded(child, "function signature", |s| {
+                s.lower_function(child).map(MemberDecl::Fn)
+            }),
+            "port_declaration" => {
+                self.lower_guarded(child, "port", |s| s.lower_port(child).map(MemberDecl::Port))
             }
-            "port_declaration" => check_and_lower!(
-                self,
-                child,
-                "port",
-                self.lower_port(child).map(MemberDecl::Port)
-            ),
-            "connect_statement" => check_and_lower!(
-                self,
-                child,
-                "connect",
-                self.lower_connect(child).map(MemberDecl::Connect)
-            ),
-            "chain_statement" => check_and_lower!(
-                self,
-                child,
-                "chain",
-                self.lower_chain(child).map(MemberDecl::Chain)
-            ),
-            "constraint_instantiation" => check_and_lower!(
-                self,
-                child,
-                "constraint instantiation",
-                self.lower_constraint_inst(child)
-                    .map(MemberDecl::ConstraintInst)
-            ),
-            "purpose_application" => check_and_lower!(
-                self,
-                child,
-                "purpose application",
-                self.lower_purpose_application(child)
+            "connect_statement" => self.lower_guarded(child, "connect", |s| {
+                s.lower_connect(child).map(MemberDecl::Connect)
+            }),
+            "chain_statement" => self.lower_guarded(child, "chain", |s| {
+                s.lower_chain(child).map(MemberDecl::Chain)
+            }),
+            "constraint_instantiation" => {
+                self.lower_guarded(child, "constraint instantiation", |s| {
+                    s.lower_constraint_inst(child)
+                        .map(MemberDecl::ConstraintInst)
+                })
+            }
+            "purpose_application" => self.lower_guarded(child, "purpose application", |s| {
+                s.lower_purpose_application(child)
                     .map(MemberDecl::PurposeApplication)
-            ),
-            "meta_block" => check_and_lower!(
-                self,
-                child,
-                "meta",
-                self.lower_meta_block(child).map(MemberDecl::MetaBlock)
-            ),
-            "match_arm_decl_block" => check_and_lower!(
-                self,
-                child,
-                "match arm decl block",
-                self.lower_match_arm_decl_group(child)
+            }),
+            "meta_block" => self.lower_guarded(child, "meta", |s| {
+                s.lower_meta_block(child).map(MemberDecl::MetaBlock)
+            }),
+            "match_arm_decl_block" => self.lower_guarded(child, "match arm decl block", |s| {
+                s.lower_match_arm_decl_group(child)
                     .map(MemberDecl::MatchArmDeclGroup)
-            ),
-            "forall_statement" => check_and_lower!(
-                self,
-                child,
-                "forall statement",
-                self.lower_forall_statement(child)
-            ),
+            }),
+            "forall_statement" => self.lower_guarded(child, "forall statement", |s| {
+                s.lower_forall_statement(child)
+            }),
             "ERROR" => {
                 self.diagnose_error_node(child, &[], "structure body");
                 None
@@ -2790,12 +2708,16 @@ impl<'a> Lowering<'a> {
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "annotation" => {
-                    if let Some(annotation) = self.lower_annotation(child) {
+                    if let Some(annotation) =
+                        self.lower_guarded(child, "annotation", |s| s.lower_annotation(child))
+                    {
                         pending_annotations.push(annotation);
                     }
                 }
                 "pragma" => {
-                    if let Some(pragma) = self.lower_pragma(child) {
+                    if let Some(pragma) =
+                        self.lower_guarded(child, "pragma", |s| s.lower_pragma(child))
+                    {
                         pragmas.push(pragma);
                     }
                 }
@@ -2918,13 +2840,14 @@ impl<'a> Lowering<'a> {
 
             match child.kind() {
                 "annotation" => {
-                    if let Some(annotation) = self.lower_annotation(child) {
+                    if let Some(annotation) =
+                        self.lower_guarded(child, "annotation", |s| s.lower_annotation(child))
+                    {
                         pending_annotations.push(annotation);
                     }
                 }
                 "ERROR" => {
                     let _ = std::mem::take(&mut pending_annotations);
-                    // Shadowed by `check_and_lower!("guarded block")` in `lower_member`.
                     self.diagnose_error_node(child, &[], "guarded block");
                 }
                 _ => {
@@ -3777,7 +3700,7 @@ impl<'a> Lowering<'a> {
     /// `docs/prds/v0_6/constrained-2d-sketch.md` §7 C1).
     ///
     /// Infallible-`Some` in the same shape as [`Self::lower_relate_block`]:
-    /// fallibility is carried by the `check_and_lower!` at the dispatch site, so
+    /// fallibility is carried by the `lower_guarded` at the dispatch site, so
     /// an ERROR-bearing block pushes a diagnostic and yields `None` rather than a
     /// partially-lowered member.
     ///
@@ -4055,12 +3978,11 @@ impl<'a> Lowering<'a> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
+                // A faulty parameter or mapping is skipped in silence: the enclosing connect
+                // leaf's `lower_guarded` refuses the connect and reports `invalid connect:` at
+                // its first fault.
                 "connect_param_assignment" => {
-                    if child.has_error() {
-                        self.push_error(
-                            format!("invalid connect parameter: {}", self.node_text(child)),
-                            self.span(child),
-                        );
+                    if is_faulty(child) {
                         continue;
                     }
                     let Some(name_node) = child.child_by_field_name("name") else {
@@ -4088,11 +4010,7 @@ impl<'a> Lowering<'a> {
                     params.push((name, value));
                 }
                 "port_mapping" => {
-                    if child.has_error() {
-                        self.push_error(
-                            format!("invalid port mapping: {}", self.node_text(child)),
-                            self.span(child),
-                        );
+                    if is_faulty(child) {
                         continue;
                     }
                     match (
@@ -4234,7 +4152,7 @@ impl<'a> Lowering<'a> {
         match body_node.kind() {
             "connect_statement" => {
                 let connect =
-                    check_and_lower!(self, body_node, "connect", self.lower_connect(body_node))?;
+                    self.lower_guarded(body_node, "connect", |s| s.lower_connect(body_node))?;
                 Some(MemberDecl::ForallConnect(ForallConnectDecl {
                     variable,
                     collection,
@@ -4244,8 +4162,7 @@ impl<'a> Lowering<'a> {
                 }))
             }
             "chain_statement" => {
-                let chain =
-                    check_and_lower!(self, body_node, "chain", self.lower_chain(body_node))?;
+                let chain = self.lower_guarded(body_node, "chain", |s| s.lower_chain(body_node))?;
                 Some(MemberDecl::ForallConnect(ForallConnectDecl {
                     variable,
                     collection,
@@ -4255,12 +4172,8 @@ impl<'a> Lowering<'a> {
                 }))
             }
             "constraint_declaration" => {
-                let constraint = check_and_lower!(
-                    self,
-                    body_node,
-                    "constraint",
-                    self.lower_constraint(body_node)
-                )?;
+                let constraint =
+                    self.lower_guarded(body_node, "constraint", |s| s.lower_constraint(body_node))?;
                 Some(MemberDecl::ForallConstraint(ForallConstraintDecl {
                     variable,
                     collection,
@@ -4270,12 +4183,9 @@ impl<'a> Lowering<'a> {
                 }))
             }
             "constraint_instantiation" => {
-                let inst = check_and_lower!(
-                    self,
-                    body_node,
-                    "constraint instantiation",
-                    self.lower_constraint_inst(body_node)
-                )?;
+                let inst = self.lower_guarded(body_node, "constraint instantiation", |s| {
+                    s.lower_constraint_inst(body_node)
+                })?;
                 Some(MemberDecl::ForallConstraint(ForallConstraintDecl {
                     variable,
                     collection,
@@ -4744,7 +4654,7 @@ impl<'a> Lowering<'a> {
                             );
                         }
                     }
-                    None => {} // child.has_error() — already caught by check_and_lower! at dispatch
+                    None => {} // a faulty arm: the block's `lower_guarded` reports it
                 }
             }
         }

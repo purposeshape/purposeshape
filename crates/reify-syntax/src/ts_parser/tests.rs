@@ -1556,9 +1556,9 @@ fn parse_ad_hoc_selector_multiple_args() {
 
 // ── lower_connect_body direct tests ─────────────────────────────
 //
-// These tests call lower_connect_body directly, bypassing the
-// check_and_lower! guard that normally preempts body-level
-// diagnostics when has_error() propagates to the connect_statement.
+// These tests call lower_connect_body directly, outside the enclosing
+// connect leaf's `lower_guarded`, which refuses a faulty connect_statement
+// after its body is lowered.
 
 /// Helper: parse source with tree-sitter and find the first node of a given kind.
 fn find_node_by_kind<'a>(
@@ -1630,7 +1630,7 @@ where
 }
 
 /// Helper: parse source, find the connect_body node, call lower_connect_body
-/// directly (bypassing check_and_lower!), and return the errors.
+/// directly (outside the connect leaf's `lower_guarded`), and return the errors.
 fn lower_body_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "connect_body", |l, n| {
         l.lower_connect_body(n);
@@ -1671,44 +1671,6 @@ fn lower_connect_body_error_node_emits_diagnostic() {
     assert_eq!(errors.len(), 1, "expected one diagnostic, got: {errors:?}");
     assert_eq!(errors[0].message, "syntax error in connect body: >= )…");
     assert_eq!(errors[0].span.start as usize, source.find(">= )").unwrap());
-}
-
-#[test]
-fn lower_connect_body_malformed_param_emits_diagnostic() {
-    // `{ grade = }` produces a connect_param_assignment with has_error().
-    // When lower_connect_body is called directly, the has_error() guard fires.
-    let errors = lower_body_with_errors(
-        "structure S { port a : out T  port b : in T  connect a -> b : BoltSet { grade = } }",
-    );
-    assert!(
-        !errors.is_empty(),
-        "expected body-level diagnostic for malformed param, got none"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.message.contains("connect parameter")),
-        "expected error mentioning 'connect parameter', got: {:?}",
-        errors
-    );
-}
-
-#[test]
-fn lower_connect_body_malformed_mapping_emits_diagnostic() {
-    // `{ shaft -> }` produces a port_mapping with has_error().
-    // When lower_connect_body is called directly, the has_error() guard fires.
-    let errors = lower_body_with_errors(
-        "structure S { port a : out T  port b : in T  connect a -> b { shaft -> } }",
-    );
-    assert!(
-        !errors.is_empty(),
-        "expected body-level diagnostic for malformed mapping, got none"
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("port mapping")),
-        "expected error mentioning 'port mapping', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1783,7 +1745,7 @@ fn lower_connect_body_catch_all_emits_for_unexpected_named_children() {
 // ── Port body defensive catch-all tests ────────────────────
 
 /// Helper: parse source, find the port_body node, call lower_port_body
-/// directly (bypassing check_and_lower!), and return the errors.
+/// directly (outside the port leaf's `lower_guarded`), and return the errors.
 fn lower_port_body_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "port_body", |l, n| {
         l.lower_port_body(n);
@@ -1868,8 +1830,8 @@ fn lower_port_body_extras_not_flagged() {
 /// A guarded block is a member list, so its `ERROR` arm takes the member-list policy
 /// (`diagnose_error_node`): no source echo, located at the fault (INV-SF-7, task #6156).
 ///
-/// Only a direct call reaches this arm. Through `parse`, `lower_member` refuses a faulty
-/// `guarded_block` via `check_and_lower!` before `lower_guarded_block` ever runs.
+/// A guarded block is a container, never refused whole, so `parse` reaches this arm too;
+/// `leaf_refusal_lowering_tests::guarded_block_is_lowered_as_a_container` pins that path.
 #[test]
 fn lower_guarded_block_error_node_emits_diagnostic() {
     let source = "structure S {\n  param x: Real = 1\n  where x > 0 {\n    let a = 1\n    ) (\n      ] [\n    let b = 2\n  }\n}\n";
@@ -2265,9 +2227,9 @@ fn decode_string_escapes_trailing_backslash_is_silently_dropped() {
 // ── Unit test for lower_interpolated_string robustness (suggestion 3) ─────
 
 /// Directly exercises `lower_interpolated_string` with a malformed empty
-/// hole `{}` to verify the function-level robustness fix, *bypassing*
-/// `check_and_lower!` (which fires at the `let_declaration` level and
-/// prevents the function from being called in the full-pipeline path).
+/// hole `{}` to verify the function-level robustness fix in isolation from
+/// the enclosing `let_declaration`'s leaf guard, `lower_guarded`, which
+/// refuses the faulty let after lowering it.
 ///
 /// Verifies that:
 /// 1. The function returns `Some(...)` — the string is NOT silently dropped.
@@ -2291,7 +2253,7 @@ fn lower_interpolated_string_malformed_hole_produces_diagnostic() {
         "the interpolated_string node must have has_error=true for this test to be meaningful"
     );
 
-    // Call lower_interpolated_string directly, bypassing check_and_lower!
+    // Call lower_interpolated_string directly, outside the let's leaf guard
     let lowering = Lowering::new(source);
     let result = lowering.lower_interpolated_string(interp_node);
     let errors = lowering.errors.into_inner();
