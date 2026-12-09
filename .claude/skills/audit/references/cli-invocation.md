@@ -156,13 +156,13 @@ reify-audit: <TOKEN>: task statuses unavailable — <cause>; its status lanes de
 ```
 `<cause>` names what failed: the fused-memory URL and its error, a `--statuses-file` that would not decode, or a `--tasks-file` run given no `--statuses-file`. Zero PDCHECK findings, or no PTODO liveness findings, behind that line mean "not checked", not "clean". Recover by making fused-memory reachable at `--fused-memory-url` (or `$FUSED_MEMORY_URL`); a worktree root resolves to the same project as the main checkout. `--statuses-file <path>` is the fixtures-only partner of `--tasks-file`: a recorded `get_statuses` reply, rejected with exit 125 without `--tasks-file`.
 
+To make a missing census (the breadcrumb above) a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards both status-reading detectors, PTODO and PDCHECK, and is an argument error (exit 125) on a run set that selects neither.
+
 A second breadcrumb marks the case where the statuses WERE available but a status-reading detector ran none of its status lanes, typically because the tree could not be enumerated:
 ```
 reify-audit: <TOKEN>: its status lanes did not run although task statuses were available; its findings are NOT a clean bill of health
 ```
 The detector's High run-level `unexamined` finding names the cause (e.g. `git ls-files` failed). This is not a missing census: it is never a `--require-tasks-db` refusal, and the run exits on its High count.
-
-To make that state a refusal instead, pass `--require-tasks-db`: the run exits 255 naming the cause, before the task load and with no JSON array. It guards both status-reading detectors, PTODO and PDCHECK, and is an argument error (exit 125) on a run set that selects neither.
 
 PPRDSTATUS and POLDCORE are unaffected too: neither opens a jcodemunch connection or reads task statuses. Their task source is the task corpus the fused-memory live loader returns, so an empty corpus is their one degraded state, handled with the same two arms as an unusable index. A run whose every selected detector needs the corpus (PPRDSTATUS, POLDCORE, or both) refuses with exit 125 and prints no JSON array (§4 table). In a mixed run the other detectors still run, and each corpus-only detector prints `reify-audit: <TOKEN> skipped — the task corpus is empty; this is NOT a clean bill of health` ahead of the JSON array; zero findings from it behind that line mean "not checked".
 
