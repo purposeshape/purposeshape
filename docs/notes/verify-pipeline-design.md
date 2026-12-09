@@ -225,3 +225,135 @@ The plan header's narrowing line is `# narrowing — NARROW_ACTIVE=… affected=
 
 Symbol: `scripts/reify_verify/render.py::_header`
 Guard: `tests/infra/test_verify_scope.sh`, `tests/infra/test_plan_capture_lib.sh`
+
+## Test region
+
+### The offline role's 13h test wall is whole-run headroom
+
+Under `DF_VERIFY_ROLE=offline` both test passes default to a 13h wall instead of the debug and release knob defaults. The wall exists for **whole-run** headroom: the offline lane runs the heavy filterset, and its release pass is the only pass that also runs `--run-ignored all`, the convergence studies included. Recorded offline sub-runs reached 2625 s against the 5400 s base release wall, and heavy membership keeps growing. It says nothing about any single test. It no longer exists to make `.config/nextest.toml`'s heavy per-test ceiling reachable (re-justified by task 7552): since that ceiling was re-sized, the base walls already clear it by more than a pass takes to reach a test. An explicit valid knob value still wins verbatim; a malformed one falls back to 13h, never to the base default. Which wall binds which role, and how the per-test ceiling is derived, are normative in `docs/prds/offline-deep-test-lane.md` DA6.
+
+Symbol: `scripts/reify_verify/policy.py::ROLE_TABLE`, `scripts/reify_verify/policy.py::test_wall`
+Guard: `tests/infra/test_verify_offline_debug_profile.py`, `tests/infra/test_nextest_slow_priority.sh`
+
+### Each test pass has its own outer wall
+
+The debug, release and gui-feature passes each run under their own wall (task 5382 restored the debug/release split). A role's `test_wall_default` replaces the debug and release knobs' defaults, never an explicit value. The derivation of each value is in the header section above, and the values are in the knobs registry. The merge role's outer wall, which must not preempt these inner walls, is modelled in the comment block of `merge_verify_cold_command_timeout_secs` in `dark-factory-orchestrator.yaml`. Do not restate its arithmetic elsewhere: it has drifted once already. Background runs the heavy tests without the offline tier, because its 60m debug wall clears the per-test ceiling by more than the measured time that pass takes to reach a heavy test.
+
+Symbol: `scripts/reify_verify/policy.py::test_wall`, `scripts/reify_verify/testregion.py::PassWalls`
+Guard: `tests/infra/test_occt_flock_gate.sh` (Test 17, Test 17b), `tests/infra/test_verify_role_policy.py` (`TestMergeOuterWall`)
+
+### The release pass runs only the release-sensitive crates, unnarrowed
+
+The release pass runs the crates listed in `scripts/release-sensitive-crates.txt` in one nextest pass (task 4451). Only tests that depend on `debug_assertions` or overflow checks behave differently in release, and the debug pass already covers every other crate. The affected-crate narrowing is never applied to it: it is scoped by release sensitivity, a separate axis, and over-running the release-sensitive set on a narrow run is safe. The one sanctioned skip is the whole-pass profile-axis carve-out below, never crate-set narrowing. The offline role selects the whole workspace instead, because its positive heavy filter alone decides membership, so dropping a heavy crate from the release-sensitive list cannot silently shrink offline's coverage.
+
+Symbol: `scripts/reify_verify/policy.py::ReleaseSelector`, `scripts/reify_verify/testregion.py::_profile_pass`
+Guard: `tests/infra/test_occt_flock_gate.sh`
+
+### The gui-feature pass runs the code no workspace pass reaches
+
+reify-gui's `#[cfg(feature = "gui")]` code is reached by no workspace pass, since none builds with `--features gui`. Until this pass existed that code was only compile-checked, so a change that flipped a gui-gated arm compiled clean and passed every pass silently (task 5076; `docs/prds/compute-fea-hardening.md` A5). The pass runs `-p reify-gui --features gui` behind the gui crate's guard: `scripts/ensure-gui-sidecar-placeholder.sh` first, because the tauri build script panics without the sidecar binary. It runs inside the semaphore slot, because its tauri, webkit2gtk and OCCT link is exactly the RSS-heavy wave the slot bounds. It runs once per run, not once per profile, because features are not a profile axis. It names the plan's one nextest config file, so the OCCT test-group and pool caps apply. It carries no `-E` filter, which would narrow away the gui-gated tests it exists to run. It runs only when the closure reaches reify-gui, because its cold link costs about 20 minutes and no edit outside reify-gui's cone can regress it. The offline role skips it, since its plan runs only the heavy partition.
+
+Symbol: `scripts/reify_verify/testregion.py::_gui_feature_pass`
+Guard: `tests/infra/test_verify_gui_feature_test_pass.sh`, `tests/infra/test_verify_plan_model.py` (`TestPassInvariants`)
+
+### A delta-clean merge may skip its release pass
+
+With `REIFY_RELEASE_DELTA_SKIP=1`, a merge whose delta cannot change release behaviour replaces the release test pass with the marker `RELEASE-PASS: skipped (delta-clean)`, deferring release re-execution to the main-tip background sweep. This is C2's profile-axis carve-out (`docs/prds/verify-scope-contract.md`): it never narrows the crate set. Only a role the role table marks eligible (merge) asks, and the knob defaults off. Activating it waits until the sweep is demonstrably healthy, since the sweep is the backstop. Every widening path keeps the pass: an underivable merge delta, the `ALL` sentinel, an unreadable declared set, and a predicate that fails or never runs. Only the predicate's explicit "skippable" answer skips. Background never skips.
+
+Symbol: `scripts/reify_verify/releasescope.py::decide_release_delta`
+Guard: `tests/infra/test_verify_release_delta_skip.sh`, `tests/infra/test_verify_plan_structure.py` (`TestReleaseDeltaDerivation`)
+
+### A CLI --test-threads reaches only the nextest config generator
+
+`scripts/gen-nextest-config.sh` is the one place the derived global test pool exists, so it is the one place that can refuse a `--test-threads` value that would raise that pool; nextest's CLI value outranks `--config-file` (task 6375). The value reaches the generator alone, as `REIFY_NEXTEST_CLI_TEST_THREADS` in that call's environment, and is never exported. An exported value would reach every infra suite verify runs, several of which drive the generator with a pool of their own and go red under an inherited value (measured). A refusal ends the run with the generator's diagnostic and a line naming the generator, so the log says who refused. `--print-plan` names a placeholder config and runs no generator.
+
+Symbol: `scripts/reify_verify/nextest.py::generate_config`, `scripts/reify_verify/nextest.py::CLI_TEST_THREADS`
+Guard: `tests/infra/test_verify_test_threads.sh`, `tests/infra/test_verify_plan_structure.py` (`TestNextestConfigRefusal`)
+
+### A recording run never fails fast
+
+A run that records a confirm manifest (the offline role) runs its passes with `--no-fail-fast`, and a pass's failure is deferred so the passes after it still run. The manifest feeds `--confirm-failed`, and it is sound only if it names **every** failing test. Under nextest's default fail-fast, the tests scheduled after the first failure are not run and are not even reported as skipped, so the recorded set would silently under-capture (task 7423; measured). The two facts are one invariant: the role table and the test runner both refuse a policy that records while failing fast. The gate roles (task, merge, background) keep failing fast, as a gate should.
+
+Symbol: `scripts/reify_verify/policy.py::refuse_fail_fast_recording`, `scripts/reify_verify/nextest.py::TestRunner`
+Guard: `tests/infra/test_verify_plan_model.py` (`TestRolePolicyInvariants`, `TestDeferredFailure`), `tests/infra/test_verify_confirm_failed.sh`
+
+### A retry subset and the heavy filter compose in one -E
+
+When a pass carries both a heavy-filter expression and a retry's exact ids, they render as one expression, `-E '(<heavy>) & (<ids>)'`. nextest **unions** several `-E` expressions, so a second `-E` would widen the pass instead of narrowing it. The intersection is sound: under heavy-exclude, attempt-0 never ran a heavy test, so no did-not-pass id can be heavy. `--run-ignored all` stays a separate flag outside the filterset. Without retry ids the heavy expression is rendered alone.
+
+Symbol: `scripts/reify_verify/render.py::_filter_fragments`
+Guard: `tests/infra/test_verify_retry_subset.sh`, `tests/infra/test_verify_plan_cases.py`
+
+### The confirm-manifest write is fused into its pass
+
+On a recording run, each nextest pass is wrapped so that `scripts/confirm-failed-manifest.sh record` runs inside the same command, straight after nextest, with nextest's exit code, and the wrapper then exits with that code. Two constraints force the fusion rather than a later step (task 7423). The write needs the pass's own exit code, which no later step can observe. And the JUnit report is shared: it resolves under the one declared nextest profile, so a `--profile both` run's two passes write the same file, and each pass must extract its ids before the next overwrites them. Which exit codes count as a usable report is decided once, in the recorder.
+
+Symbol: `scripts/reify_verify/plan.py::ConfirmRecorded`, `scripts/reify_verify/render.py::_confirm_recorded`
+Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmRecording`), `tests/infra/test_verify_confirm_failed.sh`
+
+## Merge retry
+
+### reify ships the failed-only retry primitive; dark-factory owns the subset
+
+A merge-gate retry can re-run only the tests attempt-0 did not pass, against the warm `_merge-verify` `target/`, instead of a full recompile and a full test run (task 5287; `docs/prds/verify-retry-failed-only.md`). reify ships the **primitive**: an exact-match `test(=<id>)` filterset (never a substring, so the subset cannot pull in an unintended test), a tree-OID guard, a loud full fallback, and a subset-size ceiling. dark-factory owns the **content**: the exact-id filter files and the retry environment. The retry narrows only when the attempt-0 sidecar's `tree_oid` equals the tree dark-factory retries, so the warm `target/` is the one that tree built. The sidecar's `profiles` records what attempt-0 planned, not what ran, so dark-factory must give every profile its own filter file or retry in full. With every retry knob unset, the plan is unchanged.
+
+Symbol: `scripts/reify_verify/retry.py::eligibility`, `scripts/reify_verify/retry.py::read_sidecar_tree_oid`
+Guard: `tests/infra/test_verify_retry_subset.sh`
+
+### Attempt-0 stamps the tree target/ was built from, before every test step
+
+A full merge gate (not a failed-only retry) writes the attempt sidecar, `{tree_oid, profiles, timestamp}`, as the first step of the test region. That comes after the lint wave, the node lane and the infra pool, so `target/` is already built from this tree, and before the psi gate, the compile gate and every nextest pass, so the pin survives a red test step as well as a green attempt-0 (task 5548). A red lint or pool step ends the run before the stamp, so such an attempt-0 is not retry-eligible. The schema is the PRD's verbatim, and dark-factory's fixtures pin its bytes. The stamp tolerates a git or write failure, lives under `target/` so it survives a warm-lane reseed, and is never rewritten by a retry.
+
+Symbol: `scripts/reify_verify/testregion.py::_attempt_stamp`, `scripts/reify_verify/plan.py::AttemptStamp`
+Guard: `tests/infra/test_verify_retry_subset.sh`, `tests/infra/test_verify_retry_failed_only.sh`
+
+### Without nextest, an eligible retry says it runs in full
+
+The cargo-test fallback has no `-E` filterset, so an eligible retry cannot narrow there. Each of its passes runs in full and prints `retry refused: no nextest — …`. Every other refusal (tree drift, no subset, subset too large) is loud too, and this path must not be the one silent exception. In practice it is unreachable on a merge host, since the nextest probe refuses rather than falling back while cargo-nextest is installed.
+
+Symbol: `scripts/reify_verify/retry.py::NO_NEXTEST_REFUSAL`, `scripts/reify_verify/testregion.py::_narrow`
+Guard: `tests/infra/test_verify_retry_subset.sh`
+
+### The honest marker announces a retry that really narrowed
+
+A failed-only retry in which at least one suite really narrowed prints `@@REIFY_RETRY_SCOPE=failed_only@@ nextest_debug=… nextest_release=… run_all=… gui=…` on stdout, before the plan header (task 5290, INV-6). It is part of the plan, built at planning time, never an executed step, so it appears identically under `--print-plan` and in a real run. Each count is the subset size applied at the one place that suite narrows. The marker is absent on a non-retry and on every full-fallback path, unless run_all or the gui specs narrowed, so dark-factory can tell a real subset gate from a full re-verify.
+
+Symbol: `scripts/reify_verify/retry.py::marker`, `scripts/reify_verify/plan.py::RetryMarker`
+Guard: `tests/infra/test_verify_retry_failed_only.sh`
+
+### The marker's run_all count comes from run_all.sh itself
+
+The marker's `run_all=` is the number of `REIFY_RUN_ALL_MEMBER_SUBSET` members that `tests/infra/run_all.sh` actually matches, from its own count-only probe, not a word count of the supplied list (task 5373). run_all.sh owns the member-skip predicate: a member renamed or deleted since attempt-0 is warned about and dropped there, and a word count would still count it. The word count survives only as a fallback for when the script or its count is missing.
+
+Symbol: `scripts/reify_verify/retry.py::_run_all_subset_size`
+Guard: `tests/infra/test_verify_retry_failed_only.sh`
+
+## --confirm-failed
+
+### --confirm-failed answers one question on a merged stream
+
+`--confirm-failed` answers: of the tests a recording run saw fail on **this** tree, which still fail? dark-factory's offline lane spawns it with stdout and stderr merged and reads every non-blank line as a confirmed-failing test id, so any stray diagnostic would become a fabricated test name it files a fix task against. The runner therefore bypasses the plan executor, which echoes every step. For each profile with a recorded manifest, it plans that profile's own test run, steered to exactly the recorded ids by the same retry inputs dark-factory's merge retry supplies, and runs only the cargo steps of its test region. So the exact-id filterset, its intersection with the heavy filter and the size ceiling all come from the one construction site. Running the whole gate instead would cost minutes of npm and infra work that confirms nothing, and an unrelated failure before the test region would leave no report. The answer is the sorted ids, a debug id carrying ` (debug profile)`, with exit 100; nothing with exit 0; or one `verify.sh: ERROR — confirm refused: …` line on stderr, which the consumer discards, with exit 64. Empty output deliberately means both "nothing was recorded" and "nothing still fails". Design: `docs/prds/verify-confirm-failed-self-discovery.md`.
+
+Symbol: `scripts/reify_verify/confirm.py::run`
+Guard: `tests/infra/test_verify_confirm_failed.sh`, `tests/infra/test_verify_executor_contract.py` (`TestConfirmPurity`)
+
+### The private log takes fds 1 and 2 before anything else runs
+
+The confirm runner makes stdout and stderr a private log under `target/` before it resolves anything else, and every child it starts writes there; only the answer reaches the caller, through the descriptors saved first. Dispatch routes a `--confirm-failed` invocation to this runner before any planning starts. Many diagnostics fire early in an ordinary run (priority-tool warnings, forced-scope notices, the retry pipeline's refusal lines), and any of them on the merged stream would become a bogus test id. Redirecting once, first, makes stream purity structural: it does not depend on having listed every diagnostic verify can print, now or later.
+
+Symbol: `scripts/reify_verify/confirm.py::_private_log`
+Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmPurity`)
+
+### Three artifacts carry the answer between recording and confirming
+
+A recording run leaves three artifacts, all under `target/` and each redirectable for hermetic tests. The **manifest** (per profile) holds the failing bare test ids; the recorder writes it inside each pass, and `--confirm-failed` reads it as the subset to re-run. An empty manifest means "recorded, zero failures"; an absent one means "never recorded". The **sidecar** (per profile) holds the tree OID the manifest was recorded against, in the attempt-0 stamp's `{tree_oid, profiles, timestamp}` shape, so one reader covers both. The **JUnit report** is where nextest writes results; it is not per profile, which is why the manifest write is fused into each pass. These paths are distinct from the merge attempt sidecar, which the offline role never writes. Manifest and sidecar are per profile because a `--profile both` run records two independent failed sets. The paths are in the knobs registry.
+
+Symbol: `scripts/reify_verify/nextest.py::ConfirmPaths`, `scripts/reify_verify/nextest.py::ConfirmRecording`
+Guard: `tests/infra/test_verify_executor_contract.py` (`TestConfirmRecording`), `tests/infra/test_verify_offline_debug_profile.py`
+
+### Refuse on tree drift; never skip
+
+A profile whose sidecar does not pin HEAD's tree is **refused**, never skipped. A skip would print nothing, and empty output is the wire encoding of "confirmed clean", so a skip would report a clean tree that was never examined. A missing or unreadable JUnit report after the subset pass is refused for the same reason. A refusal names both trees, because naming one tells an operator that something drifted but not from what. If another profile confirmed ids, those ids are the answer and the refusal goes to the log alone; only when no profile confirmed an id is the first refusal the answer (exit 64, one `ERROR` line). Accepted limitation: dark-factory discards that line, so on the wire "cannot confirm" and "confirmed clean" still collapse to the same empty observation. Making them distinguishable needs a dark-factory-side change.
+
+Symbol: `scripts/reify_verify/confirm.py::_confirm_profile`
+Guard: `tests/infra/test_verify_confirm_failed.sh`
