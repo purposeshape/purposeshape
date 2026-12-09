@@ -55,6 +55,13 @@ pub enum Count {
     OnePathSecondBeforeFirstAnswered,
     /// The same, where the other was already told it.
     OnePathSecondAfterFirstAnswered,
+    /// Turns and runs that started no body, though a request that asked
+    /// since the last turn, wait or run needs, at a place no earlier live
+    /// request needs, a box an earlier live request needs and no step could
+    /// yet have filed: only a wait, a run or a drain delivers a section,
+    /// and a box's run files only after its section is delivered, so that
+    /// request's lookup joined the run in flight.
+    RunInFlightJoined,
     /// `Open`s that inherited, whose demand needs no box of a side their
     /// edit gave a box their source's live demands needed, a side no
     /// demand of the session needs: a box a careless core would make, P7
@@ -82,7 +89,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 24] = [
+    pub const ALL: [Count; 25] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -99,6 +106,7 @@ impl Count {
         Count::BudgetEndInsideEvaluate,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoxesNoDemandNeeded,
         Count::BoundBelowDownstream,
@@ -133,6 +141,7 @@ impl fmt::Display for Count {
             Count::OnePathSecondAfterFirstAnswered => {
                 "one path, two requests, the second opened after"
             }
+            Count::RunInFlightJoined => "a run in flight joined",
             Count::CarelessBoxPossible => "for P7, a box a careless core would make",
             Count::BoxesNoDemandNeeded => "boxes no demand of the session needed",
             Count::BoundBelowDownstream => {
@@ -294,6 +303,76 @@ pub struct Census {
     ends_waiting: Vec<BTreeSet<RequestNo>>,
     /// Each request told "cycle", and where, by its snapshot.
     cycles_told: BTreeMap<SnapshotNo, Vec<(RequestNo, ModelPath)>>,
+    runs_in_flight: RunsInFlight,
+}
+
+/// What a session's census follows to count a lookup joining a run in
+/// flight.
+#[derive(Default)]
+struct RunsInFlight {
+    /// The volume of each box a live request's demand needed, at any step.
+    needed: BTreeSet<i64>,
+    /// The volumes of the boxes a step may have filed: each needed by the
+    /// last wait, run or drain.
+    may_be_filed: BTreeSet<i64>,
+    /// The requests opened, or whose demand was replaced, since the last
+    /// turn, wait or run.
+    asked_since_paced: BTreeSet<RequestNo>,
+}
+
+/// The boxes a live request's demand needs on its snapshot: the volume of
+/// each, by the path that answers it.
+struct Boxes {
+    request: RequestNo,
+    on: SnapshotNo,
+    volumes: BTreeMap<ModelPath, i64>,
+}
+
+impl RunsInFlight {
+    /// Whether, of `boxes`, a request that asked since the last turn, wait
+    /// or run needs, at a place no earlier one needs, a box an earlier one
+    /// needs that no step could yet have filed.
+    fn met_by_one_that_asked(&self, boxes: &[Boxes]) -> bool {
+        let (asked, earlier): (Vec<&Boxes>, Vec<&Boxes>) = boxes
+            .iter()
+            .partition(|of| self.asked_since_paced.contains(&of.request));
+        let in_flight = |volume: &i64| {
+            let mut needed_earlier = earlier.iter().flat_map(|of| of.volumes.values());
+            needed_earlier.any(|earlier| earlier == volume) && !self.may_be_filed.contains(volume)
+        };
+        let a_new_place = |on: SnapshotNo, path: &ModelPath| {
+            let mut earlier = earlier.iter();
+            !earlier.any(|of| of.on == on && of.volumes.contains_key(path))
+        };
+        asked.iter().any(|of| {
+            let mut each = of.volumes.iter();
+            each.any(|(path, volume)| in_flight(volume) && a_new_place(of.on, path))
+        })
+    }
+
+    /// Follows `step`, which opened `opened`, the boxes of the requests live
+    /// in it being `boxes`: what was asked since the last turn, wait or
+    /// run, and what may be filed.
+    fn after(&mut self, step: Step, opened: Option<Opened>, boxes: &[Boxes]) {
+        let volumes = boxes.iter().flat_map(|of| of.volumes.values());
+        self.needed.extend(volumes);
+        match step {
+            Step::Move(Move::Open { .. }) | Step::Probe(_) => {
+                let request = opened.map(|opened| opened.request);
+                self.asked_since_paced.extend(request);
+            }
+            Step::Move(Move::Replace { request, .. }) => {
+                self.asked_since_paced.insert(request);
+            }
+            _ => {}
+        }
+        if matches!(step, Step::Move(Move::Wait | Move::Run) | Step::Drain) {
+            self.may_be_filed.extend(&self.needed);
+        }
+        if matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run)) {
+            self.asked_since_paced.clear();
+        }
+    }
 }
 
 impl Census {
@@ -313,6 +392,7 @@ impl Census {
             meaning,
             reached,
         };
+        counting.runs_in_flight();
         if let (Step::Move(Move::Open { on, .. }), Some(opened)) = (played.step, played.opened) {
             counting.opened(on, opened);
         }
@@ -343,6 +423,35 @@ struct Counting<'a, 'f> {
 }
 
 impl Counting<'_, '_> {
+    /// Counts a turn or a run that started no body, though a request that
+    /// asked since the last turn, wait or run needs a box only a run in
+    /// flight can give it yet; then follows the step.
+    fn runs_in_flight(&mut self) {
+        let played = self.played;
+        let boxes = self.live_boxes();
+        let paced = matches!(played.step, Step::Move(Move::Turn | Move::Run));
+        let no_body_ran = played.before.body_runs == played.after.body_runs;
+        let runs = &mut self.census.runs_in_flight;
+        let joined = paced && no_body_ran && runs.met_by_one_that_asked(&boxes);
+        self.reached.add_if(Count::RunInFlightJoined, joined);
+        runs.after(played.step, played.opened, &boxes);
+    }
+
+    /// The boxes of each request live in the step, as a fresh reference of
+    /// its snapshot makes them for its demand.
+    fn live_boxes(&mut self) -> Vec<Boxes> {
+        let (driver, family) = (self.driver, self.driver.family());
+        let live = self.played.live.iter();
+        live.map(|live| Boxes {
+            request: live.request,
+            on: live.on,
+            volumes: (self.meaning)
+                .boxes_for(driver.inputs(live.on), family.paths(live.asks))
+                .clone(),
+        })
+        .collect()
+    }
+
     /// Counts the request `opened` by an `Open` on `on`.
     fn opened(&mut self, on: On, opened: Opened) {
         let edited = matches!(on, On::Edited { .. });
