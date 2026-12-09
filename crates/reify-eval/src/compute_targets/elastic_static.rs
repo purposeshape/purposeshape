@@ -1269,8 +1269,7 @@ pub fn solve_elastic_static_trampoline(
     // FFI call and is not).
     let adaptive_request = options.map(|options| options.adaptive);
     let (aposteriori, refined_solve): (AposterioriParts, Option<CantileverFeaSolve>) =
-        if adaptive_request.is_some_and(|params| params.adaptive)
-            && !bcs.point_supports.is_empty()
+        if adaptive_request.is_some_and(|params| params.adaptive) && !bcs.point_supports.is_empty()
         {
             route_diagnostics.push(
                 Diagnostic::warning(
