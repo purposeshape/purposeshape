@@ -1,18 +1,9 @@
-//! The families of the check. Three rules for writing a template:
-//!
-//! - a cell's terms are a list, read in order, and a cell stops at its
-//!   first absent or failed term: where a hole says "a and the other
-//!   cell", both orders are fillings;
-//! - a member of a guard, or a collection's element, that reads r's a or i
-//!   reads it through a binding its declarer passes;
-//! - supposed ints, the constants and the input values of a filling are
-//!   distinct, so that a node computed under the trial is found in the
-//!   store from the snapshot's own answers only where the family means it.
+//! The family "cells over the unknowns": two cells over the slots, i and
+//! each other.
 
 use crate::sequences::design::{Bind, Part, PartType, cell};
 use crate::sequences::under_r::{at, read};
-
-use super::template::{Family, Filling, Hole, K1Bound, Member, Slot, Template};
+use crate::trial_truth::template::{Family, Filling, Hole, K1Bound, Member, Seat, Slot, Template};
 
 /// A term of a cell in the family "cells over the unknowns".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,11 +80,7 @@ fn cell_over(name: &'static str, terms: &[Term], other: &'static str) -> Member 
         .iter()
         .map(|term| read(&[term.member(other)]))
         .collect();
-    Member {
-        name,
-        decl: cell(binds),
-        words: format!("cell{}", in_words(terms, other)),
-    }
+    Member::of(name, cell(binds), format!("cell{}", in_words(terms, other)))
 }
 
 /// x = cell[Tx] and y = cell[Ty], each hole a list of one or two of a, b,
@@ -151,13 +138,13 @@ pub fn cells_over_the_unknowns() -> Family {
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                held: 2,
+                seat: Seat::OfR { held: 2 },
                 outcomes: vec![Part::Int(2), Part::Int(7), Part::Int(-40), Part::Flag(true)],
             },
             Slot {
                 name: "b",
                 of_type: PartType::Int,
-                held: 3,
+                seat: Seat::OfR { held: 3 },
                 outcomes: vec![
                     Part::Int(3),
                     Part::Int(11),
@@ -171,10 +158,7 @@ pub fn cells_over_the_unknowns() -> Family {
             .map(|name| at(&[name]))
             .to_vec(),
         deciding: vec![vec![at(&["x"]), at(&["y"])], vec![at(&["x"]), at(&["b"])]],
-        k1_bound: Box::new(|_, _| K1Bound {
-            edit_built: true,
-            left_out: 0,
-        }),
+        k1_bound: Box::new(|_, _, _| K1Bound::every_read()),
         swapped: Box::new(swapped),
         smallest: Box::new(one_term_each),
     }
@@ -190,16 +174,6 @@ mod tests {
         assert_eq!(lists.len(), TERMS.len() + TERMS.len() * (TERMS.len() - 1));
         let distinct = (0..lists.len()).all(|a| (0..a).all(|b| lists[a] != lists[b]));
         assert!(distinct, "{lists:?}");
-    }
-
-    #[test]
-    fn each_deciding_list_of_the_cells_family_names_reads_of_the_family() {
-        let family = cells_over_the_unknowns();
-        let deciding = family.deciding.iter().flatten();
-        let unread: Vec<_> = deciding
-            .filter(|read| !family.reads.contains(read))
-            .collect();
-        assert!(unread.is_empty(), "{unread:?}");
     }
 
     /// Of 13 lists per hole, 5 are their own swap ([i], [x or y], [a, b],

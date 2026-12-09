@@ -6,13 +6,19 @@
 
 use reify_eval_core::{Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced, Store, View};
 
-use super::families::cells_over_the_unknowns;
+use super::families::call::a_call_declaring_a_child;
+use super::families::cells::cells_over_the_unknowns;
+use super::families::count::a_count_on_trial;
+use super::families::failure::a_failure_by_value;
+use super::families::guard::a_guard_on_trial;
+use super::families::instance::an_instance_given_an_argument;
+use super::families::shape::a_shape_under_the_trial;
 use super::mismatch::{Check, Grade};
 use super::openers::{Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule};
 use super::problem::{Problems, SetsOnTrial};
 use super::reached::Count;
 use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_each};
-use super::route::Route;
+use super::route::{Requests, Route};
 use super::template::{Family, Fillings, IntInput, KindOfFamily};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
 use crate::probe::{Log, Probe, Saw};
@@ -63,11 +69,11 @@ fn the_problem_in_order(opener: Opener, deciding: Deciding) -> Line {
 const AROUND_Q: [Route; 3] = [Route::AfterTheRest, Route::BeforeTheRest, Route::Together];
 
 /// The gate's routes other than cold: those around Q; across an edit of
-/// "i0" one up and one down, and of an input no read reaches one up, each
-/// with requests live and ended.
+/// "i0" one up and one down, the requests left live; and across an edit of
+/// an input no read reaches one up, the requests live and ended.
 fn the_gates_routes() -> Vec<Route> {
-    let i = Route::across_edits(&[IntInput::I], &[1, -1]);
-    let unreached = Route::across_edits(&[IntInput::OfTheFirstOnTrial], &[1]);
+    let i = Route::across_edits(&[IntInput::I], &[1, -1], &[Requests::Live]);
+    let unreached = Route::across_edits(&[IntInput::OfTheFirstOnTrial], &[1], &Requests::EVERY);
     [AROUND_Q.to_vec(), i, unreached].concat()
 }
 
@@ -117,7 +123,7 @@ pub fn probe_gate() -> Extent {
 /// Every route but cold, the edits of every int input of `family` one up
 /// and one down.
 fn every_route_but_cold(family: &Family) -> Vec<Route> {
-    let edits = Route::across_edits(&family.int_inputs(), &[1, -1]);
+    let edits = Route::across_edits(&family.int_inputs(), &[1, -1], &Requests::EVERY);
     [AROUND_Q.to_vec(), edits].concat()
 }
 
@@ -157,11 +163,10 @@ pub fn probe_wider(family: &Family) -> Extent {
 
 /// The gate's extent for a solve family: under the reading solve, as the
 /// probe family's gate with the first deciding list, and each other
-/// deciding list on the problem in order read in order, and over the
-/// smallest fillings with each deciding list on every route but cold and
-/// with views held together; under the toy solve, each deciding list on
-/// the problem in order. A deciding list changes the decision and nothing
-/// a trial reads.
+/// deciding list on the problem in order read in order, cold; under the
+/// toy solve, each deciding list on the problem in order. A deciding list
+/// changes the decision and nothing a trial reads, so the routes and views
+/// held together are played with the first only.
 pub fn solve_gate() -> Extent {
     Extent {
         fillings: Fillings::TheGates,
@@ -169,8 +174,12 @@ pub fn solve_gate() -> Extent {
             each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
             the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
             the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
-            on_the_routes(Opener::ReadingSolve, Deciding::Every, &the_gates_routes()),
-            views_held_together(Opener::ReadingSolve, Deciding::Every),
+            on_the_routes(
+                Opener::ReadingSolve,
+                Deciding::TheFirst,
+                &the_gates_routes(),
+            ),
+            views_held_together(Opener::ReadingSolve, Deciding::TheFirst),
             the_problem_in_order(Opener::ToySolve, Deciding::Every),
         ],
     }
@@ -193,6 +202,39 @@ pub fn solve_wider(family: &Family) -> Extent {
     Extent {
         fillings: Fillings::Every,
         lines,
+    }
+}
+
+/// The gate's extent for a probe family whose row needs no route but
+/// `routes` beside cold: the gate's fillings; each single slot on trial,
+/// each candidate alone, read in order; `the_whole_domain`; and over the
+/// smallest fillings, the problem in order on each of `routes`.
+pub fn probe_gate_cold_and(routes: &[Route]) -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::Probe, Deciding::Nothing),
+            the_whole_domain(Opener::Probe, Deciding::Nothing),
+            on_the_routes(Opener::Probe, Deciding::Nothing, routes),
+        ],
+    }
+}
+
+/// The gate's extent for a solve family whose row needs no route but
+/// `routes` beside cold: under the reading solve, as the probe family's
+/// with the first deciding list, and each other deciding list on the
+/// problem in order read in order, cold; under the toy solve, each
+/// deciding list on the problem in order.
+pub fn solve_gate_cold_and(routes: &[Route]) -> Extent {
+    Extent {
+        fillings: Fillings::TheGates,
+        lines: vec![
+            each_candidate_alone(Opener::ReadingSolve, Deciding::TheFirst),
+            the_whole_domain(Opener::ReadingSolve, Deciding::TheFirst),
+            the_problem_in_order(Opener::ReadingSolve, Deciding::AllButTheFirst),
+            on_the_routes(Opener::ReadingSolve, Deciding::TheFirst, routes),
+            the_problem_in_order(Opener::ToySolve, Deciding::Every),
+        ],
     }
 }
 
@@ -252,6 +294,231 @@ pub const CELLS_AS_A_SOLVE_FAMILY: [Count; 23] = [
     Count::ComparedByK9,
 ];
 
+/// What the family "a guard on trial" as a probe family must reach: the
+/// guard closed and opened by the trial; a supposed place below a parent
+/// the trial made absent; a ring; reads K1 leaves out, of the guard whose
+/// members input the edit replaced g/x in.
+pub const GUARD_AS_A_PROBE_FAMILY: [Count; 14] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::LeftOutByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::SupposedValueOfAnotherType,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::RingUnderTheView,
+    Count::SupposedBelowAnAbsentParent,
+    Count::GuardClosedByTheTrial,
+    Count::GuardOpenedByTheTrial,
+];
+
+/// What the family "a guard on trial" as a solve family must reach: the
+/// guard closed and opened by the trial, a ring, and the counts of a solve
+/// deciding past its first candidate and of none holding. It puts g/x on
+/// no trial, so no place below an absent parent.
+pub const GUARD_AS_A_SOLVE_FAMILY: [Count; 15] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::RingUnderTheView,
+    Count::GuardClosedByTheTrial,
+    Count::GuardOpenedByTheTrial,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "a count on trial" as a probe family must reach: a
+/// count larger and smaller under the trial than the surrounding one; and
+/// trials supposing list/[0], which have no edited snapshot, with reads
+/// K2 judges there.
+pub const COUNT_AS_A_PROBE_FAMILY: [Count; 13] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::LargerCountUnderTheTrial,
+    Count::SmallerCountUnderTheTrial,
+    Count::DependedOfAPlaceAnsweredEarlier,
+    Count::TrialsWithNoEdit,
+    Count::NotDependedInATrialWithNoEdit,
+];
+
+/// What the family "a count on trial" as a solve family must reach: a
+/// count larger and smaller under the trial than the decided one, and the
+/// counts of a solve deciding past its first candidate and of none
+/// holding.
+pub const COUNT_AS_A_SOLVE_FAMILY: [Count; 14] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::LargerCountUnderTheTrial,
+    Count::SmallerCountUnderTheTrial,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "a failure by value" as a probe family must reach: a
+/// failure by value under the trial.
+pub const FAILURE_AS_A_PROBE_FAMILY: [Count; 9] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::FailureByValueUnderTheTrial,
+];
+
+/// What the family "a failure by value" as a solve family must reach: a
+/// failure by value under the trial, and the counts of a solve deciding
+/// past its first candidate and of none holding.
+pub const FAILURE_AS_A_SOLVE_FAMILY: [Count; 12] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::FailureByValueUnderTheTrial,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "a call declaring a child" as a probe family must
+/// reach: a child declared under the trial before its run depended, and
+/// after; and trials supposing m/<1>, which have no edited snapshot, with
+/// reads K2 judges there.
+pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::ChildDeclaredBeforeItsRunDepended,
+    Count::ChildDeclaredAfterItsRunDepended,
+    Count::DependedOfAPlaceAnsweredEarlier,
+    Count::TrialsWithNoEdit,
+    Count::NotDependedInATrialWithNoEdit,
+];
+
+/// What the family "a call declaring a child" as a solve family must
+/// reach: a child declared under the trial before its run depended, and
+/// after, and the counts of a solve deciding past its first candidate and
+/// of none holding.
+pub const CALL_AS_A_SOLVE_FAMILY: [Count; 13] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::ChildDeclaredBeforeItsRunDepended,
+    Count::ChildDeclaredAfterItsRunDepended,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "an instance given an argument" as a probe family must
+/// reach: a passed binding read through its declarer, the declarer's
+/// declaration depending on the trial, and not.
+pub const INSTANCE_AS_A_PROBE_FAMILY: [Count; 10] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+    Count::ThroughADeclarerThatDepended,
+];
+
+/// What the family "an instance given an argument" as a solve family must
+/// reach: as a probe family, and the counts of a solve deciding past its
+/// first candidate and of none holding.
+pub const INSTANCE_AS_A_SOLVE_FAMILY: [Count; 13] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+    Count::ThroughADeclarerThatDepended,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
+/// What the family "a shape under the trial" as a probe family must
+/// reach: a read through the view waiting on a section, and on the route
+/// after the rest a log told with the snapshot's answers there.
+pub const SHAPE_AS_A_PROBE_FAMILY: [Count; 10] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::SectionUnderTheView,
+    Count::LogToldWithTheSnapshotsAnswersThere,
+    Count::ComparedForNoTrace,
+];
+
+/// What the family "a shape under the trial" as a solve family must
+/// reach: a read through the view waiting on a section, and the counts of
+/// a solve deciding past its first candidate and of none holding.
+pub const SHAPE_AS_A_SOLVE_FAMILY: [Count; 12] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::SectionUnderTheView,
+    Count::Decided,
+    Count::DecidedNotAtTheFirst,
+    Count::NoCandidateHolds,
+    Count::ComparedByK8,
+    Count::ComparedByK9,
+];
+
 /// Walks `family` as `kind` over `extent` on the honest cores, failing on
 /// a mismatch or on a count among `required` left at zero.
 pub fn walked(family: &Family, kind: KindOfFamily, extent: &Extent, required: &[Count]) {
@@ -288,6 +555,126 @@ fn a_solve_s_trials_over_cells_over_the_unknowns_are_the_truth_about_the_decided
         KindOfFamily::Solve,
         &solve_gate(),
         &CELLS_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_a_guard_on_trial_are_the_truth_about_the_supposed_design() {
+    walked(
+        &a_guard_on_trial(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &GUARD_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_a_guard_on_trial_are_the_truth_about_the_decided_design() {
+    walked(
+        &a_guard_on_trial(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &GUARD_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_a_count_on_trial_are_the_truth_about_the_supposed_design() {
+    walked(
+        &a_count_on_trial(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &COUNT_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_a_count_on_trial_are_the_truth_about_the_decided_design() {
+    walked(
+        &a_count_on_trial(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &COUNT_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_a_failure_by_value_are_the_truth_about_the_supposed_design() {
+    walked(
+        &a_failure_by_value(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &FAILURE_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_a_failure_by_value_are_the_truth_about_the_decided_design() {
+    walked(
+        &a_failure_by_value(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &FAILURE_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_a_call_declaring_a_child_are_the_truth_about_the_supposed_design() {
+    walked(
+        &a_call_declaring_a_child(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &CALL_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_a_call_declaring_a_child_are_the_truth_about_the_decided_design() {
+    walked(
+        &a_call_declaring_a_child(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &CALL_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_an_instance_given_an_argument_are_the_truth_about_the_supposed_design() {
+    walked(
+        &an_instance_given_an_argument(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[]),
+        &INSTANCE_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_an_instance_given_an_argument_are_the_truth_about_the_decided_design() {
+    walked(
+        &an_instance_given_an_argument(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[]),
+        &INSTANCE_AS_A_SOLVE_FAMILY,
+    );
+}
+
+#[test]
+fn a_probe_s_reads_over_a_shape_under_the_trial_are_the_truth_about_the_supposed_design() {
+    walked(
+        &a_shape_under_the_trial(),
+        KindOfFamily::Probe,
+        &probe_gate_cold_and(&[Route::AfterTheRest]),
+        &SHAPE_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_solve_s_trials_over_a_shape_under_the_trial_are_the_truth_about_the_decided_design() {
+    walked(
+        &a_shape_under_the_trial(),
+        KindOfFamily::Solve,
+        &solve_gate_cold_and(&[Route::AfterTheRest]),
+        &SHAPE_AS_A_SOLVE_FAMILY,
     );
 }
 

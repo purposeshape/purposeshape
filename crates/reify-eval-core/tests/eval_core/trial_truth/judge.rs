@@ -7,7 +7,10 @@
 //! trials leave no trace in the real design. A read failing several checks
 //! is reported under the first.
 
+use std::collections::BTreeSet;
+
 use crate::probe::{Log, Saw};
+use crate::sequences::design::ModelPath;
 use crate::sequences::reference::Trial;
 
 use super::mismatch::{Against, Check, Fault, ReadShown, Shown, TracedShown};
@@ -60,18 +63,19 @@ pub fn lined_up(log: Log, truth: &Truth) -> Result<Log, Fault> {
 }
 
 /// Every fault of `log`, which lines up with the trials of `truth`, read
-/// by read, each read's under its first check failed; K1 bounded as
-/// `bound` says.
-pub fn judge(log: &Log, truth: &Truth, bound: K1Bound) -> Vec<Fault> {
+/// by read, each read's under its first check failed; K1 in each trial
+/// bounded as `bounds` says for it.
+pub fn judge(log: &Log, truth: &Truth, bounds: &[K1Bound]) -> Vec<Fault> {
     let mut faults = Vec::new();
-    for (at, (trial, row)) in truth.trials().iter().zip(&log.0).enumerate() {
+    let trials = truth.trials().iter().zip(&log.0).zip(bounds);
+    for (at, ((trial, row), bound)) in trials.enumerate() {
         let found = found_bound(truth, at, trial);
-        if found != bound {
+        if found != *bound {
             faults.push(Fault {
                 check: Check::K1Bound,
                 shown: Shown::Bound {
                     trial: at,
-                    expected: bound,
+                    expected: bound.clone(),
                     found,
                 },
             });
@@ -87,16 +91,14 @@ pub fn judge(log: &Log, truth: &Truth, bound: K1Bound) -> Vec<Fault> {
 
 /// What K1 compares in trial `at`.
 fn found_bound(truth: &Truth, at: usize, trial: &Trial) -> K1Bound {
-    let reads = trial.read_places().len();
-    match &truth.edited[at] {
-        Some(edited) => K1Bound {
-            edit_built: true,
-            left_out: reads - edited.compared.len(),
-        },
-        None => K1Bound {
-            edit_built: false,
-            left_out: reads,
-        },
+    let Some(edited) = &truth.edited[at] else {
+        return K1Bound::NoEdit;
+    };
+    let compared: BTreeSet<&ModelPath> = edited.compared.iter().map(|read| &read.place).collect();
+    let places = trial.read_places().iter().flatten();
+    let left_out = places.filter(|place| !compared.contains(place)).cloned();
+    K1Bound::Edit {
+        left_out: left_out.collect(),
     }
 }
 

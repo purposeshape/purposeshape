@@ -364,11 +364,21 @@ impl Walk<'_> {
         };
         self.reached.held(ask);
         if let Some(log) = &log {
-            let bound = (self.family.k1_bound)(case.filling, case.on_trial);
-            for fault in judge(log, &truth, bound) {
+            let family = self.family;
+            let bounds: Vec<_> = case
+                .candidates
+                .iter()
+                .map(|candidate| (family.k1_bound)(case.filling, case.on_trial, candidate))
+                .collect();
+            for fault in judge(log, &truth, &bounds) {
                 self.failed(fault, case, Some(ask));
             }
-            self.reached.log(log, &truth, case.candidates);
+            let another_type: Vec<bool> = case
+                .candidates
+                .iter()
+                .map(|candidate| family.supposes_another_type(self.kind, case.on_trial, candidate))
+                .collect();
+            self.reached.log(log, &truth, &another_type);
         }
         let real = played.told.real_design(&ask.on, &self.family.reads);
         if let (KindOfFamily::Probe, Some(real)) = (self.kind, &real) {
@@ -415,7 +425,7 @@ impl Walk<'_> {
 
     fn line(&mut self, filling: &Filling, line: &Line, oracles: &mut Oracles) {
         let family = self.family;
-        for on_trial in line.sets.of(family.slots.len()) {
+        for on_trial in line.sets.of(&family.slots_put_on_trial(self.kind)) {
             let outcomes: Vec<Vec<Part>> = on_trial
                 .iter()
                 .map(|at| self.kind.outcomes(&family.slots[*at]))

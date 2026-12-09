@@ -96,16 +96,20 @@ pub struct Asks<'a> {
     pub input: &'a dyn Fn(IntInput) -> String,
 }
 
+impl Requests {
+    pub const EVERY: [Requests; 2] = [Requests::Live, Requests::Ended];
+}
+
 impl Route {
     /// The routes across an edit of each of `inputs`, by each of `by`,
-    /// with requests each way.
-    pub fn across_edits(inputs: &[IntInput], by: &[i64]) -> Vec<Route> {
+    /// with requests each way of `requests`.
+    pub fn across_edits(inputs: &[IntInput], by: &[i64], requests: &[Requests]) -> Vec<Route> {
         let edits = inputs.iter().flat_map(|input| {
             by.iter().flat_map(move |by| {
-                [Requests::Live, Requests::Ended].map(|requests| EditOf {
+                requests.iter().map(move |requests| EditOf {
                     input: *input,
                     by: *by,
-                    requests,
+                    requests: *requests,
                 })
             })
         });

@@ -7,11 +7,11 @@
 
 use std::collections::BTreeSet;
 
-use reify_eval_core::StepKey;
+use reify_eval_core::{Link, StepKey};
 
 use crate::sequences::design::{
-    Decl, Inputs, ModelPath, Part, PartType, ToyKind, cell, constant, declarer, input, int, named,
-    probe, problem, solve, solved_flag, solved_int,
+    Decl, Inputs, Key, ModelPath, Part, PartType, ToyKind, Val, cell, constant, declarer, input,
+    int, named, probe, problem, solve, solved_flag, solved_int,
 };
 use crate::sequences::under_r::{at, r, read};
 
@@ -35,11 +35,27 @@ impl Filling {
     }
 }
 
-/// A member of r: its name, its declaration, and the declaration in words.
+/// A member of r: its name, its declaration, the declaration in words,
+/// and the inputs of the design its declaration names beside the family's
+/// own (the members input of a scope or a guard, a call's sites, a
+/// collection's element).
 pub struct Member {
     pub name: &'static str,
     pub decl: Decl,
     pub words: String,
+    pub inputs: Vec<(Key, Val)>,
+}
+
+impl Member {
+    /// A member whose declaration names no input of its own.
+    pub fn of(name: &'static str, decl: Decl, words: String) -> Member {
+        Member {
+            name,
+            decl,
+            words,
+            inputs: Vec::new(),
+        }
+    }
 }
 
 /// The template's own members of r for a filling.
@@ -101,72 +117,118 @@ pub enum Fillings {
 /// The input the cell i reads.
 const I_INPUT: &str = "i0";
 
-/// A place a view may suppose: a member of r named `name` that answers a
-/// value of `of_type`, which in the snapshot is a plain cell over the
-/// input "`name`0" holding `held`, and the outcomes a trial may suppose
-/// there.
+/// Where a slot is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seat {
+    /// A member of r named as the slot is: in the snapshot a plain cell
+    /// over the input "`name`0" holding `held`; on trial in a solve family,
+    /// a part of the solve.
+    OfR { held: i64 },
+    /// The place `at` below a member of r, which the template declares: on
+    /// trial as a probe family only, since only a member of r can be a part
+    /// of the solve.
+    Below { at: ModelPath },
+}
+
+/// A place a view may suppose, named `name` in words; the type it answers
+/// in a solve family, where a member of r on trial is a part read as that
+/// type; where it is; and the outcomes a trial may suppose there.
 pub struct Slot {
     pub name: &'static str,
     pub of_type: PartType,
-    pub held: i64,
+    pub seat: Seat,
     pub outcomes: Vec<Part>,
 }
 
 impl Slot {
     pub fn place(&self) -> ModelPath {
-        at(&[self.name])
-    }
-
-    fn input(&self) -> String {
-        format!("{}0", self.name)
-    }
-
-    /// The slot as a plain cell over its own input.
-    fn plain(&self) -> Member {
-        Member {
-            name: self.name,
-            decl: cell([input(&self.input())]),
-            words: format!("a cell over the input \"{}\" = {}", self.input(), self.held),
+        match &self.seat {
+            Seat::OfR { .. } => at(&[self.name]),
+            Seat::Below { at } => at.clone(),
         }
     }
 
-    /// The slot as part `part` of the solve s, read as its type.
+    /// The input a member of r reads as a plain cell, and what it holds.
+    fn held_input(&self) -> Option<(String, i64)> {
+        match self.seat {
+            Seat::OfR { held } => Some((format!("{}0", self.name), held)),
+            Seat::Below { .. } => None,
+        }
+    }
+
+    /// A member of r as a plain cell over its own input.
+    fn plain(&self) -> Option<Member> {
+        let (input_name, held) = self.held_input()?;
+        let words = format!("a cell over the input \"{input_name}\" = {held}");
+        Some(Member::of(self.name, cell([input(&input_name)]), words))
+    }
+
+    /// A member of r as part `part` of the solve s, read as its type.
     fn solved(&self, part: usize) -> Member {
         let (decl, as_type) = match self.of_type {
             PartType::Int => (solved_int(read(&["s"]), part as i64), "an int"),
             PartType::Flag => (solved_flag(read(&["s"]), part as i64), "a flag"),
         };
-        Member {
-            name: self.name,
-            decl,
-            words: format!("part {part} of the solve s, as {as_type}"),
-        }
+        let words = format!("part {part} of the solve s, as {as_type}");
+        Member::of(self.name, decl, words)
     }
 
     /// Whether `part` is of the slot's type.
     fn takes(&self, part: &Part) -> bool {
-        matches!(
-            (self.of_type, part),
-            (PartType::Int, Part::Int(_)) | (PartType::Flag, Part::Flag(_))
-        )
+        takes(self.of_type, part)
     }
 }
 
-/// What K1 can compare in each trial of a filling with some slots on
-/// trial: whether the edited snapshot is built, and how many reads of the
-/// trial it leaves out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct K1Bound {
-    pub edit_built: bool,
-    pub left_out: usize,
+/// Whether `part` is of the type `of_type`.
+fn takes(of_type: PartType, part: &Part) -> bool {
+    matches!(
+        (of_type, part),
+        (PartType::Int, Part::Int(_)) | (PartType::Flag, Part::Flag(_))
+    )
+}
+
+/// What K1 can compare in a trial: whether its edited snapshot is built,
+/// and if it is, the places whose reads it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum K1Bound {
+    /// Not built: a place the trial supposes cannot be held there.
+    NoEdit,
+    Edit {
+        left_out: BTreeSet<ModelPath>,
+    },
+}
+
+impl K1Bound {
+    /// Built, and speaking for every read.
+    pub fn every_read() -> K1Bound {
+        K1Bound::Edit {
+            left_out: BTreeSet::new(),
+        }
+    }
+
+    pub fn in_words(&self) -> String {
+        match self {
+            K1Bound::NoEdit => "no edited snapshot".to_owned(),
+            K1Bound::Edit { left_out } if left_out.is_empty() => {
+                "an edited snapshot speaking for every read".to_owned()
+            }
+            K1Bound::Edit { left_out } => {
+                let places: Vec<_> = left_out.iter().map(shown).collect();
+                format!(
+                    "an edited snapshot leaving out the reads of {}",
+                    places.join(", ")
+                )
+            }
+        }
+    }
 }
 
 /// The slots on trial, by their index among a family's slots.
 pub type OnTrial = [usize];
 
-/// What K1 can compare in each trial, for a filling and the slots on
-/// trial.
-pub type K1BoundOf = dyn Fn(&Filling, &OnTrial) -> K1Bound;
+/// What K1 can compare in a trial, for a filling, the slots on trial and
+/// the candidate the trial supposes, a part for each of them in order.
+pub type K1BoundOf = dyn Fn(&Filling, &OnTrial, &[Part]) -> K1Bound;
 
 pub struct Family {
     pub name: &'static str,
@@ -199,9 +261,9 @@ pub enum IntInput {
     I,
     /// The input of the slot at this index, which its plain cell reads.
     Slot(usize),
-    /// The input of the first slot on trial: no read of a trial reaches
-    /// it, since every read through the view sees the slot supposed, and
-    /// in a solve family no node reads it.
+    /// The input of the first slot on trial, a member of r: no read of a
+    /// trial reaches it, since every read through the view sees the slot
+    /// supposed, and in a solve family no node reads it.
     OfTheFirstOnTrial,
 }
 
@@ -247,6 +309,24 @@ impl KindOfFamily {
         }
     }
 
+    /// Whether `slot` goes on trial: in a solve family only a member of r,
+    /// which can be a part of the solve.
+    pub fn puts_on_trial(self, slot: &Slot) -> bool {
+        match (self, &slot.seat) {
+            (KindOfFamily::Probe, _) | (KindOfFamily::Solve, Seat::OfR { .. }) => true,
+            (KindOfFamily::Solve, Seat::Below { .. }) => false,
+        }
+    }
+
+    /// The type the place of `slot` answers: in a probe family a member of
+    /// r is a plain cell, an int.
+    pub fn answers_at(self, slot: &Slot) -> PartType {
+        match (self, &slot.seat) {
+            (KindOfFamily::Probe, Seat::OfR { .. }) => PartType::Int,
+            _ => slot.of_type,
+        }
+    }
+
     /// Whether the cold route asks every read of the family after the
     /// opener: in a solve family, where K7 to K9 judge them in the real
     /// design.
@@ -264,12 +344,14 @@ impl KindOfFamily {
         }
     }
 
-    /// The slot as the design declares it: on trial as part `part` of
-    /// the opener, or not on trial.
-    fn slot(self, slot: &Slot, part: Option<usize>) -> Member {
-        match (self, part) {
-            (KindOfFamily::Solve, Some(part)) => slot.solved(part),
-            (KindOfFamily::Probe, _) | (KindOfFamily::Solve, None) => slot.plain(),
+    /// The slot as a member of r: on trial as part `part` of the opener, or
+    /// not on trial; none for a place below a member, which the template
+    /// declares.
+    fn slot(self, slot: &Slot, part: Option<usize>) -> Option<Member> {
+        match (self, part, &slot.seat) {
+            (_, _, Seat::Below { .. }) => None,
+            (KindOfFamily::Solve, Some(part), Seat::OfR { .. }) => Some(slot.solved(part)),
+            (KindOfFamily::Probe, _, _) | (KindOfFamily::Solve, None, _) => slot.plain(),
         }
     }
 
@@ -283,15 +365,15 @@ impl KindOfFamily {
         let supposing = unknowns.iter().map(binding);
         let reading = designed.reads.iter().map(binding);
         match self {
-            KindOfFamily::Probe => Member {
-                name: "p",
-                decl: probe(input("problem"), supposing, reading),
-                words: format!(
+            KindOfFamily::Probe => Member::of(
+                "p",
+                probe(input("problem"), supposing, reading),
+                format!(
                     "the probe of the problem at \"problem\", supposing {}, reading {}",
                     named_steps(unknowns),
                     named_steps(designed.reads)
                 ),
-            },
+            ),
             KindOfFamily::Solve => {
                 let bits = designed.deciding_bits();
                 let mut decl = solve(input("problem"), supposing, reading);
@@ -301,28 +383,31 @@ impl KindOfFamily {
                     OpenerDeclared::AsItsKind => ToyKind::Solve,
                     OpenerDeclared::AsAProbe => ToyKind::Probe,
                 };
-                Member {
-                    name: "s",
-                    decl,
-                    words: format!(
-                        "the solve of the problem at \"problem\", supposing {}, reading {}, \
-                         its binding \"deciding\" the constant {bits}, so decided by {}",
-                        named_steps(unknowns),
-                        named_steps(designed.reads),
-                        named_steps(designed.deciding)
-                    ),
-                }
+                let words = format!(
+                    "the solve of the problem at \"problem\", supposing {}, reading {}, its \
+                     binding \"deciding\" the constant {bits}, so decided by {}",
+                    named_steps(unknowns),
+                    named_steps(designed.reads),
+                    named_steps(designed.deciding)
+                );
+                Member::of("s", decl, words)
             }
         }
     }
 }
 
-/// `place` by its steps below r, joined by "/".
+/// `place` by its steps below r, joined by "/": a call's child as the
+/// chain of its call sites in angle brackets, each iteration index in
+/// square ones.
 pub fn shown(place: &ModelPath) -> String {
+    let link = |link: &Link| match link {
+        Link::Site(site) => site.to_string(),
+        Link::Iteration(index) => format!("[{index}]"),
+    };
     let steps = place.steps.iter().map(|step| match step.key() {
         StepKey::Name(name) => name.to_string(),
         StepKey::Index(index) => format!("[{index}]"),
-        other => format!("{other:?}"),
+        StepKey::Chain(links) => format!("<{}>", links.iter().map(link).collect::<String>()),
     });
     [place.root.clone()]
         .into_iter()
@@ -359,19 +444,53 @@ impl Family {
         on_trial.iter().map(|at| self.slots[*at].place()).collect()
     }
 
-    /// Every int input of the family's designs: "i0" and each slot's.
+    /// Every int input of the family's designs: "i0" and that of each slot
+    /// that is a member of r.
     pub fn int_inputs(&self) -> Vec<IntInput> {
-        let slots = (0..self.slots.len()).map(IntInput::Slot);
+        let slots = self.slots.iter().enumerate();
+        let of_r = slots.filter(|(_, slot)| slot.held_input().is_some());
+        let slots = of_r.map(|(at, _)| IntInput::Slot(at));
         [IntInput::I].into_iter().chain(slots).collect()
     }
 
     /// The name of `input` in a design with the slots `on_trial` on trial.
+    ///
+    /// # Panics
+    ///
+    /// Where `input` names the input of a slot below a member, which has
+    /// none.
     pub fn int_input(&self, input: IntInput, on_trial: &OnTrial) -> String {
+        let of_slot = |at: usize| {
+            let held = self.slots[at].held_input();
+            let (name, _) = held.expect("a slot with an input of its own is a member of r");
+            name
+        };
         match input {
             IntInput::I => I_INPUT.to_owned(),
-            IntInput::Slot(at) => self.slots[at].input(),
-            IntInput::OfTheFirstOnTrial => self.slots[on_trial[0]].input(),
+            IntInput::Slot(at) => of_slot(at),
+            IntInput::OfTheFirstOnTrial => of_slot(on_trial[0]),
         }
+    }
+
+    /// The indices of the slots `kind` puts on trial.
+    pub fn slots_put_on_trial(&self, kind: KindOfFamily) -> Vec<usize> {
+        let slots = self.slots.iter().enumerate();
+        let put = slots.filter(|(_, slot)| kind.puts_on_trial(slot));
+        put.map(|(at, _)| at).collect()
+    }
+
+    /// Whether a trial of `candidate` over the slots `on_trial` supposes a
+    /// value of another type than its place answers in a family of `kind`.
+    pub fn supposes_another_type(
+        &self,
+        kind: KindOfFamily,
+        on_trial: &OnTrial,
+        candidate: &[Part],
+    ) -> bool {
+        let parts = on_trial.iter().zip(candidate);
+        parts
+            .into_iter()
+            .any(|(at, part)| !takes(kind.answers_at(&self.slots[*at]), part))
     }
 
     /// The fillings a walk plays.
@@ -394,15 +513,12 @@ impl Family {
     pub fn members(&self, kind: KindOfFamily, designed: &Designed) -> Vec<Member> {
         let on_trial = designed.on_trial;
         let slots = self.slots.iter().enumerate();
-        let slots = slots.map(|(at, slot)| {
+        let slots = slots.filter_map(|(at, slot)| {
             let part = on_trial.iter().position(|on| *on == at);
             kind.slot(slot, part)
         });
-        let i = Member {
-            name: "i",
-            decl: cell([input(I_INPUT)]),
-            words: format!("a cell over the input \"{I_INPUT}\" = {}", self.i_holds),
-        };
+        let words = format!("a cell over the input \"{I_INPUT}\" = {}", self.i_holds);
+        let i = Member::of("i", cell([input(I_INPUT)]), words);
         let own = (self.template.members)(designed.filling);
         let opener = kind.opener_member(&self.unknowns(on_trial), designed);
         slots.chain([i]).chain(own).chain([opener]).collect()
@@ -417,17 +533,20 @@ impl Family {
     pub fn design(&self, kind: KindOfFamily, designed: &Designed) -> Inputs {
         let members = self.members(kind, designed);
         self.assert_every_member_read(kind, &members);
-        let held = members.into_iter().map(|member| (member.name, member.decl));
-        let slots = self
-            .slots
+        let own_inputs: Vec<(Key, Val)> = members
             .iter()
-            .map(|slot| (named(&slot.input()), int(slot.held)));
+            .flat_map(|member| member.inputs.iter().cloned())
+            .collect();
+        let held = members.into_iter().map(|member| (member.name, member.decl));
+        let slots = self.slots.iter().filter_map(Slot::held_input);
+        let slots = slots.map(|(name, held)| (named(&name), int(held)));
         let problem = problem(
             designed.candidates.iter().cloned(),
             designed.reads.len() as u64,
         );
         let others = slots
             .chain([(named(I_INPUT), int(self.i_holds))])
+            .chain(own_inputs)
             .chain([(named("problem"), problem)]);
         r(held, others)
     }
@@ -449,10 +568,11 @@ impl Family {
 }
 
 mod tests {
-    use super::{Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Template};
+    use super::{Designed, Filling, Hole, KindOfFamily, Member, OpenerDeclared, Seat, Template};
     use crate::sequences::design::*;
     use crate::sequences::under_r::{at, r, read};
-    use crate::trial_truth::families::cells_over_the_unknowns;
+    use crate::trial_truth::families::cells::cells_over_the_unknowns;
+    use crate::trial_truth::families::guard::a_guard_on_trial;
 
     fn two_holes() -> Template {
         let labels = |count: usize| (0..count).map(|at| at.to_string()).collect();
@@ -585,6 +705,33 @@ mod tests {
             solve_family(OpenerDeclared::AsAProbe),
             by_hand(ToyKind::Probe)
         );
+    }
+
+    #[test]
+    fn a_slot_below_a_member_is_no_member_of_r_and_goes_on_trial_in_a_probe_family_only() {
+        let family = a_guard_on_trial();
+        assert_eq!(
+            family.slots[2].seat,
+            Seat::Below {
+                at: at(&["g", "x"])
+            }
+        );
+        assert_eq!(family.slots_put_on_trial(KindOfFamily::Probe), [0, 1, 2]);
+        assert_eq!(family.slots_put_on_trial(KindOfFamily::Solve), [0, 1]);
+        let filling = Filling(vec![0, 0, 0]);
+        let reads = family.reads.clone();
+        let candidates = [vec![Part::Int(50)]];
+        let designed = Designed {
+            filling: &filling,
+            on_trial: &[2],
+            candidates: &candidates,
+            reads: &reads,
+            deciding: &[],
+            declared: OpenerDeclared::AsItsKind,
+        };
+        let members = family.members(KindOfFamily::Probe, &designed);
+        let names: Vec<_> = members.iter().map(|member| member.name).collect();
+        assert_eq!(names, ["f", "a", "i", "g", "y", "p"]);
     }
 
     #[test]

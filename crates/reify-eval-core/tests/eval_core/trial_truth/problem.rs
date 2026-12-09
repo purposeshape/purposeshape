@@ -16,11 +16,14 @@ pub enum SetsOnTrial {
 }
 
 impl SetsOnTrial {
-    /// The sets, out of `slots` slots, each by the slots' indices.
-    pub fn of(self, slots: usize) -> Vec<Vec<usize>> {
-        let ones = (0..slots).map(|slot| vec![slot]);
-        let pairs =
-            (0..slots).flat_map(|first| (first + 1..slots).map(move |second| vec![first, second]));
+    /// The sets of the slots at `slots`, indices in increasing order.
+    pub fn of(self, slots: &[usize]) -> Vec<Vec<usize>> {
+        let ones = slots.iter().map(|slot| vec![*slot]);
+        let pairs = slots.iter().enumerate().flat_map(|(at, first)| {
+            slots[at + 1..]
+                .iter()
+                .map(move |second| vec![*first, *second])
+        });
         match self {
             SetsOnTrial::Singles => ones.collect(),
             SetsOnTrial::SinglesAndPairs => ones.chain(pairs).collect(),
@@ -103,7 +106,7 @@ mod tests {
     #[test]
     fn the_sets_on_trial_are_each_slot_alone_and_each_pair() {
         assert_eq!(
-            SetsOnTrial::SinglesAndPairs.of(3),
+            SetsOnTrial::SinglesAndPairs.of(&[0, 1, 2]),
             [
                 vec![0],
                 vec![1],
@@ -113,7 +116,11 @@ mod tests {
                 vec![1, 2]
             ]
         );
-        assert_eq!(SetsOnTrial::Singles.of(3), [vec![0], vec![1], vec![2]]);
+        assert_eq!(SetsOnTrial::Singles.of(&[0, 2]), [vec![0], vec![2]]);
+        assert_eq!(
+            SetsOnTrial::SinglesAndPairs.of(&[1, 3]),
+            [vec![1], vec![3], vec![1, 3]]
+        );
     }
 
     #[test]

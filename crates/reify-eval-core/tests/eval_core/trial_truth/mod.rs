@@ -24,7 +24,7 @@ mod mismatch;
 mod openers;
 mod oracle;
 mod problem;
-mod reached;
+pub(crate) mod reached;
 mod reading;
 mod route;
 mod solve_judge;

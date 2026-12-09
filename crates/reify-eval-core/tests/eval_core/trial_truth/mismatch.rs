@@ -344,7 +344,9 @@ impl fmt::Display for Shown {
                 found,
             } => write!(
                 f,
-                "in trial {trial}, the family expects {expected:?} and the trial gives {found:?}"
+                "in trial {trial}, the family expects {} and the trial gives {}",
+                expected.in_words(),
+                found.in_words()
             ),
             Shown::Read(read) => write!(f, "{read}"),
             Shown::Solve(solve) => write!(f, "{solve}"),

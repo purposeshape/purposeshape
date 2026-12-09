@@ -1,21 +1,23 @@
 //! What a walk reached, counted, so that a walk that passed because
-//! nothing it names was ever met shows. These are the counts the shape of
-//! the reference's trials shows for any family, those of what the core
-//! held when the opener was asked, and those of a solve; the counts of the
-//! shapes particular to other templates (a count or a guard the trial
-//! changes, a child declared under the trial, a section under the view)
-//! are not here.
+//! nothing it names was ever met shows: the counts the shape of the
+//! reference's trials shows, those of what the core held when the opener
+//! was asked, and those of a solve. A count is a number of cases, trials or
+//! reads with a property; the property of a read's place is read from the
+//! reference's trial, and where it compares the trial with the
+//! surrounding state, from what a fresh core answers there.
 
+use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::Failure;
+use reify_eval_core::{Failure, StepKey};
 
 use crate::probe::{Log, Saw, Sight};
-use crate::sequences::dependence::Trace;
-use crate::sequences::design::{ModelPath, Part};
-use crate::sequences::expected::Expect;
+use crate::sequences::dependence::{Trace, declaration_depended};
+use crate::sequences::design::{ModelPath, ToyKind};
+use crate::sequences::expected::{Expect, Out};
 use crate::sequences::reference::Trial;
+use crate::toy;
 
 use super::openers::Decision;
 use super::oracle::Truth;
@@ -30,6 +32,9 @@ pub enum Count {
     ComparedByK1,
     LeftOutByK1,
     TrialsWithNoEdit,
+    /// A read flagged "did not depend" in a trial with no edited snapshot,
+    /// which K2 judges where K1 cannot.
+    NotDependedInATrialWithNoEdit,
     Depended,
     NotDepended,
     /// A read that did not depend, in a trial where another read differs
@@ -37,13 +42,40 @@ pub enum Count {
     NotDependedBesideAReadThatDiffers,
     /// A read that depended and gave the surrounding state's answer.
     DependedAsTheSurroundingState,
-    /// A trial supposing a flag: every slot of a probe family holds an
-    /// int.
+    /// A trial supposing, at a place, a value of another type than the
+    /// place answers.
     SupposedValueOfAnotherType,
     PlaceWhereNothingIsDeclared,
     RingUnderTheView,
     SupposedBelowAnAbsentParent,
     FailureByValueUnderTheTrial,
+    /// A read of an element the trial's count declares and the surrounding
+    /// state's does not.
+    LargerCountUnderTheTrial,
+    /// A read of an element the surrounding state's count declares and the
+    /// trial's does not.
+    SmallerCountUnderTheTrial,
+    /// A read of a guard the trial answers absent, which the surrounding
+    /// state does not.
+    GuardClosedByTheTrial,
+    /// A read of a guard the trial opens, which the surrounding state does
+    /// not.
+    GuardOpenedByTheTrial,
+    /// A read of a child a call's run declared under the trial before the
+    /// run first depended on what the trial supposed.
+    ChildDeclaredBeforeItsRunDepended,
+    /// A read of a child a call's run declared under the trial after the
+    /// run first depended on what the trial supposed.
+    ChildDeclaredAfterItsRunDepended,
+    /// A read that depended on the trial and read a passed binding through
+    /// a declarer whose declaration did not depend: an argument on trial.
+    ArgumentOnTrialThroughADeclarerThatDidNot,
+    /// A read that depended on the trial and read a passed binding through
+    /// a declarer whose declaration did.
+    ThroughADeclarerThatDepended,
+    /// A read that depended on the trial and whose working-out reached a
+    /// shape, built in a section on the kernel.
+    SectionUnderTheView,
     /// A read that depended, of a place the work of an earlier read of its
     /// trial had answered.
     DependedOfAPlaceAnsweredEarlier,
@@ -79,13 +111,14 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 32] = [
+    pub const EVERY: [Count; 42] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
         Count::ComparedByK1,
         Count::LeftOutByK1,
         Count::TrialsWithNoEdit,
+        Count::NotDependedInATrialWithNoEdit,
         Count::Depended,
         Count::NotDepended,
         Count::NotDependedBesideAReadThatDiffers,
@@ -95,6 +128,15 @@ impl Count {
         Count::RingUnderTheView,
         Count::SupposedBelowAnAbsentParent,
         Count::FailureByValueUnderTheTrial,
+        Count::LargerCountUnderTheTrial,
+        Count::SmallerCountUnderTheTrial,
+        Count::GuardClosedByTheTrial,
+        Count::GuardOpenedByTheTrial,
+        Count::ChildDeclaredBeforeItsRunDepended,
+        Count::ChildDeclaredAfterItsRunDepended,
+        Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+        Count::ThroughADeclarerThatDepended,
+        Count::SectionUnderTheView,
         Count::DependedOfAPlaceAnsweredEarlier,
         Count::DependedOfANodeDeclaredAlike,
         Count::TwiceRanNoMoreBodiesThanOnce,
@@ -122,6 +164,7 @@ impl Count {
             Count::ComparedByK1 => "reads K1 compared",
             Count::LeftOutByK1 => "reads K1 left out",
             Count::TrialsWithNoEdit => "trials with no edit",
+            Count::NotDependedInATrialWithNoEdit => "not depended, in a trial with no edit",
             Count::Depended => "reads flagged depended",
             Count::NotDepended => "reads flagged not depended",
             Count::NotDependedBesideAReadThatDiffers => {
@@ -133,6 +176,19 @@ impl Count {
             Count::RingUnderTheView => "reads of a ring under the view",
             Count::SupposedBelowAnAbsentParent => "trials supposing below an absent parent",
             Count::FailureByValueUnderTheTrial => "reads failing by value under the trial",
+            Count::LargerCountUnderTheTrial => "elements of a count larger under the trial",
+            Count::SmallerCountUnderTheTrial => "elements of a count smaller under the trial",
+            Count::GuardClosedByTheTrial => "guards the trial closed",
+            Count::GuardOpenedByTheTrial => "guards the trial opened",
+            Count::ChildDeclaredBeforeItsRunDepended => {
+                "children declared before their run depended"
+            }
+            Count::ChildDeclaredAfterItsRunDepended => "children declared after their run depended",
+            Count::ArgumentOnTrialThroughADeclarerThatDidNot => {
+                "arguments on trial, through a declarer that did not depend"
+            }
+            Count::ThroughADeclarerThatDepended => "reads through a declarer that depended",
+            Count::SectionUnderTheView => "reads waiting on a section under the view",
             Count::DependedOfAPlaceAnsweredEarlier => {
                 "depended, of a place an earlier read answered"
             }
@@ -216,16 +272,18 @@ impl Reached {
         self.add(Count::ComparedByK9, judged.by_k9);
     }
 
-    /// Counts one log, judged against `truth`, whose trials supposed
-    /// `candidates` in turn.
-    pub fn log(&mut self, log: &Log, truth: &Truth, candidates: &[Vec<Part>]) {
-        let trials = truth.trials().iter().zip(&log.0).zip(candidates);
-        for (at, ((trial, row), candidate)) in trials.enumerate() {
-            self.trial(truth, at, trial, row, candidate);
+    /// Counts one log, judged against `truth`, whose trials each supposed
+    /// a value of another type than its place answers or not, as
+    /// `another_type` says of each in turn.
+    pub fn log(&mut self, log: &Log, truth: &Truth, another_type: &[bool]) {
+        let trials = truth.trials().iter().zip(&log.0).zip(another_type);
+        for (at, ((trial, row), another_type)) in trials.enumerate() {
+            self.add(Count::SupposedValueOfAnotherType, u64::from(*another_type));
+            self.trial(truth, at, trial, row);
         }
     }
 
-    fn trial(&mut self, truth: &Truth, at: usize, trial: &Trial, row: &[Saw], candidate: &[Part]) {
+    fn trial(&mut self, truth: &Truth, at: usize, trial: &Trial, row: &[Saw]) {
         self.add(Count::Trials, 1);
         self.add(Count::ReadsJudged, row.len() as u64);
         match &truth.edited[at] {
@@ -234,10 +292,12 @@ impl Reached {
                 self.add(Count::ComparedByK1, compared);
                 self.add(Count::LeftOutByK1, row.len() as u64 - compared);
             }
-            None => self.add(Count::TrialsWithNoEdit, 1),
+            None => {
+                self.add(Count::TrialsWithNoEdit, 1);
+                let not_depended = row.iter().filter(|saw| !saw.depended).count();
+                self.add(Count::NotDependedInATrialWithNoEdit, not_depended as u64);
+            }
         }
-        let another_type = candidate.iter().any(|part| matches!(part, Part::Flag(_)));
-        self.add(Count::SupposedValueOfAnotherType, u64::from(another_type));
         self.add(
             Count::SupposedBelowAnAbsentParent,
             u64::from(below_an_absent_parent(trial)),
@@ -254,6 +314,14 @@ impl Reached {
             let place = places[read].as_ref();
             self.read(saw, differs(read, saw), any_differs);
             self.where_read(trial, place, saw);
+            if let Some(place) = place {
+                let shown = Shown {
+                    trial,
+                    own: &truth.depended[at],
+                    surrounding: &truth.surrounding[place],
+                };
+                self.shape(&shown, place);
+            }
             if let (true, Some(place)) = (saw.depended, place) {
                 self.depended_after(trial, place, &answered);
             }
@@ -288,6 +356,42 @@ impl Reached {
         self.add(Count::FailureByValueUnderTheTrial, u64::from(by_value));
     }
 
+    /// Counts the shape of the read of `place` that `shown` shows.
+    fn shape(&mut self, shown: &Shown, place: &ModelPath) {
+        if let Some(larger) = shown.count_larger(place) {
+            let count = match larger {
+                true => Count::LargerCountUnderTheTrial,
+                false => Count::SmallerCountUnderTheTrial,
+            };
+            self.add(count, 1);
+        }
+        if let Some(opened) = shown.guard_opened(place) {
+            let count = match opened {
+                true => Count::GuardOpenedByTheTrial,
+                false => Count::GuardClosedByTheTrial,
+            };
+            self.add(count, 1);
+        }
+        if let Some(after) = shown.child_declared_after_its_run_depended(place) {
+            let count = match after {
+                true => Count::ChildDeclaredAfterItsRunDepended,
+                false => Count::ChildDeclaredBeforeItsRunDepended,
+            };
+            self.add(count, 1);
+        }
+        if let Some(declarer_depended) = shown.through_a_declarer_that_depended(place) {
+            let count = match declarer_depended {
+                true => Count::ThroughADeclarerThatDepended,
+                false => Count::ArgumentOnTrialThroughADeclarerThatDidNot,
+            };
+            self.add(count, 1);
+        }
+        self.add(
+            Count::SectionUnderTheView,
+            u64::from(shown.waits_on_a_section(place)),
+        );
+    }
+
     /// Counts a read of `place` that depended, after earlier reads of its
     /// trial had worked out `answered`.
     fn depended_after(&mut self, trial: &Trial, place: &ModelPath, answered: &BTreeSet<ModelPath>) {
@@ -301,6 +405,87 @@ impl Reached {
             other != place && declared.is_some() && reference.declared(other) == declared
         });
         self.add(Count::DependedOfANodeDeclaredAlike, u64::from(alike));
+    }
+}
+
+/// What a read of one trial shows of its place: the trial, the paths that
+/// depended on its own substitution, and what a fresh core answers at the
+/// place in the surrounding state.
+struct Shown<'a> {
+    trial: &'a Trial,
+    own: &'a BTreeSet<ModelPath>,
+    surrounding: &'a Sight,
+}
+
+impl Shown<'_> {
+    /// Where `place` is an element of a collection whose count the trial
+    /// and the surrounding state differ on there: whether the trial's is
+    /// the larger. An element the trial does not declare is read absent.
+    fn count_larger(&self, place: &ModelPath) -> Option<bool> {
+        let (collection, step) = place.parent()?;
+        let StepKey::Index(index) = step.key() else {
+            return None;
+        };
+        let count = match &self.trial.answer(&collection)?.outcome {
+            Expect::Value(Out::Elements { count, .. }) => *count,
+            _ => return None,
+        };
+        let under_the_trial = *index < count;
+        let surrounding = *self.surrounding != Sight::Absent;
+        (under_the_trial != surrounding).then_some(under_the_trial)
+    }
+
+    /// Where `place` is a guard that the trial and the surrounding state
+    /// differ on whether it is open or closed: whether the trial opened it.
+    fn guard_opened(&self, place: &ModelPath) -> Option<bool> {
+        let answer = self.trial.answer(place)?;
+        if answer.node != Some(ToyKind::Guard) {
+            return None;
+        }
+        let members = Sight::Failed(Failure::WrongType {
+            expected: type_name::<i64>(),
+            found: type_name::<toy::Members>(),
+        });
+        match &answer.outcome {
+            Expect::Absent => (*self.surrounding != Sight::Absent).then_some(false),
+            Expect::Value(_) => (*self.surrounding != members).then_some(true),
+            Expect::Failure(_) => None,
+        }
+    }
+
+    /// Where `place` is a child a call's run declared under the trial, the
+    /// run having depended on the trial: whether it declared the child
+    /// after it first did.
+    fn child_declared_after_its_run_depended(&self, place: &ModelPath) -> Option<bool> {
+        let trace = self.trial.reference();
+        let (call, _) = trace.declaring_run(place)?;
+        if !self.own.contains(call) {
+            return None;
+        }
+        let seeds = self.trial.own_seeds();
+        Some(declaration_depended(trace, self.own, &seeds, place))
+    }
+
+    /// Where `place` depended on the trial and read a passed binding
+    /// through a declarer: whether a declarer's declaration depended.
+    fn through_a_declarer_that_depended(&self, place: &ModelPath) -> Option<bool> {
+        let trace = self.trial.reference();
+        let mut declarers = trace.read_through_by(place).peekable();
+        if !self.own.contains(place) || declarers.peek().is_none() {
+            return None;
+        }
+        let seeds = self.trial.own_seeds();
+        Some(declarers.any(|declarer| declaration_depended(trace, self.own, &seeds, declarer)))
+    }
+
+    /// Whether `place` depended on the trial and its working-out reached a
+    /// shape.
+    fn waits_on_a_section(&self, place: &ModelPath) -> bool {
+        let is_shape = |path: &ModelPath| {
+            let answer = self.trial.answer(path);
+            answer.is_some_and(|answer| answer.node == Some(ToyKind::Shape))
+        };
+        self.own.contains(place) && worked_out_from(self.trial, place).iter().any(is_shape)
     }
 }
 
