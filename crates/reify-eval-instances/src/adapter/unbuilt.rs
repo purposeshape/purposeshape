@@ -24,7 +24,11 @@
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
-//! every form: evaluated, it would answer undefined.
+//! every form: evaluated, it would answer undefined. After that, a unit
+//! reaching two functions the evaluator cannot tell apart, one name and the
+//! same parameter types, which the second output finds too
+//! ([`Unit::indistinguishable_functions`]), is refused: evaluated, one of
+//! them would be called for both.
 
 use std::ops::ControlFlow;
 
@@ -36,10 +40,15 @@ use crate::failure::Unbuilt;
 
 /// The first form of `unit`'s tree, in pre-order, then of each of its
 /// reached functions' parameter defaults, `let`s and result in turn, that no
-/// kind evaluates yet; failing that, a call the compile left unresolved.
+/// kind evaluates yet; failing that, a call the compile left unresolved;
+/// failing that, two reached functions the evaluator cannot tell apart.
 pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
     forms(&unit.tree, &unit.functions, &unit.references)
         .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
+        .or_else(|| {
+            unit.indistinguishable_functions()
+                .map(|_| Unbuilt::IndistinguishableFunctions)
+        })
 }
 
 fn forms(
