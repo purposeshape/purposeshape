@@ -5640,6 +5640,60 @@ mod tests {
         }
     }
 
+    // ── task 7189: the shell route never silently drops point supports ───────
+
+    #[test]
+    fn a_tet_route_or_a_pointless_list_keeps_its_route_silently() {
+        for shell_force in [ShellForce::Auto, ShellForce::On, ShellForce::Off] {
+            for (route, has_points) in [
+                (ShellRoute::Tet, true),
+                (ShellRoute::Tet, false),
+                (ShellRoute::Shell, false),
+            ] {
+                let (routed, diagnostic) =
+                    route_with_point_supports(route, shell_force, has_points);
+                assert_eq!(routed, route, "{shell_force:?}/{route:?}/{has_points}");
+                assert!(
+                    diagnostic.is_none(),
+                    "{shell_force:?}/{route:?}/{has_points}: {diagnostic:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_auto_shell_route_with_points_falls_back_to_tets_with_a_warning() {
+        let (route, diagnostic) =
+            route_with_point_supports(ShellRoute::Shell, ShellForce::Auto, true);
+        assert_eq!(route, ShellRoute::Tet);
+        let diagnostic = diagnostic.expect("the fallback must be visible");
+        assert_eq!(diagnostic.severity, reify_core::Severity::Warning);
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::FeaPointTargetShellFallback)
+        );
+    }
+
+    #[test]
+    fn a_forced_shell_route_with_points_is_an_error_naming_its_owner() {
+        let (route, diagnostic) =
+            route_with_point_supports(ShellRoute::Shell, ShellForce::On, true);
+        assert_eq!(route, ShellRoute::Tet, "the shell branch is never entered");
+        let diagnostic = diagnostic.expect("a forced shell route cannot honour points");
+        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::FeaPointTargetRequiresTet)
+        );
+        for needle in ["PointSupport", "#8262"] {
+            assert!(
+                diagnostic.message.contains(needle),
+                "the message must name {needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
+    }
+
     // ── task 5008 GAP B: orphan-vertex compaction (step-3 RED) ────────────────
 
     /// step-3 RED (task 5008 GAP B): `volume_mesh_to_solver_mesh` must

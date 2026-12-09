@@ -293,3 +293,72 @@ fn static_collinear_point_supports_are_an_error() {
         &["1 rigid-body"],
     );
 }
+
+// ── static: the shell route never silently drops point supports ──────────────
+
+/// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
+/// routes it to the MITC3 shell path, which realizes only a root-edge clamp)
+/// resting on four mid-thickness points that sit on synthetic grid nodes.
+fn plate_on_points_source(options: &str) -> String {
+    format!(
+        r#"
+structure PlateOnPoints {{
+    param length : Length = 200mm
+    let width  = 200mm
+    let height = 4mm
+    let supports = [
+        PointSupport(at: point3(20mm, 0mm, 2mm)),
+        PointSupport(at: point3(20mm, 200mm, 2mm)),
+        PointSupport(at: point3(180mm, 0mm, 2mm)),
+        PointSupport(at: point3(180mm, 200mm, 2mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports, {options}
+    )
+}}
+"#
+    )
+}
+
+#[test]
+fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
+    let eval = eval_source(&plate_on_points_source("ElasticOptions()"));
+    assert_no_errors(&eval);
+    let fallbacks: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::FeaPointTargetShellFallback))
+        .collect();
+    assert_eq!(
+        fallbacks.len(),
+        1,
+        "the shell→tet fallback must be one visible Warning: {:#?}",
+        eval.diagnostics
+    );
+    assert_eq!(fallbacks[0].severity, Severity::Warning);
+    let result = cell(&eval, "PlateOnPoints", "result");
+    assert_converged("plate", result);
+    Displacement::of(result).assert_pinned("plate", &[[0.02, 0.0, 0.002], [0.18, 0.2, 0.002]]);
+}
+
+#[test]
+fn static_point_supports_on_a_forced_shell_route_are_an_error() {
+    let eval = eval_source(&plate_on_points_source(
+        "ElasticOptions(shell_force: ShellForce.On)",
+    ));
+    assert!(
+        errors(&eval)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::FeaPointTargetRequiresTet)),
+        "a forced shell solve cannot honour PointSupports: {:#?}",
+        eval.diagnostics
+    );
+    assert!(
+        !matches!(
+            eval.values
+                .get(&ValueCellId::new("PlateOnPoints", "result")),
+            Some(Value::StructureInstance(_))
+        ),
+        "a failed solve must not yield an ElasticResult"
+    );
+}
