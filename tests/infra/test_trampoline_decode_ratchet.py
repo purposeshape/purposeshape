@@ -104,6 +104,7 @@ DECODED_PARAM_STRUCTURES = (
     ("tensegrity", TENSEGRITY_PARAMS, "φ #9295"),
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
+SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
 PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
@@ -128,6 +129,25 @@ FLOAT_ZERO = r"(?:0\.0*(?:_?f64)?|0_?f64)(?![\w.])"
 # `unwrap_or_default()` counts whatever its type: the lexer cannot see an f64.
 SILENT_ZERO = re.compile(r"unwrap_or\(\s*" + FLOAT_ZERO + r"\s*\)|unwrap_or_default\(\)"
                          r"|=>\s*" + FLOAT_ZERO + r"|\[\s*0\.0\s*;\s*3\s*\]")
+# A hand-spelled Regular3D flattening: the three-term `i * nj * nk + j * nk + k`,
+# its Horner form `(i * nj + j) * nk + k`, or a call to a private `index_3d`. The
+# word boundary keeps `flat_index_3d`, the shared layout's name, out of it.
+# An operand is an identifier or field path (`self.nz`, `dims.0`) or an integer
+# literal, optionally indexed (`idx[0]`). A float literal is never a stride, and
+# no match starts inside one or inside a field path.
+# The strides are not required to differ, since a cubic grid flattens with one
+# (`i * n * n + j * n + k`), so a quadratic in `t` (`a2 * t * t + a1 * t + a0`,
+# or Horner `(a2 * t + a1) * t + a0`) counts too. Write such a quadratic as
+# `a0 + t * (a1 + a2 * t)`, which does not.
+_OPERAND = r"(?:[A-Za-z_]\w*(?:\.\w+)*|\d\w*)(?:\[[^\[\]]*\])*"
+_TIMES = r"\s*\*\s*"
+_PLUS = r"\s*\+\s*"
+GRID_INDEX = re.compile(
+    rf"(?<![\w.]){_OPERAND}{_TIMES}{_OPERAND}{_TIMES}{_OPERAND}"
+    rf"{_PLUS}{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
+    rf"|\(\s*{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}\s*\)"
+    rf"{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
+    r"|\bindex_3d\b")
 # A pattern, not a construction: the path a `let` binds, or a one-line body
 # that ends in a rest `..` or is followed by `=>`, `=` or `|`.
 INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
@@ -310,6 +330,19 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=(SHELL_EXTRACT, SHELL_EXTRACT_CHILDREN),
                 baseline=1, target=1, lowered_by="λ #8706"),
+        rcr.Row(row_id="grid-index",
+                construct=GRID_INDEX,
+                view=rcr.View.CODE,
+                paths=scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                               (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
+                               SRC_TEST_ONLY_NAMES),
+                baseline=4, target=2,
+                lowered_by="#8789 routes resample.rs's classify_grid_misses read and gui "
+                           "engine.rs's sample_stride_field_nearest read; hold: "
+                           "elastic_static.rs and modal_ops.rs number FE hex-mesh nodes "
+                           "z-outermost, not a SampledField grid; μ #8711 routed medial.rs "
+                           "and interp.rs through flat_index_3d; a quadratic in t counts "
+                           "too, write it a0 + t * (a1 + a2 * t)"),
     )
 
 
@@ -331,6 +364,7 @@ FIXTURE_LINES = {
     "modal-silent-zero": "    let m = masses.get(i).copied().unwrap_or(0.0);",
     "inline-failed": FAILED_CONSTRUCTION,
     "inline-failed-shell-extract": FAILED_CONSTRUCTION,
+    "grid-index": "    let n = i * nj * nk + j * nk + k;",
 }
 
 PRODUCER = "crates/demo/src/producer.rs"
@@ -352,7 +386,8 @@ def sample_file(row_id):
             "read-scalar-si": MODAL_OPS,
             "modal-silent-zero": MODAL_OPS,
             "inline-failed": ELASTIC_STATIC,
-            "inline-failed-shell-extract": SHELL_EXTRACT}[row_id]
+            "inline-failed-shell-extract": SHELL_EXTRACT,
+            "grid-index": PRODUCER}[row_id]
 
 
 def write_clean_twin(root):
@@ -581,6 +616,23 @@ NOT_COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_NOT_COUNTED + (
         Case(rust_fn(FAILED_CONSTRUCTION), rel=ELASTIC_STATIC),
     ),
+    "grid-index": (
+        Case(rust_fn("    // let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn('    let s = "i * nj * nk + j * nk + k";')),
+        Case(rust_fn("    let n = sdf.flat_index_3d([i, j, k]);")),
+        Case(rust_fn("    let n = flat_index_3d(counts, [i, j, k]);")),
+        Case(rust_fn("    let n = i * nj + j;")),
+        Case(cfg_test_module("let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"), rel=SAMPLED_FIELD_LAYOUT_OWNER),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"),
+             rel="crates/reify-shell-extract/src/medial_tests.rs"),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"), rel=GUI_TEST_FILE),
+        # The rewrite GRID_INDEX's comment names for a quadratic it counts.
+        Case(rust_fn("    let x = a0 + t * (a1 + a2 * t);")),
+        # A float literal is never a stride, so these operands end the match.
+        Case(rust_fn("    let x = a2 * t * t + 2.0 * t + 1.0;")),
+        Case(rust_fn("    let x = (2.5 * t + 1.0) * t + 0.5;")),
+    ),
 }
 
 REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
@@ -705,6 +757,31 @@ COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_COUNTED + (
         (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT_PHASE_DIAGNOSTICS)),
     ),
+    "grid-index": (
+        (3, Case(rust_fn(
+            "    let a = i * nj * nk + j * nk + k;",
+            "    let b = (i * nj + j) * nk + k;",
+            "    let c = index_3d(i, j, k, ny, nz);"))),
+        (2, Case("fn index_3d(i: usize, j: usize, k: usize, ny: usize, nz: usize) -> usize "
+                 "{ i * ny * nz + j * nz + k }\n")),
+        # Indexed and field-path operands, and a Horner read scaled by a stride.
+        (4, Case(rust_fn(
+            "    let a = idx[0] * ny * nz + idx[1] * nz + idx[2];",
+            "    let b = i * self.ny * self.nz + j * self.nz + k;",
+            "    let c = (self.ix * dims[1] + iy) * dims[2] + iz;",
+            "    let d = ((ix * ny + iy) * nz + iz) * stride;"))),
+        # A cubic grid flattens with one stride; this is why the strides are
+        # not required to differ.
+        (2, Case(rust_fn(
+            "    let a = i * n * n + j * n + k;",
+            "    let b = (i * n + j) * n + k;"))),
+        # Known false positive: a quadratic in `t` has the same shape.
+        (3, Case(rust_fn(
+            "    let a = a2 * t * t + a1 * t + a0;",
+            "    let b = (a2 * t + a1) * t + a0;",
+            "    let c = 0.5 * acc * t * t + vel * t + x0;"))),
+        (1, Case(rust_fn("    let flat = ((ix * ny + iy) * nz + iz) * stride;"), rel=GUI_FILE)),
+    ),
 }
 
 
@@ -737,7 +814,8 @@ class LiveTree(unittest.TestCase):
     def test_every_exclusion_names_a_live_path(self):
         allowlisted = tuple(rel for rels in PARAM_LABEL_ALLOWLIST.values() for rel in rels)
         owners = tuple(owner for _, _, owner, _ in RESULT_TYPE_STRUCTURES)
-        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS,) + allowlisted):
+        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS, SAMPLED_FIELD_LAYOUT_OWNER)
+                      + allowlisted):
             with self.subTest(entry):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 

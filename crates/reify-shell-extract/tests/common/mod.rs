@@ -9,19 +9,15 @@
 //!
 //! # Grid-layout discipline
 //!
-//! `SampledField::data` is row-major with axis 0 OUTERMOST
-//! (`data[i*ny*nz + j*nz + k]`), which is what `sample_at_index` reads. The
-//! builder below follows `medial.rs`'s own `slab_sdf_3d` fixture. Note the
-//! reify-eval-side slab fixtures (`shell_solve.rs::build_slab_sdf`,
-//! `realization_read_api.rs::slab_field`) flatten z-outermost and are
-//! transposed relative to this convention — do not copy those.
+//! `SampledField::flat_index_3d` defines the order of `SampledField::data`,
+//! and the builder below fills it through `SampledField::from_fn_3d`, so it
+//! never restates that order.
 
 // Each Rust integration-test file is its own crate and takes only the helpers
 // it needs, so an unused-here helper is expected rather than dead.
 #![allow(dead_code)]
 
-use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
-use std::sync::atomic::AtomicBool;
+use reify_ir::value::SampledField;
 
 /// The eight sub-voxel alignments swept by every alignment test here: the
 /// medial surface placed at `offset × h` past a sample plane. `0.0` is the
@@ -52,33 +48,9 @@ pub fn regular3d_field_with_counts(
     bounds_min: f64,
     phi: impl Fn(f64, f64, f64) -> f64,
 ) -> SampledField {
-    let axis_grids: Vec<Vec<f64>> = counts
-        .iter()
-        .map(|&n| (0..n).map(|i| bounds_min + (i as f64) * h).collect())
-        .collect();
-    let bounds_max: Vec<f64> = axis_grids.iter().map(|grid| grid[grid.len() - 1]).collect();
-
-    // Row-major flat layout: data[i*ny*nz + j*nz + k] at index (i,j,k).
-    let mut data = Vec::with_capacity(counts.iter().product());
-    for &x in &axis_grids[0] {
-        for &y in &axis_grids[1] {
-            for &z in &axis_grids[2] {
-                data.push(phi(x, y, z));
-            }
-        }
-    }
-
-    SampledField {
-        name: name.to_string(),
-        kind: SampledGridKind::Regular3D,
-        bounds_min: vec![bounds_min, bounds_min, bounds_min],
-        bounds_max,
-        spacing: vec![h, h, h],
-        axis_grids,
-        interpolation: InterpolationKind::Linear,
-        data,
-        oob_emitted: AtomicBool::new(false),
-    }
+    SampledField::from_fn_3d(name, [bounds_min; 3], [h; 3], counts, |[x, y, z]| {
+        phi(x, y, z)
+    })
 }
 
 /// Analytic Z-slab `φ = |z − mid_plane_world| − thickness/2`: a wall of the
