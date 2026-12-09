@@ -628,9 +628,14 @@ impl Need {
         needs.or_insert_with(|| judging.volumes_needed(on, asks))
     }
 
-    /// R6, counted: the boxes of each side made against the stretches of
-    /// need opened for it.
+    /// R6, on a plain design: the boxes of each side made against the
+    /// stretches of need opened for it. As for P7, the reference's boxes
+    /// for a demand leave out those a trial makes, so a design with a view
+    /// is not judged.
     fn judged(&self, judging: &mut Judging) -> Result<(), Fault> {
+        if !judging.family.design.is_plain() {
+            return Ok(());
+        }
         let sides = judging.driver.watch().sides_in_order();
         let Some(most) = most_past_need(&sides, &self.opened) else {
             return Ok(());

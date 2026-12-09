@@ -1461,7 +1461,6 @@ pub(crate) fn a_trial_that_makes_a_box_as_a_chain() -> GateWalk {
         Count::DroppedForACause,
         Count::QuietTurn,
         Count::QuietTurnWithSectionsRunning,
-        Count::BoxMadeTwiceInOneNeed,
     ];
     GateWalk::new(walk, &required)
 }
