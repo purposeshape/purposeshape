@@ -16,7 +16,7 @@
 //! **Volume fallback:** The engine-level `volume(f)` DSL cell may return `Undef` for a
 //! Modify result under the current unified-DAG path (the engine's geometry-query
 //! dispatch relies on `named_steps` being populated in a specific way for Modify ops).
-//! The `RecordingKernel` therefore caches volumes directly — immediately after each
+//! The `recording_kernel` therefore caches volumes directly — immediately after each
 //! successful `execute`/`execute_with_history` call — bypassing the engine's dispatch
 //! path entirely. This is the documented fallback (plan design decision 3).
 //!
@@ -29,11 +29,8 @@ use std::sync::{Arc, Mutex};
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::{BuildScheduler, Engine};
-use reify_ir::{
-    AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError,
-    GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
-    KernelAttributeHook, Mesh, QueryError, SampledField, TessError, Value,
-};
+use reify_ir::{ExportFormat, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Value};
+use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::{compile_source_with_stdlib, errors_only};
 
 #[test]
@@ -81,7 +78,7 @@ fn fillet_curated_edges_3205_e2e() {
     );
 
     // ── Assertion (a): v_cur — curated fillet has a finite, positive volume ──
-    // Volume is obtained from the RecordingKernel's direct-query cache, which
+    // Volume is obtained from the recording kernel's direct-query cache, which
     // bypasses the engine's `result.values` dispatch path (the fallback documented
     // in the plan — `volume(f)` on a Modify result may stay Undef in the engine's
     // geometry-query post-process for the current unified-DAG implementation).
@@ -190,7 +187,7 @@ fn bottom_deck_selectors_example_builds_clean_e2e() {
     // ── (c) directional volume invariant: filleted body < un-filleted blank ──
     // The largest recorded Box is `outer_blank`, the envelope every later op
     // cuts or rounds down from; the last curated fillet's result is the final
-    // `geometry` body. Both volumes come from the RecordingKernel's immediate
+    // `geometry` body. Both volumes come from the recording kernel's immediate
     // post-execute query (same basis as fillet_curated_edges_3205_e2e, which
     // documents why the `volume(...)` DSL cell is not used for Modify results).
     let v_blank = build
@@ -359,7 +356,7 @@ fn vertical_bottom_and_convex_edges_fillets_of_a_box_e2e() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// RecordedBuild: one UnifiedDag build of a source through RecordingKernel.
+// RecordedBuild: one UnifiedDag build of a source through recording_kernel.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// 0.1 mm³ in m³: real fillet volume changes here are tens of mm³, far above
@@ -380,7 +377,7 @@ fn is_curated_fillet(op: &GeometryOp) -> bool {
     matches!(op, GeometryOp::Fillet { edges, .. } if !edges.is_empty())
 }
 
-/// What one UnifiedDag build of a source recorded through [`RecordingKernel`].
+/// What one UnifiedDag build of a source recorded through [`recording_kernel`].
 struct RecordedBuild {
     errors: Vec<String>,
     ops: Vec<GeometryOp>,
@@ -396,15 +393,12 @@ impl RecordedBuild {
             compile_errors.is_empty(),
             "the fixture must compile with no errors, got: {compile_errors:#?}"
         );
-        let recording_kernel =
-            RecordingKernel::new(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
-        let ops_ref = recording_kernel.ops_ref();
-        let op_handles_ref = recording_kernel.op_handles_ref();
-        let volumes_ref = recording_kernel.volumes_ref();
+        let (kernel, recording) =
+            recording_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
         let mut engine = Engine::new(
             reify_eval::SolverPosture::SolverFree,
             Box::new(SimpleConstraintChecker),
-            Some(Box::new(recording_kernel)),
+            Some(Box::new(kernel)),
         );
         engine.set_build_scheduler(BuildScheduler::UnifiedDag);
         let result = engine.build(&compiled, ExportFormat::Step);
@@ -414,9 +408,11 @@ impl RecordedBuild {
             .filter(|d| d.severity == reify_core::Severity::Error)
             .map(|d| d.message.clone())
             .collect();
-        let ops = ops_ref.lock().unwrap().clone();
-        let op_handles = op_handles_ref.lock().unwrap().clone();
-        let volumes = volumes_ref.lock().unwrap().clone();
+        let Recording {
+            ops,
+            op_handles,
+            volumes,
+        } = std::mem::take(&mut *recording.lock().unwrap());
         Self {
             errors,
             ops,
@@ -522,188 +518,75 @@ fn fillet_volume(label: &str, fillet: &CuratedFillet) -> f64 {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// RecordingKernel: transparent GeometryKernel proxy that captures executed ops,
-// their result handles, and — via immediate post-execute kernel query — their
-// volumes. The volume cache is the fallback for when `result.values["v_cur"]`
-// returns Undef for Modify-op results under the current unified-DAG path.
+// recording_kernel: an ObservingKernel that captures executed ops, their result
+// handles, and — via immediate post-execute kernel query — their volumes. The
+// volume cache is the fallback for when `result.values["v_cur"]` returns Undef
+// for Modify-op results under the current unified-DAG path.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// A transparent [`GeometryKernel`] proxy that records every SUCCESSFUL
-/// [`GeometryOp`] dispatched through [`execute`](GeometryKernel::execute) and
-/// [`execute_with_history`](GeometryKernel::execute_with_history), forwarding
-/// ALL calls to the inner kernel unchanged.
+/// What [`recording_kernel`] saw: every SUCCESSFUL [`GeometryOp`] dispatched
+/// through [`execute`](GeometryKernel::execute) or
+/// [`execute_with_history`](GeometryKernel::execute_with_history), its handle,
+/// and its volume.
 ///
-/// **Ops are recorded only on success** (after the delegate call returns `Ok`).
-/// Failed ops (kernel error) are NOT recorded — this keeps `ops` and `op_handles`
-/// in sync with the realizations that actually produced a valid handle.
+/// **Ops are recorded only on success.** Failed ops (kernel error) are NOT
+/// recorded — this keeps `ops` and `op_handles` in sync with the realizations
+/// that actually produced a valid handle.
 ///
-/// **Volume caching:** immediately after a successful execute, the proxy queries
-/// `Volume(handle.id())` on the inner kernel and caches the result. This lets the
-/// test use real OCCT volumes for ALL realized geometry (box, curated fillet,
-/// all-edges fillet) without going through the engine's `result.values` post-process,
-/// which may leave Modify-op volume cells at Undef.
-///
-/// The curated `Fillet` op may dispatch through either path under the unified-DAG
-/// executor (cf. `topology_attribute_local_features_e2e.rs` routing fillet through
-/// `execute_with_history`), so **both** paths record + cache.
-///
-/// Clone the shared [`Arc`]s via [`ops_ref`](Self::ops_ref) /
-/// [`op_handles_ref`](Self::op_handles_ref) / [`volumes_ref`](Self::volumes_ref)
-/// **before** moving `self` into `Box<dyn GeometryKernel>` to retain visibility
-/// after the move.
-struct RecordingKernel {
-    inner: Box<dyn GeometryKernel>,
+/// The curated `Fillet` op may dispatch through either path under the
+/// unified-DAG executor (cf. `topology_attribute_local_features_e2e.rs` routing
+/// fillet through `execute_with_history`), and `ObservingKernel`'s execute hook
+/// fires for **both**.
+#[derive(Default)]
+struct Recording {
     /// Successfully-executed ops (parallel to `op_handles`).
-    ops: Arc<Mutex<Vec<GeometryOp>>>,
+    ops: Vec<GeometryOp>,
     /// Handle ID for each successfully-executed op (parallel to `ops`).
-    op_handles: Arc<Mutex<Vec<GeometryHandleId>>>,
-    /// Cached volumes (m³) for each handle that had a successful, finite, positive
-    /// `GeometryQuery::Volume` response from the inner kernel.
-    volumes: Arc<Mutex<HashMap<GeometryHandleId, f64>>>,
+    op_handles: Vec<GeometryHandleId>,
+    /// Cached volumes (m³) for each handle that had a successful, finite,
+    /// positive `GeometryQuery::Volume` response from the inner kernel.
+    volumes: HashMap<GeometryHandleId, f64>,
 }
 
-impl RecordingKernel {
-    /// Wrap `inner` in a recording proxy with empty op log, handle list, and volume cache.
-    fn new(inner: Box<dyn GeometryKernel>) -> Self {
-        Self {
-            inner,
-            ops: Arc::new(Mutex::new(Vec::new())),
-            op_handles: Arc::new(Mutex::new(Vec::new())),
-            volumes: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    /// Clone the shared op-log [`Arc`]. Must be called **before** moving `self`.
-    fn ops_ref(&self) -> Arc<Mutex<Vec<GeometryOp>>> {
-        Arc::clone(&self.ops)
-    }
-
-    /// Clone the shared handle-list [`Arc`] (parallel to `ops`). Must be called
-    /// **before** moving `self`.
-    fn op_handles_ref(&self) -> Arc<Mutex<Vec<GeometryHandleId>>> {
-        Arc::clone(&self.op_handles)
-    }
-
-    /// Clone the shared volume-cache [`Arc`]. Must be called **before** moving `self`.
-    fn volumes_ref(&self) -> Arc<Mutex<HashMap<GeometryHandleId, f64>>> {
-        Arc::clone(&self.volumes)
-    }
-
-    /// Record a successful op + its handle, and cache its volume from the inner kernel.
+impl Recording {
+    /// Record a successful op + its handle, and cache its volume from the
+    /// inner kernel.
     ///
-    /// Called only after `Ok(handle)` — failed ops are NOT recorded.
-    fn record_success(&mut self, op: &GeometryOp, handle_id: GeometryHandleId) {
-        self.ops.lock().unwrap().push(op.clone());
-        self.op_handles.lock().unwrap().push(handle_id);
-        // Query the volume immediately while we hold the kernel. The OCCT kernel
-        // returns `Value::Real(v)` (m³) for Volume queries (see geometry.rs kernel
-        // reply contract). Non-volume-queryable shapes (e.g. Sdf, Voxel) or errors
-        // are silently skipped — the volume cache entry is simply absent.
-        if let Ok(Value::Real(v)) = self.inner.query(&GeometryQuery::Volume(handle_id))
+    /// **Volume caching:** querying `Volume(handle_id)` on the inner kernel
+    /// right after the execute lets the test use real OCCT volumes for ALL
+    /// realized geometry (box, curated fillet, all-edges fillet) without going
+    /// through the engine's `result.values` post-process, which may leave
+    /// Modify-op volume cells at Undef. The OCCT kernel returns `Value::Real(v)`
+    /// (m³) for Volume queries; non-volume-queryable shapes (e.g. Sdf, Voxel)
+    /// or errors are silently skipped — the volume cache entry is simply absent.
+    fn record_success(
+        &mut self,
+        inner: &dyn GeometryKernel,
+        op: &GeometryOp,
+        handle_id: GeometryHandleId,
+    ) {
+        self.ops.push(op.clone());
+        self.op_handles.push(handle_id);
+        if let Ok(Value::Real(v)) = inner.query(&GeometryQuery::Volume(handle_id))
             && v.is_finite()
             && v > 0.0
         {
-            self.volumes.lock().unwrap().insert(handle_id, v);
+            self.volumes.insert(handle_id, v);
         }
     }
 }
 
-impl GeometryKernel for RecordingKernel {
-    fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        let result = self.inner.execute(op)?;
-        self.record_success(op, result.id);
-        Ok(result)
-    }
-
-    fn execute_with_history(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        let (handle, history) = self.inner.execute_with_history(op)?;
-        self.record_success(op, handle.id);
-        Ok((handle, history))
-    }
-
-    fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        self.inner.query(query)
-    }
-
-    fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-        self.inner.query_many(queries)
-    }
-
-    fn export(
-        &self,
-        handle: GeometryHandleId,
-        format: ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn export_with_options(
-        &self,
-        handle: GeometryHandleId,
-        format: ExportFormat,
-        options: &ExportOptions,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<Vec<ExportWarning>, ExportError> {
-        self.inner
-            .export_with_options(handle, format, options, writer)
-    }
-
-    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
-        self.inner.tessellate(handle, tolerance)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(handle)
-    }
-
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        self.inner.densify_grid_to_sampled(handle)
-    }
-
-    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        self.inner.execute_split(op)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.make_compound(handles)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.inner.ingest_mesh(mesh)
-    }
-
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        self.inner.attribute_hook()
-    }
-
-    fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
-        self.inner.measure_mesh_deviation(handle, mesh)
-    }
+/// Wrap `inner` in an [`ObservingKernel`] that forwards every call unchanged
+/// and records each successful execute into the returned [`Recording`].
+fn recording_kernel(
+    inner: Box<dyn GeometryKernel>,
+) -> (ObservingKernel<dyn GeometryKernel>, Arc<Mutex<Recording>>) {
+    let recording = Arc::new(Mutex::new(Recording::default()));
+    let sink = Arc::clone(&recording);
+    let kernel = ObservingKernel::new(inner).on_execute(move |inner, op, result| {
+        if let Ok(handle) = result {
+            sink.lock().unwrap().record_success(inner, op, handle.id);
+        }
+    });
+    (kernel, recording)
 }
