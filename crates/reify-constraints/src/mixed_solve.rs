@@ -4,13 +4,13 @@
 //! sub-problem through `DimensionalSolver`, unchanged (PRD2 §4.3,
 //! `docs/prds/v0_6/discrete-cost-minimisation.md`).
 
-use crate::cpsat::LeafDecision;
+use crate::cpsat::{LeafDecision, RANKED_CANDIDATE_CAP, lift_feasibility};
 use crate::dependent_reads::{dependent_cell_auto_reads, reach_of, value_ref_ids_through_lambdas};
 use crate::{CpSatSolver, DimensionalSolver};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_ir::{
-    AutoParam, CompiledExpr, ComputeDispatch, ConstraintSolver, ResolutionProblem, SolveResult,
-    Value,
+    AutoParam, BestFoundReason, CompiledExpr, Completeness, ComputeDispatch, ConstraintSolver,
+    OptimalityStatus, RankedCandidate, RankedSolveResult, ResolutionProblem, SolveResult, Value,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -116,6 +116,12 @@ struct Witness {
     values: HashMap<ValueCellId, Value>,
     /// The inner solve's own uniqueness verdict for the residual.
     unique: bool,
+    /// The inner ranking's objective score; `None` from an unranked solve or
+    /// an objective the inner solve could not score.
+    score: Option<f64>,
+    /// Why the inner ranking stopped short of a proof; `None` when it proved
+    /// optimality or made no optimality claim.
+    reason: Option<BestFoundReason>,
 }
 
 /// What one leaf's inner solve made of its residual sub-problem.
@@ -132,13 +138,46 @@ enum LeafOutcome {
 impl LeafOutcome {
     fn from_solve(result: SolveResult) -> Self {
         match result {
-            SolveResult::Solved { values, unique } => {
-                LeafOutcome::Witness(Witness { values, unique })
-            }
+            SolveResult::Solved { values, unique } => LeafOutcome::Witness(Witness {
+                values,
+                unique,
+                score: None,
+                reason: None,
+            }),
             SolveResult::Infeasible { diagnostics } => {
                 LeafOutcome::Failed(error_codes(&diagnostics))
             }
             SolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
+        }
+    }
+
+    /// A ranked inner solve's best candidate is the leaf's witness. Its other
+    /// candidates are multistart convergences within the same leaf and are
+    /// dropped.
+    fn from_ranked(result: RankedSolveResult) -> Self {
+        match result {
+            RankedSolveResult::Ranked {
+                candidates,
+                optimality,
+                ..
+            } => match candidates.into_iter().next() {
+                Some(best) => LeafOutcome::Witness(Witness {
+                    values: best.values,
+                    unique: best.unique,
+                    score: best.objective_score,
+                    reason: match optimality {
+                        OptimalityStatus::BestFound { reason } => Some(reason),
+                        OptimalityStatus::ProvenOptimal | OptimalityStatus::FeasibilityOnly => None,
+                    },
+                }),
+                None => {
+                    LeafOutcome::Undecided("the inner solve returned an empty ranking".to_string())
+                }
+            },
+            RankedSolveResult::Infeasible { diagnostics } => {
+                LeafOutcome::Failed(error_codes(&diagnostics))
+            }
+            RankedSolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
         }
     }
 }
@@ -236,6 +275,115 @@ fn solve_with_budget(
         Ok(walk) => verdict(problem, split, walk, node_budget),
         Err(refused) => refused,
     }
+}
+
+/// Rank a mixed component's feasible pairs by the inner objective score (PRD2
+/// §4.3). Always `BestFound`, never `ProvenOptimal` (D2): each leaf's score is
+/// a continuous solve's, which proves nothing about its own optimum.
+pub(crate) fn solve_ranked(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    dispatch: Option<&dyn ComputeDispatch>,
+) -> RankedSolveResult {
+    solve_ranked_with_budget(problem, split, dispatch, MIXED_ENUMERATION_NODE_BUDGET)
+}
+
+/// [`solve_ranked`] with the node budget supplied explicitly.
+///
+/// With no objective there is nothing to rank, so this lifts [`solve`]'s
+/// answer as CP-SAT's feasibility ranking does. Otherwise it walks every leaf
+/// (`cap = usize::MAX`; the node budget is the only bound) and ranks the
+/// scored witnesses by (score, enumeration index). When nothing scored it
+/// lifts [`verdict`] over the same walk rather than searching again.
+fn solve_ranked_with_budget(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    dispatch: Option<&dyn ComputeDispatch>,
+    node_budget: usize,
+) -> RankedSolveResult {
+    if problem.objective.is_none() {
+        return lift_feasibility(solve_with_budget(problem, split, dispatch, node_budget));
+    }
+    let mut inner = |residual: &ResolutionProblem| {
+        LeafOutcome::from_ranked(DimensionalSolver.solve_ranked_with_dispatch(residual, dispatch))
+    };
+    let walk = match walk(
+        problem,
+        split,
+        dispatch,
+        usize::MAX,
+        node_budget,
+        &mut inner,
+    ) {
+        Ok(walk) => walk,
+        Err(refused) => return lift_feasibility(refused),
+    };
+    if walk.witnesses.iter().all(|w| w.score.is_none()) {
+        return lift_feasibility(verdict(problem, split, walk, node_budget));
+    }
+
+    let scored_reasons: Vec<Option<BestFoundReason>> = walk
+        .witnesses
+        .iter()
+        .filter(|w| w.score.is_some())
+        .map(|w| w.reason)
+        .collect();
+    let mut scored: Vec<(f64, Witness)> = walk
+        .witnesses
+        .into_iter()
+        .filter_map(|w| Some((w.score?, w)))
+        .collect();
+    // A stable sort keeps enumeration order among equal scores (D4).
+    scored.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+
+    let (best_score, winner) = &scored[0];
+    let ties = scored
+        .iter()
+        .filter(|(score, _)| score == best_score)
+        .count();
+    let winner_unique = walk.complete && ties == 1 && winner.unique;
+    let optimality = OptimalityStatus::BestFound {
+        reason: aggregate_reason(walk.complete, &scored_reasons, winner.reason),
+    };
+
+    RankedSolveResult::Ranked {
+        candidates: scored
+            .into_iter()
+            .take(RANKED_CANDIDATE_CAP)
+            .enumerate()
+            .map(|(rank, (score, witness))| RankedCandidate {
+                values: witness.values,
+                objective_score: Some(score),
+                unique: rank == 0 && winner_unique,
+            })
+            .collect(),
+        optimality,
+        // Mapping the walk's completeness onto this axis is #6903's.
+        completeness: Completeness::not_attempted(),
+    }
+}
+
+/// The `BestFound` reason of a mixed ranking: `EnumerationBudget` for a
+/// truncated walk; else the first scored leaf's inner reason that stopped at a
+/// budget, since that leaf's score may not be its own optimum; else the
+/// winner's inner reason, `ConvergedWithinBudget` when it proved optimality.
+///
+/// It never reports a budget stop that no input carried: a fully converged
+/// mixed solve is not to be dressed up as one to trip the engine's warning.
+fn aggregate_reason(
+    complete: bool,
+    scored_reasons: &[Option<BestFoundReason>],
+    winner_reason: Option<BestFoundReason>,
+) -> BestFoundReason {
+    if !complete {
+        return BestFoundReason::EnumerationBudget;
+    }
+    scored_reasons
+        .iter()
+        .flatten()
+        .copied()
+        .find(BestFoundReason::stopped_at_budget)
+        .unwrap_or(winner_reason.unwrap_or(BestFoundReason::ConvergedWithinBudget))
 }
 
 /// The `Solved` / `Infeasible` / `NoProgress` verdict a walk implies — the one
