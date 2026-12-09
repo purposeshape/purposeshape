@@ -1,4 +1,4 @@
-//! Integration matrix: `annotation_schema_registry_parity`
+//! Integration matrix: `annotation_diagnostics_matrix`
 //!
 //! Pins `compile()`'s annotation diagnostics for every annotation ×
 //! declaration kind × arg shape the schema registry distinguishes, end to
@@ -149,7 +149,7 @@ impl FixtureRow {
 }
 
 #[test]
-fn annotation_schema_registry_parity() {
+fn annotation_diagnostics_matrix() {
     use DeclKind::{
         ConstraintDef, Field, Function, Let, Occurrence, Param, Purpose, Structure, Trait,
     };
