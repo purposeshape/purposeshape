@@ -12,6 +12,7 @@ import fnmatch
 import re
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -403,10 +404,13 @@ def write_clean_twin(root):
             write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
 
 
-def appended_sample_location(root, rel):
-    """The 'path:line' a sample appended to `rel` as rust_fn(line) lands on."""
+@contextmanager
+def appended_sample(root, rel, line):
+    """Append `line` to `rel` inside one more rust_fn for the block's duration,
+    yielding the 'path:line' it lands on: the line after the fn's opening line."""
     start = (root / rel).read_text(encoding="utf-8").count("\n")
-    return f"{rel}:{start + 2}"
+    with reverted_edit(root, rel, rust_fn(line)):
+        yield f"{rel}:{start + 2}"
 
 
 def evaluate_by_id(root):
@@ -484,9 +488,7 @@ class RowsFlagAndClear(TempRoot):
         write_clean_twin(self.root)
         for row_id, line in FIXTURE_LINES.items():
             with self.subTest(row_id):
-                rel = sample_file(row_id)
-                location = appended_sample_location(self.root, rel)
-                with reverted_edit(self.root, rel, rust_fn(line)):
+                with appended_sample(self.root, sample_file(row_id), line) as location:
                     result = evaluate_row(self.root, row_id)
                 self.assertEqual(result.count, result.row.baseline + 1)
                 self.assertIsNotNone(result.violation)
