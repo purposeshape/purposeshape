@@ -22,6 +22,11 @@ failing ids from the JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
 refusal, since printing nothing would claim a clean tree.
 
+A profile's refusal discards no id another profile confirmed: those ids are
+the answer, and the refusal is one WARNING line in the log alone, since the
+caller reads every line beside exit 100 as an id. Only when no profile
+confirmed an id is the first refusal the answer.
+
 The steps run under the run's planning env without BASH_ENV/ENV, which the
 confirm overrides never reach, in verify's process group, with no teardown
 and no signal handling. Importing this module has no side effect.
@@ -36,7 +41,7 @@ from pathlib import Path
 
 from reify_verify import bashcall, build, environment, gitcall, knobs, render, retry, stepproc
 from reify_verify.bashcall import ScriptCall
-from reify_verify.diagnostics import ERROR, emit
+from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
 from reify_verify.nextest import generate_config
 from reify_verify.plan import (
@@ -57,6 +62,7 @@ DEFAULT_LOG = "target/reify-confirm-failed.log"
 SCRATCH_DIR = "confirm-child"
 IDS_PIPELINE = "grep . | sort -u"
 LOG_MODE = 0o666
+LEFT_OUT = f"{WARNING}confirm: the answer leaves this profile out: "
 
 
 @dataclass(frozen=True)
@@ -171,22 +177,28 @@ def _head_tree(repo_root: Path, env: Mapping[str, str]) -> str:
 
 
 def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
-    """The ids still failing in each profile tested, or the first profile's refusal."""
+    """The ids still failing in each profile tested, each refusal written to the log; the first refusal when
+    no profile confirmed an id."""
+    answers = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
+    refusals = tuple(answer for answer in answers if isinstance(answer, Refusal))
+    ids = "".join(answer for answer in answers if not isinstance(answer, Refusal))
+    if refusals and not ids:
+        return refusals[0]
+    emit(tuple(f"{LEFT_OUT}{refusal.reason}" for refusal in refusals))
+    return Confirmed(ids)
+
+
+def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
+    """Each tested profile's recording: the --profile given, else the role's default profiles."""
     invocation = confirm_run.invocation
     selection = invocation.profile_arg or ROLE_TABLE[invocation.role].default_profile
-    ids = []
     for profile in selection.profiles:
         policy = PROFILE_TABLE[profile]
-        recorded = Recorded(
+        yield Recorded(
             profile,
             str(knobs.resolve(policy.confirm_manifest, confirm_run.raw_env).value),
             str(knobs.resolve(policy.confirm_sidecar, confirm_run.raw_env).value),
         )
-        answer = _confirm_profile(confirm_run, recorded)
-        if isinstance(answer, Refusal):
-            return answer
-        ids.append(answer)
-    return Confirmed("".join(ids))
 
 
 def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refusal:

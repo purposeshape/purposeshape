@@ -27,11 +27,14 @@ reads a running side's stderr up to a line it names. Admission stays off unless 
 knobs point at a non-FIFO, and the nextest probe never sleeps. hold_slot
 holds a lock's one test-run slot from outside, for contention.
 
-confirm_state is the setup of a --confirm-failed run: a recorded manifest
-of one profile (debug unless named) and its sidecar, and a nextest stub
-reporting two failures.
-nextest_reports_red_in reports those two failures in one profile's pass
-alone, and an all-pass report in the other's.
+ConfirmFile names each profile's two confirm files, the manifest and the
+sidecar: the knob naming one and where a run under a root keeps it.
+plant_recording writes one profile's manifest and sidecar in the inputs, as
+a recording run leaves them. confirm_state is the setup of a --confirm-failed
+run: a planted recording of one profile (debug unless named) and a nextest
+stub reporting two failures. nextest_reports_red_in reports those two
+failures in one profile's pass alone, and an all-pass report, or a failed
+build, in the other's.
 
 Every outcome is normalised: pids, the side's scratch root, generated temp
 names, timestamps and the seconds a slot acquire waited are replaced by
@@ -57,6 +60,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -80,6 +84,7 @@ SIDES = ("shim", "py")
 LANE = "lane"
 LANE_SCRIPT = "scripts/run-offline-deep.sh"
 PROFILES = ("debug", "release")
+BUILD_FAILED = 101
 ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1"}
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
 NODE_RUNNER = "scripts/gui-vitest-run.sh"
@@ -100,6 +105,22 @@ CONFIRM_LOG = "confirm.log"
 CONFIRM_JUNIT = "junit/reify-confirm.xml"
 
 Setup = Callable[[Path], Mapping[str, str | None] | None]
+
+
+class ConfirmFile(Enum):
+    """The two files a recording run writes for each profile, by the extension each carries: the manifest
+    of the ids its pass saw fail and the sidecar pinning the tree it ran on."""
+
+    MANIFEST = "txt"
+    SIDECAR = "json"
+
+    def knob(self, profile: str) -> str:
+        """The REIFY_VERIFY_CONFIRM_* knob naming this file of `profile`."""
+        return f"REIFY_VERIFY_CONFIRM_{self.name}_{profile.upper()}"
+
+    def under(self, root: Path, profile: str) -> Path:
+        """This file of `profile`, where a run under `root` keeps it."""
+        return root / f"confirm-{self.name.lower()}-{profile}.{self.value}"
 
 
 @dataclass(frozen=True)
@@ -149,11 +170,11 @@ class Side:
 
     def confirm_manifest(self, profile: str) -> Path:
         """The confirm manifest this side's recording run wrote for `profile`, unless the scenario names another."""
-        return self.root / f"confirm-manifest-{profile}.txt"
+        return ConfirmFile.MANIFEST.under(self.root, profile)
 
     def confirm_sidecar(self, profile: str) -> Path:
         """The sidecar this side's recording run wrote beside `profile`'s manifest, unless the scenario names another."""
-        return self.root / f"confirm-sidecar-{profile}.json"
+        return ConfirmFile.SIDECAR.under(self.root, profile)
 
 
 @dataclass(frozen=True)
@@ -178,8 +199,7 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
         REIFY_NEXTEST_PROBE_RETRY_SLEEP="0",
         REIFY_VERIFY_CONFIRM_LOG=str(root / CONFIRM_LOG),
         REIFY_VERIFY_CONFIRM_JUNIT=str(root / CONFIRM_JUNIT),
-        **{f"REIFY_VERIFY_CONFIRM_MANIFEST_{p.upper()}": str(root / f"confirm-manifest-{p}.txt") for p in PROFILES},
-        **{f"REIFY_VERIFY_CONFIRM_SIDECAR_{p.upper()}": str(root / f"confirm-sidecar-{p}.json") for p in PROFILES},
+        **{kind.knob(profile): str(kind.under(root, profile)) for kind in ConfirmFile for profile in PROFILES},
         **ADMISSION_OFF,
         **{knob: str(unpinned / knob.lower()) for knob in JOBSERVER_FIFO_KNOBS},
     )
@@ -797,10 +817,12 @@ ALL_PASS_JUNIT = (
 )
 
 
-def nextest_reports_red_in(profile: str) -> Setup:
+def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
     """A setup making the farm's `cargo nextest run` plant TWO_FAILURES_JUNIT at
     REIFY_VERIFY_CONFIRM_JUNIT and exit 100 in `profile`'s pass, the debug pass being the one
-    without --release, and plant ALL_PASS_JUNIT and exit 0 in the other profile's."""
+    without --release, and plant ALL_PASS_JUNIT and exit 0 in the other profile's; unless
+    `other_builds`, the other profile's pass instead exits BUILD_FAILED with no report, as a pass
+    whose build fails does."""
     if profile not in PROFILES:
         raise ValueError(f"nextest_reports_red_in: profile {profile!r} is not one of {PROFILES}")
 
@@ -808,12 +830,13 @@ def nextest_reports_red_in(profile: str) -> Setup:
         red, green = inputs / "two-failures.xml", inputs / "all-pass.xml"
         red.write_text(TWO_FAILURES_JUNIT, encoding="utf-8")
         green.write_text(ALL_PASS_JUNIT, encoding="utf-8")
+        other = f"_report={shlex.quote(str(green))}; _rc=0" if other_builds else f"exit {BUILD_FAILED}"
         stub = inputs / "nextest-run"
         write_stub(
             stub,
             'case " $* " in *" --release "*) _profile=release ;; *) _profile=debug ;; esac\n'
             f'if [ "$_profile" = {profile} ]; then _report={shlex.quote(str(red))}; _rc=100\n'
-            f"else _report={shlex.quote(str(green))}; _rc=0; fi\n"
+            f"else {other}; fi\n"
             'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
             'cp "$_report" "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
             'exit "$_rc"\n',
@@ -828,11 +851,26 @@ def head_tree(clone: Clone | None = None) -> str:
     return (the_clone() if clone is None else clone).git("rev-parse", "HEAD:")
 
 
+def plant_recording(
+    inputs: Path, profile: str, manifest: tuple[str, ...], tree_oid: str | None = None
+) -> dict[str, str]:
+    """A `profile` manifest of `manifest`'s ids and a sidecar pinning `tree_oid` (default: head_tree()),
+    written where ConfirmFile keeps them under `inputs`, as a recording run leaves them; the knobs naming them."""
+    if profile not in PROFILES:
+        raise ValueError(f"plant_recording: profile {profile!r} is not one of {PROFILES}")
+    recorded = ConfirmFile.MANIFEST.under(inputs, profile)
+    recorded.write_text("".join(f"{name}\n" for name in manifest), encoding="utf-8")
+    sidecar = ConfirmFile.SIDECAR.under(inputs, profile)
+    stamp = {"tree_oid": tree_oid or head_tree(), "profiles": profile, "timestamp": "2026-09-18T00:00:00Z"}
+    sidecar.write_text(json.dumps(stamp, separators=(",", ":")) + "\n", encoding="utf-8")
+    return {ConfirmFile.MANIFEST.knob(profile): str(recorded), ConfirmFile.SIDECAR.knob(profile): str(sidecar)}
+
+
 def confirm_state(
     manifest: tuple[str, ...] | None = RECORDED, tree_oid: str | None = None, profile: str = "debug"
 ) -> Setup:
     """The setup of a --confirm-failed run: nextest_reports_two_failures, and unless `manifest` is
-    None a recorded `profile` manifest of its ids whose sidecar pins `tree_oid` (default: head_tree())."""
+    None a planted `profile` recording of its ids whose sidecar pins `tree_oid` (plant_recording)."""
     if profile not in PROFILES:
         raise ValueError(f"confirm_state: profile {profile!r} is not one of {PROFILES}")
 
@@ -840,15 +878,6 @@ def confirm_state(
         env = nextest_reports_two_failures(inputs)
         if manifest is None:
             return env
-        recorded = inputs / f"recorded-{profile}.txt"
-        recorded.write_text("".join(f"{name}\n" for name in manifest), encoding="utf-8")
-        sidecar = inputs / f"recorded-{profile}.json"
-        stamp = {"tree_oid": tree_oid or head_tree(), "profiles": profile, "timestamp": "2026-09-18T00:00:00Z"}
-        sidecar.write_text(json.dumps(stamp, separators=(",", ":")) + "\n", encoding="utf-8")
-        return {
-            **env,
-            f"REIFY_VERIFY_CONFIRM_MANIFEST_{profile.upper()}": str(recorded),
-            f"REIFY_VERIFY_CONFIRM_SIDECAR_{profile.upper()}": str(sidecar),
-        }
+        return {**env, **plant_recording(inputs, profile, manifest, tree_oid)}
 
     return setup

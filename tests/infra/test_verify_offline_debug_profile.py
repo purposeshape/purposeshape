@@ -8,7 +8,8 @@ The subject is scripts/run-offline-deep.sh run as dark-factory spawns it: execut
 executor_harness's shared clone, on its stub farm, with no --profile, so the offline role's own default
 chooses the profiles. A stub nextest reds in one profile's pass alone. Each recording run's manifests and
 sidecars are carried into the confirm run that re-checks them, as dark-factory's detect run feeds its
-confirm run. This module never imports reify_verify.
+confirm run. A debug pass whose build fails records nothing, so a debug manifest pinned to another tree
+outlives it; the confirm still answers with the release reds. This module never imports reify_verify.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin wrapper
 tests/infra/test_verify_offline_debug_profile.sh.
@@ -17,15 +18,18 @@ tests/infra/test_verify_offline_debug_profile.sh.
 import json
 import sys
 import unittest
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
+    BUILD_FAILED,
     PROFILES,
+    RECORDED,
     STILL_FAILING,
+    ConfirmFile,
     Scenario,
     Side,
     apply_overlay,
@@ -34,6 +38,7 @@ from executor_harness import (  # noqa: E402
     nextest_reports_red_in,
     normalise_text,
     plan_steps,
+    plant_recording,
     run_lane,
     stubbed,
 )
@@ -46,15 +51,12 @@ OFFLINE_PLAN = stubbed("the offline test plan", *TEST_ALL, DF_VERIFY_ROLE="offli
 DEBUG_ID_SUFFIX = " (debug profile)"
 OFFLINE_WALL = "13h"
 PASS_PHASES = {"debug_nextest": "debug", "release_nextest": "release"}
+ANOTHER_TREE = "1" * 40
 
 
 def tearDownModule():
     discard_clone()
     discard_farm()
-
-
-def _confirm_knob(kind: str, profile: str) -> str:
-    return f"REIFY_VERIFY_CONFIRM_{kind}_{profile.upper()}"
 
 
 def _text(path: Path) -> str | None:
@@ -77,11 +79,19 @@ class Recording:
         return sorted(line for line in (self.manifests[profile] or "").splitlines() if line)
 
 
-def _recording(side: Side) -> Recording:
+def _recording(side: Side, planted: Collection[str] = ()) -> Recording:
+    """What `side` recorded; a profile in `planted` read where plant_recording wrote it in the inputs."""
+
+    def texts(kind: ConfirmFile) -> dict[str, str | None]:
+        return {
+            profile: _text(kind.under(side.inputs if profile in planted else side.root, profile))
+            for profile in PROFILES
+        }
+
     return Recording(
         stub_log=_text(side.root / "stub.log") or "",
-        manifests={profile: _text(side.confirm_manifest(profile)) for profile in PROFILES},
-        sidecars={profile: _text(side.confirm_sidecar(profile)) for profile in PROFILES},
+        manifests=texts(ConfirmFile.MANIFEST),
+        sidecars=texts(ConfirmFile.SIDECAR),
     )
 
 
@@ -95,22 +105,52 @@ def _record(red_in: str) -> tuple[Side, Recording]:
     return side, seen[0]
 
 
-def _confirm(red_in: str, recording: Recording) -> Side:
+def _record_over_a_stale_debug_manifest() -> tuple[Side, Recording]:
+    """A detect run of the lane whose debug pass fails to build and whose release pass reds, over a debug
+    manifest and sidecar a recording on another tree left."""
+    breaks = nextest_reports_red_in("release", other_builds=False)
+
+    def setup(inputs: Path) -> dict[str, str]:
+        return {**breaks(inputs), **plant_recording(inputs, "debug", RECORDED, ANOTHER_TREE)}
+
+    seen = []
+    side = run_lane(
+        stubbed("a lane run whose debug build fails over a stale manifest", *DETECT, setup=setup),
+        keep=lambda ran: seen.append(_recording(ran, planted=("debug",))),
+    )
+    return side, seen[0]
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """A confirm run's outcome, its two streams merged, and the private log it wrote."""
+
+    side: Side
+    log: str
+
+
+def _confirm(red_in: str, recording: Recording) -> Confirmation:
     """A confirm run of the lane over `recording`'s manifests and sidecars, its stub nextest still red in
     `red_in`'s pass alone; its two streams merged, as dark-factory reads them."""
     reds = nextest_reports_red_in(red_in)
 
     def setup(inputs: Path) -> dict[str, str]:
         env = reds(inputs)
-        for kind, texts in (("MANIFEST", recording.manifests), ("SIDECAR", recording.sidecars)):
+        for kind, texts in ((ConfirmFile.MANIFEST, recording.manifests), (ConfirmFile.SIDECAR, recording.sidecars)):
             for profile, text in texts.items():
                 if text is not None:
-                    carried = inputs / f"recorded-{kind.lower()}-{profile}"
+                    carried = kind.under(inputs, profile)
                     carried.write_text(text, encoding="utf-8")
-                    env[_confirm_knob(kind, profile)] = str(carried)
+                    env[kind.knob(profile)] = str(carried)
         return env
 
-    return run_lane(stubbed(f"a lane confirm of a {red_in} red", *CONFIRM, setup=setup), merged=True)
+    logs = []
+    side = run_lane(
+        stubbed(f"a lane confirm of a {red_in} red", *CONFIRM, setup=setup),
+        keep=lambda ran: logs.append(_text(ran.confirm_log) or ""),
+        merged=True,
+    )
+    return Confirmation(side, logs[0])
 
 
 def _nodes(command, type_name: str) -> Iterator[dict]:
@@ -188,12 +228,12 @@ class TestOfflineLaneRunsTheHeavySetInBothProfiles(unittest.TestCase):
         self.assertEqual(seen.manifests["release"], "")
 
     def test_a_confirm_names_each_debug_red_by_profile(self):
-        outcome = self.confirmed["debug"].outcome
+        outcome = self.confirmed["debug"].side.outcome
         expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
         self.assertEqual((outcome.returncode, outcome.stdout), (100, expected))
 
     def test_a_confirm_prints_a_release_red_bare(self):
-        outcome = self.confirmed["release"].outcome
+        outcome = self.confirmed["release"].side.outcome
         expected = "".join(f"{name}\n" for name in sorted(STILL_FAILING))
         self.assertEqual((outcome.returncode, outcome.stdout), (100, expected))
 
@@ -228,6 +268,39 @@ class TestOfflineLaneRunsTheHeavySetInBothProfiles(unittest.TestCase):
             for heavy_pass in self.passes
         ]
         self.assertEqual(recorded, expected)
+
+
+class TestAStaleManifestHidesNoRed(unittest.TestCase):
+    """A debug pass whose build fails records nothing, so a debug manifest pinned to another tree outlives
+    the run; a confirm still prints the release reds, and only its log names the debug profile's refusal."""
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([OFFLINE_PLAN])
+        cls.side, cls.recording = _record_over_a_stale_debug_manifest()
+        cls.confirmed = _confirm("release", cls.recording)
+
+    def test_the_lane_run_fails_with_the_debug_build_status(self):
+        self.assertEqual(self.side.outcome.returncode, BUILD_FAILED, self.side.outcome.stderr)
+
+    def test_the_stale_debug_recording_is_left_as_it_was(self):
+        self.assertEqual(self.recording.manifest_ids("debug"), sorted(RECORDED))
+        self.assertEqual(json.loads(self.recording.sidecars["debug"])["tree_oid"], ANOTHER_TREE)
+
+    def test_the_release_manifest_names_the_release_reds(self):
+        self.assertEqual(self.recording.manifest_ids("release"), sorted(STILL_FAILING), self.recording.manifests)
+
+    def test_a_confirm_prints_the_release_reds(self):
+        outcome = self.confirmed.side.outcome
+        expected = "".join(f"{name}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((outcome.returncode, outcome.stdout), (100, expected), self.confirmed.log)
+
+    def test_the_confirm_log_names_the_debug_refusal(self):
+        refusals = [line for line in self.confirmed.log.splitlines() if "tree drift — the debug manifest" in line]
+        self.assertEqual(len(refusals), 1, self.confirmed.log)
+        self.assertIn(ANOTHER_TREE, refusals[0])
 
 
 if __name__ == "__main__":

@@ -292,7 +292,7 @@ Byte-identical to today, except the one plan divergence recorded in §12 and the
 - The retry marker on stdout.
 - `target/reify-verify-attempt.json` (keys `tree_oid`, `profiles` as a space-joined string, `timestamp`).
 - The background ledger line format.
-- **`--confirm-failed`**: stdout is the id list, one per line, bare except that a debug id carries its profile's `confirm_id_suffix` (D4, task 10837); the single refusal line `verify.sh: ERROR — confirm refused: …` goes to real stderr; everything else goes to the private log. DF's `_VERIFY_USAGE_MARKER_RE` rejects any `Usage:`/`Options:` line, so the usage text keeps those two header lines.
+- **`--confirm-failed`**: stdout is the id list, one per line, bare except that a debug id carries its profile's `confirm_id_suffix` (D4, task 10837); the single refusal line `verify.sh: ERROR — confirm refused: …` goes to real stderr when no profile confirmed an id; everything else goes to the private log, including a refusal beside another profile's confirmed ids (D10 Confirm). DF's `_VERIFY_USAGE_MARKER_RE` rejects any `Usage:`/`Options:` line, so the usage text keeps those two header lines.
 - **Unchanged by construction**, because the bash libs still emit them: `@@REIFY_CLOCK_*@@`, `@@REIFY_SLOT_TIMEOUT@@`, `lib_test_semaphore.sh: …` and the `cpu_admit` lines.
 
 **Listed divergences** (critic K16, K17). Each is asserted positively in B1, B2 or `test_verify_plan_model.py`, and none is read by a consumer:
@@ -358,6 +358,7 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
   - Each step runs through `run_step_logged`: the child's fd 1 and fd 2 both go to the private log, the status is recorded and never fatal, and there is no `verify.sh: +` echo. This reproduces `( eval "$_line" ) >>"$_CONFIRM_LOG" 2>&1 || true`.
   - The JUnit extract and the id list follow. The ids are printed on the saved real stdout through the same `grep . | sort -u` subprocess pipeline as today, so ordering stays in the caller's locale.
   - The single refusal line goes to the saved real stderr. Exit codes are 0 / 100 / 64 as today.
+  - A profile's refusal discards no id another profile confirmed (task 10837). Once the offline lane records two profiles, one profile's pass can decline to record (a failed build) and leave a manifest pinned to an older tree, whose drift refusal would otherwise hide the other profile's reds. So the ids confirmed are the answer (exit 100), and each refusal is one `verify.sh: WARNING — confirm: the answer leaves this profile out: …` line in the private log. Only when no profile confirmed an id is the first refusal the answer.
   - The confirm wrapper's recorder now runs on a red pass (defect 2 fixed).
   - The sidecar `tree_oid` reader is one function, shared with the retry precompute.
 - **Admission.** `psi-gate` / `compile-gate` resolve their knobs in `knobs`, then call `cpu_admit` (D3). They stay execute-only and ignore `--print-plan`. They run before `cd`, MERGE_HEAD and environment, as today.
