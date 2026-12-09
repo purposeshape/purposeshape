@@ -737,3 +737,65 @@ fn point_load_point_is_a_vertex_selector() {
         &["VertexSelector", "FaceSelector"],
     );
 }
+
+// ─── Task 7189: `PointSupport` — a support located by a typed `at` point ─────
+
+/// Caller-compile positive: `PointSupport(at: point3(..))`, with and without a
+/// `radius`, is a `Support` the static dims overload accepts.
+#[test]
+fn solve_elastic_static_point_support_compiles_clean() {
+    let src = r#"
+structure FEAPointSupportTest {
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), 200mm, 20mm, 10mm,
+        [Gravity()],
+        [PointSupport(at: point3(10mm, 0mm, 5mm)),
+         PointSupport(at: point3(190mm, 20mm, 5mm), radius: 1mm)],
+        ElasticOptions()
+    )
+}
+"#;
+    let module = reify_test_support::compile_source_with_stdlib(src);
+    let errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero Error diagnostics for [PointSupport(at: point3(..))] supports, got {errors:?}"
+    );
+}
+
+/// Caller-compile positive: a `PointSupport` mixes with a typed-selector face
+/// support in `ModalOptions.boundary_conditions`.
+#[test]
+fn modal_options_point_support_compiles_clean() {
+    let src = r#"
+structure ModalPointSupportTest {
+    let beam = box(200mm, 20mm, 10mm)
+    let opts = ModalOptions(
+        n_modes: 4,
+        boundary_conditions: [PointSupport(at: point3(0mm, 0mm, 5mm)),
+                              FixedSupport(target: face(beam, "x_min"))],
+        damping: NoDamping(),
+        shift_frequency: 0Hz,
+        tol: 0.000000001,
+        max_iters: 200,
+        reference_direction: dir(0.0, 0.0, 1.0),
+        element_order: ElementOrder.P1
+    )
+}
+"#;
+    let module = reify_test_support::compile_source_with_stdlib(src);
+    let errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero Error diagnostics for a PointSupport in ModalOptions.boundary_conditions, \
+         got {errors:?}"
+    );
+}
