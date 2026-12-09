@@ -269,8 +269,8 @@ pub(crate) fn build_mid_stress_field(mid: Vec<f64>) -> Value {
 ///
 /// The slab is centred on `z = 0` with half-thickness `height / 2`; the SDF is
 /// `|z| − height/2` (negative inside the slab, positive outside), sampled on a
-/// **fully-isotropic** `16 × 16 × 7` structured grid (row-major: z outermost,
-/// then y, then x).
+/// **fully-isotropic** `16 × 16 × 7` structured grid. [`SampledField::from_fn_3d`]
+/// supplies the data layout, so this builder never restates it.
 ///
 /// ## Why isotropic + half-thickness exactly 3 voxels
 ///
@@ -282,10 +282,12 @@ pub(crate) fn build_mid_stress_field(mid: Vec<f64>) -> Value {
 /// the robust, proven configuration (the one the medial unit-test
 /// `compute_medial_mask_flags_slab_centerline_voxels` relies on) is a
 /// square `16 × 16` in-plane grid with **isotropic spacing** and the medial
-/// plane exactly 3 voxels deep (`NZ = 7`, `z ∈ {−3,…,3}·sp`). That regime yields
-/// ~332 triangles; anisotropic spacing (z far finer than x/y, as a thin body's
-/// true aspect ratio would force) collapses the mask to empty and produced the
-/// empty `ShellGuiMeshData.vertices` that failed the θ accessor test.
+/// plane exactly 3 voxels deep (`NZ = 7`, `z ∈ {−3,…,3}·sp`). Anisotropic
+/// spacing (z far finer than x/y, as a thin body's true aspect ratio would
+/// force) collapses the mask to empty and produced the empty
+/// `ShellGuiMeshData.vertices` that failed the θ accessor test. The test
+/// `build_slab_sdf_extracts_its_mid_plane_at_thickness_h` pins the extracted
+/// plane: within one voxel of `z = 0`, at thickness `height` to within one voxel.
 ///
 /// Per PRD §11 OQ-2 this field exists **only** to drive the upstream
 /// `shell-extract::extract` node so it `Completes` and satisfies the
@@ -306,36 +308,15 @@ pub(crate) fn build_slab_sdf(height: f64) -> Value {
     // Fully-isotropic grid: voxel size `sp` chosen so the medial plane (z=0) is
     // exactly 3 voxels below each face (half_t = 3·sp ⇒ NZ=7, z ∈ {−3,…,3}·sp).
     // In-plane footprint is a 15·sp square (16 samples per axis at spacing sp).
-    const NX: usize = 16;
-    const NY: usize = 16;
-    const NZ: usize = 7;
-    let sp = half_t / 3.0; // == height / 6
-    let x_grid: Vec<f64> = (0..NX).map(|i| i as f64 * sp).collect();
-    let y_grid: Vec<f64> = (0..NY).map(|i| i as f64 * sp).collect();
-    let z_grid: Vec<f64> = (0..NZ).map(|i| -half_t + i as f64 * sp).collect();
-
-    // Row-major flatten: z outermost, then y, then x (γ's slab convention).
-    let mut data = Vec::with_capacity(NX * NY * NZ);
-    for &z in &z_grid {
-        for _y in &y_grid {
-            for _x in &x_grid {
-                data.push(z.abs() - half_t);
-            }
-        }
-    }
-
-    let sf = SampledField {
-        name: "shell_slab_sdf".to_string(),
-        kind: SampledGridKind::Regular3D,
-        bounds_min: vec![0.0, 0.0, -half_t],
-        bounds_max: vec![(NX - 1) as f64 * sp, (NY - 1) as f64 * sp, half_t],
-        spacing: vec![sp, sp, sp],
-        axis_grids: vec![x_grid, y_grid, z_grid],
-        interpolation: InterpolationKind::Linear,
-        data,
-        oob_emitted: AtomicBool::new(false),
-    };
-    Value::SampledField(sf)
+    const COUNTS: [usize; 3] = [16, 16, 7];
+    let sp = height / 6.0;
+    Value::SampledField(SampledField::from_fn_3d(
+        "shell_slab_sdf",
+        [0.0, 0.0, -half_t],
+        [sp; 3],
+        COUNTS,
+        |[_, _, z]| z.abs() - half_t,
+    ))
 }
 
 /// Rotation-invariant von Mises stress of a 3×3 Cauchy tensor.
