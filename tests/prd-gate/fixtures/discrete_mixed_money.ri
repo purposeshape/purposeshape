@@ -1,0 +1,16 @@
+module discrete_mixed_money
+
+import std.units
+
+// PRD v0_6 discrete-cost-minimisation §5 B10: the Money twin of discrete_mixed.ri.
+// Each discrete leaf's continuous residual is solved with the robustness floor
+// applied exactly as in a standalone continuous solve.
+
+structure DCM4Money {
+    param up : Bool = auto
+    param t : Real = auto
+    param unit_cost : Money = 5USD
+    constraint t >= (if up then 3.0 else 5.0)
+    constraint t <= 10.0
+    minimize unit_cost * t
+}
