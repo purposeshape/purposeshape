@@ -559,3 +559,77 @@ impl Counting<'_, '_> {
         self.reached.add(Count::EndThatMattered, mattered);
     }
 }
+
+mod tests {
+    use super::Count;
+    use crate::snapshot_function::families::a_measure_over_a_shape;
+    use crate::snapshot_function::family::{Family, SnapshotNo};
+    use crate::snapshot_function::moves::{Alphabet, Move, On};
+    use crate::snapshot_function::sessions::{Walk, walk};
+
+    const FIRST: SnapshotNo = SnapshotNo(0);
+
+    /// The runs in flight joined in the session `open [m]; paced; open [m]
+    /// on second; last` of the measure family, closing probe included;
+    /// `second` is what the second request is on, by the family.
+    fn joins_in(paced: Move, second: impl FnOnce(&Family) -> On, last: Move) -> u64 {
+        let family = a_measure_over_a_shape();
+        let m = family.demand_labelled("[m]");
+        let open = |on| Move::Open {
+            on,
+            demand: m,
+            budget: None,
+        };
+        let setup = vec![open(On::Held(FIRST)), paced, open(second(&family)), last];
+        let walk_of = Walk {
+            alphabet: Alphabet::chain(&family),
+            family,
+            setup,
+            longest: 0,
+        };
+        let reached = walk(&walk_of).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        reached.of(Count::RunInFlightJoined)
+    }
+
+    /// The first snapshot edited by the family's edit under `label`.
+    fn edited_by(label: &'static str) -> impl FnOnce(&Family) -> On {
+        move |family| On::Edited {
+            from: FIRST,
+            edit: family.edit_labelled(label),
+        }
+    }
+
+    fn the_first(_: &Family) -> On {
+        On::Held(FIRST)
+    }
+
+    #[test]
+    fn a_turn_that_starts_no_body_for_a_box_another_request_s_turn_left_running_is_a_join() {
+        assert_eq!(joins_in(Move::Turn, edited_by("u := 1"), Move::Turn), 1);
+    }
+
+    #[test]
+    fn a_run_steps_the_lookup_before_it_delivers_the_section_so_it_joins_too() {
+        assert_eq!(joins_in(Move::Turn, edited_by("u := 1"), Move::Run), 1);
+    }
+
+    #[test]
+    fn a_wait_delivers_the_section_before_its_turn_so_it_is_not_counted() {
+        assert_eq!(joins_in(Move::Turn, edited_by("u := 1"), Move::Wait), 0);
+    }
+
+    #[test]
+    fn a_box_a_run_already_filed_is_found_not_joined() {
+        assert_eq!(joins_in(Move::Run, edited_by("u := 1"), Move::Turn), 0);
+    }
+
+    #[test]
+    fn a_second_request_at_the_first_s_own_node_has_no_lookup_to_join() {
+        assert_eq!(joins_in(Move::Turn, the_first, Move::Turn), 0);
+    }
+
+    #[test]
+    fn a_box_of_another_side_runs_a_body_of_its_own() {
+        assert_eq!(joins_in(Move::Turn, edited_by("side := 2"), Move::Turn), 0);
+    }
+}
