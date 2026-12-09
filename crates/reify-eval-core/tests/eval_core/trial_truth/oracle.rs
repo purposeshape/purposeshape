@@ -193,37 +193,47 @@ impl Oracles {
     }
 
     /// What a fresh oracle core answers at each of the family's reads on
-    /// the snapshot of `inputs`, asked in one request.
-    ///
-    /// # Panics
-    ///
-    /// Where the request is told nothing final at a read: an oracle core on
-    /// an ungated kernel answers every path.
+    /// the snapshot of `inputs`.
     fn fresh(&mut self, inputs: Vec<(InputKey, Input)>) -> Sights {
         self.runs += 1;
-        let mut core = (self.oracle_core)();
-        let snapshot = core.snapshot(inputs);
-        let paths: Vec<Path> = self.reads.iter().map(ModelPath::to_core).collect();
-        let request = core.evaluate(&snapshot, Demand::of(paths), Budget::unlimited());
-        core.run();
-        let mut answers = BTreeMap::new();
-        for event in core.take_events() {
-            if let Event::Answered {
-                request: to,
-                path,
-                answer,
-                ..
-            } = event
-                && to == request.id()
-            {
-                answers.insert(path, sight(answer));
-            }
-        }
-        let sight_at = |read: &ModelPath| {
-            let sight = answers.get(&read.to_core());
-            let sight = sight.unwrap_or_else(|| panic!("an oracle core told nothing at {read:?}"));
-            (read.clone(), sight.clone())
-        };
-        self.reads.iter().map(sight_at).collect()
+        fresh(self.oracle_core, inputs, &self.reads)
     }
+}
+
+/// What a fresh core `oracle_core` builds answers at each of `reads` on the
+/// snapshot of `inputs`, asked in one request.
+///
+/// # Panics
+///
+/// Where the request is told nothing final at a read: an oracle core on an
+/// ungated kernel answers every path.
+pub fn fresh(
+    oracle_core: fn() -> Core,
+    inputs: Vec<(InputKey, Input)>,
+    reads: &[ModelPath],
+) -> Sights {
+    let mut core = oracle_core();
+    let snapshot = core.snapshot(inputs);
+    let paths: Vec<Path> = reads.iter().map(ModelPath::to_core).collect();
+    let request = core.evaluate(&snapshot, Demand::of(paths), Budget::unlimited());
+    core.run();
+    let mut answers = BTreeMap::new();
+    for event in core.take_events() {
+        if let Event::Answered {
+            request: to,
+            path,
+            answer,
+            ..
+        } = event
+            && to == request.id()
+        {
+            answers.insert(path, sight(answer));
+        }
+    }
+    let sight_at = |read: &ModelPath| {
+        let sight = answers.get(&read.to_core());
+        let sight = sight.unwrap_or_else(|| panic!("an oracle core told nothing at {read:?}"));
+        (read.clone(), sight.clone())
+    };
+    reads.iter().map(sight_at).collect()
 }

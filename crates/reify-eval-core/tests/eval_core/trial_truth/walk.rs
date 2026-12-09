@@ -16,13 +16,13 @@ use reify_eval_core::{Core, Erased, Outcome};
 use crate::sequences::design::{Inputs, ModelPath, Part};
 
 use super::judge::{judge, lined_up, not_lined_up, traced};
-use super::mismatch::{Check, Fault, Mismatch, Shown};
+use super::mismatch::{Check, Failures, Fault, Mismatch, Shown};
 use super::openers::Opener;
 use super::oracle::{Asked, Oracles};
 use super::problem::{Candidate, Problems, SetsOnTrial, domain};
 use super::reached::{Count, Reached};
 use super::reading::{Reading, Views};
-use super::route::{AskTold, Asks, HostCall, Route, Told, play};
+use super::route::{AskTold, Asks, HostCall, Route, Start, Told, play, route_in_words};
 use super::solve_judge::{self, Solve};
 use super::template::{Designed, Family, Filling, Fillings, KindOfFamily, OnTrial, OpenerDeclared};
 
@@ -117,24 +117,6 @@ pub struct Line {
 pub struct Extent {
     pub fillings: Fillings,
     pub lines: Vec<Line>,
-}
-
-/// The first mismatch a walk met of each check it failed.
-#[derive(Debug)]
-pub struct Failures(BTreeMap<Check, Mismatch>);
-
-impl Failures {
-    /// The first mismatch of each check failed, in the order of checks.
-    pub fn mismatches(&self) -> impl Iterator<Item = &Mismatch> {
-        self.0.values()
-    }
-}
-
-impl fmt::Display for Failures {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mismatches: Vec<_> = self.0.values().map(Mismatch::to_string).collect();
-        write!(f, "{}", mismatches.join("\n\n"))
-    }
 }
 
 /// One case of a walk.
@@ -236,11 +218,7 @@ impl fmt::Display for Case<'_> {
             let deciding: Vec<_> = self.deciding.iter().map(super::template::shown).collect();
             writeln!(f, "what decides: {}", deciding.join(", "))?;
         }
-        write!(f, "the route, {}:", self.play.route.in_words())?;
-        for (at, call) in self.script().iter().enumerate() {
-            write!(f, "\n  {}. {}", at + 1, call.in_words())?;
-        }
-        Ok(())
+        write!(f, "{}", route_in_words(self.play.route, &self.script()))
     }
 }
 
@@ -268,7 +246,7 @@ struct Walk<'a> {
     kind: KindOfFamily,
     core_under_test: &'a dyn Fn(Opener, Views) -> Core,
     reached: Reached,
-    failures: BTreeMap<Check, Mismatch>,
+    failures: Failures,
 }
 
 impl Walk<'_> {
@@ -276,7 +254,7 @@ impl Walk<'_> {
     /// `ask`, where given, is the ask whose answer was judged.
     fn failed(&mut self, fault: Fault, case: &Case, ask: Option<&AskTold>) {
         let kind = self.kind;
-        self.failures.entry(fault.check).or_insert_with(|| {
+        self.failures.keep(fault, |fault| {
             let judged = ask.map_or_else(String::new, |ask| {
                 format!(
                     "\njudged: what host call {} was told, on {}",
@@ -296,7 +274,7 @@ impl Walk<'_> {
         let interpreted = case.design(case.opener.declared_for_the_reference());
         let core = (self.core_under_test)(case.opener, case.play.views);
         self.reached.add(Count::RunsOfTheCoreUnderTest, 1);
-        let told = match play(&case.script(), core, &design, case.opener.kind()) {
+        let told = match play(&case.script(), core, Start::of(&design), case.opener.kind()) {
             Ok(told) => told,
             Err(broken) => {
                 let shown = Shown::Broken(broken);
@@ -491,13 +469,10 @@ pub fn walk(
         kind,
         core_under_test,
         reached: Reached::default(),
-        failures: BTreeMap::new(),
+        failures: Failures::default(),
     };
     for filling in &family.fillings(extent.fillings) {
         walk.filling(filling, extent);
     }
-    match walk.failures.is_empty() {
-        true => Ok(walk.reached),
-        false => Err(Failures(walk.failures)),
-    }
+    walk.failures.or_reached(walk.reached)
 }

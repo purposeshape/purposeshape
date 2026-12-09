@@ -17,8 +17,9 @@ pub(crate) mod count;
 pub(crate) mod failure;
 pub(crate) mod guard;
 pub(crate) mod instance;
+pub(crate) mod opener_met;
 pub(crate) mod shape;
-mod shared;
+pub(crate) mod shared;
 
 mod tests {
     use super::call::a_call_declaring_a_child;
@@ -27,6 +28,7 @@ mod tests {
     use super::failure::a_failure_by_value;
     use super::guard::a_guard_on_trial;
     use super::instance::an_instance_given_an_argument;
+    use super::opener_met::an_opener_met_under_the_trial;
     use super::shape::a_shape_under_the_trial;
     use crate::trial_truth::template::{Family, Fillings};
 
@@ -39,6 +41,7 @@ mod tests {
             a_call_declaring_a_child(),
             an_instance_given_an_argument(),
             a_shape_under_the_trial(),
+            an_opener_met_under_the_trial(),
         ]
     }
 

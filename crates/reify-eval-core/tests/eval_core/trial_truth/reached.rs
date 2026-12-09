@@ -1,7 +1,8 @@
 //! What a walk reached, counted, so that a walk that passed because
 //! nothing it names was ever met shows: the counts the shape of the
 //! reference's trials shows, those of what the core held when the opener
-//! was asked, and those of a solve. A count is a number of cases, trials or
+//! was asked, those of a solve, and those of the families of fixed
+//! designs. A count is a number of cases, trials or
 //! reads with a property; the property of a read's place is read from the
 //! reference's trial, and where it compares the trial with the
 //! surrounding state, from what a fresh core answers there.
@@ -82,6 +83,10 @@ pub enum Count {
     /// A read that depended, of a node declared like another an earlier
     /// read of its trial had worked out.
     DependedOfANodeDeclaredAlike,
+    /// A read flagged "did not depend" of a view-opener the trial met and
+    /// deferred to the state it was opened in, the opener having taken in
+    /// nothing of the trial.
+    OpenerMetUnderTheTrialNotDepended,
     /// A run with each candidate twice that ran no more bodies than the
     /// run with each once.
     TwiceRanNoMoreBodiesThanOnce,
@@ -106,12 +111,22 @@ pub enum Count {
     K6NotJudged,
     ComparedByK8,
     ComparedByK9,
+    /// A host's answer compared with the reference interpreter's.
+    ComparedWithTheReference,
+    /// An opener that answered "not supposable".
+    OpenerNotSupposable,
+    /// A solve that answered "cycle", reached again under its own view.
+    RingAtTheOpener,
+    /// A part of such a solve, which answered a failure.
+    PartOfARingAtTheOpener,
+    TrialsSupposingAbsent,
+    TrialsSupposingAFailure,
     RunsOfTheCoreUnderTest,
     RunsOfAnOracleCore,
 }
 
 impl Count {
-    pub const EVERY: [Count; 42] = [
+    pub const EVERY: [Count; 49] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -139,6 +154,7 @@ impl Count {
         Count::SectionUnderTheView,
         Count::DependedOfAPlaceAnsweredEarlier,
         Count::DependedOfANodeDeclaredAlike,
+        Count::OpenerMetUnderTheTrialNotDepended,
         Count::TwiceRanNoMoreBodiesThanOnce,
         Count::LogToldWithTheSnapshotsAnswersThere,
         Count::LogToldOnAnEditWithNoRunOfTheOpener,
@@ -152,6 +168,12 @@ impl Count {
         Count::K6NotJudged,
         Count::ComparedByK8,
         Count::ComparedByK9,
+        Count::ComparedWithTheReference,
+        Count::OpenerNotSupposable,
+        Count::RingAtTheOpener,
+        Count::PartOfARingAtTheOpener,
+        Count::TrialsSupposingAbsent,
+        Count::TrialsSupposingAFailure,
         Count::RunsOfTheCoreUnderTest,
         Count::RunsOfAnOracleCore,
     ];
@@ -195,6 +217,9 @@ impl Count {
             Count::DependedOfANodeDeclaredAlike => {
                 "depended, of a node declared like one an earlier read worked out"
             }
+            Count::OpenerMetUnderTheTrialNotDepended => {
+                "not depended, of an opener the trial met and deferred"
+            }
             Count::TwiceRanNoMoreBodiesThanOnce => "candidates twice ran no more bodies",
             Count::LogToldWithTheSnapshotsAnswersThere => {
                 "logs told with the snapshot's answers already there"
@@ -216,6 +241,12 @@ impl Count {
             Count::K6NotJudged => "solves K6 did not judge",
             Count::ComparedByK8 => "paths K8 compared",
             Count::ComparedByK9 => "reads K9 compared",
+            Count::ComparedWithTheReference => "answers compared with the reference",
+            Count::OpenerNotSupposable => "openers not supposable",
+            Count::RingAtTheOpener => "solves on a ring at the opener",
+            Count::PartOfARingAtTheOpener => "parts of a solve on a ring at the opener",
+            Count::TrialsSupposingAbsent => "trials supposing absent",
+            Count::TrialsSupposingAFailure => "trials supposing a failure",
             Count::RunsOfTheCoreUnderTest => "runs of the core under test",
             Count::RunsOfAnOracleCore => "runs of an oracle core",
         }
@@ -352,6 +383,12 @@ impl Reached {
         self.add(Count::PlaceWhereNothingIsDeclared, u64::from(nothing));
         let ring = saw.sight == Sight::Failed(Failure::Cycle);
         self.add(Count::RingUnderTheView, u64::from(ring));
+        let deferred = |place: &ModelPath| {
+            let mut deferrals = trial.deferrals().iter();
+            deferrals.any(|deferral| deferral.path == *place)
+        };
+        let met = !saw.depended && place.is_some_and(deferred);
+        self.add(Count::OpenerMetUnderTheTrialNotDepended, u64::from(met));
         let by_value = matches!(saw.sight, Sight::Failed(Failure::OfKind { .. }));
         self.add(Count::FailureByValueUnderTheTrial, u64::from(by_value));
     }

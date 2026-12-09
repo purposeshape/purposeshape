@@ -1,11 +1,15 @@
 //! What a failure of the check says: the check that failed, in words;
 //! what a failure of it is; and what the case showed against it, naming
-//! the oracle. A `Mismatch` reads without the code.
+//! the oracle. A `Mismatch` reads without the code; a walk keeps the first
+//! of each check it failed (`Failures`).
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 
 use crate::probe::{Saw, Sight};
 use crate::sequences::design::ModelPath;
+use crate::sequences::seen::Seen;
 
 use super::route::Broken;
 use super::template::{K1Bound, KindOfFamily, shown};
@@ -30,6 +34,12 @@ pub enum Check {
     K9,
     /// In a probe family, the trials leave no trace in the real design.
     NoTrace,
+    /// An opener whose unknown names no place of its own answers "not
+    /// supposable".
+    NotSupposable,
+    /// A solve whose trial reaches it again answers "cycle" and decides
+    /// nothing.
+    RingAtTheOpener,
 }
 
 impl fmt::Display for Check {
@@ -93,6 +103,19 @@ impl fmt::Display for Check {
                  answer at each read path, asked with no view on the snapshot the probe \
                  answered on, is what a fresh core answers there on that snapshot"
             }
+            Check::NotSupposable => {
+                "what cannot be supposed: an opener one of whose unknowns names no place of \
+                 its own (an input, a constant, or a place an earlier unknown names) answers \
+                 the failure \"not supposable\" naming that unknown and tells no log, and it \
+                 and every other node answer as the reference interpreter answers (contract 6, \
+                 second bullet: what a view substitutes has exactly one path)"
+            }
+            Check::RingAtTheOpener => {
+                "a ring at the opener: a solve whose trial reaches the solve again under its \
+                 own view answers \"cycle\" (contract 7.7) and decides nothing: each of its \
+                 parts answers a failure, no answer is an int a candidate supposed, and every \
+                 node answers as the reference interpreter answers"
+            }
         })
     }
 }
@@ -104,6 +127,7 @@ pub enum Grade {
     NotItsOwnRule,
     Question,
     TheChecks,
+    TheEngines,
 }
 
 impl fmt::Display for Grade {
@@ -126,6 +150,11 @@ impl fmt::Display for Grade {
                  (edited_snapshot, single_view_reads) changed; not by itself a fault of the \
                  engine"
             }
+            Grade::TheEngines => {
+                "a change in what the engine does: that an opener reached again under its own \
+                 view answers \"cycle\" is the engine's behaviour, not settled meaning, so a \
+                 change here is reported and is not by itself a defect"
+            }
         })
     }
 }
@@ -140,8 +169,13 @@ pub fn grade(check: Check, kind: KindOfFamily) -> Grade {
         (Check::K1Bound, _) => Grade::TheChecks,
         (Check::K3 | Check::K4, _) => Grade::Question,
         (Check::K6 | Check::K7 | Check::K8 | Check::K9 | Check::NoTrace, _) => Grade::Defect,
-        (Check::LinesUp | Check::K1 | Check::K2, KindOfFamily::Probe) => Grade::NotItsOwnRule,
-        (Check::LinesUp | Check::K1 | Check::K2, KindOfFamily::Solve) => Grade::Defect,
+        (Check::RingAtTheOpener, _) => Grade::TheEngines,
+        (Check::LinesUp | Check::K1 | Check::K2 | Check::NotSupposable, KindOfFamily::Probe) => {
+            Grade::NotItsOwnRule
+        }
+        (Check::LinesUp | Check::K1 | Check::K2 | Check::NotSupposable, KindOfFamily::Solve) => {
+            Grade::Defect
+        }
     }
 }
 
@@ -318,6 +352,46 @@ pub enum Shown {
     Read(Box<ReadShown>),
     Solve(Box<SolveShown>),
     Traced(Box<TracedShown>),
+    Host(Box<HostShown>),
+}
+
+/// The host's answer at `place`, asked with no view, and what a check holds
+/// it against.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostShown {
+    pub place: ModelPath,
+    pub host: Seen,
+    pub against: HostAgainst,
+}
+
+/// What a check holds a host's answer against.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostAgainst {
+    /// What the reference interpreter answers there.
+    Reference(Seen),
+    /// What the check states the answer must be, in words.
+    Stated(String),
+}
+
+impl fmt::Display for HostShown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let HostShown {
+            place,
+            host,
+            against,
+        } = self;
+        write!(
+            f,
+            "the host's answer at {}, with no view, is {host:?}; ",
+            shown(place)
+        )?;
+        match against {
+            HostAgainst::Reference(reference) => {
+                write!(f, "the reference interpreter answers {reference:?} there")
+            }
+            HostAgainst::Stated(words) => write!(f, "the check states that it is {words}"),
+        }
+    }
 }
 
 /// The host's answer at `place` with no view, and what a fresh core
@@ -359,6 +433,7 @@ impl fmt::Display for Shown {
                     shown(place)
                 )
             }
+            Shown::Host(host) => write!(f, "{host}"),
         }
     }
 }
@@ -391,5 +466,39 @@ impl fmt::Display for Mismatch {
         writeln!(f, "a failure of it is {}", self.grade)?;
         writeln!(f, "{}", self.case)?;
         write!(f, "{}", self.fault.shown)
+    }
+}
+
+/// The first mismatch a walk met of each check it failed.
+#[derive(Debug, Default)]
+pub struct Failures(BTreeMap<Check, Mismatch>);
+
+impl Failures {
+    /// Keeps the mismatch `mismatch` makes of `fault`, where its check has
+    /// failed nowhere before.
+    pub fn keep(&mut self, fault: Fault, mismatch: impl FnOnce(Fault) -> Mismatch) {
+        if let Entry::Vacant(entry) = self.0.entry(fault.check) {
+            entry.insert(mismatch(fault));
+        }
+    }
+
+    /// The first mismatch of each check failed, in the order of checks.
+    pub fn mismatches(&self) -> impl Iterator<Item = &Mismatch> {
+        self.0.values()
+    }
+
+    /// `reached`, where no check failed; else these failures.
+    pub fn or_reached<T>(self, reached: T) -> Result<T, Failures> {
+        match self.0.is_empty() {
+            true => Ok(reached),
+            false => Err(self),
+        }
+    }
+}
+
+impl fmt::Display for Failures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mismatches: Vec<_> = self.0.values().map(Mismatch::to_string).collect();
+        write!(f, "{}", mismatches.join("\n\n"))
     }
 }

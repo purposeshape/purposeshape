@@ -72,7 +72,7 @@ impl Problems {
     ];
 
     /// The problems over `domain`, each its candidates in order.
-    pub fn of(self, domain: &[Candidate]) -> Vec<Vec<Candidate>> {
+    pub fn of<T: Clone>(self, domain: &[T]) -> Vec<Vec<T>> {
         match self {
             Problems::Alone => domain
                 .iter()

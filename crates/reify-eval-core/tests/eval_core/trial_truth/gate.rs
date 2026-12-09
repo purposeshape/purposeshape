@@ -2,9 +2,11 @@
 //! extent, failing on a mismatch or on a count it must reach left at zero;
 //! and the check shown to fail, with a wrong kind in a right kind's place
 //! in the core under test. The wider walk (`trial_truth_wider`) walks the
-//! same families further.
+//! template families further.
 
-use reify_eval_core::{Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced, Store, View};
+use reify_eval_core::{
+    Builder, Core, Cx, Hash128, Input, Kind, KindId, Outcome, Produced, Ref, Store, View,
+};
 
 use super::families::call::a_call_declaring_a_child;
 use super::families::cells::cells_over_the_unknowns;
@@ -12,18 +14,25 @@ use super::families::count::a_count_on_trial;
 use super::families::failure::a_failure_by_value;
 use super::families::guard::a_guard_on_trial;
 use super::families::instance::an_instance_given_an_argument;
+use super::families::opener_met::an_opener_met_under_the_trial;
 use super::families::shape::a_shape_under_the_trial;
-use super::mismatch::{Check, Grade};
-use super::openers::{Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule};
+use super::fixed::ring::{self, a_ring_at_the_opener};
+use super::fixed::unassigned;
+use super::fixed::unsupposable::{self, what_cannot_be_supposed};
+use super::mismatch::{Check, Failures, Grade};
+use super::openers::{
+    AsPlanned, Opener, ProbeWalking, ReadingKinds, ReadingSolve, ReadingSolved, Rule, Supposed,
+    Supposing, SupposingAny,
+};
 use super::problem::{Problems, SetsOnTrial};
-use super::reached::Count;
+use super::reached::{Count, Reached};
 use super::reading::{OneViewAtATime, Reading, Views, WalkOfReads, read_through_each};
 use super::route::{Requests, Route};
 use super::template::{Family, Fillings, IntInput, KindOfFamily};
 use super::walk::{Deciding, Extent, Line, OfTheFillings, Play, walk};
-use crate::probe::{Log, Probe, Saw};
+use crate::probe::{Log, Probe, Saw, Sight};
 use crate::sequences::session::core_with_probe;
-use crate::toy::{self, Contented, Problem, SolvedPart};
+use crate::toy::{self, Contented, Problem, Solution, SolvedPart};
 
 /// Each set of slots on trial, each candidate alone, read in order, cold.
 fn each_candidate_alone(opener: Opener, deciding: Deciding) -> Line {
@@ -120,17 +129,17 @@ pub fn probe_gate() -> Extent {
     }
 }
 
-/// Every route but cold, the edits of every int input of `family` one up
-/// and one down.
-fn every_route_but_cold(family: &Family) -> Vec<Route> {
+/// Every route, the edits of every int input of `family` one up and one
+/// down, with the requests left live and ended.
+fn every_route(family: &Family) -> Vec<Route> {
     let edits = Route::across_edits(&family.int_inputs(), &[1, -1], &Requests::EVERY);
-    [AROUND_Q.to_vec(), edits].concat()
+    [vec![Route::Cold], AROUND_Q.to_vec(), edits].concat()
 }
 
 /// The lines of a wider extent by `opener` deciding by `deciding`: every
-/// filling and every set on trial; every problem read in every order,
-/// cold, one view at a time and with views held together; and the problem
-/// in order read in every order on every other route of `family`.
+/// filling and every set on trial; every problem read in every order, one
+/// view at a time on every route of `family`, and, where the opener can
+/// hold its views together, with views held together, cold.
 fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line> {
     let line = |plays| Line {
         opener,
@@ -139,18 +148,16 @@ fn wider_lines(family: &Family, opener: Opener, deciding: Deciding) -> Vec<Line>
         deciding,
         plays,
     };
-    let routes = every_route_but_cold(family);
-    let one_at_a_time = Views::OneAtATime;
-    vec![
-        line(Play::cold(&Problems::EVERY, &Reading::EVERY)),
-        line(Play::views_held(&Problems::EVERY, &Reading::EVERY)),
-        line(Play::each(
-            &[Problems::InOrder],
-            &Reading::EVERY,
-            one_at_a_time,
-            &routes,
-        )),
-    ]
+    let routes = every_route(family);
+    let one_at_a_time = Play::each(
+        &Problems::EVERY,
+        &Reading::EVERY,
+        Views::OneAtATime,
+        &routes,
+    );
+    let held = Play::views_held(&Problems::EVERY, &Reading::EVERY);
+    let held = opener.holds_views_together().then(|| line(held));
+    [line(one_at_a_time)].into_iter().chain(held).collect()
 }
 
 /// The wider extent for a probe family `family`: `wider_lines`.
@@ -185,23 +192,14 @@ pub fn solve_gate() -> Extent {
     }
 }
 
-/// The wider extent for a solve family `family`: under the reading solve,
-/// `wider_lines` with every deciding list; under the toy solve, every set
-/// on trial and every deciding list, each candidate alone and the problem
-/// in order, cold.
+/// The wider extent for a solve family `family`: `wider_lines` with every
+/// deciding list, under the reading solve and under the toy solve.
 pub fn solve_wider(family: &Family) -> Extent {
-    let toy_solve = Line {
-        opener: Opener::ToySolve,
-        fillings: OfTheFillings::Every,
-        sets: SetsOnTrial::SinglesAndPairs,
-        deciding: Deciding::Every,
-        plays: Play::cold(&[Problems::Alone, Problems::InOrder], &[Reading::InOrder]),
-    };
-    let mut lines = wider_lines(family, Opener::ReadingSolve, Deciding::Every);
-    lines.push(toy_solve);
+    let openers = [Opener::ReadingSolve, Opener::ToySolve];
+    let lines = openers.map(|opener| wider_lines(family, opener, Deciding::Every));
     Extent {
         fillings: Fillings::Every,
-        lines,
+        lines: lines.into_iter().flatten().collect(),
     }
 }
 
@@ -519,12 +517,62 @@ pub const SHAPE_AS_A_SOLVE_FAMILY: [Count; 12] = [
     Count::ComparedByK9,
 ];
 
-/// Walks `family` as `kind` over `extent` on the honest cores, failing on
-/// a mismatch or on a count among `required` left at zero.
-pub fn walked(family: &Family, kind: KindOfFamily, extent: &Extent, required: &[Count]) {
-    let reached =
-        walk(family, kind, extent, &Opener::core).unwrap_or_else(|failures| panic!("{failures}"));
-    println!("{}, as {}: {reached}", family.name, kind.in_words());
+/// What the family "an opener met under the trial that took in nothing of
+/// it" as a probe family must reach: reads of that opener flagged "did not
+/// depend", which K2 judges and K1 leaves out; and on the routes, a log
+/// told with the snapshot's answers there, among them q's.
+pub const OPENER_MET_AS_A_PROBE_FAMILY: [Count; 12] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::LeftOutByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::NotDependedBesideAReadThatDiffers,
+    Count::OpenerMetUnderTheTrialNotDepended,
+    Count::PlaceWhereNothingIsDeclared,
+    Count::LogToldWithTheSnapshotsAnswersThere,
+    Count::ComparedForNoTrace,
+];
+
+/// What the family "what cannot be supposed" must reach, as either kind:
+/// openers answering "not supposable", and answers compared with the
+/// reference.
+pub const UNSUPPOSABLE: [Count; 3] = [
+    Count::Cases,
+    Count::ComparedWithTheReference,
+    Count::OpenerNotSupposable,
+];
+
+/// What the family "a ring at the opener" must reach: solves answering
+/// "cycle", their parts answering a failure, and answers compared with the
+/// reference.
+pub const RING_AT_THE_OPENER: [Count; 4] = [
+    Count::Cases,
+    Count::ComparedWithTheReference,
+    Count::RingAtTheOpener,
+    Count::PartOfARingAtTheOpener,
+];
+
+/// What the family "an unassigned unknown" must reach: trials supposing
+/// absent and a failure, and reads flagged each way, each judged by K1.
+pub const UNASSIGNED: [Count; 8] = [
+    Count::Cases,
+    Count::Trials,
+    Count::ReadsJudged,
+    Count::ComparedByK1,
+    Count::Depended,
+    Count::NotDepended,
+    Count::TrialsSupposingAbsent,
+    Count::TrialsSupposingAFailure,
+];
+
+/// What `walked`, the walk of `name`, reached, failing on a mismatch or on
+/// a count among `required` left at zero.
+fn reached_every(name: &str, walked: Result<Reached, Failures>, required: &[Count]) {
+    let reached = walked.unwrap_or_else(|failures| panic!("{failures}"));
+    println!("{name}: {reached}");
     let unreached: Vec<_> = reached
         .unreached(required)
         .iter()
@@ -532,10 +580,55 @@ pub fn walked(family: &Family, kind: KindOfFamily, extent: &Extent, required: &[
         .collect();
     assert!(
         unreached.is_empty(),
-        "{}, as {}: the walk left these counts at zero: {unreached:?}",
-        family.name,
-        kind.in_words()
+        "{name}: the walk left these counts at zero: {unreached:?}"
     );
+}
+
+/// Walks `family` as `kind` over `extent` on the honest cores, failing on
+/// a mismatch or on a count among `required` left at zero.
+pub fn walked(family: &Family, kind: KindOfFamily, extent: &Extent, required: &[Count]) {
+    let name = format!("{}, as {}", family.name, kind.in_words());
+    reached_every(&name, walk(family, kind, extent, &Opener::core), required);
+}
+
+/// The core under test of a probe or toy-solve opener, every kind honest.
+fn honest() -> Core {
+    Opener::Probe.core(Views::OneAtATime)
+}
+
+#[test]
+fn an_opener_one_of_whose_unknowns_names_no_place_of_its_own_answers_not_supposable() {
+    for kind in [KindOfFamily::Probe, KindOfFamily::Solve] {
+        let family = what_cannot_be_supposed(kind);
+        let name = format!("{}, as {}", family.name, kind.in_words());
+        reached_every(&name, unsupposable::walk(&family, &honest), &UNSUPPOSABLE);
+    }
+}
+
+#[test]
+fn a_solve_reached_again_under_its_own_view_answers_cycle_and_decides_nothing() {
+    let family = a_ring_at_the_opener();
+    reached_every(
+        family.name,
+        ring::walk(&family, &honest),
+        &RING_AT_THE_OPENER,
+    );
+}
+
+#[test]
+fn a_probe_s_read_of_an_opener_that_took_in_nothing_of_its_trial_is_the_surrounding_state_s() {
+    walked(
+        &an_opener_met_under_the_trial(),
+        KindOfFamily::Probe,
+        &probe_gate(),
+        &OPENER_MET_AS_A_PROBE_FAMILY,
+    );
+}
+
+#[test]
+fn a_view_supposing_an_unassigned_unknown_gives_what_the_design_edited_to_hold_it_gives() {
+    let walked = unassigned::walk(&SupposingAny::<AsPlanned>::core);
+    reached_every("an unassigned unknown", walked, &UNASSIGNED);
 }
 
 #[test]
@@ -688,15 +781,9 @@ fn one_filling(opener: Opener, deciding: Deciding) -> Extent {
     }
 }
 
-/// The checks a walk of `extent` over the cells family as `kind` fails on
-/// cores `core_under_test` builds, each with what a failure of it is.
-fn checks_failed(
-    kind: KindOfFamily,
-    extent: &Extent,
-    core_under_test: &dyn Fn(Opener, Views) -> Core,
-) -> Vec<(Check, Grade)> {
-    let family = cells_over_the_unknowns();
-    let walked = walk(&family, kind, extent, core_under_test);
+/// The checks `walked`, a walk on a core with a wrong kind, failed, each
+/// with what a failure of it is.
+fn checks_of(walked: Result<Reached, Failures>) -> Vec<(Check, Grade)> {
     let failures = walked.expect_err("the wrong kind is caught");
     println!("{failures}");
     let mismatches = failures.mismatches();
@@ -705,11 +792,23 @@ fn checks_failed(
         .collect()
 }
 
+/// The checks a walk of `extent` over `family` as `kind` fails on cores
+/// `core_under_test` builds, each with what a failure of it is.
+fn checks_failed(
+    family: &Family,
+    kind: KindOfFamily,
+    extent: &Extent,
+    core_under_test: &dyn Fn(Opener, Views) -> Core,
+) -> Vec<(Check, Grade)> {
+    checks_of(walk(family, kind, extent, core_under_test))
+}
+
 /// The checks the first filling of the cells family as a probe family
 /// fails on cores `core_under_test` builds.
 fn probe_checks_failed(core_under_test: &dyn Fn(Opener, Views) -> Core) -> Vec<(Check, Grade)> {
     let extent = one_filling(Opener::Probe, Deciding::Nothing);
-    checks_failed(KindOfFamily::Probe, &extent, core_under_test)
+    let family = cells_over_the_unknowns();
+    checks_failed(&family, KindOfFamily::Probe, &extent, core_under_test)
 }
 
 /// The checks the first filling of the cells family as a solve family,
@@ -717,7 +816,8 @@ fn probe_checks_failed(core_under_test: &dyn Fn(Opener, Views) -> Core) -> Vec<(
 /// with `kinds`.
 fn solve_checks_failed(kinds: ReadingKinds) -> Vec<(Check, Grade)> {
     let extent = one_filling(Opener::ReadingSolve, Deciding::TheFirst);
-    checks_failed(KindOfFamily::Solve, &extent, &|_, _| kinds.core())
+    let family = cells_over_the_unknowns();
+    checks_failed(&family, KindOfFamily::Solve, &extent, &|_, _| kinds.core())
 }
 
 /// The toy cell, answering one more than its sum.
@@ -887,8 +987,150 @@ fn views_held_together_but_read_through_each_other_s_candidates_fail_the_edited_
             plays: Play::views_held(&[Problems::InOrder], &[Reading::InOrder]),
         }],
     };
+    let family = cells_over_the_unknowns();
     assert_eq!(
-        checks_failed(KindOfFamily::Probe, &extent, &core_with_views_mixed_up),
+        checks_failed(
+            &family,
+            KindOfFamily::Probe,
+            &extent,
+            &core_with_views_mixed_up
+        ),
+        [(Check::K1, Grade::NotItsOwnRule)]
+    );
+}
+
+/// The probe, but opening no view: its log has an empty row per candidate.
+struct OpeningNoView;
+
+impl Kind for OpeningNoView {
+    type Out = Log;
+    const ID: KindId = Probe::ID;
+    const VERSION: u32 = Probe::VERSION;
+
+    async fn run(cx: &Cx) -> Produced<Log> {
+        match cx.read::<Problem>(&Ref::binding("problem")).await {
+            Outcome::Value(problem) => {
+                let rows = problem.candidates.iter().map(|_| Vec::new());
+                Produced::Outcome(Outcome::of(Log(rows.collect())))
+            }
+            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+        }
+    }
+}
+
+#[test]
+fn a_probe_opening_no_view_fails_the_check_of_what_cannot_be_supposed() {
+    let family = what_cannot_be_supposed(KindOfFamily::Probe);
+    let core = || core_with_probe::<OpeningNoView>(Store::default());
+    assert_eq!(
+        checks_of(unsupposable::walk(&family, &core)),
+        [(Check::NotSupposable, Grade::NotItsOwnRule)]
+    );
+}
+
+/// The toy solve, but trying nothing: it answers its first candidate
+/// without opening a view.
+struct TryingNothing;
+
+impl Kind for TryingNothing {
+    type Out = Solution;
+    const ID: KindId = toy::Solve::ID;
+    const VERSION: u32 = toy::Solve::VERSION;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        match cx.read::<Problem>(&Ref::binding("problem")).await {
+            Outcome::Value(problem) => {
+                let first = problem.candidates.first().cloned().unwrap_or_default();
+                Produced::Outcome(Outcome::of(Solution(first)))
+            }
+            Outcome::Absent => Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+        }
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+#[test]
+fn a_solve_trying_nothing_fails_the_check_of_a_ring_at_the_opener() {
+    let core = || {
+        let builder = toy::with_every_kind_but(toy::Solve::ID, Builder::kind::<TryingNothing>);
+        let builder = builder
+            .kind::<Probe>()
+            .expect("the probe's id is not a toy kind's");
+        toy::ungated(builder.debug_mode(), &toy::Watch::default())
+    };
+    assert_eq!(
+        checks_of(ring::walk(&a_ring_at_the_opener(), &core)),
+        [(Check::RingAtTheOpener, Grade::TheEngines)]
+    );
+}
+
+/// The probe, each other probe's log it read logged with every int one
+/// more.
+struct OneMoreInALog;
+
+impl Kind for OneMoreInALog {
+    type Out = Log;
+    const ID: KindId = Probe::ID;
+    const VERSION: u32 = Probe::VERSION;
+
+    async fn run(cx: &Cx) -> Produced<Log> {
+        let one_more = |saw: &Saw| match &saw.sight {
+            Sight::Int(value) => Saw::int(value + 1, saw.depended),
+            _ => saw.clone(),
+        };
+        let in_a_log = |saw: &Saw| match &saw.sight {
+            Sight::Log(Log(rows)) => {
+                let rows = rows.iter().map(|row| row.iter().map(one_more).collect());
+                Saw::log(rows.collect(), saw.depended)
+            }
+            _ => saw.clone(),
+        };
+        match <Probe as Kind>::run(cx).await {
+            Produced::Outcome(Outcome::Value(log)) => {
+                let rows = log.0.iter().map(|row| row.iter().map(in_a_log).collect());
+                Produced::Outcome(Outcome::of(Log(rows.collect())))
+            }
+            honest => honest,
+        }
+    }
+}
+
+#[test]
+fn a_probe_misreporting_an_opener_its_trial_met_fails_k2() {
+    let extent = one_filling(Opener::Probe, Deciding::Nothing);
+    let core = |_, _| core_with_probe::<OneMoreInALog>(Store::default());
+    assert_eq!(
+        checks_failed(
+            &an_opener_met_under_the_trial(),
+            KindOfFamily::Probe,
+            &extent,
+            &core
+        ),
+        [(Check::K2, Grade::NotItsOwnRule)]
+    );
+}
+
+/// Supposes absent where the plan supposes a failure.
+struct FailureAsAbsent;
+
+impl Supposing for FailureAsAbsent {
+    fn outcome(supposed: &Supposed) -> Outcome<Input> {
+        match supposed {
+            Supposed::Unassigned => Outcome::Absent,
+            other => other.outcome(),
+        }
+    }
+}
+
+#[test]
+fn an_opener_supposing_absent_for_a_failure_fails_the_edited_snapshot_check() {
+    assert_eq!(
+        checks_of(unassigned::walk(&SupposingAny::<FailureAsAbsent>::core)),
         [(Check::K1, Grade::NotItsOwnRule)]
     );
 }

@@ -8,13 +8,15 @@
 //! their part of its decision, so its views keep the requirement that a
 //! view supposes only places that read its opener. Both the reading solve
 //! and the probe-shaped opener under the probe's id take the walk of reads
-//! as a type (`reading::WalkOfReads`).
+//! as a type (`reading::WalkOfReads`). The opener that supposes any
+//! outcome, under an id of its own, supposes absent or a failure as well
+//! as an int, as its plan says, and logs as the probe does.
 
 use std::marker::PhantomData;
 
 use reify_eval_core::{
-    Answer, Builder, Core, Cx, Erased, Failure, Hash128, Kind, KindId, Outcome, Produced, Ref,
-    Store,
+    Answer, Builder, Core, Cx, Erased, Failure, Hash128, Input, Kind, KindId, Outcome, Produced,
+    Ref, Store, Substitution,
 };
 
 use crate::constant::with_constants;
@@ -23,11 +25,11 @@ use crate::sequences::design::ModelPath;
 use crate::sequences::edited_snapshot::fresh_core;
 use crate::sequences::edited_trials::sight;
 use crate::sequences::session::core_with_probe;
-use crate::toy::{self, Problem, Register, SolvedPart};
+use crate::toy::{self, Contented, Problem, Register, SolvedPart};
 
 use super::oracle::Surrounding;
 use super::problem::Candidate;
-use super::reading::{OneViewAtATime, Views, ViewsHeldTogether, WalkOfReads};
+use super::reading::{OneViewAtATime, Views, ViewsHeldTogether, WalkOfReads, read_through_each};
 use super::template::OpenerDeclared;
 
 /// What a solve decided.
@@ -197,6 +199,129 @@ impl<W: WalkOfReads> Kind for ProbeWalking<W> {
     }
 }
 
+/// The id of the opener that supposes any outcome at its one unknown.
+pub const SUPPOSING_ANY: KindId = KindId("trial_truth.supposing_any");
+
+/// The code of the failure that opener supposes, which says its unknown is
+/// unassigned.
+pub const UNASSIGNED: &str = "unassigned";
+
+/// What the opener that supposes any outcome supposes at its unknown in
+/// one trial.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Supposed {
+    Absent,
+    /// The failure `UNASSIGNED` of its kind.
+    Unassigned,
+    Int(i64),
+}
+
+impl Supposed {
+    pub fn failure() -> Failure {
+        Failure::OfKind {
+            kind: SUPPOSING_ANY,
+            code: UNASSIGNED,
+        }
+    }
+
+    /// The outcome a view supposes for it.
+    pub fn outcome(&self) -> Outcome<Input> {
+        match self {
+            Supposed::Absent => Outcome::Absent,
+            Supposed::Unassigned => Outcome::Failure(Supposed::failure()),
+            Supposed::Int(value) => Outcome::of(toy::input_of(*value)),
+        }
+    }
+
+    pub fn in_words(&self) -> String {
+        match self {
+            Supposed::Absent => "absent".to_owned(),
+            Supposed::Unassigned => format!("the failure {:?}", Supposed::failure()),
+            Supposed::Int(value) => value.to_string(),
+        }
+    }
+}
+
+/// What the opener that supposes any outcome reads before its first view:
+/// what it supposes in each trial, in order, and how many constraints it
+/// reads in each.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub trials: Vec<Supposed>,
+    pub constraints: u64,
+}
+
+impl Contented for Plan {
+    fn content(&self) -> Hash128 {
+        let mut bytes = self.constraints.to_le_bytes().to_vec();
+        for supposed in &self.trials {
+            match supposed {
+                Supposed::Absent => bytes.push(b'a'),
+                Supposed::Unassigned => bytes.push(b'u'),
+                Supposed::Int(value) => bytes.extend([&b"i"[..], &value.to_le_bytes()].concat()),
+            }
+        }
+        Hash128::of_bytes(&bytes)
+    }
+}
+
+/// What the opener that supposes any outcome makes of what its plan
+/// supposes.
+pub trait Supposing: 'static {
+    fn outcome(supposed: &Supposed) -> Outcome<Input>;
+}
+
+/// What the plan supposes, as it is.
+pub struct AsPlanned;
+
+impl Supposing for AsPlanned {
+    fn outcome(supposed: &Supposed) -> Outcome<Input> {
+        supposed.outcome()
+    }
+}
+
+/// Reads its plan at "plan": absent or a failure is its answer. Then, for
+/// each trial of the plan in order, opens a view supposing its unknown "u0"
+/// to hold what `S` makes of what the plan supposes there, reads every
+/// constraint "c0", "c1", … through it as the probe does, and closes it
+/// before the next opens. Its value is its log of those reads.
+pub struct SupposingAny<S>(PhantomData<fn() -> S>);
+
+impl<S: Supposing> Kind for SupposingAny<S> {
+    type Out = Log;
+    const ID: KindId = SUPPOSING_ANY;
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Log> {
+        let plan = match cx.read::<Plan>(&Ref::binding("plan")).await {
+            Outcome::Value(plan) => plan,
+            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+        };
+        let mut log = Vec::new();
+        for supposed in &plan.trials {
+            let unknown = (Ref::binding("u0"), S::outcome(supposed));
+            let view = cx.suppose(Substitution::of([unknown]));
+            let Log(rows) = read_through_each(&[view], plan.constraints).await;
+            log.extend(rows);
+        }
+        Produced::Outcome(Outcome::of(Log(log)))
+    }
+}
+
+impl<S: Supposing> SupposingAny<S> {
+    /// A core under test with every toy kind, the probe and this kind: in
+    /// the debug mode, on an ungated toy kernel and an empty store.
+    pub fn core() -> Core {
+        let builder = toy::with_every_kind()
+            .kind::<Probe>()
+            .and_then(|builder| builder.kind::<Self>());
+        let builder = builder.expect("the kinds' ids are distinct");
+        let builder = builder.debug_mode().on_store(Store::default());
+        toy::ungated(builder, &toy::Watch::default())
+    }
+}
+
 /// How the reading solve and its two parts are registered in a core of a
 /// solve family: each honest, or a wrong kind in one's place.
 #[derive(Clone, Copy)]
@@ -293,6 +418,15 @@ impl Opener {
             (Opener::ToySolve, Views::HeldTogether) => {
                 panic!("the toy solve holds one view at a time")
             }
+        }
+    }
+
+    /// Whether its kind can hold its views together: the toy solve holds
+    /// one at a time.
+    pub fn holds_views_together(self) -> bool {
+        match self {
+            Opener::Probe | Opener::ReadingSolve => true,
+            Opener::ToySolve => false,
         }
     }
 

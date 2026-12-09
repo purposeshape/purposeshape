@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use reify_eval_core::{
-    Answer, Budget, Core, Demand, Erased, Event, Kind, KindId, Outcome, Path, Request, RequestId,
+    Answer, Budget, Core, Demand, Erased, Event, Input, InputKey, Kind, KindId, Outcome, Path,
+    Request, RequestId,
 };
 
 use crate::probe::{Probe, Sight};
@@ -48,6 +49,18 @@ impl HostCall {
             ),
         }
     }
+}
+
+/// `route`, played as `script`, in words: its name, then each host call
+/// numbered from one.
+pub fn route_in_words(route: Route, script: &[HostCall]) -> String {
+    let calls = script.iter().enumerate();
+    let calls = calls.map(|(at, call)| format!("\n  {}. {}", at + 1, call.in_words()));
+    format!(
+        "the route, {}:{}",
+        route.in_words(),
+        calls.collect::<String>()
+    )
 }
 
 /// What a route across an edit does with each request before the next
@@ -390,19 +403,37 @@ impl Host<'_> {
     }
 }
 
-/// Plays `script` on `core`, starting on the snapshot of `design`, the
-/// opener's kind being `opener`: what the host was told, or how the line
-/// "Always" was broken.
+/// The snapshot a route starts on: a design in the test's model, and the
+/// core's inputs for it, which may hold what the model cannot, as a kind
+/// of the check's own and what it reads.
+pub struct Start<'a> {
+    pub design: &'a Inputs,
+    pub inputs: Vec<(InputKey, Input)>,
+}
+
+impl<'a> Start<'a> {
+    /// The snapshot of `design`, all of it in the model.
+    pub fn of(design: &'a Inputs) -> Self {
+        Start {
+            design,
+            inputs: to_core(design),
+        }
+    }
+}
+
+/// Plays `script` on `core`, starting on the snapshot `start`, the opener's
+/// kind being `opener`: what the host was told, or how the line "Always"
+/// was broken.
 pub fn play(
     script: &[HostCall],
     mut core: Core,
-    design: &Inputs,
+    start: Start,
     opener: KindId,
 ) -> Result<Told, Broken> {
-    let snapshot = core.snapshot(to_core(design));
+    let snapshot = core.snapshot(start.inputs);
     let mut host = Host {
         core,
-        design,
+        design: start.design,
         opener,
         snapshot,
         on: OnSnapshot::default(),

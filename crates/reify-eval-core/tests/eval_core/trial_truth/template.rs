@@ -39,6 +39,7 @@ impl Filling {
 /// and the inputs of the design its declaration names beside the family's
 /// own (the members input of a scope or a guard, a call's sites, a
 /// collection's element).
+#[derive(Clone)]
 pub struct Member {
     pub name: &'static str,
     pub decl: Decl,
@@ -261,9 +262,10 @@ pub enum IntInput {
     I,
     /// The input of the slot at this index, which its plain cell reads.
     Slot(usize),
-    /// The input of the first slot on trial, a member of r: no read of a
-    /// trial reaches it, since every read through the view sees the slot
-    /// supposed, and in a solve family no node reads it.
+    /// The input of the first slot on trial, a member of r: every read
+    /// through the view sees the slot supposed, so no read of a trial
+    /// reaches it but through a view-opener that answers as in the
+    /// surrounding state; in a solve family no node reads it.
     OfTheFirstOnTrial,
 }
 

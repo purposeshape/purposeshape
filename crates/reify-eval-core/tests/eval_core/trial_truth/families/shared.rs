@@ -1,4 +1,4 @@
-//! What the families' templates share: a hole the gate plays whole, a
+//! What the families' designs share: a hole the gate plays whole, a
 //! family with no swap of its slots, the reads by their steps, a guard
 //! over a members input of its own, and what a trial supposes at a slot.
 
