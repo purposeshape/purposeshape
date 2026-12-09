@@ -1225,14 +1225,11 @@ echo "--- Test 18: serial retry-once + FLAKY ledger (deflake) ---"
 TMPDIR_T18="$(mktemp -d)"
 _TMPDIRS+=("$TMPDIR_T18")
 
-# -- 18a: FLAKY direction -- fails invocation 1, passes invocation 2+ -----
-# Deterministic on tmpfile-counter STATE, not timing/host load (no
-# wall-clock, no host-baked constant): invocation 1 exits 1, invocation
-# 2+ exits 0.
-MANIFEST_T18A="$TMPDIR_T18/classification-flaky.manifest"
-printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T18A"
-
-cat > "$TMPDIR_T18/test_flaky_pool.sh" <<'MOCKBODY'
+# _mk_flaky_counter_member <path> — an executable test_flaky_pool.sh mock at
+# <path> that counts its invocations in $FLAKY_COUNTER_FILE: invocation 1
+# exits 1, invocation 2+ exits 0.
+_mk_flaky_counter_member() {
+    cat > "$1" <<'MOCKBODY'
 #!/usr/bin/env bash
 set -euo pipefail
 counter_file="$FLAKY_COUNTER_FILE"
@@ -1245,7 +1242,16 @@ else
     exit 0
 fi
 MOCKBODY
-chmod +x "$TMPDIR_T18/test_flaky_pool.sh"
+    chmod +x "$1"
+}
+
+# -- 18a: FLAKY direction -- fails invocation 1, passes invocation 2+ -----
+# Deterministic on tmpfile-counter STATE, not timing/host load (no
+# wall-clock, no host-baked constant).
+MANIFEST_T18A="$TMPDIR_T18/classification-flaky.manifest"
+printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T18A"
+
+_mk_flaky_counter_member "$TMPDIR_T18/test_flaky_pool.sh"
 
 t18a_rc=0
 t18a_out="$(RUN_ALL_CLASSIFICATION_MANIFEST="$MANIFEST_T18A" \
@@ -1863,20 +1869,7 @@ if command -v jq >/dev/null 2>&1; then
     MANIFEST_T23A="$TMPDIR_T23A/classification-flaky.manifest"
     printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23A"
 
-    cat > "$TMPDIR_T23A/test_flaky_pool.sh" <<'MOCKBODY'
-#!/usr/bin/env bash
-set -euo pipefail
-counter_file="$FLAKY_COUNTER_FILE"
-count=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
-echo "$count" > "$counter_file"
-echo "test_flaky_pool.sh invocation $count"
-if [ "$count" -eq 1 ]; then
-    exit 1
-else
-    exit 0
-fi
-MOCKBODY
-    chmod +x "$TMPDIR_T23A/test_flaky_pool.sh"
+    _mk_flaky_counter_member "$TMPDIR_T23A/test_flaky_pool.sh"
 
     LEDGER_T23A="$TMPDIR_T23A/flaky-ledger.jsonl"
 
@@ -1974,20 +1967,7 @@ MOCKBODY
     MANIFEST_T23C="$TMPDIR_T23C/classification-flaky.manifest"
     printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23C"
 
-    cat > "$TMPDIR_T23C/test_flaky_pool.sh" <<'MOCKBODY'
-#!/usr/bin/env bash
-set -euo pipefail
-counter_file="$FLAKY_COUNTER_FILE"
-count=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
-echo "$count" > "$counter_file"
-echo "test_flaky_pool.sh invocation $count"
-if [ "$count" -eq 1 ]; then
-    exit 1
-else
-    exit 0
-fi
-MOCKBODY
-    chmod +x "$TMPDIR_T23C/test_flaky_pool.sh"
+    _mk_flaky_counter_member "$TMPDIR_T23C/test_flaky_pool.sh"
 
     LEDGER_T23C="$TMPDIR_T23C/flaky-ledger.jsonl"
     printf '{"ts":"2026-01-01T00:00:00Z","test":"test_flaky_pool.sh","role":"task","task":"unknown","branch":"unknown","run_id":"seed-1"}\n' > "$LEDGER_T23C"
@@ -2037,20 +2017,7 @@ MOCKBODY
     MANIFEST_T23D="$TMPDIR_T23D/classification-flaky.manifest"
     printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23D"
 
-    cat > "$TMPDIR_T23D/test_flaky_pool.sh" <<'MOCKBODY'
-#!/usr/bin/env bash
-set -euo pipefail
-counter_file="$FLAKY_COUNTER_FILE"
-count=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
-echo "$count" > "$counter_file"
-echo "test_flaky_pool.sh invocation $count"
-if [ "$count" -eq 1 ]; then
-    exit 1
-else
-    exit 0
-fi
-MOCKBODY
-    chmod +x "$TMPDIR_T23D/test_flaky_pool.sh"
+    _mk_flaky_counter_member "$TMPDIR_T23D/test_flaky_pool.sh"
 
     LEDGER_T23D="$TMPDIR_T23D/flaky-ledger.jsonl"
 
@@ -2090,20 +2057,7 @@ MOCKBODY
     MANIFEST_T23E="$TMPDIR_T23E/classification-flaky.manifest"
     printf 'test_flaky_pool.sh pool\n' > "$MANIFEST_T23E"
 
-    cat > "$T23E_MAIN/test_flaky_pool.sh" <<'MOCKBODY'
-#!/usr/bin/env bash
-set -euo pipefail
-counter_file="$FLAKY_COUNTER_FILE"
-count=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
-echo "$count" > "$counter_file"
-echo "test_flaky_pool.sh invocation $count"
-if [ "$count" -eq 1 ]; then
-    exit 1
-else
-    exit 0
-fi
-MOCKBODY
-    chmod +x "$T23E_MAIN/test_flaky_pool.sh"
+    _mk_flaky_counter_member "$T23E_MAIN/test_flaky_pool.sh"
     git -C "$T23E_MAIN" add -A
     git -C "$T23E_MAIN" commit -q -m "base"
     T23E_LANE="$T23E_MAIN/.worktrees/_merge-verify"
