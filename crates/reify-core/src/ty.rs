@@ -2433,6 +2433,32 @@ mod tests {
         assert_eq!(format!("{}", Type::angle()), "Scalar[rad]");
     }
 
+    #[test]
+    fn diagnostic_label_names_scalar_dimensions_and_keeps_display_elsewhere() {
+        let scalar = |dimension| Type::Scalar { dimension };
+        assert_eq!(
+            scalar(DimensionVector::ENERGY).diagnostic_label(),
+            "Scalar[Energy]"
+        );
+        assert_eq!(
+            scalar(DimensionVector::TORQUE).diagnostic_label(),
+            "Scalar[Torque]"
+        );
+        assert_eq!(
+            scalar(DimensionVector::LENGTH).diagnostic_label(),
+            "Scalar[Length]"
+        );
+
+        let unnamed = scalar(DimensionVector::LENGTH.mul(&DimensionVector::ANGLE));
+        assert_eq!(unnamed.diagnostic_label(), unnamed.to_string());
+
+        assert_eq!(Type::dimensionless_scalar().diagnostic_label(), "Real");
+        assert_eq!(Type::Int.diagnostic_label(), "Int");
+
+        let nested = Type::List(Box::new(scalar(DimensionVector::LENGTH)));
+        assert_eq!(nested.diagnostic_label(), nested.to_string());
+    }
+
     // ── ScalarParam tests (task 4234 ε: dimension-kinded params) ─────────────
     // `Type::ScalarParam(String)` — a dimensioned scalar whose dimension is the
     // named dimension-param; compile-time/signature-only, erased before eval.
