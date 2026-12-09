@@ -900,8 +900,9 @@ pub fn tool_defs() -> Vec<ToolDef> {
             }),
         },
         // --- I1: Synthetic pointer/scroll/focus tools (task-4299) ---
-        // These are FRONTEND-MEDIATED: no Rust handler arm is added; dispatch_tool's
-        // default arm routes unknown names to debug_bridge.query_frontend (:693-697).
+        // These are FRONTEND-MEDIATED: no Rust handler arm is added; `dispatch_tool`'s
+        // default `_ =>` arm in debug_server.rs routes unknown names to
+        // debug_bridge.query_frontend.
         ToolDef {
             name: "click_at",
             description: concat!(
@@ -1061,7 +1062,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
             }),
         },
         // task-4300 I2: canvas interaction tools — frontend-mediated (no dispatch arm needed;
-        // the default `_ =>` arm at :817-821 routes unknown names to DebugBridge::query_frontend).
+        // `dispatch_tool`'s default `_ =>` arm in debug_server.rs routes unknown names to
+        // DebugBridge::query_frontend).
         ToolDef {
             name: "pick_entity_at",
             description: "Raycast at canvas CSS-px coords and return the entity hit (if any). \
@@ -1295,7 +1297,7 @@ dimension before choosing a unit."
 /// Points the GUI's file watcher at a file; main.rs hands in its `watch_file`.
 pub type WatchFileFn<'a> = dyn Fn(&std::path::Path) + Send + Sync + 'a;
 
-pub fn is_image_tool(name: &str) -> bool {
+pub(crate) fn is_image_tool(name: &str) -> bool {
     matches!(name, "screenshot" | "screenshot_window" | "element_screenshot")
 }
 
@@ -1493,7 +1495,7 @@ fn reset_session_start() {
 ///
 /// State-free: both the counters and the session timestamp are process-globals,
 /// so no DebugServerState / engine lock is needed.
-pub async fn handle_mesh_morph_stats(params: Value) -> Result<Value, String> {
+pub(crate) async fn handle_mesh_morph_stats(params: Value) -> Result<Value, String> {
     let reset = params.get("reset").and_then(Value::as_bool).unwrap_or(false);
     if reset {
         reify_mesh_morph::diagnostics::reset();
@@ -1718,8 +1720,8 @@ pub async fn set_fea_case_on_engine(
 /// own way, outside both seams, is the defect that claim exists to catch, and
 /// `gui/src-tauri/src/tests/debug_write_tool_routing_tests.rs` now enforces
 /// it mechanically: it enumerates the `reify_*` dispatch arms rather than a
-/// fixed list, and checks that every name the `ToolDef` registry advertises
-/// (:1019-1024) appears in that set, so a SIXTH write tool that skips both
+/// fixed list, and checks that every name the `tool_defs()` registry
+/// advertises appears in that set, so a SIXTH write tool that skips both
 /// seams reds rather than losing telemetry silently — and so does one whose
 /// arm the scanner cannot read, which reds as unenumerated instead of
 /// vanishing from the sweep. Adding a write tool therefore means adding BOTH
