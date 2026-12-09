@@ -10,23 +10,39 @@ import os
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
-from functools import cached_property
+from functools import cache
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 LEXER_LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib_rust_production_view.sh"
 
-_SPAWN = 'source "$1" && prog="${!2}\n$3" && awk -v probes="$5" "$prog" < "$4"'
+_EXPORTS = ("RUST_LEXER_AWK", "RUST_PRODUCTION_VIEW_AWK")
+_LOAD = ('source "$1" && printf "' + "\\0".join(["%s"] * len(_EXPORTS)) + '" '
+         + " ".join(f'"${name}"' for name in _EXPORTS))
 
-_PRODUCTION_DRIVER = '{ printf "%d\\t%s\\n", FNR, code }'
+_FILE_MARK = "\x01"
 
-_PROBE_DRIVER = r'''
+# Each file operand's 1-based position, the key both passes report files by.
+_OPERAND_INDEX = r'''
+BEGIN { for (operand = 1; operand < ARGC; operand++) operand_index[ARGV[operand]] = operand }
+'''
+
+_PRODUCTION_DRIVER = _OPERAND_INDEX + f'BEGIN {{ file_mark = "\\{ord(_FILE_MARK):03o}" }}\n' + r'''
+FILENAME != marked_file {
+    printf "%s%d\n", file_mark, operand_index[FILENAME]
+    marked_file = FILENAME
+}
+{ printf "%d\t%s\n", FNR, code }
+'''
+
+_PROBE_DRIVER = _OPERAND_INDEX + r'''
 BEGIN {
-    n_probes = split(probes, probe_list, " ")
-    for (p = 1; p <= n_probes; p++) {
-        split(probe_list[p], probe_at, ":")
-        probe_cols[probe_at[1]] = probe_cols[probe_at[1]] " " probe_at[2]
+    while ((getline probe < "/dev/stdin") > 0) {
+        split(probe, probe_at, " ")
+        probe_cols[probe_at[1], probe_at[2]] = probe_cols[probe_at[1], probe_at[2]] " " probe_at[3]
     }
 }
 function replay_to_line_start(   k) {
@@ -56,10 +72,15 @@ function starts_code_at(col,   split_code, split_state) {
     replay_to_line_start()
     return split_code == _strip_line($0) && split_state == _lexer_open_state()
 }
-FNR in probe_cols {
-    n_cols = split(probe_cols[FNR], line_cols, " ")
+FNR == 1 {
+    file_index = operand_index[FILENAME]
+    _lexer_reset()
+    n_since_balanced = 0
+}
+(file_index, FNR) in probe_cols {
+    n_cols = split(probe_cols[file_index, FNR], line_cols, " ")
     for (p = 1; p <= n_cols; p++)
-        if (starts_code_at(line_cols[p])) print FNR ":" line_cols[p]
+        if (starts_code_at(line_cols[p])) print file_index ":" FNR ":" line_cols[p]
     replay_to_line_start()
 }
 {
@@ -147,89 +168,171 @@ class RowResult:
                 f"(target {row.target}, lowered by {row.lowered_by})")
 
 
-def _run_lexer(path: Path, export: str, driver: str, probes: str = "") -> list[str]:
+def _batch_label(paths: list[Path]) -> str:
+    """One file by its path; several by count and common directory, so no
+    innocent file reads as a failure's subject."""
+    if len(paths) == 1:
+        return str(paths[0])
+    return f"{len(paths)} files under {os.path.commonpath(map(os.path.abspath, paths))}"
+
+
+@cache
+def _lexer_programs() -> Mapping[str, str]:
+    """The lib's two awk program texts by export name, read by one bash run per
+    process. A failed load raises and is not cached, so the next call retries."""
     try:
-        proc = subprocess.run(
-            ["bash", "-c", _SPAWN, "bash", str(LEXER_LIB), export, driver, str(path), probes],
-            stdin=subprocess.DEVNULL, capture_output=True, env={**os.environ, "LC_ALL": "C"})
+        proc = subprocess.run(["bash", "-c", _LOAD, "bash", str(LEXER_LIB)],
+                              stdin=subprocess.DEVNULL, capture_output=True)
     except OSError as error:
-        raise LexError(f"{path}: could not launch the shared lexer: {error}") from error
+        raise LexError(f"could not launch bash to load {LEXER_LIB}: {error}") from error
+    texts = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
+    if proc.returncode != 0 or proc.stderr or len(texts) != len(_EXPORTS) or not all(texts):
+        raise LexError(f"loading {LEXER_LIB} exited {proc.returncode} without both of "
+                       f"{', '.join(_EXPORTS)}: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return MappingProxyType(dict(zip(_EXPORTS, texts)))
+
+
+def _run_awk(export: str, driver: str, paths: list[Path], stdin: bytes = b"") -> list[str]:
+    """One awk run of the lib's `export` plus `driver` over `paths`. Operands are
+    absolute, so no file name reads as an awk assignment or option."""
+    operands = [os.path.abspath(path) for path in paths]
+    try:
+        program = _lexer_programs()[export] + "\n" + driver
+        proc = subprocess.run(["awk", program, *operands],
+                              input=stdin, capture_output=True, env={**os.environ, "LC_ALL": "C"})
+    except LexError as error:
+        raise LexError(f"{_batch_label(paths)}: {error}") from error
+    except OSError as error:
+        raise LexError(f"{_batch_label(paths)}: could not launch the shared lexer: "
+                       f"{error}") from error
     if proc.returncode != 0 or proc.stderr:
-        raise LexError(f"{path}: shared lexer exited {proc.returncode}: "
-                       f"{proc.stderr.decode('utf-8', 'replace').strip()}")
+        diagnostic = proc.stderr.decode("utf-8", "replace").strip() or "no diagnostic"
+        raise LexError(f"shared lexer exited {proc.returncode} lexing "
+                       f"{_batch_label(paths)}: {diagnostic}")
     return proc.stdout.decode("utf-8", "surrogateescape").split("\n")[:-1]
 
 
-@dataclass(frozen=True)
-class _SourceFile:
-    path: Path
-    lines: tuple[str, ...]
+_ProductionLines = tuple[tuple[int, str], ...]
+_Probe = tuple[int, int]
 
-    @classmethod
-    def read(cls, path: Path) -> _SourceFile:
-        return cls(path, tuple(path.read_bytes().decode("utf-8", "surrogateescape").split("\n")))
 
-    @cached_property
-    def production_code(self) -> tuple[tuple[int, str], ...]:
-        records = (record.split("\t", 1) for record in
-                   _run_lexer(self.path, "RUST_PRODUCTION_VIEW_AWK", _PRODUCTION_DRIVER))
-        return tuple((int(number), code) for number, code in records)
+def _production_view(paths: list[Path]) -> dict[Path, _ProductionLines]:
+    """Every file's production lines as (line number, lexed code), in one pass."""
+    if not paths:
+        return {}
+    view: dict[Path, list[tuple[int, str]]] = {path: [] for path in paths}
+    current: list[tuple[int, str]] = []
+    for record in _run_awk("RUST_PRODUCTION_VIEW_AWK", _PRODUCTION_DRIVER, paths):
+        if record.startswith(_FILE_MARK):
+            current = view[paths[int(record[1:]) - 1]]
+        else:
+            number, code = record.split("\t", 1)
+            current.append((int(number), code))
+    return {path: tuple(lines) for path, lines in view.items()}
 
-    def code_hits(self, construct: re.Pattern) -> list[int]:
-        return [number for number, code in self.production_code
-                for _ in construct.finditer(code)]
 
-    def starts_in_code_hits(self, construct: re.Pattern) -> list[int]:
-        candidates = [(number, _byte_column(self.lines[number - 1], match.start()))
-                      for number, _ in self.production_code
-                      for match in construct.finditer(self.lines[number - 1])]
-        if not candidates:
-            return []
-        probes = " ".join(f"{number}:{column}" for number, column in candidates)
-        in_code = {tuple(int(field) for field in record.split(":"))
-                   for record in _run_lexer(self.path, "RUST_LEXER_AWK", _PROBE_DRIVER, probes)}
-        return [number for number, column in candidates if (number, column) in in_code]
+def _probe_verdicts(probes: dict[Path, list[_Probe]]) -> dict[Path, set[_Probe]]:
+    """Which (line, byte column) probes start production code, in one pass. A
+    verdict depends only on the file and the position, never on a row."""
+    paths = list(probes)
+    if not paths:
+        return {}
+    records = "".join(f"{ordinal} {number} {column}\n"
+                      for ordinal, path in enumerate(paths, 1)
+                      for number, column in probes[path])
+    in_code: dict[Path, set[_Probe]] = {path: set() for path in paths}
+    for record in _run_awk("RUST_LEXER_AWK", _PROBE_DRIVER, paths, records.encode()):
+        ordinal, number, column = map(int, record.split(":"))
+        in_code[paths[ordinal - 1]].add((number, column))
+    return in_code
 
 
 def _byte_column(line: str, index: int) -> int:
     return len(line[:index].encode("utf-8", "surrogateescape")) + 1
 
 
-def _scope(row: Row, root: Path) -> tuple[list[Path], tuple[str, ...]]:
-    files: dict[Path, None] = {}
-    missing = []
-    for glob in row.paths:
-        matched = sorted(p for p in root.glob(glob) if p.is_file())
-        if not matched:
-            missing.append(glob)
-        files.update(dict.fromkeys(matched))
-    return list(files), tuple(missing)
+class _RawLines(dict):
+    """Each file's raw lines, read at most once per evaluate()."""
+
+    def __missing__(self, path: Path) -> tuple[str, ...]:
+        lines = self[path] = tuple(
+            path.read_bytes().decode("utf-8", "surrogateescape").split("\n"))
+        return lines
 
 
-def _needs_lexing(row: Row, source: _SourceFile) -> bool:
+@dataclass(frozen=True)
+class _ScopedRow:
+    row: Row
+    files: tuple[Path, ...]
+    missing_paths: tuple[str, ...]
+    lexed: tuple[Path, ...]
+
+
+def _needs_lexing(row: Row, raw: _RawLines, path: Path) -> bool:
     """A STARTS_IN_CODE hit is a raw-line match, so a file with no matching raw
     line has none. A CODE line can spell text the raw file does not (a blanked
     literal reads ""), so CODE always lexes."""
     if row.view is View.CODE:
         return True
-    return any(row.construct.search(line) for line in source.lines)
+    return any(row.construct.search(line) for line in raw[path])
 
 
-class _SourceCache(dict):
-    """Each scoped file read once, and lexed at most once, per evaluate()."""
+def _scope_rows(rows: tuple[Row, ...], root: Path, raw: _RawLines) -> tuple[_ScopedRow, ...]:
+    @cache
+    def expand(glob: str) -> tuple[Path, ...]:
+        return tuple(sorted(p for p in root.glob(glob) if p.is_file()))
 
-    def __missing__(self, path: Path) -> _SourceFile:
-        source = self[path] = _SourceFile.read(path)
-        return source
+    scoped = []
+    for row in rows:
+        files: dict[Path, None] = {}
+        missing = []
+        for glob in row.paths:
+            matched = expand(glob)
+            if not matched:
+                missing.append(glob)
+            files.update(dict.fromkeys(matched))
+        lexed = tuple(path for path in files if _needs_lexing(row, raw, path))
+        scoped.append(_ScopedRow(row, tuple(files), tuple(missing), lexed))
+    return tuple(scoped)
 
 
-def _file_hits(row: Row, root: Path, source: _SourceFile) -> tuple[str, ...]:
-    if not _needs_lexing(row, source):
-        return ()
-    numbers = (source.code_hits(row.construct) if row.view is View.CODE
-               else source.starts_in_code_hits(row.construct))
-    rel = source.path.relative_to(root).as_posix()
-    return tuple(f"{rel}:{number}" for number in numbers)
+def _starts_in_code_candidates(scoped: tuple[_ScopedRow, ...], raw: _RawLines,
+                               production: dict[Path, _ProductionLines]
+                               ) -> dict[tuple[str, Path], list[_Probe]]:
+    """Each STARTS_IN_CODE row's raw-line matches on production lines, per file."""
+    return {(entry.row.row_id, path): [
+                (number, _byte_column(raw[path][number - 1], match.start()))
+                for number, _ in production[path]
+                for match in entry.row.construct.finditer(raw[path][number - 1])]
+            for entry in scoped if entry.row.view is View.STARTS_IN_CODE
+            for path in entry.lexed}
+
+
+def _probes_by_file(candidates: dict[tuple[str, Path], list[_Probe]]
+                    ) -> dict[Path, list[_Probe]]:
+    merged: dict[Path, set[_Probe]] = {}
+    for (_, path), probes in candidates.items():
+        merged.setdefault(path, set()).update(probes)
+    return {path: sorted(probes) for path, probes in merged.items() if probes}
+
+
+def _row_result(entry: _ScopedRow, root: Path, production: dict[Path, _ProductionLines],
+                candidates: dict[tuple[str, Path], list[_Probe]],
+                in_code: dict[Path, set[_Probe]]) -> RowResult:
+    construct = entry.row.construct
+    hits = []
+    for path in entry.lexed:
+        if entry.row.view is View.CODE:
+            numbers = [number for number, code in production[path]
+                       for _ in construct.finditer(code)]
+        else:
+            verdicts = in_code.get(path, set())
+            numbers = [number for number, column in candidates[entry.row.row_id, path]
+                       if (number, column) in verdicts]
+        rel = path.relative_to(root).as_posix()
+        hits.extend(f"{rel}:{number}" for number in numbers)
+    files = tuple(path.relative_to(root).as_posix() for path in entry.files)
+    return RowResult(entry.row, files, entry.missing_paths, tuple(hits))
 
 
 def _reject_duplicate_ids(rows: tuple[Row, ...]) -> None:
@@ -240,14 +343,17 @@ def _reject_duplicate_ids(rows: tuple[Row, ...]) -> None:
 
 
 def evaluate(rows, root: Path) -> tuple[RowResult, ...]:
+    """Every row's result, from at most two awk runs: one production-view pass
+    over every file a row needs lexed, and one probe pass over every file
+    holding a STARTS_IN_CODE candidate."""
     rows = tuple(rows)
     _reject_duplicate_ids(rows)
     root = Path(root)
-    sources = _SourceCache()
-    results = []
-    for row in rows:
-        paths, missing = _scope(row, root)
-        hits = tuple(hit for path in paths for hit in _file_hits(row, root, sources[path]))
-        files = tuple(p.relative_to(root).as_posix() for p in paths)
-        results.append(RowResult(row, files, missing, hits))
-    return tuple(results)
+    raw = _RawLines()
+    scoped = _scope_rows(rows, root, raw)
+    production = _production_view(list(dict.fromkeys(
+        path for entry in scoped for path in entry.lexed)))
+    candidates = _starts_in_code_candidates(scoped, raw, production)
+    in_code = _probe_verdicts(_probes_by_file(candidates))
+    return tuple(_row_result(entry, root, production, candidates, in_code)
+                 for entry in scoped)

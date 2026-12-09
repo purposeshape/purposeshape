@@ -6,9 +6,12 @@
 //! Its body does every read of its own before it opens a view (O9):
 //! - it declares the candidates' node, bound to their snapshot input;
 //! - it reads its instance's problem; a failure blocks it;
-//! - it reads the cells of the arguments its declarer wrote that the
-//!   constraints read, all but those of its own unknowns; a failure blocks
-//!   it;
+//! - it reads, in one batch, the cells of the arguments its declarer wrote
+//!   that the constraints read, all but those of its own unknowns, and the
+//!   names of the scope that wrote its braces that their constraints read,
+//!   at its writer; a failure blocks it. So under a trial of its writer's
+//!   solve, it takes in what that trial supposes of those names before it
+//!   opens a view of its own, and nests inside that view (PRD 5.6);
 //! - it reads each unknown's guards, outermost first, stopping at the first
 //!   that does not hold, then the guard it is given under, where it is one.
 //!
@@ -19,14 +22,16 @@
 //! candidates of its unknowns' steps ([`trial`]): the first tuple taken
 //! decides each unknown; with none taken, none is decided.
 
-use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Step};
+use reify_eval_core::{
+    Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref, Step,
+};
 
 use super::candidates::{self, CANDIDATES, TestCandidates};
 use super::trial::{self, below_instance};
 use crate::content::content_of;
 use crate::core_seam::{self, Fate};
 use crate::decision::{Decision, Reason};
-use crate::declarations::DECISION;
+use crate::declarations::{DECISION, WRITER};
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
 use crate::problem::{GuardAt, Problem, ProblemUnknown, UnknownAt};
@@ -49,7 +54,7 @@ pub(crate) struct TestSolveKind;
 impl Kind for TestSolveKind {
     type Out = Decisions;
     const ID: KindId = kind_ids::TEST_SOLVE;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<Decisions> {
         match decided(cx).await {
@@ -97,7 +102,7 @@ async fn decided(cx: &Cx) -> Result<Decisions, Produced<Decisions>> {
     .await?;
     let problem =
         core_seam::need::<Problem, _>(cx, &below_instance([&step_map::problem()])).await?;
-    arguments_read(cx, &problem).await?;
+    outside_read(cx, &problem).await?;
     let mut own = Vec::new();
     let mut undetermined = false;
     for unknown in &problem.unknowns {
@@ -148,23 +153,29 @@ fn unknown_step(at: &UnknownAt) -> Step {
     }
 }
 
-/// Reads the cells of the arguments the problem's constraints read, but
-/// those of its own unknowns, whose cells read this solve; `Err` blocks the
-/// solve where one failed.
-async fn arguments_read(cx: &Cx, problem: &Problem) -> Result<(), Produced<Decisions>> {
+/// Reads what the problem's constraints read from outside its instance:
+/// the cells of the arguments, but those of its own unknowns, whose cells
+/// read this solve, and the names of its braces' writer, at the writer.
+/// `Err` blocks the solve where one failed.
+async fn outside_read(cx: &Cx, problem: &Problem) -> Result<(), Produced<Decisions>> {
     let unknowns: Vec<Step> = problem
         .unknowns
         .iter()
         .map(|unknown| unknown_step(&unknown.at))
         .collect();
-    let at: Vec<_> = problem
+    let arguments = problem
         .outside
         .arguments
         .iter()
         .map(step_map::member)
         .filter(|step| !unknowns.contains(step))
-        .map(|step| below_instance([&step]))
-        .collect();
+        .map(|step| below_instance([&step]));
+    let writer = problem
+        .outside
+        .writer
+        .iter()
+        .map(|name| Ref::binding(WRITER).step(step_map::member(name)));
+    let at: Vec<Ref> = arguments.chain(writer).collect();
     let fates = core_seam::failures_at(cx, &at).await;
     match at
         .into_iter()

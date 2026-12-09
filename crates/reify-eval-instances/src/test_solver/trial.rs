@@ -4,10 +4,14 @@
 //! constraint the owner's problem lists, a forall block's per element; the
 //! same for each instance below the owner that is present, a sub or an
 //! element of a collection, found through its own problem read through the
-//! view; and the same for each instance made by a constraint read or by a
-//! cell of the instance a verdict is about. A cell read from outside the
-//! owner, through the writer, is not walked, nor is an instance a cell
-//! opens, and the owner's summary is never read.
+//! view; the same for each instance made by a constraint read or by a
+//! cell of the instance a verdict is about; and the same for each instance
+//! made by a call holding one of the constructor `auto`s a visited
+//! instance's problem lists, which takes that unknown in as its argument
+//! as a sub given `auto` does (PRD 5.6 item 1), once the cell holding the
+//! call is read. A cell read from outside the owner, through the writer,
+//! is not walked, nor is an instance a cell opens, and the owner's summary
+//! is never read.
 //!
 //! A tuple is taken when no read that depended on what the view supposes
 //! is violated, undetermined (its presence included) or failed; a read
@@ -21,12 +25,13 @@ use std::sync::Arc;
 use reify_eval_core::{Cx, Kind, Ref, Step};
 use reify_ir::Value;
 
+use crate::cell_result::CellResult;
 use crate::core_seam::{Read, Trial};
 use crate::declarations::{INSTANCE, MadeList};
 use crate::elements::Elements;
 use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
-use crate::problem::{ChildInstances, ConstraintShape, Problem};
+use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
 
@@ -154,7 +159,38 @@ impl<'t, 'cx> Walk<'t, 'cx> {
                 }
             }
         }
+        if !self.made_by_autos_found(at, problem).await {
+            return false;
+        }
         self.children_found(at, problem).await
+    }
+
+    /// Leaves to visit each instance made by a call holding one of the
+    /// constructor `auto`s the problem of the instance at `at` lists, once
+    /// the cell whose unit holds that call is read, as a verdict about it
+    /// reads it; `false` where that cell rejects the tuple. A trial that
+    /// reached the cell only through what it made left it to run again at
+    /// a second place (scenario H6).
+    async fn made_by_autos_found(&mut self, at: &[Step], problem: &Problem) -> bool {
+        let made: Vec<Vec<Step>> = problem
+            .unknowns
+            .iter()
+            .filter_map(|unknown| match &unknown.at {
+                UnknownAt::Argument(site) => step_map::made_by(site),
+                UnknownAt::Member(_) => None,
+            })
+            .collect();
+        for steps in made {
+            let (_, maker) = steps
+                .split_last()
+                .expect("an instance made is a step below its maker");
+            match self.read::<CellResult>(&joined(at, maker)).await {
+                Seen::Value(..) => self.found([joined(at, &steps)]),
+                Seen::Nothing => {}
+                Seen::Rejects => return false,
+            }
+        }
+        true
     }
 
     /// Whether the verdict at `verdict`, of the instance at `at`, lets the

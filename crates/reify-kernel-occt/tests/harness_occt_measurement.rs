@@ -55,16 +55,9 @@
 //! `reify-kernel-occt::harness_occt_measurement`. No `binary(...)` / `--test` selector
 //! anywhere in this repo names either one.
 //!
-//! cfg retention: every member carries a crate-level `#![cfg(has_occt)]` except
-//! `face_differential_integration`, which carries
-//! `#![cfg(all(has_occt, feature = "test-fixtures"))]`.
-//! Those inner attributes are retained VERBATIM on the moved submodules rather than hoisted to
-//! an outer `#[cfg]` on the `mod` declarations below — an inner `#![cfg(...)]` on a
-//! `#[path]`-loaded submodule compiles correctly in every cfg state and preserves the
-//! `<file>::<test>` module path. This root is therefore not itself `#![cfg(has_occt)]`-gated,
-//! matching `harness_occt`; gating it would be redundant with, not equivalent to, the members'
-//! own attributes. `tests/common/mod.rs` carries its own `#![cfg(has_occt)]`, so the shared
-//! helpers vanish in the same cfg state their only consumers do.
+//! cfg retention: only `face_differential_integration` carries a crate-level cfg,
+//! `#![cfg(feature = "test-fixtures")]`, kept as an inner attribute on the submodule for the
+//! same reason `harness_occt.rs` gives. This root is ungated, as is `tests/common/mod.rs`.
 
 mod common;
 

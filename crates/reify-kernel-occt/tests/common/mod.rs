@@ -21,7 +21,7 @@
 //! single edit here rather than dual edits with drift risk.
 //!
 //! Block (g) mirrors the silent_drop_count invariant from
-//! `harness_occt/boolean_op_history_integration.rs` (parity, not extraction).
+//! `harness_occt_boolean/boolean_op_history_integration.rs` (parity, not extraction).
 //! That one sits on the OTHER side of the #7466 seam — it consumes nothing from
 //! this file, which is why it stayed behind — so the two are kept in parity by
 //! hand, and neither can drift into a compile error that flags it.
@@ -45,8 +45,6 @@
 //! [`assert_supplied_normals_agree_with_winding`]) holds the one
 //! outward-orientation policy for tessellated convex solids, built on the
 //! private [`tri_winding_normal`] / [`aabb_centre`] primitives.
-
-#![cfg(has_occt)]
 
 use reify_kernel_occt::{
     DeletedRecord, HistoryRecord, LocalFeatureOpHistoryRecords, OcctKernelHandle,
@@ -143,7 +141,7 @@ fn assert_records_in_range<R: ParentBounded>(
 /// # Panics
 ///
 /// Panics with a descriptive message if any assertion fails.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn assert_local_feature_history_well_formed(
     kernel: &OcctKernelHandle,
     result_id: GeometryHandleId,
@@ -288,7 +286,7 @@ pub fn assert_local_feature_history_well_formed(
 /// # Panics
 ///
 /// Panics with a descriptive message if any assertion fails.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn run_local_feature_reports_face_records<F>(
     kernel: &OcctKernelHandle,
     param_m: f64,
@@ -432,7 +430,7 @@ pub fn run_local_feature_reports_face_records<F>(
 /// # Panics
 ///
 /// Panics with a descriptive message if any assertion fails.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn run_local_feature_rejects_non_solid_input<F, T>(
     kernel: &OcctKernelHandle,
     param_m: f64,
@@ -487,7 +485,7 @@ pub fn run_local_feature_rejects_non_solid_input<F, T>(
 /// `chamfer_with_history_rejects_non_solid_input` (esc-2655-26 suggestions #2/#5 /
 /// task 2821 amendment) to eliminate byte-for-byte duplication and to exercise
 /// multiple non-Solid kinds (Face and Edge) from a single test body.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn assert_local_feature_rejects_non_solid_input<T>(
     result: Result<T, GeometryError>,
     kind_label: &str,
@@ -524,7 +522,7 @@ pub fn assert_local_feature_rejects_non_solid_input<T>(
 /// Field names match the JSON keys, so a call site can destructure exactly the
 /// axes it cares about: `let BBox { zmin, zmax, .. } = ...`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // fields only read from has_occt integration-test binaries
+#[allow(dead_code)] // fields only read from some integration-test binaries
 pub struct BBox {
     pub xmin: f64,
     pub ymin: f64,
@@ -569,7 +567,7 @@ pub struct BBox {
 ///   assertion rather than a parse failure.
 /// - quoting the offending pair and the full input, if a value does not parse
 ///   as `f64` or a pair carries no `:` separator.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn parse_bbox(s: &str) -> BBox {
     const NAMES: [&str; 6] = ["xmin", "ymin", "zmin", "xmax", "ymax", "zmax"];
     let mut fields: [Option<f64>; 6] = [None; 6];
@@ -606,7 +604,7 @@ pub fn parse_bbox(s: &str) -> BBox {
 
 impl BBox {
     /// Per-axis extents `(xmax - xmin, ymax - ymin, zmax - zmin)`.
-    #[allow(dead_code)] // only called from has_occt integration-test binaries
+    #[allow(dead_code)] // only called from some integration-test binaries
     pub fn spans(&self) -> (f64, f64, f64) {
         (
             self.xmax - self.xmin,
@@ -620,7 +618,7 @@ impl BBox {
     /// Replaces the per-component `is_finite()` loops that several call sites
     /// hand-rolled; `BBox`'s `Debug` derive makes the resulting failure message
     /// strictly more informative than a single offending component.
-    #[allow(dead_code)] // only called from has_occt integration-test binaries
+    #[allow(dead_code)] // only called from some integration-test binaries
     pub fn all_finite(&self) -> bool {
         self.xmin.is_finite()
             && self.ymin.is_finite()
@@ -650,7 +648,7 @@ impl BBox {
 /// Panics if the query failed (surfacing the underlying error's `Debug`), or
 /// if it returned any `Value` variant other than `String` (naming the variant
 /// received).
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn bbox_of<E: std::fmt::Debug>(query_result: Result<Value, E>) -> BBox {
     let value = query_result.expect("BoundingBox query should succeed");
     match value {
@@ -905,7 +903,7 @@ fn bbox_all_finite_discriminates() {
 //
 //  1. `parse_centroid_json` — a unit-test helper that merely lives in `src/`,
 //     NOT production code — CANNOT be migrated: it sits inside `src/lib.rs`'s
-//     `#[cfg(all(test, has_occt))] mod tests`, so it compiles into the
+//     `#[cfg(test)] mod tests`, so it compiles into the
 //     *unit*-test crate, whereas this module compiles into the
 //     *integration*-test crate, a separate compilation unit that `src/` cannot
 //     import. Task 5893 left the adjacent `parse_bbox_field` in place for
@@ -931,7 +929,7 @@ fn bbox_all_finite_discriminates() {
 /// Field names match the JSON keys, so a call site can destructure exactly the
 /// axes it cares about: `let Xyz { z, .. } = ...`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // fields only read from has_occt integration-test binaries
+#[allow(dead_code)] // fields only read from some integration-test binaries
 pub struct Xyz {
     pub x: f64,
     pub y: f64,
@@ -972,7 +970,7 @@ pub struct Xyz {
 ///   confusing geometry assertion rather than a parse failure.
 /// - quoting the offending pair and the full input, if a value does not parse
 ///   as `f64` or a pair carries no `:` separator.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn parse_xyz(s: &str) -> Xyz {
     const NAMES: [&str; 3] = ["x", "y", "z"];
     let mut fields: [Option<f64>; 3] = [None; 3];
@@ -1026,7 +1024,7 @@ pub fn parse_xyz(s: &str) -> Xyz {
 /// Panics if the query failed (naming `query_label` and surfacing the
 /// underlying error's `Debug`), or if it returned any `Value` variant other
 /// than `String` (naming both `query_label` and the variant received).
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 pub fn xyz_of<E: std::fmt::Debug>(query_result: Result<Value, E>, query_label: &str) -> Xyz {
     // `unwrap_or_else` rather than `.expect(...)`: `expect` prints the error's
     // Debug but cannot interpolate `query_label`, and both must appear together.
@@ -1200,7 +1198,7 @@ fn xyz_of_panics_on_non_string_value() {
 ///
 /// `what` is interpolated into every panic message so a failure names the
 /// fixture that regressed; `#[track_caller]` points it at the calling test.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 #[track_caller]
 pub fn assert_outward_wound(mesh: &Mesh, what: &str) {
     assert_eq!(
@@ -1235,7 +1233,7 @@ pub fn assert_outward_wound(mesh: &Mesh, what: &str) {
 /// # Panics
 ///
 /// Also if `mesh.normals` is `None` or not parallel to `mesh.vertices`.
-#[allow(dead_code)] // only called from has_occt integration-test binaries
+#[allow(dead_code)] // only called from some integration-test binaries
 #[track_caller]
 pub fn assert_supplied_normals_agree_with_winding(mesh: &Mesh, what: &str) {
     assert_eq!(

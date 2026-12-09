@@ -1,8 +1,6 @@
 //! Sweep-family parameter validation and volumes through `OcctKernel::execute`: extrude,
 //! revolve, sweep, pipe and loft, on profiles from the `*_for_test` constructors.
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_operation_fails_with, assert_volume_near, circle_torus_profile};
 use reify_ir::{GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
@@ -784,7 +782,13 @@ fn sweep_solid_path_returns_error() {
         path: box_h.id,
     });
     // `make_pipe` downcasts only the path to a wire, so this names the path.
-    assert_operation_fails_with(result, "TopoDS::Wire");
+    match result {
+        Err(GeometryError::KernelFailure { op, detail }) => {
+            assert_eq!(op, "make_pipe");
+            assert!(detail.contains("TopoDS::Wire"), "got: {detail}");
+        }
+        other => panic!("expected make_pipe's KernelFailure naming TopoDS::Wire, got {other:?}"),
+    }
 }
 
 #[test]

@@ -268,7 +268,7 @@ fn export_with_missing_entry_writes_error_and_exits_failure() {
 
 /// Walk `dir` recursively and return paths to any `.bin` or `.meta` files.
 /// Used by import tests to verify the destination cache is (or isn't) populated.
-/// Local by design: see the harness_cli_surface.rs header (#7365).
+/// Local by design: harness_cli_surface does not include tests/common/ (docs/contributor/harness-layout-contract.md, WHICH HARNESS).
 fn collect_cache_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];

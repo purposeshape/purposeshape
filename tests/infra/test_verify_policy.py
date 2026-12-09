@@ -749,10 +749,12 @@ class TestResolvedPolicyMatchesShimPlans(unittest.TestCase):
     def tearDownClass(cls):
         cls._fifo_dir.cleanup()
 
-    def test_nextest_is_present(self):
+    def test_header_fields(self):
         for role, plan in self.both.items():
             self.assertEqual(
-                plan.header()["nextest"], "1", f"{role}: cargo-nextest must be on PATH"
+                set(plan.header()),
+                {"action", "profile", "scope", "include_infra", "role"},
+                f"{role}: the plan header's fields",
             )
 
     def test_resolved_shape(self):

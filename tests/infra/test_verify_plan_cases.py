@@ -39,6 +39,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from scope_record_harness import (  # noqa: E402
     CONCURRENT_READS,
+    NARROWING_HEADER,
     Clone,
     InClone,
     Outcome,
@@ -59,6 +60,7 @@ from verify_scenarios import (  # noqa: E402
     shared_env,
     stage_written,
     toolchain_env,
+    write_stub,
 )
 
 PLAN_ACTIONS = ("lint", "typecheck")
@@ -112,6 +114,15 @@ def run_shim(clone: Clone, scenario: Scenario) -> Outcome:
     env, cwd = prepared(clone, scenario)
     shim = os.path.join(".", os.path.relpath(clone.root / "scripts" / "verify.sh", cwd))
     return run_command([shim, *scenario.argv], clone.child_env(env), cwd)
+
+
+def listed(value: str) -> str:
+    """An override's words, as the narrowing header lists them."""
+    return ",".join(value.split())
+
+
+def narrowing_headers(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if line.startswith(NARROWING_HEADER)]
 
 
 def plan_sections(stdout: str) -> dict[str, list[str]]:
@@ -340,12 +351,31 @@ class TestCommands(PlanCases):
         self.clone.stage(RUST_CHANGE)
         self.check(*(
             case
-            for value in ("reify-cli reify-eval", "ALL", "bad*name", "  ")
+            for value in ("reify-cli reify-eval", "reify-cli\nreify-eval", "ALL", "bad*name", "  ")
             for case in self.each_action(
                 f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", ("--scope", "staged", "--narrow"), PLAN_ACTIONS,
-                {"REIFY_AFFECTED_CRATES_OVERRIDE": value}, stdout=(f"closure={value} ",),
+                {"REIFY_AFFECTED_CRATES_OVERRIDE": value},
+                stdout=(f"affected={listed(value)} closure={listed(value)} from_diff=0",),
             )
         ))
+
+    def test_the_narrowing_header_is_one_line(self):
+        self.clone.stage(RUST_CHANGE)
+        override = {"REIFY_AFFECTED_CRATES_OVERRIDE": "reify-cli\nreify-eval"}
+        overridden, from_diff = self.check(
+            Case(plan("newline-separated override", "lint", "--scope", "staged", "--narrow", env=override)),
+            Case(plan("from-diff closure", "lint", "--scope", "staged", "--narrow")),
+        )
+        for label, outcome in (("override", overridden), ("from diff", from_diff)):
+            with self.subTest(label):
+                self.assertEqual(len(narrowing_headers(outcome.stdout)), 1, outcome.stdout)
+                sections = plan_sections(outcome.stdout)
+                bare = [line for line in sections["header"] + sections["environment"] if not line.startswith("#")]
+                self.assertEqual(bare, [], "no bare continuation line above the commands")
+        self.assertEqual(
+            narrowing_headers(overridden.stdout),
+            ["# narrowing — NARROW_ACTIVE=1 affected=reify-cli,reify-eval closure=reify-cli,reify-eval from_diff=0"],
+        )
 
     def test_gui_only_change(self):
         self.clone.stage(GUI_CHANGE)
@@ -458,12 +488,12 @@ TIMEOUT_KNOBS = (
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT",
     "REIFY_VERIFY_CHECK_TIMEOUT",
 )
-NEXTEST_ABSENT = " nextest=0 "
-NEXTEST_PRESENT = " nextest=1 "
+NEXTEST_NOT_INSTALLED = "cargo-nextest is not installed"
+NEXTEST_INSTALL_HINT = "cargo install cargo-nextest --locked"
 # The present-but-failing stub prints these lines, then a blank one that $(…) strips.
 STUB_PROBE_LINES = ("error: the stub nextest probe failed", "  caused by: a stub")
 PROBE_EXHAUSTED = (
-    "cargo-nextest is present on PATH but the availability probe (`cargo nextest --version`) "
+    "cargo-nextest is installed but the availability probe (`cargo nextest --version`) "
     "failed persistently across 3/3 retries (4 probes total, including the initial attempt; "
     "last retry rc=101)"
 )
@@ -528,9 +558,27 @@ def prio_warning(role, has_nice):
     return f"WARNING — {missing} not found; {role} role running at normal priority"
 
 
+def probe_failing_first(counter: Path, failures: int) -> str:
+    """A nextest_env probe body that fails its first `failures` runs and then passes, counting runs in `counter`."""
+    return (
+        f'    n=$(($(cat "{counter}" 2>/dev/null || echo 0) + 1))\n'
+        f'    echo "$n" > "{counter}"\n'
+        f'    if [ "$n" -le {failures} ]; then echo "error: failing probe $n" >&2; exit 101; fi\n'
+        "    echo 'cargo-nextest 0.9.0'\n    exit 0\n"
+    )
+
+
+def cargo_home(directory: Path, cargo_nextest: bool) -> str:
+    """A scratch CARGO_HOME at `directory` whose bin/ holds a stub cargo-nextest iff `cargo_nextest`."""
+    (directory / "bin").mkdir(parents=True)
+    if cargo_nextest:
+        write_stub(directory / "bin" / "cargo-nextest", "exit 0\n")
+    return str(directory)
+
+
 class TestStartup(PlanCases):
     """What verify does before it plans: knob and priority warnings, scope notices, the nextest availability
-    probe, and the load-time refusals."""
+    probe (an absent or broken cargo-nextest refuses), and the load-time refusals."""
 
     def test_bogus_timeout_knobs(self):
         cases = []
@@ -592,30 +640,71 @@ class TestStartup(PlanCases):
             stderr=("could not resolve 'git merge-base main HEAD'",),
         ))
 
+    def test_an_absent_nextest_refuses_in_both_modes(self):
+        env = {
+            **nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE),
+            "CARGO_HOME": cargo_home(self.scratch / "absent-cargo-home", cargo_nextest=False),
+        }
+        refused = {
+            "exit_code": 1,
+            "stderr": (NEXTEST_NOT_INSTALLED, NEXTEST_INSTALL_HINT),
+            "absent": (PLAN_HEADER, "cargo test "),
+        }
+        self.check(*(
+            Case(plan(f"{action} nextest absent role={role_label(role)}", action, "--scope", "all",
+                      env={**env, "DF_VERIFY_ROLE": role}), **refused)
+            for action, role in itertools.product(("lint", "test"), GRID_ROLES)
+        ))
+        ledger, tmpdir = self.scratch / "ledger", self.scratch / "tmp"
+        ledger.mkdir()
+        tmpdir.mkdir()
+        self.check(Case(
+            Scenario("execute, nextest absent", ("lint", "--scope", "staged"),
+                     {**env, "REIFY_VERIFY_LEDGER_DIR": str(ledger), "TMPDIR": str(tmpdir)}),
+            **refused,
+        ))
+
     def test_nextest_probe(self):
-        absent = nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE)
         failing = nextest_env(
             self.scratch, "failing",
             f"    printf '%s\\n' {shlex.join(STUB_PROBE_LINES)} '' >&2\n    exit 101\n", cargo_nextest=True,
         )
         counter = self.scratch / "probe-count"
-        flaky = nextest_env(
-            self.scratch, "flaky",
-            f'    n=$(($(cat "{counter}" 2>/dev/null || echo 0) + 1))\n'
-            f'    echo "$n" > "{counter}"\n'
-            '    if [ $((n % 3)) -ne 0 ]; then echo "error: flaky probe $n" >&2; exit 101; fi\n'
-            "    echo 'cargo-nextest 0.9.0'\n    exit 0\n",
-            cargo_nextest=True,
-        )
+        flaky = nextest_env(self.scratch, "flaky", probe_failing_first(counter, 2), cargo_nextest=True)
+        last_counter = self.scratch / "last-retry-count"
+        last_retry = nextest_env(self.scratch, "last-retry", probe_failing_first(last_counter, 3), cargo_nextest=True)
         self.check(
-            Case(lint_all("nextest absent", absent), stdout=(NEXTEST_ABSENT,)),
             Case(
                 lint_all("nextest present but failing", failing), exit_code=1,
                 stderr=(PROBE_EXHAUSTED, "Last probe stderr: " + "\n".join(STUB_PROBE_LINES) + "\n"),
             ),
-            Case(lint_all("nextest flaky", flaky), stdout=(NEXTEST_PRESENT,)),
+            Case(lint_all("nextest flaky", flaky), first_line=PLAN_HEADER),
+            Case(lint_all("nextest recovers on the last retry", last_retry), first_line=PLAN_HEADER),
         )
         self.assertEqual(counter.read_text(encoding="utf-8").strip(), "3", "the flaky probe ran three times, failing twice")
+        self.assertEqual(
+            last_counter.read_text(encoding="utf-8").strip(), "4",
+            "the last-retry probe ran four times: the initial attempt and three retries, the last one passing",
+        )
+
+    def test_a_cargo_nextest_off_path_where_cargo_looks_is_retried(self):
+        """cargo finds `cargo-nextest` in $CARGO_HOME/bin (default $HOME/.cargo/bin) before PATH, so one there,
+        off PATH, is installed: a probe that fails once is retried and plans, not refused as absent."""
+        in_cargo_home, in_home = self.scratch / "cargo-home-count", self.scratch / "home-count"
+        cargo_home_env = nextest_env(self.scratch, "cargo-home", probe_failing_first(in_cargo_home, 1))
+        home_env = nextest_env(self.scratch, "home", probe_failing_first(in_home, 1))
+        cargo_home(Path(home_env["HOME"]) / ".cargo", cargo_nextest=True)
+        self.check(
+            Case(lint_all("cargo-nextest only in $CARGO_HOME/bin, one failed probe", {
+                **cargo_home_env, "CARGO_HOME": cargo_home(self.scratch / "cargo-home-only", cargo_nextest=True),
+            }), first_line=PLAN_HEADER),
+            Case(lint_all("cargo-nextest only in $HOME/.cargo/bin, CARGO_HOME unset, one failed probe",
+                          {**home_env, "CARGO_HOME": None}), first_line=PLAN_HEADER),
+        )
+        for counter in (in_cargo_home, in_home):
+            self.assertEqual(
+                counter.read_text(encoding="utf-8").strip(), "2", f"{counter.name}: one failed probe, one passing retry",
+            )
 
     def test_a_missing_declared_script_refuses_only_with_its_row(self):
         """A declared *.sh deleted refuses the plan as its MISSING_LIB_REFUSALS row says, or, rowless, does not.
@@ -674,14 +763,13 @@ class TestStartup(PlanCases):
         self.assertEqual(len(warnings), 1, outcome.stderr)
 
 
-# --- the test region: knobs, narrowing, leaf walls, toolchain ---
+# --- the test region: knobs, narrowing, leaf walls ---
 
 GUI_FEATURE_PASS = "cargo nextest run -p reify-gui --features gui"
 PLACEHOLDER_NAME = "reify-nextest-occt.<print-plan-placeholder>"
 HEAVY_HEADER = "# heavy partition — HEAVY="
 # heavy_partition's answer under REIFY_GATE_EXCLUDE_HEAVY=1, per role.
 HEAVY_EXCLUDED_BY_ROLE = {None: "excluded", "merge": "excluded", "offline": "only", "background": "included"}
-FAILING_PROBE = "    echo 'error: the stub nextest probe failed' >&2\n    exit 101\n"
 CONFIRM_OVERRIDES = {
     "REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG": "target/plan-cases/manifest-debug.txt",
     "REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE": "target/plan-cases/manifest-release.txt",
@@ -822,7 +910,10 @@ class TestRegionNarrowing(PlanCases):
             Case(
                 plan(f"REIFY_AFFECTED_CRATES_OVERRIDE={value!r}", "test", "--scope", "staged", "--narrow",
                      env={"REIFY_AFFECTED_CRATES_OVERRIDE": value}),
-                stdout=(f"closure={value} ", *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ())),
+                stdout=(
+                    f"affected={listed(value)} closure={listed(value)} from_diff=0",
+                    *((GUI_FEATURE_PASS,) if reaches_gui.get(value) else ()),
+                ),
                 absent=(GUI_FEATURE_PASS,) if reaches_gui.get(value) is False else (),
             )
             for value in ("reify-gui reify-eval", "reify-doc", "ALL", "bad*name", "  ")
@@ -859,30 +950,6 @@ class TestSelectiveInfraLeafWalls(PlanCases):
             stdout=(WILDCARD_LEAF_WALL,),
             absent=(PIPELINE_LEAF_WALL,),
         ))
-
-
-class TestRegionToolchain(PlanCases):
-    """Without nextest the passes fall back to cargo test; a failing probe refuses the plan."""
-
-    def test_nextest_absent_under_each_role(self):
-        env = nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE)
-        cases = [
-            Case(
-                plan(f"{action} nextest absent role={role_label(role)}", action, "--scope", "all",
-                     env={**env, "DF_VERIFY_ROLE": role}),
-                stdout=(NEXTEST_ABSENT, "cargo test ", f"{HEAVY_HEADER}included"),
-            )
-            for action, role in itertools.product(TEST_ACTIONS, GRID_ROLES)
-        ]
-        cases.append(Case(
-            plan("test nextest absent --test-threads=2", "test", "--scope", "all", "--test-threads=2", env=env),
-            stdout=(NEXTEST_ABSENT, "-- --test-threads=2"),
-        ))
-        self.check(*cases)
-
-    def test_nextest_present_but_failing(self):
-        env = nextest_env(self.scratch, "failing", FAILING_PROBE, cargo_nextest=True)
-        self.check(Case(plan("test nextest failing", "test", "--scope", "all", env=env), exit_code=1))
 
 
 # --- the merge role's release-delta skip and the declared release set ---
@@ -1026,7 +1093,6 @@ ALPHA, BETA = "reify_doc::tests::alpha", "reify_doc::tests::beta"
 SUBSET = f"test(={ALPHA}) | test(={BETA})"
 ANY_SUBSET = "-E 'test(="
 ATTEMPT_STAMP = 'printf \'{"tree_oid":"%s"'
-NO_NEXTEST = f"{REFUSED}no nextest — cargo-test fallback has no -E filterset support (full verify)"
 GUI_SPECS = "src/__tests__/a.test.ts src/__tests__/b.test.ts"
 TEST_ALL = ("test", "--scope", "all")
 LINT_ALL_SCOPE = ("lint", "--scope", "all")
@@ -1195,14 +1261,7 @@ class TestRetrySubsets(RetryCases):
 
 
 class TestRetryAcrossTheRun(RetryCases):
-    """What else a retry meets: no nextest, the merge role, other scopes, actions and suites."""
-
-    def test_nextest_absent(self):
-        env = {**nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE), **self.eligible()}
-        self.check(Case(
-            plan("nextest absent, --profile both", *TEST_ALL, *BOTH, env=env),
-            first_line=PLAN_HEADER, stdout=("cargo test ",), stderr=(NO_NEXTEST, NO_NEXTEST),
-        ))
+    """What else a retry meets: the merge role, other scopes, actions and suites."""
 
     def test_a_skipped_release_pass_resolves_no_subset(self):
         env = self.eligible(**{

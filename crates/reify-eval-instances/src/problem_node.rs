@@ -47,7 +47,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -151,8 +151,12 @@ impl Listing<'_> {
         constraints: &mut u64,
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
-        let listed =
-            member.unknown || member.kind.gives_verdict() || member.objective.is_some() || child;
+        let written = argument_unknowns::of_member(member, placement, site);
+        let listed = member.unknown
+            || member.kind.gives_verdict()
+            || member.objective.is_some()
+            || child
+            || !written.is_empty();
         if listed && placement.in_alternative {
             return Err(InstanceFailure::NoKindSupplied {
                 member: member.kind,
@@ -195,11 +199,10 @@ impl Listing<'_> {
         }
         if child {
             self.child(member, name, guards)?;
-            let written = argument_unknowns::of_member(member, placement, site);
-            self.problem
-                .unknowns
-                .extend(written.iter().map(argument_unknown));
         }
+        self.problem
+            .unknowns
+            .extend(written.iter().map(argument_unknown));
         Ok(())
     }
 
@@ -296,11 +299,9 @@ impl Listing<'_> {
 }
 
 /// The unknown `written` is, present under the guards of the member it is
-/// written for and its own braces guard.
+/// written in or for and its own braces guard.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
-    let own_guard = written
-        .braces_guard
-        .map(|k| GuardAt::of_child(&written.written_for, step_map::braces_guard(k)));
+    let own_guard = written.written_under.clone().map(|steps| GuardAt { steps });
     ProblemUnknown {
         at: UnknownAt::Argument(written.site.clone()),
         guards: written
@@ -341,7 +342,7 @@ fn outside(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
     use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
 
     use super::problem_of;
@@ -489,10 +490,9 @@ mod tests {
             .expect("while the guard holds, `gap` is the writer's unknown");
         assert_eq!(
             written.guards,
-            [GuardAt::of_child(
-                &[member_step("asm")],
-                step_map::braces_guard(0)
-            )]
+            [GuardAt {
+                steps: vec![member_step("asm"), step_map::braces_guard(0)]
+            }]
         );
     }
 
@@ -623,15 +623,73 @@ mod tests {
         );
     }
 
+    /// `auto`s written as constructor calls' arguments: in a `let`'s value,
+    /// guarded or not, in a guarded sub's call-form argument, and in a
+    /// constraint, which rule F gives no anchor.
+    const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length   let ok = t >= 0mm }\n\
+         structure def Widget { param p : Plate }\n\
+         structure def Made { let d = Plate(t: auto) }\n\
+         structure def Guarded { param c : Bool = true   let x = Plate(t: auto) where c }\n\
+         structure def Holder { param c : Bool = true   sub w = Widget(p: Plate(t: auto)) where \
+         c }\n\
+         structure def Loose { constraint Plate(t: auto).ok }\n";
+
+    /// The site, `member#0.t` or `member.argument#0.t`, of the `auto` given
+    /// `t` by the call at chain `[0]` that `member`'s own expression, or its
+    /// argument `argument`, writes.
+    fn constructor_site(member: &str, argument: Option<&str>) -> UnknownAt {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: None,
+        };
+        let segments = argument
+            .map(|argument| AutoSiteSegment::Argument(name(argument)))
+            .into_iter()
+            .chain([
+                AutoSiteSegment::Chain(CallChain::new(vec![0]).expect("one index")),
+                AutoSiteSegment::Argument(name("t")),
+            ])
+            .collect();
+        UnknownAt::Argument(
+            AutoSite::new(anchor, segments).expect("each chain followed by its argument"),
+        )
+    }
+
     #[test]
-    fn an_unknown_the_problem_cannot_list_refuses_it() {
-        let definitions = compiled(
-            "structure def Plate { param t : Length }\n\
-             structure def Made { let d = Plate(t: auto) }\n",
-        );
+    fn a_constructor_auto_with_an_anchor_is_listed_at_its_site_under_its_members_guards() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        let unknowns = |definition: &str| {
+            problem(&definitions, definition, None)
+                .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
+                .unknowns
+        };
+        let guarded = |at: UnknownAt| ProblemUnknown {
+            at,
+            guards: vec![GuardAt::own(step_map::guard(0))],
+            given_under: None,
+        };
         assert_eq!(
-            problem(&definitions, "Made", None).err(),
-            Some(InstanceFailure::NotBuilt(Unbuilt::Unknown))
+            unknowns("Made"),
+            [ProblemUnknown {
+                at: constructor_site("d", None),
+                guards: vec![],
+                given_under: None,
+            }]
+        );
+        assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
+        assert_eq!(
+            unknowns("Holder"),
+            [guarded(constructor_site("w", Some("p")))]
+        );
+    }
+
+    #[test]
+    fn a_constructor_auto_with_no_anchor_refuses_the_problem() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        assert_eq!(
+            problem(&definitions, "Loose", None).err(),
+            Some(InstanceFailure::NotBuilt(Unbuilt::Unknown)),
+            "a constraint's constructor `auto` has no anchor"
         );
     }
 

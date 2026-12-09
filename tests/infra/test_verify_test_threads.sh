@@ -14,21 +14,17 @@
 # dark-factory wires the invocation"). verify.sh must:
 #   - accept --test-threads=N in both the '=N' and space-separated forms,
 #   - validate N as a positive integer (reject 0/negative/non-numeric/float),
-#   - thread N into the emitted cargo nextest / cargo test plan, while leaving
+#   - thread N into the emitted cargo nextest plan, while leaving
 #     the no-flag DEFAULT plan byte-for-byte unchanged,
 #   - document --test-threads in `--help`.
 #
 # Hermetic: drives ONLY `verify.sh --print-plan` and `run-offline-deep.sh
 # --print-plan` (verify.sh builds the plan and exits 0 — no cargo build, no
-# tests executed). Nextest-vs-fallback command-shape assertions are guarded on
-# a NEXTEST_AVAILABLE probe of the plan header's `nextest=` token, the sibling
-# idiom from test_run_offline_deep.sh / test_verify_offline_partition.sh; the
-# host-independent invariants (accept/exit-0, validation/exit-64,
-# default-has-no-flag) are asserted unconditionally.
+# tests executed).
 #
 # Mirrors:
-#   - tests/infra/test_run_offline_deep.sh — --print-plan oracle + NEXTEST
-#     availability probe idiom, wrapper-drift structure.
+#   - tests/infra/test_run_offline_deep.sh — --print-plan oracle, wrapper-drift
+#     structure.
 
 set -euo pipefail
 
@@ -39,13 +35,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
-
-# For nextest_available_in_plan (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
-    echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
 RUN_OFFLINE_DEEP="$REPO_ROOT/scripts/run-offline-deep.sh"
@@ -76,9 +65,7 @@ assert "verify.sh test --print-plan --test-threads 4 (space form) exits 0" \
 # ---------------------------------------------------------------------------
 # Test 2: THREADING + DEFAULT-INVARIANT. --test-threads=N must reach the
 # emitted cargo command; the no-flag default plan must stay byte-identical to
-# today. The command shape depends on whether nextest is installed on this
-# host, so those assertions are guarded on a NEXTEST_AVAILABLE probe of the
-# plan header's `nextest=` token (sibling idiom, test_run_offline_deep.sh).
+# today.
 # RED (step-2 only parses): emit_nextest_pass does not yet thread the value,
 # so the '=4 reaches the plan' assertion fails; the default-invariant
 # assertion is already green (it guards step-4 against regressing the default).
@@ -95,58 +82,19 @@ capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
     bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
 assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 
-# nextest availability probe — read back OUT of the PLAN_DEFAULT capture above
-# via the shared detector in tests/infra/nextest_absent_lib.sh (task 5644), not
-# by running --print-plan a third time. PLAN_DEFAULT stays: the default-invariant
-# asserts below read it too.
-#
-# The empty-plan (RED) guard the local `|| true` used to provide is preserved:
-# nextest_available_in_plan routes through _nextest_absent_header_of, which is
-# itself `|| true`-guarded and returns non-zero (=> NEXTEST_AVAILABLE=0) on an
-# empty plan instead of aborting under pipefail. That CONVERTS the failure mode
-# rather than removing it — an abort becomes a quiet "unavailable" — so it is
-# not a robustness win on its own.
-#
-# What makes it safe is the else arm below, which is all POSITIVE asserts on the
-# fallback shape ("fallback: --test-threads=4 threads into the cargo test line"
-# and the two after it, all grepping `cargo test `). A false "unavailable" on a
-# nextest-present host routes into that arm and fails loudly against a plan that
-# emits `cargo nextest run` instead. Do not weaken those to absence checks — the
-# positive form is what keeps a wrong availability answer from going green.
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$PLAN_DEFAULT"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
+assert "nextest: --test-threads=4 threads into the cargo nextest run line" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "--test-threads=4"' \
+    _ "$PLAN_TT4"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "nextest: --test-threads=4 threads into the cargo nextest run line" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "--test-threads=4"' \
-        _ "$PLAN_TT4"
-
-    assert "nextest: DEFAULT plan (no flag) has NO --test-threads= token on any cargo line (byte-identical default)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo " | grep -qF -- "--test-threads="' \
-        _ "$PLAN_DEFAULT"
-else
-    assert "fallback: --test-threads=4 threads into the cargo test line" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "--test-threads=4"' \
-        _ "$PLAN_TT4"
-
-    assert "fallback: --test-threads=4 replaces the default (no residual --test-threads=1 on the cargo test line)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "--test-threads=1"' \
-        _ "$PLAN_TT4"
-
-    assert "fallback: DEFAULT plan (no flag) still carries -- --test-threads=1 (byte-identical default)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "-- --test-threads=1"' \
-        _ "$PLAN_DEFAULT"
-fi
+assert "nextest: DEFAULT plan (no flag) has NO --test-threads= token on any cargo line (byte-identical default)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo " | grep -qF -- "--test-threads="' \
+    _ "$PLAN_DEFAULT"
 
 # ---------------------------------------------------------------------------
 # Test 3: E2E — faithful β3 repro through the run-offline-deep.sh wrapper,
 # which forwards args verbatim to `verify.sh test`. The forwarded
-# --test-threads=2 must reach the offline plan's cargo line. Host-independent
-# (nextest -> `cargo nextest run … --test-threads=2 …`; fallback ->
-# `cargo test … -- --test-threads=2`), so asserted unconditionally.
+# --test-threads=2 must reach the offline plan's cargo line
+# (`cargo nextest run … --test-threads=2 …`).
 # RED (step-2 only parses): the value is accepted (exit 0) but not threaded,
 # so the 'carries --test-threads=2' assertion fails.
 # ---------------------------------------------------------------------------

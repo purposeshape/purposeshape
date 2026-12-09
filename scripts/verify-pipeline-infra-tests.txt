@@ -60,10 +60,6 @@ tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_t
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
 tests/infra/test_verify_selective_infra_member_exit_record.py    tests/infra/test_verify_selective_infra_member_exit_record.sh
-# Task 10333: the nextest-absent harness's exit record; its assertions live in the .py,
-# and an edit to the harness it copies selects it too.
-tests/infra/test_verify_nextest_absent_suites_exit_record.py    tests/infra/test_verify_nextest_absent_suites_exit_record.sh
-tests/infra/test_verify_nextest_absent_suites.sh    tests/infra/test_verify_nextest_absent_suites_exit_record.sh
 # Task 8678: the adoption-ratchet data table and engine select its wrapper.
 tests/infra/adoption-ratchet.manifest    tests/infra/test_infra_adoption_ratchet.sh
 tests/infra/adoption_ratchet.py    tests/infra/test_infra_adoption_ratchet.sh
@@ -405,6 +401,10 @@ tests/infra/run-all-member-tmpdir-lib.sh    tests/infra/test_run_all*.sh
 # runs its pool through it.
 tests/infra/run-all-spawn-order-lib.sh    tests/infra/test_run_all*.sh
 tests/infra/run-all-spawn-weights.manifest    tests/infra/test_run_all_spawn_order.sh
+# Task 11421: run_all.sh's ledger-path lib; every run_all*-driving suite resolves
+# its flaky ledger and content-skip state through it, and its own .py suite and
+# the main-checkout resolver it sources select its wrapper.
+tests/infra/run-all-ledger-paths-lib.sh    tests/infra/test_run_all*.sh
 # Task 9780: the content-skip closures manifest, its guard-only literal exemptions,
 # the guard and its suite select the closure-completeness guard's wrapper.
 tests/infra/run-all-skip-closures.manifest    tests/infra/test_run_all_skip_closures.sh
@@ -1025,6 +1025,14 @@ scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pprdstatus_wirin
 # Task 8809: the PDOCCOVER gate suite reads the findings array through the
 # same parser.
 scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
+# Task 8664: scripts/await-merge-landing.py reaches merge_status through
+# scripts/escalation_mcp.py, and its suite runs on the shared stub, so an edit
+# to either selects its wrapper.
+scripts/escalation_mcp.py    tests/infra/test_await_merge_landing.sh
+tests/infra/stub_escalation_mcp.py    tests/infra/test_await_merge_landing.sh
+# The predone-hook deploy suite builds a StubEscalationServer too, to assert
+# its --no-escalate install files nothing, so a stub edit selects it as well.
+tests/infra/stub_escalation_mcp.py    tests/infra/test_deploy_reify_audit_predone_hook.sh
 # Task 6347: the sweep's systemd --user deployment (units, installer, and the
 # shared installer library it introduces) is pinned by a .py suite behind a
 # thin .sh wrapper, same pair shape.
@@ -1077,6 +1085,8 @@ tests/infra/test_run_all_phase_log.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_phase_log.sh
 tests/infra/test_run_all_spawn_order.py    tests/infra/test_run_all_spawn_order.sh
 tests/infra/run_all_fixture.py    tests/infra/test_run_all_spawn_order.sh
+tests/infra/test_run_all_ledger_paths.py    tests/infra/test_run_all_ledger_paths.sh
+scripts/lib_main_checkout.sh    tests/infra/test_run_all_ledger_paths.sh
 scripts/seed-warm-lane.sh    tests/infra/test_verify_ledger_lane_seed.sh
 scripts/agent-bin/cargo    tests/infra/test_verify_ledger_lane_seed.sh
 

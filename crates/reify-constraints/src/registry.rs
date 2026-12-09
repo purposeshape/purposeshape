@@ -168,7 +168,7 @@ fn decompose_prelude(problem: &ResolutionProblem) -> DecompositionPrelude {
     let objective = problem.objective.as_ref().map(|obj: &ObjectiveSet| {
         let mut refs = std::collections::HashSet::new();
         for term in &obj.terms {
-            crate::dependent_reads::collect_value_refs(&term.expr, &mut refs);
+            crate::dependent_reads::value_ref_ids_through_lambdas(&term.expr, &mut refs);
         }
         ExpandedObjectiveRefs::expand(refs, &dependent_auto_reads)
     });
@@ -325,7 +325,9 @@ impl SolverRegistry {
     ///   [`crate::ConstraintClassifier`]'s name table (classifier.rs)
     /// - Logical: `CpSatSolver`
     /// - CrossDomain fallback: `DiscreteFirstFallback` — an all-discrete
-    ///   component goes to CP-SAT, anything else to `DimensionalSolver`
+    ///   component goes to CP-SAT, a mixed one to the enumerate×residual loop
+    ///   (CP-SAT enumerates the discrete autos, `DimensionalSolver` solves the
+    ///   rest per leaf), an all-continuous one to `DimensionalSolver`
     pub fn production() -> Self {
         Self::with_solvers(
             Box::new(crate::DimensionalSolver),

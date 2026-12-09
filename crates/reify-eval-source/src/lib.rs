@@ -7,11 +7,13 @@
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
 
+mod auto_anchors;
 mod auto_placement;
 mod braces;
 mod braces_let_types;
 mod can_read;
 mod collection_counts;
+mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
 mod default_roots;
@@ -50,6 +52,7 @@ use std::path::Path;
 use reify_core::Diagnostic;
 
 pub use can_read::written_with_braces;
+pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionList, Marks};

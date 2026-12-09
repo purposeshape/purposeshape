@@ -24,6 +24,7 @@ use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
 use super::design::{Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
 use super::dropped_shapes;
+use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
@@ -801,6 +802,9 @@ impl Session {
             self.reach.reached(Shape::LeftLiveAnswer);
         }
         let first = self.answered.insert((snapshot, path.clone()));
+        if first && let Seen::Log(log) = &core {
+            self.edited_trials_census(at, snapshot, &model_path, log)?;
+        }
         if first {
             self.reach.path_answered();
             self.first.push(Answered {
@@ -827,6 +831,33 @@ impl Session {
         {
             let demanded: Vec<ModelPath> = opened.demanded.values().cloned().collect();
             self.inheritance_census(&inheriting, snapshot, &demanded);
+        }
+        Ok(())
+    }
+
+    /// Compares the trials the probe at `probe` ran on snapshot `snapshot`,
+    /// whose log the core told after event `at`, with their edited
+    /// snapshots, and counts the shapes the compared reads reached
+    /// (catalogue C14). Check 1 has passed, so a later answer at the same
+    /// place is the same log and is not compared again.
+    fn edited_trials_census(
+        &mut self,
+        at: usize,
+        snapshot: usize,
+        probe: &ModelPath,
+        log: &Log,
+    ) -> Result<(), Mismatch> {
+        let Some(reference) = self.references[snapshot].as_ref() else {
+            unreachable!("check 1 answered the probe with the snapshot's reference")
+        };
+        let compared = edited_trials::compare(&self.models[snapshot], reference, probe, log);
+        let shapes = compared.map_err(|contradiction| Mismatch::EditedSnapshot {
+            event: at,
+            snapshot,
+            contradiction,
+        })?;
+        for shape in shapes {
+            self.reach.reached(shape);
         }
         Ok(())
     }

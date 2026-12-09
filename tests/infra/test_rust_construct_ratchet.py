@@ -7,10 +7,16 @@ Suites that pin real rows (e.g. tests/infra/test_compiler_decl_pass_ratchets.py)
 build on this engine; its contract lives here so it outlives any one of them.
 """
 
+import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -19,7 +25,8 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
-from rust_construct_ratchet_fixtures import TempRoot, cfg_test_module, rust_fn  # noqa: E402
+from rust_construct_ratchet_fixtures import (  # noqa: E402
+    TempRoot, cfg_test_module, reverted_edit, rust_fn)
 
 
 def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
@@ -27,6 +34,32 @@ def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
     return rcr.Row(row_id=row_id, construct=re.compile(construct), view=view,
                    paths=paths, baseline=baseline, target=target,
                    lowered_by=lowered_by)
+
+
+def write_shim(directory, command, body):
+    """An executable /bin/sh script named `command` in `directory`."""
+    shim = Path(directory) / command
+    shim.write_text(f"#!/bin/sh\n{body}\n")
+    shim.chmod(0o755)
+
+
+@contextmanager
+def counted_runs(*commands):
+    """Put a shim for each command first on PATH that logs one line per run,
+    then execs the real binary resolved before PATH is patched. Yields a
+    function from a command name to its run count so far."""
+    with tempfile.TemporaryDirectory() as shim_dir:
+        logs = {}
+        for command in commands:
+            real = shutil.which(command)
+            log = Path(shim_dir) / f"{command}.log"
+            log.touch()
+            write_shim(shim_dir, command, f"echo run >> {shlex.quote(str(log))}\n"
+                                          f'exec {shlex.quote(real)} "$@"')
+            logs[command] = log
+        path = f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            yield lambda command: len(logs[command].read_text().splitlines())
 
 
 class Views(TempRoot):
@@ -223,6 +256,153 @@ class LexFailure(TempRoot):
             with self.assertRaises(rcr.LexError) as caught:
                 rcr.evaluate((demo_row(r"\bneedle\(", "src/a.rs"),), self.root)
         self.assertIn("src/a.rs", str(caught.exception))
+
+    def test_unbalanced_file_in_a_batch_names_that_file(self):
+        self.write("src/a.rs", rust_fn("    needle();"))
+        self.write("src/b.rs", "fn open() {\n    needle(1);\n")
+        with self.assertRaises(rcr.LexError) as caught:
+            rcr.evaluate((demo_row(r"\bneedle\(", "src/*.rs"),), self.root)
+        self.assertIn("src/b.rs", str(caught.exception))
+        self.assertNotIn("src/a.rs", str(caught.exception))
+
+    def test_a_failure_with_no_diagnostic_names_the_batch(self):
+        for name in ("a", "b"):
+            self.write(f"src/{name}.rs", rust_fn("    needle();"))
+        shim_dir = self.fresh_root()
+        write_shim(shim_dir, "awk", "exit 2")
+        with mock.patch.dict(os.environ, {"PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"}):
+            with self.assertRaises(rcr.LexError) as caught:
+                rcr.evaluate((demo_row(r"\bneedle\(", "src/*.rs"),), self.root)
+        self.assertIn(f"2 files under {self.root / 'src'}", str(caught.exception))
+
+
+EVALUATE_COLD_THEN_RETRY = r'''
+import json, os, re, sys
+from pathlib import Path
+infra_dir, root, failing_path = sys.argv[1:]
+sys.path.insert(0, infra_dir)
+import rust_construct_ratchet as rcr
+rows = (rcr.Row(row_id="demo", construct=re.compile(r"\bneedle\("), view=rcr.View.CODE,
+                paths=("src/a.rs",), baseline=10, target=0, lowered_by="owner-x"),)
+report = {}
+inherited_path = os.environ["PATH"]
+os.environ["PATH"] = failing_path
+try:
+    rcr.evaluate(rows, Path(root))
+except rcr.LexError as error:
+    report["cold_error"] = str(error)
+os.environ["PATH"] = inherited_path
+report["retry_count"] = rcr.evaluate(rows, Path(root))[0].count
+print(json.dumps(report))
+'''
+
+
+class ColdLexerLoad(TempRoot):
+    """Each case runs in a fresh interpreter, where the lexer is not yet loaded."""
+
+    def test_a_failed_load_names_the_file_and_the_next_evaluation_retries(self):
+        self.write("src/a.rs", rust_fn("    needle();"))
+        bash_shims = {"bash is not on PATH": None,
+                      "bash exits non-zero": "echo no lib here >&2; exit 3",
+                      "bash writes stderr": "echo warning >&2; printf '%s\\0%s' lexer view",
+                      "an export is missing": "printf '%s' lexer",
+                      "an export is empty": "printf '%s\\0%s' lexer ''"}
+        for case, body in bash_shims.items():
+            with self.subTest(case):
+                failing_path = self.fresh_root()
+                if body is not None:
+                    write_shim(failing_path, "bash", body)
+                proc = subprocess.run(
+                    [sys.executable, "-c", EVALUATE_COLD_THEN_RETRY,
+                     str(INFRA_DIR), str(self.root), str(failing_path)],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                report = json.loads(proc.stdout)
+                self.assertIn("src/a.rs", report.get("cold_error", ""), report)
+                self.assertEqual(report["retry_count"], 1)
+
+
+class LexerRuns(TempRoot):
+
+    def test_one_evaluation_lexes_every_file_in_one_production_pass_and_one_probe_pass(self):
+        self.write("src/a.rs", rust_fn("    needle();", '    let s = "alpha_x";'))
+        self.write("src/b.rs", rust_fn('    let t = "alpha_y";', '    let u = "beta_z";'))
+        self.write("src/c.rs", rust_fn('    let v = "beta_w";'))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="code"),
+                demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"),
+                demo_row('"beta_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="beta"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 2)
+        self.assertEqual({result.row.row_id: result.hits for result in results}, {
+            "code": ("src/a.rs:2",),
+            "alpha": ("src/a.rs:3", "src/b.rs:2"),
+            "beta": ("src/b.rs:3", "src/c.rs:2"),
+        })
+
+    def test_code_rows_alone_lex_in_one_pass(self):
+        for name in ("a", "b", "c"):
+            self.write(f"src/{name}.rs", rust_fn("    needle();", "    other();"))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="needle"),
+                demo_row(r"\bother\(", "src/*.rs", row_id="other"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 1)
+        self.assertEqual([result.count for result in results], [3, 3])
+
+    def test_files_no_row_needs_lexed_start_no_lexer(self):
+        for name in ("a", "b"):
+            self.write(f"src/{name}.rs", rust_fn("    other();"))
+        rows = (demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"),
+                demo_row('"beta_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="beta"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertEqual(runs("awk"), 0)
+        self.assertEqual([result.count for result in results], [0, 0])
+
+    def test_consecutive_evaluations_source_the_lexer_lib_at_most_once(self):
+        self.write("src/a.rs", rust_fn("    needle();", '    let s = "alpha_x";'))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="code"),
+                demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"))
+        with counted_runs("bash", "awk") as runs:
+            rcr.evaluate(rows, self.root)
+            rcr.evaluate(rows, self.root)
+            self.assertLessEqual(runs("bash"), 1)
+            self.assertGreater(runs("awk"), 0)
+
+    def test_a_dangling_test_gate_does_not_hide_the_next_files_code(self):
+        self.write("src/a.rs", rust_fn("    other();") + "#[cfg(test)]\n")
+        self.write("src/b.rs", "mod helpers {\n    fn f() {\n        needle();\n    }\n}\n")
+        result = self.evaluate_one(demo_row(r"\bneedle\(", "src/*.rs"))
+        self.assertEqual(result.hits, ("src/b.rs:3",))
+
+
+class RevertedEdit(TempRoot):
+
+    def test_an_append_is_visible_inside_the_block_and_undone_after_it(self):
+        before = self.write("src/a.rs", rust_fn("    a();")).read_bytes()
+        with reverted_edit(self.root, "src/a.rs", "extra();\n") as path:
+            self.assertEqual(path, self.root / "src/a.rs")
+            self.assertEqual(path.read_bytes(), before + b"extra();\n")
+        self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
+
+    def test_a_created_file_and_every_directory_it_needed_are_removed_after_the_block(self):
+        self.write("src/a.rs", rust_fn())
+        with reverted_edit(self.root, "src/new/deeper/b.rs", "fn b() {}\n") as path:
+            self.assertEqual(path.read_text(encoding="utf-8"), "fn b() {}\n")
+        self.assertFalse((self.root / "src/new").exists())
+        self.assertEqual(sorted(p.relative_to(self.root).as_posix()
+                                for p in self.root.rglob("*")), ["src", "src/a.rs"])
+
+    def test_both_restorations_happen_when_the_block_raises(self):
+        before = self.write("src/a.rs", rust_fn("    a();")).read_bytes()
+        for rel in ("src/a.rs", "src/new/deeper/b.rs"):
+            with self.subTest(rel):
+                with self.assertRaises(RuntimeError):
+                    with reverted_edit(self.root, rel, "extra();\n"):
+                        raise RuntimeError("the case failed")
+        self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
+        self.assertFalse((self.root / "src/new").exists())
 
 
 class RowIdentity(TempRoot):

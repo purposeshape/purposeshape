@@ -2,7 +2,6 @@
 //! including density handling, invalid handles, non-solid inputs and analytic boxes, and
 //! `volume_measurement`'s exact-integral vs tessellation-fallback provenance.
 
-#![cfg(has_occt)]
 #![allow(clippy::needless_range_loop)]
 
 use crate::support::{circle_torus_profile, make_box_20_10_5, parse_centroid_json};

@@ -1,11 +1,12 @@
-//! `SingleKernelHolder` must forward every `GeometryKernel` method to its
-//! inner kernel, and with no kernel registered must return exactly what the
-//! trait default returns. Trait defaults silently mask a missing forward, so
-//! this guard enumerates the trait's methods from reify-ir's source: a new
-//! trait method fails `harness_calls_every_trait_method_exactly_once` until
-//! `call_every_method` calls it, and fails
-//! `holder_forwards_every_method_to_inner_kernel` until `RecordingKernel`
-//! overrides it and the holder forwards it.
+//! The delegating kernels `SingleKernelHolder` and test support's
+//! `ObservingKernel` must forward every `GeometryKernel` method to their
+//! inner kernel, and with no kernel registered `SingleKernelHolder` must
+//! return exactly what the trait default returns. Trait defaults silently
+//! mask a missing forward, so this guard enumerates the trait's methods from
+//! reify-ir's source: a new trait method fails
+//! `harness_calls_every_trait_method_exactly_once` until `call_every_method`
+//! calls it, and fails each `*_forwards_every_method_to_inner_kernel` test
+//! until `RecordingKernel` overrides it and the delegator forwards it.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use reify_ir::{
     VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
 };
 use reify_test_support::kernel_capabilities::geometry_kernel_method_names;
+use reify_test_support::kernel_doubles::ObservingKernel;
 
 /// Records every method invoked on it, and answers each with a value that is
 /// not the trait default's and is derived from its arguments, so a forward
@@ -864,6 +866,108 @@ fn holder_forwards_every_method_to_inner_kernel() {
         "SingleKernelHolder must return its inner kernel's answer unchanged \
          (left: through holder, right: bare kernel):\n{}",
         mismatched.join("\n")
+    );
+}
+
+#[test]
+fn observing_kernel_forwards_every_method_to_inner_kernel() {
+    let (inner, observed_log) = RecordingKernel::new();
+    let mut observing = ObservingKernel::new(Box::new(inner));
+    let through_observing = call_every_method(&mut observing);
+
+    let (mut bare, _bare_log) = RecordingKernel::new();
+    let direct = call_every_method(&mut bare);
+
+    assert_eq!(
+        *observed_log.lock().unwrap(),
+        labels(&direct),
+        "ObservingKernel must forward each method to the same method of its inner kernel; \
+         forward the missing one in crates/reify-test-support/src/kernel_doubles.rs"
+    );
+
+    let mismatched = differing(&through_observing, &direct);
+    assert!(
+        mismatched.is_empty(),
+        "ObservingKernel must return its inner kernel's answer unchanged; forward the \
+         method in crates/reify-test-support/src/kernel_doubles.rs \
+         (left: through ObservingKernel, right: bare kernel):\n{}",
+        mismatched.join("\n")
+    );
+}
+
+#[test]
+fn observing_kernel_with_every_hook_set_forwards_every_method() {
+    let hooks_fired: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+    let (on_execute, on_export, on_tessellate, on_ingest_mesh) = (
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+        hooks_fired.clone(),
+    );
+    let (inner, observed_log) = RecordingKernel::new();
+    let mut observing = ObservingKernel::new(Box::new(inner))
+        .on_execute(move |_, _, result| {
+            on_execute
+                .lock()
+                .unwrap()
+                .push(("on_execute", format!("{result:?}")));
+        })
+        .on_export(move |_, _, _, result| {
+            on_export
+                .lock()
+                .unwrap()
+                .push(("on_export", format!("{result:?}")));
+        })
+        .on_tessellate(move |_, _, _, result| {
+            on_tessellate
+                .lock()
+                .unwrap()
+                .push(("on_tessellate", format!("{result:?}")));
+        })
+        .on_ingest_mesh(move |_, _, result| {
+            on_ingest_mesh
+                .lock()
+                .unwrap()
+                .push(("on_ingest_mesh", format!("{result:?}")));
+        });
+    let through_observing = call_every_method(&mut observing);
+
+    let (mut bare, _bare_log) = RecordingKernel::new();
+    let direct = call_every_method(&mut bare);
+
+    assert_eq!(
+        *observed_log.lock().unwrap(),
+        labels(&direct),
+        "hooks must not change which inner-kernel methods ObservingKernel calls"
+    );
+    let mismatched = differing(&through_observing, &direct);
+    assert!(
+        mismatched.is_empty(),
+        "hooks must not change ObservingKernel's answers \
+         (left: through ObservingKernel, right: bare kernel):\n{}",
+        mismatched.join("\n")
+    );
+
+    let direct_answer = |method: &str| -> String {
+        direct
+            .iter()
+            .find(|(name, _)| *name == method)
+            .map(|(_, rendering)| rendering.clone())
+            .unwrap_or_else(|| panic!("call_every_method calls {method}"))
+    };
+    assert_eq!(
+        *hooks_fired.lock().unwrap(),
+        vec![
+            ("on_execute", direct_answer("execute")),
+            ("on_execute", direct_answer("execute_with_history")),
+            ("on_export", "Ok(())".to_string()),
+            ("on_export", "Ok(())".to_string()),
+            ("on_tessellate", direct_answer("tessellate")),
+            ("on_ingest_mesh", direct_answer("ingest_mesh")),
+            ("on_ingest_mesh", direct_answer("ingest_mesh_at_resolution")),
+        ],
+        "each hook fires once per call of its family's flat methods, on the inner kernel's \
+         result, and no other method fires a hook"
     );
 }
 

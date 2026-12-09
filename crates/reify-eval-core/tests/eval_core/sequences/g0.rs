@@ -14,8 +14,10 @@
 //! so that an inherited declarer answering alike comes to declare a child
 //! or stops declaring one, drawn by `child_draws`, and probes, which log
 //! what each read through their views gave and whether it depended on that
-//! view's own substitution, a probe met inside another's trials included)
-//! in
+//! view's own substitution, a probe met inside another's trials included,
+//! and a probe over unknowns that read it, whose reads through its view
+//! reach a count and a guard on trial and a supposed place below an absent
+//! parent or of another type, drawn by `on_trial_draws`) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -30,7 +32,9 @@
 //! (leaf ξ₃), at the gate's fixed seeds,
 //! pass check 1, check 2, check 3 (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
-//! the budget check, and together reach every shape the census names, so
+//! the budget check, and the edited-snapshot comparison, run on every
+//! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
+//! and together reach every shape the census names, so
 //! the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how

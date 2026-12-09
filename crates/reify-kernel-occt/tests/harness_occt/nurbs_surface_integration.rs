@@ -2,12 +2,9 @@
 //!
 //! RED step-3 (task #4191): verifies the kernel execute arm produces a
 //! `BRepKind::Face` on valid input and rejects malformed grids/knot vectors
-//! with `RUST_GUARD_MARKER`-tagged `GeometryError::OperationFailed`.
-
-#![cfg(has_occt)]
+//! with a Rust-guard `GeometryError::ContractViolation`.
 
 use reify_kernel_occt::OcctKernel;
-use reify_kernel_occt::RUST_GUARD_MARKER;
 use reify_ir::{BRepKind, GeometryError, GeometryOp};
 
 // --- nurbs_surface ---
@@ -38,7 +35,7 @@ fn nurbs_surface_valid_bilinear_patch_creates_face() {
 }
 
 /// Weights grid with a wrong-length row (row 1 has 1 element instead of 2)
-/// must return a RUST_GUARD_MARKER-tagged OperationFailed, not UB.
+/// must return a ContractViolation, not UB.
 #[test]
 fn nurbs_surface_shape_mismatch_weights_returns_guard_error() {
     let mut kernel = OcctKernel::new();
@@ -54,20 +51,14 @@ fn nurbs_surface_shape_mismatch_weights_returns_guard_error() {
         u_degree: 1,
         v_degree: 1,
     });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains(RUST_GUARD_MARKER),
-                "expected RUST_GUARD_MARKER in error message, got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected error for weight shape mismatch, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
+    assert!(
+        matches!(result, Err(GeometryError::ContractViolation { .. })),
+        "expected the Rust guard's ContractViolation for weight shape mismatch, got: {result:?}"
+    );
 }
 
 /// u_knots vector of wrong length (5 instead of n_u+u_degree+1 = 2+1+1 = 4)
-/// must return a RUST_GUARD_MARKER-tagged OperationFailed.
+/// must return a ContractViolation.
 #[test]
 fn nurbs_surface_wrong_knot_length_returns_guard_error() {
     let mut kernel = OcctKernel::new();
@@ -83,14 +74,8 @@ fn nurbs_surface_wrong_knot_length_returns_guard_error() {
         u_degree: 1,
         v_degree: 1,
     });
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains(RUST_GUARD_MARKER),
-                "expected RUST_GUARD_MARKER in error message for wrong knot length, got: {msg}"
-            );
-        }
-        Ok(_) => panic!("expected error for wrong u_knots length, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
-    }
+    assert!(
+        matches!(result, Err(GeometryError::ContractViolation { .. })),
+        "expected the Rust guard's ContractViolation for wrong u_knots length, got: {result:?}"
+    );
 }

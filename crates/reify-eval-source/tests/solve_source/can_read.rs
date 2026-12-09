@@ -221,30 +221,47 @@ fn a_recursive_definition_reaches_a_fixpoint() {
 }
 
 #[test]
-fn a_constructor_arguments_auto_is_unlisted_and_a_subs_or_a_params_is_not() {
+fn a_constructor_auto_rule_f_gives_no_anchor_is_unlisted_and_every_other_unknown_is_not() {
     let output = compiled(
-        "structure def Plate { param t : Length }\n\
+        "structure def Plate { param t : Length   let ok = t >= 0mm }\n\
          structure def Beam { param len : Length }\n\
-         structure def Made { let d = Plate(t: auto) }\n\
+         structure def Widget { param p : Plate }\n\
+         structure def Made {\n    let d = Plate(t: auto)\n    \
+         sub w = Widget(p: Plate(t: auto))\n}\n\
+         structure def Loose {\n    constraint Plate(t: auto).ok\n    \
+         let h = 1mm where Plate(t: auto).ok\n    minimize Plate(t: auto).t\n}\n\
          structure def Braced { sub a : Beam { len = auto } }\n\
          structure def Own { param t : Length = auto }\n",
     );
-    let made = &definition(&output, "Made").members.reads().unlisted;
-    assert!(
-        matches!(
-            made.as_slice(),
-            [UnlistedUnknown::ConstructorArgument { parameter }] if parameter.as_str() == "t"
-        ),
-        "a constructor's `auto` argument waits for #10656: {made:?}"
-    );
-    for name in ["Braced", "Own"] {
+    for name in ["Made", "Braced", "Own"] {
+        let unlisted = &definition(&output, name).members.reads().unlisted;
         assert!(
-            definition(&output, name)
-                .members
-                .reads()
-                .unlisted
-                .is_empty(),
-            "{name}'s unknown is one the table lists"
+            unlisted.is_empty(),
+            "{name}'s unknowns are ones the table lists: {unlisted:?}"
+        );
+    }
+    let loose = &definition(&output, "Loose").members;
+    let unlisted = &loose.reads().unlisted;
+    assert_eq!(
+        unlisted.len(),
+        3,
+        "a constraint's, a guard's and an objective's: {unlisted:?}"
+    );
+    assert!(
+        unlisted.iter().all(|unknown| matches!(
+            unknown,
+            UnlistedUnknown::ConstructorArgument { parameter } if parameter.as_str() == "t"
+        )),
+        "rule F gives none of them an anchor: {unlisted:?}"
+    );
+    for member in loose.iter() {
+        assert_eq!(member.constructor_autos, [], "{member:?}");
+        assert!(
+            member
+                .arguments
+                .iter()
+                .all(|argument| argument.constructor_autos.is_empty()),
+            "{member:?}"
         );
     }
 }

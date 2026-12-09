@@ -32,23 +32,9 @@
 //!   one whose regression is a SIGSEGV that would take the whole harness
 //!   binary down, not a bad message.
 
-#![cfg(has_occt)]
-
 use crate::common;
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-
-/// The label `wrap_occt_call` prefixes onto every diagnostic raised by the C++
-/// entry point behind `GeometryOp::LoftGuided`, and its `make_pipe_shell`
-/// counterpart — both ops share `section_profile_to_wire` and
-/// `BRepOffsetAPI_MakePipeShell` underneath, so the attribution assertions
-/// below check the loft label is present AND the sweep label is not.
-///
-/// Both are C++ wrapper symbols rather than the `loft_guided(...)` a DSL author
-/// wrote; promoting kernel diagnostics to DSL-level op names is tracked as
-/// #5895, which these constants reduce to a one-line edit per file.
-const LOFT_GUIDED_OP_LABEL: &str = "loft_guided_profiles";
-const SWEEP_GUIDED_OP_LABEL: &str = "make_pipe_shell";
 
 /// Build a closed circular wire profile of the given radius at the
 /// given z height, centred on the Z-axis.
@@ -196,36 +182,23 @@ fn assert_loft_rejected(
         profiles: sections,
         guides,
     }) {
-        Err(GeometryError::OperationFailed(msg)) => {
+        // The variant is the framing — see the twin in
+        // sweep_guided_integration.rs: a Reify-detected C++ ContractViolation,
+        // not a KernelFailure from the broader std::exception catch arm.
+        Err(GeometryError::ContractViolation { detail }) => {
             assert!(
-                msg.contains(expected_fragment),
+                detail.contains(expected_fragment),
                 "error must contain the distinguishing phrase \
-                 {expected_fragment:?}, got: {msg}"
-            );
-            // One assertion, two properties — see the twin in
-            // sweep_guided_integration.rs: `wrap_occt_call` renders a
-            // Reify-detected ContractViolation as "<op>: <message>" and reserves
-            // "OCCT <op>: unexpected: …" for genuine OCCT-originated failures, so
-            // a leading "<label>: " proves both attribution and framing.
-            let prefix = format!("{LOFT_GUIDED_OP_LABEL}: ");
-            assert!(
-                msg.starts_with(&prefix),
-                "a Reify contract violation must surface as {prefix:?} + message \
-                 — no \"OCCT \" prefix, no \"unexpected\" framing; got: {msg}"
+                 {expected_fragment:?}, got: {detail}"
             );
             assert!(
-                !msg.contains(SWEEP_GUIDED_OP_LABEL),
-                "error must not misattribute a loft failure to the sweep entry \
-                 point, got: {msg}"
-            );
-            assert!(
-                !msg.contains("BRepFill_Section"),
+                !detail.contains("BRepFill_Section"),
                 "error must be a Reify diagnostic, not OCCT's opaque internal \
-                 wording, got: {msg}"
+                 wording, got: {detail}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for {expected_fragment:?}, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Ok(_) => panic!("expected ContractViolation for {expected_fragment:?}, got Ok"),
+        Err(other) => panic!("expected ContractViolation, got {:?}", other),
     }
 }
 

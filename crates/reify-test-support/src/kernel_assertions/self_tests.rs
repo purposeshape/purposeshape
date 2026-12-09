@@ -24,52 +24,6 @@ fn assert_panic_contains<R>(fragment: &str, f: impl FnOnce() -> R) {
     );
 }
 
-/// Generates a `GeometryKernel` impl whose `execute`/`query`/`export`/
-/// `tessellate` all return the stub error shape carrying `$msg`
-/// (`OperationFailed`/`QueryFailed`/`FormatError`/`TessellationFailed`
-/// respectively). An optional `extra { .. }` block is spliced into the
-/// same `impl`, so a fixture that only needs to add or override
-/// `query_many`/`extract_*` (e.g. `WrongLengthQueryManyKernel` below)
-/// doesn't have to repeat the four baseline bodies.
-///
-/// Fixtures that must diverge on one of the four baseline methods
-/// themselves — not just their message — don't fit this shape and
-/// stay hand-written: `AcceptsDanglingOnlyAt`, `GenericErrorOnlyAt` and
-/// `UnsupportedBreachAt` (one divergent path each), and `TestRealKernel`
-/// (stateful handle validity, not all-error).
-macro_rules! impl_all_error_kernel {
-    ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
-        impl GeometryKernel for $ty {
-            fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-                Err(GeometryError::OperationFailed(($msg).into()))
-            }
-
-            fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-                Err(QueryError::QueryFailed(($msg).into()))
-            }
-
-            fn export(
-                &self,
-                _handle: GeometryHandleId,
-                _format: ExportFormat,
-                _writer: &mut dyn std::io::Write,
-            ) -> Result<(), ExportError> {
-                Err(ExportError::FormatError(($msg).into()))
-            }
-
-            fn tessellate(
-                &self,
-                _handle: GeometryHandleId,
-                _tolerance: f64,
-            ) -> Result<Mesh, TessError> {
-                Err(TessError::TessellationFailed(($msg).into()))
-            }
-
-            $($($extra)*)?
-        }
-    };
-}
-
 /// Minimal all-error kernel driving the helper self-tests below.
 struct TestStubKernel {
     _private: (),
@@ -81,14 +35,14 @@ impl TestStubKernel {
     }
 }
 
-impl_all_error_kernel!(TestStubKernel, STUB_MSG);
+crate::impl_all_error_kernel!(TestStubKernel, STUB_MSG);
 
 /// All-error kernel whose `query_many` override violates the length
 /// invariant by always returning an empty `Vec`, regardless of how
 /// many queries were passed in.
 struct WrongLengthQueryManyKernel;
 
-impl_all_error_kernel!(WrongLengthQueryManyKernel, STUB_MSG, extra {
+crate::impl_all_error_kernel!(WrongLengthQueryManyKernel, STUB_MSG, extra {
     fn query_many(&self, _queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
         Ok(Vec::new())
     }
@@ -119,13 +73,13 @@ fn core_catches_query_many_wrong_length() {
 /// content-divergent result for a single-element batch:
 /// `query_many(&[q])` returns `Ok(vec![Value::Real(42.0)])`, while the
 /// equivalent `query(&q)` call returns `Err(_)` (inherited from
-/// [`impl_all_error_kernel!`]). `WrongLengthQueryManyKernel` above
+/// [`crate::impl_all_error_kernel!`]). `WrongLengthQueryManyKernel` above
 /// panics on the earlier length check and never reaches the
 /// single-vs-many agreement `assert_eq!`, so this fixture isolates it:
 /// same length (1), disagreeing content.
 struct DivergentSingleQueryManyKernel;
 
-impl_all_error_kernel!(DivergentSingleQueryManyKernel, STUB_MSG, extra {
+crate::impl_all_error_kernel!(DivergentSingleQueryManyKernel, STUB_MSG, extra {
     fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
         match queries.len() {
             0 => Ok(Vec::new()),
@@ -267,7 +221,7 @@ impl UnstableExtractKernel {
     }
 }
 
-impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
+crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
     fn extract_edges(
         &mut self,
         _handle: GeometryHandleId,
@@ -607,7 +561,7 @@ fn unsupported_catches_foreign_message_on_tessellate() {
 /// reports the strict `QueryError::InvalidHandle` instead of `QueryFailed`.
 struct StrictExtractVerticesStub;
 
-impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, extra {
+crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, extra {
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,

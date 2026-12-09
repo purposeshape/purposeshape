@@ -280,9 +280,10 @@ test-group = 'occt'
 # tensegrity_t0a: top tier (priority = 100) — the >180s straggler that defines
 #   the critical path; must start FIRST, before everything else.
 # fea_diagnostics_e2e (reify-eval-fea-tests), representation_within_assertion
-# (reify-eval), analytical_validation, determinism (reify-solver-elastic), and
-# the reduce gate shards (reify-eval-core's eval_core, test-scoped; their block
-# sits below with the other eval_core override):
+# (reify-eval), analytical_validation, determinism (reify-solver-elastic), the
+# reduce gate shards and the snapshot-function gate walks (both reify-eval-core's
+# eval_core, test-scoped; their blocks sit below with the other eval_core
+# overrides):
 # secondary tier (priority = 50) — still schedule early but yield the first
 #   slot to the straggler.
 #
@@ -446,6 +447,16 @@ slow-timeout = { period = "120s", terminate-after = 18 }
 # what to do if a shard nears the ceiling, are in DA6.
 [[profile.default.overrides]]
 filter = 'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduce::tests::every_candidate_of_gate_shard_/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# The snapshot-function gate walks: TEST-scoped by module, same eval_core binary.
+# Gate-resident like the reduce shards: the 1800s ceiling plus LPT tier 50.
+# Raised from the 1200s default after a walk was CPU-starved past it under host
+# load (task 11591). The evidence, and what to do if a walk nears the ceiling,
+# are in DA6.
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate::/)'
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 

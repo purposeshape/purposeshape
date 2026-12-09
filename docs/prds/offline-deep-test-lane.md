@@ -203,7 +203,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   | tier | ceiling | members |
   |---|---|---|
   | default | 1200s | everything with no more specific override |
-  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50) |
+  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core snapshot-function gate walks, `snapshot_function::gate::*` (module-scoped, LPT tier 50) |
   | heavy | 2160s (120s x 18) | every member of `REIFY_HEAVY_NEXTEST_FILTER` |
 
   `solve_elastic_static_body_e2e` was in the gate-resident tier from task 7339 until task 9910 moved it
@@ -230,11 +230,27 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   Assertion K holds the whole tier at one 1800s ceiling, and K-tier keeps that strictly under every
   heavy ceiling (2160s).
 
+  The snapshot-function gate walks joined the tier after task 11554's verify attempt 1 (log under
+  `data/verify-logs/11554`, local fallback host, loadavg1 120.4 at test start and 288.1 at end).
+  There, `two_cells_one_reading_the_other_walked_as_a_chain` hit TIMEOUT at 1201.3s,
+  `_walked_as_requests` passed at 1138.6s and `two_cells_apart_walked_with_budgets` passed at 537.6s,
+  all started unprioritised mid-run. On the remote-verify-trial runs of tasks 10571 and 11059 the same
+  17 walks took 50.2s and 62.4s at worst, about 205s and 305s summed. The walks are single-threaded, so
+  the slowdown is host CPU share, not the in-test oversubscription that task 9910 retired an override
+  for. **The 1800s ceiling's margin over the loaded runtime is unmeasured.** The chain walk's loaded
+  runtime is censored at about 1201s, so 1800s is under 1.5x it, though about 29x its quiet runs. If a
+  walk comes near the ceiling, shorten or split that walk (its `longest`, or its alphabet) rather than
+  raising it. The filter is module-scoped because the walks share no name prefix (`_walked_as_`,
+  `_walked_with_budgets`, `_walked_four_snapshots_deep`, `_walked_after_a_held_edit`), and the module's
+  other tests are witnesses taking about 1s or less.
+
   **Knock-on for `O_bound`.** Tier 50 now runs the shards ahead of the unprioritised
   `harness_fea_solver_e2e` heavy atoms. Before task 11244 those atoms ran first, because nextest's
   default order puts package `reify-eval` before `reify-eval-core`. They are the latest-starting atoms
   behind `O_bound`, so on `background` its queue term grows by about Σ(shard time) / test-threads,
-  roughly 100s on the 32-core main host (an estimate, not a measurement). The heavy tier's 1440s
+  roughly 100s on the 32-core main host (an estimate, not a measurement). Tier 50 now also runs the
+  snapshot-function gate walks ahead of those atoms. They add roughly Σ(walk time) / test-threads to
+  that queue term, about 10s on the main host from the quiet-run sums (also an estimate). The heavy tier's 1440s
   headroom still covers that on paper, but 1078.7s was measured on the earlier schedule. Re-measure `O`
   before relying on it again, or take the structural alternative below, which reduces `O` to the build
   term.

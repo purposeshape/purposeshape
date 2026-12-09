@@ -11,12 +11,11 @@
 //! 3. **Post-stage**: `compute_thickness_warnings` — check the produced volume
 //!    mesh for under-resolved thin regions.
 //!
-//! The three helpers are unconditional (no `cfg(has_gmsh)` gate) so they
-//! compile and are unit-testable in stub builds on hosts without libgmsh.
+//! The three helpers are pure Rust with no FFI, so they are unit-testable
+//! without driving libgmsh.
 //!
-//! The orchestrating wrapper `mesh_surface_to_volume_with_diagnostics` is
-//! `cfg(has_gmsh)`-gated because it calls `GmshKernel::mesh_to_volume`, which
-//! only exists in `kernel_real.rs`.
+//! The orchestrating wrapper `mesh_surface_to_volume_with_diagnostics` calls
+//! `GmshKernel::mesh_to_volume`, which lives in `kernel_real.rs`.
 
 use std::borrow::Cow;
 
@@ -74,7 +73,7 @@ pub struct MeshSurfaceToVolumeReport {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust helpers (unconditional — no cfg(has_gmsh) required)
+// Pure-Rust helpers (no FFI)
 // ---------------------------------------------------------------------------
 
 /// Apply the repair pre-stage if requested, returning a `Cow<'_, Mesh>`.
@@ -164,15 +163,11 @@ pub fn compute_thickness_warnings(
 }
 
 // ---------------------------------------------------------------------------
-// FFI-backed orchestrating wrapper (cfg(has_gmsh) only)
+// FFI-backed orchestrating wrapper
 // ---------------------------------------------------------------------------
 
 /// Compose repair, auto-size, volume meshing, and through-thickness diagnostics
 /// into a single call.
-///
-/// Gated on `cfg(has_gmsh)` because it calls `GmshKernel::mesh_to_volume`,
-/// which is only available in the real FFI build. For stub builds the three
-/// pure helpers above remain testable.
 ///
 /// # Stage order
 ///
@@ -186,7 +181,6 @@ pub fn compute_thickness_warnings(
 ///    being returned, surfaced as [`MeshSurfaceToVolumeReport::fill`].
 ///    Unconditional and purely diagnostic: it never gates the result (see that
 ///    field's docs for why no threshold is applied).
-#[cfg(has_gmsh)]
 // Un-orphaned by task #4743 (α): the gmsh `mesh_surface_to_volume` GeometryKernel
 // trait method (kernel_real.rs) now delegates to this wrapper as its production
 // consumer — the eval-side tet fall-back binding the seam was reserved for. The

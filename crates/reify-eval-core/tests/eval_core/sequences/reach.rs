@@ -256,6 +256,24 @@ shapes! {
     /// A read through the view of a probe that ran trials inside another
     /// probe's trial, which depended on the inner probe's own substitution.
     NestedViewReadDependedOnOwn,
+    /// A read a probe's trial made through its one view that its edited
+    /// snapshot spoke for, of an element of a collection whose count
+    /// depended on the trial (catalogue C14).
+    EditedTrialCountOnTrial,
+    /// A read an edited snapshot spoke for of a member of a guard whose
+    /// condition depended on the trial.
+    EditedTrialGuardOnTrial,
+    /// A read an edited snapshot spoke for that reached a supposed place
+    /// whose parent the trial answered absent.
+    EditedTrialSupposedBelowAbsentParent,
+    /// A read an edited snapshot spoke for that reached a supposed place
+    /// whose supposed value is of another type than its node's kind
+    /// answers.
+    EditedTrialSupposedOtherType,
+    /// A read an edited snapshot spoke for that the probe flagged as not
+    /// depending on its view, which a fresh core on the unedited snapshot
+    /// answered alike.
+    EditedTrialReadDidNotDepend,
 }
 
 /// What a run reached.

@@ -33,9 +33,7 @@
 //! `inventory::submit!` and its helper `manifold_factory()` are unconditional —
 //! `manifold3d` is a regular cargo dependency that pulls and compiles its
 //! own C++ tree, so the dep is unconditionally present whenever this crate is
-//! built. There is no "manifold absent" case to gate against. (Compare with
-//! OCCT, which uses a `cfg(has_occt)` gate driven by `build.rs` system-library
-//! detection — Manifold has no analogous absent case.)
+//! built. There is no "manifold absent" case to gate against.
 //!
 //! # Design template
 //!

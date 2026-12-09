@@ -658,7 +658,7 @@ fn lower_to_sampled_overflow_axis_display_says_more_intervals_than_usize() {
 // read_vdb_file error contract
 // ---------------------------------------------------------------------------
 
-/// Step-9 (`cfg(has_openvdb)`): `read_vdb_file` with a non-existent path must
+/// Step-9: `read_vdb_file` with a non-existent path must
 /// return `IngestError::FileReadError { path, .. }`.
 ///
 /// Pins the new error contract that the real FFI body introduces: the OpenVDB
@@ -668,7 +668,6 @@ fn lower_to_sampled_overflow_axis_display_says_more_intervals_than_usize() {
 ///
 /// The `detail` field is intentionally not asserted — its prose comes from the
 /// OpenVDB C++ layer and may differ across library versions.
-#[cfg(has_openvdb)]
 #[test]
 fn read_vdb_file_missing_path_returns_file_read_error() {
     let missing = "/nonexistent/path/does-not-exist.vdb";

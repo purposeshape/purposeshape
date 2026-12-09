@@ -1,7 +1,7 @@
 //! Real `OpenVdbKernel` — backed by the cxx-bridge FFI to libopenvdb 13.x.
 //!
-//! Gated on `cfg(has_openvdb)`, which `build.rs` always sets: it fails the
-//! build when libopenvdb is missing.
+//! `build.rs` fails the build when libopenvdb is missing, so this kernel
+//! always exists.
 //!
 //! # Design
 //!
@@ -176,9 +176,12 @@ impl OpenVdbKernel {
     /// # Returns
     ///
     /// - `Ok(Mesh)` with `normals: None` (marching cubes does not produce normals).
-    /// - `Err(GeometryError::OperationFailed(_))` if:
-    ///   - `handle` is not registered, or
-    ///   - `opts.iso_level` is not finite (NaN / Inf).
+    /// - `Err(GeometryError::OperationFailed(_))` if `opts.iso_level` is not
+    ///   finite (NaN / Inf).
+    /// - `Err(GeometryError::OperationFailed(_))` if `handle` is a live mesh
+    ///   handle (registered via `register_mesh_handle`), not a voxel grid.
+    /// - `Err(GeometryError::InvalidReference(handle))` if this kernel never
+    ///   minted `handle` (a dangling handle, PRD L6).
     ///
     /// # Empty surface
     ///
@@ -198,13 +201,7 @@ impl OpenVdbKernel {
                 opts.iso_level,
             )));
         }
-        let grid = self
-            .handles
-            .get(&handle)
-            .ok_or_else(|| GeometryError::OperationFailed(format!(
-                "realize_mesh_from_voxel_with_options: handle {:?} is not registered",
-                handle,
-            )))?;
+        let grid = self.voxel_grid("realize_mesh_from_voxel_with_options", handle)?;
 
         // Map adaptive bool → adaptivity f64: false=0.0 (uniform), true=1.0 (max).
         let adaptivity = if opts.adaptive { 1.0_f64 } else { 0.0_f64 };
@@ -534,7 +531,8 @@ unsafe impl Sync for OpenVdbKernel {}
 //   marching-cubes conversion stage already produced.
 //
 // `execute()` also accepts `ApplyTransform` for placement, and rejects every
-// other op naming its kind. `query()` refuses every query.
+// other op naming its kind. `query()` refuses every query on a live handle
+// and reports a dangling one as `InvalidHandle`.
 
 /// The shape of the three level-set CSG entry points in [`openvdb_ffi`], so
 /// [`OpenVdbKernel::voxel_boolean`] takes the Boolean as a parameter.
@@ -625,10 +623,7 @@ impl OpenVdbKernel {
                 &crate::MarchingCubesOptions::default(),
             )?
         } else {
-            return Err(GeometryError::OperationFailed(format!(
-                "ApplyTransform: handle {:?} is not a registered mesh or voxel grid",
-                target
-            )));
+            return Err(GeometryError::InvalidReference(target));
         };
         let placed = apply_rigid_transform_to_mesh(&source_mesh, rotation, translation);
         self.register_mesh_handle(&placed)
@@ -656,6 +651,12 @@ impl OpenVdbKernel {
         let id = self.alloc_id();
         self.handles.insert(id, result);
         Ok(GeometryHandle { id, repr: None })
+    }
+
+    /// Whether `id` names anything this kernel minted: a voxel grid or a
+    /// registered mesh.
+    fn is_live_handle(&self, id: GeometryHandleId) -> bool {
+        self.handles.contains_key(&id) || self.mesh_handles.contains_key(&id)
     }
 
     /// The grid registered under `id`, or the reason `id` cannot be an
@@ -734,6 +735,10 @@ impl GeometryKernel for OpenVdbKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        let handle = query.primary_handle();
+        if !self.is_live_handle(handle) {
+            return Err(QueryError::InvalidHandle(handle));
+        }
         Err(unsupported_query(query, KernelId::OpenVdb))
     }
 
@@ -743,6 +748,9 @@ impl GeometryKernel for OpenVdbKernel {
         format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
+        if !self.is_live_handle(handle) {
+            return Err(ExportError::InvalidHandle(handle));
+        }
         match format {
             ExportFormat::Stl => {
                 // `tessellate` serves mesh and grid handles alike and ignores
@@ -781,7 +789,7 @@ impl GeometryKernel for OpenVdbKernel {
             return Ok(mesh.clone());
         }
         self.realize_mesh_from_voxel_with_options(handle, &crate::MarchingCubesOptions::default())
-            .map_err(|e| TessError::TessellationFailed(format!("tessellate: {e}")))
+            .map_err(TessError::from)
     }
 
     fn densify_grid_to_sampled(
@@ -953,14 +961,15 @@ impl reify_ir::Voxelization for OpenVdbKernel {
     ///
     /// The codomain is a Length: every registered grid is a signed-distance
     /// field. Grids without a `units` entry skip the unit check.
+    ///
+    /// The handle resolves through `voxel_grid`: a never-minted id is
+    /// `QueryError::InvalidHandle`, and a registered mesh id is `QueryFailed`
+    /// (a live handle of the wrong kind).
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
-        let grid = self
-            .handles
-            .get(&handle)
-            .ok_or(QueryError::InvalidHandle(handle))?;
+        let grid = self.voxel_grid("densify_grid_to_sampled", handle)?;
 
         let voxel_sizes = openvdb_ffi::grid_voxel_sizes(grid);
         let bbox_min = openvdb_ffi::grid_bbox_min(grid);

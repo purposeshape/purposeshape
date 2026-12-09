@@ -384,22 +384,16 @@ verify_env:
   # Resolved effect per role: the `# heavy partition — HEAVY=` line of `DF_VERIFY_ROLE=<role>
   # scripts/verify.sh test --scope all --print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
   REIFY_GATE_EXCLUDE_HEAVY: "1"
-  # Durable FLAKY-ledger path (merge-gate-health W5a, 2026-07-19). Without this the
-  # Phase-2.5 ledger defaults to the RUNNING checkout's data/verify-logs/ — i.e. the
-  # _merge-verify lane, wiped by git clean on every reseed, so the ledger (and DF 2358's
-  # chronic-flake auto-filer) could never accumulate at the tier where flakes matter.
-  REIFY_RUN_ALL_FLAKY_LEDGER: "/home/leo/src/reify/data/verify-logs/flaky-ledger.jsonl"
-  # Durable content-skip state-ledger path (merge-gate-riders δ / task 5276, PRD
-  # docs/prds/merge-gate-riders.md §4.3). Activates the merge-tier content-addressed
-  # per-member SKIP engine landed INERT by γ (task 5273): run_all.sh's _ra_skip_engine
-  # stays a no-op until this names a state file (two-key + state-path gate). MUST be an
-  # absolute MAIN-checkout path (not an in-lane relative default) for the SAME amnesia
-  # reason as the FLAKY_LEDGER above — an in-lane path lives in the _merge-verify warm
-  # lane, wiped by git clean on every reseed, so the keys-only ledger could never
-  # accumulate the per-member green shas across merges. The .json extension is cosmetic:
-  # γ's on-disk schema is whitespace-delimited plain text (_ra_skip_read_state), never
-  # JSON-parsed, and the file is git-ignored (data/verify-logs/) so it is never tracked.
-  REIFY_RUN_ALL_SKIP_STATE: "/home/leo/src/reify/data/verify-logs/run-all-skip-state.json"
+  # run_all.sh keeps its FLAKY ledger (merge-gate-health W5a) and content-skip state
+  # (merge-gate-riders δ / task 5276) in THIS HOST's main checkout's data/verify-logs/,
+  # resolved by tests/infra/run-all-ledger-paths-lib.sh through scripts/lib_main_checkout.sh:
+  # the main checkout, not the running one, because the _merge-verify lane is wiped on
+  # reseed. Setting it is also the content-skip engine's state-path activation. Never add
+  # REIFY_RUN_ALL_FLAKY_LEDGER or REIFY_RUN_ALL_SKIP_STATE here: the merge spec ships
+  # verify_env to every remote verify host and wins over the host's own, so an explicit
+  # path would pin every host to one directory (task 11421). Guards:
+  # tests/infra/test_run_all_content_skip.sh Sections 8-9.
+  REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
@@ -651,20 +645,6 @@ warm_lane_pool:
   min_free_inodes: 500000         # REIFY_WARM_LANE_DISK_GUARD_MIN_FREE_INODES (hard floor, exit 75) (scripts/warm-lane-disk-guard.sh)
   soft_free_gib: 500              # REIFY_WARM_LANE_DISK_GUARD_SOFT_FREE_GIB (soft throttle floor, exit 3; §13 Q1 tuning) (scripts/warm-lane-disk-guard.sh)
   soft_free_inodes: 5000000       # REIFY_WARM_LANE_DISK_GUARD_SOFT_FREE_INODES (soft throttle floor, exit 3) (scripts/warm-lane-disk-guard.sh)
-
-# A′ coupling-tolerant merge train former — enabled per the s(N) go/no-go gate
-# (reify esc-4455-16: GO at N=3; s(3)=0.962 ≫ 1/3, observed coupling-failure 0/104).
-# Batches line-stackable merge-ready tasks into ONE full-scope merge verify to relieve
-# the serial-queue backlog. Correctness is the same gate as single merges (the train tip
-# is verified by verify.sh --scope all before advance). df tasks 1704-1708 landed the code.
-merge_train_former_enabled: true
-# Retroactive coalescing disabled per Leo's ruling 2026-10-30 (task 9612): match Dark
-# Factory (dark_factory 7739, ccaa563020), where deep merge-ahead chains supersede it
-# and compete with it for the same buffered singles. Evidence: dark-factory
-# plans/mcp-coalesce-trains-2026-10-26.md §0, §4.4. Declared atomic trains are unaffected.
-# Restart-only (red tier). Originally enabled by dark_factory:1722, 2026-06-10.
-merge_train_coalesce_enabled: false
-merge_train_max_members: 3  # already the default; explicit per GO-N3
 
 # Per-role USD budgets. architect 15 -> 25 (2026-08-19, Leo approved, esc-6090-3).
 #

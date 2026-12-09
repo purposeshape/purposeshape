@@ -25,37 +25,24 @@
 //! the sibling `harness_occt_measurement.rs`, AND TOOK `mod common;` WITH THEM — so this root
 //! no longer declares `mod common;` at all and `tests/common/mod.rs` is charged to that unit
 //! alone (measured here: `external_files = 0`). The seam is mechanical, not
-//! thematic: a test belongs HERE iff it consumes NONE of `tests/common/`, and
+//! thematic: a test belongs HERE only if it consumes NONE of `tests/common/` and its subject
+//! is not an OCCT boolean operation (those live in `harness_occt_boolean/main.rs`, split out
+//! by #11293, whose header holds that rule), and
 //! `grep -rn 'common::' crates/reify-kernel-occt/tests/harness_occt/` must stay empty. The
 //! compiler enforces that direction — with no `mod common;` in this root, a new
 //! `crate::common` use here fails to build. See `harness_occt_measurement.rs`'s header for the
 //! other side of the seam and why the consumers were the side that moved.
 //!
-//! cfg retention: every module here carries a crate-level `#![cfg(has_occt)]` unless named
-//! otherwise in this paragraph; 4 carry `#![cfg(all(has_occt, feature = "test-fixtures"))]`
-//! (boolean_parallel_determinism, conformance_integration, curve_curvature_integration,
-//! step_document_integration), and 1 carries
-//! `#![cfg(all(has_occt, feature = "mesh-morph"))]` (projector_impl). These inner attributes
-//! are retained VERBATIM on the moved submodules rather than hoisted to an outer `#[cfg]` on
-//! the `mod` declarations below — an inner `#![cfg(...)]` on a `#[path]`-loaded submodule
-//! compiles correctly in every cfg state and preserves the `<file>::<test>` module path, so
-//! hoisting would have bought nothing while costing error-prone body edits. The remaining 4
-//! files (dispatcher_integration, inline_pattern_ratchet, inventory_registration,
-//! warm_startable_registration) carry no crate-level cfg and compile/run without OCCT today.
-//! Accordingly THIS harness root is deliberately NOT `#![cfg(has_occt)]`-gated — gating it
-//! would drop those 4 modules' tests whenever `has_occt` is unset, a regression. Three of them
-//! stayed here through the #7466 split, and inline_pattern_ratchet is a pure source lint, so
-//! that reasoning is unchanged by either. Each module's own retained inner attribute reproduces
-//! the exact pre-consolidation compile matrix.
+//! cfg retention: only the feature-gated members carry a crate-level cfg. 3 carry
+//! `#![cfg(feature = "test-fixtures")]` (conformance_integration, curve_curvature_integration,
+//! step_document_integration), and 1 carries `#![cfg(feature = "mesh-morph")]`
+//! (projector_impl). These inner attributes stay on the submodules rather than being hoisted
+//! to an outer `#[cfg]` on the `mod` declarations below — an inner `#![cfg(...)]` on a
+//! `#[path]`-loaded submodule preserves the `<file>::<test>` module path. This harness root
+//! is ungated.
 
 #[path = "harness_occt/apply_transform_integration.rs"]
 mod apply_transform_integration;
-#[path = "harness_occt/boolean_op_history_integration.rs"]
-mod boolean_op_history_integration;
-#[path = "harness_occt/boolean_parallel_determinism.rs"]
-mod boolean_parallel_determinism;
-#[path = "harness_occt/boolean_single_build_guard.rs"]
-mod boolean_single_build_guard;
 #[path = "harness_occt/conformance_integration.rs"]
 mod conformance_integration;
 #[path = "harness_occt/contains.rs"]
@@ -78,8 +65,6 @@ mod execute_with_history_lowering;
 mod extrude_integration;
 #[path = "harness_occt/extrude_with_history_integration.rs"]
 mod extrude_with_history_integration;
-#[path = "harness_occt/fuse_all_integration.rs"]
-mod fuse_all_integration;
 #[path = "harness_occt/geo_equiv.rs"]
 mod geo_equiv;
 #[path = "harness_occt/gtransform_tessellation_ordering_integration.rs"]
@@ -106,10 +91,6 @@ mod offset_solid_integration;
 mod offset_surface_integration;
 #[path = "harness_occt/op_args_entry_point_parity.rs"]
 mod op_args_entry_point_parity;
-#[path = "harness_occt/pattern_differential_integration.rs"]
-mod pattern_differential_integration;
-#[path = "harness_occt/pattern_single_pass_counter.rs"]
-mod pattern_single_pass_counter;
 #[path = "harness_occt/per_edge_fillet.rs"]
 mod per_edge_fillet;
 #[path = "harness_occt/point_on_shape_integration.rs"]
@@ -124,8 +105,6 @@ mod repr_policy_table;
 mod revolve_with_history_integration;
 #[path = "harness_occt/shell_shape_oob_face_index_integration.rs"]
 mod shell_shape_oob_face_index_integration;
-#[path = "harness_occt/split_integration.rs"]
-mod split_integration;
 #[path = "harness_occt/step_document_integration.rs"]
 mod step_document_integration;
 #[path = "harness_occt/surface_angle_integration.rs"]

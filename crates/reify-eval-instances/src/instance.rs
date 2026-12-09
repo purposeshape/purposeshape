@@ -113,6 +113,7 @@ use reify_eval_source::{
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
+use crate::auto_sites::AutosAt;
 use crate::constraint_form::ConstraintForm;
 use crate::content::content_of;
 use crate::core_seam;
@@ -153,12 +154,14 @@ pub(crate) struct PresentInstance {
 }
 
 /// The instance's solve: the kind its row of the table of member kinds
-/// gives, none where that row is empty, and whether the instance's declarer
-/// gave it that declarer's own solve.
+/// gives, none where that row is empty, whether the instance's declarer
+/// gave it that declarer's own solve, and whether its declarer wrote it
+/// braces, whose constraints read names of their writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Solve {
     kind: Option<KindId>,
     given: bool,
+    in_braces: bool,
 }
 
 /// What one table declares: its members, its constraints, the `k`th at
@@ -254,7 +257,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 18;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -284,7 +287,12 @@ impl Kind for InstanceKind {
             return Some(declarations::problem());
         }
         if *step == step_map::solves() {
-            return Some(declarations::solves(out.solve.kind, out.solve.given));
+            let Solve {
+                kind,
+                given,
+                in_braces,
+            } = out.solve;
+            return Some(declarations::solves(kind, given, in_braces));
         }
         if let Some(query) = STRUCTURAL_QUERIES
             .into_iter()
@@ -610,6 +618,7 @@ impl Written<'_> {
             solve: Solve {
                 kind: member_kinds.solves(),
                 given: self.given_solves,
+                in_braces: self.braces.is_some(),
             },
             own,
             braces,
@@ -633,7 +642,7 @@ impl Declared {
     /// guards of the member it is written for.
     fn auto(&self, site: &AutoSite, place: &UnitPlace<'_>) -> Option<Declaration> {
         let auto = self.autos.iter().find(|auto| auto.site == *site)?;
-        let declaration = declarations::unknown(place, auto.braces_guard_steps().as_deref());
+        let declaration = declarations::unknown(place, auto.written_under.as_deref());
         Some(declarations::under_guards(declaration, &auto.guards))
     }
 
@@ -884,7 +893,9 @@ fn count_evaluation(
         return Evaluation::Failure(no_kind_supplied(member, true));
     }
     match (member_kinds.recipe(member.kind), member.unit) {
-        (Some(kind), Some(unit)) if kind == kind_ids::CELL => Evaluation::Cell(site.cell(unit)),
+        (Some(kind), Some(unit)) if kind == kind_ids::CELL => {
+            Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member)))
+        }
         _ => Evaluation::Failure(no_kind_supplied(member, false)),
     }
 }
@@ -903,7 +914,7 @@ fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuar
                 return;
             };
             let evaluated_by = match guard.unit {
-                Some(unit) if !placement.in_alternative => Evaluation::Cell(site.cell(unit)),
+                Some(unit) if !placement.in_alternative => Evaluation::Cell(site.cell(unit, None)),
                 None if !placement.in_alternative && site.in_braces() => {
                     Evaluation::Failure(written_with_no_unit())
                 }
@@ -1133,10 +1144,14 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
             guard.index,
             GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
         ),
-        Some(WrittenArgument::Unit { written_in, unit }) => {
+        Some(WrittenArgument::Unit {
+            written_in,
+            unit,
+            autos_at,
+        }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
-                ArgumentScope::Call => CellSource::Call { unit },
+                ArgumentScope::Call => CellSource::Call { unit, autos_at },
                 ArgumentScope::Braces => CellSource::Braces { unit },
             })
         }
@@ -1151,7 +1166,10 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
         argument,
         guard: k,
         default: match member.unit {
-            Some(unit) => GuardedDefault::Unit(scope.site.unit(unit)),
+            Some(unit) => GuardedDefault::Unit {
+                unit: scope.site.unit(unit),
+                autos_at: AutosAt::of_own_unit(member),
+            },
             None if member.unknown => GuardedDefault::Decision,
             None => GuardedDefault::Nothing,
         },
@@ -1164,7 +1182,7 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
 /// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
-        Some(unit) => Evaluation::Cell(site.cell(unit)),
+        Some(unit) => Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member))),
         None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
@@ -1453,6 +1471,7 @@ mod tests {
             Some(declarations::cell(
                 &CellSource::Own {
                     unit: unit_key::of(&in_entry("Asm"), count_unit),
+                    autos_at: None,
                 },
                 &UnitPlace {
                     at_root: true,
