@@ -2,21 +2,22 @@
 //! `math_signatures::check_min_max_arg_types`, wired from `expr.rs`'s
 //! `NoUserFunctions` arm.
 //!
-//! Eval's 1-argument `min`/`max` reduces only a `Value::Field`; every other
-//! shape falls through to the stdlib's 2-argument scalar form, which yields
-//! `Value::Undef` for a non-numeric operand. These tests pin that such an
-//! operand is rejected with an `ArgTypeMismatch` Error at compile time, and that
-//! scalar operands, Field reductions and generic projections still compile clean.
+//! Eval reduces `min(field)` and `min(field, bbox)`; every other call falls
+//! through to the stdlib's 2-argument scalar form, which yields `Value::Undef`
+//! for a non-numeric operand or any other arity. These tests pin that such a
+//! call is rejected at compile time, and that scalar operands, Field reductions
+//! and generic projections still compile clean.
 
 use crate::common::compile_with_stdlib_helper;
 use reify_core::{DiagnosticCode, Severity};
 use reify_test_support::{diags_with_code, errors_only};
 
-/// Assert `src` raises EXACTLY one `ArgTypeMismatch`, an Error naming `name`.
+/// Assert `src` raises EXACTLY one `ArgTypeMismatch`, an Error whose message
+/// contains `expected` (the builtin, the flagged argument and its type).
 ///
 /// Exactly 1, not "at least 1": a duplicate would mean the diagnostic is being
 /// emitted from two wiring sites.
-fn assert_one_min_max_mismatch(src: &str, name: &str) {
+fn assert_one_min_max_mismatch(src: &str, expected: &str) {
     let module = compile_with_stdlib_helper(src);
     let hits = diags_with_code(&module.diagnostics, DiagnosticCode::ArgTypeMismatch);
     assert_eq!(
@@ -26,8 +27,8 @@ fn assert_one_min_max_mismatch(src: &str, name: &str) {
     );
     assert_eq!(hits[0].severity, Severity::Error, "{:?}", hits[0]);
     assert!(
-        hits[0].message.contains(name),
-        "diagnostic must name `{name}`, got: {:?}",
+        hits[0].message.contains(expected),
+        "diagnostic must contain `{expected}`, got: {:?}",
         hits[0].message
     );
 }
@@ -53,13 +54,16 @@ fn assert_min_max_clean(src: &str, why: &str) {
 fn min_of_a_set_param_is_rejected() {
     assert_one_min_max_mismatch(
         "structure def U {\n    param s : Set<Length>\n    let m = min(s)\n}\n",
-        "min",
+        "min: argument 1 expects a Field, got Set<",
     );
 }
 
 #[test]
 fn max_of_a_list_literal_is_rejected() {
-    assert_one_min_max_mismatch("structure def U {\n    let m = max([1mm, 2mm])\n}\n", "max");
+    assert_one_min_max_mismatch(
+        "structure def U {\n    let m = max([1mm, 2mm])\n}\n",
+        "max: argument 1 expects a Field, got List<",
+    );
 }
 
 /// The scalar second argument is legal, so only the Set is flagged.
@@ -67,7 +71,7 @@ fn max_of_a_list_literal_is_rejected() {
 fn min_of_a_set_and_a_scalar_is_rejected_on_the_set_only() {
     assert_one_min_max_mismatch(
         "structure def U {\n    param s : Set<Length>\n    let m = min(s, 1mm)\n}\n",
-        "min",
+        "min: argument 1 expects a scalar, got Set<",
     );
 }
 
@@ -78,7 +82,40 @@ fn min_of_a_structure_instance_is_rejected() {
     assert_one_min_max_mismatch(
         "structure def Bolt {\n    param d : Length = 5mm\n}\n\
          structure def U {\n    let b = Bolt()\n    let m = min(b, 1mm)\n}\n",
-        "min",
+        "min: argument 1 expects a scalar",
+    );
+}
+
+/// The stdlib's scalar form is binary, so a lone scalar matches no form.
+#[test]
+fn max_of_a_lone_scalar_is_rejected() {
+    assert_one_min_max_mismatch(
+        "structure def U {\n    let m = max(1mm)\n}\n",
+        "max: argument 1 expects a Field, got Scalar[",
+    );
+}
+
+/// Eval's bounded reduction takes only a `BoundingBox` beside the Field.
+#[test]
+fn max_of_a_field_and_a_scalar_is_rejected() {
+    assert_one_min_max_mismatch(
+        "structure def U {\n    let f = fn_field(|p| 2.0 * p)\n    let m = max(f, 1mm)\n}\n",
+        "max: argument 2 expects a BoundingBox, got Scalar[",
+    );
+}
+
+/// A third operand matches no form; it is reported as the builtin arg-count
+/// error, once, and not as an argument-kind mismatch.
+#[test]
+fn max_of_three_scalars_is_an_arg_count_error() {
+    let module =
+        compile_with_stdlib_helper("structure def U {\n    let m = max(1mm, 2mm, 3mm)\n}\n");
+    let errors = errors_only(&module);
+    let messages: Vec<&str> = errors.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["max() expects 2 arguments: max(a, b), got 3"],
+        "{errors:#?}"
     );
 }
 

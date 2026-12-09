@@ -743,8 +743,7 @@ pub(crate) fn infer_binop_type(op: BinOp, left: &Type, right: &Type) -> Type {
 /// `Type::Applied`/`Type::StructureRef`/`Type::Union` are deliberately NOT in
 /// this set: they are concrete nominal/structural types the runtime has no
 /// `eval_mul`/`eval_div` arm (nor numeric `min`/`max`) for regardless of
-/// substitution, so hard-erroring on them (rather than silently mistyping to
-/// `Int`, the pre-β2 behavior) is this task's purpose.
+/// substitution, so every consumer rejects them rather than deferring.
 pub(crate) fn is_gradual_operand(ty: &Type) -> bool {
     matches!(
         ty,
