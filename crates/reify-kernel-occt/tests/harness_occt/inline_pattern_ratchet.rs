@@ -11,7 +11,9 @@
 //! transport, δ's row (xii) caps ffi.rs's `fn <type>_op_history_<x>`
 //! declarations at one records accessor and one take fn per history type, and
 //! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
-//! `chan_died`, which reads the recorded actor state. Equal
+//! `chan_died`, which reads the recorded actor state, and λ2's row (xiv) bans
+//! a `map_err` closure that flattens its bound error into a stringly failure
+//! variant as `<bound>.to_string()`, erasing the error's class. Equal
 //! validation messages across entry points are a behavioural property, guarded
 //! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
 //! identifiers used only inside their home fns, every home seen using one.
@@ -1612,8 +1614,9 @@ fn row_xii_op_history_ffi_declarations_within_baseline() {
 // `Self` inside an `impl ChannelDied` or `impl Trait for ChannelDied` body; its
 // declaration, impl headers and return types do not. Blind spot: a hand-written
 // conversion such as `.map_err(|died| GeometryError::OperationFailed(died.to_string()))`
-// names no `ChannelDied` token, so the per-family panic tests in
-// harness_occt_kernel/handle.rs hold the `?` conversion instead.
+// names no `ChannelDied` token. Row (xiv) flags that exact form, and the
+// per-family panic tests in harness_occt_kernel/handle.rs hold the `?`
+// conversion.
 const ROW_XIII: HomedRow = HomedRow {
     id: "xiii",
     idents: &["ChannelDied"],
@@ -1627,6 +1630,151 @@ const ROW_XIII: HomedRow = HomedRow {
 #[test]
 fn row_xiii_channel_died_built_only_in_chan_died() {
     assert_homed_row(&ROW_XIII);
+}
+
+// ── row (xiv): errors flattened to their Display text ───────────────────────
+
+const ROW_XIV_BASELINE: usize = 0;
+
+/// The stringly failure variants a binding `map_err` must not flatten its
+/// argument into.
+const ROW_XIV_VARIANTS: &[&str] = &[
+    "OperationFailed",
+    "QueryFailed",
+    "IoError",
+    "FormatError",
+    "TessellationFailed",
+];
+
+#[derive(Debug, Default)]
+struct RowXiv {
+    live: Vec<Finding>,
+    /// Binding `map_err` heads examined, whatever their body.
+    heads: usize,
+}
+
+/// The bound name and one past the parameter list of a `map_err(` head, whose
+/// `map_err` token starts at `at`, when its closure (`move` optional) binds its
+/// argument to a name not led by `_`, typed or not. The mirror of
+/// [`discarding_closure_body`]: `None` when the closure discards its argument
+/// or the head takes no closure.
+fn binding_closure_param(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, at + "map_err".len());
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if bytes[i..].starts_with(b"move") && !bytes.get(i + 4).is_some_and(|&b| is_ident_byte(b)) {
+        i = skip_ws(bytes, i + 4);
+    }
+    if bytes.get(i) != Some(&b'|') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    let start = i;
+    while bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
+        i += 1;
+    }
+    if i == start || bytes[start] == b'_' {
+        return None;
+    }
+    let bound = &text[start..i];
+    i = skip_ws(bytes, i);
+    if bytes.get(i) == Some(&b':') {
+        while bytes.get(i).is_some_and(|&b| b != b'|') {
+            i += 1;
+        }
+    }
+    (bytes.get(i) == Some(&b'|')).then_some((bound, i + 1))
+}
+
+/// One past the token sequence `tokens` read from `at`, whitespace allowed
+/// before each token; a word token must end at a word boundary.
+fn after_tokens(bytes: &[u8], mut at: usize, tokens: &[&str]) -> Option<usize> {
+    for token in tokens {
+        at = skip_ws(bytes, at);
+        if !bytes[at..].starts_with(token.as_bytes()) {
+            return None;
+        }
+        at += token.len();
+        if token.bytes().all(is_ident_byte) && bytes.get(at).is_some_and(|&b| is_ident_byte(b)) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// Does the closure body at `body`, braced or not, lead with a path ending in
+/// one of [`ROW_XIV_VARIANTS`] applied to exactly `<bound>.to_string()`?
+fn flattens_to_display_text(text: &str, body: usize, bound: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = skip_ws(bytes, body);
+    if bytes.get(i) == Some(&b'{') {
+        i = skip_ws(bytes, i + 1);
+    }
+    let segments = path_segments(text, i);
+    if !segments
+        .last()
+        .is_some_and(|last| ROW_XIV_VARIANTS.contains(last))
+    {
+        return false;
+    }
+    let path_end = i + segments.iter().map(|s| s.len() + "::".len()).sum::<usize>() - "::".len();
+    after_tokens(
+        bytes,
+        path_end,
+        &["(", bound, ".", "to_string", "(", ")", ")"],
+    )
+    .is_some()
+}
+
+/// Scans the whole production text, as row (vii) does, so a brace-bodied
+/// closure split across lines is read whole.
+fn row_xiv_scan(label: &str, src: &str) -> RowXiv {
+    let text = production_view(src).skeleton_lines().join("\n");
+    let source_lines: Vec<&str> = src.lines().collect();
+    let mut scan = RowXiv::default();
+    for at in ident_offsets(&text, "map_err") {
+        let Some((bound, body)) = binding_closure_param(&text, at) else {
+            continue;
+        };
+        scan.heads += 1;
+        if flattens_to_display_text(&text, body, bound) {
+            let line = text[..at].matches('\n').count() + 1;
+            scan.live.push(Finding {
+                file: label.to_owned(),
+                line,
+                text: source_lines[line - 1].trim().to_owned(),
+            });
+        }
+    }
+    scan
+}
+
+#[test]
+fn row_xiv_no_map_err_flattens_its_error_to_a_string() {
+    let mut scan = RowXiv::default();
+    for (label, src) in production_sources(crate_sources()) {
+        let file_scan = row_xiv_scan(&label, &src);
+        scan.live.extend(file_scan.live);
+        scan.heads += file_scan.heads;
+    }
+    assert!(
+        scan.heads > 0,
+        "row (xiv): no binding `map_err` head found in production code, so the matcher may be \
+         reading nothing"
+    );
+    assert!(
+        within_baseline(scan.live.len(), ROW_XIV_BASELINE),
+        "row (xiv): {} `map_err(|e| …::<Variant>(e.to_string()))` flattening(s) > baseline \
+         {ROW_XIV_BASELINE}. Instead, propagate with `?`: an FFI fault as \
+         `.map_err(FfiFault::from)?`, and a GeometryError, TessError or std::io::Error through \
+         reify-ir's From impls, which keep the error's class; a new instance needs a visible \
+         baseline edit:\n{}",
+        scan.live.len(),
+        render(&scan.live)
+    );
 }
 
 // ── self-tests: scanner ─────────────────────────────────────────────────────
@@ -3047,7 +3195,10 @@ fn q(&self, shape: &OcctShape) -> Result<f64, QueryError> {
     );
     let scan = row_xiv_scan("src/lib.rs", src);
     assert!(scan.live.is_empty(), "{scan:?}");
-    assert_eq!(scan.heads, 0, "`map_err(FfiFault::from)` binds no closure parameter");
+    assert_eq!(
+        scan.heads, 0,
+        "`map_err(FfiFault::from)` binds no closure parameter"
+    );
 }
 
 #[test]
@@ -3064,7 +3215,10 @@ fn x(&self, shape: &OcctShape, other: &str) -> Result<(), E> {
     );
     let scan = row_xiv_scan("src/lib.rs", src);
     assert!(scan.live.is_empty(), "{scan:?}");
-    assert_eq!(scan.heads, 3, "the three binding heads are examined, the `|_|` one is not");
+    assert_eq!(
+        scan.heads, 3,
+        "the three binding heads are examined, the `|_|` one is not"
+    );
 }
 
 #[test]
@@ -3086,5 +3240,8 @@ mod tests {
     );
     let scan = row_xiv_scan("src/lib.rs", src);
     assert!(scan.live.is_empty(), "{scan:?}");
-    assert_eq!(scan.heads, 0, "no production binding `map_err` head remains");
+    assert_eq!(
+        scan.heads, 0,
+        "no production binding `map_err` head remains"
+    );
 }
