@@ -322,10 +322,11 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=scan_set(root, (RUST_SOURCES,), (SAMPLED_FIELD_LAYOUT_OWNER,),
                                SRC_TEST_ONLY_NAMES),
-                baseline=2, target=2,
-                lowered_by="hold: elastic_static.rs and modal_ops.rs number FE hex-mesh "
-                           "nodes z-outermost, not a SampledField grid; μ #8711 routed "
-                           "medial.rs and interp.rs through flat_index_3d"),
+                baseline=3, target=2,
+                lowered_by="#8789 routes resample.rs's classify_grid_misses read; hold: "
+                           "elastic_static.rs and modal_ops.rs number FE hex-mesh nodes "
+                           "z-outermost, not a SampledField grid; μ #8711 routed medial.rs "
+                           "and interp.rs through flat_index_3d"),
     )
 
 
