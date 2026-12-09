@@ -135,6 +135,9 @@ struct Need {
     held_at_turn: BTreeMap<RequestNo, Asks>,
     open: BTreeSet<i64>,
     opened: BTreeMap<i64, u64>,
+    /// The volumes of the boxes each demand needs on each snapshot, as
+    /// `Judging::volumes_needed` gives them, once asked.
+    needs: BTreeMap<(SnapshotNo, Asks), BTreeSet<i64>>,
 }
 
 impl RunsCheck {
@@ -552,7 +555,7 @@ impl Need {
             let each = played.live.iter().map(|live| (live.request, live.asks));
             self.held_at_turn = each.collect();
             for live in &played.live {
-                for volume in judging.volumes_needed(live.on, live.asks) {
+                for volume in self.needs(judging, live.on, live.asks).clone() {
                     if self.open.insert(volume) {
                         *self.opened.entry(volume).or_default() += 1;
                     }
@@ -565,11 +568,17 @@ impl Need {
             held == Some(&live.asks)
         });
         let carriers: Vec<_> = carriers.map(|live| (live.on, live.asks)).collect();
-        let mut carried = BTreeSet::new();
+        let mut carried: BTreeSet<i64> = BTreeSet::new();
         for (on, asks) in carriers {
-            carried.extend(judging.volumes_needed(on, asks));
+            carried.extend(self.needs(judging, on, asks));
         }
         self.open.retain(|volume| carried.contains(volume));
+    }
+
+    /// The volumes of the boxes `asks` needs on `on`.
+    fn needs(&mut self, judging: &mut Judging, on: SnapshotNo, asks: Asks) -> &BTreeSet<i64> {
+        let needs = self.needs.entry((on, asks));
+        needs.or_insert_with(|| judging.volumes_needed(on, asks))
     }
 
     /// R6, counted: the boxes of each side made against the stretches of
