@@ -1355,6 +1355,29 @@ assert "K-neg (xvii): a typo'd test-name prefix does NOT resolve [${_GR_TYPO_NAM
 assert "K-neg (xvii): the tests moved to another module do NOT resolve [${_GR_MOVED_MOD}]" \
     _test_clause_rejects "$_GR_MOVED_MOD"
 
+# (xviii) a module-only path (`test(/^a::b::/)`) whose module is declared but
+#         defines no test. Hermetic: a fixture crate tree under $_KL_FIX, with
+#         REPO_ROOT overridden in a subshell only.
+_KL_CLAUSE_BIN="$_KL_FIX/clause-root/crates/fixture-pkg/tests/fixture_bin"
+mkdir -p "$_KL_CLAUSE_BIN"
+printf 'mod with_tests;\nmod without_tests;\n' > "$_KL_CLAUSE_BIN/main.rs"
+printf '#[test]\nfn a_case() {}\n' > "$_KL_CLAUSE_BIN/with_tests.rs"
+printf 'fn helper() {}\n' > "$_KL_CLAUSE_BIN/without_tests.rs"
+
+# _test_clause_resolves_under <root> <filter> — _test_clause_resolves against
+# the source tree at <root>, leaving the real REPO_ROOT untouched.
+_test_clause_resolves_under() { ( REPO_ROOT="$1"; _test_clause_resolves "$2" ); }
+_test_clause_rejects_under() { ! _test_clause_resolves_under "$1" "$2"; }
+
+assert "K-neg (xviii) setup: the fixture crate's with_tests.rs and without_tests.rs both exist" \
+    test -f "$_KL_CLAUSE_BIN/with_tests.rs" -a -f "$_KL_CLAUSE_BIN/without_tests.rs"
+
+assert "K-neg (xviii) control: a module-only path landing in a file with a #[test] resolves" \
+    _test_clause_resolves_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^with_tests::/)'
+
+assert "K-neg (xviii): a module-only path landing in a file that defines no test does NOT resolve" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^without_tests::/)'
+
 # Positive control: the SAME checker accepts the real file, so the rejections
 # above are attributable to the seeded drift and not to a checker that rejects
 # everything.
