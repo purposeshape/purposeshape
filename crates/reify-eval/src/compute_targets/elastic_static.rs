@@ -317,11 +317,7 @@ pub(crate) struct CantileverFeaSolve {
 /// Emit a `SolverProgressUpdate` on iteration 1 and every `PROGRESS_STRIDE`
 /// iterations thereafter, bounding IPC overhead for non-converging solves
 /// (e.g. max_iter=2000 → ≤200 sink calls rather than 2000).
-///
-/// Exposed `pub(crate)` so integration tests can assert cadence without
-/// duplicating the constant.  Re-exported via `#[doc(hidden)] pub use` in
-/// `lib.rs` for tests/ access.
-pub const PROGRESS_STRIDE: usize = 10;
+const PROGRESS_STRIDE: usize = 10;
 
 /// CG solver iteration limit shared between `solve_cantilever_fea` (which configures
 /// `CgSolverOptions`) and the trampoline's `classify_convergence` call.
@@ -1024,7 +1020,6 @@ pub fn solve_elastic_static_trampoline(
     // Emit every PROGRESS_STRIDE iterations (and always on iter 1) to bound IPC
     // overhead — a non-converging solve with max_iter=2000 fires at most
     // ~200 emit calls rather than 2000.  The cancel poll is unaffected.
-    // (`PROGRESS_STRIDE` is the module-level pub(crate) const above.)
     let mut progress_closure = |iter: usize, residual: f64| -> CgIterationControl {
         if let Some(ref sink) = ctx_sink
             && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
@@ -2105,7 +2100,7 @@ pub(crate) fn has_usable_realized_solver_mesh(
 ///   design_decision[6]). A side with NO `target` (`None`) emits nothing.
 ///
 /// The face handles are resolved at BUILD time
-/// (`bc_resolve::resolve_selector_faces`, live kernel) and threaded onto the
+/// (`topology_selectors::resolve`, live kernel) and threaded onto the
 /// Load/Support `target` field; this helper runs in the kernel-less trampoline
 /// and only maps already-resolved handles → node indices (design_decision[3]).
 pub(crate) fn loads_supports_to_bc_node_sets(

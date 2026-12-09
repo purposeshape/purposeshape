@@ -19,8 +19,7 @@ pub mod as_printed_material;
 pub mod as_printed_material_r0;
 /// Task 4092: pure boundary-condition resolution helpers bridging a typed
 /// predicate topology selector and the realized tet mesh's per-node
-/// `BoundaryAssociation` (`resolve_selector_faces` / `build_face_anchors` /
-/// `boundary_node_set`).
+/// `BoundaryAssociation` (`build_face_anchors` / `boundary_node_set`).
 pub mod bc_resolve;
 pub mod buckling;
 /// Task 4654 (R3a): carried-topology bundle for result values — the kernel-free

@@ -26,7 +26,7 @@
 //!
 //! The kernel-less map half ([`boundary_node_set`]) is exercised here against a
 //! REAL gmsh-attributed boundary; the kernel-bearing selector half
-//! (`resolve_selector_faces` / `faces_by_normal`) is unit-tested with a fake
+//! (`topology_selectors::resolve` / `faces_by_normal`) is unit-tested with a fake
 //! kernel in `compute_targets/bc_resolve.rs` and via the existing OCCT selector
 //! e2e suites — kept out of this binary because a standalone `OcctKernelHandle`
 //! co-resident with the gmsh FFI in one test process is segfault-prone (the

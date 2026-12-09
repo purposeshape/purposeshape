@@ -463,8 +463,8 @@ pub fn duhamel_coefficients(omega: f64, zeta: f64, dt: f64) -> DuhamelCoeffs {
 
 /// Integrate the scalar SDOF modal ODE using pre-derived [`DuhamelCoeffs`].
 ///
-/// Identical to [`duhamel_solve`] but accepts already-computed coefficients,
-/// so the caller can cache and reuse them across multiple forcing vectors
+/// Takes the [`duhamel_coefficients`] output rather than `(omega, zeta, dt)`,
+/// so the caller can cache and reuse it across multiple forcing vectors
 /// without re-deriving the trig/exp expression (the per-mode cache seam for
 /// task λ).
 ///
@@ -516,40 +516,6 @@ pub fn duhamel_solve_with_coeffs(
     }
 
     out
-}
-
-/// Integrate the scalar SDOF modal ODE on a **uniform** time grid via the
-/// exact per-timestep Duhamel recurrence (Chopra Table 5.3.1).
-///
-/// # Arguments
-/// * `omega`   — natural angular frequency ω (rad/s); must satisfy ω > 0 and
-///   ζ < 1 for the underdamped closed form.
-/// * `zeta`    — modal damping ratio ζ (dimensionless, 0 ≤ ζ < 1).
-/// * `dt`      — uniform time step Δt (s).
-/// * `forcing` — scalar pre-projected modal forcing samples fᵢ(tⱼ), one per
-///   output time point; `forcing[0]` is the force at t=0.
-/// * `xi0`     — initial modal displacement ξ(0).
-/// * `v0`      — initial modal velocity ξ̇(0).
-///
-/// # Returns
-/// A `Vec<f64>` of length `forcing.len()` where index 0 = ξ(0) = `xi0`.
-///
-/// # Accuracy contract (Leo-ratified esc-3821-44 option A)
-/// * **Exact** (≤ 1 × 10⁻¹²) for constant and piecewise-linear forcing.
-/// * **2nd-order** O((ΩΔt)²) for smooth forcing.
-/// * The original "rel error < 1 × 10⁻⁹ vs analytic sine at 50 points"
-///   target is **NOT** asserted — it is ~6 orders below the O((ΩΔt)²)
-///   linear-interpolation method floor at 50 sample points.
-pub fn duhamel_solve(
-    omega: f64,
-    zeta: f64,
-    dt: f64,
-    forcing: &[f64],
-    xi0: f64,
-    v0: f64,
-) -> Vec<f64> {
-    let coeffs = duhamel_coefficients(omega, zeta, dt);
-    duhamel_solve_with_coeffs(&coeffs, forcing, xi0, v0)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -759,6 +725,19 @@ mod tests {
         let omega_d = omega * (1.0 - zeta * zeta).sqrt();
         let decay = (-zeta * omega * t).exp();
         decay * (xi0 * (omega_d * t).cos() + ((v0 + zeta * omega * xi0) / omega_d) * (omega_d * t).sin())
+    }
+
+    /// Uniform-step Duhamel integration through the production pair
+    /// [`duhamel_coefficients`] + [`duhamel_solve_with_coeffs`].
+    fn duhamel_solve(
+        omega: f64,
+        zeta: f64,
+        dt: f64,
+        forcing: &[f64],
+        xi0: f64,
+        v0: f64,
+    ) -> Vec<f64> {
+        duhamel_solve_with_coeffs(&duhamel_coefficients(omega, zeta, dt), forcing, xi0, v0)
     }
 
     // ─── closed-form analytic helpers ────────────────────────────────────────
@@ -1413,12 +1392,6 @@ mod tests {
     ///
     /// (b) `prepare_modal_integrator` selects DuhamelUniform vs Newmark
     /// identically to `solve_modal_response`'s dispatcher.
-    ///
-    /// (c) `duhamel_solve_with_coeffs(&duhamel_coefficients(ω,ζ,dt), &forcing,
-    /// xi0, v0)` equals `duhamel_solve(ω,ζ,dt,&forcing,xi0,v0)` bit-for-bit.
-    ///
-    /// RED: `prepare_modal_integrator`, `integrate_prepared`, and
-    /// `duhamel_solve_with_coeffs` are absent — fails to compile.
     #[test]
     fn prepare_integrate_split_matches_solve_modal_response() {
         let n = 60_usize;
@@ -1511,35 +1484,6 @@ mod tests {
                     "Newmark (ω≈0) step {j}: integrate_prepared {g:.6e} != solve_modal_response {r:.6e}",
                 );
             }
-        }
-    }
-
-    /// (c) `duhamel_solve_with_coeffs(&duhamel_coefficients(ω,ζ,dt), &forcing,
-    /// xi0, v0)` returns the SAME bits as `duhamel_solve(ω,ζ,dt,&forcing,xi0,v0)`.
-    ///
-    /// RED: `duhamel_solve_with_coeffs` is absent — fails to compile.
-    #[test]
-    fn duhamel_solve_with_coeffs_equals_duhamel_solve_bit_for_bit() {
-        let omega = 50.0_f64;
-        let zeta  = 0.05_f64;
-        let dt    = 0.001_f64;
-        let n     = 60_usize;
-        let p0    = 3.0_f64;
-        let xi0   = 1.0_f64;
-        let v0    = 0.5_f64;
-
-        let forcing: Vec<f64> = (0..n).map(|i| p0 * (i as f64 * dt)).collect();
-        let reference = duhamel_solve(omega, zeta, dt, &forcing, xi0, v0);
-        let coeffs    = duhamel_coefficients(omega, zeta, dt);
-        let got       = duhamel_solve_with_coeffs(&coeffs, &forcing, xi0, v0);
-
-        assert_eq!(got.len(), reference.len());
-        for (j, (&g, &r)) in got.iter().zip(reference.iter()).enumerate() {
-            assert_eq!(
-                g.to_bits(),
-                r.to_bits(),
-                "step {j}: duhamel_solve_with_coeffs {g:.6e} != duhamel_solve {r:.6e}",
-            );
         }
     }
 
