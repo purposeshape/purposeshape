@@ -762,42 +762,31 @@ mod tests {
         );
     }
 
-    /// RED premise (task 5698 step 5): `run_orphan_audit_at` does not yet
-    /// check that `script` exists before spawning it — that check currently
-    /// lives only in [`run_orphan_audit_detailed`], one layer up. Calling the
-    /// seam directly with a nonexistent script hits the spawn's
-    /// `unwrap_or_else` panic ("failed to invoke") instead of gracefully
-    /// returning `EnvUnavailable`, so this test pins that the documented
-    /// graceful-skip protocol survives the move of that check down into the
-    /// seam (task 5698 step 6).
+    /// The audit script is tracked in the repo, so its absence is a moved or
+    /// renamed script or a wrongly resolved root — never an environment skip.
     #[test]
-    fn missing_script_is_env_unavailable() {
+    fn missing_script_panics_naming_the_path() {
         let (_script, repo_root) = resolve_script_and_root();
-        let result = run_orphan_audit_at(
-            Path::new("/nonexistent/audit-orphan-producers.sh"),
-            &repo_root,
-            "crates/reify-audit/src",
+        let message = panic_message_of(|| {
+            run_orphan_audit_at(
+                Path::new("/nonexistent/audit-orphan-producers.sh"),
+                &repo_root,
+                "crates/reify-audit/src",
+            )
+        });
+        assert!(
+            message.contains("/nonexistent/audit-orphan-producers.sh"),
+            "expected the panic to name the offending script path, got: {message:?}"
         );
-        match result {
-            OrphanAudit::EnvUnavailable(note) => {
-                let line = note.to_string();
-                assert!(
-                    line.contains(ORPHAN_AUDIT_SKIP_MARKER),
-                    "expected the skip note to carry ORPHAN_AUDIT_SKIP_MARKER, got: {line:?}"
-                );
-                assert!(
-                    line.contains("crates/reify-audit/src"),
-                    "expected the skip note to name its scope, got: {line:?}"
-                );
-                assert!(
-                    line.contains("/nonexistent/audit-orphan-producers.sh"),
-                    "expected the skip note to name the offending script path, got: {line:?}"
-                );
-            }
-            other => {
-                panic!("expected EnvUnavailable for a nonexistent script path, got: {other:?}")
-            }
-        }
+        assert!(
+            message.contains("crates/reify-audit/src"),
+            "expected the panic to name its scope, got: {message:?}"
+        );
+        assert!(
+            !message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "a missing script is a hard failure, so its panic must not read as a skip \
+             (ORPHAN_AUDIT_SKIP_MARKER), got: {message:?}"
+        );
     }
 
     /// [`run_orphan_audit_at`]'s repo-root premise probe classifies a plain,
