@@ -201,3 +201,51 @@ impl PathHistory {
         Some((commit, rename_target))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> StatusSource {
+        StatusSource::Open(TaskStatuses::default())
+    }
+
+    fn unavailable() -> StatusSource {
+        StatusSource::Unavailable {
+            cause: "c".to_string(),
+        }
+    }
+
+    /// The degradation rule's whole truth table: a row reading no statuses is
+    /// never degraded; a missing census is `SourceUnavailable` carrying the
+    /// source's own cause whatever the detector reports; an open census the
+    /// detector did not read is `LanesNotRun`; an open census it read is clean.
+    #[test]
+    fn the_degradation_rule_names_why_a_row_is_not_status_backed() {
+        for source in [open(), unavailable()] {
+            for used in [DbUse::Read, DbUse::NotRead] {
+                assert_eq!(
+                    tasks_db_degraded(false, &source, used),
+                    None,
+                    "a row reading no statuses: {source:?}, {used:?}"
+                );
+            }
+        }
+
+        let source = unavailable();
+        for used in [DbUse::Read, DbUse::NotRead] {
+            assert_eq!(
+                tasks_db_degraded(true, &source, used),
+                Some(Degradation::SourceUnavailable { cause: "c" }),
+                "a reading row with no census: {used:?}"
+            );
+        }
+
+        let source = open();
+        assert_eq!(tasks_db_degraded(true, &source, DbUse::Read), None);
+        assert_eq!(
+            tasks_db_degraded(true, &source, DbUse::NotRead),
+            Some(Degradation::LanesNotRun)
+        );
+    }
+}

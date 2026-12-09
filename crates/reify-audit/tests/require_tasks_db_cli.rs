@@ -39,6 +39,11 @@ const ERROR_EXIT: i32 = 125;
 /// lanes degraded.
 const DEGRADE_MARK: &str = "lanes degraded";
 
+/// The open-source/not-run breadcrumb fragment: task statuses were available,
+/// but the detector's status lanes did not read them (e.g. the tree could not
+/// be enumerated). Never a refusal, and never [`DEGRADE_MARK`].
+const LANES_NOT_RUN_MARK: &str = "status lanes did not run";
+
 /// The task the cited marker names.
 const CITED_ID: &str = "4444";
 
@@ -464,6 +469,63 @@ fn live_statuses_run_the_status_lanes() {
 /// Only PTODO and PDCHECK read task statuses. A run set with neither has no
 /// lane to guard, so the flag is an argument conflict (125), not a refusal
 /// (255) and not a silent no-op that reads as "the status requirement held".
+/// A root `git ls-files` cannot enumerate, with statuses available, is not a
+/// task-store outage: each status-reading row is recorded `unexamined` (High)
+/// and the run exits on that count, with or without the flag. The breadcrumb
+/// says its status lanes did not run, never that statuses were unavailable.
+#[test]
+fn an_unenumerable_tree_is_unexamined_not_refused_under_the_flag() {
+    for token in ["PTODO", "PDCHECK"] {
+        let nongit = tempfile::tempdir().expect("create non-git tempdir");
+        let aux = tempfile::tempdir().expect("create aux tempdir");
+        let statuses = write_statuses_file(aux.path(), CITED_ID_DONE);
+
+        let mut runs = Vec::new();
+        for require in [true, false] {
+            let (code, stderr) = run(fixture_command(
+                token,
+                nongit.path(),
+                aux.path(),
+                Some(&statuses),
+                require,
+            ));
+            assert_eq!(
+                code,
+                Some(1),
+                "{token} (require={require}): an unexamined row exits on its High \
+                 count, never 255; stderr:\n{stderr}"
+            );
+            let found = findings(&stderr);
+            assert!(
+                found.iter().any(|f| {
+                    f["kind"].as_str() == Some("unexamined")
+                        && f["severity"].as_str() == Some("High")
+                        && f["detail"].as_str().is_some_and(|d| d.contains(token))
+                }),
+                "{token} (require={require}): the run must record the row unexamined; \
+                 stderr:\n{stderr}"
+            );
+            assert!(
+                !stderr.contains("task statuses unavailable") && !stderr.contains(DEGRADE_MARK),
+                "{token} (require={require}): the census was open, so nothing may say \
+                 it was missing; stderr:\n{stderr}"
+            );
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains(token) && line.contains(LANES_NOT_RUN_MARK)),
+                "{token} (require={require}): the run must say its status lanes did not \
+                 run; stderr:\n{stderr}"
+            );
+            runs.push(found);
+        }
+        assert_eq!(
+            runs[0], runs[1],
+            "{token}: available statuses make the flag a no-op on the findings"
+        );
+    }
+}
+
 #[test]
 fn a_run_set_without_a_status_reader_rejects_the_flag_as_an_arg_conflict() {
     let repo = tempfile::tempdir().expect("create repo tempdir");
