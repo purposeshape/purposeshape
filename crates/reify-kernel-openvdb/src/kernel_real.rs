@@ -178,8 +178,10 @@ impl OpenVdbKernel {
     /// - `Ok(Mesh)` with `normals: None` (marching cubes does not produce normals).
     /// - `Err(GeometryError::OperationFailed(_))` if `opts.iso_level` is not
     ///   finite (NaN / Inf).
-    /// - `Err(GeometryError::InvalidReference(handle))` if `handle` is not a
-    ///   registered voxel grid (a dangling handle, PRD L6).
+    /// - `Err(GeometryError::OperationFailed(_))` if `handle` is a live mesh
+    ///   handle (registered via `register_mesh_handle`), not a voxel grid.
+    /// - `Err(GeometryError::InvalidReference(handle))` if this kernel never
+    ///   minted `handle` (a dangling handle, PRD L6).
     ///
     /// # Empty surface
     ///
@@ -199,10 +201,7 @@ impl OpenVdbKernel {
                 opts.iso_level,
             )));
         }
-        let grid = self
-            .handles
-            .get(&handle)
-            .ok_or(GeometryError::InvalidReference(handle))?;
+        let grid = self.voxel_grid("realize_mesh_from_voxel_with_options", handle)?;
 
         // Map adaptive bool → adaptivity f64: false=0.0 (uniform), true=1.0 (max).
         let adaptivity = if opts.adaptive { 1.0_f64 } else { 0.0_f64 };
