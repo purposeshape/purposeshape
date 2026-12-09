@@ -497,8 +497,8 @@ mod tests {
         arguments, as_value, auto, auto_site, braces_constraint, braces_constraint_index,
         braces_guard, braces_guard_index, braces_member, braces_member_name, constrained,
         constrained_name, constraint, constraint_index, core_steps, count, count_name, definition,
-        definition_name, defs, element, element_of, guard, guard_index, made, made_list, member,
-        member_name, open, open_chain, problem, root, solves, summary, typed,
+        definition_name, defs, element, element_of, guard, guard_index, made, made_by, made_list,
+        member, member_name, open, open_chain, problem, root, solves, summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -891,6 +891,80 @@ mod tests {
         assert_ne!(auto(plain), auto(keyed));
         assert_ne!(auto(keyed), auto(quoted));
         assert_eq!(auto_site(&member(&name("a"))), None);
+    }
+
+    /// The site of an `auto` anchored at the member `member`, with its key
+    /// where it is a keyed entry, then `segments`.
+    fn constructor_site(
+        member: &str,
+        key: Option<&str>,
+        segments: Vec<AutoSiteSegment>,
+    ) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: name(member),
+                key: key.map(PathKey::new),
+            },
+            segments,
+        )
+        .expect("a whole site")
+    }
+
+    fn chain(indices: &[u64]) -> AutoSiteSegment {
+        AutoSiteSegment::Chain(CallChain::new(indices.to_vec()).expect("an index or more"))
+    }
+
+    fn argument(text: &str) -> AutoSiteSegment {
+        AutoSiteSegment::Argument(name(text))
+    }
+
+    /// The instance made by the call holding a constructor `auto` is the
+    /// one the anchor's cell, or the cell of the argument written for it,
+    /// made at the site's chain; an `auto` written as a whole argument is
+    /// held by no call.
+    #[test]
+    fn the_instance_a_constructor_autos_call_makes_is_below_its_anchor() {
+        assert_eq!(
+            made_by(&constructor_site(
+                "d",
+                None,
+                vec![chain(&[0]), argument("t")]
+            )),
+            Some(vec![member(&name("d")), made(&[0])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "d",
+                None,
+                vec![argument("p"), chain(&[0]), argument("t")]
+            )),
+            Some(vec![member(&name("d")), member(&name("p")), made(&[0])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "both",
+                None,
+                vec![chain(&[1]), argument("t")]
+            )),
+            Some(vec![member(&name("both")), made(&[1])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "vents",
+                Some("k"),
+                vec![argument("len"), chain(&[0]), argument("t")]
+            )),
+            Some(vec![
+                member(&name("vents")),
+                element(&PathElement::Key(PathKey::new("k"))),
+                member(&name("len")),
+                made(&[0]),
+            ])
+        );
+        assert_eq!(
+            made_by(&constructor_site("a", None, vec![argument("len")])),
+            None
+        );
     }
 
     #[test]
