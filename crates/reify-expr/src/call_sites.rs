@@ -90,6 +90,27 @@ impl TreeNumbers {
     }
 }
 
+/// The number of the site at `place` in `tree`, the child indices from the
+/// root in [`CompiledExpr::for_each_child`] order: the one numbering rule
+/// seen from outside the walk. `None` where no node or no site stands
+/// there, or where the node is inside a lambda body, which is numbered when
+/// it is applied.
+pub fn call_site_number(tree: &CompiledExpr, place: &[usize]) -> Option<u64> {
+    let mut node = tree;
+    for &index in place {
+        let mut position = 0;
+        let mut found = None;
+        node.for_each_child(&mut |child| {
+            if position == index {
+                found = Some(child);
+            }
+            position += 1;
+        });
+        node = found?;
+    }
+    TreeNumbers::of_tree(tree).site(node)
+}
+
 /// Where a constructor call makes its instance, or a member read opens a
 /// value: the chain that names it, or why no chain can.
 #[derive(Debug, Clone, PartialEq, Eq)]

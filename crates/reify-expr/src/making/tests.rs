@@ -597,7 +597,10 @@ fn a_calls_site_number_is_the_last_number_of_the_chain_the_walk_makes_it_at() {
         chain.enter_tree(tree);
         let walked = chain.of_call(node);
         if *in_lambda {
-            assert_eq!(number, None, "the constructor at {place:?} is in a lambda body");
+            assert_eq!(
+                number, None,
+                "the constructor at {place:?} is in a lambda body"
+            );
             assert_eq!(walked, MadeAt::Unnumbered, "{place:?}");
             continue;
         }
@@ -608,11 +611,18 @@ fn a_calls_site_number_is_the_last_number_of_the_chain_the_walk_makes_it_at() {
         numbered.extend(number);
     }
     assert_eq!(
-        constructors.iter().filter(|(_, _, in_lambda)| *in_lambda).count(),
+        constructors
+            .iter()
+            .filter(|(_, _, in_lambda)| *in_lambda)
+            .count(),
         1,
         "one constructor is in `generate`'s lambda"
     );
-    assert_eq!(numbered, vec![1, 2], "`mk` is site 0, `Wrap` 1, its `Plate` 2");
+    assert_eq!(
+        numbered,
+        vec![1, 2],
+        "`mk` is site 0, `Wrap` 1, its `Plate` 2"
+    );
 }
 
 #[test]
@@ -620,5 +630,9 @@ fn a_place_holding_no_site_has_no_site_number() {
     let compiled = compiled();
     let tree = compiled.cell("numbered");
     assert_eq!(call_site_number(tree, &[]), None, "the root is a sum");
-    assert_eq!(call_site_number(tree, &[9, 9, 9]), None, "no node stands there");
+    assert_eq!(
+        call_site_number(tree, &[9, 9, 9]),
+        None,
+        "no node stands there"
+    );
 }
