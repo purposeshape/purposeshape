@@ -1279,7 +1279,7 @@ void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_messag
 // Build(), and Build() clears and reruns, so every boolean default-constructs
 // and comes through here. Two guards keep an eagerly built op out: the
 // IsDone() precondition below at runtime, and
-// tests/harness_occt/boolean_single_build_guard.rs over the source.
+// tests/harness_occt_boolean/boolean_single_build_guard.rs over the source.
 void build_boolean_pass(BRepAlgoAPI_BooleanOperation& op,
                         const TopTools_ListOfShape& arguments,
                         const TopTools_ListOfShape& tools,
