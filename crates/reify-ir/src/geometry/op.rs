@@ -1,6 +1,7 @@
 //! The geometry operation vocabulary and its per-op descriptor table.
 
 use super::capability::Operation;
+use super::parents::ParentRole;
 use crate::geometry_id::GeometryHandleId;
 use crate::value::Value;
 
@@ -716,31 +717,6 @@ impl GeometryOp {
             .map(|d| d.kind_token)
             .unwrap_or("<unregistered>")
     }
-}
-
-/// Classification of the parent handle arity for a [`GeometryOp`] variant.
-///
-/// Used by [`GEOMETRY_OP_DESCRIPTORS`] to encode how many geometry handles a
-/// variant takes as "parent" inputs (handles whose sub-shapes propagate to
-/// the result).  Mirrors the classification in `parent_handles_for_op`
-/// (`reify-eval/src/engine_build.rs`) — see that function for the
-/// authoritative source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParentRole {
-    /// No parent handles (primitives, curves, profiles, Pipe).
-    None,
-    /// Two parent handles — left + right (boolean ops).
-    Pair,
-    /// One parent handle — the target shape (modify, transform, pattern ops).
-    SingleTarget,
-    /// One parent handle — the profile (single-profile sweep ops).
-    SingleProfile,
-    /// Variadic parent handles — all profiles (loft ops).
-    VariadicProfiles,
-    /// Topology selector — dispatched via `execute_split`, not `execute`.
-    ///
-    /// No `Operation` classifier; [`OpDescriptor::operation`] is `None`.
-    TopologySelector,
 }
 
 /// Per-variant descriptor row in [`GEOMETRY_OP_DESCRIPTORS`].

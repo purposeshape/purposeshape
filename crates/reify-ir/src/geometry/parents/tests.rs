@@ -20,8 +20,14 @@ fn role_names_the_parent_role_of_each_shape() {
             },
             ParentRole::Pair,
         ),
-        (GeometryOpParents::SingleTarget(&h), ParentRole::SingleTarget),
-        (GeometryOpParents::SingleProfile(&h), ParentRole::SingleProfile),
+        (
+            GeometryOpParents::SingleTarget(&h),
+            ParentRole::SingleTarget,
+        ),
+        (
+            GeometryOpParents::SingleProfile(&h),
+            ParentRole::SingleProfile,
+        ),
         (
             GeometryOpParents::VariadicProfiles(&profiles),
             ParentRole::VariadicProfiles,
