@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::sequences::design::{Bind, Decl, Part, PartType, cell, constant, flag, int, passed};
 use crate::sequences::under_r::{at, read};
 use crate::trial_truth::template::{
-    Family, Filling, K1Bound, Member, OnTrial, Seat, Slot, Template,
+    Family, Filling, K1Bound, Member, OnTrial, Scope, Seat, Slot, Template,
 };
 
 use super::shared::{every_filling, guard_over, hole, no_swap, reads, supposed};
@@ -162,18 +162,25 @@ pub fn a_guard_on_trial() -> Family {
                 hole("Ty", &["nothing", "a"]),
             ],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![
             Slot {
                 name: "f",
                 of_type: PartType::Flag,
-                seat: Seat::OfR { held: 5 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 5,
+                },
                 outcomes: vec![Part::Flag(true), Part::Flag(false), Part::Int(13)],
             },
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 2 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 2,
+                },
                 outcomes: vec![Part::Int(7), Part::Int(-40)],
             },
             Slot {

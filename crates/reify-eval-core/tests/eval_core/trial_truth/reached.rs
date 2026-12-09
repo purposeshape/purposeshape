@@ -74,6 +74,11 @@ pub enum Count {
     /// A read that depended on the trial and read a passed binding through
     /// a declarer whose declaration did.
     ThroughADeclarerThatDepended,
+    /// A trial whose first read through its view (constraint c0: the first
+    /// read of that view in every reading, and with views held together)
+    /// the opener names by a passed binding: the read the core resolves
+    /// through the declarer's declaration in the opener's own state.
+    FirstReadThroughAViewNamingAPassedBinding,
     /// A read that depended on the trial and whose working-out reached a
     /// shape, built in a section on the kernel.
     SectionUnderTheView,
@@ -126,7 +131,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const EVERY: [Count; 49] = [
+    pub const EVERY: [Count; 50] = [
         Count::Cases,
         Count::Trials,
         Count::ReadsJudged,
@@ -151,6 +156,7 @@ impl Count {
         Count::ChildDeclaredAfterItsRunDepended,
         Count::ArgumentOnTrialThroughADeclarerThatDidNot,
         Count::ThroughADeclarerThatDepended,
+        Count::FirstReadThroughAViewNamingAPassedBinding,
         Count::SectionUnderTheView,
         Count::DependedOfAPlaceAnsweredEarlier,
         Count::DependedOfANodeDeclaredAlike,
@@ -210,6 +216,9 @@ impl Count {
                 "arguments on trial, through a declarer that did not depend"
             }
             Count::ThroughADeclarerThatDepended => "reads through a declarer that depended",
+            Count::FirstReadThroughAViewNamingAPassedBinding => {
+                "first reads through a view naming a passed binding"
+            }
             Count::SectionUnderTheView => "reads waiting on a section under the view",
             Count::DependedOfAPlaceAnsweredEarlier => {
                 "depended, of a place an earlier read answered"
@@ -305,11 +314,23 @@ impl Reached {
 
     /// Counts one log, judged against `truth`, whose trials each supposed
     /// a value of another type than its place answers or not, as
-    /// `another_type` says of each in turn.
-    pub fn log(&mut self, log: &Log, truth: &Truth, another_type: &[bool]) {
+    /// `another_type` says of each in turn, and whose opener names its
+    /// first read by a passed binding or not, as `first_read_passed` says.
+    pub fn log(
+        &mut self,
+        log: &Log,
+        truth: &Truth,
+        another_type: &[bool],
+        first_read_passed: bool,
+    ) {
         let trials = truth.trials().iter().zip(&log.0).zip(another_type);
         for (at, ((trial, row), another_type)) in trials.enumerate() {
             self.add(Count::SupposedValueOfAnotherType, u64::from(*another_type));
+            let first_passed = first_read_passed && !row.is_empty();
+            self.add(
+                Count::FirstReadThroughAViewNamingAPassedBinding,
+                u64::from(first_passed),
+            );
             self.trial(truth, at, trial, row);
         }
     }

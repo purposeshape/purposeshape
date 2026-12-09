@@ -3,7 +3,9 @@
 
 use crate::sequences::design::{Bind, Part, PartType, cell};
 use crate::sequences::under_r::{at, read};
-use crate::trial_truth::template::{Family, Filling, Hole, K1Bound, Member, Seat, Slot, Template};
+use crate::trial_truth::template::{
+    Family, Filling, Hole, K1Bound, Member, Scope, Seat, Slot, Template,
+};
 
 /// A term of a cell in the family "cells over the unknowns".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,18 +135,25 @@ pub fn cells_over_the_unknowns() -> Family {
         template: Template {
             holes,
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 2 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 2,
+                },
                 outcomes: vec![Part::Int(2), Part::Int(7), Part::Int(-40), Part::Flag(true)],
             },
             Slot {
                 name: "b",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 3 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 3,
+                },
                 outcomes: vec![
                     Part::Int(3),
                     Part::Int(11),

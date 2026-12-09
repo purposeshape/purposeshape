@@ -7,7 +7,7 @@ use crate::sequences::design::{
 };
 use crate::sequences::under_r::{at, read};
 use crate::trial_truth::template::{
-    Family, Filling, K1Bound, Member, OnTrial, Seat, Slot, Template,
+    Family, Filling, K1Bound, Member, OnTrial, Scope, Seat, Slot, Template,
 };
 
 use super::shared::{Over, every_filling, hole, hole_over, no_swap, passing_down, reads};
@@ -117,18 +117,25 @@ pub fn a_count_on_trial() -> Family {
                 hole("elem", &elements),
             ],
             members: Box::new(members),
+            opener_in: Scope::R,
         },
         slots: vec![
             Slot {
                 name: "n",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 1 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 1,
+                },
                 outcomes: vec![Part::Int(0), Part::Int(1), Part::Int(2), Part::Int(3)],
             },
             Slot {
                 name: "a",
                 of_type: PartType::Int,
-                seat: Seat::OfR { held: 0 },
+                seat: Seat::Member {
+                    of: Scope::R,
+                    held: 0,
+                },
                 outcomes: vec![Part::Int(2), Part::Int(-1)],
             },
             Slot {

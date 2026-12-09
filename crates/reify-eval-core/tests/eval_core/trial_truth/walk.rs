@@ -13,7 +13,7 @@ use std::fmt;
 
 use reify_eval_core::{Core, Erased, Outcome};
 
-use crate::sequences::design::{Inputs, ModelPath, Part};
+use crate::sequences::design::{Bind, Inputs, ModelPath, Part};
 
 use super::judge::{judge, lined_up, not_lined_up, traced};
 use super::mismatch::{Check, Failures, Fault, Mismatch, Shown};
@@ -160,7 +160,7 @@ impl Case<'_> {
     fn script(&self) -> Vec<HostCall> {
         let input = |input| self.family.int_input(input, self.on_trial);
         let asks = Asks {
-            opener: &self.kind.opener(),
+            opener: &self.family.opener(self.kind),
             q: &self.family.reads,
             cold_asks_q: self.kind.cold_asks_q(),
             input: &input,
@@ -289,7 +289,7 @@ impl Walk<'_> {
             interpreted,
             told,
         };
-        let opener = self.kind.opener();
+        let opener = self.family.opener(self.kind);
         let mut every_judged = true;
         for (ask, outcome) in played.told.of(&opener) {
             every_judged &= self.answer(&played, ask, outcome, oracles);
@@ -316,7 +316,7 @@ impl Walk<'_> {
         let surrounding = case
             .opener
             .surrounding(unknowns.clone(), case.candidates, case.deciding);
-        let opener = self.kind.opener();
+        let opener = self.family.opener(self.kind);
         let truth = oracles.truth(Asked {
             design: &played.design,
             interpreted: &played.interpreted,
@@ -356,7 +356,10 @@ impl Walk<'_> {
                 .iter()
                 .map(|candidate| family.supposes_another_type(self.kind, case.on_trial, candidate))
                 .collect();
-            self.reached.log(log, &truth, &another_type);
+            let first_read = case.reads().first().map(|read| family.opener_names(read));
+            let first_read_passed = matches!(first_read, Some(Bind::Passed(_)));
+            self.reached
+                .log(log, &truth, &another_type, first_read_passed);
         }
         let real = played.told.real_design(&ask.on, &self.family.reads);
         if let (KindOfFamily::Probe, Some(real)) = (self.kind, &real) {
