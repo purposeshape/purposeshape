@@ -150,9 +150,9 @@ fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
             (place, outcome, depended(trace, &seeds))
         })
         .collect();
+    let on_trial = |node: &ModelPath| work_depended(trace, &own, &own_seeds, node);
     let mut shapes = BTreeSet::new();
     for read in reads {
-        let on_trial = |node: &ModelPath| work_depended(trace, &own, &own_seeds, node);
         for ancestor in ancestors(&read.place).filter(on_trial) {
             match trial.answer(&ancestor).and_then(|answered| answered.node) {
                 Some(ToyKind::Collection) => shapes.insert(Shape::EditedTrialCountOnTrial),
