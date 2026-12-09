@@ -15,8 +15,9 @@
 #       release pass's -E expression (which the debug pass's must equal byte
 #       for byte) maps to a real binary root (crates/<pkg>/tests/<bin>.rs,
 #       or <bin>/main.rs for a directory binary), and the parsed count is
-#       exactly 9 (task 6368 added the 7th, task 2930 the 8th, and the wider
-#       store-validity walk the 9th, all test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
+#       exactly 10 (task 6368 added the 7th, task 2930 the 8th, the wider
+#       store-validity walk the 9th and the wider snapshot-function walk the
+#       10th, all test-scoped atoms), PLUS every ` & test(/^<stem>::/)`
 #       sub-clause the lib carries survives VERBATIM into that emitted
 #       expression.
 #
@@ -313,7 +314,7 @@ offline_heavy_expr() {
     printf '%s' "$_expr"
 }
 
-# heavy_atoms — the 9 `package(X) & binary(Y)` atoms parsed directly out of
+# heavy_atoms — the 10 `package(X) & binary(Y)` atoms parsed directly out of
 # REIFY_HEAVY_NEXTEST_FILTER (the lib source-of-truth, A1), one per line.
 # PREFIX-ONLY by design: a test-scoped atom's trailing ` & test(...)` clause
 # is not captured here, so this (and everything built on it) is a
@@ -321,13 +322,15 @@ offline_heavy_expr() {
 # is covered by heavy_test_scope_clauses() below plus
 # tests/infra/test_heavy_filter_atoms.sh Assertions C/F.
 #
-# 9 counts FILTER ATOMS, not distinct package+binary pairs. Since task 2930
-# added the 8th atom, TWO atoms (task 6368's and task 2930's) share the same
-# `package(reify-eval) & binary(harness_fea_solver_e2e)` prefix and differ
-# only in the ` & test(...)` clause this parser deliberately does not
-# capture -- so 9 atoms resolve to 8 DISTINCT binaries. That is exactly the
-# semantics of tests/infra/test_heavy_filter_atoms.sh's parser too, so 9 is
-# the correct number for BOTH guards. Do not "fix" either parser to dedupe:
+# 10 counts FILTER ATOMS, not distinct package+binary pairs. TWO PAIRS of
+# atoms share a prefix and differ only in the ` & test(...)` clause this
+# parser deliberately does not capture: task 6368's and task 2930's share
+# `package(reify-eval) & binary(harness_fea_solver_e2e)`, and the two wider
+# walks (store_validity_wider, snapshot_function_wider) share
+# `package(reify-eval-core) & binary(eval_core)` -- so 10 atoms resolve to 8
+# DISTINCT binaries. That is exactly the semantics of
+# tests/infra/test_heavy_filter_atoms.sh's parser too, so 10 is the correct
+# number for BOTH guards. Do not "fix" either parser to dedupe:
 # the two are deliberately independent drift guards, and deduping one would
 # desynchronise them.
 heavy_atoms() {
@@ -471,7 +474,7 @@ _no_orphan_ok() {
 # emitted offline -E expression. Two distinct defects, one check:
 #   - clause DELETED from the lib -> the >=1 non-vacuity guard fires. This is
 #     the hole the header's coverage note names: every prefix-only parser in
-#     this file (count-9 / no-orphan / resolve-to-disk) stays green through
+#     this file (count-10 / no-orphan / resolve-to-disk) stays green through
 #     that deletion, because the atom keeps its package()/binary() prefix and
 #     its binary keeps resolving -- it has merely widened from one test to all
 #     247 in harness_fea_solver_e2e.
@@ -516,12 +519,12 @@ _test_scope_clauses_survive_ok() {
     return 0
 }
 
-_atom_count_is_9() {
+_atom_count_is_10() {
     local atoms n
     atoms="$(parse_atoms_from_plan)" || return 1
     n=0
     [ -n "$atoms" ] && n="$(printf '%s\n' "$atoms" | wc -l | tr -d '[:space:]')"
-    [ "$n" -eq 9 ]
+    [ "$n" -eq 10 ]
 }
 
 # _offline_debug_expr_matches_release — 0 iff the release pass's -E
@@ -608,7 +611,7 @@ assert_guard_rejects() {
     # wire. _test_scope_clauses_survive_ok must REJECT it. This is the break
     # that motivated the check: checks (1)-(3) above, and every prefix-only
     # parser in this file, ACCEPT this same input unchanged -- the atoms still
-    # count 9, still resolve to disk, still show no orphan and no overlap.
+    # count 10, still resolve to disk, still show no orphan and no overlap.
     local stripped_expr
     stripped_expr="$(offline_heavy_expr release | sed 's/ & test(\/\^[a-z0-9_]*::\/)//g')" || return 1
     [ -n "$stripped_expr" ] || return 1
@@ -746,9 +749,10 @@ assert "crates/reify-solver-elastic/tests/solver_gate_smoke.rs exists on disk (r
 # Assertion (e): resolve-to-disk -- every atom parsed from the ACTUAL
 # emitted offline release pass's -E expression maps to a real test file (the
 # debug pass's expression must equal it byte for byte), and the parsed
-# count is exactly 9 (task 6368 added the 7th atom, task 2930 the 8th, both
-# test-scoped on the same binary; the 9th, the wider store-validity walk, is
-# test-scoped on eval_core, a directory binary). Both are
+# count is exactly 10 (task 6368 added the 7th atom, task 2930 the 8th, both
+# test-scoped on the same binary; the 9th and 10th, the wider store-validity
+# and snapshot-function walks, are test-scoped on eval_core, a directory
+# binary). Both are
 # BINARY-MEMBERSHIP checks (prefix-only parsers, see the header note), so a
 # third check covers the part they structurally cannot: that the lib's
 # ` & test(...)` clauses survive verbatim into the emitted expression.
@@ -759,8 +763,8 @@ echo "--- Assertion (e): resolve-to-disk -- ACTUAL emitted offline plan atoms --
 # All three parse the ACTUAL emitted offline -E expression -- nextest-only,
 # same reasoning as assertion (d)'s orphan check above (task 5599).
 if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "offline plan atoms: exactly 9 parsed (no silent membership drift)" \
-        _atom_count_is_9
+    assert "offline plan atoms: exactly 10 parsed (no silent membership drift)" \
+        _atom_count_is_10
 
     assert "offline plan: the debug heavy pass's -E expression is byte-identical to the release pass's" \
         _offline_debug_expr_matches_release
