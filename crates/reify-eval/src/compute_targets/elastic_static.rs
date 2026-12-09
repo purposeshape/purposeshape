@@ -4190,7 +4190,7 @@ fn element_stress_anisotropic(
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "element_stress_anisotropic: degenerate tet |det J| = {:.3e} \
-         (must be > {:.3e} and finite — see PRD task #21 for the future diagnostic path)",
+         (must be > {:.3e} and finite; the mesh-level check is find_degenerate_tet)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
