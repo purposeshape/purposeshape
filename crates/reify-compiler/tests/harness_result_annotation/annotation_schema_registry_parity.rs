@@ -1,25 +1,108 @@
-//! Integration parity test: `annotation_schema_registry_parity`
+//! Integration matrix: `annotation_schema_registry_parity`
 //!
-//! Verifies that `validate_annotations` (which post-refactor routes through
-//! `schema::validate_via_schema`) produces diagnostics byte-identical to
-//! the legacy per-annotation match-arm for every annotation × context ×
-//! arg-shape edge case combination.
+//! Pins `compile()`'s annotation diagnostics for every annotation ×
+//! declaration kind × arg shape the schema registry distinguishes, end to
+//! end: the lowering of annotation args from source, the context each
+//! compiler call site passes for its declaration kind, and
+//! `schema::validate_via_schema`.
 //!
-//! The fixture matrix is inline Rust data. Each row specifies:
-//! - `label`:         human-readable identifier for the case
-//! - `name`:          annotation name string
-//! - `context`:       context string passed to `validate_annotations`
-//! - `args`:          annotation argument list
-//! - `expected`:      expected diagnostics (may be empty)
+//! Each row names:
+//! - `label`:      human-readable identifier for the case
+//! - `annotation`: the annotation as source text, e.g. `@shell(0.5)`
+//! - `kind`:       the declaration kind the annotation is attached to
+//! - `expected`:   expected diagnostics (may be empty)
 //!
-//! The shim `reify_compiler::__validate_annotations_for_parity_test` is
-//! feature-gated under `test-support`; this integration test target opts in via
-//! the self-pull `reify-compiler = { path = ".", features = ["test-support"] }`
-//! in `[dev-dependencies]`.
+//! [`fixture`] is the one place that spells a declaration of each kind. The
+//! diagnostics a row observes are those whose primary label lies inside the
+//! annotation's byte range, which is where schema validation anchors every
+//! diagnostic it emits; diagnostics anchored on the declaration itself fall
+//! outside that range.
 
-#![cfg(feature = "test-support")]
+use std::ops::Range;
 
-/// Shape of an expected diagnostic in the parity test matrix.
+use reify_core::Diagnostic;
+use reify_test_support::{compile_source, errors_only};
+
+/// The declaration kinds an annotation can be attached to.
+#[derive(Debug, Clone, Copy)]
+enum DeclKind {
+    Structure,
+    Occurrence,
+    Function,
+    ConstraintDef,
+    Trait,
+    Purpose,
+    Field,
+    Param,
+    Let,
+}
+
+/// Source text with `annotations` attached, one per line, to a single
+/// declaration of `kind`, plus the byte range of each annotation in it.
+fn fixture(kind: DeclKind, annotations: &[&str]) -> (String, Vec<Range<u32>>) {
+    let (prefix, suffix) = match kind {
+        DeclKind::Structure => ("", "\nstructure S { param x : Real = 0 }"),
+        DeclKind::Occurrence => ("", "\noccurrence Heat { param temp : Real }"),
+        DeclKind::Function => ("", "\nfn f(w: Real) -> Real { w }"),
+        DeclKind::ConstraintDef => ("", "\nconstraint def C { param x : Real }"),
+        DeclKind::Trait => ("", "\ntrait T { param p : Real }"),
+        DeclKind::Purpose => (
+            "structure S { param x : Length = 80mm }\n",
+            "\npurpose P(subject : Structure) { constraint 80mm > 0mm }",
+        ),
+        DeclKind::Field => (
+            "",
+            "\nfield def f : Real -> Real { source = analytical { |p| p } }",
+        ),
+        DeclKind::Param => ("structure S {\n    ", "\n    param y : Real = 0\n}"),
+        DeclKind::Let => ("structure S {\n    ", "\n    let z = 0\n}"),
+    };
+    let mut source = String::from(prefix);
+    let mut ranges = Vec::with_capacity(annotations.len());
+    for (i, annotation) in annotations.iter().enumerate() {
+        if i > 0 {
+            source.push('\n');
+        }
+        let start = source.len() as u32;
+        source.push_str(annotation);
+        ranges.push(start..source.len() as u32);
+    }
+    source.push_str(suffix);
+    (source, ranges)
+}
+
+/// Compiles `annotations` on a declaration of `kind` and returns the
+/// diagnostics anchored inside the annotations' byte range, plus each
+/// annotation's byte range.
+///
+/// The fixture must otherwise compile cleanly, so a declaration spelling that
+/// stops compiling cannot pass a zero-diagnostic row vacuously.
+fn annotation_diagnostics(
+    label: &str,
+    kind: DeclKind,
+    annotations: &[&str],
+) -> (Vec<Diagnostic>, Vec<Range<u32>>) {
+    let (source, ranges) = fixture(kind, annotations);
+    let module = compile_source(&source);
+    assert!(
+        errors_only(&module).is_empty(),
+        "[{label}] fixture must compile without errors:\n{source}\nerrors: {:?}",
+        errors_only(&module),
+    );
+    let all = ranges[0].start..ranges[ranges.len() - 1].end;
+    let anchored = module
+        .diagnostics
+        .into_iter()
+        .filter(|d| {
+            d.labels
+                .first()
+                .is_some_and(|l| l.span.start >= all.start && l.span.end <= all.end)
+        })
+        .collect();
+    (anchored, ranges)
+}
+
+/// Shape of an expected diagnostic in the matrix.
 #[derive(Debug)]
 struct ExpectedDiag {
     /// Substring that must appear in `diagnostic.message`.
@@ -37,185 +120,159 @@ impl ExpectedDiag {
     }
 }
 
-/// One row of the parity fixture matrix.
+/// One row of the fixture matrix.
 struct FixtureRow {
     label: &'static str,
-    name: &'static str,
-    context: &'static str,
-    args: Vec<reify_ir::AnnotationArgValue>,
+    annotation: &'static str,
+    kind: DeclKind,
     expected: Vec<ExpectedDiag>,
 }
 
 impl FixtureRow {
     fn new(
         label: &'static str,
-        name: &'static str,
-        context: &'static str,
-        args: Vec<reify_ir::AnnotationArgValue>,
+        annotation: &'static str,
+        kind: DeclKind,
         expected: Vec<ExpectedDiag>,
     ) -> Self {
         Self {
             label,
-            name,
-            context,
-            args,
+            annotation,
+            kind,
             expected,
         }
     }
 
-    fn ok(
-        label: &'static str,
-        name: &'static str,
-        context: &'static str,
-        args: Vec<reify_ir::AnnotationArgValue>,
-    ) -> Self {
-        Self::new(label, name, context, args, vec![])
+    fn ok(label: &'static str, annotation: &'static str, kind: DeclKind) -> Self {
+        Self::new(label, annotation, kind, vec![])
     }
 }
 
 #[test]
 fn annotation_schema_registry_parity() {
-    use reify_ir::AnnotationArgValue::{Bool, Ident, Int, Real, String as Str};
+    use DeclKind::{
+        ConstraintDef, Field, Function, Let, Occurrence, Param, Purpose, Structure, Trait,
+    };
 
     #[rustfmt::skip]
     let rows: Vec<FixtureRow> = vec![
         // ── @test: valid contexts ────────────────────────────────────────
-        FixtureRow::ok("test/structure", "test", "structure", vec![]),
-        FixtureRow::ok("test/occurrence", "test", "occurrence", vec![]),
-        FixtureRow::ok("test/function", "test", "function", vec![]),
-        FixtureRow::ok("test/constraint_def", "test", "constraint_def", vec![]),
+        FixtureRow::ok("test/structure", "@test", Structure),
+        FixtureRow::ok("test/occurrence", "@test", Occurrence),
+        FixtureRow::ok("test/function", "@test", Function),
+        FixtureRow::ok("test/constraint_def", "@test", ConstraintDef),
 
         // @test: invalid contexts
-        FixtureRow::new("test/param-invalid", "test", "param", vec![],
+        FixtureRow::new("test/param-invalid", "@test", Param,
             vec![ExpectedDiag::new("@test is not valid on param declarations", "@test")]),
-        FixtureRow::new("test/let-invalid", "test", "let", vec![],
+        FixtureRow::new("test/let-invalid", "@test", Let,
             vec![ExpectedDiag::new("@test is not valid on let declarations", "@test")]),
-        FixtureRow::new("test/trait-invalid", "test", "trait", vec![],
+        FixtureRow::new("test/trait-invalid", "@test", Trait,
             vec![ExpectedDiag::new("@test is not valid on trait declarations", "@test")]),
-        FixtureRow::new("test/purpose-invalid", "test", "purpose", vec![],
+        FixtureRow::new("test/purpose-invalid", "@test", Purpose,
             vec![ExpectedDiag::new("@test is not valid on purpose declarations", "@test")]),
-        FixtureRow::new("test/field-invalid", "test", "field", vec![],
+        FixtureRow::new("test/field-invalid", "@test", Field,
             vec![ExpectedDiag::new("@test is not valid on field declarations", "@test")]),
 
         // ── @deprecated: valid in every known context ────────────────────
-        FixtureRow::ok("deprecated/structure", "deprecated", "structure", vec![]),
-        FixtureRow::ok("deprecated/occurrence", "deprecated", "occurrence", vec![]),
-        FixtureRow::ok("deprecated/function", "deprecated", "function", vec![]),
-        FixtureRow::ok("deprecated/constraint_def", "deprecated", "constraint_def", vec![]),
-        FixtureRow::ok("deprecated/trait", "deprecated", "trait", vec![]),
-        FixtureRow::ok("deprecated/purpose", "deprecated", "purpose", vec![]),
-        FixtureRow::ok("deprecated/param", "deprecated", "param", vec![]),
-        FixtureRow::ok("deprecated/let", "deprecated", "let", vec![]),
-        FixtureRow::ok("deprecated/field", "deprecated", "field", vec![]),
+        FixtureRow::ok("deprecated/structure", "@deprecated", Structure),
+        FixtureRow::ok("deprecated/occurrence", "@deprecated", Occurrence),
+        FixtureRow::ok("deprecated/function", "@deprecated", Function),
+        FixtureRow::ok("deprecated/constraint_def", "@deprecated", ConstraintDef),
+        FixtureRow::ok("deprecated/trait", "@deprecated", Trait),
+        FixtureRow::ok("deprecated/purpose", "@deprecated", Purpose),
+        FixtureRow::ok("deprecated/param", "@deprecated", Param),
+        FixtureRow::ok("deprecated/let", "@deprecated", Let),
+        FixtureRow::ok("deprecated/field", "@deprecated", Field),
 
         // ── @optimized: valid contexts, no args → 0 diags ───────────────
-        FixtureRow::ok("optimized/structure-no-args", "optimized", "structure", vec![]),
-        FixtureRow::ok("optimized/occurrence-no-args", "optimized", "occurrence", vec![]),
+        FixtureRow::ok("optimized/structure-no-args", "@optimized", Structure),
+        FixtureRow::ok("optimized/occurrence-no-args", "@optimized", Occurrence),
 
         // @optimized: valid contexts with string arg → 0 diags
-        FixtureRow::ok("optimized/structure-string-arg", "optimized", "structure",
-            vec![Str("k::f".to_string())]),
-        FixtureRow::ok("optimized/occurrence-string-arg", "optimized", "occurrence",
-            vec![Str("k::f".to_string())]),
-        FixtureRow::ok("optimized/constraint_def-string-arg", "optimized", "constraint_def",
-            vec![Str("k::f".to_string())]),
-        FixtureRow::ok("optimized/function-string-arg", "optimized", "function",
-            vec![Str("k::f".to_string())]),
+        FixtureRow::ok("optimized/structure-string-arg", r#"@optimized("k::f")"#, Structure),
+        FixtureRow::ok("optimized/occurrence-string-arg", r#"@optimized("k::f")"#, Occurrence),
+        FixtureRow::ok("optimized/constraint_def-string-arg", r#"@optimized("k::f")"#, ConstraintDef),
+        FixtureRow::ok("optimized/function-string-arg", r#"@optimized("k::f")"#, Function),
 
         // @optimized: constraint_def/function with no args → missing-target warning
-        FixtureRow::new("optimized/constraint_def-no-args", "optimized", "constraint_def", vec![],
+        FixtureRow::new("optimized/constraint_def-no-args", "@optimized", ConstraintDef,
             vec![ExpectedDiag::new("requires a string literal target", "@optimized missing target")]),
-        FixtureRow::new("optimized/function-no-args", "optimized", "function", vec![],
+        FixtureRow::new("optimized/function-no-args", "@optimized", Function,
             vec![ExpectedDiag::new("requires a string literal target", "@optimized missing target")]),
 
         // @optimized: invalid contexts
-        FixtureRow::new("optimized/param-invalid", "optimized", "param", vec![],
+        FixtureRow::new("optimized/param-invalid", "@optimized", Param,
             vec![ExpectedDiag::new("@optimized is not valid on param declarations", "@optimized")]),
-        FixtureRow::new("optimized/trait-invalid", "optimized", "trait", vec![],
+        FixtureRow::new("optimized/trait-invalid", "@optimized", Trait,
             vec![ExpectedDiag::new("@optimized is not valid on trait declarations", "@optimized")]),
 
         // ── @solver_hint: valid contexts ─────────────────────────────────
-        FixtureRow::ok("solver_hint/structure", "solver_hint", "structure", vec![]),
-        FixtureRow::ok("solver_hint/occurrence", "solver_hint", "occurrence", vec![]),
-        FixtureRow::ok("solver_hint/param", "solver_hint", "param", vec![]),
-        FixtureRow::ok("solver_hint/let", "solver_hint", "let", vec![]),
+        // The member rows carry a kind: a bare `@solver_hint` on a param/let
+        // draws a "missing kind" warning from solver-hint extraction, a pass
+        // separate from schema validation.
+        FixtureRow::ok("solver_hint/structure", "@solver_hint", Structure),
+        FixtureRow::ok("solver_hint/occurrence", "@solver_hint", Occurrence),
+        FixtureRow::ok("solver_hint/param", r#"@solver_hint("preferred_strategy", s)"#, Param),
+        FixtureRow::ok("solver_hint/let", r#"@solver_hint("preferred_strategy", s)"#, Let),
 
         // @solver_hint: invalid context
-        FixtureRow::new("solver_hint/function-invalid", "solver_hint", "function", vec![],
+        FixtureRow::new("solver_hint/function-invalid", "@solver_hint", Function,
             vec![ExpectedDiag::new("@solver_hint is not valid on function declarations", "@solver_hint")]),
-        FixtureRow::new("solver_hint/trait-invalid", "solver_hint", "trait", vec![],
+        FixtureRow::new("solver_hint/trait-invalid", "@solver_hint", Trait,
             vec![ExpectedDiag::new("@solver_hint is not valid on trait declarations", "@solver_hint")]),
 
         // ── @shell: valid contexts, various arg shapes ────────────────────
-        FixtureRow::ok("shell/structure-bare", "shell", "structure", vec![]),
-        FixtureRow::ok("shell/occurrence-bare", "shell", "occurrence", vec![]),
-        FixtureRow::ok("shell/structure-real", "shell", "structure", vec![Real(0.5)]),
-        FixtureRow::ok("shell/structure-int", "shell", "structure", vec![Int(2)]),
-        FixtureRow::ok("shell/occurrence-real", "shell", "occurrence", vec![Real(1.0)]),
+        FixtureRow::ok("shell/structure-bare", "@shell", Structure),
+        FixtureRow::ok("shell/occurrence-bare", "@shell", Occurrence),
+        FixtureRow::ok("shell/structure-real", "@shell(0.5)", Structure),
+        FixtureRow::ok("shell/structure-int", "@shell(2)", Structure),
+        FixtureRow::ok("shell/occurrence-real", "@shell(1.0)", Occurrence),
 
         // @shell: non-numeric arg
-        FixtureRow::new("shell/structure-string-arg", "shell", "structure",
-            vec![Str("thick".to_string())],
+        FixtureRow::new("shell/structure-string-arg", r#"@shell("thick")"#, Structure,
             vec![ExpectedDiag::new("must be a numeric literal", "non-numeric thickness")]),
 
         // @shell: extra args
-        FixtureRow::new("shell/structure-extra-args", "shell", "structure",
-            vec![Real(0.5), Real(0.6)],
+        FixtureRow::new("shell/structure-extra-args", "@shell(0.5, 0.6)", Structure,
             vec![ExpectedDiag::new("at most one argument", "too many arguments")]),
 
         // @shell: invalid context with arg (short-circuit: only context-mismatch)
-        FixtureRow::new("shell/function-with-arg", "shell", "function",
-            vec![Str("x".to_string())],
+        FixtureRow::new("shell/function-with-arg", r#"@shell("x")"#, Function,
             vec![ExpectedDiag::new("@shell is not valid on function declarations", "@shell")]),
 
         // ── @solid: valid contexts ────────────────────────────────────────
-        FixtureRow::ok("solid/structure-bare", "solid", "structure", vec![]),
-        FixtureRow::ok("solid/occurrence-bare", "solid", "occurrence", vec![]),
+        FixtureRow::ok("solid/structure-bare", "@solid", Structure),
+        FixtureRow::ok("solid/occurrence-bare", "@solid", Occurrence),
 
         // @solid: any arg on valid context → takes-no-arguments
-        FixtureRow::new("solid/structure-real", "solid", "structure", vec![Real(0.5)],
+        FixtureRow::new("solid/structure-real", "@solid(0.5)", Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
-        FixtureRow::new("solid/structure-int", "solid", "structure", vec![Int(2)],
+        FixtureRow::new("solid/structure-int", "@solid(2)", Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
-        FixtureRow::new("solid/structure-string", "solid", "structure",
-            vec![Str("foo".to_string())],
+        FixtureRow::new("solid/structure-string", r#"@solid("foo")"#, Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
-        FixtureRow::new("solid/structure-bool", "solid", "structure", vec![Bool(true)],
+        FixtureRow::new("solid/structure-bool", "@solid(true)", Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
-        FixtureRow::new("solid/structure-ident", "solid", "structure",
-            vec![Ident("x".to_string())],
+        FixtureRow::new("solid/structure-ident", "@solid(x)", Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
-        FixtureRow::new("solid/structure-two-reals", "solid", "structure",
-            vec![Real(0.5), Real(0.6)],
+        FixtureRow::new("solid/structure-two-reals", "@solid(0.5, 0.6)", Structure,
             vec![ExpectedDiag::new("takes no arguments", "@solid takes no arguments")]),
 
         // @solid: invalid context with arg → context-mismatch only (short-circuit)
-        FixtureRow::new("solid/function-with-arg", "solid", "function", vec![Real(0.5)],
+        FixtureRow::new("solid/function-with-arg", "@solid(0.5)", Function,
             vec![ExpectedDiag::new("@solid is not valid on function declarations", "@solid")]),
 
         // ── Unknown annotation ────────────────────────────────────────────
-        FixtureRow::new("unknown/future_annotation", "future_annotation", "structure", vec![],
+        FixtureRow::new("unknown/future_annotation", "@future_annotation", Structure,
             vec![ExpectedDiag::new("unknown annotation @future_annotation", "unknown annotation")]),
-        FixtureRow::new("unknown/xyz", "xyz_not_real", "occurrence", vec![],
+        FixtureRow::new("unknown/xyz", "@xyz_not_real", Occurrence,
             vec![ExpectedDiag::new("unknown annotation @xyz_not_real", "unknown annotation")]),
     ];
 
     // ── Single-annotation rows ────────────────────────────────────────────────
     for row in &rows {
-        let ann = reify_ir::Annotation {
-            name: row.name.to_string(),
-            args: row
-                .args
-                .iter()
-                .cloned()
-                .map(reify_ir::AnnotationArg::positional)
-                .collect(),
-            span: reify_core::SourceSpan::empty(0),
-        };
-        let diags = reify_compiler::__validate_annotations_for_parity_test(
-            std::slice::from_ref(&ann),
-            row.context,
-        );
+        let (diags, _) = annotation_diagnostics(row.label, row.kind, &[row.annotation]);
         assert_eq!(
             diags.len(),
             row.expected.len(),
@@ -235,12 +292,6 @@ fn annotation_schema_registry_parity() {
                 exp.message_substr
             );
             assert!(
-                !diag.labels.is_empty(),
-                "[{}] diag[{}] has no labels",
-                row.label,
-                i
-            );
-            assert!(
                 diag.labels[0].message.contains(exp.label_substr),
                 "[{}] diag[{}] label {:?} does not contain {:?}",
                 row.label,
@@ -251,22 +302,15 @@ fn annotation_schema_registry_parity() {
         }
     }
 
-    // ── Duplicate-@optimized slice cases ─────────────────────────────────────
+    // ── Duplicate-@optimized cases ───────────────────────────────────────────
 
     // Two valid @optimized on constraint_def → 1 duplicate warning
     {
-        let a1 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("a".to_string()))],
-            span: reify_core::SourceSpan::empty(0),
-        };
-        let a2 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("b".to_string()))],
-            span: reify_core::SourceSpan::empty(10),
-        };
-        let anns = vec![a1, a2.clone()];
-        let diags = reify_compiler::__validate_annotations_for_parity_test(&anns, "constraint_def");
+        let (diags, ranges) = annotation_diagnostics(
+            "duplicate-@optimized/constraint_def",
+            ConstraintDef,
+            &[r#"@optimized("a")"#, r#"@optimized("b")"#],
+        );
         assert_eq!(
             diags.len(),
             1,
@@ -279,26 +323,21 @@ fn annotation_schema_registry_parity() {
             diags[0].message
         );
         assert_eq!(diags[0].labels[0].message, "duplicate @optimized");
+        let span = diags[0].labels[0].span;
         assert_eq!(
-            diags[0].labels[0].span, a2.span,
+            span.start..span.end,
+            ranges[1],
             "duplicate warning must be on second annotation's span"
         );
     }
 
     // Two valid @optimized on function → 1 duplicate warning
     {
-        let a1 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("a".to_string()))],
-            span: reify_core::SourceSpan::empty(0),
-        };
-        let a2 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("b".to_string()))],
-            span: reify_core::SourceSpan::empty(10),
-        };
-        let anns = vec![a1, a2.clone()];
-        let diags = reify_compiler::__validate_annotations_for_parity_test(&anns, "function");
+        let (diags, ranges) = annotation_diagnostics(
+            "duplicate-@optimized/function",
+            Function,
+            &[r#"@optimized("a")"#, r#"@optimized("b")"#],
+        );
         assert_eq!(
             diags.len(),
             1,
@@ -306,23 +345,17 @@ fn annotation_schema_registry_parity() {
             diags
         );
         assert!(diags[0].message.contains("multiple @optimized annotations"));
-        assert_eq!(diags[0].labels[0].span, a2.span);
+        let span = diags[0].labels[0].span;
+        assert_eq!(span.start..span.end, ranges[1]);
     }
 
     // Two valid @optimized on structure → 0 duplicate warnings
     {
-        let a1 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("a".to_string()))],
-            span: reify_core::SourceSpan::empty(0),
-        };
-        let a2 = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("b".to_string()))],
-            span: reify_core::SourceSpan::empty(10),
-        };
-        let anns = vec![a1, a2];
-        let diags = reify_compiler::__validate_annotations_for_parity_test(&anns, "structure");
+        let (diags, _) = annotation_diagnostics(
+            "duplicate-@optimized/structure",
+            Structure,
+            &[r#"@optimized("a")"#, r#"@optimized("b")"#],
+        );
         assert!(
             diags.is_empty(),
             "duplicate-@optimized/structure: expected 0 diags, got: {:?}",
@@ -332,18 +365,11 @@ fn annotation_schema_registry_parity() {
 
     // Malformed then valid @optimized on constraint_def → 1 missing-target, 0 dup
     {
-        let a_malformed = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![],
-            span: reify_core::SourceSpan::empty(0),
-        };
-        let a_valid = reify_ir::Annotation {
-            name: "optimized".to_string(),
-            args: vec![reify_ir::AnnotationArg::positional(Str("b".to_string()))],
-            span: reify_core::SourceSpan::empty(10),
-        };
-        let anns = vec![a_malformed, a_valid];
-        let diags = reify_compiler::__validate_annotations_for_parity_test(&anns, "constraint_def");
+        let (diags, _) = annotation_diagnostics(
+            "malformed-then-valid/constraint_def",
+            ConstraintDef,
+            &["@optimized", r#"@optimized("b")"#],
+        );
         assert_eq!(
             diags.len(),
             1,
