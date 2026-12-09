@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""
+test_check_merge_verify_cpu_program.py — stdlib unittest for
+scripts/check-merge-verify-cpu-program.py, the read-only before_done predicate
+of reify task 5254 (introduced by #9751).
+
+WHAT RUNS THIS: not the gate directly. run_all.sh discovers `test_*.sh` only
+(via classification_discovered_set in run-all-classification-lib.sh), so the
+discovered member is the thin wrapper
+tests/infra/test_check_merge_verify_cpu_program.sh, which invokes this file.
+
+The tool is driven only through its CLI, the interface the DeterministicRunner
+uses: each test asserts the exit code and parses the LAST non-empty stdout line
+as the JSON verdict. Every test builds a throwaway project root under a tempfile
+dir holding the two stores the tool reads (data/orchestrator/runs.db and the
+offline-lane pass records); no fixture file is committed.
+"""
+
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TOOL_PATH = REPO_ROOT / "scripts" / "check-merge-verify-cpu-program.py"
+
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+NOTE_CAP_CHARS = 400
+
+OFFLINE_LEGS = ("legacy_numeric", "legacy_infra")
+
+THRESHOLD_ARGS = {
+    "--window-days": "14",
+    "--max-passing-median-min": "49",
+    "--max-gates-per-landed": "2.26",
+}
+
+# The columns the tool reads: a subset of dark-factory's real `events` schema.
+EVENTS_DDL = """
+CREATE TABLE events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp  TEXT,
+    event_type TEXT,
+    data       TEXT
+)
+"""
+
+
+class ProjectFixture:
+    """A project root holding the orchestrator stores the predicate reads."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.orchestrator_dir = root / "data" / "orchestrator"
+        self.runs_db = self.orchestrator_dir / "runs.db"
+        self.offline_lane_dir = self.orchestrator_dir / "offline-lane"
+        self._pass_count = 0
+        self.orchestrator_dir.mkdir(parents=True)
+        self._db = sqlite3.connect(self.runs_db, isolation_level=None)
+        self._db.execute("PRAGMA synchronous = OFF")
+        self._db.execute(EVENTS_DDL)
+
+    def close(self):
+        self._db.close()
+
+    def event(self, event_type, data, age_days=1.0):
+        timestamp = (NOW - timedelta(days=age_days)).isoformat()
+        self._db.execute(
+            "INSERT INTO events (timestamp, event_type, data) VALUES (?, ?, ?)",
+            (timestamp, event_type, json.dumps(data)),
+        )
+
+    def gate(self, minutes, passed=True, age_days=1.0):
+        self.event(
+            "merge_verify",
+            {"passed": passed, "duration_ms": int(minutes * 60_000), "runner": "laptop"},
+            age_days,
+        )
+
+    def landing(self, state="done", age_days=1.0):
+        self.event("merge_finalized", {"state": state}, age_days)
+
+    def pass_dir(self, leg, age_days=1.0):
+        """A fresh, empty pass directory named the way the producer names them."""
+        self._pass_count += 1
+        started = NOW - timedelta(days=age_days)
+        path = self.offline_lane_dir / leg / f"{started:%Y%m%dT%H%M%S}-{self._pass_count:06x}"
+        path.mkdir(parents=True)
+        return path
+
+    def offline_pass(self, leg, age_days=1.0, ended_by="exit", returncode=0):
+        ended_at = (NOW - timedelta(days=age_days)).isoformat()
+        detect = {"ended_by": ended_by, "ended_at": ended_at, "returncode": returncode}
+        return self.offline_record(leg, {"detect": detect}, age_days)
+
+    def offline_record(self, leg, record, age_days=1.0):
+        path = self.pass_dir(leg, age_days)
+        (path / "record.json").write_text(
+            record if isinstance(record, str) else json.dumps(record)
+        )
+        return path
+
+    def healthy(self, passing_minutes=40.0, passing=10, failed=2, landings=10,
+                legs=OFFLINE_LEGS):
+        for _ in range(passing):
+            self.gate(passing_minutes)
+        for _ in range(failed):
+            self.gate(30.0, passed=False)
+        for _ in range(landings):
+            self.landing()
+        for leg in legs:
+            self.offline_pass(leg)
+        return self
+
+    def args(self, omit=()):
+        argv = ["--project-root", str(self.root), "--now", NOW.isoformat()]
+        for flag, value in THRESHOLD_ARGS.items():
+            if flag not in omit:
+                argv += [flag, value]
+        return argv
+
+
+@dataclass(frozen=True)
+class CliResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+    @property
+    def last_line(self):
+        lines = [line for line in self.stdout.splitlines() if line.strip()]
+        return lines[-1] if lines else ""
+
+    @property
+    def verdict(self):
+        return json.loads(self.last_line)
+
+
+class PredicateCase(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = ProjectFixture(Path(tmp.name))
+        self.addCleanup(self.project.close)
+
+    def run_cli(self, argv=None):
+        proc = subprocess.run(
+            [sys.executable, str(TOOL_PATH), *(argv or self.project.args())],
+            capture_output=True, text=True,
+        )
+        return CliResult(proc.returncode, proc.stdout, proc.stderr)
+
+    def assertExit(self, result, code):
+        self.assertEqual(
+            result.returncode, code,
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+
+
+class TestSavings(PredicateCase):
+
+    def test_healthy_layout_passes_within_the_note_cap(self):
+        self.project.healthy()
+        result = self.run_cli()
+        self.assertExit(result, 0)
+        self.assertEqual(result.verdict["verdict"], "pass")
+        self.assertEqual(result.verdict["failed"], [])
+        self.assertLessEqual(len(result.last_line), NOTE_CAP_CHARS)
+
+    def test_slow_passing_gates_fail_the_median(self):
+        self.project.healthy(passing_minutes=60.0)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["verdict"], "regression")
+        self.assertIn("passing_gate_median", result.verdict["failed"])
+
+    def test_too_many_gates_per_landing_fail_the_ratio(self):
+        self.project.healthy(failed=20)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("gates_per_landed", result.verdict["failed"])
+        self.assertNotIn("passing_gate_median", result.verdict["failed"])
+
+    def test_events_before_the_window_do_not_count(self):
+        self.project.healthy()
+        for _ in range(5):
+            self.project.gate(120.0, age_days=15)
+        for _ in range(30):
+            self.project.gate(30.0, passed=False, age_days=20)
+        self.assertExit(self.run_cli(), 0)
+
+    def test_zero_landings_is_an_insufficient_sample_not_a_pass(self):
+        self.project.healthy(landings=0)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("gates_per_landed", result.verdict["failed"])
+        self.assertIsNone(result.verdict["gates_per_landed"])
+        self.assertIn("insufficient_sample", result.stderr)
+
+    def test_finalizations_that_did_not_land_are_not_landings(self):
+        self.project.healthy(landings=0)
+        for _ in range(10):
+            self.project.landing(state="blocked")
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("gates_per_landed", result.verdict["failed"])
+
+    def test_zero_passing_gates_is_an_insufficient_sample(self):
+        self.project.healthy(passing=0)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertIn("passing_gate_median", result.verdict["failed"])
+        self.assertIsNone(result.verdict["passing_median_min"])
+
+    def test_missing_runs_db_is_unreadable(self):
+        self.project.healthy()
+        self.project.runs_db.unlink()
+        result = self.run_cli()
+        self.assertExit(result, 2)
+        self.assertEqual(result.verdict["verdict"], "unreadable")
+
+    def test_malformed_gate_event_is_unreadable_never_dropped(self):
+        self.project.healthy()
+        self.project.event("merge_verify", {"passed": True, "runner": "laptop"})
+        result = self.run_cli()
+        self.assertExit(result, 2)
+        self.assertEqual(result.verdict["verdict"], "unreadable")
+
+    def test_thresholds_have_no_defaults(self):
+        self.project.healthy()
+        result = self.run_cli(self.project.args(omit=("--max-gates-per-landed",)))
+        self.assertExit(result, 2)
+        self.assertIn("--max-gates-per-landed", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
