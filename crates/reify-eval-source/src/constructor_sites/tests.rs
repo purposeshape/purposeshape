@@ -155,12 +155,13 @@ fn a_reached_function_names_its_definitions_as_its_own_module_binds_them() {
 }
 
 #[test]
-fn a_site_is_chained_by_its_call_number_and_a_call_in_a_lambda_body_has_no_chain() {
+fn a_site_is_chained_by_its_number_and_a_call_in_a_lambda_or_a_quantifiers_predicate_has_none() {
     let source = "structure def Plate { param t : Length }\n\
          fn f(x : Length) -> Length { x * 2 }\n\
          structure def Top {\n    \
              let e = f(1mm) + Plate(t: 1mm).t\n    \
-             let g = generate(2, |k : Int| Plate(t: k * 1mm))\n\
+             let g = generate(2, |k : Int| Plate(t: k * 1mm))\n    \
+             let q = forall i in [1, 2]: Plate(t: i * 1mm).t > 0mm\n\
          }\n";
     let output = accepted(Path::new("sites.ri"), source);
     let top = definition(&output, &entry("Top"));
@@ -176,5 +177,10 @@ fn a_site_is_chained_by_its_call_number_and_a_call_in_a_lambda_body_has_no_chain
         chains("g"),
         [None],
         "a lambda body is numbered when applied"
+    );
+    assert_eq!(
+        chains("q"),
+        [None],
+        "a call in a quantifier's predicate is made at the element's index"
     );
 }

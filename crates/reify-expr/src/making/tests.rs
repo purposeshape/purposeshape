@@ -12,8 +12,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    OpenRequest, PendingReader, UncalledFunction, call_site_number, eval_expr,
-    eval_expr_or_pending,
+    OpenRequest, PendingReader, UncalledFunction, call_chain, eval_expr, eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -557,7 +556,7 @@ fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
     }
 }
 
-// ── (10) a call's site number, seen from outside the walk ───────────────────
+// ── (10) a call's static chain, seen from outside the walk ──────────────────
 
 /// Each constructor node of `tree` by its place, the child indices from the
 /// root in `for_each_child` order, and whether it is inside a lambda body.
@@ -585,54 +584,99 @@ fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, &CompiledExpr,
     found
 }
 
+/// The static chain of each constructor of `member`'s tree, by place, and
+/// every chain one real walk of that tree asks `reader` to make at.
+fn static_and_walked_chains(
+    compiled: &Compiled,
+    member: &str,
+    reader: &StubReader,
+) -> (
+    Vec<(Vec<usize>, bool, Option<Vec<u64>>)>,
+    BTreeSet<Vec<u64>>,
+) {
+    let tree = compiled.cell(member);
+    pending_eval(compiled, member, reader);
+    let statics = constructors_by_place(tree)
+        .into_iter()
+        .map(|(place, _, in_lambda)| {
+            let chain = call_chain(tree, &place);
+            (place, in_lambda, chain)
+        })
+        .collect();
+    (statics, reader.chains().into_iter().collect())
+}
+
 #[test]
-fn a_calls_site_number_is_the_last_number_of_the_chain_the_walk_makes_it_at() {
+fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
     let compiled = compiled();
-    let tree = compiled.cell("numbered");
-    let constructors = constructors_by_place(tree);
-    let mut numbered = Vec::new();
-    for (place, node, in_lambda) in &constructors {
-        let number = call_site_number(tree, place);
-        let chain = Chain::new();
-        chain.enter_tree(tree);
-        let walked = chain.of_call(node);
+    let reader = StubReader::new().with("x", mm(1.0));
+    let (statics, walked) = static_and_walked_chains(&compiled, "numbered", &reader);
+    for (place, in_lambda, chain) in &statics {
         if *in_lambda {
             assert_eq!(
-                number, None,
+                *chain, None,
                 "the constructor at {place:?} is in a lambda body"
             );
-            assert_eq!(walked, MadeAt::Unnumbered, "{place:?}");
-            continue;
         }
-        let MadeAt::Chain(walked) = walked else {
-            panic!("the constructor at {place:?} is made at {walked:?}");
-        };
-        assert_eq!(number, walked.last().copied(), "{place:?}");
-        numbered.extend(number);
+        if let Some(chain) = chain {
+            assert!(
+                walked.contains(chain),
+                "the constructor at {place:?} is statically at {chain:?}, \
+                 which the walk never asked: {walked:?}"
+            );
+        }
     }
     assert_eq!(
-        constructors
+        statics
             .iter()
-            .filter(|(_, _, in_lambda)| *in_lambda)
+            .filter(|(_, in_lambda, _)| *in_lambda)
             .count(),
         1,
         "one constructor is in `generate`'s lambda"
     );
+    let static_chains: BTreeSet<Vec<u64>> = statics
+        .iter()
+        .filter_map(|(_, _, chain)| chain.clone())
+        .collect();
+    let walked_at_no_site: BTreeSet<Vec<u64>> = walked
+        .iter()
+        .filter(|chain| chain.len() == 1)
+        .cloned()
+        .collect();
+    assert_eq!(static_chains, walked_at_no_site);
     assert_eq!(
-        numbered,
-        vec![1, 2],
+        static_chains,
+        BTreeSet::from([vec![1], vec![2]]),
         "`mk` is site 0, `Wrap` 1, its `Plate` 2"
+    );
+    assert!(
+        walked.contains(&vec![0, 0]),
+        "`mk`'s body makes at its call's site, then its own: {walked:?}"
     );
 }
 
 #[test]
-fn a_place_holding_no_site_has_no_site_number() {
+fn a_call_in_a_quantifiers_predicate_has_no_static_chain() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    let (statics, walked) = static_and_walked_chains(&compiled, "over_list", &reader);
+    assert_eq!(statics.len(), 1, "one `Plate`, in the predicate");
+    assert_eq!(
+        statics[0].2, None,
+        "a call in a quantifier's predicate is made at the element's index"
+    );
+    assert_eq!(
+        walked,
+        BTreeSet::from([vec![0, 0, 1], vec![0, 1, 1]]),
+        "the quantifier is site 0 and the `Plate` site 1, so a static [1] \
+         would name an instance never made"
+    );
+}
+
+#[test]
+fn a_place_holding_no_site_has_no_static_chain() {
     let compiled = compiled();
     let tree = compiled.cell("numbered");
-    assert_eq!(call_site_number(tree, &[]), None, "the root is a sum");
-    assert_eq!(
-        call_site_number(tree, &[9, 9, 9]),
-        None,
-        "no node stands there"
-    );
+    assert_eq!(call_chain(tree, &[]), None, "the root is a sum");
+    assert_eq!(call_chain(tree, &[9, 9, 9]), None, "no node stands there");
 }
