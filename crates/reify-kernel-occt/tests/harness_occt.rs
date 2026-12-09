@@ -25,7 +25,9 @@
 //! the sibling `harness_occt_measurement.rs`, AND TOOK `mod common;` WITH THEM — so this root
 //! no longer declares `mod common;` at all and `tests/common/mod.rs` is charged to that unit
 //! alone (measured here: `external_files = 0`). The seam is mechanical, not
-//! thematic: a test belongs HERE only if it consumes NONE of `tests/common/`, and
+//! thematic: a test belongs HERE only if it consumes NONE of `tests/common/` and its subject
+//! is not an OCCT boolean operation (those live in `harness_occt_boolean/main.rs`, split out
+//! by #11293, whose header holds that rule), and
 //! `grep -rn 'common::' crates/reify-kernel-occt/tests/harness_occt/` must stay empty. The
 //! compiler enforces that direction — with no `mod common;` in this root, a new
 //! `crate::common` use here fails to build. See `harness_occt_measurement.rs`'s header for the
