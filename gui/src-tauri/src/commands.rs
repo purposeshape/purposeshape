@@ -966,10 +966,6 @@ impl UnresolvedGuiState {
 /// [`UnresolvedGuiState::resolve`] to obtain a `GuiState` fit to hand to a
 /// caller. See that method's docs for why the step is separate rather than
 /// inlined here.
-///
-/// Gated to its consumer, the `#[cfg(feature = "gui")]` `debug_server`: in the
-/// default-feature build it would be dead code under clippy's `-D warnings`.
-#[cfg(feature = "gui")]
 pub(crate) fn load_file_into_engine(
     session: &mut EngineSession,
     canonical: &Path,

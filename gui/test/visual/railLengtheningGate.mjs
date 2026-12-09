@@ -612,7 +612,7 @@ export function findEditableParams(source, cellNames) {
 // `write_on_engine_and_refresh_baseline` — says the debug path DISCARDS the
 // delta and pushes the full `GuiState` instead. So no debug tool can hand a
 // delta to a predicate here, and B4 is asserted where `compute_delta` and
-// `last_state` both are, against the real write seam: `debug_server::tests::
+// `last_state` both are, against the real write seam: `tests::debug_protocol_tests::
 // write_tools::write_helper_refreshes_the_delta_baseline`.
 //
 // Each predicate below returns a plain failure LIST rather than a verdict, so

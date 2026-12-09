@@ -696,7 +696,7 @@ fn set_mode(
     reify_gui::launch_mode::set_mode_impl(
         mode,
         &debug_server,
-        reify_gui::debug_server::resolve_debug_port(),
+        reify_gui::debug_protocol::resolve_debug_port(),
     )
 }
 
@@ -1160,11 +1160,11 @@ fn main() {
                 })
             };
             if debug_enabled {
-                let port = reify_gui::debug_server::resolve_debug_port();
+                let port = reify_gui::debug_protocol::resolve_debug_port();
                 match debug_server.ensure_live(port) {
                     Ok(port) => eprintln!(
                         "REIFY_DEBUG=1: debug server starting on {}",
-                        reify_gui::debug_server::debug_endpoint_url(port)
+                        reify_gui::debug_protocol::debug_endpoint_url(port)
                     ),
                     Err(e) => eprintln!(
                         "REIFY_DEBUG=1 but the debug server is NOT live on port {port} ({e}); \
