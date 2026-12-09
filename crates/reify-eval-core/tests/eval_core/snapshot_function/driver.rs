@@ -233,7 +233,8 @@ pub struct Driver<'f> {
 impl<'f> Driver<'f> {
     /// A host of `family`'s initial snapshot, made whole, on a core of
     /// `kinds`, the probe, the debug mode and the toy kernel, on an empty
-    /// store, as `sequences::session::core_with_probe` builds it.
+    /// store, as `sequences::session::core_with_probe` builds it but for
+    /// its re-runs of determinism claims.
     pub fn new(family: &'f Family, kinds: Builder) -> Self {
         let watch = toy::Watch::default();
         let builder = kinds

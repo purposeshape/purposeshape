@@ -8,7 +8,7 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
@@ -1036,8 +1036,9 @@ pub struct BoxHandle(pub u32);
 
 impl Release<ToyKernel> for BoxHandle {
     fn release(self, kernel: &mut ToyKernel) {
-        kernel.boxes.remove(&self.0);
-        kernel.marked.remove(&self.0);
+        let mut boxes = kernel.world.boxes();
+        boxes.volumes.remove(&self.0);
+        boxes.marked.remove(&self.0);
         kernel.watch.live_boxes.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -1306,12 +1307,30 @@ impl GateKeeper {
 }
 
 pub struct ToyKernel {
-    /// The volume of each live box, by handle.
-    boxes: BTreeMap<u32, i64>,
-    marked: BTreeSet<u32>,
-    made: u32,
+    world: World,
     watch: Watch,
     gate: Option<Gate>,
+}
+
+/// Where the toy kernel keeps its boxes: every kernel made in one world
+/// reaches every box made in it, and hands out handles unique in it, so a
+/// core handed a shape another core made can measure it. A kernel locks
+/// its world only inside a section.
+#[derive(Clone, Default)]
+pub struct World(Arc<Mutex<Boxes>>);
+
+impl World {
+    fn boxes(&self) -> MutexGuard<'_, Boxes> {
+        self.0.lock().expect("no holder panics")
+    }
+}
+
+#[derive(Default)]
+struct Boxes {
+    /// The volume of each live box, by handle.
+    volumes: BTreeMap<u32, i64>,
+    marked: BTreeSet<u32>,
+    made: u32,
 }
 
 impl ToyKernel {
@@ -1334,59 +1353,57 @@ impl ToyKernel {
         if section.cancelled() {
             self.watch.saw_cancelled.store(true, Ordering::SeqCst);
         }
-        self.made += 1;
-        self.boxes.insert(self.made, side * side * side);
+        let made = {
+            let mut boxes = self.world.boxes();
+            boxes.made += 1;
+            let made = boxes.made;
+            boxes.volumes.insert(made, side * side * side);
+            made
+        };
         self.watch.live_boxes.fetch_add(1, Ordering::SeqCst);
         self.watch
             .sides_in_order
             .lock()
             .expect("no holder panics")
             .push(side);
-        (section.hold(BoxHandle(self.made)), thread::current().id())
+        (section.hold(BoxHandle(made)), thread::current().id())
     }
 
     /// The volume of the live box `handle`.
     pub fn measure(&self, handle: u32) -> i64 {
-        *self.boxes.get(&handle).expect("a held box is live")
+        *self
+            .world
+            .boxes()
+            .volumes
+            .get(&handle)
+            .expect("a held box is live")
     }
 
     pub fn mark(&mut self, handle: u32) {
-        self.marked.insert(handle);
+        self.world.boxes().marked.insert(handle);
     }
 
     pub fn is_marked(&self, handle: u32) -> bool {
-        self.marked.contains(&handle)
+        self.world.boxes().marked.contains(&handle)
     }
 }
 
-fn with_kernel(builder: Builder, watch: &Watch, gate: Option<Gate>) -> Core {
+fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
     let mut core = builder.build();
-    let watch = watch.clone();
-    core.add_resource(move || ToyKernel {
-        boxes: BTreeMap::new(),
-        marked: BTreeSet::new(),
-        made: 0,
-        watch,
-        gate,
-    });
+    let (world, watch) = (world.clone(), watch.clone());
+    core.add_resource(move || ToyKernel { world, watch, gate });
     core
 }
 
-/// A core whose toy kernel makes boxes without waiting.
+/// A core whose toy kernel, in a world of its own, makes boxes without
+/// waiting.
 pub fn ungated(builder: Builder, watch: &Watch) -> Core {
-    with_kernel(builder, watch, None)
+    ungated_in(builder, watch, &World::default())
 }
-
-/// Where the toy kernel keeps its boxes: every kernel made in one world
-/// reaches every box made in it, so a core handed a shape another core
-/// made can measure it.
-#[derive(Clone, Default)]
-pub struct World;
 
 /// A core whose toy kernel is in `world` and makes boxes without waiting.
 pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
-    let World = world;
-    ungated(builder, watch)
+    with_kernel(builder, watch, world, None)
 }
 
 /// A core whose toy kernel holds each section on entry. The keeper comes
@@ -1398,7 +1415,7 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
         after_progress: None,
     };
     (
-        with_kernel(builder, watch, Some(gate)),
+        with_kernel(builder, watch, &World::default(), Some(gate)),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1417,7 +1434,10 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         entry: entry_keeper,
         after_progress: Some(after_keeper),
     };
-    (with_kernel(builder, watch, Some(gate)), keeper)
+    (
+        with_kernel(builder, watch, &World::default(), Some(gate)),
+        keeper,
+    )
 }
 
 pub fn core() -> Core {

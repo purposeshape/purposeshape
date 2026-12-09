@@ -154,26 +154,31 @@ fn is_limit_failure(read: &Expect) -> bool {
     )
 }
 
-/// A core with every honest toy kind and the toy kernel, built on
-/// `store`, in the debug mode: every final answer it tells is re-derived
-/// from its snapshot's index (check 3), and every body that claims its
-/// result deterministic is run again to check the claim.
-pub fn toy_core(store: Store) -> Core {
-    core_with_probe::<Probe>(store)
+/// A core with every honest toy kind and a toy kernel in `world`, built
+/// on `store`, in the debug mode: every final answer it tells is
+/// re-derived from its snapshot's index (check 3), and every body that
+/// claims its result deterministic is run again to check the claim.
+pub fn toy_core(store: Store, world: &toy::World) -> Core {
+    core_with_probe::<Probe>(store, world)
 }
 
 /// `toy_core` with `P` registered in the probe's place, so that a core
 /// built with another probe differs from it in that one kind.
-pub fn core_with_probe<P: Kind<Out = Log>>(store: Store) -> Core {
-    toy::ungated(
+pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> Core {
+    toy::ungated_in(
         toy::with_every_kind()
             .kind::<P>()
             .expect("the probe's id is not a toy kind's")
             .rerun_claims(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
+        world,
     )
 }
+
+/// How a check builds a core: on a store, with any resource that holds
+/// what a result names in a world.
+pub type MakeCore = dyn Fn(Store, &toy::World) -> Core;
 
 /// Which check asked a fresh core.
 #[derive(Clone, Copy)]
@@ -184,17 +189,22 @@ enum FreshCheck {
     Order,
 }
 
-/// Runs `case` on a core `make_core` builds on an empty store, checking
-/// after every host event; then check 2 and the order check, each on a
-/// core `make_core` builds on the store that check names.
-pub fn check(case: &Case, make_core: &dyn Fn(Store) -> Core) -> Result<Reach, Mismatch> {
-    let mut session = Session::new(case, make_core(Store::default()));
+/// Runs `case` on a core `make_core` builds on an empty store in a world
+/// of its own, checking after every host event; then check 2 and the
+/// order check, each on a core `make_core` builds on the store that check
+/// names. Check 2's core is in the session's world, so a result it is
+/// handed that holds a thing inside a resource (a box on the toy kernel)
+/// names a thing its own resource reaches (`Core::selected_store`); the
+/// order check's is in a world of its own.
+pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
+    let world = toy::World::default();
+    let mut session = Session::new(case, make_core(Store::default(), &world));
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
     session.finish(case.events.len())?;
-    session.fresh_check(FreshCheck::Selection, make_core)?;
-    session.fresh_check(FreshCheck::Order, make_core)?;
+    session.fresh_check(FreshCheck::Selection, make_core, &world)?;
+    session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
     Ok(session.reach)
 }
 
@@ -455,7 +465,8 @@ impl Session {
     fn fresh_check(
         &mut self,
         check: FreshCheck,
-        make_core: &dyn Fn(Store) -> Core,
+        make_core: &MakeCore,
+        world: &toy::World,
     ) -> Result<(), Mismatch> {
         let mut seeded_shapes = 0_u64;
         let (core, order) = match check {
@@ -465,9 +476,9 @@ impl Session {
                     seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
                     kept
                 });
-                (make_core(selected), Order::Session)
+                (make_core(selected, world), Order::Session)
             }
-            FreshCheck::Order => (make_core(Store::default()), Order::Reverse),
+            FreshCheck::Order => (make_core(Store::default(), world), Order::Reverse),
         };
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
         let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)

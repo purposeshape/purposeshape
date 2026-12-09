@@ -29,7 +29,10 @@ impl Builder {
 
     /// The store the core starts with, holding results another core
     /// filed; empty unless given. Nothing is seeded into a core after it is
-    /// built.
+    /// built. A result that holds a thing inside a resource is good only
+    /// where a resource can reach that thing: a host that hands such a
+    /// store to this core gives it such a resource. The core does not
+    /// check this.
     pub fn on_store(mut self, store: Store) -> Self {
         self.store = store;
         self

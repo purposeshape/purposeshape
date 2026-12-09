@@ -85,6 +85,11 @@ use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
 
+/// The seed of the stream the nondeterministic shapes feature draws each
+/// shape's mode from, mixed with the case's, so switching it on leaves
+/// every other draw as it was.
+const MODE_STREAM: u64 = 0x40DE_5EED_0DE5_40DE;
+
 /// The seeds the gate runs, each for `GATE_EVENTS` drawn host events.
 pub const GATE_SEEDS: RangeInclusive<u64> = 1..=64;
 pub const GATE_EVENTS: usize = 16;
@@ -230,6 +235,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         solve: SolveDraws::new(seed, features.cycles, features.call),
         nested: NestedDraws::new(seed, features.cycles),
         child: ChildDraws::new(seed),
+        modes: XorShift64Star::new(seed ^ MODE_STREAM),
         probe: ProbeDraws::new(
             seed,
             Parts {
@@ -349,6 +355,9 @@ struct Generator {
     child: ChildDraws,
     /// The probe feature's draws, from a stream of their own.
     probe: ProbeDraws,
+    /// The nondeterministic shapes feature's draws, from a stream of their
+    /// own.
+    modes: XorShift64Star,
 }
 
 impl Generator {
@@ -609,7 +618,7 @@ impl Generator {
             return measure(declarer([member_step(*self.rng.choose(&shapes))]));
         }
         let side = input(&self.some_int());
-        match self.features.nondeterministic_shapes && self.rng.chance(1, 2) {
+        match self.features.nondeterministic_shapes && self.modes.chance(1, 2) {
             true => nondet_shape(side),
             false => shape(side),
         }
