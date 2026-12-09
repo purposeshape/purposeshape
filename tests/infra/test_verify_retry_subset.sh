@@ -439,9 +439,9 @@ assert "merge attempt-0: sidecar stamp index > run_all.sh index (still after the
 #  - GIT_DIR points at this worktree's real gitdir so the replayed `git rev-parse
 #    HEAD:` returns the REAL tree OID (not the `|| echo unknown` sentinel) from a
 #    sandbox CWD that has no .git of its own.
-#  - the stamp fixture asserts UNCONDITIONALLY; the replay runs off the plan's
-#    first `cargo nextest run` line, whose presence Test 6's ordering assert on
-#    the same merge plan already pins.
+#  - RED_PLAN is its own capture (the sidecar overridden), not Test 6's
+#    MERGE_PLAN, so it asserts its stamp line and its first `cargo nextest run`
+#    line UNCONDITIONALLY: a missing line is a planner regression and FAILs.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test 6b: a RED attempt-0 (simulated failing test pole) still leaves a usable tree-OID pin ---"
@@ -478,10 +478,12 @@ RED_STAMP_IDX="$(printf '%s\n' "$RED_PLAN" | grep -nF "tree_oid" | head -1 | cut
 RED_STAMP_LINE="$(printf '%s\n' "$RED_PLAN" | grep -F "tree_oid" | head -1)" || true
 RED_NEXTEST_IDX="$(printf '%s\n' "$RED_PLAN" | grep -nE "(^| )cargo nextest run " | head -1 | cut -d: -f1)" || true
 
-# The stamp-line fixture is unconditional: its absence is a real FAIL, not a
+# Both fixture lines are unconditional: an absent one is a real FAIL, not a
 # silent skip.
 assert "red-attempt-0 fixture: RED_PLAN carries a stamp line" \
     bash -c '[ -n "$1" ]' _ "$RED_STAMP_IDX"
+assert "red-attempt-0 fixture: RED_PLAN carries a cargo nextest run line" \
+    bash -c '[ -n "$1" ]' _ "$RED_NEXTEST_IDX"
 
 # Enforce the head -1 precondition: exactly ONE plan line mentions tree_oid, so
 # the extraction above cannot silently pick a different line than the stamp.
@@ -489,6 +491,8 @@ assert "red-attempt-0 fixture: exactly one tree_oid line in RED_PLAN (head -1 is
     bash -c '[ "$(printf "%s\n" "$1" | grep -cF "tree_oid")" -eq 1 ]' \
     _ "$RED_PLAN"
 
+# The replay orders itself by the nextest line's index, so it runs only when the
+# fixture assert above passed; when it failed, the suite is already red.
 if [ -n "$RED_NEXTEST_IDX" ]; then
     # Order the replay sequence from the plan's OWN indices — never hardcode
     # which comes first, since that is exactly the property under test.
