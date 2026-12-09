@@ -14,11 +14,15 @@
 use crate::value::{InterpolationKind, SampledField, SampledGridKind};
 use std::sync::atomic::AtomicBool;
 
-/// Position of node `idx = [i, j, k]` in the flat data of a `Regular3D`
-/// grid holding `counts = [ni, nj, nk]` nodes per axis.
+/// Ordinal of node `idx = [i, j, k]` in a `Regular3D` grid holding
+/// `counts = [ni, nj, nk]` nodes per axis.
 ///
 /// Axis 0 is outermost and axis 2 varies fastest:
-/// `i * nj * nk + j * nk + k`.
+/// `i * nj * nk + j * nk + k`. In a field holding one value per node the
+/// ordinal is the value's position in the data; a field interleaving
+/// `stride` components per node starts node `idx`'s components at
+/// `ordinal * stride`.
+#[inline]
 pub fn flat_index_3d(counts: [usize; 3], idx: [usize; 3]) -> usize {
     debug_assert!(
         idx.iter().zip(counts).all(|(&n, count)| n < count),
@@ -30,12 +34,15 @@ pub fn flat_index_3d(counts: [usize; 3], idx: [usize; 3]) -> usize {
 }
 
 impl SampledField {
-    /// Position of node `idx` in [`SampledField::data`], by [`flat_index_3d`]
-    /// over this field's per-axis node counts.
+    /// Ordinal of node `idx`, by [`flat_index_3d`] over this field's per-axis
+    /// node counts. It is the node's position in [`SampledField::data`] only
+    /// when the field holds one value per node; an interleaved field's
+    /// components for the node start at `self.flat_index_3d(idx) * stride`.
     ///
     /// # Panics
     ///
     /// When the field does not hold exactly three axis grids.
+    #[inline]
     pub fn flat_index_3d(&self, idx: [usize; 3]) -> usize {
         let [x, y, z] = self.axis_grids.as_slice() else {
             panic!(
@@ -48,9 +55,24 @@ impl SampledField {
         flat_index_3d([x.len(), y.len(), z.len()], idx)
     }
 
-    /// The sample stored at node `idx` of a three-axis field.
+    /// The sample stored at node `idx` of a three-axis field holding one value
+    /// per node. An interleaved field has no single sample per node: read its
+    /// components from `self.flat_index_3d(idx) * stride` instead.
+    #[inline]
     pub fn at_3d(&self, idx: [usize; 3]) -> f64 {
+        debug_assert!(
+            self.data.len() == self.node_count(),
+            "SampledField::at_3d: field `{}` holds {} data values for {} nodes, \
+             not one value per node",
+            self.name,
+            self.data.len(),
+            self.node_count()
+        );
         self.data[self.flat_index_3d(idx)]
+    }
+
+    fn node_count(&self) -> usize {
+        self.axis_grids.iter().map(Vec::len).product()
     }
 
     /// A `Regular3D`, linearly interpolated field of `counts[a]` nodes along
@@ -416,5 +438,39 @@ mod regular_3d_layout_tests {
     #[should_panic(expected = "index [0, 3, 0] is out of range for counts [2, 3, 4]")]
     fn an_out_of_range_index_names_itself_and_the_counts() {
         flat_index_3d(COUNTS, [0, 3, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "field `plane` is Regular2D with 2 axis grids, not 3")]
+    fn a_field_without_three_axes_names_itself_its_kind_and_its_axis_count() {
+        let mut field = counting_field();
+        field.name = "plane".to_string();
+        field.kind = SampledGridKind::Regular2D;
+        field.axis_grids.truncate(2);
+        field.flat_index_3d([0, 0, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "every axis needs at least one node, got counts [2, 0, 3]")]
+    fn from_fn_3d_names_the_counts_when_an_axis_is_empty() {
+        SampledField::from_fn_3d("empty", [0.0; 3], [1.0; 3], [2, 0, 3], |_| 0.0);
+    }
+
+    #[test]
+    fn an_interleaved_field_finds_a_nodes_components_at_its_ordinal_times_the_stride() {
+        const STRIDE: usize = 2;
+        let mut field = counting_field();
+        field.data = (0..24 * STRIDE).map(|n| n as f64).collect();
+        let start = field.flat_index_3d([1, 2, 3]) * STRIDE;
+        assert_eq!(field.data[start..start + STRIDE], [46.0, 47.0]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "field `counting` holds 48 data values for 24 nodes")]
+    fn at_3d_on_an_interleaved_field_names_the_field_its_data_length_and_node_count() {
+        let mut field = counting_field();
+        field.data = (0..48).map(f64::from).collect();
+        field.at_3d([1, 2, 3]);
     }
 }
