@@ -980,7 +980,7 @@ const DETECTORS: &[Detector] = &[
     Detector { token: pattern_flag::PDSSENTINEL, in_default_sweep: true,  refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDsSentinel, |ctx, tracked| pdssentinel::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDIAG,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDiag, |ctx, tracked| pdiag::check(ctx, tracked).into()),           jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PDOCCOVER,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PDocCover, |ctx, tracked| pdoccover::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
-    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PDeliveredCheckPath, |ctx, tracked| pdcheck::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
+    Detector { token: pattern_flag::PDCHECK,     in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: true,  reads_runs_db: false, check: Check::Tree(Pattern::PDeliveredCheckPath, |ctx, tracked| DetectorOutput::reading_task_statuses(pdcheck::check(ctx, tracked))), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PCITE,       in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PManifestCite, |ctx, tracked| pcite::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PPRDSTATUS,  in_default_sweep: false, refuses_empty_task_corpus: true,  reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PPrdStatus, |ctx, tracked| pprdstatus::check(ctx, tracked).into()), jcodemunch: JcodemunchUse::Never },
     Detector { token: pattern_flag::PLINECITE,   in_default_sweep: false, refuses_empty_task_corpus: false, reads_tasks_db: false, reads_runs_db: false, check: Check::Tree(Pattern::PLineCite, |ctx, tracked| plinecite::check(ctx, tracked).into()),   jcodemunch: JcodemunchUse::Never },
@@ -1061,16 +1061,6 @@ impl From<Vec<Finding>> for DetectorOutput {
     }
 }
 
-impl From<(Vec<Finding>, DbUse)> for DetectorOutput {
-    fn from((findings, tasks_db): (Vec<Finding>, DbUse)) -> Self {
-        DetectorOutput {
-            findings,
-            tasks_db,
-            runs_db: DbUse::NotRead,
-        }
-    }
-}
-
 impl From<(Vec<Finding>, ptodo::ScanStats)> for DetectorOutput {
     fn from((findings, stats): (Vec<Finding>, ptodo::ScanStats)) -> Self {
         DetectorOutput {
@@ -1081,18 +1071,31 @@ impl From<(Vec<Finding>, ptodo::ScanStats)> for DetectorOutput {
     }
 }
 
-/// P5's output, whose [`DbUse`] is runs.db's, never the task statuses'.
-fn p5_output((findings, runs_db): (Vec<Finding>, DbUse)) -> DetectorOutput {
-    DetectorOutput {
-        findings,
-        tasks_db: DbUse::NotRead,
-        runs_db,
+/// A bare `(findings, DbUse)` names no source, so each source a detector can
+/// read has its own constructor rather than a tuple `From` that would pick one.
+impl DetectorOutput {
+    /// A status-reading detector's output: its [`DbUse`] is the task statuses'.
+    fn reading_task_statuses((findings, tasks_db): (Vec<Finding>, DbUse)) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db,
+            runs_db: DbUse::NotRead,
+        }
+    }
+
+    /// A runs.db-reading detector's output: its [`DbUse`] is runs.db's.
+    fn reading_runs_db((findings, runs_db): (Vec<Finding>, DbUse)) -> Self {
+        DetectorOutput {
+            findings,
+            tasks_db: DbUse::NotRead,
+            runs_db,
+        }
     }
 }
 
 /// The P5 row's check: the sweep, reporting how it used runs.db.
 fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
-    p5_output(p5_phantom_done::check_with_runs_db_use(ctx))
+    DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
 }
 
 /// The `--pre-done` run: P5's single-task check of `task_id`, its runs.db
@@ -1106,7 +1109,7 @@ fn pre_done(
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
         .expect("DETECTORS holds the P5 row");
-    let output = p5_output(p5_phantom_done::check_pre_done_with_runs_db_use(
+    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done_with_runs_db_use(
         ctx, task_id,
     ));
     report_degradations(p5, ctx, &output, require_tasks_db)?;

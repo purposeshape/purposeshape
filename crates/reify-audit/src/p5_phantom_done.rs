@@ -241,6 +241,7 @@ pub const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM
 /// Mismatches that survive both guards produce `Severity::High`.
 ///
 /// The findings projection of [`check_with_runs_db_use`].
+// G-allow: findings-only projection for library callers; tests/p5.rs and tests/audit_integration.rs pin the sweep contract through it, while the bin reads check_with_runs_db_use for its runs.db use
 pub fn check(ctx: &AuditContext) -> Vec<Finding> {
     check_with_runs_db_use(ctx).0
 }
