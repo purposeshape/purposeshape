@@ -22,7 +22,7 @@ sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
-    TempRoot, cfg_test_module, rust_fn, write_file)
+    TempRoot, cfg_test_module, reverted_edit, rust_fn, write_file)
 
 RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
@@ -403,10 +403,9 @@ def write_clean_twin(root):
             write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
 
 
-def append_sample(root, rel, line):
-    """Append one sample to `rel`; return its 'path:line'."""
+def appended_sample_location(root, rel):
+    """The 'path:line' a sample appended to `rel` as rust_fn(line) lands on."""
     start = (root / rel).read_text(encoding="utf-8").count("\n")
-    write_file(root, rel, rust_fn(line), mode="a")
     return f"{rel}:{start + 2}"
 
 
@@ -482,12 +481,13 @@ class RowsFlagAndClear(TempRoot):
                 self.assertIsNone(result.violation, result.violation)
 
     def test_one_more_in_a_scanned_file_reds(self):
+        write_clean_twin(self.root)
         for row_id, line in FIXTURE_LINES.items():
             with self.subTest(row_id):
-                root = self.fresh_root()
-                write_clean_twin(root)
-                location = append_sample(root, sample_file(row_id), line)
-                result = evaluate_row(root, row_id)
+                rel = sample_file(row_id)
+                location = appended_sample_location(self.root, rel)
+                with reverted_edit(self.root, rel, rust_fn(line)):
+                    result = evaluate_row(self.root, row_id)
                 self.assertEqual(result.count, result.row.baseline + 1)
                 self.assertIsNotNone(result.violation)
                 self.assertIn(row_id, result.violation)
@@ -787,11 +787,13 @@ COUNTED = {
 
 class RowExclusions(TempRoot):
 
+    def setUp(self):
+        super().setUp()
+        write_clean_twin(self.root)
+
     def evaluate_case(self, row_id, case):
-        root = self.fresh_root()
-        write_clean_twin(root)
-        write_file(root, case.rel or sample_file(row_id), case.text, mode="a")
-        return evaluate_row(root, row_id)
+        with reverted_edit(self.root, case.rel or sample_file(row_id), case.text):
+            return evaluate_row(self.root, row_id)
 
     def test_excluded_spellings_do_not_count(self):
         for row_id, cases in NOT_COUNTED.items():
@@ -820,16 +822,17 @@ class LiveTree(unittest.TestCase):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 
     def test_every_allowlisted_pair_still_spells_its_param(self):
-        for param, rels in PARAM_LABEL_ALLOWLIST.items():
-            for rel in rels:
-                with self.subTest(param=param, rel=rel):
-                    probe = rcr.Row(row_id=f"allowlist-probe-{param}",
-                                    construct=param_literal(param),
-                                    view=rcr.View.STARTS_IN_CODE, paths=(rel,),
-                                    baseline=0, target=0, lowered_by="allowlist liveness")
-                    (result,) = rcr.evaluate((probe,), REPO_ROOT)
-                    self.assertGreater(result.count, 0,
-                                       f"stale allowlist entry: {rel} no longer spells {param!r}")
+        pairs = tuple((param, rel) for param, rels in PARAM_LABEL_ALLOWLIST.items()
+                      for rel in rels)
+        probes = tuple(rcr.Row(row_id=f"allowlist-probe-{param}-{rel}",
+                               construct=param_literal(param),
+                               view=rcr.View.STARTS_IN_CODE, paths=(rel,),
+                               baseline=0, target=0, lowered_by="allowlist liveness")
+                       for param, rel in pairs)
+        for (param, rel), result in zip(pairs, rcr.evaluate(probes, REPO_ROOT), strict=True):
+            with self.subTest(param=param, rel=rel):
+                self.assertGreater(result.count, 0,
+                                   f"stale allowlist entry: {rel} no longer spells {param!r}")
 
     def test_every_row_sits_exactly_at_its_baseline(self):
         for result in rcr.evaluate(rows(REPO_ROOT), REPO_ROOT):
