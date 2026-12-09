@@ -7,6 +7,7 @@ Not a test module (no test_ prefix), so no runner collects it.
 
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 import rust_construct_ratchet as rcr
@@ -28,6 +29,29 @@ def write_file(root, rel, text, mode="w"):
     with path.open(mode, encoding="utf-8") as handle:
         handle.write(text)
     return path
+
+
+@contextmanager
+def reverted_edit(root, rel, text, mode="a"):
+    """Write `text` to `rel` through write_file for the block's duration, then
+    restore the file's bytes, or remove the file and every directory the write
+    created, even when the block raises. Yields the written path."""
+    path = root / rel
+    before = path.read_bytes() if path.exists() else None
+    created = []
+    parent = path.parent
+    while not parent.exists():
+        created.append(parent)
+        parent = parent.parent
+    try:
+        yield write_file(root, rel, text, mode)
+    finally:
+        if before is None:
+            path.unlink(missing_ok=True)
+            for directory in created:
+                directory.rmdir()
+        else:
+            path.write_bytes(before)
 
 
 class TempRoot(unittest.TestCase):
