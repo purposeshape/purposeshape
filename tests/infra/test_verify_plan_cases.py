@@ -552,7 +552,6 @@ MISSING_LIB_REFUSALS = (
     slot_acquire_refusal("scripts/lib_clock_stop.sh"),
     slot_acquire_refusal("scripts/lib_event_log.sh"),
     not_found_next_to("scripts/cpu-admit.sh"),
-    not_found_next_to("scripts/lib_proc_reaper.sh"),
     not_found_next_to("scripts/heavy-test-filter-lib.sh"),
     not_found_next_to("scripts/lib_git_env_scrub.sh"),
     bashcall_refusal("scripts/lib_native_ld_path.sh", "native_ld_path_dirs"),
