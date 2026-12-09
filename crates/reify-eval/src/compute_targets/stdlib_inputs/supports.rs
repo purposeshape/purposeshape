@@ -109,21 +109,31 @@ fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use reify_core::DiagnosticCode;
+    use reify_core::{DiagnosticCode, DimensionVector, SourceSpan};
     use reify_ir::{GeometryHandleId, Value};
     use reify_solver_elastic::SupportKind;
 
     use super::*;
     use crate::compute_targets::stdlib_inputs::test_support::{
-        assert_one_coded_error, fixed_support, named_target, pinned_support,
+        assert_one_coded_error, fixed_support, named_target, pinned_support, point_support,
+        with_field, without_field,
     };
     use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError, Target};
-    use crate::compute_targets::structure;
+    use crate::compute_targets::{length, scalar, structure};
 
     const TARGET: &str = "solve_elastic_static_trampoline";
 
     fn decode(items: Vec<Value>) -> Result<Vec<SupportSpec>, InputDecodeError> {
         decode_supports(&Value::List(items))
+    }
+
+    fn face(kind: SupportKind, target: Target) -> SupportSpec {
+        SupportSpec::Face(FaceSupportSpec { kind, target })
+    }
+
+    /// The one decode error of a single-item supports list.
+    fn decode_error(item: Value) -> InputDecodeError {
+        decode(vec![item.clone()]).expect_err(&format!("{item:?} must be refused"))
     }
 
     #[test]
@@ -134,15 +144,191 @@ mod tests {
                 pinned_support(named_target("x_max")),
             ]),
             Ok(vec![
-                SupportSpec {
+                face(SupportKind::Fixed, Target::Named("root".into())),
+                face(SupportKind::Pinned, Target::Named("x_max".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_mixed_list_decodes_in_order_with_point_supports_in_place() {
+        assert_eq!(
+            decode(vec![
+                fixed_support(named_target("root")),
+                point_support([0.01, 0.0, 0.005], 0.001),
+                pinned_support(named_target("x_max")),
+            ]),
+            Ok(vec![
+                face(SupportKind::Fixed, Target::Named("root".into())),
+                SupportSpec::Point(PointTarget {
+                    at: [0.01, 0.0, 0.005],
+                    radius: 0.001,
+                    span: None,
+                }),
+                face(SupportKind::Pinned, Target::Named("x_max".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_point_support_carries_its_construction_site_span() {
+        let span = SourceSpan::new(40, 68);
+        let Value::StructureInstance(data) = point_support([0.2, 0.02, 0.01], 0.0) else {
+            unreachable!("point_support builds a StructureInstance")
+        };
+        let spanned = Value::StructureInstance(Box::new(data.with_source_span(Some(span))));
+        assert_eq!(
+            decode(vec![spanned]),
+            Ok(vec![SupportSpec::Point(PointTarget {
+                at: [0.2, 0.02, 0.01],
+                radius: 0.0,
+                span: Some(span),
+            })])
+        );
+    }
+
+    #[test]
+    fn partition_keeps_faces_and_points_each_in_list_order() {
+        let specs = decode(vec![
+            point_support([0.0, 0.0, 0.0], 0.0),
+            fixed_support(named_target("root")),
+            point_support([1.0, 0.0, 0.0], 0.5),
+            pinned_support(named_target("x_max")),
+        ])
+        .expect("a well-formed mixed list decodes");
+        let PartitionedSupports { faces, points } = partition_supports(specs);
+        assert_eq!(
+            faces,
+            vec![
+                FaceSupportSpec {
                     kind: SupportKind::Fixed,
                     target: Target::Named("root".into()),
                 },
-                SupportSpec {
+                FaceSupportSpec {
                     kind: SupportKind::Pinned,
                     target: Target::Named("x_max".into()),
                 },
-            ])
+            ]
+        );
+        assert_eq!(
+            points,
+            vec![
+                PointTarget {
+                    at: [0.0, 0.0, 0.0],
+                    radius: 0.0,
+                    span: None,
+                },
+                PointTarget {
+                    at: [1.0, 0.0, 0.0],
+                    radius: 0.5,
+                    span: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_point_support_without_at_is_missing_at_its_own_structure() {
+        assert_eq!(
+            decode_error(without_field(point_support([0.0; 3], 0.0), "at")),
+            InputDecodeError::missing("PointSupport", "at")
+        );
+    }
+
+    #[test]
+    fn an_undef_at_is_unresolved() {
+        assert!(
+            decode_error(with_field(point_support([0.0; 3], 0.0), "at", Value::Undef))
+                .is_unresolved()
+        );
+    }
+
+    /// `err` is a `WrongShape` at `PointSupport.<field>`; returns what it
+    /// expected.
+    fn wrong_shape_expected(err: InputDecodeError, field: &'static str) -> &'static str {
+        match err {
+            InputDecodeError {
+                input: "PointSupport",
+                field: Some(got_field),
+                failure: DecodeFailure::WrongShape { expected, .. },
+            } if got_field == field => expected,
+            other => panic!("expected WrongShape at PointSupport.{field}, got {other:?}"),
+        }
+    }
+
+    /// `err` is `Rejected` at `PointSupport.<field>`, and its coded failure
+    /// is `DimensionedArgRejected`.
+    fn assert_rejected_at(err: InputDecodeError, field: &'static str) {
+        match &err {
+            InputDecodeError {
+                input: "PointSupport",
+                field: Some(got_field),
+                failure: DecodeFailure::Rejected(rejection),
+            } if *got_field == field => {
+                assert_eq!(rejection.path, format!("PointSupport.{field}"), "{err:?}")
+            }
+            other => panic!("expected Rejected at PointSupport.{field}, got {other:?}"),
+        }
+        assert_one_coded_error(
+            &err.into_failed(TARGET),
+            DiagnosticCode::DimensionedArgRejected,
+            &format!("PointSupport.{field}"),
+        );
+    }
+
+    #[test]
+    fn an_at_that_is_not_a_three_component_point_is_a_wrong_shape() {
+        let as_vector = Value::Vector(vec![length(0.0), length(0.0), length(0.0)]);
+        let two_components = Value::Point(vec![length(0.0), length(0.0)]);
+        for at in [as_vector, two_components] {
+            let err = decode_error(with_field(point_support([0.0; 3], 0.0), "at", at));
+            assert_eq!(wrong_shape_expected(err, "at"), "Point3");
+        }
+    }
+
+    #[test]
+    fn a_dimensionless_at_component_is_rejected() {
+        let at = Value::Point(vec![length(0.0), Value::Real(0.0), length(0.0)]);
+        assert_rejected_at(
+            decode_error(with_field(point_support([0.0; 3], 0.0), "at", at)),
+            "at",
+        );
+    }
+
+    #[test]
+    fn a_non_finite_at_component_is_a_wrong_shape() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = decode_error(point_support([0.0, bad, 0.0], 0.0));
+            assert_eq!(wrong_shape_expected(err, "at"), "a finite number", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_radius_is_a_wrong_shape() {
+        for bad in [-0.001, f64::NAN, f64::INFINITY] {
+            let err = decode_error(point_support([0.0; 3], bad));
+            let expected = wrong_shape_expected(err, "radius");
+            assert!(
+                expected.contains("non-negative") && expected.contains("finite"),
+                "radius {bad}: expected must name a non-negative finite Length, got {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dimensionless_radius_is_rejected() {
+        let radius = scalar(0.001, DimensionVector::DIMENSIONLESS);
+        assert_rejected_at(
+            decode_error(with_field(point_support([0.0; 3], 0.0), "radius", radius)),
+            "radius",
+        );
+        assert_rejected_at(
+            decode_error(with_field(
+                point_support([0.0; 3], 0.0),
+                "radius",
+                Value::Real(0.001),
+            )),
+            "radius",
         );
     }
 
@@ -155,10 +341,10 @@ mod tests {
         };
         assert_eq!(
             decode(vec![pinned_support(Value::List(vec![handle]))]),
-            Ok(vec![SupportSpec {
-                kind: SupportKind::Pinned,
-                target: Target::Resolved(vec![GeometryHandleId(201)]),
-            }])
+            Ok(vec![face(
+                SupportKind::Pinned,
+                Target::Resolved(vec![GeometryHandleId(201)]),
+            )])
         );
     }
 
@@ -173,7 +359,7 @@ mod tests {
                 None,
                 DecodeFailure::UnknownVariant {
                     got: "RollerSupport".into(),
-                    supported: &["FixedSupport", "PinnedSupport"],
+                    supported: &["FixedSupport", "PinnedSupport", "PointSupport"],
                 },
             )
         );
@@ -216,10 +402,7 @@ mod tests {
     fn an_undef_target_decodes_to_an_unresolved_target() {
         assert_eq!(
             decode(vec![fixed_support(Value::Undef)]),
-            Ok(vec![SupportSpec {
-                kind: SupportKind::Fixed,
-                target: Target::Unresolved,
-            }])
+            Ok(vec![face(SupportKind::Fixed, Target::Unresolved)])
         );
     }
 
@@ -243,6 +426,7 @@ mod tests {
         }
     }
 
+    /// One structure per `SupportKind`: `PointSupport` aliases neither.
     #[test]
     fn the_structure_name_of_a_kind_round_trips_through_the_decode() {
         for kind in [SupportKind::Fixed, SupportKind::Pinned] {
@@ -251,8 +435,8 @@ mod tests {
                 vec![("target", named_target("root"))],
             );
             assert_eq!(
-                decode(vec![support]).map(|specs| specs[0].kind),
-                Ok(kind),
+                decode(vec![support]),
+                Ok(vec![face(kind, Target::Named("root".into()))]),
                 "{kind:?}"
             );
         }
