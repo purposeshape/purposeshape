@@ -119,7 +119,7 @@ fn top_level_pragma_with_an_empty_argument_is_refused() {
 }
 
 /// A refused `#cfg` no longer gates the import it precedes: the import is kept unconditional,
-/// and the error itself gates compilation (#8081).
+/// and the error itself gates compilation.
 #[test]
 fn faulty_cfg_pragma_is_refused_and_gates_no_import() {
     let source = "#cfg(0.1,,)\nimport a.b";

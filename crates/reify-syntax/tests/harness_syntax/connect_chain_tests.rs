@@ -448,14 +448,14 @@ fn connect_body_valid_no_spurious_errors() {
     assert_eq!(connect.port_mappings[0].1, "bore");
 }
 
-// ── task-396 step-5: malformed port mapping caught by check_and_lower! ──
+// ── task-396 step-5: malformed port mapping refused by the connect leaf ──
 
 #[test]
 fn connect_body_malformed_mapping_emits_diagnostic() {
     // `{ shaft -> }` has a "from" but no "to"; tree-sitter error recovery
     // sets has_error() on the connect_statement (has_error propagates from
-    // descendants). check_and_lower! catches this before lower_connect_body
-    // is reached, emitting "invalid connect: ...".
+    // descendants). lower_connect_body skips the faulty mapping in silence,
+    // so the connect leaf's `lower_guarded` refusal speaks: "invalid connect: ...".
     // Body-level diagnostics are tested directly in ts_parser::tests.
     let (_decls, errors) =
         parse_decls("structure S { port a : out T  port b : in T  connect a -> b { shaft -> } }");
@@ -465,19 +465,19 @@ fn connect_body_malformed_mapping_emits_diagnostic() {
     );
     assert!(
         errors.iter().any(|e| e.message.contains("invalid connect")),
-        "expected check_and_lower! to emit 'invalid connect', got: {:?}",
+        "expected the connect leaf's refusal to emit 'invalid connect', got: {:?}",
         errors
     );
 }
 
-// ── task-396 step-3: malformed param caught by check_and_lower! ─
+// ── task-396 step-3: malformed param refused by the connect leaf ─
 
 #[test]
 fn connect_body_malformed_param_emits_diagnostic() {
     // `{ grade = }` has a name but no value expression; tree-sitter error
     // recovery sets has_error() on the connect_statement (has_error propagates
-    // from descendants). check_and_lower! catches this before lower_connect_body
-    // is reached, emitting "invalid connect: ...".
+    // from descendants). lower_connect_body skips the faulty parameter in silence,
+    // so the connect leaf's `lower_guarded` refusal speaks: "invalid connect: ...".
     // Body-level diagnostics are tested directly in ts_parser::tests.
     let (_decls, errors) = parse_decls(
         "structure S { port a : out T  port b : in T  connect a -> b : BoltSet { grade = } }",
@@ -488,19 +488,20 @@ fn connect_body_malformed_param_emits_diagnostic() {
     );
     assert!(
         errors.iter().any(|e| e.message.contains("invalid connect")),
-        "expected check_and_lower! to emit 'invalid connect', got: {:?}",
+        "expected the connect leaf's refusal to emit 'invalid connect', got: {:?}",
         errors
     );
 }
 
-// ── task-396 step-1: ERROR node in connect body caught by check_and_lower! ───
+// ── task-396 step-1: ERROR node in connect body reported by the body ───
 
 #[test]
 fn connect_body_error_node_emits_diagnostic() {
     // `{ >= }` produces an ERROR child inside connect_body; tree-sitter
     // error recovery sets has_error() on the connect_statement (has_error
-    // propagates from descendants). check_and_lower! catches this before
-    // lower_connect_body is reached, emitting "invalid connect: ...".
+    // propagates from descendants). The connect leaf's `lower_guarded` lowers
+    // the body first, so lower_connect_body's ERROR arm reports
+    // "syntax error in connect body: ...", and the connect is then refused.
     // Body-level diagnostics are tested directly in ts_parser::tests.
     //
     // NOTE: `>=` as the first token inside `{` avoids a GLR ambiguity
@@ -508,8 +509,8 @@ fn connect_body_error_node_emits_diagnostic() {
     // data-carrying-enums task α): after `b {`, the variant_construction fork
     // needs an identifier as the field name.  `>=` is NOT an identifier so
     // that fork dies immediately, the connect_body fork cleanly handles
-    // `{ >= }` with an ERROR child, and has_error() propagates up through
-    // connect_statement so check_and_lower! emits "invalid connect".
+    // `{ >= }` with an ERROR child, which lower_connect_body's ERROR arm
+    // reports.
     // An identifier-first token such as `shaft >= }` would cause the
     // variant_construction fork to partially match the identifier before dying,
     // orphaning `{ … }` as a member-level ERROR node instead.
@@ -534,8 +535,8 @@ fn connect_body_error_node_emits_diagnostic() {
 fn connect_statement_malformed_outer_emits_diagnostic() {
     // `connect a ->` is missing the right endpoint; tree-sitter produces a
     // connect_statement node with has_error() == true (MISSING "right" field).
-    // Without check_and_lower!, lower_member calls lower_connect which silently
-    // returns None via `?` on the missing right field — no diagnostic is emitted.
+    // Without the connect leaf's `lower_guarded`, lower_member would call lower_connect,
+    // which silently returns None via `?` on the missing right field — no diagnostic.
     let (_decls, errors) = parse_decls("structure S { port a : out T  connect a -> }");
     assert!(
         !errors.is_empty(),
@@ -557,8 +558,8 @@ fn connect_statement_malformed_outer_emits_diagnostic() {
 #[test]
 fn connect_statement_valid_outer_no_spurious_errors() {
     // A simple well-formed connect must produce zero parse errors even after
-    // wrapping the connect_statement arm with check_and_lower!. This guards
-    // against check_and_lower! accidentally triggering false positives on
+    // wrapping the connect_statement arm in the leaf guard `lower_guarded`. This
+    // guards against the guard accidentally triggering false positives on
     // valid connect statements where has_error() is false.
     let (decls, errors) =
         parse_decls("structure S { port a : out T  port b : in T  connect a -> b }");

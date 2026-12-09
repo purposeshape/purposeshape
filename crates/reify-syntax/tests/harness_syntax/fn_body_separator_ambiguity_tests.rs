@@ -64,7 +64,7 @@ fn nested_fault_in_fn_body_is_diagnosed() {
 /// quietly lost the malformed binding.
 ///
 /// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), task #5392.
-/// This is the property `lower_function_checked` introduced: the fn arms were the sole member
+/// This is the property the fn arms' fault guard introduced: they were the sole member
 /// kind lowered UNGUARDED, so a nested MISSING node evaporated the `let` and left behind a
 /// `Declaration::Function` whose body no longer corresponded to its source. Its sibling above
 /// pins the DIAGNOSTIC half; stating this half as a disjunction with that one ("a diagnostic
