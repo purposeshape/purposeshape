@@ -55,6 +55,21 @@ contains() {
     esac
 }
 
+# The one convention for every fixture repository this file builds (Section F's
+# branch fixture, Section I's ratchet repo): git with the ambient repository
+# environment stripped, because a hook-exported GIT_INDEX_FILE outranks
+# `git -C` (task 7106); and a commit that cannot reach a hook or a signing key.
+_scrubbed_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"
+}
+
+# _scrubbed_commit_all <repo> <message> — stages everything and commits it.
+_scrubbed_commit_all() {
+    _scrubbed_git -C "$1" add -A || return 1
+    _scrubbed_git -C "$1" -c user.name=t -c user.email=t@invalid -c core.hooksPath=/dev/null \
+        -c commit.gpgsign=false commit -q -m "$2"
+}
+
 # Host OCCT dirs — the two apply_env() may prepend (scripts/verify.sh).
 # Named once so the Section-A reconstruction below and the Section-B sqlite3
 # probe cannot drift apart.
@@ -426,8 +441,8 @@ expect_unscrubbed "$PLAN_ALL" 'nextest run -p reify-gui' \
 echo ""
 echo "--- Section F: verify.sh's own subprocesses run on the ambient loader path ---"
 
-# BEHAVIOURAL. A PATH shim of recording wrappers. Each appends
-# "<tool><TAB><inherited LD_LIBRARY_PATH>" to a log, then execs the REAL binary
+# BEHAVIOURAL. A PATH shim of recording wrappers. Each appends one record to a
+# log (format: at the wrapper heredoc below), then execs the REAL binary
 # through $SHIM_DIR/real/<tool> — a symlink resolved HERE, before the shim dir
 # joins PATH, so the exec can never recurse into the wrapper. `bash` and `env`
 # are deliberately NOT shimmed: the probe is invoked through both, and the real
@@ -444,12 +459,14 @@ mkdir -p "$SHIM_DIR/bin" "$SHIM_DIR/real"
 # One wrapper body for all seven, dispatching on $0's basename — a symlinked
 # script's $0 is the path as INVOKED, never resolved. It lives outside
 # $SHIM_DIR/bin so PATH lookup cannot reach it directly. Each record is
-# "<tool><TAB><inherited LD_LIBRARY_PATH><TAB><argv>", argv newlines flattened
-# so one fork stays one record.
+# "<tool><US><inherited LD_LIBRARY_PATH><US><argv>", argv newlines flattened so
+# one fork stays one record. The separator is US (0x1f), not a tab: tab is IFS
+# whitespace, so `read` would collapse the empty field of a forked process whose
+# inherited loader path is "" and misparse its argv as the loader path.
 cat > "$SHIM_DIR/wrapper" <<EOF
 #!/usr/bin/env bash
 _t="\${0##*/}"
-printf '%s\t%s\t%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" "\${*//\$'\n'/ }" >> '$SHIM_LOG'
+printf '%s\x1f%s\x1f%s\n' "\$_t" "\${LD_LIBRARY_PATH-<UNSET>}" "\${*//\$'\n'/ }" >> '$SHIM_LOG'
 exec '$SHIM_DIR/real'/"\$_t" "\$@"
 EOF
 chmod +x "$SHIM_DIR/wrapper"
@@ -471,18 +488,14 @@ done
 build_shim_branch_fixture() {
     local dir="$1"
     copy_verify_sandbox "$dir" || return 1
-    git -C "$dir" init -q || return 1
-    git -C "$dir" config user.email "test@test.com" || return 1
-    git -C "$dir" config user.name "Test" || return 1
-    git -C "$dir" add -A || return 1
-    git -C "$dir" commit -q -m "base" || return 1
-    git -C "$dir" branch -M main || return 1
-    git -C "$dir" checkout -q -b task-branch || return 1
+    _scrubbed_git init -q "$dir" || return 1
+    _scrubbed_commit_all "$dir" "base" || return 1
+    _scrubbed_git -C "$dir" branch -M main || return 1
+    _scrubbed_git -C "$dir" checkout -q -b task-branch || return 1
     mkdir -p "$dir/crates/reify-core/src" "$dir/tests/prd-gate/fixtures" || return 1
     printf '// ld shim probe\n' > "$dir/crates/reify-core/src/lib.rs" || return 1
     printf 'x\n' > "$dir/tests/prd-gate/fixtures/ld_shim_probe.ri" || return 1
-    git -C "$dir" add crates/reify-core/src/lib.rs tests/prd-gate/fixtures/ld_shim_probe.ri || return 1
-    git -C "$dir" commit -q -m "task changes" || return 1
+    _scrubbed_commit_all "$dir" "task changes" || return 1
 }
 
 # Built BEFORE the shim dir joins PATH (below), so no setup git call is recorded,
@@ -518,7 +531,7 @@ _SEAM_SCOPE_DIFF=0
 _SEAM_OCCT_SET=0
 _SEAM_FIXTURE_COUPLING=0
 _SEAM_RELEASE_SET=0
-while IFS=$'\t' read -r _tool _val _argv; do
+while IFS=$'\x1f' read -r _tool _val _argv; do
     _SHIM_TOTAL=$((_SHIM_TOTAL + 1))
     case "$_tool:$_argv" in
         git:*" diff "*)                      _SEAM_SCOPE_DIFF=1 ;;&
@@ -766,12 +779,6 @@ declare -A _LD_PREPEND_ALLOWED=(
 # or a plain set (no reference) does not match.
 _LD_PREPEND_ERE='LD_LIBRARY_PATH="?[^"[:space:]]+\$\{?[A-Za-z_]*LD_LIBRARY_PATH'
 
-# git with the ambient repository environment stripped: a hook-exported
-# GIT_INDEX_FILE outranks `git -C` (task 7106).
-_nlp_git() {
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"
-}
-
 # _count_ld_prepends <repo-root> — sets _LD_PREPEND_RC (git grep's rc: 0 match,
 # 1 none, >=2 error), _LD_PREPEND_MATCHES (one "path:line:text" per line),
 # _LD_PREPEND_EXCESS (" path=N" for every path holding more prepends than it is
@@ -785,7 +792,7 @@ _count_ld_prepends() {
     local _line _path
     local -A _count=()
     _LD_PREPEND_RC=0
-    _LD_PREPEND_MATCHES="$(_nlp_git -C "$1" grep -nE "$_LD_PREPEND_ERE" -- '*.sh')" || _LD_PREPEND_RC=$?
+    _LD_PREPEND_MATCHES="$(_scrubbed_git -C "$1" grep -nE "$_LD_PREPEND_ERE" -- '*.sh')" || _LD_PREPEND_RC=$?
     while IFS= read -r _line; do
         [ -n "$_line" ] || continue
         _path="${_line%%:*}"
@@ -813,16 +820,12 @@ _ld_prepend_none_over() { _ld_prepend_scan_ran && [ -z "$_LD_PREPEND_EXCESS" ]; 
 # _nlp_assign <lhs> <rhs> — prints "<lhs>=<rhs>". The fixture lines are joined
 # here, so this file never matches the pattern it tests.
 _nlp_assign() { printf '%s=%s\n' "$1" "$2"; }
-_nlp_ratchet_commit() {
-    _nlp_git -C "$NLP_RATCHET_REPO" add -A
-    _nlp_git -C "$NLP_RATCHET_REPO" -c user.name=t -c user.email=t@invalid -c core.hooksPath=/dev/null \
-        -c commit.gpgsign=false commit -q -m "$1"
-}
+_nlp_ratchet_commit() { _scrubbed_commit_all "$NLP_RATCHET_REPO" "$1"; }
 
 # I1, sensitivity: every prepend form flags, the forms that are not prepends do
 # not, and an allowed path over its count flags too.
 NLP_RATCHET_REPO="$NLP_FIX/ratchet-repo"
-_nlp_git init -q "$NLP_RATCHET_REPO"
+_scrubbed_git init -q "$NLP_RATCHET_REPO"
 mkdir -p "$NLP_RATCHET_REPO/scripts"
 {
     _nlp_assign 'export LD_LIBRARY_PATH' '"$D${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
@@ -851,7 +854,7 @@ assert "I1: an allowed path holding a second prepend beyond its allowance flags 
 assert "I1: an allowance with fewer prepends than its row reports as stale (under:${_LD_PREPEND_STALE:- none})" \
     contains "$_LD_PREPEND_STALE" " scripts/lib_native_ld_path.sh=0"
 
-_nlp_git -C "$NLP_RATCHET_REPO" rm -q prepends.sh
+_scrubbed_git -C "$NLP_RATCHET_REPO" rm -q prepends.sh
 _nlp_assign 'export LD_LIBRARY_PATH' '"$PIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' > "$NLP_RATCHET_REPO/scripts/lib_gui_launch.sh"
 _nlp_ratchet_commit clear
 _count_ld_prepends "$NLP_RATCHET_REPO"
