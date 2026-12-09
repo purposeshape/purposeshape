@@ -4,9 +4,10 @@
 //! they cannot silently drift:
 //! - β1 (runtime): `crates/reify-expr/tests/mul_div_runtime_truth_table.rs`
 //!   — `eval_mul`/`eval_div` pinned through public `eval_expr`.
-//! - β2 (static): `infer_mul_div_result` (`operator_typing.rs`) — the
-//!   `Some(T)`=accept / `None`=reject partition that `compile_binop`'s
-//!   Mul/Div typing delegates to.
+//! - β2 (static): `compile()`'s result type for a Mul/Div `BinOp`, which
+//!   `compile_binop` takes from `infer_mul_div_result` (`operator_typing.rs`)
+//!   — `Some(T)` when the pairing is accepted and typed `T`, `None` when it
+//!   is refused.
 //!
 //! Cites `docs/prds/v0_6/compiler-type-hygiene.md` §7.2 (the parity
 //! contract, lines 72-77) and §3 decision 4 (the exemption ledger, line
@@ -18,23 +19,22 @@
 //!
 //! For op ∈ {Mul, Div} and every operand-kind pair that has a runtime
 //! `Value` representation:
-//! - runtime non-Undef ⇒ `infer_mul_div_result` returns `Some(T)` whose
-//!   kind — and, for Scalar/Complex results, dimension — matches the
-//!   runtime result's value kind ("dimension-correct for scalar algebra").
+//! - runtime non-Undef ⇒ the static side is `Some(T)` whose kind — and,
+//!   for Scalar/Complex results, dimension — matches the runtime result's
+//!   value kind ("dimension-correct for scalar algebra").
 //! - runtime structurally-Undef (excluding DATA-DRIVEN-Undef — div-by-zero,
 //!   non-finite quaternion — a runtime VALUE question, not a static TYPE
-//!   question) ⇒ `infer_mul_div_result` returns `None`.
+//!   question) ⇒ the static side is `None`.
 //! - Divergences are allowed ONLY via the commented `EXEMPTION_LEDGER`
 //!   (§3 decision 4); an unledgered divergence panics.
 //!
 //! ## Access to the static table
 //!
-//! The static side is `compile()`'s observable answer, read by
-//! [`compiled_mul_div_result`]: it compiles `let v = l OP r` over params of
-//! the row's operand types and reads the `BinOp`'s `result_type`, which
-//! `compile_binop` takes from `infer_mul_div_result`. An accepted pairing
-//! yields its result type (`Some(T)`); a refused one is poisoned to
-//! `Type::Error` with a coded diagnostic (`None`).
+//! [`compiled_mul_div_result`] reads the static side: it compiles
+//! `let v = l OP r` over params of the row's operand types and reads the
+//! `BinOp`'s `result_type`. An accepted pairing yields its result type
+//! (`Some(T)`); a refused one is poisoned to `Type::Error` with a coded
+//! diagnostic (`None`).
 //!
 //! ## Reuse note
 //!
@@ -527,14 +527,15 @@ fn rejection_parity_batch() {
 
 // ── None → ArithOperandKind anchor ──────────────────────────────────────────
 
-/// Ties the abstract `None` reject-partition to the OBSERVABLE diagnostic
-/// named in the PRD contract (§7.2): a representative structural-Undef pair
-/// (`Vector3<Length> × Vector3<Length>`, the first row of the batch above)
-/// must actually surface `DiagnosticCode::ArithOperandKind` when compiled
-/// through the real pipeline — belt-and-suspenders coverage for the `None`
-/// partition without re-testing β2's full guard suite
-/// (`mul_div_operand_guard_tests.rs`, whose `compile_source` +
-/// filter-`Severity::Error` pattern this reuses; design decision 4).
+/// A direct spot check, independent of [`compiled_mul_div_result`], that a
+/// representative structural-Undef pair (`Vector3<Length> × Vector3<Length>`,
+/// the first row of the batch above) surfaces the diagnostic the PRD
+/// contract names (§7.2), `DiagnosticCode::ArithOperandKind`. The oracle
+/// accepts `ArithOperandKind` or `DimensionExponentOverflow` on any refusal;
+/// this pins the one code a kind mismatch must carry, without re-testing
+/// β2's full guard suite (`mul_div_operand_guard_tests.rs`, whose
+/// `compile_source` + filter-`Severity::Error` pattern this reuses; design
+/// decision 4).
 #[test]
 fn none_partition_anchors_to_arith_operand_kind_diagnostic() {
     let source = r#"
@@ -694,8 +695,8 @@ fn int_int_nondivisible_division_is_a_ledgered_divergence() {
 /// Undef from the structural-reject rule, so these rows are deliberately
 /// ABSENT from `rejection_rows()` — this test documents why: the static
 /// side does NOT reject `(Int, Int)`/`(Scalar[L], Int)` (it accepts, same as
-/// the positive-batch rows), so asserting `infer_mul_div_result == None` for
-/// them would be WRONG, not merely redundant.
+/// the positive-batch rows), so asserting a static `None` for them would be
+/// WRONG, not merely redundant.
 #[test]
 fn data_driven_undef_rows_are_excluded_from_structural_reject_rule() {
     // Int / 0 — value-dependent Undef.
