@@ -287,6 +287,7 @@ pub fn check_with_runs_db_use(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
 /// hook actually invokes.
 ///
 /// The findings projection of [`check_pre_done_with_runs_db_use`].
+// G-allow: findings-only projection for library callers; tests/p5.rs pins the pre-done contract through it, while the bin reads check_pre_done_with_runs_db_use for its runs.db use
 pub fn check_pre_done(ctx: &AuditContext, task_id: &str) -> Vec<Finding> {
     check_pre_done_with_runs_db_use(ctx, task_id).0
 }
