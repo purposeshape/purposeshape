@@ -63,8 +63,7 @@ pub(crate) enum ReprPolicy {
 /// or thicken result is still OCCT's COMPOUND wrapper, so C++ code branching
 /// on `ShapeType()` sees COMPOUND where `repr_of` says Solid.
 pub(crate) fn brep_kind_of_shape(shape: &ffi::ffi::OcctShape) -> Result<BRepKind, GeometryError> {
-    let kind = ffi::ffi::body_shape_kind(shape)
-        .map_err(FfiFault::from)?;
+    let kind = ffi::ffi::body_shape_kind(shape).map_err(FfiFault::from)?;
     BRepKind::try_from(kind)
 }
 
@@ -242,14 +241,11 @@ impl ShapeStore {
                 SubShapeKind::Face => ffi::ffi::get_faces(shape),
                 SubShapeKind::Vertex => ffi::ffi::get_vertices(shape),
             }
-            .map_err(FfiFault::from)
-            .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+            .map_err(FfiFault::from)?;
             let len = ffi::ffi::shape_vec_len(&vec);
             let mut buf = Vec::with_capacity(len);
             for i in 0..len {
-                let sub = ffi::ffi::shape_vec_at(&vec, i)
-                    .map_err(FfiFault::from)
-                    .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+                let sub = ffi::ffi::shape_vec_at(&vec, i).map_err(FfiFault::from)?;
                 buf.push(sub);
             }
             buf

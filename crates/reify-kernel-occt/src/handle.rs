@@ -1245,7 +1245,7 @@ impl OcctKernelHandle {
     ///
     /// # Errors
     ///
-    /// Propagates `QueryError::InvalidHandle` or `QueryError::QueryFailed`
+    /// Propagates `QueryError::InvalidHandle` or `QueryError::Kernel`
     /// from the underlying kernel call, and [`ChannelDied`] (converted to a
     /// `QueryError`) if the kernel thread has exited.
     ///

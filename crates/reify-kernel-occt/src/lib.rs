@@ -425,7 +425,7 @@ impl OcctKernel {
     /// any tolerance/exclusion semantics on top.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// Part of the kinematic-constraints FFI (docs/prds/kinematic-constraints.md
     /// task 7). Wrapped by task 2531's stdlib `interferes`/`interferes_with`.
@@ -444,7 +444,7 @@ impl OcctKernel {
     /// Face-touching pairs count as interfering — matches `shapes_intersect` semantics.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     pub fn interferes_with_transform(
         &self,
         a: GeometryHandleId,
@@ -459,7 +459,7 @@ impl OcctKernel {
     /// Returns `Ok(distance)` — 0.0 for overlapping shapes.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// Part of the kinematic-constraints FFI (docs/prds/kinematic-constraints.md
     /// task 7). Wrapped by task 2531's stdlib `min_clearance`.
@@ -478,7 +478,7 @@ impl OcctKernel {
     /// `min_clearance(translate_rotate(a, t), b)` within floating-point tolerance.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     pub fn distance_with_transform(
         &self,
         a: GeometryHandleId,
@@ -553,7 +553,7 @@ impl OcctKernel {
     /// the shell boundary rather than coinciding with the query point.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// The return type is `[f64; 3]` rather than the FFI-internal `Point3`
     /// struct: `Point3` is a cxx-bridge type internal to the FFI, so the
@@ -578,7 +578,7 @@ impl OcctKernel {
     /// consumed by `OcctProjector::vertex_position` in `projector_impl.rs`.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is
-    /// unknown; `Err(QueryError::QueryFailed(...))` if the shape is not a
+    /// unknown; `Err(QueryError::Kernel(_))` if the shape is not a
     /// `TopoDS_Vertex` or the OCCT call fails. Return type is `[f64; 3]` for
     /// the same reason as `closest_point_on_shape`.
     pub fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
@@ -600,15 +600,15 @@ impl OcctKernel {
     /// is still geometrically meaningful.
     ///
     /// Both handles must name `BRepKind::Face` shapes — the `TopAbs_FACE`
-    /// check is performed on the C++ side so errors flow through
-    /// `QueryFailed(e.to_string())` with a recognizable prefix.
+    /// check is performed on the C++ side, so a non-face surfaces as a
+    /// `QueryError::Kernel` fault.
     ///
     /// Returns radians in `[0, π]`.
     ///
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if either handle is unknown.
-    /// - `QueryError::QueryFailed` — if either shape is not a face, has no
+    /// - `QueryError::Kernel` — if either shape is not a face, has no
     ///   underlying surface, yields a degenerate normal, or any OCCT call fails.
     pub fn surface_angle(
         &self,
@@ -632,7 +632,7 @@ impl OcctKernel {
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
     /// - `QueryError::NonFiniteParameter` — if `(u, v)` contains NaN or ±Inf.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, yields a degenerate normal, or any OCCT call
     ///   fails.
     pub fn surface_normal_at(
@@ -661,7 +661,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, projection
+    /// - `QueryError::Kernel` — if the shape is not a face, projection
     ///   fails, the surface yields a degenerate normal, or any OCCT call fails.
     pub fn surface_normal_at_point(
         &self,
@@ -691,7 +691,7 @@ impl OcctKernel {
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
     /// - `QueryError::NonFiniteParameter` — if `(u, v)` contains NaN or ±Inf.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, curvature is undefined at `(u, v)`, or any OCCT
     ///   call fails.
     pub fn curvature_at(
@@ -716,7 +716,7 @@ impl OcctKernel {
     /// full circle in the XY plane OCCT returns κ > 0.
     ///
     /// Returns `Err(QueryError::InvalidHandle)` if `handle` is unknown.
-    /// Returns `Err(QueryError::QueryFailed)` if the shape is not an edge, has
+    /// Returns `Err(QueryError::Kernel(_))` if the shape is not an edge, has
     /// no underlying curve, projection fails, or the tangent is undefined.
     pub fn curve_curvature_at(
         &self,
@@ -751,7 +751,7 @@ impl OcctKernel {
     /// (returns `true` only when `dist.Value()` is exactly 0).
     ///
     /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-    /// Negative or NaN values map to `Err(QueryError::QueryFailed(_))` rather than
+    /// Negative or NaN values map to `Err(QueryError::Kernel(_))` rather than
     /// silently producing misleading results.
     ///
     /// **Naming caveat:** The name `point_on_shape` implies surface membership, but
@@ -761,7 +761,7 @@ impl OcctKernel {
     /// surface-only membership is tracked in escalation esc-2829-6 / parent task 2324.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if `handle` is unknown, or
-    /// `Err(QueryError::QueryFailed(_))` if the OCCT computation fails.
+    /// `Err(QueryError::Kernel(_))` if the OCCT computation fails.
     pub fn point_on_shape(
         &self,
         handle: GeometryHandleId,
@@ -785,10 +785,10 @@ impl OcctKernel {
     /// default confusion threshold.
     ///
     /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-    /// Negative or NaN values map to `Err(QueryError::QueryFailed(_))`.
+    /// Negative or NaN values map to `Err(QueryError::Kernel(_))`.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if `handle` is unknown, or
-    /// `Err(QueryError::QueryFailed(_))` if the OCCT computation fails.
+    /// `Err(QueryError::Kernel(_))` if the OCCT computation fails.
     pub fn contains(
         &self,
         handle: GeometryHandleId,
@@ -812,7 +812,7 @@ impl OcctKernel {
     /// (= 8 per PRD §5.2) so that constant remains the single authoritative source.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(_))` if `tolerance` is non-finite
+    /// Returns `Err(QueryError::Kernel(_))` if `tolerance` is non-finite
     /// or negative, or if the OCCT computation fails.
     pub fn geo_equiv(
         &self,
@@ -1409,7 +1409,7 @@ impl OcctKernel {
     /// `ShapeStore::get` (returns `QueryError::InvalidHandle` on miss),
     /// builds a [`ffi::ffi::TessResult`] from the mesh (normals unused by the
     /// metric), then calls the FFI, mapping any error to
-    /// `QueryError::QueryFailed`.
+    /// `QueryError::Kernel`.
     ///
     /// See [`ffi::ffi::measure_mesh_deviation`] for the sampling algorithm.
     ///
@@ -1532,7 +1532,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, or yields a degenerate normal.
     pub fn face_outward_unit_normal_for_test(
         &self,
