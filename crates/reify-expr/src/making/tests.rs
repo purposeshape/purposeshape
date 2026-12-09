@@ -23,6 +23,7 @@ structure def Wrap { param p : Plate }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
 fn dbl(t : Length) -> Length { t * 2 }
+fn ignores(t : Length) -> Length { 1mm }
 fn sum3(a : Length, b : Length) -> Plate { Plate(t: a + b + a) }
 structure def Probe {
     param x : Length
@@ -42,6 +43,7 @@ structure def Probe {
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
     let through_a_function = Plate(t: dbl(x) + p)
+    let through_an_ignoring_function = Plate(t: ignores(x) + p)
     let repeated_direct = Plate(t: x + p + x)
     let repeated_through_parameters = sum3(x, p)
     let siblings = Holder(ts: [x], o: some(p))
@@ -403,6 +405,18 @@ fn a_function_called_in_an_argument_brings_the_reads_behind_its_parameter() {
     let compiled = compiled();
     assert_eq!(
         origins_of(&compiled, "through_a_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+/// `ignores(x)` reads `x` while its own argument's origin is taken, inside
+/// the origin of `Plate`'s argument, and its body never reads its
+/// parameter: only the read log keeps `x` for the enclosing argument.
+#[test]
+fn a_read_inside_a_nested_argument_is_kept_for_the_argument_enclosing_it() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_an_ignoring_function"),
         vec![computed(&["x", "p"], false)]
     );
 }
