@@ -79,6 +79,9 @@ pub use geometry::diagnose as geometry_diagnose;
 /// `undef`.
 pub use orientation::diagnose as orientation_diagnose;
 
+/// The exact set of names the private orientation dispatcher evaluates.
+pub use orientation::ORIENTATION_DISPATCH_NAMES;
+
 /// Public re-export of the `dir` builtin's post-`Value::Undef` classifier
 /// (direction-typing β). Drained by `crates/reify-expr/src/lib.rs`'s
 /// `emit_undef_builtin_diagnostics`: a dimensioned component is

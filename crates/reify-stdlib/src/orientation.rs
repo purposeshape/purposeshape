@@ -5,7 +5,30 @@ use reify_ir::{DecodeDirectionError, UnitVec3, Value, decode_direction, quaterni
 
 use crate::helpers::{sanitize_value, tensor_components_f64, trig_input};
 
+/// The exact set of names `eval_orientation` evaluates: the dispatcher declines
+/// any name not listed here, so an arm without an entry is dead. reify-eval's
+/// `registry_drift_tests` pins this list against the compiler's orientation
+/// families.
+pub const ORIENTATION_DISPATCH_NAMES: &[&str] = &[
+    "orient_identity",
+    "orient_quaternion",
+    "orient_euler",
+    "orient_basis",
+    "orient_look_at",
+    "orient_log",
+    "orient_inverse",
+    "orient_compose",
+    "orient_to_euler",
+    "orient_to_axis_angle",
+    "orient_slerp",
+    "orient_exp",
+    "orient_axis_angle",
+];
+
 pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
+    if !ORIENTATION_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match name {
         "orient_identity" => {
             if args.is_empty() {
