@@ -25,6 +25,15 @@ import adoption_ratchet as ar  # noqa: E402
 DISCOVERY_ROW = "inline-discovery-loop"
 RAW_CAPTURE_ROW = "raw-print-plan-capture"
 UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
+KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
+KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
+KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
+# The crate each bespoke-kernel-double row scans.
+KERNEL_DOUBLE_ROW_CRATES = {
+    KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
+    KERNEL_DOUBLE_GEOMETRY_ROW: "reify-geometry",
+    KERNEL_DOUBLE_MESH_MORPH_ROW: "reify-mesh-morph",
+}
 
 
 def parse(text):
@@ -335,6 +344,47 @@ class RealManifest(TempRoot):
         (result,) = ar.evaluate((row,), self.root)
         self.assertEqual(result.count, 2)
         self.assertEqual(result.violation is not None, row.ceiling < 2)
+
+    def kernel_double_rows(self):
+        return {pattern_id: self.real_row(pattern_id) for pattern_id in KERNEL_DOUBLE_ROW_CRATES}
+
+    def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
+        rows = self.kernel_double_rows()
+        for pattern_id, crate in KERNEL_DOUBLE_ROW_CRATES.items():
+            with self.subTest(pattern_id):
+                self.assertEqual(rows[pattern_id].path_glob, f"crates/{crate}/**/*.rs")
+        self.assertEqual(len({row.pattern.pattern for row in rows.values()}), 1)
+
+    def test_kernel_double_ere_matches_every_impl_shape(self):
+        pattern = self.real_row(KERNEL_DOUBLE_EVAL_ROW).pattern
+        for shape in ("impl GeometryKernel for Foo {",
+                      "    impl reify_ir::GeometryKernel for ExportRecordingKernel {",
+                      "impl<H: KernelAttributeHook> GeometryKernel for HookKernel<H> {",
+                      "impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {"):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_kernel_double_ere_ignores_comments_other_traits_and_trait_objects(self):
+        pattern = self.real_row(KERNEL_DOUBLE_EVAL_ROW).pattern
+        for shape in ("// impl GeometryKernel for Foo {",
+                      "impl KernelAttributeHook for Foo {",
+                      "fn make() -> Box<dyn GeometryKernel> {",
+                      "let k: &dyn GeometryKernel = &kernel;"):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_adding_a_kernel_double_raises_its_crates_count(self):
+        for pattern_id, row in self.kernel_double_rows().items():
+            with self.subTest(pattern_id):
+                rel = f"crates/{KERNEL_DOUBLE_ROW_CRATES[pattern_id]}/src/lib.rs"
+                target = self.root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO_ROOT / rel, target)
+                (before,) = ar.evaluate((row,), self.root)
+                with target.open("a") as fh:
+                    fh.write("impl GeometryKernel for Extra {\n")
+                (after,) = ar.evaluate((row,), self.root)
+                self.assertEqual(after.count, before.count + 1)
 
 
 class LiveTree(unittest.TestCase):
