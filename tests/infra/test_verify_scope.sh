@@ -2274,7 +2274,7 @@ assert "B7/Cargo.lock: clippy keeps --workspace (affected=ALL, no narrowing)" \
 assert "B7/Cargo.lock: ungated tail keeps --workspace (affected=ALL, no narrowing)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run) --workspace"' _ "$PLAN_OUT"
 assert "B7/Cargo.lock: NO affected -p narrowing (affected=ALL, no narrowing)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "cargo clippy.*-p reify-"' _ "$PLAN_OUT"
+    refute plan_narrowing_axis_match "$PLAN_OUT" 'cargo clippy.*-p reify-'
 
 # ---------------------------------------------------------------------------
 # Scenario B9-default: staged without --narrow -> current --workspace behavior
