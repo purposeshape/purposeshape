@@ -10,14 +10,17 @@ import os
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 LEXER_LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib_rust_production_view.sh"
 
-_SPAWN = 'source "$1" && prog="${!2}\n$3" && shift 3 && awk "$prog" "$@"'
+_EXPORTS = ("RUST_LEXER_AWK", "RUST_PRODUCTION_VIEW_AWK")
+_LOAD = 'source "$1" && printf "%s\\0%s" "$RUST_LEXER_AWK" "$RUST_PRODUCTION_VIEW_AWK"'
 
 _FILE_MARK = "\x01"
 
@@ -169,14 +172,32 @@ def _batch_label(paths: list[Path]) -> str:
     return str(first) if len(paths) == 1 else f"{first} and {len(paths) - 1} more file(s)"
 
 
+@cache
+def _lexer_programs() -> Mapping[str, str]:
+    """The lib's two awk program texts by export name, read by one bash run per
+    process. A failed load raises and is not cached, so the next call retries."""
+    try:
+        proc = subprocess.run(["bash", "-c", _LOAD, "bash", str(LEXER_LIB)],
+                              stdin=subprocess.DEVNULL, capture_output=True)
+    except OSError as error:
+        raise LexError(f"could not launch bash to load {LEXER_LIB}: {error}") from error
+    texts = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
+    if proc.returncode != 0 or proc.stderr or len(texts) != len(_EXPORTS) or not all(texts):
+        raise LexError(f"loading {LEXER_LIB} exited {proc.returncode} without both of "
+                       f"{', '.join(_EXPORTS)}: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return MappingProxyType(dict(zip(_EXPORTS, texts)))
+
+
 def _run_awk(export: str, driver: str, paths: list[Path], stdin: bytes = b"") -> list[str]:
     """One awk run of the lib's `export` plus `driver` over `paths`. Operands are
     absolute, so no file name reads as an awk assignment or option."""
     operands = [os.path.abspath(path) for path in paths]
     try:
-        proc = subprocess.run(
-            ["bash", "-c", _SPAWN, "bash", str(LEXER_LIB), export, driver, *operands],
-            input=stdin, capture_output=True, env={**os.environ, "LC_ALL": "C"})
+        program = _lexer_programs()[export] + "\n" + driver
+        proc = subprocess.run(["awk", program, *operands],
+                              input=stdin, capture_output=True, env={**os.environ, "LC_ALL": "C"})
+    except LexError as error:
+        raise LexError(f"{_batch_label(paths)}: {error}") from error
     except OSError as error:
         raise LexError(f"{_batch_label(paths)}: could not launch the shared lexer: "
                        f"{error}") from error
