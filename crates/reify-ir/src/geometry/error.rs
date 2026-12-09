@@ -130,7 +130,8 @@ pub enum KernelFault {
     /// A geometry-kernel contract was violated, in either direction: the
     /// kernel refused its input, or it returned a value outside its contract
     /// (e.g. an unrecognised shape kind). The OCCT kernel's `From<FfiFault>`
-    /// maps a fault of kind `Contract` here. Not to be confused with
+    /// maps a fault of kind `Contract` here, and its Rust-side line-segment and
+    /// NURBS input guards raise it directly. Not to be confused with
     /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
     /// a kernel-emitted mesh breaks reify's own mesh contract.
     ContractViolation {

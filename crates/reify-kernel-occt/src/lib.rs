@@ -380,9 +380,11 @@ impl OcctKernel {
     /// multiple instances of the same source solid into a single
     /// `MANIFOLD_SOLID_BREP`.  Source handles remain valid after the call.
     ///
-    /// Returns `Err(GeometryError::OperationFailed)` when:
-    /// - `handles` is empty, or
-    /// - any handle is unknown.
+    /// Errors:
+    /// - an empty `handles` is `OperationFailed`;
+    /// - an unknown handle is `InvalidReference`, a corrupt one `CorruptHandle`;
+    /// - a failing OCCT compound build is its typed fault (`ContractViolation` /
+    ///   `KernelFailure`).
     pub fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
@@ -401,12 +403,11 @@ impl OcctKernel {
     /// volume), disjoint inputs come back as a watertight multi-solid.  Source
     /// handles remain valid after the call.
     ///
-    /// Returns `Err(GeometryError::OperationFailed)` when:
-    /// - `handles` is empty, or
-    /// - any handle is unknown.
-    ///
-    /// A failing OCCT fuse surfaces as its typed fault (`ContractViolation` /
-    /// `KernelFailure`).
+    /// Errors:
+    /// - an empty `handles` is `OperationFailed`;
+    /// - an unknown handle is `InvalidReference`, a corrupt one `CorruptHandle`;
+    /// - a failing OCCT fuse is its typed fault (`ContractViolation` /
+    ///   `KernelFailure`).
     pub fn fuse_all(
         &mut self,
         handles: &[GeometryHandleId],
@@ -1927,13 +1928,11 @@ mod tests {
         //   dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ — the Rust guard's
         //   `ContractViolation` must NOT be the error. `Ok` is not required:
         //   CPP_LINE_WIRE_MIN_LENGTH_SQ is 100× above the Rust floor, so the C++ layer
-        //   still rejects this input with a plain runtime_error, a different variant.
+        //   still rejects this input with a plain runtime_error, which `wrap_occt_call`
+        //   envelopes as an Internal fault of op "make_line_wire" → `KernelFailure`.
         // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
-
-        // Above-floor case: dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ.
-        // The Rust guard must NOT fire; any error here is from the C++ layer.
         let above_dx = (1.1 * crate::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
         debug_assert!(
             above_dx * above_dx > crate::RUST_LINE_WIRE_MIN_LENGTH_SQ,
@@ -1948,11 +1947,14 @@ mod tests {
             y2: 0.0,
             z2: 0.0,
         });
-        assert!(
-            !matches!(above_result, Err(GeometryError::ContractViolation { .. })),
-            "above-floor case must not fire the Rust guard (C++ rejection or Ok expected \
-             here), got: {above_result:?}. This indicates the Rust guard was widened to \
-             fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
-        );
+        match above_result {
+            Ok(_) => {}
+            Err(GeometryError::KernelFailure { ref op, .. }) if op == "make_line_wire" => {}
+            other => panic!(
+                "above-floor case: expected Ok or the C++ floor's KernelFailure \
+                 {{ op: \"make_line_wire\" }}, got: {other:?}. A ContractViolation means \
+                 the Rust guard was widened to fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
+            ),
+        }
     }
 }

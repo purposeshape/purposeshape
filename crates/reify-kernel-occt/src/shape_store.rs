@@ -415,7 +415,7 @@ mod tests {
     fn insert_refuses_a_shape_it_cannot_name_a_kind_for() {
         const UNKNOWN_SOURCE: GeometryHandleId = GeometryHandleId(999_999);
         type ErrorMatcher = fn(&GeometryError) -> bool;
-        fn names_null_shape(err: &GeometryError) -> bool {
+        fn is_contract_violation(err: &GeometryError) -> bool {
             matches!(err, GeometryError::ContractViolation { .. })
         }
         fn is_unknown_source(err: &GeometryError) -> bool {
@@ -427,7 +427,7 @@ mod tests {
                 "null shape under Classify",
                 ffi::ffi::make_null_shape_for_test(),
                 ReprPolicy::Classify,
-                names_null_shape,
+                is_contract_violation,
             ),
             (
                 "Inherit from an unknown source",
