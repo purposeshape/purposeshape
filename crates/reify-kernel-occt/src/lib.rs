@@ -1245,13 +1245,25 @@ impl OcctKernel {
     /// Demanded-tolerance plumbing into `export()` is task δ's responsibility.
     const DEFAULT_STL_TESSELLATION_TOLERANCE: f64 = 0.1;
 
+    /// The shape behind `handle`, refused if it carries no topology. Every
+    /// export entry point opens with this, before it looks at the format, so
+    /// no format can write an artifact from an empty shape.
+    fn exportable_shape(
+        &self,
+        handle: GeometryHandleId,
+    ) -> Result<&ffi::ffi::OcctShape, ExportError> {
+        let shape = self.store.get(handle)?;
+        ffi::ffi::reject_empty_export_shape(shape).map_err(FfiFault::from)?;
+        Ok(shape)
+    }
+
     pub fn export(
         &self,
         handle: GeometryHandleId,
         format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        let shape = self.store.get(handle)?;
+        let shape = self.exportable_shape(handle)?;
 
         match format {
             ExportFormat::Step => {
@@ -1298,7 +1310,7 @@ impl OcctKernel {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        let shape = self.store.get(handle)?;
+        let shape = self.exportable_shape(handle)?;
 
         match format {
             ExportFormat::Step => {
