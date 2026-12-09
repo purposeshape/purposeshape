@@ -341,7 +341,7 @@ fn outside(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
+    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
     use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
 
     use super::problem_of;
@@ -623,15 +623,83 @@ mod tests {
         );
     }
 
+    /// `auto`s written as constructor calls' arguments: in a `let`'s value,
+    /// guarded or not, in a guarded sub's call-form argument, in a
+    /// constraint, which rule F gives no anchor, and in an else branch.
+    const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length   let ok = t >= 0mm }\n\
+         structure def Widget { param p : Plate }\n\
+         structure def Made { let d = Plate(t: auto) }\n\
+         structure def Guarded { param c : Bool = true   let x = Plate(t: auto) where c }\n\
+         structure def Holder { param c : Bool = true   sub w = Widget(p: Plate(t: auto)) where \
+         c }\n\
+         structure def Loose { constraint Plate(t: auto).ok }\n\
+         structure def Else { param c : Bool = true   where c { let a : Length = 1mm } else { \
+         let e = Plate(t: auto) } }\n";
+
+    /// The site, `member#0.t` or `member.argument#0.t`, of the `auto` given
+    /// `t` by the call at chain `[0]` that `member`'s own expression, or its
+    /// argument `argument`, writes.
+    fn constructor_site(member: &str, argument: Option<&str>) -> UnknownAt {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: None,
+        };
+        let segments = argument
+            .map(|argument| AutoSiteSegment::Argument(name(argument)))
+            .into_iter()
+            .chain([
+                AutoSiteSegment::Chain(CallChain::new(vec![0]).expect("one index")),
+                AutoSiteSegment::Argument(name("t")),
+            ])
+            .collect();
+        UnknownAt::Argument(
+            AutoSite::new(anchor, segments).expect("each chain followed by its argument"),
+        )
+    }
+
     #[test]
-    fn an_unknown_the_problem_cannot_list_refuses_it() {
-        let definitions = compiled(
-            "structure def Plate { param t : Length }\n\
-             structure def Made { let d = Plate(t: auto) }\n",
+    fn a_constructor_auto_with_an_anchor_is_listed_at_its_site_under_its_members_guards() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        let unknowns = |definition: &str| {
+            problem(&definitions, definition, None)
+                .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
+                .unknowns
+        };
+        let guarded = |at: UnknownAt| ProblemUnknown {
+            at,
+            guards: vec![GuardAt::own(step_map::guard(0))],
+            given_under: None,
+        };
+        assert_eq!(
+            unknowns("Made"),
+            [ProblemUnknown {
+                at: constructor_site("d", None),
+                guards: vec![],
+                given_under: None,
+            }]
+        );
+        assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
+        assert_eq!(
+            unknowns("Holder"),
+            [guarded(constructor_site("w", Some("p")))]
+        );
+    }
+
+    #[test]
+    fn a_constructor_auto_with_no_anchor_or_in_an_alternative_refuses_the_problem() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        assert_eq!(
+            problem(&definitions, "Loose", None).err(),
+            Some(InstanceFailure::NotBuilt(Unbuilt::Unknown)),
+            "a constraint's constructor `auto` has no anchor"
         );
         assert_eq!(
-            problem(&definitions, "Made", None).err(),
-            Some(InstanceFailure::NotBuilt(Unbuilt::Unknown))
+            problem(&definitions, "Else", None).err(),
+            Some(InstanceFailure::NoKindSupplied {
+                member: MemberKind::Cell,
+                under_guard: true
+            }),
+            "a `let` writing an unknown in an else branch"
         );
     }
 

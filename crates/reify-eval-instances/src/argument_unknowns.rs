@@ -114,7 +114,9 @@ pub(crate) fn of_member(
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{AutoSite, PathElement, PathKey, PathName};
+    use reify_core::{
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathElement, PathKey, PathName,
+    };
 
     use super::of_table;
     use crate::step_map;
@@ -153,55 +155,87 @@ mod tests {
             .map(|unknown| {
                 (
                     unknown.site.clone(),
-                    unknown.written_for.clone(),
                     unknown.guards.clone(),
-                    unknown.braces_guard,
+                    unknown.written_under.clone(),
                 )
             })
             .collect();
         let member = |text: &str| step_map::member(&name(text));
-        let keyed = step_map::element(&PathElement::Key(PathKey::new("k")));
         let len = name("len");
         assert_eq!(
             listed,
             [
-                (
-                    site_of(&name("a"), None, &len),
-                    vec![member("a")],
-                    vec![],
-                    None
-                ),
+                (site_of(&name("a"), None, &len), vec![], None),
                 (
                     site_of(&name("a"), None, &name("t")),
-                    vec![member("a")],
                     vec![],
-                    Some(0)
+                    Some(vec![member("a"), step_map::braces_guard(0)])
                 ),
-                (
-                    site_of(&name("b"), None, &len),
-                    vec![member("b")],
-                    vec![],
-                    None
-                ),
+                (site_of(&name("b"), None, &len), vec![], None),
                 (
                     site_of(&name("c"), None, &len),
-                    vec![member("c")],
                     vec![step_map::guard(0)],
                     None
                 ),
                 (
                     site_of(&name("vents"), Some(&PathKey::new("k")), &len),
-                    vec![member("vents"), keyed],
                     vec![],
                     None
                 ),
             ],
             "`d`, in an else branch, writes none"
         );
+    }
+
+    /// `auto`s written as constructor calls' arguments: in a `let`'s value,
+    /// in a guarded sub's call-form argument, in a `where` block's
+    /// then-branch, and in its else branch.
+    const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length }\n\
+                                     structure def Widget { param p : Plate }\n\
+                                     structure def Made { param on : Bool = true  let d = \
+                                     Plate(t: auto)  sub w = Widget(p: Plate(t: auto)) where on  \
+                                     where on { let x = Plate(t: auto) } else { let y = Plate(t: \
+                                     auto) } }\n";
+
+    /// The site of the `auto` given `t` by the call at chain `[0]` that
+    /// `member`'s own expression, or its argument `argument`, writes.
+    fn constructor_site(member: &str, argument: Option<&str>) -> AutoSite {
+        let anchor = AutoAnchor::Member {
+            name: name(member),
+            key: None,
+        };
+        let segments = argument
+            .map(|argument| AutoSiteSegment::Argument(name(argument)))
+            .into_iter()
+            .chain([
+                AutoSiteSegment::Chain(CallChain::new(vec![0]).expect("one index")),
+                AutoSiteSegment::Argument(name("t")),
+            ])
+            .collect();
+        AutoSite::new(anchor, segments).expect("each chain followed by its argument")
+    }
+
+    #[test]
+    fn each_anchored_constructor_auto_is_listed_with_its_members_guards_and_no_braces_guard() {
+        let definitions = compiled(CONSTRUCTOR_AUTOS);
+        let made = in_entry("Made");
+        let table = &definitions.get(&made).expect("defines Made").members;
+        let listed: Vec<_> = of_table(table, TableSite::Definition(&made))
+            .into_iter()
+            .map(|unknown| (unknown.site, unknown.guards, unknown.written_under))
+            .collect();
         assert_eq!(
-            unknowns[1].braces_guard_steps(),
-            Some(vec![member("a"), step_map::braces_guard(0)])
+            listed,
+            [
+                (constructor_site("d", None), vec![], None),
+                (
+                    constructor_site("w", Some("p")),
+                    vec![step_map::guard(0)],
+                    None
+                ),
+                (constructor_site("x", None), vec![step_map::guard(1)], None),
+            ],
+            "`y`, in an else branch, writes none"
         );
-        assert_eq!(unknowns[0].braces_guard_steps(), None);
     }
 }
