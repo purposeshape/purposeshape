@@ -606,96 +606,157 @@ fn opener_over(
     inputs
 }
 
+/// What a session and a fresh core seeded from it told (PRD 5.5 check 2).
+struct Told {
+    /// The session's answer at each path asked, in order.
+    session: Vec<Answer<Erased>>,
+    /// The fresh core's answer at each path asked, in order.
+    fresh: Vec<Answer<Erased>>,
+    /// Each kind of result the session's `selected_store` showed `keep`,
+    /// with whether it was claimed deterministic.
+    kept: BTreeSet<(KindId, bool)>,
+    /// How many toy-solve bodies the fresh core ran.
+    fresh_solve_runs: u64,
+}
+
+impl Told {
+    /// The answer of `answers` at `path`, one of `asked`.
+    fn at(answers: &[Answer<Erased>], asked: &[Path], path: &Path) -> Answer<Erased> {
+        let index = asked.iter().position(|of| of == path).expect("asked");
+        answers[index].clone()
+    }
+}
+
 /// Each answer at `asked` a session told, asked for in one request on a
 /// snapshot of `inputs`, then each of them as a fresh core seeded with the
 /// session's results not claimed deterministic tells it, asked one at a
 /// time in the same order (PRD 5.5 check 2).
-fn told_by_session_and_fresh(
-    inputs: &dyn Fn() -> Vec<(InputKey, Input)>,
-    asked: &[Path],
-) -> (Vec<Answer<Erased>>, Vec<Answer<Erased>>) {
+fn told_by_session_and_fresh(inputs: &dyn Fn() -> Vec<(InputKey, Input)>, asked: &[Path]) -> Told {
     JITTERS.with(|runs| runs.set(0));
     TICKETS.with(|runs| runs.set(0));
     let mut session = opener_builder().debug_mode().build();
     let snapshot = session.snapshot(inputs());
     let paths: Vec<&Path> = asked.iter().collect();
     let told = toy::answers_to(&mut session, &snapshot, &paths);
-    let seeded = session.selected_store(|result| !result.deterministic());
+    let mut kept = BTreeSet::new();
+    let seeded = session.selected_store(|result| {
+        kept.insert((result.kind(), result.deterministic()));
+        !result.deterministic()
+    });
     let mut fresh = opener_builder().on_store(seeded).build();
     let snapshot = fresh.snapshot(inputs());
     let fresh_told = asked
         .iter()
         .map(|path| toy::answer_alone_and_end(&mut fresh, &snapshot, path))
         .collect();
-    (told, fresh_told)
+    Told {
+        session: told,
+        fresh: fresh_told,
+        kept,
+        fresh_solve_runs: fresh.counters().body_runs(toy::Solve::ID),
+    }
 }
 
-/// Q-C24 (catalogue section 6, property C22; task 10571's note of
-/// 2026-12-01): is a view-opener's result deterministic when a result
-/// computed under one of its trials is not? The body sees outcomes only.
+/// Q-C24 (catalogue section 6, property C22), as Leo ruled it (2026-12-09,
+/// esc-10571-3): a view-opener whose trials took a result that is not
+/// deterministic is itself not deterministic, whatever its body claims.
 /// Here the toy solve, which claims its result deterministic, tries u at
 /// 1, 2 and 3 under a constraint c that answers u less the number of its
 /// run, so which candidate holds depends on which result each trial's c
-/// gave: run 1 under u = 1 gives 0, which holds. A fresh core handed the
-/// session's results not claimed deterministic answers as the session did,
-/// before any trim: it runs the solve again, being handed no result for
-/// it, and each of its trials finds the c the session's trial filed. Run
-/// again instead, c would give -1, -1 and -1, and no candidate would hold.
-/// What holds after a trim (leaf ρ, #10573) is the open question.
+/// gave: run 1 under u = 1 gives 0, which holds. The solve's result is
+/// therefore not deterministic, and a fresh core handed the session's
+/// results not claimed deterministic is handed it: it runs no solve body,
+/// its record check finding the c the session's trial filed, and answers
+/// as the session did. Run again instead, c would give -1, -1 and -1, and
+/// no candidate would hold.
 #[test]
-fn a_view_opener_over_a_nondeterministic_trial_result_answers_as_the_session_did_before_any_trim() {
+fn a_view_opener_whose_trial_computed_a_nondeterministic_result_is_not_deterministic() {
     let jitter = Declaration::new(Jitter::ID).bind("u", toy::sibling(&["u"]));
     let inputs = || opener_over(jitter.clone(), Vec::new());
     let solve = toy::member("solve");
-    let (told, fresh) = told_by_session_and_fresh(&inputs, std::slice::from_ref(&solve));
-    let solution = |answer: &Answer<Erased>| toy::value_of::<Solution>(answer.clone());
-    assert_eq!(solution(&told[0]), Solution(vec![Part::Int(1)]));
-    assert_eq!(solution(&fresh[0]), solution(&told[0]));
+    let asked = std::slice::from_ref(&solve);
+    let told = told_by_session_and_fresh(&inputs, asked);
+    let solution =
+        |answers: &[Answer<Erased>]| toy::value_of::<Solution>(Told::at(answers, asked, &solve));
+    assert_eq!(
+        solution(&told.session),
+        Solution(vec![Part::Int(1)]),
+        "u = 1 holds, as before the ruling"
+    );
+    assert!(
+        told.kept.contains(&(toy::Solve::ID, false)),
+        "the solve's trial computed c, which is not deterministic: {:?}",
+        told.kept
+    );
+    assert!(
+        !told.kept.contains(&(toy::Solve::ID, true)),
+        "{:?}",
+        told.kept
+    );
+    assert_eq!(solution(&told.fresh), solution(&told.session));
+    assert_eq!(
+        told.fresh_solve_runs, 0,
+        "the fresh core is handed the solve's result"
+    );
     assert_eq!(
         JITTERS.with(Counted::get),
         1,
-        "c ran once, under the session's trial at u = 1; the fresh core's trial found it"
+        "c ran once, under the session's trial at u = 1; the fresh core's record check found it"
     );
 }
 
-/// Q-C24, the variant of task 10571's note of 2026-11-30, item 3: a trial
-/// reads a node that does not depend on its substitution, which the
-/// session's snapshot answers too. A view's index starts empty, so the
-/// trial works that node out again through the store. Here n answers the
+/// Q-C24, the variant of task 10571's note of 2026-11-30, item 3, as Leo
+/// ruled it (2026-12-09, esc-10571-3): a trial reads a node that does not
+/// depend on its substitution, which the session's snapshot answers too. A
+/// view's index starts empty, so the trial works that node out again
+/// through the store, and finds the result filed there. Here n answers the
 /// number of its run, negated, and the toy solve's constraint is the cell
 /// c = u + n, so a trial that read another n than the snapshot shows would
 /// make another candidate hold: n = -1 makes u = 1 hold, n = -2 makes
-/// u = 2. Before any trim, in either order of the request's demand, the
-/// trial reads the n the snapshot shows, the only one filed at its key,
-/// and a fresh core handed the session's results not claimed deterministic
-/// answers as the session did.
+/// u = 2. In either order of the request's demand, the trial reads the n
+/// the snapshot shows, which is not deterministic, so the solve is not
+/// deterministic either: a fresh core handed the session's results not
+/// claimed deterministic is handed it, runs no solve body, and answers as
+/// the session did.
 #[test]
-fn a_trial_reads_the_nondeterministic_result_its_snapshot_shows_before_any_trim() {
+fn a_view_opener_whose_trial_reads_a_nondeterministic_result_its_snapshot_shows_is_not_deterministic()
+ {
     let over_n = toy::cell_over([toy::sibling(&["u"]), toy::sibling(&["n"])]);
     let ticket = Declaration::new(Ticket::ID).bind("x", toy::input("x"));
     let inputs = || opener_over(over_n.clone(), vec![("n", ticket.clone())]);
     let (solve, n) = (toy::member("solve"), toy::member("n"));
     for asked in [[n.clone(), solve.clone()], [solve.clone(), n.clone()]] {
-        let (told, fresh) = told_by_session_and_fresh(&inputs, &asked);
-        let at = |answers: &[Answer<Erased>], path: &Path| {
-            let index = asked.iter().position(|of| of == path).expect("asked");
-            answers[index].clone()
-        };
-        assert_eq!(toy::value_of::<i64>(at(&told, &n)), -1, "{asked:?}");
+        let told = told_by_session_and_fresh(&inputs, &asked);
+        let at = |answers: &[Answer<Erased>], path: &Path| Told::at(answers, &asked, path);
+        assert_eq!(toy::value_of::<i64>(at(&told.session, &n)), -1, "{asked:?}");
         assert_eq!(
-            toy::value_of::<Solution>(at(&told, &solve)),
+            toy::value_of::<Solution>(at(&told.session, &solve)),
             Solution(vec![Part::Int(1)]),
             "the trial at u = 1 read n = -1, as the snapshot shows: {asked:?}"
         );
+        assert!(
+            told.kept.contains(&(toy::Solve::ID, false)),
+            "the solve's trial took n, which is not deterministic: {asked:?}, {:?}",
+            told.kept
+        );
+        assert!(
+            !told.kept.contains(&(toy::Solve::ID, true)),
+            "{asked:?}, {:?}",
+            told.kept
+        );
         assert_eq!(
-            toy::value_of::<i64>(at(&fresh, &n)),
-            toy::value_of::<i64>(at(&told, &n)),
+            toy::value_of::<i64>(at(&told.fresh, &n)),
+            toy::value_of::<i64>(at(&told.session, &n)),
             "{asked:?}"
         );
         assert_eq!(
-            toy::value_of::<Solution>(at(&fresh, &solve)),
-            toy::value_of::<Solution>(at(&told, &solve)),
+            toy::value_of::<Solution>(at(&told.fresh, &solve)),
+            toy::value_of::<Solution>(at(&told.session, &solve)),
             "{asked:?}"
+        );
+        assert_eq!(
+            told.fresh_solve_runs, 0,
+            "the fresh core is handed the solve's result: {asked:?}"
         );
         assert_eq!(
             TICKETS.with(Counted::get),
@@ -703,6 +764,39 @@ fn a_trial_reads_the_nondeterministic_result_its_snapshot_shows_before_any_trim(
             "n ran once, for the session; the fresh core found it: {asked:?}"
         );
     }
+}
+
+/// The control of the two above: a view-opener whose trials took only
+/// results claimed deterministic keeps its body's claim. The toy solve
+/// over u tries 1, 2 and 3 under c = u - 1, a toy cell, so u = 1 holds. A
+/// trial's supposed value, which no body produced, does not make the
+/// opener not deterministic: the solve is not selected, and a fresh core
+/// seeded with the session's results not claimed deterministic runs it.
+#[test]
+fn a_view_opener_whose_trials_took_only_deterministic_results_keeps_its_claim() {
+    let less_one = toy::cell_over([toy::sibling(&["u"]), toy::constant(-1)]);
+    let inputs = || opener_over(less_one.clone(), Vec::new());
+    let solve = toy::member("solve");
+    let asked = std::slice::from_ref(&solve);
+    let told = told_by_session_and_fresh(&inputs, asked);
+    let solution =
+        |answers: &[Answer<Erased>]| toy::value_of::<Solution>(Told::at(answers, asked, &solve));
+    assert_eq!(solution(&told.session), Solution(vec![Part::Int(1)]));
+    assert!(
+        told.kept.contains(&(toy::Solve::ID, true)),
+        "every result the solve's trials took is deterministic: {:?}",
+        told.kept
+    );
+    assert!(
+        !told.kept.contains(&(toy::Solve::ID, false)),
+        "{:?}",
+        told.kept
+    );
+    assert_eq!(solution(&told.fresh), solution(&told.session));
+    assert_eq!(
+        told.fresh_solve_runs, 1,
+        "the fresh core is handed no result for the solve, and runs it"
+    );
 }
 
 /// A ticket opaque to the core: its kind gives it no content.
