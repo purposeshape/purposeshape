@@ -204,7 +204,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   |---|---|---|
   | default | 1200s | everything with no more specific override |
   | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50) |
-  | heavy | 2160s (120s x 18) | all 8 members of `REIFY_HEAVY_NEXTEST_FILTER` |
+  | heavy | 2160s (120s x 18) | every member of `REIFY_HEAVY_NEXTEST_FILTER` |
 
   `solve_elastic_static_body_e2e` was in the gate-resident tier from task 7339 until task 9910 moved it
   back to the default on post-9858 measurements (`docs/notes/elastic-body-e2e-solver-threading-measurement.md`).

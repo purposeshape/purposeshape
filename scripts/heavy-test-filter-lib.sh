@@ -46,7 +46,9 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # {harness_fea_solver_e2e::fea_in_the_loop_producer, test-scoped -- task 6368}
 # + reify-eval {harness_fea_solver_e2e::fea_bracket_minimize_mass_e2e,
 # test-scoped -- task 2930} + reify-eval-core {eval_core::store_validity_wider,
-# test-scoped -- the wider store-validity walk}.
+# test-scoped -- the wider store-validity walk} + reify-eval-core
+# {eval_core::snapshot_function_wider, test-scoped -- the wider
+# snapshot-function walk}.
 # Positive expression only — the gate view derives
 # `not ($REIFY_HEAVY_NEXTEST_FILTER)` at the A4 consumer, so this is the one
 # place membership can ever change.
@@ -109,4 +111,12 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # eval_core binary, crates/reify-eval-core/tests/eval_core/store_validity_wider.rs,
 # so that the atom can name them by a one-step stem. eval_core is a directory
 # binary (tests/eval_core/main.rs); the guards resolve both root shapes.
-export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/))'
+#
+# The 10th atom is the wider walks of the evaluation core's snapshot-function
+# check (.claude/skills/eval-core-snapshot-function/SKILL.md): each gate walk
+# of snapshot_function/gate.rs with its sessions longer. Its tests are
+# #[ignore]d, so only this lane's `--run-ignored all` release pass runs them.
+# They sit in the top-level module
+# crates/reify-eval-core/tests/eval_core/snapshot_function_wider.rs, so a
+# one-step stem names them, as the 9th's does.
+export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/))'
