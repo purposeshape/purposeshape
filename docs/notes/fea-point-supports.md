@@ -1,0 +1,159 @@
+# FEA point supports (`PointSupport`)
+
+Task #7189. The single home of the `PointSupport` rationale. The stdlib
+declaration (`crates/reify-compiler/stdlib/fea_multi_case.ri`) and the resolver
+(`crates/reify-eval/src/compute_targets/point_support.rs`) point here.
+
+## Surface
+
+```reify
+PointSupport(at: point3(20mm, 0mm, 2mm))              // a point
+PointSupport(at: point3(20mm, 0mm, 2mm), radius: 3mm) // a patch
+```
+
+`at : Point3<Length>` is required; `radius : Length = 0mm`. `PointSupport` is
+a `Support`, so it goes anywhere a `List<Support>` does: the `supports`
+argument of every `solve_elastic_static` overload, and
+`ModalOptions.boundary_conditions`. It mixes freely with the face kinds, whose
+`target` is a typed selector:
+
+```reify
+let propped = [
+    FixedSupport(target: face(beam, "root")),
+    PointSupport(at: point3(200mm, 0mm, 5mm)),
+    PointSupport(at: point3(200mm, 20mm, 5mm))
+]
+```
+
+The location lives in a typed field of a distinct support kind, never in a
+`target`. Target fields stay set-only (P4 PRD D1); this is the support side of
+that PRD's D2 coordinate follow-up (coordinate-target-fea D1).
+
+## Decoding
+
+`PointSupport` is a variant of the solvers' typed supports decoder
+(`compute_targets/stdlib_inputs/supports.rs`), which yields
+`SupportSpec::Face(FaceSupportSpec { kind, target })` or
+`SupportSpec::Point(PointTarget { at, radius, span })`.
+
+- `radius >= 0` (and finite) is enforced by that Rust decoder, not by a `.ri`
+  constraint: a template constraint checks only the template default, so it
+  could not refuse a caller's negative radius.
+- A malformed field fails the solve through the decoder's one refusal path:
+  a component or radius that is not a `Length` is `DimensionedArgRejected`; a
+  missing `at`, an `at` that is not a three-component point, a non-finite `at`
+  component, and a negative or non-finite radius are `ComputeInputMalformed`.
+
+## Resolution
+
+A support resolves **by coordinate on whichever mesh drives the solve**: the
+synthetic box, the modal beam mesh (after P2 promotion, when P2), or the
+realized body mesh.
+
+- The patch is every mesh node within `radius` of `at`, boundary inclusive.
+- When no node is that close (always for `radius = 0`), the patch is the single
+  nearest node. Exact ties go to the lowest node index. A patch is never empty.
+- Patches of several supports are united, with duplicates removed.
+
+A `radius > 0` patch spreads the reaction, which removes the 3-D point-constraint
+singularity (stress under a single pinned node grows without bound as the mesh
+refines).
+
+### A patch is a hinge
+
+Every patch node gets its **three translations** fixed and nothing else: the
+rotations stay free. That is a hinge by construction, and the kind is neither
+`FixedSupport` nor `PinnedSupport` (support-realization-policy §2.2 and D2: a
+point patch is `Unframed`, and has no Fixed/Pinned split). A tet node carries
+no rotational DOF, so restraining a single node's translations cannot restrain
+a rotation; only several restrained nodes together do.
+
+## Off-body points
+
+A support is **off the body** when its nearest mesh node is farther away than
+the mesh's longest tet edge `h_max`. That makes it an Error, never a silent
+snap. The bound is sound without a geometry kernel. A point inside the body lies
+in some tet T, so it lies within `diam(T) <= h_max` of one of T's vertices.
+Points within one element of the surface therefore snap to it (a documented
+tolerance). Points farther out are rejected, and the message names the requested
+coordinates, the nearest-node distance, and `h_max`.
+
+## Static solve (`solve_elastic_static`)
+
+- **Face clamp policy** (support-realization-policy D8,
+  `ImplicitClamp { unless: PointOnly }`). The legacy root face clamp applies
+  **unless the supports list is point-only**: with no `PointSupport`, or with
+  any face support beside the points, it applies, and the point patches are
+  added on top. Supports add; they never reinterpret.
+  - Every scene without a `PointSupport` is unchanged.
+  - A point-only model is held by exactly its points (a plate on 3 points).
+  - `[FixedSupport(target: face(beam, "root")), PointSupport(..)]` is a
+    propped cantilever.
+- **Rigid-body guard.** A point-only model whose points leave rigid-body modes
+  free would have a singular stiffness. So the solve first counts the
+  unrestrained modes (6 minus the rank of the rigid-mode Gram matrix over the
+  constrained DOFs) and refuses, naming that count.
+  - Two points, or several collinear points, leave the rotation about their line
+    free.
+  - Three non-collinear points leave nothing free.
+  - The guard is skipped when the face clamp applies, because a clamped face
+    already pins at least 3 non-collinear nodes.
+- **Validation runs on the solve mesh**: the realized mesh, or the synthetic
+  box built by the same function and grid as the single-shot solve
+  (`synthetic_cantilever_mesh` at `synthetic_grid_counts`), so the node sets
+  checked are the node sets solved. Every refusal flows through the solve's one
+  pre-solve refusal site.
+- **Shell route.** The MITC3 shell path realizes only a root-edge clamp, so a
+  shell-classified body with point supports follows the shell-failure policy:
+  - `ShellForce.On` is an Error (coordinate targets on the shell path are owned
+    by #8262).
+  - `Auto` falls back to the tet/solid path with a Warning.
+  - `Off` is always tet.
+- **Adaptive refinement** is declined, with a Warning. The result is the
+  single-shot solve with non-adaptive a-posteriori defaults. Both refinement
+  lanes re-derive their boundary conditions by a root-face rule, so their
+  estimates would describe another model (θ #8257 lifts this).
+- **UnderConstrained advisory** considers face supports only. A point-only
+  list is covered by the rigid-body guard instead.
+
+## Modal solve (`modal_analysis`)
+
+- Point-support DOFs are added to the per-face Dirichlet set before
+  normalization.
+- A point names no face, so it never becomes a face's "company". It can
+  therefore never flip a `PinnedSupport` end face from its lone realization to
+  the simply-supported one (the #6663 trap is closed by construction).
+- An off-body point fails the modal solve before assembly; a malformed one
+  fails at decode.
+- There is **no rigid-body guard** (coordinate-target-fea C5). Free and
+  partially free modal analysis is legitimate, and it is already reported by
+  `W_ModalRigidBodyMode` (or `E_ModalNoModesComputed`).
+
+## Diagnostic codes
+
+| Code | Severity | Emitted by |
+|---|---|---|
+| `FeaPointOffBody` | Error | static and modal: a point off the body |
+| `FeaPointSupportsUnderRestrained` | Error | static only: a point-only list leaving rigid-body modes free |
+| `FeaPointTargetRequiresTet` | Error | static only: points on a solve forced onto the shell route |
+| `FeaPointTargetShellFallback` | Warning | static only: a shell-classified body with points, routed to tets under `Auto` |
+| `FeaAdaptiveDeclinedPointTarget` | Warning | static only: `adaptive: true` with points |
+
+support-realization-policy δ #9383 folds `FeaPointSupportsUnderRestrained`
+into `FeaSupportsUnderRestrained`.
+
+## Limits
+
+- **Synthetic boxes are one element wide.** The static dims overloads and all
+  modal solves use a box with `ny = 1`. A `y` coordinate therefore snaps to the
+  `y = 0` or `y = W` edge. A true 2-D plate on three points needs the static
+  `body : Solid` overload, whose realized mesh resolves `y` properly.
+- **Pinned points off the neutral plane stiffen bending.** Restraining all
+  three translations at points away from mid-thickness adds membrane (arching)
+  stiffness. Place resting-support points at mid-thickness, or use no more than
+  the minimal kinematic set.
+- **No per-direction restraint until ε #8256.** Every patch node has all three
+  translations fixed, so a kinematic 3-2-1 mount (one point fixed in 3
+  directions, one in 2, one in 1) cannot be expressed yet.
+- **Modal has no body overload.** Modal point supports address the synthetic
+  beam only.

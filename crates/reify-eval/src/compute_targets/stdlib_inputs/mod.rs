@@ -39,7 +39,10 @@ pub(crate) use loads::{
     DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointLoadSpec, PressureDirection,
     PressureLoadSpec, decode_loads,
 };
-pub(crate) use supports::{SupportSpec, decode_supports, support_structure_name};
+pub(crate) use supports::{
+    FaceSupportSpec, PartitionedSupports, SupportSpec, decode_supports, partition_supports,
+    support_structure_name,
+};
 pub(crate) use target::{Target, decode_optional_target, decode_target};
 
 /// A stdlib structure (or trait) a trampoline decodes from one input `Value`.
@@ -606,6 +609,54 @@ pub(crate) fn read_vec3(
             input,
             field,
             "Vector3",
+            format!("{other:?}"),
+        )),
+    }
+}
+
+/// A `Point3` at `input[.field]`: exactly three components of a
+/// `Value::Point`, each read through `spec` and finite. `Undef`, for the
+/// point or a component, is `Unresolved`, and a refused component is
+/// `Rejected`; a wrong container (not a Point, the wrong arity) or a
+/// non-finite component is a `WrongShape`.
+pub(crate) fn read_point3(
+    value: &Value,
+    input: &'static str,
+    field: Option<&'static str>,
+    spec: &ArgSpec,
+) -> Result<[f64; 3], InputDecodeError> {
+    let finite = |component: &Value| {
+        let si = read_number(component, input, field, spec)?;
+        if si.is_finite() {
+            Ok(si)
+        } else {
+            Err(InputDecodeError::wrong_shape(
+                input,
+                field,
+                "a finite number",
+                si.to_string(),
+            ))
+        }
+    };
+    match value {
+        Value::Point(components) => match components.as_slice() {
+            [x, y, z] => Ok([finite(x)?, finite(y)?, finite(z)?]),
+            _ => Err(InputDecodeError::wrong_shape(
+                input,
+                field,
+                "Point3",
+                format!("{} components", components.len()),
+            )),
+        },
+        Value::Undef => Err(InputDecodeError::new(
+            input,
+            field,
+            DecodeFailure::Unresolved,
+        )),
+        other => Err(InputDecodeError::wrong_shape(
+            input,
+            field,
+            "Point3",
             format!("{other:?}"),
         )),
     }

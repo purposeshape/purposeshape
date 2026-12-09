@@ -1,0 +1,63 @@
+// PointSupport static fixture (task 7189): one steel beam under self-weight,
+// three support layouts, three solves.
+//
+// Geometry L = 200 mm, W = 20 mm, H = 10 mm gives the synthetic 120 × 1 × 6
+// grid (dx = dz = 1.667 mm), so every support below sits exactly on a mesh
+// node, on the neutral axis (z = H/2) at both y edges.
+//
+//   inboard  — supports at a = 0.05 (x = 10, 190 mm): the span sags, the
+//              short overhangs lift.
+//   outboard — supports at a = 0.40 (x = 80, 120 mm): the long overhangs sag,
+//              the short span lifts.
+//   propped  — root face clamped plus two points at x = L: a propped
+//              cantilever (face and point supports add).
+//
+// Each call gets its own length cell so the three @optimized calls stay
+// distinct ComputeNodes (clamped_clamped_beam_modes.ri idiom).
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure PointSupportBeamStatic {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+
+    let material = Steel_AISI_1045()
+
+    let inboard = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(10mm, 20mm, 5mm)),
+        PointSupport(at: point3(190mm, 0mm, 5mm)),
+        PointSupport(at: point3(190mm, 20mm, 5mm))
+    ]
+    let outboard = [
+        PointSupport(at: point3(80mm, 0mm, 5mm)),
+        PointSupport(at: point3(80mm, 20mm, 5mm)),
+        PointSupport(at: point3(120mm, 0mm, 5mm)),
+        PointSupport(at: point3(120mm, 20mm, 5mm))
+    ]
+    let propped = [
+        FixedSupport(target: face(beam, "root")),
+        PointSupport(at: point3(200mm, 0mm, 5mm)),
+        PointSupport(at: point3(200mm, 20mm, 5mm))
+    ]
+
+    let length_i = length * 1.0
+    let length_o = length * 1.0
+    let length_p = length * 1.0
+
+    let result_inboard = solve_elastic_static(
+        material, length_i, width, height, [Gravity()], inboard, ElasticOptions()
+    )
+    let result_outboard = solve_elastic_static(
+        material, length_o, width, height, [Gravity()], outboard, ElasticOptions()
+    )
+    let result_propped = solve_elastic_static(
+        material, length_p, width, height, [Gravity()], propped, ElasticOptions()
+    )
+
+    let beam = box(length, width, height)
+}
