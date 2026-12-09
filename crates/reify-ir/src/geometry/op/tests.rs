@@ -366,12 +366,12 @@ fn geometry_op_surface_variant_exists() {
     assert_eq!(desc.parent_role, ParentRole::SingleTarget);
 }
 
-#[test]
-fn geometry_op_kind_name_returns_stable_token_per_variant() {
-    // Every GeometryOp variant must produce a stable token via kind_name().
-    // Tokens are the variant names verbatim — any rename breaks this test
-    // visibly (compile-time exhaustiveness + runtime string check).
-    let cases: &[(&str, GeometryOp)] = &[
+/// One sample op per [`GeometryOp`] variant, keyed by its kind token.
+///
+/// Parent fields use ids 1/2 and non-parent handle fields 2/3; edge, face and
+/// open-face lists are empty.
+fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
+    vec![
         (
             "Box",
             GeometryOp::Box {
@@ -814,7 +814,15 @@ fn geometry_op_kind_name_returns_stable_token_per_variant() {
                 plane_normal: [0.0, 0.0, 1.0],
             },
         ),
-    ];
+    ]
+}
+
+#[test]
+fn geometry_op_kind_name_returns_stable_token_per_variant() {
+    // Every GeometryOp variant must produce a stable token via kind_name().
+    // Tokens are the variant names verbatim — any rename breaks this test
+    // visibly (compile-time exhaustiveness + runtime string check).
+    let cases: &[(&str, GeometryOp)] = &one_op_per_variant();
     // Derived count replaces the hand-maintained GEOMETRY_OP_VARIANT_COUNT
     // canary (retired in task #4670 step-5): GeometryOpDiscriminants::COUNT
     // is auto-updated by strum whenever a variant is added or removed.
@@ -829,6 +837,279 @@ fn geometry_op_kind_name_returns_stable_token_per_variant() {
             op.kind_name(),
             *expected,
             "kind_name() mismatch for GeometryOp::{expected}"
+        );
+    }
+}
+
+/// The parent ids of each [`one_op_per_variant`] op, in field order.
+///
+/// Routes (sweep and pipe paths), guides and sub-handle selections (edges,
+/// faces, the draft plane, the offset reference, open faces) are not parents.
+const EXPECTED_PARENT_IDS: &[(&str, &[u64])] = &[
+    ("Box", &[]),
+    ("Cylinder", &[]),
+    ("Sphere", &[]),
+    ("Tube", &[]),
+    ("Cone", &[]),
+    ("Wedge", &[]),
+    ("Torus", &[]),
+    ("HalfSpace", &[]),
+    ("Union", &[1, 2]),
+    ("Difference", &[1, 2]),
+    ("Intersection", &[1, 2]),
+    ("Fillet", &[1]),
+    ("Chamfer", &[1]),
+    ("ChamferAsymmetric", &[1]),
+    ("Translate", &[1]),
+    ("Rotate", &[1]),
+    ("Scale", &[1]),
+    ("RotateAround", &[1]),
+    ("ApplyTransform", &[1]),
+    ("AffineApply", &[1]),
+    ("ScaleNonUniform", &[1]),
+    ("LinearPattern", &[1]),
+    ("CircularPattern", &[1]),
+    ("Mirror", &[1]),
+    ("LinearPattern2D", &[1]),
+    ("ArbitraryPattern", &[1]),
+    ("Loft", &[1, 2]),
+    ("Extrude", &[1]),
+    ("Revolve", &[1]),
+    ("Sweep", &[1]),
+    ("Pipe", &[]),
+    ("ExtrudeSymmetric", &[1]),
+    ("ExtrudeInfinite", &[1]),
+    ("SweepGuided", &[1]),
+    ("LoftGuided", &[1, 2]),
+    ("LineSegment", &[]),
+    ("Arc", &[]),
+    ("Helix", &[]),
+    ("InterpCurve", &[]),
+    ("BezierCurve", &[]),
+    ("NurbsCurve", &[]),
+    ("Draft", &[1]),
+    ("Thicken", &[1]),
+    ("OffsetCurve", &[1]),
+    ("ZoneSlab", &[1]),
+    ("OffsetSolid", &[1]),
+    ("OffsetSurface", &[1]),
+    ("Shell", &[1]),
+    ("RectangleProfile", &[]),
+    ("CircleProfile", &[]),
+    ("PolygonProfile", &[]),
+    ("EllipseProfile", &[]),
+    ("NurbsSurface", &[]),
+    ("Surface", &[1]),
+    ("Split", &[1]),
+];
+
+fn expected_parent_ids(kind: &str) -> &'static [u64] {
+    EXPECTED_PARENT_IDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, ids)| *ids)
+        .unwrap_or_else(|| panic!("EXPECTED_PARENT_IDS has no row for {kind}"))
+}
+
+fn parent_ids(op: &GeometryOp) -> Vec<u64> {
+    op.parents().into_iter().map(|h| h.0).collect()
+}
+
+fn with_parents_rewritten(mut op: GeometryOp) -> GeometryOp {
+    for h in op.parents_mut() {
+        *h = GeometryHandleId(h.0 + 1000);
+    }
+    op
+}
+
+#[test]
+fn expected_parent_ids_table_covers_every_variant() {
+    use strum::EnumCount;
+    assert_eq!(
+        EXPECTED_PARENT_IDS.len(),
+        GeometryOpDiscriminants::COUNT,
+        "EXPECTED_PARENT_IDS needs one row per GeometryOp variant",
+    );
+    let kinds: std::collections::HashSet<&str> =
+        EXPECTED_PARENT_IDS.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(
+        kinds.len(),
+        EXPECTED_PARENT_IDS.len(),
+        "EXPECTED_PARENT_IDS kinds must be unique",
+    );
+    for (kind, _) in one_op_per_variant() {
+        assert!(
+            kinds.contains(kind),
+            "EXPECTED_PARENT_IDS has no row for {kind}"
+        );
+    }
+}
+
+#[test]
+fn parents_returns_each_variants_parent_fields() {
+    for (kind, op) in one_op_per_variant() {
+        assert_eq!(
+            parent_ids(&op),
+            expected_parent_ids(kind),
+            "parents() of GeometryOp::{kind}"
+        );
+    }
+}
+
+#[test]
+fn parents_mut_rewrites_each_variants_parent_fields() {
+    for (kind, op) in one_op_per_variant() {
+        let rewritten = with_parents_rewritten(op.clone());
+        let expected: Vec<u64> = expected_parent_ids(kind)
+            .iter()
+            .map(|id| id + 1000)
+            .collect();
+        assert_eq!(
+            parent_ids(&rewritten),
+            expected,
+            "parents() of GeometryOp::{kind} after parents_mut()"
+        );
+        assert_eq!(
+            rewritten.parent_role(),
+            op.parent_role(),
+            "parent_role() of GeometryOp::{kind} after parents_mut()"
+        );
+    }
+}
+
+#[test]
+fn parents_mut_leaves_non_parent_handles_untouched() {
+    let h = GeometryHandleId;
+    let rewritten_target = h(1001);
+
+    let edge_selecting_ops = [
+        GeometryOp::Fillet {
+            target: h(1),
+            edges: vec![h(10), h(11)],
+            radius: Value::Real(0.001),
+        },
+        GeometryOp::Chamfer {
+            target: h(1),
+            edges: vec![h(10), h(11)],
+            distance: Value::Real(0.001),
+        },
+        GeometryOp::ChamferAsymmetric {
+            target: h(1),
+            edges: vec![h(10), h(11)],
+            d1: Value::Real(0.001),
+            d2: Value::Real(0.002),
+        },
+    ];
+    for op in edge_selecting_ops {
+        match with_parents_rewritten(op) {
+            GeometryOp::Fillet { target, edges, .. }
+            | GeometryOp::Chamfer { target, edges, .. }
+            | GeometryOp::ChamferAsymmetric { target, edges, .. } => {
+                assert_eq!(target, rewritten_target);
+                assert_eq!(edges, vec![h(10), h(11)]);
+            }
+            other => panic!("unexpected GeometryOp::{}", other.kind_name()),
+        }
+    }
+
+    let GeometryOp::Draft {
+        target,
+        faces,
+        plane,
+        ..
+    } = with_parents_rewritten(GeometryOp::Draft {
+        target: h(1),
+        faces: vec![h(10)],
+        angle: Value::angle(0.1),
+        plane: h(12),
+    })
+    else {
+        panic!("expected Draft");
+    };
+    assert_eq!(
+        (target, faces, plane),
+        (rewritten_target, vec![h(10)], h(12))
+    );
+
+    let GeometryOp::OffsetCurve {
+        target, reference, ..
+    } = with_parents_rewritten(GeometryOp::OffsetCurve {
+        target: h(1),
+        distance: Value::Real(0.002),
+        reference: Some(h(10)),
+        direction: None,
+    })
+    else {
+        panic!("expected OffsetCurve");
+    };
+    assert_eq!((target, reference), (rewritten_target, Some(h(10))));
+
+    let GeometryOp::Shell {
+        target,
+        open_face_handles,
+        ..
+    } = with_parents_rewritten(GeometryOp::Shell {
+        target: h(1),
+        thickness: Value::Real(0.001),
+        faces_to_remove: vec![],
+        open_face_handles: vec![h(10)],
+    })
+    else {
+        panic!("expected Shell");
+    };
+    assert_eq!((target, open_face_handles), (rewritten_target, vec![h(10)]));
+
+    let GeometryOp::Sweep { profile, path } = with_parents_rewritten(GeometryOp::Sweep {
+        profile: h(1),
+        path: h(10),
+    }) else {
+        panic!("expected Sweep");
+    };
+    assert_eq!((profile, path), (rewritten_target, h(10)));
+
+    let GeometryOp::SweepGuided {
+        profile,
+        path,
+        guide,
+    } = with_parents_rewritten(GeometryOp::SweepGuided {
+        profile: h(1),
+        path: h(10),
+        guide: h(11),
+    })
+    else {
+        panic!("expected SweepGuided");
+    };
+    assert_eq!((profile, path, guide), (rewritten_target, h(10), h(11)));
+
+    let GeometryOp::LoftGuided { profiles, guides } =
+        with_parents_rewritten(GeometryOp::LoftGuided {
+            profiles: vec![h(1), h(2)],
+            guides: vec![h(10)],
+        })
+    else {
+        panic!("expected LoftGuided");
+    };
+    assert_eq!((profiles, guides), (vec![h(1001), h(1002)], vec![h(10)]));
+
+    let GeometryOp::Pipe { path, .. } = with_parents_rewritten(GeometryOp::Pipe {
+        path: h(10),
+        radius: Value::Real(0.002),
+    }) else {
+        panic!("expected Pipe");
+    };
+    assert_eq!(path, h(10), "Pipe has no parents; its path is a route");
+}
+
+#[test]
+fn descriptor_parent_role_column_matches_derived_parent_role() {
+    for (kind, op) in one_op_per_variant() {
+        let column = descriptor_for(GeometryOpDiscriminants::from(&op))
+            .unwrap_or_else(|| panic!("no descriptor row for GeometryOp::{kind}"))
+            .parent_role;
+        let derived = op.parent_role();
+        assert_eq!(
+            column, derived,
+            "GeometryOp::{kind}: descriptor parent_role {column:?} != parent_role() {derived:?}"
         );
     }
 }
