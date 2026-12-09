@@ -15,7 +15,7 @@ The check is a bounded exhaustive enumeration on the real crate through its publ
 
 It complements three checks that are already there. The random-sequence test (`sequences::g0`) makes the same comparisons on random designs with two fixed probe shapes (`sequences/edited_trials.rs`, `sequences/dependence.rs`). `tests/eval_core/nested_views.rs` pins the rule for a view inside a view by named tests. The store-validity walk (skill `eval-core-store-validity`) checks where a stored view-opener is found.
 
-**Shared files.** `executor.rs`, `index.rs`, `record.rs`, `lookup.rs`, `key.rs` and `task.rs` are also in the coverage records of the skills `eval-core-store-validity` and `eval-core-snapshot-function`. For a change to one of them, follow each skill whose record names what you changed.
+**Shared files.** `executor.rs`, `index.rs`, `record.rs`, `lookup.rs`, `key.rs` and `task.rs` are also in the coverage records of the skills `eval-core-store-validity` and `eval-core-snapshot-function`. For a change to one of them, follow each skill whose record names what you changed, and where you cannot tell, run each check: a change to the level a lookup or a body carries is this skill's; a change to what a lookup follows in the store or how it checks a record is the store-validity skill's as well.
 
 ## Run it
 
@@ -23,7 +23,7 @@ It complements three checks that are already there. The random-sequence test (`s
 cargo test -p reify-eval-core --test eval_core trial_truth::gate -- --nocapture
 ```
 
-Twenty-eight tests: eighteen walks and ten wrong kinds. About 9,500 cases, 45,000 trials and 350,000 reads judged, 322,000 of them against an edited snapshot; 3,900 solves that decide and 1,200 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds, and 2.5 to 4 minutes of wall time, on 32 cores at a load average above 200 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
+Twenty-eight tests: eighteen walks and ten wrong kinds. About 9,500 cases, 45,000 trials and 350,000 reads judged, 322,000 of them against an edited snapshot; 3,900 solves that decide and 1,200 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds, and between 70 seconds and 4 minutes of wall time on 32 cores at load averages above 200 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
 
 To run one walk, give its test's name, for example `trial_truth::gate::a_solve_s_trials_over_a_guard_on_trial_are_the_truth_about_the_decided_design`.
 
@@ -167,7 +167,7 @@ git diff --stat 0a8783542a -- crates/reify-eval-core/src/{view,cx,mailbox,substi
 git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t3-trial-truth-check into main' main)" -- crates/reify-eval-core/tests/eval_core/{probe,toy,constant}.rs crates/reify-eval-core/tests/eval_core/sequences/{edited_snapshot,single_view_reads,dependence,reference,edited_trials}.rs
 ```
 
-The second command's probe prints nothing until the merge is on main, and `git diff` then fails on an empty revision. If either command prints a file, read the diff against this record before trusting a pass. Move the record forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the check passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own.
+The second command's probe prints nothing until the merge is on main, and `git diff` then fails on an empty revision. If either command prints a file, read the diff against this record before trusting a pass. Move the record forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the check passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own (a user-level skill under `~/.claude/skills/`, not one of this repository's).
 
 ## Shown to fail
 
@@ -188,7 +188,7 @@ The second command's probe prints nothing until the merge is on main, and `git d
 
 No scratch variant below is caught by K4 or by K8 alone, so the wrong kinds are what shows those two able to fail.
 
-**As scratch changes to the crate.** Each of 27 variants was applied to `crates/reify-eval-core/src` on 2026-12-09, at main `0a8783542a` with the test code of this skill's own commit, built into a test binary of its own, the gate run, and the change dropped. The gate catches 22. "Fails" gives what a walk reports: in a solve family K1 and K2 are graded a defect, in a probe family a finding that the engine does not follow its own rule; K3 is a question wherever it appears, and appears beside K2 in every row that has K2.
+**As scratch changes to the crate.** Each of 28 variants was applied to `crates/reify-eval-core/src` on 2026-12-09, at main `0a8783542a` with the test code of this skill's own commit, the gate run, and the change dropped: 27 in one uniform pass, each built into a test binary of its own, and the `Lookup::new` row by a reader who followed this skill cold. The gate catches 23. "Walks" counts the eighteen walks; where a variant changes a level, some of the ten wrong-kind tests fail too, because each asserts the exact checks its wrong kind fails. "Fails" gives what a walk reports: in a solve family K1 and K2 are graded a defect, in a probe family a finding that the engine does not follow its own rule; K3 is a question wherever it appears, and appears beside K2 in every row that has K2.
 
 **How a view is opened, and what it holds**
 
@@ -200,21 +200,22 @@ No scratch variant below is caught by K4 or by K8 alone, so the wrong kinds are 
 | `View::read` asks for view 0 whatever the view's ordinal (from the third trial on, an earlier trial's view answers); and its form that never closes a view | sixteen walks each. K1 everywhere; in the solve families also K6: the solve decides on a candidate whose constraints held only in another candidate's view |
 | `serve::view_read::open` gives every supposed outcome one content, so a reader of a supposed place finds an earlier trial's result in the store | sixteen walks. K1; in the solve families K6 and K9: the solve accepts a candidate on a stale constraint that the real design violates |
 | `Executor::work_out` honours a supposed outcome at a path the view does not declare | the guard family with g/x on trial, and the call family with the call's child on trial, both as probe families: K1 and K2. With the guard closed by the trial, the cell over g/x gives the supposed 50 where the edited snapshot gives 0 |
-| `serve::view_read::serve` settles a read in the opener's own index where the place is answered there | sixteen walks: the core panics "at rest with no ring of waits left, live requests still want" |
+| `serve::view_read::serve` settles a read in the opener's own index where the place is answered there | fifteen walks: the core panics "at rest with no ring of waits left, live requests still want" |
 
 **The level of an answer, and the flag**
 
 | Broken variant | Caught by |
 |---|---|
-| `Indexes::open_view` gives a supposed place the level of the enclosing state | twenty walks, K2: a read of the place, or of anything over it, is flagged "did not depend" and gives what the snapshot does not |
-| `Task::answer_read` does not raise a body's level by what it read | twenty walks, K2 |
-| `Reading::reply` takes a read that waited at level 0 | twenty walks, K2 |
-| `Answers::into_viewed` tells the body "did not depend" whatever the level | twenty walks, K2 |
-| `Lookup::found` gives a result found in the store level 0 | twenty walks, K2: a second node declared like one the trial already worked out, and a repeated candidate |
-| `serve::read::settle` takes a place already answered in the view at level 0 | twenty walks, K2: the reads made in reverse and twice |
-| `Executor::read_through_view` stamps a read replied to at once with the opener's level | seventeen walks, K2 |
-| `resolve::declared_below` drops the level of a declaration | ten walks, K2: a node that exists only under the trial and reads nothing supposed, in the guard, count, call and instance families and under an unassigned unknown. The cells family passes |
-| `Task::start` starts a body below its declaration's level | the same ten walks, K2 |
+| `Indexes::open_view` gives a supposed place the level of the enclosing state | sixteen walks (every walk that tells a log), K2: a read of the place, or of anything over it, is flagged "did not depend" and gives what the snapshot does not |
+| `Task::answer_read` does not raise a body's level by what it read | sixteen walks, K2 |
+| `Reading::reply` takes a read that waited at level 0 | sixteen walks, K2 |
+| `Answers::into_viewed` tells the body "did not depend" whatever the level | sixteen walks, K2 |
+| `Lookup::found` gives a result found in the store level 0 | sixteen walks, K2: a second node declared like one the trial already worked out, and a repeated candidate |
+| `Lookup::new` starts a lookup at level 0 whatever the level of its node's declaration | nine walks (the guard, count, call and instance families as both kinds, and an unassigned unknown), K2: an element that exists only under the trial's count, found in the store, is flagged "did not depend" and gives -6 where the snapshot answers absent. The cells, failure and shape families pass |
+| `serve::read::settle` takes a place already answered in the view at level 0 | sixteen walks, K2: the reads made in reverse and twice |
+| `Executor::read_through_view` stamps a read replied to at once with the opener's level | sixteen walks, K2 |
+| `resolve::declared_below` drops the level of a declaration | nine walks, K2: a node that exists only under the trial and reads nothing supposed, in the guard, count, call and instance families and under an unassigned unknown. The cells family passes |
+| `Task::start` starts a body below its declaration's level | the same nine walks, K2 |
 | `Executor::declare` gives a child a run declares level 0 | the call family, both kinds, K2: the read of a child declared from a term on trial |
 | `Executor::break_rings` gives a ring's nodes level 0 | the cells and guard families, both kinds, K2 and K3: a ring that exists only under the trial |
 
@@ -232,7 +233,7 @@ No scratch variant below is caught by K4 or by K8 alone, so the wrong kinds are 
 - **`Executor::read_through_view` resolves a read against the view's index, not the opener's.** It changes no answer. It panics where an opener's first read through a view names a passed binding, and no family has an opener inside an instance.
 - **Three that need a view inside a view**: `Indexes::open_view` letting the outer outcome win at a place both views name; `Answers::depended` taking the flag from the deepest level read; `serve::view_read::opens` deferring always. See "Not covered".
 
-What the 22 caught do not show: the wider walks were not run against the variants, and a variant that changes only how often a body runs or the store is probed, with every answer and flag as before, passes this check.
+What the 23 caught do not show: the wider walks were not run against the variants, and a variant that changes only how often a body runs or the store is probed, with every answer and flag as before, passes this check.
 
 To apply a variant again: make the edit, run the command under "Run it", read the printed case against the row, and `git checkout -- crates/reify-eval-core/src`.
 
@@ -247,6 +248,7 @@ Real fault or fault in the check:
 - **Suspect the core** on K1 where the read gave the surrounding state's answer, or another trial's, and the edited snapshot's answer is what you expect from the design: the view did not hold what was supposed. On K2 where a read flagged "did not depend" gave something the surrounding state does not answer. On K6 to K9: a solve decided on what the real design does not show. On "the trials leave no trace in the real design": a trial left one. On "the opener's answer lines up with the trials" in a solve family: the solve answered a failure, most often "cycle", where its trials should have run.
 - **Suspect the check** when the oracle's answer looks wrong too: a family's template, a toy kind (`tests/eval_core/toy.rs`), the edited snapshot or the reference changed. On "the bound of K1": the family states which reads of a trial the edited snapshot leaves out, and that changed. Find which read and why before touching the bound. On "the walk left these counts at zero": a walk no longer reaches what it is for. Find out why before touching a required count.
 - **K3 or K4 alone** means the flag and the reference's trace disagree while every outcome is right. Work the read out by hand from the four clauses at the head of `sequences/dependence.rs`. If the trace is right, the core's rule for the flag changed, and that is a question for Leo, whichever way it moved.
+- **A wrong-kind test fails** (`a_cell_one_more_than_its_sum_fails_…`, `a_probe_flagging_every_read_…`, and the like). Each asserts the exact set of checks its wrong kind fails, so it fails when your change adds a failure to that set or takes one away. It is not a broken test: read the walks' failures, which have the same cause, and leave the assertion alone.
 - **Many walks fail at once** where the change is to something every view read passes through. The first walk in the printed output is not special. Read a solve family's failure first: there a wrong outcome is a defect with no qualification.
 - **The oracle is not view-free everywhere.** An oracle core opens no view at the reads K1 compares. On the snapshot itself it opens views wherever a path is, or reaches, a view-opener: in a solve family a read that reaches a solved part runs the solve. A read flagged "did not depend" reaches none on a correct core, so K2's oracle is view-free exactly where K2 passes.
 
@@ -255,7 +257,7 @@ Real fault or fault in the check:
 ## When a change is intended
 
 - **How a view is opened, or how a read through it is answered**: the answers must still agree. Add a hole, a family or a route in which the new rule decides something, and show that removing the rule from the source makes the walk fail. Add the row to "Shown to fail".
-- **How the level of an answer is worked out, or how it becomes the flag**: if a flag changes, K3 or K4 fails. That is a change to what "depended" means, which the contract does not state and task #11412 owns. Bring it to Leo before touching `sequences/dependence.rs`. If no flag changes, show that the variant for the line you changed still fails.
+- **How the level of an answer is worked out, or how it becomes the flag**: if a flag changes, K3 or K4 fails. That is a change to what "depended" means, which the contract does not state and task #11412 owns. Bring it to Leo before touching `sequences/dependence.rs`. If no flag changes, show that the variant for the line you changed still fails, and where "Shown to fail" has no row for that line, add one: break the line, run the gate, record the walks and the check.
 - **A new way for a body to read through a view** (a read of several refs at once; a read before the view that the view must hold fixed): add a walk of reads beside the two in `reading.rs`, or an opener in `openers.rs`. A way of reading that no opener of the check uses is not covered.
 - **A new toy kind, or a change to one**: give it a template if a view can change what it answers. The reference interpreter must know the kind first (`sequences/reference.rs`).
 - **The edited snapshot or `single_view_reads.rs`**: a family's bound on K1 may move. A read newly left out needs a reason you can state. A place newly holdable belongs on trial in a solve family.
