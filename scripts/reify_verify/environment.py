@@ -204,20 +204,21 @@ class NextestAvailable:
 
 @dataclass(frozen=True)
 class NextestAbsent:
-    """cargo nextest fails and no cargo-nextest is on PATH, so verify refuses."""
+    """cargo nextest fails and no cargo-nextest is where cargo looks for one, so verify refuses."""
 
     @property
     def error(self) -> str:
         return (
             f"{ERROR}cargo-nextest is not installed: `{' '.join(NEXTEST_PROBE)}` failed and no "
-            "cargo-nextest is on PATH. A verify host requires it; install it with "
+            "cargo-nextest is in $CARGO_HOME/bin or on PATH. A verify host requires it; install it with "
             f"`{' '.join(NEXTEST_INSTALL)}`"
         )
 
 
 @dataclass(frozen=True)
 class NextestBroken:
-    """cargo-nextest is on PATH, yet every retry of the probe failed; the last one's status and stderr."""
+    """cargo-nextest is where cargo looks for one, yet every retry of the probe failed; the last one's status
+    and stderr."""
 
     attempts: int
     returncode: int
@@ -226,7 +227,7 @@ class NextestBroken:
     @property
     def error(self) -> str:
         return (
-            f"{ERROR}cargo-nextest is present on PATH but the availability probe "
+            f"{ERROR}cargo-nextest is installed but the availability probe "
             f"(`{' '.join(NEXTEST_PROBE)}`) failed persistently across "
             f"{self.attempts}/{NEXTEST_PROBE_RETRIES} retries ({self.attempts + 1} probes total, "
             f"including the initial attempt; last retry rc={self.returncode}) — a verify host "
@@ -252,14 +253,14 @@ def nextest_probe(env: Mapping[str, str], repo_root: Path) -> NextestProbe:
     """Whether cargo nextest runs under `env` (the planning env).
 
     A failed probe is ambiguous: nextest may be absent, or a fork may have
-    failed under host pressure. A cargo-nextest binary on PATH says which.
-    Present, the probe is retried up to NEXTEST_PROBE_RETRIES times, with
+    failed under host pressure. A cargo-nextest binary where cargo looks for
+    one (_cargo_subcommand_path) says which. Present, the probe is retried up to NEXTEST_PROBE_RETRIES times, with
     coreutils `sleep` given REIFY_NEXTEST_PROBE_RETRY_SLEEP between retries.
     A retry's stderr is kept without its trailing newlines, as $(…) keeps it.
     """
     if childproc.run(NEXTEST_PROBE, repo_root, env).returncode == 0:
         return NextestAvailable()
-    if shutil.which("cargo-nextest", path=env.get("PATH", os.defpath)) is None:
+    if shutil.which("cargo-nextest", path=_cargo_subcommand_path(env, repo_root)) is None:
         return NextestAbsent()
     pause = knobs.resolve(knobs.NEXTEST_PROBE_RETRY_SLEEP, env).value
     for attempt in range(1, NEXTEST_PROBE_RETRIES + 1):
@@ -272,6 +273,17 @@ def nextest_probe(env: Mapping[str, str], repo_root: Path) -> NextestProbe:
         if slept.returncode != 0:
             return ProbeSleepFailed(slept)
     raise ValueError(f"nextest_probe: NEXTEST_PROBE_RETRIES is {NEXTEST_PROBE_RETRIES}, not >= 1")
+
+
+def _cargo_subcommand_path(env: Mapping[str, str], repo_root: Path) -> str:
+    """Where cargo looks for `cargo-<name>`, in its order: its home's bin/, then PATH.
+
+    Its home is $CARGO_HOME, else $HOME/.cargo; a relative one is read against
+    cargo's cwd, which for the probe is repo_root.
+    """
+    home = env.get("CARGO_HOME") or (f"{env['HOME']}/.cargo" if env.get("HOME") else "")
+    home_bin = (str(repo_root / home / "bin"),) if home else ()
+    return os.pathsep.join((*home_bin, env.get("PATH", os.defpath)))
 
 
 def _shell_status(returncode: int) -> int:

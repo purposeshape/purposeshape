@@ -364,8 +364,8 @@ plan_narrowing_axis_count() {
 # the case rc alone would miss: verify.sh exits non-zero with no plan at all
 # when its top-level nextest availability probe (`cargo nextest --version`,
 # retried under REIFY_NEXTEST_PROBE_RETRY_SLEEP) refuses, either with
-# "cargo-nextest is not installed" or with "cargo-nextest is present on PATH
-# but the availability probe … failed persistently", and a caller's assertion
+# "cargo-nextest is not installed" or with "cargo-nextest is installed but the
+# availability probe … failed persistently", and a caller's assertion
 # reads far better against a capture certified empty than against a silent one.
 #
 # Always assigns <out_var> even on exhaustion so the caller's assertions

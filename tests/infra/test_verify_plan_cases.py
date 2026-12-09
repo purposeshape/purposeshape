@@ -59,6 +59,7 @@ from verify_scenarios import (  # noqa: E402
     shared_env,
     stage_written,
     toolchain_env,
+    write_stub,
 )
 
 PLAN_ACTIONS = ("lint", "typecheck")
@@ -463,7 +464,7 @@ NEXTEST_INSTALL_HINT = "cargo install cargo-nextest --locked"
 # The present-but-failing stub prints these lines, then a blank one that $(…) strips.
 STUB_PROBE_LINES = ("error: the stub nextest probe failed", "  caused by: a stub")
 PROBE_EXHAUSTED = (
-    "cargo-nextest is present on PATH but the availability probe (`cargo nextest --version`) "
+    "cargo-nextest is installed but the availability probe (`cargo nextest --version`) "
     "failed persistently across 3/3 retries (4 probes total, including the initial attempt; "
     "last retry rc=101)"
 )
@@ -526,6 +527,24 @@ def prio_warning(role, has_nice):
         return None if role == "merge" else f"WARNING — ionice not found; {role} role using nice only"
     missing = "nice" if role == "merge" else "nice/ionice"
     return f"WARNING — {missing} not found; {role} role running at normal priority"
+
+
+def probe_failing_first(counter: Path, failures: int) -> str:
+    """A nextest_env probe body that fails its first `failures` runs and then passes, counting runs in `counter`."""
+    return (
+        f'    n=$(($(cat "{counter}" 2>/dev/null || echo 0) + 1))\n'
+        f'    echo "$n" > "{counter}"\n'
+        f'    if [ "$n" -le {failures} ]; then echo "error: failing probe $n" >&2; exit 101; fi\n'
+        "    echo 'cargo-nextest 0.9.0'\n    exit 0\n"
+    )
+
+
+def cargo_home(directory: Path, cargo_nextest: bool) -> str:
+    """A scratch CARGO_HOME at `directory` whose bin/ holds a stub cargo-nextest iff `cargo_nextest`."""
+    (directory / "bin").mkdir(parents=True)
+    if cargo_nextest:
+        write_stub(directory / "bin" / "cargo-nextest", "exit 0\n")
+    return str(directory)
 
 
 class TestStartup(PlanCases):
@@ -593,7 +612,10 @@ class TestStartup(PlanCases):
         ))
 
     def test_an_absent_nextest_refuses_in_both_modes(self):
-        env = nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE)
+        env = {
+            **nextest_env(self.scratch, "absent", NEXTEST_ABSENT_PROBE),
+            "CARGO_HOME": cargo_home(self.scratch / "absent-cargo-home", cargo_nextest=False),
+        }
         refused = {
             "exit_code": 1,
             "stderr": (NEXTEST_NOT_INSTALLED, NEXTEST_INSTALL_HINT),
@@ -619,23 +641,9 @@ class TestStartup(PlanCases):
             f"    printf '%s\\n' {shlex.join(STUB_PROBE_LINES)} '' >&2\n    exit 101\n", cargo_nextest=True,
         )
         counter = self.scratch / "probe-count"
-        flaky = nextest_env(
-            self.scratch, "flaky",
-            f'    n=$(($(cat "{counter}" 2>/dev/null || echo 0) + 1))\n'
-            f'    echo "$n" > "{counter}"\n'
-            '    if [ $((n % 3)) -ne 0 ]; then echo "error: flaky probe $n" >&2; exit 101; fi\n'
-            "    echo 'cargo-nextest 0.9.0'\n    exit 0\n",
-            cargo_nextest=True,
-        )
+        flaky = nextest_env(self.scratch, "flaky", probe_failing_first(counter, 2), cargo_nextest=True)
         last_counter = self.scratch / "last-retry-count"
-        last_retry = nextest_env(
-            self.scratch, "last-retry",
-            f'    n=$(($(cat "{last_counter}" 2>/dev/null || echo 0) + 1))\n'
-            f'    echo "$n" > "{last_counter}"\n'
-            '    if [ "$n" -le 3 ]; then echo "error: failing probe $n" >&2; exit 101; fi\n'
-            "    echo 'cargo-nextest 0.9.0'\n    exit 0\n",
-            cargo_nextest=True,
-        )
+        last_retry = nextest_env(self.scratch, "last-retry", probe_failing_first(last_counter, 3), cargo_nextest=True)
         self.check(
             Case(
                 lint_all("nextest present but failing", failing), exit_code=1,
@@ -649,6 +657,25 @@ class TestStartup(PlanCases):
             last_counter.read_text(encoding="utf-8").strip(), "4",
             "the last-retry probe ran four times: the initial attempt and three retries, the last one passing",
         )
+
+    def test_a_cargo_nextest_off_path_where_cargo_looks_is_retried(self):
+        """cargo finds `cargo-nextest` in $CARGO_HOME/bin (default $HOME/.cargo/bin) before PATH, so one there,
+        off PATH, is installed: a probe that fails once is retried and plans, not refused as absent."""
+        in_cargo_home, in_home = self.scratch / "cargo-home-count", self.scratch / "home-count"
+        cargo_home_env = nextest_env(self.scratch, "cargo-home", probe_failing_first(in_cargo_home, 1))
+        home_env = nextest_env(self.scratch, "home", probe_failing_first(in_home, 1))
+        cargo_home(Path(home_env["HOME"]) / ".cargo", cargo_nextest=True)
+        self.check(
+            Case(lint_all("cargo-nextest only in $CARGO_HOME/bin, one failed probe", {
+                **cargo_home_env, "CARGO_HOME": cargo_home(self.scratch / "cargo-home-only", cargo_nextest=True),
+            }), first_line=PLAN_HEADER),
+            Case(lint_all("cargo-nextest only in $HOME/.cargo/bin, CARGO_HOME unset, one failed probe",
+                          {**home_env, "CARGO_HOME": None}), first_line=PLAN_HEADER),
+        )
+        for counter in (in_cargo_home, in_home):
+            self.assertEqual(
+                counter.read_text(encoding="utf-8").strip(), "2", f"{counter.name}: one failed probe, one passing retry",
+            )
 
     def test_a_missing_declared_script_refuses_only_with_its_row(self):
         """A declared *.sh deleted refuses the plan as its MISSING_LIB_REFUSALS row says, or, rowless, does not.
