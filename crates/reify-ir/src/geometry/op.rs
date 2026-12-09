@@ -1,7 +1,7 @@
 //! The geometry operation vocabulary and its per-op descriptor table.
 
 use super::capability::Operation;
-use super::parents::ParentRole;
+use super::parents::{GeometryOpParents, ParentRole};
 use crate::geometry_id::GeometryHandleId;
 use crate::value::Value;
 
@@ -692,6 +692,73 @@ pub enum GeometryOp {
     },
 }
 
+/// The one exhaustive variant → parent-fields projection behind
+/// [`GeometryOp::parents`] and [`GeometryOp::parents_mut`]. Match ergonomics
+/// bind `&` or `&mut` fields from `$op`; `$as_slice` borrows the loft
+/// profiles the same way.
+macro_rules! project_parents {
+    ($op:expr, $as_slice:ident) => {
+        match $op {
+            GeometryOp::Box { .. }
+            | GeometryOp::Cylinder { .. }
+            | GeometryOp::Sphere { .. }
+            | GeometryOp::Tube { .. }
+            | GeometryOp::Cone { .. }
+            | GeometryOp::Wedge { .. }
+            | GeometryOp::Torus { .. }
+            | GeometryOp::HalfSpace { .. }
+            | GeometryOp::LineSegment { .. }
+            | GeometryOp::Arc { .. }
+            | GeometryOp::Helix { .. }
+            | GeometryOp::InterpCurve { .. }
+            | GeometryOp::BezierCurve { .. }
+            | GeometryOp::NurbsCurve { .. }
+            | GeometryOp::RectangleProfile { .. }
+            | GeometryOp::CircleProfile { .. }
+            | GeometryOp::PolygonProfile { .. }
+            | GeometryOp::EllipseProfile { .. }
+            | GeometryOp::NurbsSurface { .. }
+            | GeometryOp::Pipe { .. } => GeometryOpParents::None,
+            GeometryOp::Union { left, right }
+            | GeometryOp::Difference { left, right }
+            | GeometryOp::Intersection { left, right } => GeometryOpParents::Pair { left, right },
+            GeometryOp::Fillet { target, .. }
+            | GeometryOp::Chamfer { target, .. }
+            | GeometryOp::ChamferAsymmetric { target, .. }
+            | GeometryOp::Translate { target, .. }
+            | GeometryOp::Rotate { target, .. }
+            | GeometryOp::Scale { target, .. }
+            | GeometryOp::ScaleNonUniform { target, .. }
+            | GeometryOp::RotateAround { target, .. }
+            | GeometryOp::ApplyTransform { target, .. }
+            | GeometryOp::AffineApply { target, .. }
+            | GeometryOp::LinearPattern { target, .. }
+            | GeometryOp::CircularPattern { target, .. }
+            | GeometryOp::Mirror { target, .. }
+            | GeometryOp::LinearPattern2D { target, .. }
+            | GeometryOp::ArbitraryPattern { target, .. }
+            | GeometryOp::Draft { target, .. }
+            | GeometryOp::Thicken { target, .. }
+            | GeometryOp::OffsetCurve { target, .. }
+            | GeometryOp::OffsetSolid { target, .. }
+            | GeometryOp::OffsetSurface { target, .. }
+            | GeometryOp::Shell { target, .. }
+            | GeometryOp::ZoneSlab { target, .. } => GeometryOpParents::SingleTarget(target),
+            GeometryOp::Surface { grid, .. } => GeometryOpParents::SingleTarget(grid),
+            GeometryOp::Extrude { profile, .. }
+            | GeometryOp::ExtrudeSymmetric { profile, .. }
+            | GeometryOp::ExtrudeInfinite { profile, .. }
+            | GeometryOp::Revolve { profile, .. }
+            | GeometryOp::Sweep { profile, .. }
+            | GeometryOp::SweepGuided { profile, .. } => GeometryOpParents::SingleProfile(profile),
+            GeometryOp::Loft { profiles } | GeometryOp::LoftGuided { profiles, .. } => {
+                GeometryOpParents::VariadicProfiles(profiles.$as_slice())
+            }
+            GeometryOp::Split { target, .. } => GeometryOpParents::TopologySelector(target),
+        }
+    };
+}
+
 impl GeometryOp {
     /// Stable static label for this variant — used in error messages so format
     /// strings interpolate a stable token rather than the full `Debug` print.
@@ -717,6 +784,30 @@ impl GeometryOp {
             .map(|d| d.kind_token)
             .unwrap_or("<unregistered>")
     }
+
+    /// The parent handles of this op: the handles whose sub-shapes propagate
+    /// into the result, shaped by their [`ParentRole`].
+    ///
+    /// Routes (sweep and pipe paths), guides and sub-handle selections
+    /// (edges, faces, the draft plane, the offset reference, open faces) are
+    /// not parents. The projection is one exhaustive match, so a new variant
+    /// does not compile until it is classified there.
+    pub fn parents(&self) -> GeometryOpParents<&GeometryHandleId, &[GeometryHandleId]> {
+        project_parents!(self, as_slice)
+    }
+
+    /// [`parents`](Self::parents) with mutable handles, so each parent can be
+    /// rewritten in place without reshaping the op.
+    pub fn parents_mut(
+        &mut self,
+    ) -> GeometryOpParents<&mut GeometryHandleId, &mut [GeometryHandleId]> {
+        project_parents!(self, as_mut_slice)
+    }
+
+    /// The [`ParentRole`] implied by [`parents`](Self::parents).
+    pub fn parent_role(&self) -> ParentRole {
+        self.parents().role()
+    }
 }
 
 /// Per-variant descriptor row in [`GEOMETRY_OP_DESCRIPTORS`].
@@ -738,7 +829,9 @@ pub struct OpDescriptor {
     /// `None` for topology selectors (e.g. `Split`) that have no
     /// `Operation` — their `geometry_op_to_operation` arm is `unreachable!()`.
     pub operation: Option<Operation>,
-    /// Parent handle arity class.
+    /// Copy of [`GeometryOp::parent_role`] for readers holding only a
+    /// discriminant; `descriptor_parent_role_column_matches_derived_parent_role`
+    /// pins it to the derived role for every variant.
     pub parent_role: ParentRole,
     /// Stable static label matching [`GeometryOp::kind_name`].
     pub kind_token: &'static str,
@@ -750,14 +843,15 @@ pub struct OpDescriptor {
     pub names: &'static [&'static str],
 }
 
-/// Descriptor table for all 49 [`GeometryOp`] variants.
+/// Descriptor table with one row per [`GeometryOp`] variant.
 ///
 /// Single source of truth for per-variant classification facts (Axis 1 of
 /// the geometry-op dispatch registry, PRD §3/§9).
 ///
-/// Fact sources (copied verbatim):
+/// Fact sources:
 /// - `operation`: `geometry_op_to_operation` in `reify-eval/src/engine_build.rs`
-/// - `parent_role`: `parent_handles_for_op` in `reify-eval/src/engine_build.rs`
+/// - `parent_role`: [`GeometryOp::parents`] in this file, via
+///   [`GeometryOp::parent_role`]
 /// - `kind_token`: [`GeometryOp::kind_name`] in this file
 /// - `names`: compiler dispatch lists in `reify-compiler/src/geometry.rs`
 ///
@@ -766,23 +860,25 @@ pub struct OpDescriptor {
 /// [`GeometryOpDiscriminants`] discriminant — adding a new [`GeometryOp`]
 /// variant without a matching row hard-fails that test.
 ///
-/// # Drift risk: `operation` and `parent_role` (unverified copy until L2)
+/// The `parent_role` column is a verified copy:
+/// `descriptor_parent_role_column_matches_derived_parent_role` asserts every
+/// row equals [`GeometryOp::parent_role`].
 ///
-/// The `operation` and `parent_role` columns are hand-transcribed from
-/// `geometry_op_to_operation` and `parent_handles_for_op` in
-/// `reify-eval/src/engine_build.rs`.  No cross-crate test currently validates
-/// that these columns agree with those authoritative functions — only 6 of 49
-/// rows are spot-checked in the completeness test.  If either source function
-/// changes, the remaining ~43 rows may silently diverge.
+/// # Drift risk: `operation` (unverified copy until L2)
+///
+/// The `operation` column is hand-transcribed from `geometry_op_to_operation`
+/// in `reify-eval/src/engine_build.rs`.  No cross-crate test currently
+/// validates that it agrees with that authoritative function — only a few
+/// rows are spot-checked in the completeness test.  If the source function
+/// changes, the remaining rows may silently diverge.
 ///
 /// This copy is intentional for L1 (PRD §9): the table is re-homed into
 /// `reify-ir` so downstream crates can read it without depending on
 /// `reify-eval`.  The drift risk is eliminated when L2 rewires
-/// `geometry_op_to_operation` and `parent_handles_for_op` to read this table
-/// directly (at which point the table becomes authoritative and the source
-/// functions are deleted).  Until that rewire lands, treat these two columns
-/// as an unverified copy and cross-check against the source functions when
-/// modifying either.
+/// `geometry_op_to_operation` to read this table directly (at which point the
+/// table becomes authoritative and the source function is deleted).  Until
+/// that rewire lands, treat this column as an unverified copy and
+/// cross-check against the source function when modifying either.
 pub static GEOMETRY_OP_DESCRIPTORS: &[OpDescriptor] = &[
     // ── Primitives ───────────────────────────────────────────────────────────
     OpDescriptor {
