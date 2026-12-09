@@ -1,6 +1,12 @@
 # PRD — native-dep table and the loader-path decision (review-all S21)
 
-**Status:** ready to decompose — review-all-reify-20261010 program, stream S21. The lead's pass-1 rulings (2026-10-12) are applied: δ is dropped (the verify.sh share goes to S18), D8 extends the existing infra members, and the RUNPATH root fix is out of scope (§9).
+**Status:** **SHIPPED** — all decomposition leaves landed: α #8634, γ #8654 and the S10 β₁ #8935 that subsumed β #8646 (cancelled); this close leaf is ω #8663. Review-all-reify-20261010 program, stream S21. The lead's pass-1 rulings (2026-10-12) were applied: δ dropped (the verify.sh share went to S18), D8 extends the existing infra members, and the RUNPATH root fix is out of scope (§9). Authored 2026-10-12; shipped-status recorded 2026-12-09.
+
+**The body below is the AS-AUTHORED design record.** The code anchors (verified against main `8e6ffcac9d`), the §2 problem measurements, the §3 premise checks, the §4 D1–D4 decisions (D4 as amended by R12), the §7 boundary-test list and the §8 leaf rows are dated pre-implementation statements, retained as provenance for why the decomposition was shaped as it was. They are not current statements of fact about the code.
+
+**Which half of this document is live.**
+- **LIVE:** §4 D5–D8 (the `scripts/lib_native_ld_path.sh` classes, `gui_launch_env_pin` ordering, the runner contract, the D8 loader-path ratchet and its verify.sh exemption), which `docs/notes/native-dep-loader-path.md` cites as the design record; §5 (out of scope); and the §9 RUNPATH-completeness breadcrumb with its follow-up leaf candidate and trigger.
+- **AS-AUTHORED:** everything else. Where later work changed a decision, the amendment is recorded in place: D4 was superseded by S10 R5 (fail-closed `require()`; only the rerun-input half of `fk-765ff49d2de5` survives, closed by #8935); the table's `cfg` column was retired by S10 β₃ #8957; γ's prose drifted from the landed text; the ratchet rows live in `tests/infra/adoption-ratchet.manifest`.
 **Program:** `plans/review-all-program-reify-20261012.md`, stream **S21** (size S, risk low, mode agent, wave 1, no upstream seam). Ruling: §Resolved decisions → "Uncontested block" (native-deps.toml read by lib.rs and check-manifold-deps.sh; OCCT directory decision in lib_gui_launch.sh) and §Contradictions ("the OCCT directory decision joins lib_gui_launch.sh"). **[Amended 2026-10-20, retro-critic R12]** ~~The uncontested block's S21 clause as carried into D4 and β #8646: `reify_build_utils::detect(dep)` emits rerun-if-env-changed for both envs, the check-cfg and the `has_<dep>` cfg, with every kernel's fail-open warning-and-return branch kept unchanged.~~ (superseded by R12: S10 R5, 2026-10-13, removed the native-dep-free build; β is subsumed into S10 β₁ #8935.)
 **Findings closed:** `fk-ce79499430e2` (high), `fk-765ff49d2de5` (medium), `fk-e05e85e98f91` (medium). No mechanical filings exist for them (report §Mechanical filings: all three `open → this stream`).
 **Invariants established:** none promoted to this stream. Every extraction leaf names its adoption ratchet (program INV candidate 5, extract-with-ratchet). The existing CLAUDE.md native-deps invariant (one preflight arm per `NativeDep` variant) is kept and gets a by-construction enforcement (§4 D3).
@@ -216,9 +222,9 @@ G5 heuristic: the stakes are build-graph correctness and the merge gate, but eac
   - the runner exports the `cargo-target` dirs
   - the ratchet
 
-## 8. Decomposition plan (one leaf per bullet; labels only — task ids at decompose)
+## 8. Decomposition plan (one leaf per bullet; task ids backfilled at close)
 
-- **α — native-deps.toml as the single declaration** · priority high · keys `fk-ce79499430e2` · INV: none promoted; ratchet = the six `_rust_*` parsers and the marker-block mirror are deleted, which the D3 row-set test and the dispatch fail-close make unnecessary.
+- **α #8634 — native-deps.toml as the single declaration** · priority high · keys `fk-ce79499430e2` · INV: none promoted; ratchet = the six `_rust_*` parsers and the marker-block mirror are deleted, which the D3 row-set test and the dispatch fail-close make unnecessary.
   - **Deliverable:**
     - D1 table; D2 decode in lib.rs; the snap fallback keyed by row
     - `reify-kernel-occt/build.rs` takes `xde_toolkits` from the table (`// BEGIN occt-xde-toolkits` markers deleted)
@@ -234,10 +240,10 @@ G5 heuristic: the stakes are build-graph correctness and the merge gate, but eac
     - The six `_rust_*` function names are absent from the test.
     - `scripts/cargo-test-tally.py` over one captured `cargo test -p reify-kernel-occt -p reify-kernel-gmsh -p reify-kernel-openvdb` run reports the same non-zero passed counts as on main (the silent-vacuity check).
   - Before landing, re-run `verify-pipeline-guard.sh requires-full-gate` on the final file set (§6).
-- **β — subsumed by S10 β₁ #8935** · **[Amended 2026-10-20, retro-critic R12]** ~~β — `detect(dep)` owns rerun, check-cfg and cfg~~ (superseded by R12). Task #8646 is cancelled with `x_subsumed_by = 8935`. Its key fk-765ff49d2de5, its migration list, its openvdb four-probe note (ported from #7623, whose subsumption is re-pointed to #8935) and its `rustc-cfg=has_`-absent check moved to #8935.
+- **β #8646 — subsumed by S10 β₁ #8935** · **[Amended 2026-10-20, retro-critic R12]** ~~β — `detect(dep)` owns rerun, check-cfg and cfg~~ (superseded by R12). Task #8646 is cancelled with `x_subsumed_by = 8935`. Its key fk-765ff49d2de5, its migration list, its openvdb four-probe note (ported from #7623, whose subsumption is re-pointed to #8935) and its `rustc-cfg=has_`-absent check moved to #8935.
   - **What #8935 carries from β:** `require(dep)` per D4; all 8 `build.rs` migrated (10 cfg + 10 check-cfg + 6 env literals deleted, and the `reify-mesh-morph` "copied from reify-solver-elastic" header line with its block); the M1 ratchet rows; the M2 directive unit test in its done criteria; the `gui/src-tauri`-without-`--features gui` rerun re-check (§3 item 7).
   - **Signal (G2), carried by #8935:** after `GMSH_INCLUDE_DIR=<other dir>`, `cargo build -p reify-eval -v` reports reify-eval's build script dirty on that env var; the ratchet rows read 0.
-- **γ — one loader-path helper; GUI launch owns the OCCT dir** · priority medium · keys `fk-e05e85e98f91` · INV: extract-with-ratchet, ratchet member = the D8 loader-path prepend count in `tests/infra/test_verify_ld_library_path_scope.sh` (baseline 7 → 2; verify.sh's two lines are a named exemption until S18 lands).
+- **γ #8654 — one loader-path helper; GUI launch owns the OCCT dir** · priority medium · keys `fk-e05e85e98f91` · INV: extract-with-ratchet, ratchet member = the D8 loader-path prepend count in `tests/infra/test_verify_ld_library_path_scope.sh` (baseline 7 → 2; verify.sh's two lines are a named exemption until S18 lands).
   - **Deliverable:**
     - D5 `scripts/lib_native_ld_path.sh`
     - D6 `gui_launch_env_pin`; the run-gui.sh, run-gui-dev.sh and lib_e2e_smoke.sh §2a stanzas deleted
@@ -251,7 +257,7 @@ G5 heuristic: the stakes are build-graph correctness and the merge gate, but eac
     - One `gui/test/visual/run_find_uses_smoke.sh` run passes.
     - `cargo nextest run -p reify-kernel-occt` still loads (the `cargo-target` class keeps the deps dir, premise check 1).
     - The ratchet reads 2.
-- **ω — PRD close** · priority low · depends on α, β, γ (**[Amended 2026-10-20, retro-critic R12]** #8663's deps are [8634, 8935, 8654]: S10 β₁ replaces β) · process leaf per the overlay's decompose-close obligations.
+- **ω #8663 — PRD close** · priority low · depends on α, β, γ (**[Amended 2026-10-20, retro-critic R12]** #8663's deps are [8634, 8935, 8654]: S10 β₁ replaces β) · process leaf per the overlay's decompose-close obligations.
   - **Deliverable:** task-id backfill, `Status: SHIPPED` freeze header with the LIVE/AS-AUTHORED map, and the matching manifest header.
   - **Signal:** the committed header.
 

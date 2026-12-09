@@ -1,5 +1,11 @@
 # Capability manifest — native-dep-table-and-loader-path
 
+**Status:** **SHIPPED** — PRD `docs/prds/v0_6/native-dep-table-and-loader-path.md` is SHIPPED; landed leaves α #8634, γ #8654 and S10 β₁ #8935 (which subsumed β #8646, cancelled); close leaf ω #8663.
+
+**The body below is the AS-AUTHORED capability record.** The evidence it cites was bound on 2026-10-12 against main `8e6ffcac9d`; the baselines and `PASS` verdicts are dated pre-implementation measurements, retained as provenance. They are not current statements of fact about the code.
+
+**LIVE vs AS-AUTHORED.** LIVE: the γ loader-path capabilities (`workspace-bins-need-no-ld-library-path`, `cargo-target-class-needs-deps-dir`, `no-snap-on-dev-host`), which back PRD §4 D5–D8, and the ω `terminal-stamp` check. AS-AUTHORED: the α baselines, and the β section (subsumed by #8935 under retro-critic R12).
+
 PRD: `docs/prds/v0_6/native-dep-table-and-loader-path.md`. The evidence was bound on 2026-10-12 against main `8e6ffcac9d`. Every S21 anchor is byte-unchanged since the review's pinned tree `a030ee7528`. Symbol evidence was checked by `git grep` in the authoring session. The loader facts were probed with `readelf -d` / `env -u LD_LIBRARY_PATH ldd` on binaries built 2026-10-11. No `.ri` fixtures: this PRD touches no language surface, so the grammar gate and the docs-truth gate do not fire.
 Machine-readable twin: `native-dep-table-and-loader-path.capability-manifest.yaml`.
 
