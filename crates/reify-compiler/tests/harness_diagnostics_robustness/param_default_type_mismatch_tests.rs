@@ -31,8 +31,8 @@ structure T {
         "drum_d",
     );
     assert!(
-        message.contains("Real") && message.contains("Scalar[m]"),
-        "message must mention 'Real' and 'Scalar[m]', got: {message:?}"
+        message.contains("Real") && message.contains("Scalar[Length]"),
+        "message must mention 'Real' and 'Scalar[Length]', got: {message:?}"
     );
 }
 
@@ -87,8 +87,8 @@ structure S {
         "d",
     );
     assert!(
-        message.contains("Real") && message.contains("Scalar[m]"),
-        "expected error message to mention 'Real' and 'Scalar[m]'; got: {message:?}"
+        message.contains("Real") && message.contains("Scalar[Length]"),
+        "expected error message to mention 'Real' and 'Scalar[Length]'; got: {message:?}"
     );
 }
 
@@ -576,8 +576,8 @@ fn param_pure_literal_arithmetic_on_dimensioned_scalar_errors() {
             param,
         );
         assert!(
-            message.contains("`Scalar[m]`") && message.contains(found),
-            "param '{param}': message must name declared `Scalar[m]` and found {found}, \
+            message.contains("`Scalar[Length]`") && message.contains(found),
+            "param '{param}': message must name declared `Scalar[Length]` and found {found}, \
              got: {message:?}"
         );
     }
@@ -604,5 +604,121 @@ structure S {
             .iter()
             .map(|d| (&d.message, &d.code))
             .collect::<Vec<_>>()
+    );
+}
+
+// ─── Energy↔Torque teaching hints; named dimensions in the message ───────────
+
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+
+/// Compile `source` against the stdlib (for `N`, `Nm`, `J`) and return the
+/// messages of its Error-severity `ParamDefaultTypeMismatch` diagnostics.
+fn param_default_mismatch_messages(source: &str) -> Vec<String> {
+    let module = compile_source_with_stdlib(source);
+    errors_only(&module)
+        .into_iter()
+        .filter(|d| d.code == Some(DiagnosticCode::ParamDefaultTypeMismatch))
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[track_caller]
+fn assert_single_param_default_mismatch(source: &str) -> String {
+    let messages = param_default_mismatch_messages(source);
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected exactly one ParamDefaultTypeMismatch for {source:?}, got: {messages:?}"
+    );
+    messages[0].clone()
+}
+
+#[test]
+fn energy_at_torque_param_names_both_dimensions_and_teaches_the_angle_divisor() {
+    let message =
+        assert_single_param_default_mismatch("structure def S { param t : Torque = 5N*m }");
+    assert_eq!(
+        message,
+        format!(
+            "parameter 't' declared `Scalar[Torque]` but its initializer evaluates to \
+             `Scalar[Energy]`; declared type and initializer dimension must agree\
+             {ENERGY_AT_TORQUE_HINT}"
+        )
+    );
+}
+
+#[test]
+fn torque_at_energy_param_names_both_dimensions_and_teaches_the_energy_spelling() {
+    let message =
+        assert_single_param_default_mismatch("structure def S { param e : Energy = 5N*m/rad }");
+    assert_eq!(
+        message,
+        "parameter 'e' declared `Scalar[Energy]` but its initializer evaluates to \
+         `Scalar[Torque]`; declared type and initializer dimension must agree; \
+         `N*m/rad` is Torque; an energy is `N*m` (or `J`)"
+    );
+}
+
+#[test]
+fn energy_at_torque_port_member_param_teaches_the_angle_divisor() {
+    let message = assert_single_param_default_mismatch(
+        "trait T { }\nstructure def S { port p : out T { param t : Torque = 5N*m } }",
+    );
+    assert!(
+        message.ends_with(ENERGY_AT_TORQUE_HINT),
+        "port-member param message must end with the Energy-at-Torque hint, got: {message:?}"
+    );
+}
+
+#[test]
+fn every_spelling_the_energy_torque_hints_teach_compiles_clean() {
+    for source in [
+        "structure def S { param t : Torque = 5Nm }",
+        "structure def S { param t : Torque = 5N*m/rad }",
+        "structure def S { param e : Energy = 5N*m }",
+        "structure def S { param e : Energy = 5J }",
+    ] {
+        let module = compile_source_with_stdlib(source);
+        let errors: Vec<_> = errors_only(&module)
+            .iter()
+            .map(|d| (d.message.clone(), d.code))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{source:?} must compile clean, got: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn unrelated_dimension_mismatch_names_both_dimensions_without_a_hint() {
+    let message = assert_single_declaration_error(
+        "structure S { param a : Length = 5kg }",
+        DiagnosticCode::ParamDefaultTypeMismatch,
+        "param",
+        "a",
+    );
+    assert!(
+        message.contains("`Scalar[Length]`") && message.contains("`Scalar[Mass]`"),
+        "message must name `Scalar[Length]` and `Scalar[Mass]`, got: {message:?}"
+    );
+    assert!(
+        !message.contains("angle divisor") && !message.contains("is Torque"),
+        "a Length-vs-Mass mismatch must carry no Energy/Torque hint, got: {message:?}"
+    );
+}
+
+#[test]
+fn unnamed_composed_dimension_keeps_its_composed_form() {
+    let message = assert_single_declaration_error(
+        "structure S { param a : Length = 5m * 1rad }",
+        DiagnosticCode::ParamDefaultTypeMismatch,
+        "param",
+        "a",
+    );
+    assert!(
+        message.contains("`Scalar[m·rad]`"),
+        "an unnamed dimension must keep its composed rendering, got: {message:?}"
     );
 }
