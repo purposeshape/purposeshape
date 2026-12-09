@@ -68,7 +68,7 @@ pub fn compare(
     reference: &Reference,
     probe: &ModelPath,
     log: &Log,
-) -> Result<BTreeSet<Shape>, Contradiction> {
+) -> Result<BTreeSet<Shape>, Box<Contradiction>> {
     let mut shapes = BTreeSet::new();
     let mut undepended = Vec::new();
     for (trial_at, (trial, sights)) in reference.trials(probe).iter().zip(&log.0).enumerate() {
@@ -122,18 +122,18 @@ impl Logged {
         probe: &ModelPath,
         against: Against,
         answer: Sight,
-    ) -> Result<(), Contradiction> {
+    ) -> Result<(), Box<Contradiction>> {
         if self.saw.sight == answer {
             return Ok(());
         }
-        Err(Contradiction {
+        Err(Box::new(Contradiction {
             probe: probe.clone(),
             trial: self.trial,
             place: self.read.place.clone(),
             saw: self.saw.clone(),
             against,
             answer,
-        })
+        }))
     }
 }
 

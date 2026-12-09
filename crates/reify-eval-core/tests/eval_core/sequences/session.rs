@@ -854,7 +854,7 @@ impl Session {
         let shapes = compared.map_err(|contradiction| Mismatch::EditedSnapshot {
             event: at,
             snapshot,
-            contradiction: Box::new(contradiction),
+            contradiction,
         })?;
         for shape in shapes {
             self.reach.reached(shape);
