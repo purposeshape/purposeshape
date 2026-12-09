@@ -972,9 +972,10 @@ _gate_resident_priority_ok() {
 # resolved to: `mod <seg>;` (then <seg>.rs or <seg>/mod.rs) or an inline
 # `mod <seg> {`. The file the last module lands in must DEFINE a test whose name
 # starts with the final segment, as a `fn` or a macro arm (`<n> => <name>`, the
-# shape of reduce.rs's gate_shards!). A filter without a test() clause passes;
-# one whose clause is not a plain `::` path fails closed. Not proved: that the
-# definition sits inside the inline module's braces.
+# shape of reduce.rs's gate_shards!). A module-only path (`test(/^a::b::/)`)
+# must land in a file that carries at least one `#[test]`. A filter without a
+# test() clause passes; one whose clause is not a plain `::` path fails closed.
+# Not proved: that the definition sits inside the inline module's braces.
 # _test_clause_path <filter> — the `::` path inside the filter's
 # `test(/^<path>/)` clause, or nothing if it has no clause of that plain shape.
 _test_clause_path() {
@@ -1015,7 +1016,10 @@ _test_clause_resolves() {
         fi
         dir="$dir/$seg"
     done
-    [ -n "$prefix" ] || return 0
+    if [ -z "$prefix" ]; then
+        grep -qE '^[[:space:]]*#\[test\]' "$file"
+        return
+    fi
     grep -qE "^[[:space:]]*([0-9]+[[:space:]]*=>|(pub[[:space:]]+)?(async[[:space:]]+)?fn)[[:space:]]+${prefix}" "$file"
 }
 
@@ -1070,7 +1074,7 @@ while IFS= read -r _f; do
             test "${_kgot:-}" = "$GATE_RESIDENT_CEILING_SECONDS"
         assert "K: [${_f}] gate-resident block carries a positive LPT priority in nextest's -100..100 range (got '${_kpri:-<none>}'), so it starts ahead of the default-priority bulk and its start offset stays inside the budget (DA6)" \
             _gate_resident_priority_ok "${_kpri:-}"
-        assert "K: [${_f}] filter's test() clause, if any, resolves to real code: each module of its path is declared, and the file the path lands in defines a test (fn or macro arm) named with its final segment, so the block is not a silent no-op" \
+        assert "K: [${_f}] filter's test() clause, if any, resolves to real code: each module of its path is declared, and the file the path lands in defines a test (fn or macro arm) named with its final segment, or, for a module-only path, carries a #[test], so the block is not a silent no-op" \
             _test_clause_resolves "$_f"
     else
         assert "K: [${_f}] is UNCLASSIFIED — add it to the heavy filterset (scripts/heavy-test-filter-lib.sh) or, if it really does still run on the merge gate, to GATE_RESIDENT_FILTERS in this test. Classify it deliberately; do not widen the guard." \
