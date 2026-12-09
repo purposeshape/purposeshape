@@ -6,7 +6,7 @@ use crate::sequences::design::{
     Bind, Decl, ModelPath, Part, constant, guard, int, members, named, step,
 };
 use crate::sequences::under_r::{at, read};
-use crate::trial_truth::template::{Filling, Hole, Member, OnTrial};
+use crate::trial_truth::template::{Filling, Hole, Member, OnTrial, members_input_of, passed_down};
 
 /// The hole `name` over `choices`, each played by the gate.
 pub fn hole(name: &'static str, choices: &[&str]) -> Hole {
@@ -73,19 +73,18 @@ pub fn supposed(on_trial: &OnTrial, candidate: &[Part], slot: usize) -> Option<P
     Some(candidate[at])
 }
 
-/// `decl` with a binding, for each of `passing`, to the member of r of
-/// that name, under that name: what the nodes it declares read by a passed
+/// `decl` with the binding it passes down (`passed_down`) for each of
+/// `passing`, a member of r: what the nodes it declares read by a passed
 /// binding.
 pub fn passing_down(mut decl: Decl, passing: &[&'static str]) -> Decl {
-    for passed in passing {
-        decl.bindings.insert((*passed).to_owned(), read(&[passed]));
-    }
+    decl.bindings
+        .extend(passing.iter().map(|passed| passed_down(&at(&[passed]))));
     decl
 }
 
-/// The guard `name` on `condition` over the members input "`name`.m"
-/// holding `held`, passing down `passing`, each a binding to the member of
-/// r of its name; `words` say what it is.
+/// The guard `name` on `condition` over its members input
+/// (`members_input_of`) holding `held`, passing down `passing`, each a
+/// member of r; `words` say what it is.
 pub fn guard_over(
     name: &'static str,
     condition: Bind,
@@ -93,7 +92,7 @@ pub fn guard_over(
     passing: &[&'static str],
     words: String,
 ) -> Member {
-    let members_input = format!("{name}.m");
+    let members_input = members_input_of(name);
     let decl = passing_down(guard(condition, &members_input), passing);
     let held = members(held.into_iter().map(|(name, decl)| (step(name), decl)));
     Member {

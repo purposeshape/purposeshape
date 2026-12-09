@@ -8,16 +8,21 @@
 
 use std::collections::BTreeSet;
 
-use crate::sequences::design::{ModelPath, Part, PartType, cell, members, named, scope, step};
+use crate::sequences::design::{ModelPath, Part, PartType, cell, step};
 use crate::sequences::under_r::at;
 use crate::trial_truth::template::{
     Family, Filling, K1Bound, Member, OnTrial, Scope, Seat, Slot, Template,
 };
 
-use super::shared::{every_filling, hole, no_swap, reads};
+use super::shared::{every_filling, hole, no_swap};
 
 /// The instance the opener is declared in.
 const INST: Scope = Scope::Instance("inst");
+
+/// The member `name` of inst.
+fn in_inst(name: &str) -> ModelPath {
+    INST.path().child(step(name))
+}
 
 /// A term of the cell w, a member of inst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +44,7 @@ impl Term {
     fn place(self) -> ModelPath {
         match self {
             Term::A => at(&["a"]),
-            Term::U => at(&["inst", "u"]),
+            Term::U => in_inst("u"),
             Term::I => at(&["i"]),
         }
     }
@@ -59,18 +64,12 @@ fn in_words(terms: &[Term]) -> String {
     format!("[{}]", words.join(", "))
 }
 
-/// inst, a scope over the members input "inst.m" holding w = cell[Tw],
-/// each term named as a member of inst names it.
+/// inst holding w = cell[Tw], each term named as a member of inst names
+/// it.
 fn the_instance(terms: &[Term]) -> Member {
     let w = cell(terms.iter().map(|term| INST.names(&term.place())));
-    let words = format!(
-        "a scope over the members input \"inst.m\" holding w = cell{}",
-        in_words(terms)
-    );
-    let mut inst = Member::of("inst", scope("inst.m"), words);
-    inst.inputs
-        .push((named("inst.m"), members([(step("w"), w)])));
-    inst
+    let holding = format!("w = cell{}", in_words(terms));
+    INST.declared_holding([(step("w"), w)], &holding)
 }
 
 /// inst = scope({w = cell[Tw]}), a member of r, holding the opener and the
@@ -90,7 +89,7 @@ pub fn an_opener_inside_an_instance() -> Family {
     let members = |filling: &Filling| vec![the_instance(TERM_LISTS[filling.choice(0)])];
     let k1_bound = |_: &Filling, on_trial: &OnTrial, _: &[Part]| match on_trial.contains(&U) {
         true => K1Bound::Edit {
-            left_out: BTreeSet::from([at(&["inst"])]),
+            left_out: BTreeSet::from([INST.path()]),
         },
         false => K1Bound::every_read(),
     };
@@ -121,18 +120,15 @@ pub fn an_opener_inside_an_instance() -> Family {
             },
         ],
         i_holds: 1000,
-        reads: reads(&[
-            &["a"],
-            &["i"],
-            &["inst"],
-            &["inst", "u"],
-            &["inst", "none"],
-            &["inst", "w"],
-        ]),
-        deciding: vec![
-            vec![at(&["a"]), at(&["inst", "w"])],
-            vec![at(&["inst", "u"])],
+        reads: vec![
+            at(&["a"]),
+            at(&["i"]),
+            INST.path(),
+            in_inst("u"),
+            in_inst("none"),
+            in_inst("w"),
         ],
+        deciding: vec![vec![at(&["a"]), in_inst("w")], vec![in_inst("u")]],
         k1_bound: Box::new(k1_bound),
         swapped: no_swap(),
         smallest: every_filling(),

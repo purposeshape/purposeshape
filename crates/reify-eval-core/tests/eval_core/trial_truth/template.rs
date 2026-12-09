@@ -14,7 +14,8 @@ use reify_eval_core::{Link, Step, StepKey};
 
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, PartType, ToyKind, Val, cell, constant, declarer,
-    input, int, named, passed, probe, problem, solve, solved_flag, solved_int, step,
+    input, int, members, named, passed, probe, problem, scope, solve, solved_flag, solved_int,
+    step,
 };
 use crate::sequences::under_r::{at, r};
 
@@ -61,6 +62,31 @@ impl Member {
             inputs: Vec::new(),
         }
     }
+
+    /// The members the member holds in its members input
+    /// (`members_input_of`), where it has one.
+    fn held(&self) -> Option<&BTreeMap<Step, Decl>> {
+        let key = named(&members_input_of(self.name));
+        self.inputs.iter().find_map(|(at, val)| match val {
+            Val::Members(held) if *at == key => Some(held),
+            _ => None,
+        })
+    }
+
+    /// `held`, to seat more members in.
+    fn held_mut(&mut self) -> Option<&mut BTreeMap<Step, Decl>> {
+        let key = named(&members_input_of(self.name));
+        self.inputs.iter_mut().find_map(|(at, val)| match val {
+            Val::Members(held) if *at == key => Some(held),
+            _ => None,
+        })
+    }
+}
+
+/// The name of the members input a member `name` of r that holds members,
+/// an instance or a guard, holds them in: "`name`.m".
+pub fn members_input_of(name: &str) -> String {
+    format!("{name}.m")
 }
 
 /// The template's own members of r for a filling.
@@ -152,9 +178,32 @@ impl Scope {
         }
     }
 
+    /// The instance as a member of r: a scope over its members input
+    /// (`members_input_of`) holding `held`, which `holding` says in words.
+    ///
+    /// # Panics
+    ///
+    /// Where the scope is r, which is no member of itself.
+    pub fn declared_holding(
+        self,
+        held: impl IntoIterator<Item = (Step, Decl)>,
+        holding: &str,
+    ) -> Member {
+        let Scope::Instance(name) = self else {
+            panic!("r is the root scope, not a member of r: only an instance is declared")
+        };
+        let input = members_input_of(name);
+        let words = format!("a scope over the members input \"{input}\" holding {holding}");
+        Member {
+            name,
+            decl: scope(&input),
+            words,
+            inputs: vec![(named(&input), members(held))],
+        }
+    }
+
     /// The bindings the scope, a member of r, passes down for `places`:
-    /// for each outside it, the binding its members name the place by, to
-    /// the place as a member of r names it.
+    /// for each outside it, as `passed_down` gives it.
     fn passes_down<'a>(
         self,
         places: impl IntoIterator<Item = &'a ModelPath>,
@@ -162,8 +211,7 @@ impl Scope {
         let outside = places
             .into_iter()
             .filter(|place| self.below(place).is_none());
-        let passing = outside.map(|place| (passed_down_as(place), Scope::R.names(place)));
-        passing.collect()
+        outside.map(passed_down).collect()
     }
 
     /// The steps of `place` below the scope, where it is the scope or below
@@ -175,15 +223,18 @@ impl Scope {
     }
 }
 
-/// The binding an instance passes down for `place`, outside it: named by
-/// the place's steps below r.
-fn passed_down_as(place: &ModelPath) -> String {
-    steps_shown(place).collect::<Vec<_>>().join("/")
+/// The binding a member of r that declares members (an instance, a guard,
+/// a collection) passes down to them for `place`, outside it: its name,
+/// the place's steps below r, and what it binds, the place as a member of
+/// r names it.
+pub fn passed_down(place: &ModelPath) -> (String, Bind) {
+    (passed_down_as(place), Scope::R.names(place))
 }
 
-/// The key of the members input the instance `name` is a scope over.
-fn members_input(name: &str) -> Key {
-    named(&format!("{name}.m"))
+/// The name of the binding an instance passes down for `place`, outside
+/// it: the place's steps below r.
+fn passed_down_as(place: &ModelPath) -> String {
+    steps_shown(place).collect::<Vec<_>>().join("/")
 }
 
 /// Where a slot is.
@@ -614,11 +665,11 @@ impl Family {
     pub fn members(&self, kind: KindOfFamily, designed: &Designed) -> Vec<Member> {
         let on_trial = designed.on_trial;
         let opener_in = self.template.opener_in;
-        let opener = self.opener(kind);
+        let opener_at = self.opener(kind);
         let slots = self.slots.iter().enumerate();
         let slots = slots.filter_map(|(at, slot)| {
             let part = on_trial.iter().position(|on| *on == at);
-            kind.slot(slot, part, &opener)
+            kind.slot(slot, part, &opener_at)
         });
         let (of_r, seated): (Vec<_>, Vec<_>) = slots.partition(|(of, _)| *of == Scope::R);
         let seated = seated.into_iter().map(|(of, member)| {
@@ -661,7 +712,6 @@ impl Family {
         seated: Vec<Member>,
     ) -> Vec<Member> {
         let family = self.name;
-        let key = members_input(name);
         let found = own.iter_mut().find(|member| member.name == name);
         let instance = found.unwrap_or_else(|| {
             panic!(
@@ -669,11 +719,11 @@ impl Family {
                  declare"
             )
         });
-        let input = instance.inputs.iter_mut().find(|(at, _)| *at == key);
-        let Some((_, Val::Members(held))) = input else {
+        let Some(held) = instance.held_mut() else {
             panic!(
                 "the family {family} seats its opener in {name}, which has no members input \
-                 {key:?}: an instance is a scope over a members input of its own"
+                 \"{}\": an instance is a scope over a members input of its own",
+                members_input_of(name)
             )
         };
         for member in &seated {
@@ -757,17 +807,11 @@ impl Family {
     fn places_of(&self, member: &Member) -> Vec<ModelPath> {
         let place = at(&[member.name]);
         let held = match self.template.opener_in {
-            Scope::Instance(name) if name == member.name => {
-                let key = members_input(name);
-                let inputs = member.inputs.iter().filter(|(at, _)| *at == key);
-                let held = inputs.flat_map(|(_, held)| match held {
-                    Val::Members(held) => held.keys().cloned().collect::<Vec<_>>(),
-                    _ => Vec::new(),
-                });
-                held.map(|step| place.child(step)).collect()
-            }
-            Scope::R | Scope::Instance(_) => Vec::new(),
+            Scope::Instance(name) if name == member.name => member.held(),
+            Scope::R | Scope::Instance(_) => None,
         };
+        let held = held.into_iter().flat_map(BTreeMap::keys);
+        let held: Vec<ModelPath> = held.map(|step| place.child(step.clone())).collect();
         [place].into_iter().chain(held).collect()
     }
 }
