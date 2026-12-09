@@ -4,12 +4,11 @@ use crate::Engine;
 use crate::cache::NodeId;
 use crate::deps::ReverseDependencyIndex;
 use crate::graph::ValueCellNode;
-use reify_compiler::{
-    ResolvedSchemaQuery, ValueCellKind, is_geometric_param_type, is_material_param_type,
-};
+use reify_compiler::{ResolvedSchemaQuery, reflective_query_admits};
 use reify_core::{ConstraintNodeId, ContentHash, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, DeterminacyState, ObjectiveSet, PersistentMap, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, DeterminacyState, ObjectiveSet, PersistentMap,
+    ReflectiveQueryKind, Value, ValueMap,
 };
 use std::sync::Arc;
 
@@ -756,21 +755,16 @@ fn purpose_binding_token(bindings: &[(String, String)]) -> String {
 /// (`activate_purpose_constraints`) stores the rewritten expr in the constraint
 /// graph without reading the outer `result_type` for type-compatibility checks.
 ///
-/// Resolution strategy for the `params` query:
+/// Resolution strategy, for every query kind:
 ///   1. Prefer the compile-time `ResolvedSchemaQuery` whose `query_kind`
 ///      matches the placeholder. This is populated for concrete-typed
 ///      purpose params (`subject : Bracket`) by `compile_purpose` in
 ///      `reify-compiler/src/traits.rs`.
 ///   2. Fall back to scanning `value_cells` for cells whose `entity` matches
-///      `entity_ref` and whose `kind` is `Param` or `Auto`. This handles the
-///      wildcard-subject case (`subject : Structure`) where the compiler
-///      cannot pre-resolve queries because the template is not known until
-///      activation.
-///
-/// For other query kinds (`geometric_params`, `material_params`), no compile-
-/// time resolution and no fallback heuristic exists yet (task-1904 territory),
-/// so the placeholder rewrites to an empty list — matching today's
-/// vacuous-true behaviour for those members.
+///      `entity_ref` and which `reflective_query_admits` for the kind. This
+///      handles the wildcard-subject case (`subject : Structure`) where the
+///      compiler cannot pre-resolve queries because the template is not known
+///      until activation.
 ///
 /// Children come from `CompiledExpr::for_each_child_mut`, so a future variant
 /// is reached without touching this walk.
@@ -819,7 +813,7 @@ fn expand_purpose_reflective_placeholders(
     {
         *expr = reflective_cell_list_for_placeholder(
             param_name,
-            query_kind,
+            *query_kind,
             queries,
             bindings,
             value_cells,
@@ -836,7 +830,7 @@ fn expand_purpose_reflective_placeholders(
 /// `expand_purpose_reflective_placeholders` for the resolution rules.
 fn reflective_cell_list_for_placeholder(
     param_name: &str,
-    query_kind: &str,
+    query_kind: ReflectiveQueryKind,
     queries: &[ResolvedSchemaQuery],
     bindings: &[(String, String)],
     value_cells: &PersistentMap<ValueCellId, ValueCellNode>,
@@ -885,40 +879,28 @@ fn reflective_cell_list_for_placeholder(
     // latent — but matching by query_kind alone would silently
     // misbind in any future multi-param purpose. Defending now is
     // cheaper than debugging that misbind later.
-    let members: Vec<String> = if let Some(q) = queries
+    let members: Vec<String> = match queries
         .iter()
-        .find(|q| q.param_name == *param_name && q.query_kind == *query_kind)
+        .find(|q| q.param_name == *param_name && q.query_kind == query_kind)
     {
-        q.resolved_ids.iter().map(|id| id.member.clone()).collect()
-    } else if query_kind == "params"
-        || query_kind == "geometric_params"
-        || query_kind == "material_params"
-    {
-        let mut members: Vec<String> = value_cells
-            .iter()
-            .filter(|(id, node)| {
-                id.entity == entity_ref
-                    && matches!(node.kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
-                    && (query_kind == "params"
-                        || (query_kind == "geometric_params"
-                            && is_geometric_param_type(&node.cell_type))
-                        || (query_kind == "material_params"
-                            && is_material_param_type(&node.cell_type)))
-            })
-            .map(|(id, _)| id.member.clone())
-            .collect();
-        // PersistentMap iteration order is not guaranteed stable
-        // across runs; sort for determinism. Downstream tests
-        // sort before comparison, so the surface order is not
-        // load-bearing — but a stable order keeps logs and
-        // hashes reproducible.
-        members.sort();
-        members
-    } else {
-        // Unknown query_kind — no resolution path. Empty list ⇒
-        // vacuous-true forall. (All known kinds — params,
-        // geometric_params, material_params — are handled above.)
-        Vec::new()
+        Some(q) => q.resolved_ids.iter().map(|id| id.member.clone()).collect(),
+        None => {
+            let mut members: Vec<String> = value_cells
+                .iter()
+                .filter(|(id, node)| {
+                    id.entity == entity_ref
+                        && reflective_query_admits(query_kind, &node.kind, &node.cell_type)
+                })
+                .map(|(id, _)| id.member.clone())
+                .collect();
+            // PersistentMap iteration order is not guaranteed stable
+            // across runs; sort for determinism. Downstream tests
+            // sort before comparison, so the surface order is not
+            // load-bearing — but a stable order keeps logs and
+            // hashes reproducible.
+            members.sort();
+            members
+        }
     };
 
     // Build ValueRef elements with cell-type lockstep.
@@ -1001,6 +983,7 @@ mod tests {
     //! in `ResolvedSchemaQuery.resolved_ids`).
     use super::*;
     use crate::graph::ValueCellNode;
+    use reify_compiler::ValueCellKind;
 
     /// Reviewer suggestion S2 (amendment round 2): pin the precedence
     /// contract — when a matching `ResolvedSchemaQuery` is supplied, its
@@ -1021,7 +1004,7 @@ mod tests {
         // two paths disagree on the witness.
         let queries = vec![ResolvedSchemaQuery {
             param_name: "subject".to_string(),
-            query_kind: "params".to_string(),
+            query_kind: ReflectiveQueryKind::Params,
             resolved_ids: vec![cell_z.clone(), cell_a.clone()],
         }];
 
@@ -1041,7 +1024,7 @@ mod tests {
 
         let mut expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -1098,13 +1081,13 @@ mod tests {
         let entity = "Foo";
         let queries = vec![ResolvedSchemaQuery {
             param_name: "subject".to_string(),
-            query_kind: "params".to_string(),
+            query_kind: ReflectiveQueryKind::Params,
             resolved_ids: vec![], // empty — triggers the empty-elements path
         }];
         let value_cells: PersistentMap<ValueCellId, ValueCellNode> = PersistentMap::default();
         let mut expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -1154,7 +1137,7 @@ mod tests {
 
         let queries = vec![ResolvedSchemaQuery {
             param_name: "subject".to_string(),
-            query_kind: "params".to_string(),
+            query_kind: ReflectiveQueryKind::Params,
             resolved_ids: vec![cell_present.clone(), cell_absent.clone()],
         }];
 
@@ -1172,7 +1155,7 @@ mod tests {
 
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -1400,7 +1383,7 @@ mod tests {
 
         let mut expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -1494,7 +1477,7 @@ mod tests {
         let cell_x = ValueCellId::new(entity, "x");
         let queries = vec![ResolvedSchemaQuery {
             param_name: "subject".to_string(),
-            query_kind: "params".to_string(),
+            query_kind: ReflectiveQueryKind::Params,
             resolved_ids: vec![cell_x.clone()],
         }];
         let mut value_cells: PersistentMap<ValueCellId, ValueCellNode> = PersistentMap::default();
@@ -1511,7 +1494,7 @@ mod tests {
         let make_placeholder = || {
             CompiledExpr::purpose_reflective_aggregation(
                 "subject".to_string(),
-                "params".to_string(),
+                ReflectiveQueryKind::Params,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             )
         };
@@ -1881,7 +1864,7 @@ mod tests {
         // fixture pattern).
         let queries = vec![ResolvedSchemaQuery {
             param_name: "subject".to_string(),
-            query_kind: "params".to_string(),
+            query_kind: ReflectiveQueryKind::Params,
             resolved_ids: vec![cell_z.clone(), cell_a.clone()],
         }];
 
@@ -1901,7 +1884,7 @@ mod tests {
 
         let mut expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -1996,7 +1979,7 @@ mod tests {
 
         let mut expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "geometric_params".to_string(),
+            ReflectiveQueryKind::GeometricParams,
             Type::List(Box::new(Type::length())),
         );
 

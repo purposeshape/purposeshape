@@ -280,8 +280,8 @@ pub struct CompiledPurposeLet {
 pub struct ResolvedSchemaQuery {
     /// The purpose parameter name this query was on (e.g., "subject").
     pub param_name: String,
-    /// The kind of schema query (e.g., "params", "geometric_params", "ports").
-    pub query_kind: String,
+    /// The schema query resolved.
+    pub query_kind: ReflectiveQueryKind,
     /// The resolved ValueCellIds from the bound entity's TopologyTemplate.
     pub resolved_ids: Vec<ValueCellId>,
 }
