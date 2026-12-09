@@ -4,11 +4,24 @@
 //! sub-problem through `DimensionalSolver`, unchanged (PRD2 §4.3,
 //! `docs/prds/v0_6/discrete-cost-minimisation.md`).
 
+use crate::cpsat::LeafDecision;
 use crate::dependent_reads::{dependent_cell_auto_reads, reach_of, value_ref_ids_through_lambdas};
-use reify_core::{ConstraintNodeId, ValueCellId};
-use reify_ir::{AutoParam, CompiledExpr, ComputeDispatch, ResolutionProblem, Value};
+use crate::{CpSatSolver, DimensionalSolver};
+use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, Severity, ValueCellId};
+use reify_ir::{
+    AutoParam, CompiledExpr, ComputeDispatch, ConstraintSolver, ResolutionProblem, SolveResult,
+    Value,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// How many search NODES one mixed enumeration may visit.
+///
+/// Every leaf pays a full inner solve, so this is far below CP-SAT's own
+/// budget; leaves never outnumber nodes, so it bounds the inner solves too.
+/// A walk it truncates says so (D5): `NoProgress` when nothing was found,
+/// `unique: false` and an `EnumerationBudget` ranking otherwise.
+const MIXED_ENUMERATION_NODE_BUDGET: usize = 64;
 
 /// How a mixed component's autos divide: the `residual` autos — those CP-SAT
 /// cannot enumerate, in declaration order — are solved per leaf; every other
@@ -94,6 +107,208 @@ impl ResidualTemplate {
             functions: Arc::clone(&problem.functions),
             dependent_cells: problem.dependent_cells.clone(),
         }
+    }
+}
+
+/// One leaf's answer: the enumerated assignment joined with the inner solve's
+/// values for the residual autos.
+struct Witness {
+    values: HashMap<ValueCellId, Value>,
+    /// The inner solve's own uniqueness verdict for the residual.
+    unique: bool,
+}
+
+/// What one leaf's inner solve made of its residual sub-problem.
+enum LeafOutcome {
+    /// A solution of the residual; its values do not yet include the leaf.
+    Witness(Witness),
+    /// The residual has no solution, with the codes of the leaf's Error
+    /// diagnostics.
+    Failed(Vec<Option<DiagnosticCode>>),
+    /// The inner solve declined to answer, and why.
+    Undecided(String),
+}
+
+impl LeafOutcome {
+    fn from_solve(result: SolveResult) -> Self {
+        match result {
+            SolveResult::Solved { values, unique } => {
+                LeafOutcome::Witness(Witness { values, unique })
+            }
+            SolveResult::Infeasible { diagnostics } => {
+                LeafOutcome::Failed(error_codes(&diagnostics))
+            }
+            SolveResult::NoProgress { reason } => LeafOutcome::Undecided(reason),
+        }
+    }
+}
+
+/// The codes of a failed leaf's Error diagnostics, or one `None` when it has
+/// none, so a leaf without a code can never be read as sharing one.
+fn error_codes(diagnostics: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
+    let codes: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.code)
+        .collect();
+    if codes.is_empty() { vec![None] } else { codes }
+}
+
+/// Everything one mixed enumeration learned, in enumeration order.
+#[derive(Default)]
+struct Walk {
+    witnesses: Vec<Witness>,
+    failure_codes: Vec<Option<DiagnosticCode>>,
+    undecided: usize,
+    first_undecided_reason: Option<String>,
+    leaves_tried: usize,
+    complete: bool,
+}
+
+/// Enumerate the non-residual autos of `problem` with CP-SAT's backtracker and
+/// hand each leaf's residual sub-problem to `inner`.
+///
+/// A witness is an accepted leaf; a failed or undecided inner solve rejects
+/// the leaf, so it is pruning evidence and does not count toward `cap`. A
+/// search CP-SAT refuses to start answers with its own `SolveResult`.
+fn walk(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    dispatch: Option<&dyn ComputeDispatch>,
+    cap: usize,
+    node_budget: usize,
+    inner: &mut dyn FnMut(&ResolutionProblem) -> LeafOutcome,
+) -> Result<Walk, SolveResult> {
+    let template = ResidualTemplate::new(problem, split);
+    let mut walk = Walk::default();
+    let mut on_leaf = |leaf: HashMap<ValueCellId, Value>| {
+        walk.leaves_tried += 1;
+        match inner(&template.at_leaf(problem, &leaf, dispatch)) {
+            LeafOutcome::Witness(mut witness) => {
+                witness.values.extend(leaf);
+                walk.witnesses.push(witness);
+                LeafDecision::Accepted
+            }
+            LeafOutcome::Failed(codes) => {
+                walk.failure_codes.extend(codes);
+                LeafDecision::Rejected
+            }
+            LeafOutcome::Undecided(reason) => {
+                walk.undecided += 1;
+                walk.first_undecided_reason.get_or_insert(reason);
+                LeafDecision::Rejected
+            }
+        }
+    };
+    let enumerable = |ap: &AutoParam| !split.is_residual(&ap.id);
+    let complete = CpSatSolver
+        .enumerate_leaves(problem, &enumerable, cap, node_budget, &mut on_leaf)
+        .map_err(|refusal| refusal.into_solve_result())?;
+    walk.complete = complete;
+    Ok(walk)
+}
+
+/// Answer a mixed component with its first feasible pair in enumeration
+/// order (PRD2 §4.3).
+pub(crate) fn solve(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    dispatch: Option<&dyn ComputeDispatch>,
+) -> SolveResult {
+    solve_with_budget(problem, split, dispatch, MIXED_ENUMERATION_NODE_BUDGET)
+}
+
+/// [`solve`] with the node budget supplied explicitly, so a unit test can
+/// reach the truncation arm without walking the production budget.
+///
+/// Enumerates at `cap = 2`, the minimum that can tell one feasible pair from
+/// two, and so derive `unique` from what the walk observed.
+fn solve_with_budget(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    dispatch: Option<&dyn ComputeDispatch>,
+    node_budget: usize,
+) -> SolveResult {
+    let mut inner = |residual: &ResolutionProblem| {
+        LeafOutcome::from_solve(DimensionalSolver.solve_with_dispatch(residual, dispatch))
+    };
+    match walk(problem, split, dispatch, 2, node_budget, &mut inner) {
+        Ok(walk) => verdict(problem, split, walk, node_budget),
+        Err(refused) => refused,
+    }
+}
+
+/// The `Solved` / `Infeasible` / `NoProgress` verdict a walk implies — the one
+/// place it is decided, for `solve` and the ranked path's nothing-scored arm.
+///
+/// Per-leaf diagnostics never surface (PRD2 §4.3): they are pruning evidence.
+/// Only an exhausted walk in which every leaf's inner solve proved its
+/// residual infeasible is reported `Infeasible`, with one aggregate diagnostic.
+fn verdict(
+    problem: &ResolutionProblem,
+    split: &MixedSplit,
+    walk: Walk,
+    node_budget: usize,
+) -> SolveResult {
+    let witness_count = walk.witnesses.len();
+    if let Some(first) = walk.witnesses.into_iter().next() {
+        return SolveResult::Solved {
+            values: first.values,
+            unique: walk.complete && witness_count == 1 && first.unique,
+        };
+    }
+    let enumerated = enumerated_autos(problem, split);
+    if !walk.complete {
+        return SolveResult::NoProgress {
+            reason: format!(
+                "mixed solve: enumeration node budget of {node_budget} exhausted after {} \
+                 assignments of the discrete autos {enumerated} with no feasible pair; the \
+                 search was TRUNCATED, so the constraints are not known to be unsatisfiable",
+                walk.leaves_tried,
+            ),
+        };
+    }
+    if let Some(first_reason) = walk.first_undecided_reason {
+        return SolveResult::NoProgress {
+            reason: format!(
+                "mixed solve: {} of {} assignments of the discrete autos {enumerated} could \
+                 not be decided by the inner solve and none yielded a feasible pair; first \
+                 inner reason: {first_reason}",
+                walk.undecided, walk.leaves_tried,
+            ),
+        };
+    }
+    SolveResult::Infeasible {
+        diagnostics: vec![
+            Diagnostic::error(format!(
+                "mixed solve: none of the {} assignments of the discrete autos {enumerated} \
+                 admits a solution for the remaining autos",
+                walk.leaves_tried,
+            ))
+            .with_code(aggregate_failure_code(&walk.failure_codes)),
+        ],
+    }
+}
+
+/// The enumerated autos' ids, for a user-facing message.
+fn enumerated_autos(problem: &ResolutionProblem, split: &MixedSplit) -> String {
+    let ids: Vec<String> = problem
+        .auto_params
+        .iter()
+        .filter(|ap| !split.is_residual(&ap.id))
+        .map(|ap| ap.id.to_string())
+        .collect();
+    format!("[{}]", ids.join(", "))
+}
+
+/// The code an all-leaves-failed aggregate carries: the code every failing
+/// leaf's diagnostics shared, else `ConstraintUnsatisfiable`. A shared code is
+/// kept rather than relabelled, so a component whose every leaf was demoted
+/// for non-uniqueness, or refuted, still says so.
+fn aggregate_failure_code(codes: &[Option<DiagnosticCode>]) -> DiagnosticCode {
+    match codes.split_first() {
+        Some((Some(first), rest)) if rest.iter().all(|code| *code == Some(*first)) => *first,
+        _ => DiagnosticCode::ConstraintUnsatisfiable,
     }
 }
 
@@ -344,13 +559,16 @@ mod tests {
         );
     }
 
+    /// The up = false leaf is made infeasible by a second EQUALITY rather than
+    /// a bound: DimensionalSolver reports an equality beside any inequality as
+    /// unsatisfied (residual 5e-7, the centrality-penalty offset).
     #[test]
     fn a_single_feasible_leaf_with_a_determined_residual_is_unique() {
         let p = up_t(
             strict_real_auto("t"),
             vec![
                 eq(real_ref("t"), real_if("up", 3.0, 50.0)),
-                le(real_ref("t"), real(10.0)),
+                eq(real_ref("t"), real_if("up", 3.0, 60.0)),
             ],
         );
 
@@ -368,9 +586,9 @@ mod tests {
         );
         assert!(
             unique,
-            "the up = false leaf demands t = 50 > 10 and is infeasible, and t = 3 is the \
-             only point of the up = true leaf, so the exhausted walk found exactly one \
-             pair",
+            "the up = false leaf demands t = 50 and t = 60 and is infeasible, and t = 3 \
+             is the only point of the up = true leaf, so the exhausted walk found exactly \
+             one pair",
         );
     }
 
