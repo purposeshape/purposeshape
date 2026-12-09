@@ -605,16 +605,20 @@ fi
 
 # ---------- cargo-nextest ----------
 #
-# scripts/verify.sh runs the non-OCCT workspace test tail through nextest (one
-# global pool over hundreds of test binaries). verify.sh falls back to plain
-# `cargo test` when nextest is absent, so this is a performance dependency, not
-# a hard one — but the orchestrator/hook fast path expects it present.
+# cargo-nextest is a hard requirement of a verify host. scripts/verify.sh runs
+# every workspace test pass through nextest (one global pool over hundreds of
+# test binaries), and, through scripts/reify_verify's availability probe,
+# refuses to plan without it: #11182 deleted the cargo-test fallback.
 
 if cargo nextest --version &>/dev/null; then
     ok "cargo-nextest $(cargo nextest --version 2>/dev/null | head -1 | awk '{print $2}')"
 else
     info "Installing cargo-nextest..."
     cargo install cargo-nextest --locked
+    if ! cargo nextest --version &>/dev/null; then
+        err "cargo-nextest is still not runnable after install — a verify host requires it (see scripts/reify_verify/environment.py nextest_probe)"
+        exit 1
+    fi
     ok "cargo-nextest installed"
 fi
 
