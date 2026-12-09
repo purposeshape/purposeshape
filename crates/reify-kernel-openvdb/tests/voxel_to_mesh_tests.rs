@@ -186,9 +186,7 @@ fn tessellate_voxel_grid_returns_nonempty_mesh() {
 // (d) realize_mesh_from_voxel_rejects_unregistered_handle
 // ---------------------------------------------------------------------------
 
-/// An invalid (unregistered) handle must return Err(GeometryError::OperationFailed).
-///
-/// RED: realize_mesh_from_voxel_with_options does not exist yet.
+/// An unregistered handle is dangling: Err(GeometryError::InvalidReference(handle)) (PRD L6).
 #[cfg(has_openvdb)]
 #[test]
 fn realize_mesh_from_voxel_rejects_unregistered_handle() {
@@ -203,9 +201,9 @@ fn realize_mesh_from_voxel_rejects_unregistered_handle() {
         &MarchingCubesOptions::default(),
     );
     assert!(
-        matches!(result, Err(GeometryError::OperationFailed(_))),
-        "realize_mesh_from_voxel_with_options must return OperationFailed for an \
-         unregistered handle; got {result:?}",
+        matches!(result, Err(GeometryError::InvalidReference(id)) if id == bad_handle),
+        "realize_mesh_from_voxel_with_options must return InvalidReference({bad_handle:?}) \
+         for an unregistered handle; got {result:?}",
     );
 }
 
