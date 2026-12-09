@@ -11,9 +11,10 @@
 //! condition, a constraint, an objective, a count, a forall range, a
 //! nameless member, a braces table, an argument written in braces or for a
 //! keyed entry, an applied constraint definition's argument, or a call with
-//! no static chain (in a lambda body or a quantifier's predicate). Both the
-//! record on the member table and [`crate::TableReads::unlisted`] read this
-//! rule.
+//! no static chain (in a lambda body or a quantifier's predicate). One walk
+//! applies it: it records the anchored `auto`s on the member table and
+//! answers the units it anchors ([`Anchored`]), which
+//! [`crate::TableReads::unlisted`] reads.
 
 use std::collections::HashSet;
 
@@ -28,27 +29,56 @@ use crate::unit::{Argument, ArgumentScope, Unit, Units};
 use crate::unit_id::UnitId;
 
 /// Records on each definition's own table the constructor `auto`s each
-/// anchoring member and argument writes.
-pub(crate) fn record(definitions: &mut [Definition]) {
-    for definition in definitions {
-        record_table(&mut definition.members, &definition.units);
-    }
+/// anchoring member and argument writes, and answers the units of that
+/// table, its branches' included, that anchor theirs, one per definition in
+/// order.
+pub(crate) fn record(definitions: &mut [Definition]) -> Vec<Anchored> {
+    definitions
+        .iter_mut()
+        .map(|definition| {
+            let mut recording = Recording {
+                units: &definition.units,
+                anchored: HashSet::new(),
+            };
+            recording.table(&mut definition.members);
+            Anchored(recording.anchored)
+        })
+        .collect()
 }
 
-fn record_table(table: &mut MemberTable, units: &Units) {
-    for member in table.iter_mut() {
-        if let Some(unit) = member.unit.filter(|_| anchors_member(member)) {
-            member.constructor_autos = autos(units.get(unit));
-        }
-        let sub = anchors_call_arguments(member);
-        for argument in &mut member.arguments {
-            if let Some(unit) = argument.unit.filter(|_| sub && in_call(argument)) {
-                argument.constructor_autos = autos(units.get(unit));
+/// One definition's record, as the walk makes it.
+struct Recording<'u> {
+    units: &'u Units,
+    anchored: HashSet<UnitId>,
+}
+
+impl Recording<'_> {
+    fn table(&mut self, table: &mut MemberTable) {
+        for member in table.iter_mut() {
+            if let Some(unit) = member.unit.filter(|_| anchors_member(member)) {
+                member.constructor_autos = self.anchor(unit);
+            }
+            let sub = anchors_call_arguments(member);
+            for argument in &mut member.arguments {
+                if let Some(unit) = argument.unit.filter(|_| sub && in_call(argument)) {
+                    argument.constructor_autos = self.anchor(unit);
+                }
+            }
+            for branch in &mut member.branches {
+                self.table(branch);
             }
         }
-        for branch in &mut member.branches {
-            record_table(branch, units);
-        }
+    }
+
+    /// The constructor `auto`s the anchored unit `unit` writes.
+    fn anchor(&mut self, unit: UnitId) -> Vec<ConstructorAuto> {
+        self.anchored.insert(unit);
+        self.units
+            .get(unit)
+            .constructor_autos()
+            .into_iter()
+            .map(|(_, auto)| auto)
+            .collect()
     }
 }
 
@@ -56,13 +86,6 @@ fn record_table(table: &mut MemberTable, units: &Units) {
 pub(crate) struct Anchored(HashSet<UnitId>);
 
 impl Anchored {
-    /// Those of `table`, a definition's own, its branches' included.
-    pub(crate) fn in_own_table(table: &MemberTable) -> Self {
-        let mut units = HashSet::new();
-        own_table_units(table, &mut units);
-        Self(units)
-    }
-
     /// Those of a braces table: none.
     pub(crate) fn none() -> Self {
         Self(HashSet::new())
@@ -90,24 +113,6 @@ impl Anchored {
     }
 }
 
-fn own_table_units(table: &MemberTable, into: &mut HashSet<UnitId>) {
-    for member in table {
-        into.extend(member.unit.filter(|_| anchors_member(member)));
-        if anchors_call_arguments(member) {
-            into.extend(
-                member
-                    .arguments
-                    .iter()
-                    .filter(|argument| in_call(argument))
-                    .filter_map(|argument| argument.unit),
-            );
-        }
-        for branch in &member.branches {
-            own_table_units(branch, into);
-        }
-    }
-}
-
 /// Whether `member`'s own expression anchors the constructor `auto`s it
 /// writes: a named `param`'s default or `let`'s value.
 fn anchors_member(member: &Member) -> bool {
@@ -122,11 +127,4 @@ fn anchors_call_arguments(member: &Member) -> bool {
 
 fn in_call(argument: &Argument) -> bool {
     argument.written == ArgumentScope::Call
-}
-
-fn autos(unit: &Unit) -> Vec<ConstructorAuto> {
-    unit.constructor_autos()
-        .into_iter()
-        .map(|(_, auto)| auto)
-        .collect()
 }

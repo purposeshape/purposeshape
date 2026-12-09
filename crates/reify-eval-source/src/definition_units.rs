@@ -86,8 +86,8 @@ pub(crate) fn finish<'p, 'm>(
             marks,
         })
         .collect();
-    auto_anchors::record(&mut definitions);
-    can_read::record(&mut definitions, stdlib);
+    let anchored = auto_anchors::record(&mut definitions);
+    can_read::record(&mut definitions, &anchored, stdlib);
     definitions
 }
 

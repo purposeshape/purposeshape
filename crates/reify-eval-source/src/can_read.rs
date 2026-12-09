@@ -42,13 +42,21 @@ use crate::unit::{Argument, ArgumentScope, Units};
 use crate::unit_id::UnitId;
 
 /// Records what the tables of `definitions` can read, braces tables
-/// included; the steps of their references may reach `stdlib`'s.
-pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
+/// included, given the units of each own table that anchor their
+/// constructor `auto`s, `anchored`, in order; the steps of their references
+/// may reach `stdlib`'s.
+pub(crate) fn record(definitions: &mut [Definition], anchored: &[Anchored], stdlib: &[Definition]) {
+    assert_eq!(
+        definitions.len(),
+        anchored.len(),
+        "one anchored set per definition"
+    );
     let recorded: Vec<Recorded> = {
         let pass = Pass::settled(definitions, stdlib);
         definitions
             .iter()
-            .map(|definition| pass.recorded(definition))
+            .zip(anchored)
+            .map(|(definition, anchored)| pass.recorded(definition, anchored))
             .collect()
     };
     for (definition, recorded) in definitions.iter_mut().zip(recorded) {
@@ -795,8 +803,10 @@ impl<'d> Pass<'d> {
         self.units_read(frame, making)
     }
 
-    /// What `definition`'s tables read, and the unknowns each cannot list.
-    fn recorded(&self, definition: &'d Definition) -> Recorded {
+    /// What `definition`'s tables read, and the unknowns each cannot list;
+    /// `anchored` is the units of its own table that anchor their
+    /// constructor `auto`s.
+    fn recorded(&self, definition: &'d Definition, anchored: &Anchored) -> Recorded {
         let frame = Frame::own(definition);
         let (constraints, inside) = self.table_read(frame, &definition.members);
         let own = TableReads {
@@ -804,7 +814,7 @@ impl<'d> Pass<'d> {
             written: self.written(definition).into(),
             making: Box::new(self.making(definition)),
             inside,
-            unlisted: unlisted(frame, &definition.members),
+            unlisted: unlisted(frame, &definition.members, anchored),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()
@@ -835,13 +845,13 @@ impl<'d> Pass<'d> {
     }
 }
 
-/// The unknowns the table `table` of `frame`'s instance holds that its
-/// `problem` cannot list yet: those its syntax tree shows, then those its
-/// units and arguments write.
-fn unlisted(frame: Frame<'_>, table: &MemberTable) -> Vec<UnlistedUnknown> {
+/// The unknowns the own table `table` of `frame`'s instance holds that its
+/// `problem` cannot list yet, its units anchoring constructor `auto`s as
+/// `anchored` says: those its syntax tree shows, then those its units and
+/// arguments write.
+fn unlisted(frame: Frame<'_>, table: &MemberTable, anchored: &Anchored) -> Vec<UnlistedUnknown> {
     let mut found = table.unlisted_in_syntax().to_vec();
-    let anchored = Anchored::in_own_table(table);
-    found.extend(unlisted_in_units(frame, table, &anchored, true));
+    found.extend(unlisted_in_units(frame, table, anchored, true));
     found
 }
 
