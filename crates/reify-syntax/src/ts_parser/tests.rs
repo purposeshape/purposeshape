@@ -877,24 +877,42 @@ fn parse_enum_missing_name_is_error() {
 
 // ── parse_with_prelude_enums (task 2525) ────────────────────────────────
 
+/// Helper: the root expressions of every structure member in `module`, in
+/// declaration order: each `Param` default that is present and each `Let`
+/// value. Nested expressions are not visited.
+fn structure_member_root_exprs(module: &ParsedModule) -> Vec<&Expr> {
+    module
+        .declarations
+        .iter()
+        .filter_map(|decl| match decl {
+            Declaration::Structure(s) => Some(&s.members),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|member| match member {
+            MemberDecl::Param(p) => p.default.as_ref(),
+            MemberDecl::Let(l) => Some(&l.value),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Helper: locate the first `EnumAccess` expression in a parsed module's
 /// structure declarations.  Returns the matched `(type_name, variant)`
 /// pair, or `None` if no `EnumAccess` is present.
 ///
-/// Visits members in declaration order via `visit_structure_member_root_exprs`,
-/// which yields `Param` defaults before `Let` values within the same structure.
-/// A `Param` default carrying an `EnumAccess` will therefore be returned if it
-/// appears before any `Let` with an `EnumAccess`.
+/// Scans the member root expressions in declaration order (see
+/// `structure_member_root_exprs`), so the `EnumAccess` that appears first in
+/// the source wins, whether it is a `Param` default or a `Let` value.
 fn find_first_enum_access(module: &ParsedModule) -> Option<(String, String)> {
-    let mut result = None;
-    crate::visit_structure_member_root_exprs(module, |expr| {
-        if result.is_none()
-            && let ExprKind::EnumAccess { type_name, variant } = &expr.kind
-        {
-            result = Some((type_name.clone(), variant.clone()));
-        }
-    });
-    result
+    structure_member_root_exprs(module)
+        .into_iter()
+        .find_map(|expr| match &expr.kind {
+            ExprKind::EnumAccess { type_name, variant } => {
+                Some((type_name.clone(), variant.clone()))
+            }
+            _ => None,
+        })
 }
 
 /// (a) When `parse_with_prelude_enums` is given an enum name that is NOT
@@ -1036,13 +1054,16 @@ fn parse_with_prelude_enums_borrows_static_names_across_calls() {
         module2.errors
     );
 
-    // Collect all EnumAccess root-expr values from S2 via the shared visitor.
-    let mut accesses: Vec<(String, String)> = Vec::new();
-    crate::visit_structure_member_root_exprs(&module2, |expr| {
-        if let ExprKind::EnumAccess { type_name, variant } = &expr.kind {
-            accesses.push((type_name.clone(), variant.clone()));
-        }
-    });
+    // Collect all EnumAccess root-expr values from S2.
+    let accesses: Vec<(String, String)> = structure_member_root_exprs(&module2)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            ExprKind::EnumAccess { type_name, variant } => {
+                Some((type_name.clone(), variant.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     assert!(
         accesses.contains(&("PreludeEnumB".to_string(), "Z".to_string())),
         "expected PreludeEnumB.Z → EnumAccess; got: {:?}",
