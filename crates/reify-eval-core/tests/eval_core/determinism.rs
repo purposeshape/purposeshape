@@ -822,12 +822,13 @@ impl Kind for OpaqueTicket {
     }
 }
 
-/// The reading of "compares the bits" (contract 5.6) this leaf built, put
-/// to Leo: the re-run compares the content the kind gives, and for a
-/// result not hashed by value its requests alone, since the core holds no
-/// bits of it it can see. Here the re-run of a run that claimed its stub
-/// deterministic makes the same request and returns another stub, and
-/// nothing is reported.
+/// The reading of "compares the bits" (contract 5.6), as Leo ruled it
+/// (2026-12-09, esc-10571-3): the re-run compares the content the kind
+/// gives, and for a result not hashed by value its requests alone, since
+/// the core holds no bits of it it can see; the core counts such re-runs.
+/// Here the re-run of a run that claimed its stub deterministic makes the
+/// same request and returns another stub: nothing is reported, and the
+/// re-run is counted.
 #[test]
 fn a_rerun_of_a_result_not_hashed_by_value_compares_its_requests_alone() {
     OPAQUE_TICKETS.with(|runs| runs.set(0));
@@ -861,4 +862,9 @@ fn a_rerun_of_a_result_not_hashed_by_value_compares_its_requests_alone() {
     );
     assert!(core.counters().determinism_reruns() >= 1);
     assert_eq!(claims_of_kind_failed(&events, OpaqueTicket::ID), []);
+    assert_eq!(
+        core.counters().reruns_not_compared_by_bits(),
+        1,
+        "o's re-run, of a stub with no content; the root scope's result is hashed by value"
+    );
 }

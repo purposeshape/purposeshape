@@ -91,6 +91,7 @@ struct Seen {
     index_entries_touched: u64,
     answers_rederived: u64,
     determinism_reruns: u64,
+    reruns_not_compared_by_bits: u64,
 }
 
 impl Seen {
@@ -122,6 +123,7 @@ impl Seen {
             index_entries_touched: counters.index_entries_touched(),
             answers_rederived: counters.answers_rederived(),
             determinism_reruns: counters.determinism_reruns(),
+            reruns_not_compared_by_bits: counters.reruns_not_compared_by_bits(),
         }
     }
 }
@@ -482,9 +484,17 @@ fn growing_read_by_a_cell() -> Vec<(InputKey, Input)> {
     inputs
 }
 
+/// How many runs a core's debug mode ran again, and how many of those
+/// compared their requests alone.
+#[derive(Debug, PartialEq)]
+struct Reran {
+    all: u64,
+    requests_alone: u64,
+}
+
 /// What `builder`, with `Growing` added, tells a request for f on
-/// `growing_read_by_a_cell`, with its re-run count.
-fn f_over_growing(builder: Builder) -> (Answer<i64>, Vec<Event>, u64) {
+/// `growing_read_by_a_cell`, with what it re-ran.
+fn f_over_growing(builder: Builder) -> (Answer<i64>, Vec<Event>, Reran) {
     let mut core = builder
         .kind::<Growing>()
         .expect("a kind of the test's own")
@@ -494,13 +504,18 @@ fn f_over_growing(builder: Builder) -> (Answer<i64>, Vec<Event>, u64) {
     let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&f]);
     let answer = toy::the_answer(&events, &request, &f).downcast::<i64>();
     core.end(request);
-    (answer, events, core.counters().determinism_reruns())
+    let counters = core.counters();
+    let reran = Reran {
+        all: counters.determinism_reruns(),
+        requests_alone: counters.reruns_not_compared_by_bits(),
+    };
+    (answer, events, reran)
 }
 
 #[test]
 fn debug_mode_catches_a_false_determinism_claim() {
     GROWING.with(|runs| runs.set(0));
-    let (f, events, reruns) = f_over_growing(rerunning_every_claim(toy::with_scope()));
+    let (f, events, reran) = f_over_growing(rerunning_every_claim(toy::with_scope()));
     assert_eq!(
         claims_failed(&events),
         [(toy::member("d"), Growing::ID, ClaimFailure::OtherContent)],
@@ -511,11 +526,21 @@ fn debug_mode_catches_a_false_determinism_claim() {
         Answer::Final(Outcome::of(1_i64)),
         "the first run's answers"
     );
-    assert!(reruns >= 2, "d and f are re-run: {reruns}");
+    assert!(reran.all >= 2, "d and f are re-run: {reran:?}");
+    assert_eq!(
+        reran.requests_alone, 0,
+        "every result here is hashed by value, so every re-run compared its content"
+    );
 
-    let (f, events, reruns) = f_over_growing(toy::with_scope());
+    let (f, events, reran) = f_over_growing(toy::with_scope());
     assert_eq!(claims_failed(&events), [], "off, nothing is re-run");
-    assert_eq!(reruns, 0);
+    assert_eq!(
+        reran,
+        Reran {
+            all: 0,
+            requests_alone: 0
+        }
+    );
     assert_eq!(f, Answer::Final(Outcome::of(3_i64)), "d's third run");
 }
 
@@ -593,10 +618,11 @@ fn honest_reruns_report_nothing_and_move_no_counter_g1_reads() {
     assert_eq!(
         Seen {
             determinism_reruns: 0,
+            reruns_not_compared_by_bits: 0,
             ..rerun
         },
         debugged,
-        "a re-run moves no counter but its own"
+        "a re-run moves no counter but the debug mode's own"
     );
 }
 
