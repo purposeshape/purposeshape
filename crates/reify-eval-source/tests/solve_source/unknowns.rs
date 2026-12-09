@@ -4,8 +4,10 @@
 
 use std::path::Path;
 
+use reify_core::CallChain;
 use reify_eval_source::{
-    Argument, CollectionMember, Member, MemberKind, MemberTable, Sense, SourceOutput,
+    Argument, CollectionMember, ConstructorAuto, Member, MemberKind, MemberTable, Sense,
+    SourceOutput,
 };
 
 use crate::common::{accepted, entry_definition, name};
@@ -26,10 +28,14 @@ fn compiled() -> SourceOutput {
 }
 
 fn asm(output: &SourceOutput) -> &MemberTable {
+    table_of(output, "Asm")
+}
+
+fn table_of<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
     &output
         .definitions
-        .get(&entry_definition("Asm"))
-        .expect("the source defines Asm")
+        .get(&entry_definition(definition))
+        .unwrap_or_else(|| panic!("the source defines {definition}"))
         .members
 }
 
@@ -134,4 +140,65 @@ fn no_other_member_has_an_objective() {
         .filter(|member| member.kind != MemberKind::Objective && member.objective.is_some())
         .collect();
     assert!(others.is_empty(), "{others:#?}");
+}
+
+/// Each placement of a constructor call given `auto` that has an anchor
+/// (rule F): a named member's own expression, and a sub's argument written
+/// in the call's parentheses.
+const CONSTRUCTOR_AUTOS: &str = "structure def Plate { param t : Length }\n\
+                                 structure def Lo { param t : Length }\n\
+                                 structure def Hi { param t : Length }\n\
+                                 structure def Widget { param p : Plate }\n\
+                                 fn f(x : Length) -> Length { x * 2 }\n\
+                                 structure def Made {\n    let d = Plate(t: auto)\n    \
+                                 let both = Lo(t: auto).t + Hi(t: auto).t\n    \
+                                 let e = f(1mm) + Plate(t: auto).t\n    \
+                                 param p : Plate = Plate(t: auto)\n    \
+                                 sub s = Widget(p: Plate(t: auto))\n}\n";
+
+/// The `auto` given the argument `argument` of the constructor call that is
+/// site `chain` of its unit.
+fn constructor_auto(chain: &[u64], argument: &str) -> ConstructorAuto {
+    ConstructorAuto {
+        chain: CallChain::new(chain.to_vec()).expect("a chain of one index or more"),
+        argument: name(argument),
+    }
+}
+
+#[test]
+fn a_named_members_own_expression_records_each_constructor_auto_by_its_calls_chain() {
+    let output = accepted(Path::new("constructor_autos.ri"), CONSTRUCTOR_AUTOS);
+    let made = table_of(&output, "Made");
+    let expected = [
+        ("d", vec![constructor_auto(&[0], "t")]),
+        (
+            "both",
+            vec![constructor_auto(&[0], "t"), constructor_auto(&[1], "t")],
+        ),
+        ("e", vec![constructor_auto(&[1], "t")]),
+        ("p", vec![constructor_auto(&[0], "t")]),
+    ];
+    for (name, autos) in expected {
+        let member = member(made, name);
+        assert_eq!(member.constructor_autos, autos, "`{name}`");
+        assert!(!member.unknown, "`{name}` is no unknown of its own");
+        assert!(member.unit.is_some(), "`{name}` has a unit");
+    }
+}
+
+#[test]
+fn a_subs_call_form_argument_records_its_constructor_auto_and_the_sub_none() {
+    let output = accepted(Path::new("constructor_autos.ri"), CONSTRUCTOR_AUTOS);
+    let s = member(table_of(&output, "Made"), "s");
+    assert_eq!(s.constructor_autos, []);
+    let p = argument(&s.arguments, "p");
+    assert!(!p.unknown);
+    assert_eq!(p.constructor_autos, [constructor_auto(&[0], "t")]);
+}
+
+#[test]
+fn a_table_whose_constructor_autos_all_have_anchors_lists_them_all() {
+    let output = accepted(Path::new("constructor_autos.ri"), CONSTRUCTOR_AUTOS);
+    let unlisted = &table_of(&output, "Made").reads().unlisted;
+    assert!(unlisted.is_empty(), "{unlisted:?}");
 }
