@@ -89,34 +89,172 @@ pub struct AllErrorKernel;
 
 crate::impl_all_error_kernel!(AllErrorKernel, ALL_ERROR_KERNEL_MESSAGE);
 
+type ExecuteHook<K> =
+    Box<dyn Fn(&K, &GeometryOp, Result<&GeometryHandle, &GeometryError>) + Send + Sync>;
+type ExportHook<K> =
+    Box<dyn Fn(&K, GeometryHandleId, ExportFormat, Result<(), &ExportError>) + Send + Sync>;
+type TessellateHook<K> =
+    Box<dyn Fn(&K, GeometryHandleId, f64, Result<&Mesh, &TessError>) + Send + Sync>;
+type IngestMeshHook<K> =
+    Box<dyn Fn(&K, &Mesh, Result<&GeometryHandle, &GeometryError>) + Send + Sync>;
+
 /// A kernel decorator that forwards every `GeometryKernel` method to the
-/// kernel it owns.
+/// kernel it owns, and runs up to four observer hooks, one per method family
+/// (execute, export, tessellate, mesh ingest).
+///
+/// A hook runs after the inner call, with a reference to the inner kernel,
+/// the call's arguments and the inner kernel's result; the result is then
+/// returned unchanged. A hook observes and never substitutes.
 ///
 /// It boxes the inner kernel, so it wraps a factory-built
 /// `Box<dyn GeometryKernel>` as `ObservingKernel<dyn GeometryKernel>`, while
-/// a concrete `K` keeps the inner kernel's type visible. The capability
-/// accessors hand out the inner kernel's own view.
+/// a concrete `K` keeps the inner kernel's type visible to the hooks.
+///
+/// The capability accessors hand out the inner kernel's own view, so a call
+/// made through one goes straight to the inner kernel and is not observed.
 pub struct ObservingKernel<K: ?Sized> {
+    on_execute: Option<ExecuteHook<K>>,
+    on_export: Option<ExportHook<K>>,
+    on_tessellate: Option<TessellateHook<K>>,
+    on_ingest_mesh: Option<IngestMeshHook<K>>,
     inner: Box<K>,
 }
 
 impl<K: GeometryKernel + ?Sized> ObservingKernel<K> {
-    /// Wrap `inner`.
+    /// Wrap `inner`, with no hooks set.
     pub fn new(inner: Box<K>) -> Self {
-        Self { inner }
+        Self {
+            on_execute: None,
+            on_export: None,
+            on_tessellate: None,
+            on_ingest_mesh: None,
+            inner,
+        }
     }
+
+    /// Observe `execute` and `execute_with_history`, with the op and the
+    /// inner kernel's handle or error.
+    ///
+    /// # Panics
+    ///
+    /// If an `on_execute` hook is already set.
+    pub fn on_execute(
+        mut self,
+        hook: impl Fn(&K, &GeometryOp, Result<&GeometryHandle, &GeometryError>) + Send + Sync + 'static,
+    ) -> Self {
+        let hook: ExecuteHook<K> = Box::new(hook);
+        set_once(&mut self.on_execute, "on_execute", hook);
+        self
+    }
+
+    /// Observe `export` and `export_with_options`, with the handle, the
+    /// format and whether the inner kernel's export succeeded.
+    ///
+    /// # Panics
+    ///
+    /// If an `on_export` hook is already set.
+    pub fn on_export(
+        mut self,
+        hook: impl Fn(&K, GeometryHandleId, ExportFormat, Result<(), &ExportError>)
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let hook: ExportHook<K> = Box::new(hook);
+        set_once(&mut self.on_export, "on_export", hook);
+        self
+    }
+
+    /// Observe `tessellate`, with the handle, the tolerance and the inner
+    /// kernel's mesh or error.
+    ///
+    /// # Panics
+    ///
+    /// If an `on_tessellate` hook is already set.
+    pub fn on_tessellate(
+        mut self,
+        hook: impl Fn(&K, GeometryHandleId, f64, Result<&Mesh, &TessError>) + Send + Sync + 'static,
+    ) -> Self {
+        let hook: TessellateHook<K> = Box::new(hook);
+        set_once(&mut self.on_tessellate, "on_tessellate", hook);
+        self
+    }
+
+    /// Observe `ingest_mesh` and `ingest_mesh_at_resolution`, with the mesh
+    /// and the inner kernel's handle or error. `register_mesh_handle` does
+    /// not fire it.
+    ///
+    /// # Panics
+    ///
+    /// If an `on_ingest_mesh` hook is already set.
+    pub fn on_ingest_mesh(
+        mut self,
+        hook: impl Fn(&K, &Mesh, Result<&GeometryHandle, &GeometryError>) + Send + Sync + 'static,
+    ) -> Self {
+        let hook: IngestMeshHook<K> = Box::new(hook);
+        set_once(&mut self.on_ingest_mesh, "on_ingest_mesh", hook);
+        self
+    }
+
+    fn observe_execute(&self, op: &GeometryOp, result: Result<&GeometryHandle, &GeometryError>) {
+        if let Some(hook) = &self.on_execute {
+            hook(&self.inner, op, result);
+        }
+    }
+
+    fn observe_export(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        result: Result<(), &ExportError>,
+    ) {
+        if let Some(hook) = &self.on_export {
+            hook(&self.inner, handle, format, result);
+        }
+    }
+
+    fn observe_tessellate(
+        &self,
+        handle: GeometryHandleId,
+        tolerance: f64,
+        result: Result<&Mesh, &TessError>,
+    ) {
+        if let Some(hook) = &self.on_tessellate {
+            hook(&self.inner, handle, tolerance, result);
+        }
+    }
+
+    fn observe_ingest_mesh(&self, mesh: &Mesh, result: Result<&GeometryHandle, &GeometryError>) {
+        if let Some(hook) = &self.on_ingest_mesh {
+            hook(&self.inner, mesh, result);
+        }
+    }
+}
+
+/// Fill a hook slot, refusing to replace a hook already set: a silently
+/// dropped hook would leave a test reading a log nothing writes to.
+fn set_once<H>(slot: &mut Option<H>, name: &str, hook: H) {
+    assert!(
+        slot.is_none(),
+        "ObservingKernel: {name} hook is already set"
+    );
+    *slot = Some(hook);
 }
 
 impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        self.inner.execute(op)
+        let result = self.inner.execute(op);
+        self.observe_execute(op, result.as_ref());
+        result
     }
 
     fn execute_with_history(
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        self.inner.execute_with_history(op)
+        let result = self.inner.execute_with_history(op);
+        self.observe_execute(op, result.as_ref().map(|(handle, _)| handle));
+        result
     }
 
     fn reset(&mut self) {
@@ -141,7 +279,9 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        self.inner.export(handle, format, writer)
+        let result = self.inner.export(handle, format, writer);
+        self.observe_export(handle, format, result.as_ref().map(|_| ()));
+        result
     }
 
     fn export_with_options(
@@ -151,12 +291,17 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         options: &ExportOptions,
         writer: &mut dyn std::io::Write,
     ) -> Result<Vec<ExportWarning>, ExportError> {
-        self.inner
-            .export_with_options(handle, format, options, writer)
+        let result = self
+            .inner
+            .export_with_options(handle, format, options, writer);
+        self.observe_export(handle, format, result.as_ref().map(|_| ()));
+        result
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
-        self.inner.tessellate(handle, tolerance)
+        let result = self.inner.tessellate(handle, tolerance);
+        self.observe_tessellate(handle, tolerance, result.as_ref());
+        result
     }
 
     fn tessellate_with_topology(
@@ -207,7 +352,9 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
     }
 
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.inner.ingest_mesh(mesh)
+        let result = self.inner.ingest_mesh(mesh);
+        self.observe_ingest_mesh(mesh, result.as_ref());
+        result
     }
 
     fn ingest_mesh_at_resolution(
@@ -215,7 +362,9 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         mesh: &Mesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.ingest_mesh_at_resolution(mesh, resolution)
+        let result = self.inner.ingest_mesh_at_resolution(mesh, resolution);
+        self.observe_ingest_mesh(mesh, result.as_ref());
+        result
     }
 
     fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {

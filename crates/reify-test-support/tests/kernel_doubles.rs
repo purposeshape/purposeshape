@@ -109,7 +109,10 @@ fn on_execute_fires_after_execute_and_execute_with_history() {
     let bare_with_history = bare.execute_with_history(&second);
 
     assert_eq!(format!("{executed:?}"), format!("{bare_executed:?}"));
-    assert_eq!(format!("{with_history:?}"), format!("{bare_with_history:?}"));
+    assert_eq!(
+        format!("{with_history:?}"),
+        format!("{bare_with_history:?}")
+    );
     assert_eq!(
         entries(&seen),
         vec![
@@ -165,10 +168,18 @@ fn on_export_fires_after_export_and_export_with_options() {
     let exported = observing.export(handle, ExportFormat::Step, &mut written);
     let bare_exported = bare.export(handle, ExportFormat::Step, &mut bare_written);
     let (mut written_with_options, mut bare_written_with_options) = (Vec::new(), Vec::new());
-    let warnings =
-        observing.export_with_options(handle, ExportFormat::Stl, &options, &mut written_with_options);
-    let bare_warnings =
-        bare.export_with_options(handle, ExportFormat::Stl, &options, &mut bare_written_with_options);
+    let warnings = observing.export_with_options(
+        handle,
+        ExportFormat::Stl,
+        &options,
+        &mut written_with_options,
+    );
+    let bare_warnings = bare.export_with_options(
+        handle,
+        ExportFormat::Stl,
+        &options,
+        &mut bare_written_with_options,
+    );
 
     assert_eq!(format!("{exported:?}"), format!("{bare_exported:?}"));
     assert_eq!(written, bare_written);
@@ -239,7 +250,10 @@ fn on_ingest_mesh_fires_after_ingest_mesh_and_ingest_mesh_at_resolution_only() {
     let bare_registered = bare.register_mesh_handle(&mesh);
 
     assert_eq!(format!("{ingested:?}"), format!("{bare_ingested:?}"));
-    assert_eq!(format!("{at_resolution:?}"), format!("{bare_at_resolution:?}"));
+    assert_eq!(
+        format!("{at_resolution:?}"),
+        format!("{bare_at_resolution:?}")
+    );
     assert_eq!(format!("{registered:?}"), format!("{bare_registered:?}"));
     assert_eq!(
         entries(&seen),
