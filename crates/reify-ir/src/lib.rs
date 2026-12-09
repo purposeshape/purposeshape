@@ -107,6 +107,9 @@ pub use geometry::{
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,
     unsupported_dense_sdf_ingest, unsupported_release,
+    BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
+    ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
+    Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,

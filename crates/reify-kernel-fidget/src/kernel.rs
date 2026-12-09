@@ -1348,4 +1348,15 @@ mod tests {
              bare={bare:?} control={control:?}"
         );
     }
+
+    #[test]
+    fn fidget_serves_no_capability() {
+        use reify_test_support::kernel_capabilities::{
+            assert_served_capabilities_match_source, served_capabilities,
+        };
+
+        let mut k = FidgetKernel::new();
+        assert_served_capabilities_match_source(&mut k, include_str!("kernel.rs"), "FidgetKernel");
+        assert!(served_capabilities(&mut k).is_empty());
+    }
 }
