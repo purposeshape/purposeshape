@@ -20,9 +20,9 @@ fn build_audit_command(script: &Path, scope: &str, repo_root: &Path) -> Command 
 /// scope.
 ///
 /// [`run_orphan_audit`]'s `Option<serde_json::Value>` return collapses
-/// `ExcludedScope` and `EnvUnavailable` to `None`, so every existing call
-/// site's `let Some(..) else { return; }`/`else { return; }` shape keeps
-/// compiling and behaving identically.
+/// `ExcludedScope`, and `EnvUnavailable` unless [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// set, to `None`, so every existing call site's
+/// `let Some(..) else { return; }`/`else { return; }` shape keeps compiling.
 ///
 /// Deliberately module-private rather than re-exported: as of task 5698 no
 /// caller needs to discriminate a legitimate skip from a hard failure — all
@@ -50,6 +50,16 @@ enum OrphanAudit {
 /// process's stderr to such a skip matches the string this module actually
 /// produces, not a copy of it.
 pub const ORPHAN_AUDIT_SKIP_MARKER: &str = "skipping orphan audit";
+
+/// The environment variable that makes an environment skip a failure: when it
+/// is set (non-empty and not `0`), [`run_orphan_audit`] panics where it would
+/// otherwise skip because the environment cannot run the audit.
+/// `scripts/reify_verify/environment.py` exports it for every verify role.
+pub const REQUIRE_ORPHAN_AUDIT_VAR: &str = "REIFY_REQUIRE_ORPHAN_AUDIT";
+
+fn orphan_audit_required() -> bool {
+    std::env::var(REQUIRE_ORPHAN_AUDIT_VAR).is_ok_and(|v| !v.is_empty() && v != "0")
+}
 
 /// Why [`run_orphan_audit`] declined to return an envelope for `scope`,
 /// rendered as the one stderr line it prints — so every skip, whichever
@@ -342,16 +352,33 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
 /// `OrphanAudit`'s own doc for why — so this is currently the only way
 /// external code can reach this functionality.
 ///
-/// Collapses both the excluded-scope and environment-unavailable outcomes to
-/// `None`, after printing the outcome's note, which always carries
-/// [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr. Returns `Some(json)` on a
-/// well-formed envelope. Panics exactly when `run_orphan_audit_detailed`
-/// would panic: empty output for a scope that is NOT excluded, or a resolved
-/// repo root that disagrees with what the audit child itself would compute.
+/// Returns `Some(json)` on a well-formed envelope.
+///
+/// This is the one home of the skip policy every caller inherits:
+/// - an excluded scope prints its note, which always carries
+///   [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr and returns `None` whether or not
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set — it is a legitimate outcome;
+/// - an environment that cannot run the audit does the same, unless
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set (non-empty and not `0`), as verify
+///   sets it: then the skip panics, naming the variable and carrying the note.
+///
+/// Otherwise panics exactly when `run_orphan_audit_detailed` would panic: a
+/// missing audit script, empty output for a scope that is NOT excluded, or a
+/// resolved repo root that disagrees with what the audit child itself would
+/// compute.
 pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
     match run_orphan_audit_detailed(scope) {
         OrphanAudit::Envelope(v) => Some(v),
-        OrphanAudit::ExcludedScope(note) | OrphanAudit::EnvUnavailable(note) => {
+        OrphanAudit::ExcludedScope(note) => {
+            eprintln!("{note}");
+            None
+        }
+        OrphanAudit::EnvUnavailable(note) if orphan_audit_required() => panic!(
+            "{REQUIRE_ORPHAN_AUDIT_VAR} is set, so the orphan audit must run, but the \
+             environment cannot run it: {note}. Install the missing tooling, or unset \
+             {REQUIRE_ORPHAN_AUDIT_VAR} outside the gate."
+        ),
+        OrphanAudit::EnvUnavailable(note) => {
             eprintln!("{note}");
             None
         }
@@ -359,22 +386,13 @@ pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
 }
 
 /// [`run_orphan_audit`] over the wide `crates/reify-*/src` corpus, run once per
-/// test process and cached. Only that scope sees cross-crate callers.
-///
-/// `None` when the environment cannot run the audit, unless
-/// `REIFY_REQUIRE_ORPHAN_AUDIT` is set (non-empty, not `0`): then the skip is a
-/// panic.
+/// test process and cached. Only that scope sees cross-crate callers. The skip
+/// policy is [`run_orphan_audit`]'s.
 pub fn wide_orphan_audit() -> Option<&'static serde_json::Value> {
     static AUDIT: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
-    let audit = AUDIT.get_or_init(|| run_orphan_audit("crates/reify-*/src"));
-    let required = std::env::var("REIFY_REQUIRE_ORPHAN_AUDIT")
-        .is_ok_and(|flag| !flag.is_empty() && flag != "0");
-    assert!(
-        audit.is_some() || !required,
-        "REIFY_REQUIRE_ORPHAN_AUDIT is set but the orphan audit could not run \
-         (python3, git, or scripts/audit-orphan-producers.sh missing)."
-    );
-    audit.as_ref()
+    AUDIT
+        .get_or_init(|| run_orphan_audit("crates/reify-*/src"))
+        .as_ref()
 }
 
 /// Resolve the on-disk path to `scripts/audit-orphan-producers.sh` and the
