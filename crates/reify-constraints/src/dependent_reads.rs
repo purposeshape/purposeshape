@@ -21,9 +21,10 @@ use std::collections::{HashMap, HashSet};
 /// - It DESCENDS into `Lambda` bodies (via `CompiledExpr::walk`), so a lambda
 ///   contributes the refs its body reads, not just its captures.
 ///
-/// `CompiledExpr::collect_value_refs` differs on both: it also collects
-/// `CrossSubGeometryRef` ids and reports a `Lambda`'s captures without
-/// visiting its body.
+/// `CompiledExpr::collect_value_refs` is not a drop-in substitute: it uses
+/// dependency semantics, defined once on reify-ir's
+/// `CompiledExpr::try_for_each_value_ref`, which disagree with these rules on
+/// more than one variant.
 ///
 /// Child traversal is `CompiledExpr::walk`'s — when new `CompiledExprKind`
 /// variants are added, only `walk()` needs updating.
@@ -387,6 +388,40 @@ mod tests {
         let mut refs = HashSet::new();
         value_ref_ids_through_lambdas(&expr, &mut refs);
         assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn collect_refs_descends_into_a_lambda_body() {
+        let inner = ValueCellId::new("P", "inner");
+        let lambda = CompiledExpr::lambda(
+            vec![],
+            vec![],
+            CompiledExpr::value_ref(inner.clone(), Type::length()),
+            vec![],
+            Type::length(),
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&lambda, &mut refs);
+        assert_eq!(
+            refs,
+            HashSet::from([inner]),
+            "a ref the lambda body reads is collected even when it is not \
+             among the lambda's captures"
+        );
+    }
+
+    #[test]
+    fn collect_refs_skips_a_cross_sub_geometry_ref() {
+        let expr = CompiledExpr::cross_sub_geometry_ref(
+            ValueCellId::new("Asm.child", "shape"),
+            Type::Geometry,
+        );
+        let mut refs = HashSet::new();
+        value_ref_ids_through_lambdas(&expr, &mut refs);
+        assert!(
+            refs.is_empty(),
+            "only `ValueRef` ids are collected, never a `CrossSubGeometryRef` id"
+        );
     }
 
     fn auto(name: &str) -> AutoParam {
