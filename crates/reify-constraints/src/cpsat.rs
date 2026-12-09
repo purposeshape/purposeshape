@@ -4490,3 +4490,146 @@ mod solve_ranked_override_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// PRD2 ζ (task #5472) — SUBSET ENUMERATION, the mixed outer loop's plug-in.
+//
+// A mixed component is answered by enumerating its discrete autos with THIS
+// backtracker and solving the remaining autos per leaf (PRD2 §4.3). These units
+// pin the two things that plug-in must guarantee, through
+// `CpSatSolver::enumerate_leaves`:
+//
+//   * an unsearched auto is never assigned, and a constraint reading it is never
+//     evaluated — its stale seed must not prune, and its absence must not be
+//     mistaken for a value;
+//   * the solution `cap` counts ACCEPTED leaves, so a consumer that rejects a
+//     leaf (an infeasible residual) keeps the search walking, while the search
+//     still owns the count and with it the `complete` flag.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod subset_enumeration_tests {
+    use super::*;
+    use super::cpsat_test_fixtures::*;
+    use reify_test_support::conditional_expr;
+    use std::collections::HashMap;
+
+    fn real_auto(member: &str) -> AutoParam {
+        AutoParam {
+            id: ValueCellId::new("S", member),
+            param_type: Type::dimensionless_scalar(),
+            free: true,
+        }
+    }
+
+    fn real_ref(member: &str) -> CompiledExpr {
+        CompiledExpr::value_ref(ValueCellId::new("S", member), Type::dimensionless_scalar())
+    }
+
+    fn real(v: f64) -> CompiledExpr {
+        CompiledExpr::literal(Value::Real(v), Type::dimensionless_scalar())
+    }
+
+    /// Every leaf `enumerate_leaves` hands over, in order, plus its `complete`
+    /// flag — or a panic naming the refusal.
+    fn walk(
+        p: &ResolutionProblem,
+        searched: &dyn Fn(&AutoParam) -> bool,
+        cap: usize,
+        mut decide: impl FnMut(usize) -> LeafDecision,
+    ) -> (Vec<HashMap<ValueCellId, Value>>, bool) {
+        let mut leaves = Vec::new();
+        let outcome = {
+            let mut on_leaf = |leaf: HashMap<ValueCellId, Value>| {
+                let decision = decide(leaves.len());
+                leaves.push(leaf);
+                decision
+            };
+            CpSatSolver.enumerate_leaves(p, searched, cap, ENUMERATION_NODE_BUDGET, &mut on_leaf)
+        };
+        match outcome {
+            Ok(complete) => (leaves, complete),
+            Err(SearchRefusal::NotEnumerable(reason)) => {
+                panic!("expected the subset search to run; it refused: {reason}")
+            }
+            Err(SearchRefusal::Refuted(_)) => {
+                panic!("expected the subset search to run; the problem was refuted")
+            }
+        }
+    }
+
+    fn bools(leaf: &HashMap<ValueCellId, Value>) -> (Value, Value) {
+        (at(leaf, "a"), at(leaf, "b"))
+    }
+
+    #[test]
+    fn a_subset_enumeration_never_assigns_an_unsearched_auto_nor_prunes_on_a_constraint_reading_it()
+     {
+        let floor = CompiledExpr::binop(
+            reify_ir::BinOp::Ge,
+            real_ref("t"),
+            conditional_expr(bref("a"), real(3.0), real(5.0)),
+            Type::Bool,
+        );
+        let mut stale = seed("t", Value::Real(0.0));
+        stale.insert(ValueCellId::new("S", "a"), Value::Bool(false));
+        let p = problem_with_seed(
+            vec![bool_auto("a"), bool_auto("b"), real_auto("t")],
+            vec![
+                (ConstraintNodeId::new("S", 0), or(bref("a"), bref("b"))),
+                (ConstraintNodeId::new("S", 1), floor),
+            ],
+            Vec::new(),
+            stale,
+        );
+        let t = ValueCellId::new("S", "t");
+
+        let (leaves, complete) = walk(&p, &|ap| ap.id != t, usize::MAX, |_| LeafDecision::Accepted);
+
+        assert_eq!(
+            leaves.iter().map(bools).collect::<Vec<_>>(),
+            vec![
+                (Value::Bool(true), Value::Bool(true)),
+                (Value::Bool(true), Value::Bool(false)),
+                (Value::Bool(false), Value::Bool(true)),
+            ],
+            "`a or b` must still prune (false, false) away, and the floor reading the \
+             unsearched t must prune nothing — its stale seed t = 0.0 would refute \
+             every branch if it were evaluated",
+        );
+        assert!(
+            leaves.iter().all(|leaf| !leaf.contains_key(&t)),
+            "an unsearched auto is never assigned, so no leaf carries it; got {leaves:?}",
+        );
+        assert!(complete, "three leaves under an unbounded cap exhaust the space");
+    }
+
+    #[test]
+    fn a_rejected_leaf_does_not_count_toward_the_cap() {
+        let p = problem(vec![bool_auto("a"), bool_auto("b")], Vec::new(), Vec::new());
+        let every_auto = |_: &AutoParam| true;
+
+        let (leaves, complete) = walk(&p, &every_auto, 1, |index| {
+            if index == 0 {
+                LeafDecision::Rejected
+            } else {
+                LeafDecision::Accepted
+            }
+        });
+        assert_eq!(
+            leaves.len(),
+            2,
+            "the rejected first leaf leaves the cap of 1 unfilled, so the search walks \
+             on to the second leaf and stops there; got {leaves:?}",
+        );
+        assert!(!complete, "stopping at the cap is a truncation");
+
+        let (leaves, complete) = walk(&p, &every_auto, 1, |_| LeafDecision::Rejected);
+        assert_eq!(
+            leaves.len(),
+            4,
+            "no leaf is accepted, so the cap never fills and every point is visited; \
+             got {leaves:?}",
+        );
+        assert!(complete, "an unfilled cap over an exhausted space is complete");
+    }
+}
