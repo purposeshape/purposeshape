@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::Content;
 use crate::dependence::Dependence;
-use crate::event::RequestId;
+use crate::erased_kind::ErasedKind;
+use crate::event::{ClaimFailure, RequestId};
+use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
@@ -44,7 +46,9 @@ pub(crate) struct Place<'a> {
 /// filed. The answer is the result the store keeps where the run is
 /// filed, which is the first filed at its key: at most one result per key
 /// is live (contract 5.6), and a later run's own result is dropped, with
-/// what it holds. A result
+/// what it holds. Where that run claimed its result deterministic and the
+/// dropped result differs from the one kept, the claim is shown false
+/// (`held_differs`). A result
 /// that depended on a substitution is filed like any other (contract 6):
 /// the supposed contents it read are in its key, so a lookup finds it
 /// wherever what it reads has those contents.
@@ -56,7 +60,7 @@ pub(crate) fn filed(
     kinds: &Kinds,
     store: &mut Store,
     place: Place<'_>,
-) -> Entry {
+) -> Filed {
     let Finished {
         declaration,
         chain,
@@ -70,8 +74,9 @@ pub(crate) fn filed(
     let kind = kinds
         .get(declaration.kind())
         .expect("a body runs only for a kind the core was built with");
+    let key = chain.key().hash();
     let unique = nonces.unique(claim);
-    let content = Content::of_produced(&outcome, kind, chain.key().hash(), unique);
+    let content = Content::of_produced(&outcome, kind, key, unique);
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),
@@ -94,18 +99,41 @@ pub(crate) fn filed(
     } else {
         (Views::Opened(None), None)
     };
+    let claim_failure = kept
+        .as_ref()
+        .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
+        .map(|_| ClaimFailure::OtherContentThanHeld);
     let (outcome, content) = match kept {
         Some(kept) => (kept.outcome, kept.content),
         None => (outcome, content),
     };
-    Entry {
+    let entry = Entry {
         declaration: Some(declaration),
         children_declared: children,
         reads: reads.into(),
         views,
         run_declarers,
         ..Entry::settled(outcome, content, dependence)
+    };
+    Filed {
+        entry,
+        claim_failure,
     }
+}
+
+/// A finished run's final answer, and how its claim of determinism proved
+/// false where it did at its filing.
+pub(crate) struct Filed {
+    pub entry: Entry,
+    pub claim_failure: Option<ClaimFailure>,
+}
+
+/// Whether `kept`, the result held at the key hashed as `key`, differs
+/// from the result of content `own` a run of `kind` claimed deterministic
+/// there, by the content each has as a claim of determinism. The run's own
+/// content is that already; a kept result of the same content is the same.
+fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: Hash128) -> bool {
+    kept.content != own && Content::of_deterministic(&kept.outcome, kind, key) != own
 }
 
 /// Who a final answer concerns: the live requests to tell, the paths that

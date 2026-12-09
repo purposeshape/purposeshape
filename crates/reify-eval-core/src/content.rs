@@ -42,6 +42,19 @@ impl Content {
         }
     }
 
+    /// What a body of `kind` produced at the key hashed as `key`, as the
+    /// content it has where it is claimed deterministic: by value where
+    /// the kind hashes it by value, and of the key alone otherwise. Two
+    /// results claimed deterministic are compared by it, so a value not
+    /// hashed by value is never seen to differ (contract 5.6).
+    pub fn of_deterministic(
+        outcome: &Outcome<Erased>,
+        kind: &dyn ErasedKind,
+        key: Hash128,
+    ) -> Self {
+        Self::of_produced(outcome, kind, key, Unique::ToKey)
+    }
+
     fn keyed(key: Hash128, unique: Unique) -> Self {
         match unique {
             Unique::ToKey => Self(Encoder::new("content.keyed").hash(key).finish()),

@@ -22,7 +22,6 @@ use crate::index::NodeKey;
 use crate::kind_id::KindId;
 use crate::kinds::Kinds;
 use crate::mailbox::{Ask, Mailbox, Posted, Reply, SectionAsk, Viewed};
-use crate::nonce::Unique;
 use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::produced::{Claim, Produced};
@@ -248,7 +247,7 @@ struct Rerun {
 
 impl Rerun {
     fn start(first: First<'_>, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
-        let content = Content::of_produced(first.outcome, kind, first.key, Unique::ToKey);
+        let content = Content::of_deterministic(first.outcome, kind, first.key);
         let mailbox = Arc::new(Mailbox::new());
         let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
         Self {
@@ -325,7 +324,7 @@ impl Rerun {
             }
             Ok((_, Claim::NotDeterministic)) => Some(ClaimFailure::OtherClaim),
             Ok((outcome, Claim::Deterministic)) => {
-                let rerun = Content::of_produced(&outcome, kind, self.key, Unique::ToKey);
+                let rerun = Content::of_deterministic(&outcome, kind, self.key);
                 (rerun != self.content).then_some(ClaimFailure::OtherContent)
             }
         }

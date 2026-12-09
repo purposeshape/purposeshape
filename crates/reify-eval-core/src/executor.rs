@@ -1901,7 +1901,8 @@ impl Executor {
             self.reruns
                 .rerun(first, transcript, kind, sections, &mut self.events);
         }
-        let entry = finish::filed(
+        let kind = finished.declaration.kind();
+        let filed = finish::filed(
             finished,
             outcome,
             claim,
@@ -1910,7 +1911,15 @@ impl Executor {
             &mut self.store,
             place,
         );
-        self.work(Work::Answered(key, entry));
+        if let Some(failure) = filed.claim_failure {
+            self.events.push(Event::ClaimFailed {
+                snapshot: key.state.snapshot,
+                path: self.paths.path(key.path),
+                kind,
+                failure,
+            });
+        }
+        self.work(Work::Answered(key, filed.entry));
     }
 
     /// Ends a node with a failure outside the inputs, stored nowhere, and

@@ -543,7 +543,10 @@ impl<'f> Driver<'f> {
                     rederived: format!("{rederived:?}"),
                 }),
                 Event::ClaimFailed { .. } => {
-                    unreachable!("the driver's core is not set to re-run claims")
+                    unreachable!(
+                        "the driver's kinds claim determinism truly, and its core is not set to \
+                         re-run claims"
+                    )
                 }
                 Event::Progress { .. } => {}
             }
