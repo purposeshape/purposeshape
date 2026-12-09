@@ -56,7 +56,8 @@ mod self_tests;
 ///   ```
 ///
 /// - `core; $factory, fixture = none, probe = $probe` — the core for a
-///   kernel that cannot mint a handle: the probe and extract checks run on
+///   kernel that answers no probe query on any handle it can mint, a kernel
+///   that mints none included: the probe and extract checks run on
 ///   [`DANGLING_HANDLE`](crate::kernel_assertions::core::DANGLING_HANDLE),
 ///   and no fixture-answers-probe test is generated.
 ///

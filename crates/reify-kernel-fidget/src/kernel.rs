@@ -533,22 +533,6 @@ impl GeometryKernel for FidgetKernel {
 mod tests {
     use super::*;
 
-    /// Trait-conformance pin: `FidgetKernel` must be `Send + Sync` and
-    /// upcastable to `Box<dyn GeometryKernel>` (the dyn-safe trait surface
-    /// `KernelRegistration::factory` returns).
-    ///
-    /// Replaces the `assert_stub_kernel_errors!(FidgetKernel::new, "Fidget")`
-    /// macro invocation: that macro asserted every op returns `Err`, which
-    /// is exactly what the wired-in implementation contradicts (Sphere/Box
-    /// and the SDF Booleans now succeed).
-    #[test]
-    fn fidget_kernel_is_send_sync_and_object_safe() {
-        fn assert_send_sync<T: Send + Sync>(_: &T) {}
-        let kernel = FidgetKernel::new();
-        assert_send_sync(&kernel);
-        let _boxed: Box<dyn GeometryKernel> = Box::new(FidgetKernel::new());
-    }
-
     /// Pins the contract that `execute(GeometryOp::Sphere { radius })`
     /// returns a fresh handle with `repr: None`.
     ///
