@@ -189,6 +189,16 @@ impl Fault for NeverDepended {
     }
 }
 
+/// The last trial is left out of the log.
+struct LastTrialDropped;
+
+impl Fault for LastTrialDropped {
+    fn misreport(log: &Log) -> Log {
+        let kept = log.0.len().saturating_sub(1);
+        Log(log.0[..kept].to_vec())
+    }
+}
+
 /// The probe, its log misreported by `F`, registered in the probe's place.
 struct FaultyProbe<F>(PhantomData<fn() -> F>);
 
@@ -247,4 +257,15 @@ fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() 
         Sight::Failed(wrong),
         "outside the view n is a cell over the probe's log"
     );
+}
+
+#[test]
+#[should_panic(expected = "logged 1 trials where the reference ran 2")]
+fn a_log_missing_a_trial_the_reference_ran_is_refused() {
+    let design = faulty_design();
+    let log = logged(
+        core_with_probe::<FaultyProbe<LastTrialDropped>>(Store::default()),
+        &design,
+    );
+    let _ = compare(&design, &probed(&design), &at(&["p"]), &log);
 }

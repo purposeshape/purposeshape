@@ -63,15 +63,28 @@ impl fmt::Display for Contradiction {
 /// `snapshot`, with the edited snapshots of the trials `reference` ran for
 /// it there, and its reads flagged not depended with the snapshot itself:
 /// the shapes the compared reads reached, or the first read that differs.
+///
+/// # Panics
+///
+/// Where `log` holds another number of trials than `reference` ran for the
+/// probe: each trial is compared with the one the reference ran beside it.
 pub fn compare(
     snapshot: &Inputs,
     reference: &Reference,
     probe: &ModelPath,
     log: &Log,
 ) -> Result<BTreeSet<Shape>, Box<Contradiction>> {
+    let trials = reference.trials(probe);
+    assert_eq!(
+        log.0.len(),
+        trials.len(),
+        "the probe at {probe:?} logged {} trials where the reference ran {}",
+        log.0.len(),
+        trials.len()
+    );
     let mut shapes = BTreeSet::new();
     let mut undepended = Vec::new();
-    for (trial_at, (trial, sights)) in reference.trials(probe).iter().zip(&log.0).enumerate() {
+    for (trial_at, (trial, sights)) in trials.iter().zip(&log.0).enumerate() {
         let Some(edited) = EditedSnapshot::of(snapshot, trial) else {
             continue;
         };
