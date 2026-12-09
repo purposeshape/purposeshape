@@ -9,8 +9,8 @@ use reify_constraints::{
 };
 use reify_core::{Type, ValueCellId};
 use reify_ir::{
-    AutoParam, BinOp, ConstraintSolver, ObjectiveSense, ObjectiveSet, ResolutionProblem,
-    SolveResult, Value, ValueMap,
+    AutoParam, BinOp, ConstraintSolver, ObjectiveSense, ObjectiveSet, RankedSolveResult,
+    ResolutionProblem, SolveResult, Value, ValueMap,
 };
 use reify_test_support::*;
 
@@ -152,4 +152,25 @@ fn a_reporting_solve_returns_what_a_silent_solve_returns() {
         let reporting = DimensionalSolver.solve_with_progress(&problem, None, sink);
         assert_eq!(outcome_rendering(&silent), outcome_rendering(&reporting));
     }
+}
+
+#[test]
+fn solve_ranked_with_progress_counts_iterations_across_every_start() {
+    // Two or more autos under an objective: the best-of-K multistart, so
+    // 2 * (dim + 1) Nelder-Mead runs share the one count.
+    let problem = bounded_sum_maximisation(3, true);
+    let (sink, events) = recording_sink();
+
+    let reporting = DimensionalSolver.solve_ranked_with_progress(&problem, None, sink);
+    let silent = DimensionalSolver.solve_ranked(&problem);
+
+    let events = events.lock().unwrap();
+    assert!(events.len() >= 2, "every start reports: {events:?}");
+    assert_one_event_per_interval(&events);
+
+    let winner_values = |result: RankedSolveResult| match result {
+        RankedSolveResult::Ranked { candidates, .. } => sorted_rendering(&candidates[0].values),
+        other => panic!("expected a ranked result, got {other:?}"),
+    };
+    assert_eq!(winner_values(silent), winner_values(reporting));
 }
