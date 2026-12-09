@@ -474,3 +474,185 @@ fn is_closed_is_connected_is_bounded_have_brep_and_mesh_capability_and_correct_k
         "IsBounded kind_name must be \"IsBounded\""
     );
 }
+
+#[test]
+fn primary_handle_names_the_subject_handle_of_every_variant() {
+    // One row per GeometryQuery variant: (query, expected primary handle).
+    // Every row has a distinct primary id, and each two-operand row puts a
+    // different id on its second operand, so a row that answered with the
+    // wrong field cannot pass.
+    let h = GeometryHandleId;
+    let second = h(9_000);
+    let cases: Vec<(GeometryQuery, GeometryHandleId)> = vec![
+        (GeometryQuery::Volume(h(1)), h(1)),
+        (GeometryQuery::SurfaceArea(h(2)), h(2)),
+        (GeometryQuery::Centroid(h(3)), h(3)),
+        (GeometryQuery::BoundingBox(h(4)), h(4)),
+        (
+            GeometryQuery::Distance {
+                from: h(5),
+                to: second,
+            },
+            h(5),
+        ),
+        (
+            GeometryQuery::MomentOfInertia {
+                handle: h(6),
+                axis: [0.0, 0.0, 1.0],
+            },
+            h(6),
+        ),
+        (
+            GeometryQuery::AdjacentFaces {
+                shape: h(7),
+                face_index: 0,
+            },
+            h(7),
+        ),
+        (
+            GeometryQuery::SharedEdges {
+                shape: h(8),
+                face_a: 0,
+                face_b: 1,
+            },
+            h(8),
+        ),
+        (GeometryQuery::IsWatertight(h(9)), h(9)),
+        (GeometryQuery::IsManifold(h(10)), h(10)),
+        (GeometryQuery::IsOrientable(h(11)), h(11)),
+        (GeometryQuery::IsClosed(h(12)), h(12)),
+        (GeometryQuery::IsConnected(h(13)), h(13)),
+        (GeometryQuery::IsBounded(h(14)), h(14)),
+        (
+            GeometryQuery::CenterOfMass {
+                handle: h(15),
+                density: 1000.0,
+            },
+            h(15),
+        ),
+        (
+            GeometryQuery::InertiaTensor {
+                handle: h(16),
+                density: 1000.0,
+            },
+            h(16),
+        ),
+        (GeometryQuery::EdgeLength(h(17)), h(17)),
+        (GeometryQuery::EdgeTangent(h(18)), h(18)),
+        (GeometryQuery::FaceNormal(h(19)), h(19)),
+        (GeometryQuery::FaceSurfaceKind(h(20)), h(20)),
+        (GeometryQuery::EdgeCurveKind(h(21)), h(21)),
+        (
+            GeometryQuery::AncestorFacesOfEdge {
+                shape: h(22),
+                edge_index: 0,
+            },
+            h(22),
+        ),
+        (GeometryQuery::OwnerBody(h(23)), h(23)),
+        (
+            GeometryQuery::ClosestPointOnShape {
+                handle: h(24),
+                px: 0.0,
+                py: 0.0,
+                pz: 0.0,
+            },
+            h(24),
+        ),
+        (
+            GeometryQuery::PointOnShape {
+                handle: h(25),
+                px: 0.0,
+                py: 0.0,
+                pz: 0.0,
+                tolerance: super::DEFAULT_POINT_ON_SHAPE_TOLERANCE_M,
+            },
+            h(25),
+        ),
+        (
+            GeometryQuery::Contains {
+                handle: h(26),
+                px: 0.0,
+                py: 0.0,
+                pz: 0.0,
+                tolerance: super::DEFAULT_CONTAINS_TOLERANCE_M,
+            },
+            h(26),
+        ),
+        (
+            GeometryQuery::GeoEquiv {
+                left: h(27),
+                right: second,
+                tolerance: 1e-7,
+            },
+            h(27),
+        ),
+        (
+            GeometryQuery::SurfaceAngle {
+                face_a: h(28),
+                face_b: second,
+            },
+            h(28),
+        ),
+        (
+            GeometryQuery::FaceNormalAt {
+                handle: h(29),
+                px: 0.0,
+                py: 0.0,
+                pz: 0.0,
+            },
+            h(29),
+        ),
+        (
+            GeometryQuery::CurveCurvatureAt {
+                handle: h(30),
+                px: 0.0,
+                py: 0.0,
+                pz: 0.0,
+            },
+            h(30),
+        ),
+        (
+            GeometryQuery::SurfaceCurvatureAt {
+                handle: h(31),
+                u: 0.0,
+                v: 0.0,
+            },
+            h(31),
+        ),
+        (
+            GeometryQuery::MaxDeviation {
+                actual: h(32),
+                nominal: second,
+                tolerance: 1e-4,
+            },
+            h(32),
+        ),
+        (GeometryQuery::FaceAnalyticDatum(h(33)), h(33)),
+        (GeometryQuery::EdgeAnalyticDatum(h(34)), h(34)),
+        (GeometryQuery::ShapeLocalTolerance(h(35)), h(35)),
+    ];
+
+    let kinds: std::collections::BTreeSet<&str> =
+        cases.iter().map(|(q, _)| q.kind_name()).collect();
+    assert_eq!(
+        kinds.len(),
+        cases.len(),
+        "each GeometryQuery variant appears exactly once in `cases`",
+    );
+    const GEOMETRY_QUERY_VARIANT_COUNT: usize = 35;
+    assert_eq!(
+        cases.len(),
+        GEOMETRY_QUERY_VARIANT_COUNT,
+        "add a row to `cases` when adding a GeometryQuery variant",
+    );
+
+    for (q, expected) in &cases {
+        assert_eq!(
+            q.primary_handle(),
+            *expected,
+            "primary_handle() mismatch for GeometryQuery::{}",
+            q.kind_name(),
+        );
+    }
+}
