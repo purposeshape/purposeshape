@@ -6,18 +6,20 @@
 
 **Which half of this document is live.**
 - **LIVE:** the claims below, which main still makes true; `docs/notes/native-dep-loader-path.md` names this PRD as its owner.
-  - §4 D5's two consumer classes: `cargo-target` for any binary cargo or nextest runs, and `workspace-bin` for `reify` and `reify-gui` (never the deps dir), with why each exists. The live dir sets and their search order are those of `scripts/lib_native_ld_path.sh` and `docs/notes/native-dep-loader-path.md`: for `cargo-target`, `/opt/reify-deps/lib` when it holds `libTKernel.so*`, then the snap OCCT lib dir; for `workspace-bin`, the snap dir only. This PRD does not restate that order.
-  - §4 D6: `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` makes the only `LD_LIBRARY_PATH` mutation a launcher makes, with the `workspace-bin` dirs first and the tbb pin prepended last.
-  - §4 D8's rule that no new `tests/infra` member was added: the helper and ordering asserts live in `test_run_gui_scripts.sh`, and the prepend ratchet is Section I of `test_verify_ld_library_path_scope.sh`.
+  - §4 D5's two consumer classes: `cargo-target` for any binary cargo or nextest runs, and `workspace-bin` for `reify` and `reify-gui` (never the deps dir), with why each exists. The live dir sets and their search order are those of `scripts/lib_native_ld_path.sh` and `docs/notes/native-dep-loader-path.md`; this PRD does not restate them.
+  - §4 D6: `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` makes the only `LD_LIBRARY_PATH` mutation a launcher makes, with the `workspace-bin` dirs prepended first, then the tbb pin prepended last so it leads.
+  - §4 D8's rule that no new `tests/infra` member was added. In `tests/infra/test_verify_ld_library_path_scope.sh`, Section G holds the helper's class-output asserts, Section H the cargo target runner and Section I the prepend ratchet. `tests/infra/test_run_gui_scripts.sh` holds the launcher ordering asserts: Test 28 and Test 35.
   - §5 (out of scope), and the §9 RUNPATH-completeness breadcrumb with its follow-up leaf candidate and trigger.
 - **AS-AUTHORED:** everything else, including the parts of the D5, D6, D7 and D8 decisions not named above. Where later work changed a decision, the amendment is recorded here:
   - D4 was superseded by S10 R5 (fail-closed `require()`; only the rerun-input half of `fk-765ff49d2de5` survives, closed by #8935).
   - Retiring the table's `cfg` column is owned by S10 β₃ #8957 (R12 M3; §6).
   - The ratchet rows live in `tests/infra/adoption-ratchet.manifest`.
   - D5's dir order is as written pre-implementation (snap first, then the deps dir); as landed it is the deps dir first, then snap.
+  - D6's WebKit-default step moved out of `gui_launch_env_pin` into reify-gui itself (`gui/src-tauri/src/webkit_env.rs`).
   - D7's pre-S18 verify.sh clauses ("Until S18 lands…") are superseded: S18 ζ #9112 made `scripts/verify.sh` a two-line exec shim, and `scripts/reify_verify/environment.py` takes the plan loader path from the helper's `cargo-target` class.
   - D8's ratchet regex and its "baseline 7 → 2" ceiling model are superseded: the landed check uses `_LD_PREPEND_ERE` with exact per-path `_LD_PREPEND_ALLOWED` rows.
   - D8's exemption for verify.sh was removed by S18 ζ #9112; the allowances now hold only `scripts/lib_native_ld_path.sh` and `scripts/lib_gui_launch.sh`.
+  - D8 placed the helper's class-output asserts in `test_run_gui_scripts.sh`; as landed they are Section G of `test_verify_ld_library_path_scope.sh`.
 
 **Program:** `plans/review-all-program-reify-20261012.md`, stream **S21** (size S, risk low, mode agent, wave 1, no upstream seam). Ruling: §Resolved decisions → "Uncontested block" (native-deps.toml read by lib.rs and check-manifold-deps.sh; OCCT directory decision in lib_gui_launch.sh) and §Contradictions ("the OCCT directory decision joins lib_gui_launch.sh"). **[Amended 2026-10-20, retro-critic R12]** ~~The uncontested block's S21 clause as carried into D4 and β #8646: `reify_build_utils::detect(dep)` emits rerun-if-env-changed for both envs, the check-cfg and the `has_<dep>` cfg, with every kernel's fail-open warning-and-return branch kept unchanged.~~ (superseded by R12: S10 R5, 2026-10-13, removed the native-dep-free build; β is subsumed into S10 β₁ #8935.)
 **Findings closed:** `fk-ce79499430e2` (high), `fk-765ff49d2de5` (medium), `fk-e05e85e98f91` (medium). No mechanical filings exist for them (report §Mechanical filings: all three `open → this stream`).
