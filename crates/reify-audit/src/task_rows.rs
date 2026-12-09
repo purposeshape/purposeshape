@@ -271,4 +271,117 @@ mod tests {
             Some(Degradation::LanesNotRun)
         );
     }
+
+    fn seed_events_table(path: &Path) {
+        let conn = rusqlite::Connection::open(path).expect("create seeded runs.db");
+        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT)")
+            .expect("create events table");
+    }
+
+    fn seeded_in_memory() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT)")
+            .expect("create events table");
+        conn
+    }
+
+    fn assert_unavailable_naming(runs_db: &RunsDb, path: &Path) {
+        let cause = runs_db
+            .unavailable_cause()
+            .unwrap_or_else(|| panic!("{} must be unavailable", path.display()));
+        assert!(
+            cause.contains(&path.display().to_string()),
+            "the cause must name {}: {cause}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn opening_a_missing_runs_db_creates_no_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+
+        let explicit = root.join("runs.db");
+        let runs_db = RunsDb::open(root, Some(&explicit));
+        assert_unavailable_naming(&runs_db, &explicit);
+        assert!(!explicit.exists(), "a read-only open must not create the file");
+
+        let default = root.join("data/orchestrator/runs.db");
+        let runs_db = RunsDb::open(root, None);
+        assert_unavailable_naming(&runs_db, &default);
+        assert!(!default.exists(), "a read-only open must not create the file");
+    }
+
+    #[test]
+    fn the_default_runs_db_is_under_the_project_root() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let default = root.join("data/orchestrator/runs.db");
+        assert_eq!(RunsDb::open(root, None).path(), default);
+
+        std::fs::create_dir_all(default.parent().unwrap()).expect("mkdir");
+        seed_events_table(&default);
+        let runs_db = RunsDb::open(root, None);
+        assert_eq!(runs_db.unavailable_cause(), None);
+        assert_eq!(runs_db.path(), default);
+    }
+
+    #[test]
+    fn a_file_that_opens_but_is_not_a_runs_db_is_unavailable() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+
+        let empty = root.join("empty.db");
+        std::fs::write(&empty, b"").expect("write empty file");
+        let text = root.join("text.db");
+        std::fs::write(&text, b"this is not a sqlite database\n").expect("write text");
+        let other = root.join("other.db");
+        rusqlite::Connection::open(&other)
+            .expect("create other db")
+            .execute_batch("CREATE TABLE other (x)")
+            .expect("create other table");
+
+        for path in [&empty, &text, &other] {
+            assert_unavailable_naming(&RunsDb::open(root, Some(path)), path);
+        }
+    }
+
+    #[test]
+    fn an_open_runs_db_is_read_only() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().join("runs.db");
+        seed_events_table(&path);
+
+        let runs_db = RunsDb::open(root.path(), Some(&path));
+        let conn = runs_db.conn().expect("a seeded runs.db opens");
+        assert!(
+            conn.execute(
+                "INSERT INTO events (task_id, event_type) VALUES ('1', 'task_completed')",
+                [],
+            )
+            .is_err(),
+            "a write through the runs.db handle must fail"
+        );
+    }
+
+    #[test]
+    fn from_connection_probes_like_open() {
+        let seeded = RunsDb::from_connection(":memory:", seeded_in_memory());
+        assert_eq!(seeded.unavailable_cause(), None);
+        assert!(seeded.conn().is_some());
+
+        let bare = RunsDb::from_connection(
+            ":memory:",
+            rusqlite::Connection::open_in_memory().expect("in-memory db"),
+        );
+        assert!(bare.unavailable_cause().is_some());
+        assert!(bare.conn().is_none());
+    }
+
+    #[test]
+    fn not_opened_is_unavailable() {
+        let runs_db = RunsDb::not_opened();
+        assert!(runs_db.unavailable_cause().is_some());
+        assert!(runs_db.conn().is_none());
+    }
 }
