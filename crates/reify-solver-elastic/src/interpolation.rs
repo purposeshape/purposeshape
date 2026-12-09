@@ -68,7 +68,7 @@ pub fn barycentric_p1(phys_nodes: &[[f64; 3]; 4], p: [f64; 3]) -> [f64; 4] {
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in barycentric_p1: |det J| = {} (must be > {} \
-         and finite; the mesh-level check is find_degenerate_tet)",
+         and finite)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );

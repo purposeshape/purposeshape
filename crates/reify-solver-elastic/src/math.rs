@@ -32,10 +32,10 @@
 ///
 /// A deliberate floor, not a mesh-quality check: `|det J|` scales with
 /// element size cubed, so no absolute floor can tell a degenerate element
-/// from a small one. The scale-independent check is
-/// [`crate::diagnostics::find_degenerate_tet`], run on the mesh before
-/// assembly; this floor only stops a debug build from dividing by a
-/// near-zero determinant.
+/// from a small one. The scale-independent check for P1 tet meshes is
+/// [`crate::diagnostics::find_degenerate_tet`], which the elastic-static
+/// solve runs before assembly; this floor only stops a debug build from
+/// dividing by a near-zero determinant.
 pub(crate) const MIN_JACOBIAN_DET: f64 = 1.0e-30;
 
 /// Return `(M⁻¹)ᵀ = M⁻ᵀ` for a 3×3 matrix via the standard cofactor /
@@ -56,9 +56,7 @@ pub(crate) const MIN_JACOBIAN_DET: f64 = 1.0e-30;
 /// # Preconditions
 ///
 /// `det != 0`: with `det == 0` the result is non-finite (division by
-/// zero). Callers guard the call with [`MIN_JACOBIAN_DET`]; rejecting a
-/// degenerate mesh up front is [`crate::diagnostics::find_degenerate_tet`]'s
-/// job.
+/// zero). Callers guard the call with [`MIN_JACOBIAN_DET`].
 #[allow(clippy::needless_range_loop)]
 pub(crate) fn inverse_transpose_3x3(m: &[[f64; 3]; 3], det: f64) -> [[f64; 3]; 3] {
     let mut inv_t = [[0.0_f64; 3]; 3];
