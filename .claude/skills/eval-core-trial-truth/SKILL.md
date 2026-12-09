@@ -235,7 +235,7 @@ No scratch variant below is caught by K4 or by K8 alone, so the wrong kinds are 
 
 **Not caught**, four:
 
-- **`Executor::step_check` does not check a record member's flag.** Applied at main `b2720bda85` with the test code of task 11592, every walk passed, the two of an opener inside an instance included. The store-validity check has the family (`an_opaque_view_opener_telling_whether_its_read_depended`) and the row.
+- **`Executor::step_check` does not check a record member's flag.** Applied at main `b2720bda85` with the test code of task 11592, every walk passed, the two of an opener inside an instance included. To catch it, a walk needs the opener found in the store across two snapshots that differ only in whether a read reaches the place on trial, with the same content. No template has such a pair. The store-validity check has the family (`an_opaque_view_opener_telling_whether_its_read_depended`) and the row.
 - **Three that need a view inside a view**: `Indexes::open_view` letting the outer outcome win at a place both views name; `Answers::depended` taking the flag from the deepest level read; `serve::view_read::opens` deferring always. See "Not covered".
 
 What the 24 caught do not show: the wider walks were not run against the variants, and a variant that changes only how often a body runs or the store is probed, with every answer and flag as before, passes this check.
