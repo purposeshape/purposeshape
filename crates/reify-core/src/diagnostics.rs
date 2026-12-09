@@ -527,7 +527,11 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_param_default_type`.
     ///
     /// Canonical message form:
-    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree"`.
+    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree<hint>"`,
+    /// where `<declared>` and `<init>` are `Type::diagnostic_label` renderings
+    /// (`Scalar[Torque]`, not the raw exponent vector) and `<hint>` is empty unless
+    /// the pair is Torque vs Energy, when it is the teaching suffix chosen by
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`.
     ///
     /// Emitted when a structure `param` has an explicit type annotation whose
     /// dimension is incompatible with the compiled initializer's `result_type`.

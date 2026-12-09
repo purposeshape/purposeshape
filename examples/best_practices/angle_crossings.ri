@@ -52,7 +52,7 @@ import std.si_units
 //            initializer evaluates to `Real`; declared type and initializer
 //            type must agree
 //     param theta : Angle = s / r
-//         -> error: parameter 'theta' declared `Scalar[rad]` but its
+//         -> error: parameter 'theta' declared `Scalar[Angle]` but its
 //            initializer evaluates to `Real`; declared type and initializer
 //            dimension must agree
 //     let   arc   : Length = r * theta
