@@ -158,7 +158,7 @@ mod tests {
             assert!(found, "no finding with EvidenceRef::File for {path}");
         }
 
-        // Structural pin: every path must produce a finding whose summary uses
+        // Structural pin: every path must produce a finding whose detail uses
         // the "line N [<non-empty label>]: snippet" format.  This guards the
         // rendering contract without hardcoding all eleven label strings.
         for path in &paths {
@@ -171,13 +171,13 @@ mod tests {
                     return false;
                 }
                 // Verify "[label]:" appears with a non-empty label between the brackets.
-                f.summary().find('[').and_then(|open| {
-                    f.summary()[open + 1..].find("]:").map(|close| close > 0)
+                f.detail().find('[').and_then(|open| {
+                    f.detail()[open + 1..].find("]:").map(|close| close > 0)
                 }).unwrap_or(false)
             });
             assert!(
                 has_structural_label,
-                "no finding for {path} with '[<label>]:' rendering in summary; findings: {:?}",
+                "no finding for {path} with '[<label>]:' rendering in detail; findings: {:?}",
                 findings
             );
         }
@@ -191,7 +191,7 @@ mod tests {
             f.evidence().iter().any(|e| match e {
                 EvidenceRef::File { path: p } => p == "crates/x/a.rs",
                 _ => false,
-            }) && f.summary().contains(family1_bracketed)
+            }) && f.detail().contains(family1_bracketed)
         });
         assert!(
             family1_ok,
@@ -204,7 +204,7 @@ mod tests {
             f.evidence().iter().any(|e| match e {
                 EvidenceRef::File { path: p } => p == "crates/x/i.rs",
                 _ => false,
-            }) && f.summary().contains(family6_bracketed)
+            }) && f.detail().contains(family6_bracketed)
         });
         assert!(
             family6_ok,
