@@ -833,6 +833,9 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `run-all-spawn-weights.manifest` | Expected durations of the heavy pool members, read by `run-all-spawn-order-lib.sh` |
 | `test_run_all_spawn_order.sh` | Tests the pool's spawn order: the lib, `run_all.sh` starting its pool heaviest-first, and the tracked weights file |
 | `test_run_all_spawn_order.py` | Its stdlib-unittest body |
+| `run-all-ledger-paths-lib.sh` | Shared library: where the flaky ledger (`run_all_flaky_ledger_path`) and the content-skip state (`run_all_skip_state_path`) live; with `REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1`, in the verify host's own main checkout, and `run_all_ledgers_main_checkout_unresolved` reports a knob that resolved none |
+| `test_run_all_ledger_paths.sh` | Tests the ledger-path lib against a main checkout and a linked worktree of it |
+| `test_run_all_ledger_paths.py` | Its stdlib-unittest body |
 | `adoption_ratchet.py` | Adoption-ratchet engine and report CLI |
 | `adoption-ratchet.manifest` | Adoption-ratchet rows (grammar in its header) |
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
