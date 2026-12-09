@@ -12,7 +12,8 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Val
 use crate::call_sites::{Chain, iteration_order};
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
-    OpenRequest, PendingReader, UncalledFunction, eval_expr, eval_expr_or_pending,
+    OpenRequest, PendingReader, UncalledFunction, call_site_number, eval_expr,
+    eval_expr_or_pending,
 };
 
 /// Every structure and function the cases below read; each case is one
@@ -21,6 +22,7 @@ use crate::{
 const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
+structure def Wrap { param p : Plate }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
 structure def Probe {
@@ -49,6 +51,7 @@ structure def Probe {
     let mapped_err = map_err(Err { error: 2mm }, |e : Length| Plate(t: e))
     let sampled = sample(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm), 2.0)
     let sampled_gradient = sample(gradient(fn_field(|p : Real| Plate(t: p * 1mm).t / 1mm)), 2.0)
+    let numbered = mk(x).t + Wrap(p: Plate(t: 1mm)).p.t + generate(2, |k| Plate(t: k * 1mm))[0].t
 }
 "#;
 
@@ -552,4 +555,70 @@ fn under_the_old_reader_a_constructor_builds_its_value_as_today() {
             assert_eq!(instance.type_name, "Plate", "{member}");
         }
     }
+}
+
+// ── (10) a call's site number, seen from outside the walk ───────────────────
+
+/// Each constructor node of `tree` by its place, the child indices from the
+/// root in `for_each_child` order, and whether it is inside a lambda body.
+fn constructors_by_place(tree: &CompiledExpr) -> Vec<(Vec<usize>, &CompiledExpr, bool)> {
+    fn visit<'t>(
+        node: &'t CompiledExpr,
+        place: &mut Vec<usize>,
+        in_lambda: bool,
+        found: &mut Vec<(Vec<usize>, &'t CompiledExpr, bool)>,
+    ) {
+        if matches!(node.kind, CompiledExprKind::StructureInstanceCtor { .. }) {
+            found.push((place.clone(), node, in_lambda));
+        }
+        let in_lambda = in_lambda || matches!(node.kind, CompiledExprKind::Lambda { .. });
+        let mut index = 0;
+        node.for_each_child(&mut |child| {
+            place.push(index);
+            visit(child, place, in_lambda, found);
+            place.pop();
+            index += 1;
+        });
+    }
+    let mut found = Vec::new();
+    visit(tree, &mut Vec::new(), false, &mut found);
+    found
+}
+
+#[test]
+fn a_calls_site_number_is_the_last_number_of_the_chain_the_walk_makes_it_at() {
+    let compiled = compiled();
+    let tree = compiled.cell("numbered");
+    let constructors = constructors_by_place(tree);
+    let mut numbered = Vec::new();
+    for (place, node, in_lambda) in &constructors {
+        let number = call_site_number(tree, place);
+        let chain = Chain::new();
+        chain.enter_tree(tree);
+        let walked = chain.of_call(node);
+        if *in_lambda {
+            assert_eq!(number, None, "the constructor at {place:?} is in a lambda body");
+            assert_eq!(walked, MadeAt::Unnumbered, "{place:?}");
+            continue;
+        }
+        let MadeAt::Chain(walked) = walked else {
+            panic!("the constructor at {place:?} is made at {walked:?}");
+        };
+        assert_eq!(number, walked.last().copied(), "{place:?}");
+        numbered.extend(number);
+    }
+    assert_eq!(
+        constructors.iter().filter(|(_, _, in_lambda)| *in_lambda).count(),
+        1,
+        "one constructor is in `generate`'s lambda"
+    );
+    assert_eq!(numbered, vec![1, 2], "`mk` is site 0, `Wrap` 1, its `Plate` 2");
+}
+
+#[test]
+fn a_place_holding_no_site_has_no_site_number() {
+    let compiled = compiled();
+    let tree = compiled.cell("numbered");
+    assert_eq!(call_site_number(tree, &[]), None, "the root is a sum");
+    assert_eq!(call_site_number(tree, &[9, 9, 9]), None, "no node stands there");
 }
