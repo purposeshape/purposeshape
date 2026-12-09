@@ -31,6 +31,7 @@ use std::collections::{HashMap, HashSet};
 
 use reify_core::{DefinitionName, PathElement, PathKey, PathName, PathStep};
 
+use crate::auto_anchors::Anchored;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::member_kind::MemberKind;
@@ -820,9 +821,12 @@ impl<'d> Pass<'d> {
                     let (constraints, inside) = self.table_read(braces, table);
                     reads.constraints = constraints;
                     reads.inside = inside;
-                    reads
-                        .unlisted
-                        .extend(unlisted_in_units(braces, table, false));
+                    reads.unlisted.extend(unlisted_in_units(
+                        braces,
+                        table,
+                        &Anchored::none(),
+                        false,
+                    ));
                 }
                 reads
             })
@@ -836,16 +840,19 @@ impl<'d> Pass<'d> {
 /// units and arguments write.
 fn unlisted(frame: Frame<'_>, table: &MemberTable) -> Vec<UnlistedUnknown> {
     let mut found = table.unlisted_in_syntax().to_vec();
-    found.extend(unlisted_in_units(frame, table, true));
+    let anchored = Anchored::in_own_table(table);
+    found.extend(unlisted_in_units(frame, table, &anchored, true));
     found
 }
 
-/// The unknowns written as a constructor's or an applied constraint
-/// definition's `auto` argument in the units of `table`'s members, in
-/// `frame`, and with `arguments` those its subs' arguments write.
+/// The unknowns written as an applied constraint definition's `auto`
+/// argument, or as a constructor's that has no anchor in `anchored`, in the
+/// units of `table`'s members, in `frame`, and with `arguments` those its
+/// subs' arguments write.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
+    anchored: &Anchored,
     arguments: bool,
 ) -> Vec<UnlistedUnknown> {
     let mut found = Vec::new();
@@ -867,13 +874,12 @@ fn unlisted_in_units(
             }
         }
         for unit in units {
-            for reference in &frame.units.get(unit).references {
-                if let ReferenceRead::ArgumentUnknown { parameter } = &reference.read {
-                    found.push(UnlistedUnknown::ConstructorArgument {
-                        parameter: parameter.clone(),
-                    });
-                }
-            }
+            let unlisted = anchored.unlisted(unit, frame.units.get(unit));
+            found.extend(
+                unlisted
+                    .into_iter()
+                    .map(|parameter| UnlistedUnknown::ConstructorArgument { parameter }),
+            );
         }
     });
     found

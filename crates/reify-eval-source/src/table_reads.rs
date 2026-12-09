@@ -164,14 +164,16 @@ impl<'n> IntoIterator for &'n Names {
 }
 
 /// An unknown written where the instance's `problem` cannot list it yet,
-/// named by its form; each names the leaf that lists it.
+/// named by its form; each names the leaf that lists it, or says why none
+/// will.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UnlistedUnknown {
     /// An `auto` written as a constructor call's argument for `parameter`
-    /// (#10656).
+    /// that rule F gives no anchor (`crate::auto_anchors`): one in a guard's
+    /// condition, a constraint, an objective, braces, or a lambda body.
     ConstructorArgument { parameter: PathName },
     /// An `auto` written as an applied constraint definition's argument for
-    /// `parameter` (#10656).
+    /// `parameter`, which is not evaluated.
     AppliedConstraintArgument { parameter: PathName },
     /// An `auto` written as a connector's parameter `parameter` (#10659).
     ConnectorParameter { parameter: PathName },
