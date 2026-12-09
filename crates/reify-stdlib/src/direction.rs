@@ -56,8 +56,13 @@ fn unit(x: f64, y: f64, z: f64) -> Result<UnitVec3, DirFault> {
     UnitVec3::from_vector([x, y, z]).map_err(DirFault::Unnormalisable)
 }
 
+/// The exact set of names `eval_direction` evaluates: the dispatcher declines
+/// any name not listed here. reify-eval's `registry_drift_tests` pins this list
+/// against the compiler's datum-constructor family.
+pub const DIRECTION_DISPATCH_NAMES: &[&str] = &["dir"];
+
 pub(crate) fn eval_direction(name: &str, args: &[Value]) -> Option<Value> {
-    if name != "dir" {
+    if !DIRECTION_DISPATCH_NAMES.contains(&name) {
         return None;
     }
     Some(classify_dir_args(args).map_or(Value::Undef, Value::Direction))

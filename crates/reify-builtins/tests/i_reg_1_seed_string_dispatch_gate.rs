@@ -313,7 +313,7 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     ledgered(COMPILER_UNITS, "offset", 2, WHY_DATUM_OFFSET),
     ledgered(COMPILER_UNITS, "angle", 2, WHY_GEOMETRY_QUERY_DERIVE),
     ledgered(COMPILER_UNITS, "distance", 2, WHY_GEOMETRY_QUERY_DERIVE),
-    ledgered(STDLIB_GEOMETRY, "offset", 2, WHY_DATUM_OFFSET),
+    ledgered(STDLIB_GEOMETRY, "offset", 3, WHY_DATUM_OFFSET),
     ledgered(COMPILER_BUILTIN_SIGNATURES, "angle", 1, WHY_ARG_SLOT_TABLE),
     //
     // The topology-selector helper string map, which #6944 replaces with one

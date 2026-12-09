@@ -378,7 +378,66 @@ fn affine_mat3_inv(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     ])
 }
 
+/// The exact set of names `eval_geometry` evaluates: the dispatcher declines any
+/// name not listed here, so an arm without an entry is dead. reify-eval's
+/// `registry_drift_tests` pins this list against the compiler's builtin
+/// families.
+pub const GEOMETRY_DISPATCH_NAMES: &[&str] = &[
+    "determined",
+    "undetermined",
+    "constrained",
+    "partially_determined",
+    "frame3_identity",
+    "frame3",
+    "transform3",
+    "transform3_identity",
+    "affine_identity",
+    "affine_scale",
+    "affine_shear_xy",
+    "affine_shear_xz",
+    "affine_shear_yx",
+    "affine_shear_yz",
+    "affine_shear_zx",
+    "affine_shear_zy",
+    "affine_translate",
+    "affine_map",
+    "affine_from_transform",
+    "frame_to_frame",
+    "transform_exp",
+    "transform_log",
+    "transform_inverse",
+    "transform_compose",
+    "plane_xy",
+    "plane_xz",
+    "plane_yz",
+    "axis_x",
+    "axis_y",
+    "axis_z",
+    "midplane",
+    "axis_through",
+    "plane_through",
+    "offset",
+    "frame_at",
+    "bbox",
+    "bbox_size",
+    "bbox_center",
+    "point2",
+    "point3",
+    "vec2",
+    "vec3",
+    "sample",
+    "gradient",
+    "divergence",
+    "curl",
+    "project",
+    "affine_compose",
+    "affine_inverse",
+];
+
 pub(crate) fn eval_geometry(name: &str, args: &[Value]) -> Option<Value> {
+    if !GEOMETRY_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match name {
         // --- Determinacy predicates (stubs) ---
         "determined" => Value::Undef,
