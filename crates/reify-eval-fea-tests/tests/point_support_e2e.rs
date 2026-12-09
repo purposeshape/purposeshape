@@ -241,3 +241,55 @@ fn static_face_and_point_supports_add_into_a_propped_cantilever() {
         "propped cantilever span must sag, uz(L/2) = {mid:e}"
     );
 }
+
+// ── static: failure modes are coded Errors, never silent snaps or panics ────
+
+/// `eval` holds an Error carrying `code` whose message names every one of
+/// `needles`, and `structure`'s `result` cell carries no displacement Field.
+fn assert_failed_with(eval: &EvalResult, structure: &str, code: DiagnosticCode, needles: &[&str]) {
+    let coded: Vec<_> = errors(eval)
+        .into_iter()
+        .filter(|d| d.code == Some(code))
+        .collect();
+    assert!(
+        !coded.is_empty(),
+        "{structure}: expected an Error with code {code:?}, got {:#?}",
+        eval.diagnostics
+    );
+    for needle in needles {
+        assert!(
+            coded.iter().any(|d| d.message.contains(needle)),
+            "{structure}: the {code:?} Error must name {needle:?}: {coded:#?}"
+        );
+    }
+    let result = eval.values.get(&ValueCellId::new(structure, "result"));
+    assert!(
+        !matches!(
+            result.and_then(|r| result_field(r, "displacement")),
+            Some(Value::Field { .. })
+        ),
+        "{structure}: a failed solve must not yield a displacement Field"
+    );
+}
+
+#[test]
+fn static_off_body_point_support_is_an_error() {
+    let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
+    assert_failed_with(
+        &eval,
+        "PointSupportOffBody",
+        DiagnosticCode::FeaPointOffBody,
+        &["PointSupport", "[0.1, 0.01, 0.5]", "0.490102"],
+    );
+}
+
+#[test]
+fn static_collinear_point_supports_are_an_error() {
+    let eval = eval_source(include_str!("fixtures/point_support_collinear.ri"));
+    assert_failed_with(
+        &eval,
+        "PointSupportCollinear",
+        DiagnosticCode::FeaPointSupportsUnderRestrained,
+        &["1 rigid-body"],
+    );
+}
