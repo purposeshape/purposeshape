@@ -6,10 +6,12 @@
 
 use std::cell::Cell as Counted;
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
+use std::thread::LocalKey;
 
 use reify_eval_core::{
-    Answer, Binding, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, Path, Produced, Ref,
+    Answer, Binding, Builder, ClaimFailure, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
+    Input, InputKey, Kind, KindId, Outcome, Path, Produced, Ref,
 };
 
 use crate::probe::{self, Log, Probe, Saw};
@@ -232,44 +234,58 @@ fn a_store_shows_keep_whether_each_result_was_claimed_deterministic() {
 }
 
 thread_local! {
-    /// How many runs of `NumberedSolve` have ended on this test's thread.
+    /// How many runs of a numbered solve have ended on this test's thread.
     static NUMBERED: Counted<i64> = const { Counted::new(0) };
 }
 
 /// A toy solve that first reads the i64 at "given", and is blocked by it
 /// where that read fails; then solves as the toy solve does, and answers
 /// the first candidate that holds with one more part, the number of its
-/// run on this thread. It says its result is not deterministic.
-struct NumberedSolve;
+/// run on this thread, with the claim `DETERMINISTIC`. `NumberedSolve`
+/// says its result is not deterministic; `FalselyDeterministicSolve`
+/// claims it is, breaking O8 on purpose.
+struct NumberedSolveIn<const DETERMINISTIC: bool>;
 
-impl Kind for NumberedSolve {
+type NumberedSolve = NumberedSolveIn<false>;
+type FalselyDeterministicSolve = NumberedSolveIn<true>;
+
+impl<const DETERMINISTIC: bool> NumberedSolveIn<DETERMINISTIC> {
+    fn claimed(outcome: Outcome<Solution>) -> Produced<Solution> {
+        if DETERMINISTIC {
+            Produced::Deterministic(outcome)
+        } else {
+            Produced::NotDeterministic(outcome)
+        }
+    }
+}
+
+impl<const DETERMINISTIC: bool> Kind for NumberedSolveIn<DETERMINISTIC> {
     type Out = Solution;
-    const ID: KindId = KindId("test.numbered_solve");
+    const ID: KindId = if DETERMINISTIC {
+        KindId("test.numbered_solve.claimed_deterministic")
+    } else {
+        KindId("test.numbered_solve")
+    };
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<Solution> {
         let given = Ref::binding("given");
         if let Outcome::Failure(_) = cx.read::<i64>(&given).await {
-            return Produced::NotDeterministic(Outcome::Failure(Failure::BlockedBy { at: given }));
+            return Self::claimed(Outcome::Failure(Failure::BlockedBy { at: given }));
         }
         let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => problem,
-            Outcome::Absent => return Produced::NotDeterministic(Outcome::Absent),
-            Outcome::Failure(failure) => {
-                return Produced::NotDeterministic(Outcome::Failure(failure));
-            }
+            Outcome::Absent => return Self::claimed(Outcome::Absent),
+            Outcome::Failure(failure) => return Self::claimed(Outcome::Failure(failure)),
         };
         for candidate in &problem.candidates {
             if toy::holds(cx, candidate, problem.constraints).await {
-                let run = NUMBERED.with(|runs| {
-                    runs.set(runs.get() + 1);
-                    runs.get()
-                });
+                let run = next_run(&NUMBERED);
                 let numbered = candidate.iter().cloned().chain([Part::Int(run)]);
-                return Produced::NotDeterministic(Outcome::of(Solution(numbered.collect())));
+                return Self::claimed(Outcome::of(Solution(numbered.collect())));
             }
         }
-        Produced::NotDeterministic(Outcome::Failure(Failure::OfKind {
+        Self::claimed(Outcome::Failure(Failure::OfKind {
             kind: Self::ID,
             code: toy::NO_CANDIDATE_HOLDS,
         }))
@@ -283,6 +299,7 @@ impl Kind for NumberedSolve {
 fn numbered_builder() -> Builder {
     toy::with_solve()
         .kind::<NumberedSolve>()
+        .and_then(|builder| builder.kind::<FalselyDeterministicSolve>())
         .and_then(|builder| builder.kind::<Probe>())
         .expect("distinct kinds")
 }
@@ -295,7 +312,7 @@ fn numbered_builder() -> Builder {
 /// lookup reaches the record filed under the first, at the same key, and
 /// misses, since what it took in depended on the probe's view: its body
 /// runs again and finishes where a result is filed.
-fn tried_twice() -> Vec<(InputKey, Input)> {
+fn tried_twice(numbered: KindId) -> Vec<(InputKey, Input)> {
     let sib = toy::sibling;
     let slot = toy::members([
         ("depth", toy::solved_int(sib(&["s"]), 0)),
@@ -303,7 +320,7 @@ fn tried_twice() -> Vec<(InputKey, Input)> {
         (
             "s",
             toy::solve_shaped(
-                NumberedSolve::ID,
+                numbered,
                 toy::input("depth.problem"),
                 [sib(&["depth"])],
                 [sib(&["c"])],
@@ -339,9 +356,10 @@ fn tried_twice() -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// The probe's log on `core`, with the events its request was told.
-fn logged(core: &mut Core) -> (Log, Vec<Event>) {
-    let snapshot = core.snapshot(tried_twice());
+/// The probe's log on `core`, over the numbered solve `numbered`, with the
+/// events its request was told.
+fn logged(core: &mut Core, numbered: KindId) -> (Log, Vec<Event>) {
+    let snapshot = core.snapshot(tried_twice(numbered));
     let log = toy::member("log");
     let (request, events) = toy::evaluate_to_idle(core, &snapshot, &[&log]);
     let told = toy::the_value::<Log>(&events, &request, &log);
@@ -352,7 +370,7 @@ fn logged(core: &mut Core) -> (Log, Vec<Event>) {
 fn a_second_run_at_a_filled_key_answers_the_result_already_held() {
     NUMBERED.with(|runs| runs.set(0));
     let mut session = numbered_builder().debug_mode().build();
-    let (log, events) = logged(&mut session);
+    let (log, events) = logged(&mut session, NumberedSolve::ID);
     assert_eq!(
         session.counters().body_runs(NumberedSolve::ID),
         2,
@@ -370,5 +388,328 @@ fn a_second_run_at_a_filled_key_answers_the_result_already_held() {
     let mut fresh = numbered_builder()
         .on_store(session.selected_store(|_| true))
         .build();
-    assert_eq!(logged(&mut fresh).0, log, "a core on the session's store");
+    assert_eq!(
+        logged(&mut fresh, NumberedSolve::ID).0,
+        log,
+        "a core on the session's store"
+    );
+}
+
+/// The next number of `runs`, counted from 1.
+fn next_run(runs: &'static LocalKey<Counted<i64>>) -> i64 {
+    runs.with(|runs| {
+        runs.set(runs.get() + 1);
+        runs.get()
+    })
+}
+
+/// The failures of determinism claims of kind `kind` among `events`.
+fn claims_of_kind_failed(events: &[Event], kind: KindId) -> Vec<ClaimFailure> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ClaimFailed {
+                kind: of, failure, ..
+            } if *of == kind => Some(failure.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Q-C2, what is left of it (catalogue section 6; task 10571's note of
+/// 2026-12-01). Step-5's model, with the numbered solve claiming its result
+/// deterministic, falsely: under the second trial it runs again at the key
+/// the run under the first filed, and returns a result other than the one
+/// held there. Contract 5.6 settles the answer: at most one result per key
+/// is live, so the second run answers the held result. It does not say what
+/// else the core does then; that is the open half, put to Leo. Today, with
+/// claims not re-run, the core accepts the run without notice: no event
+/// names it. With every claim re-run, the re-run of a run, numbered on,
+/// reports another content.
+#[test]
+fn a_false_determinism_claim_at_a_filled_key_answers_the_result_already_held() {
+    let held = vec![Saw::int(1, true)];
+
+    NUMBERED.with(|runs| runs.set(0));
+    let mut session = numbered_builder().debug_mode().build();
+    let (log, events) = logged(&mut session, FalselyDeterministicSolve::ID);
+    assert_eq!(
+        session.counters().body_runs(FalselyDeterministicSolve::ID),
+        2,
+        "the solve runs under each trial, the second time at a key where a result is filed"
+    );
+    assert_eq!(
+        log,
+        Log(vec![held.clone(), held.clone()]),
+        "the second run, numbered 2, answers with the result held at its key, numbered 1"
+    );
+    let disagreed = toy::disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+
+    NUMBERED.with(|runs| runs.set(0));
+    let mut rerunning = numbered_builder().rerun_claims(NonZeroU64::MIN).build();
+    let (log, events) = logged(&mut rerunning, FalselyDeterministicSolve::ID);
+    assert_eq!(log, Log(vec![held.clone(), held]));
+    let failed = claims_of_kind_failed(&events, FalselyDeterministicSolve::ID);
+    assert!(
+        failed.contains(&ClaimFailure::OtherContent),
+        "a re-run is numbered on, so its content differs: {failed:?}"
+    );
+}
+
+thread_local! {
+    /// How many runs of `Jitter` have ended on this test's thread.
+    static JITTERS: Counted<i64> = const { Counted::new(0) };
+    /// How many runs of `Ticket` have ended on this test's thread.
+    static TICKETS: Counted<i64> = const { Counted::new(0) };
+    /// How many runs of `OpaqueTicket` have ended on this test's thread.
+    static OPAQUE_TICKETS: Counted<i64> = const { Counted::new(0) };
+}
+
+/// Reads the i64 at "u" and answers it less the number of its run on this
+/// thread: a result that differs from run to run and, under a trial,
+/// depends on what the trial supposes. It says its result is not
+/// deterministic, and hashes it by value.
+struct Jitter;
+
+impl Kind for Jitter {
+    type Out = i64;
+    const ID: KindId = KindId("test.jitter");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        Produced::NotDeterministic(match toy::read_int(cx, "u").await {
+            Ok(Some(u)) => Outcome::of(u - next_run(&JITTERS)),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// Reads the i64 at "x" and answers the number of its run on this thread,
+/// negated. It says its result is not deterministic, and hashes it by
+/// value.
+struct Ticket;
+
+impl Kind for Ticket {
+    type Out = i64;
+    const ID: KindId = KindId("test.ticket");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        Produced::NotDeterministic(match toy::read_int(cx, "x").await {
+            Ok(Some(_)) => Outcome::of(-next_run(&TICKETS)),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+fn opener_builder() -> Builder {
+    toy::with_solve()
+        .kind::<Jitter>()
+        .and_then(|builder| builder.kind::<Ticket>())
+        .expect("distinct kinds")
+}
+
+/// Root scope "root": the toy solve "solve" over u, tried at 1, 2 and 3,
+/// whose one constraint is "c", declared `constraint`, and the members of
+/// `others`. The toy solve claims its result deterministic.
+fn opener_over(
+    constraint: Declaration,
+    others: Vec<(&'static str, Declaration)>,
+) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("x", 0_i64),
+        toy::named(
+            "problem",
+            toy::problem([1, 2, 3].map(|u| vec![Part::Int(u)]), 1),
+        ),
+    ];
+    let mut members = vec![
+        (
+            "solve",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["solve"]), 0)),
+        ("c", constraint),
+    ];
+    members.extend(others);
+    inputs.extend(toy::root_scope("root", toy::members(members)));
+    inputs
+}
+
+/// Each answer at `asked` a session told, asked for in one request on a
+/// snapshot of `inputs`, then each of them as a fresh core seeded with the
+/// session's results not claimed deterministic tells it, asked one at a
+/// time in the same order (PRD 5.5 check 2).
+fn told_by_session_and_fresh(
+    inputs: &dyn Fn() -> Vec<(InputKey, Input)>,
+    asked: &[Path],
+) -> (Vec<Answer<Erased>>, Vec<Answer<Erased>>) {
+    JITTERS.with(|runs| runs.set(0));
+    TICKETS.with(|runs| runs.set(0));
+    let mut session = opener_builder().debug_mode().build();
+    let snapshot = session.snapshot(inputs());
+    let paths: Vec<&Path> = asked.iter().collect();
+    let told = toy::answers_to(&mut session, &snapshot, &paths);
+    let seeded = session.selected_store(|result| !result.deterministic());
+    let mut fresh = opener_builder().on_store(seeded).build();
+    let snapshot = fresh.snapshot(inputs());
+    let fresh_told = asked
+        .iter()
+        .map(|path| toy::answer_alone_and_end(&mut fresh, &snapshot, path))
+        .collect();
+    (told, fresh_told)
+}
+
+/// Q-C24 (catalogue section 6, property C22; task 10571's note of
+/// 2026-12-01): is a view-opener's result deterministic when a result
+/// computed under one of its trials is not? The body sees outcomes only.
+/// Here the toy solve, which claims its result deterministic, tries u at
+/// 1, 2 and 3 under a constraint c that answers u less the number of its
+/// run, so which candidate holds depends on which result each trial's c
+/// gave: run 1 under u = 1 gives 0, which holds. A fresh core handed the
+/// session's results not claimed deterministic answers as the session did,
+/// before any trim: it runs the solve again, being handed no result for
+/// it, and each of its trials finds the c the session's trial filed. Run
+/// again instead, c would give -1, -1 and -1, and no candidate would hold.
+/// What holds after a trim (leaf ρ, #10573) is the open question.
+#[test]
+fn a_view_opener_over_a_nondeterministic_trial_result_answers_as_the_session_did_before_any_trim() {
+    let jitter = Declaration::new(Jitter::ID).bind("u", toy::sibling(&["u"]));
+    let inputs = || opener_over(jitter.clone(), Vec::new());
+    let solve = toy::member("solve");
+    let (told, fresh) = told_by_session_and_fresh(&inputs, std::slice::from_ref(&solve));
+    let solution = |answer: &Answer<Erased>| toy::value_of::<Solution>(answer.clone());
+    assert_eq!(solution(&told[0]), Solution(vec![Part::Int(1)]));
+    assert_eq!(solution(&fresh[0]), solution(&told[0]));
+    assert_eq!(
+        JITTERS.with(Counted::get),
+        1,
+        "c ran once, under the session's trial at u = 1; the fresh core's trial found it"
+    );
+}
+
+/// Q-C24, the variant of task 10571's note of 2026-11-30, item 3: a trial
+/// reads a node that does not depend on its substitution, which the
+/// session's snapshot answers too. A view's index starts empty, so the
+/// trial works that node out again through the store. Here n answers the
+/// number of its run, negated, and the toy solve's constraint is the cell
+/// c = u + n, so a trial that read another n than the snapshot shows would
+/// make another candidate hold: n = -1 makes u = 1 hold, n = -2 makes
+/// u = 2. Before any trim, in either order of the request's demand, the
+/// trial reads the n the snapshot shows, the only one filed at its key,
+/// and a fresh core handed the session's results not claimed deterministic
+/// answers as the session did.
+#[test]
+fn a_trial_reads_the_nondeterministic_result_its_snapshot_shows_before_any_trim() {
+    let over_n = toy::cell_over([toy::sibling(&["u"]), toy::sibling(&["n"])]);
+    let ticket = Declaration::new(Ticket::ID).bind("x", toy::input("x"));
+    let inputs = || opener_over(over_n.clone(), vec![("n", ticket.clone())]);
+    let (solve, n) = (toy::member("solve"), toy::member("n"));
+    for asked in [[n.clone(), solve.clone()], [solve.clone(), n.clone()]] {
+        let (told, fresh) = told_by_session_and_fresh(&inputs, &asked);
+        let at = |answers: &[Answer<Erased>], path: &Path| {
+            let index = asked.iter().position(|of| of == path).expect("asked");
+            answers[index].clone()
+        };
+        assert_eq!(toy::value_of::<i64>(at(&told, &n)), -1, "{asked:?}");
+        assert_eq!(
+            toy::value_of::<Solution>(at(&told, &solve)),
+            Solution(vec![Part::Int(1)]),
+            "the trial at u = 1 read n = -1, as the snapshot shows: {asked:?}"
+        );
+        assert_eq!(
+            toy::value_of::<i64>(at(&fresh, &n)),
+            toy::value_of::<i64>(at(&told, &n)),
+            "{asked:?}"
+        );
+        assert_eq!(
+            toy::value_of::<Solution>(at(&fresh, &solve)),
+            toy::value_of::<Solution>(at(&told, &solve)),
+            "{asked:?}"
+        );
+        assert_eq!(
+            TICKETS.with(Counted::get),
+            1,
+            "n ran once, for the session; the fresh core found it: {asked:?}"
+        );
+    }
+}
+
+/// A ticket opaque to the core: its kind gives it no content.
+#[derive(Debug)]
+struct Stub(#[allow(dead_code)] i64);
+
+/// Reads the i64 at "x" and answers a stub holding the number of its run
+/// on this thread. It claims its result deterministic, falsely, and gives
+/// no content, so its result is not hashed by value.
+struct OpaqueTicket;
+
+impl Kind for OpaqueTicket {
+    type Out = Stub;
+    const ID: KindId = KindId("test.opaque_ticket");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Stub> {
+        Produced::Deterministic(match toy::read_int(cx, "x").await {
+            Ok(Some(_)) => Outcome::of(Stub(next_run(&OPAQUE_TICKETS))),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        })
+    }
+}
+
+/// The reading of "compares the bits" (contract 5.6) this leaf built, put
+/// to Leo: the re-run compares the content the kind gives, and for a
+/// result not hashed by value its requests alone, since the core holds no
+/// bits of it it can see. Here the re-run of a run that claimed its stub
+/// deterministic makes the same request and returns another stub, and
+/// nothing is reported.
+#[test]
+fn a_rerun_of_a_result_not_hashed_by_value_compares_its_requests_alone() {
+    OPAQUE_TICKETS.with(|runs| runs.set(0));
+    let mut core = toy::with_scope()
+        .kind::<OpaqueTicket>()
+        .expect("a kind of the test's own")
+        .rerun_claims(NonZeroU64::MIN)
+        .build();
+    let mut inputs = vec![toy::named("x", 0_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([(
+            "o",
+            Declaration::new(OpaqueTicket::ID).bind("x", toy::input("x")),
+        )]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let o = toy::member("o");
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&o]);
+    let told = toy::the_answer(&events, &request, &o).downcast::<Stub>();
+    core.end(request);
+
+    assert!(
+        matches!(&told, Answer::Final(Outcome::Value(stub)) if stub.0 == 1),
+        "{told:?}"
+    );
+    assert_eq!(
+        OPAQUE_TICKETS.with(Counted::get),
+        2,
+        "the re-run ran and made another stub"
+    );
+    assert!(core.counters().determinism_reruns() >= 1);
+    assert_eq!(claims_of_kind_failed(&events, OpaqueTicket::ID), []);
 }
