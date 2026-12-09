@@ -1412,8 +1412,8 @@ impl GeometryKernel for OcctKernelHandle {
 }
 
 impl reify_ir::TopologyExtraction for OcctKernelHandle {
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_edges` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `extract_edges` (which only
+    /// needs `&self`).
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
@@ -1421,8 +1421,8 @@ impl reify_ir::TopologyExtraction for OcctKernelHandle {
         OcctKernelHandle::extract_edges(self, handle)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_faces` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `extract_faces` (which only
+    /// needs `&self`).
     fn extract_faces(
         &mut self,
         handle: GeometryHandleId,
@@ -1430,8 +1430,8 @@ impl reify_ir::TopologyExtraction for OcctKernelHandle {
         OcctKernelHandle::extract_faces(self, handle)
     }
 
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `extract_vertices` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `extract_vertices` (which
+    /// only needs `&self`).
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
@@ -1441,8 +1441,8 @@ impl reify_ir::TopologyExtraction for OcctKernelHandle {
 }
 
 impl reify_ir::MultiBody for OcctKernelHandle {
-    /// Override the trait default with a real channel-routed implementation.
-    /// Delegates to the inherent `execute_split` (which only needs `&self`).
+    /// Channel-routed; delegates to the inherent `execute_split` (which only
+    /// needs `&self`).
     fn execute_split(
         &mut self,
         op: &GeometryOp,
@@ -1450,8 +1450,8 @@ impl reify_ir::MultiBody for OcctKernelHandle {
         OcctKernelHandle::execute_split(self, op)
     }
 
-    /// Override the trait default with a real channel-routed implementation
-    /// (T7 `make_compound`). Delegates to the inherent `make_compound`.
+    /// Channel-routed (T7 `make_compound`); delegates to the inherent
+    /// `make_compound`.
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
@@ -1461,9 +1461,8 @@ impl reify_ir::MultiBody for OcctKernelHandle {
 }
 
 impl reify_ir::OpHistory for OcctKernelHandle {
-    /// Override the trait default with a real channel-routed implementation
-    /// that surfaces kernel-emitted [`AttributeHistory`] from
-    /// `OcctKernel::execute_with_history`. Delegates to the inherent
+    /// Channel-routed; surfaces the kernel-emitted [`AttributeHistory`] from
+    /// `OcctKernel::execute_with_history` by delegating to the inherent
     /// `execute_with_history` (which only needs `&self`).
     fn execute_with_history(
         &mut self,
@@ -1474,20 +1473,20 @@ impl reify_ir::OpHistory for OcctKernelHandle {
 }
 
 impl reify_ir::BRepProbe for OcctKernelHandle {
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed vertex-position read. Delegates to the inherent
-    /// `OcctKernelHandle::vertex_point` (`BRep_Tool::Pnt` direct).
+    /// Task 4744 (mesh-morph β): the channel-routed vertex-position read;
+    /// delegates to the inherent `OcctKernelHandle::vertex_point`
+    /// (`BRep_Tool::Pnt` direct).
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
         OcctKernelHandle::vertex_point(self, handle)
     }
 
-    /// Override the default-absent trait method with a real channel-routed
-    /// implementation. Delegates to the inherent
+    /// Channel-routed; delegates to the inherent
     /// [`measure_mesh_deviation`](OcctKernelHandle::measure_mesh_deviation)
     /// (which only needs `&self`).
     ///
     /// Returns `Some(metres)` on success; `None` on channel failure or invalid
-    /// handle (honest absence, B3 — mirrors the default for non-OCCT kernels).
+    /// handle (honest absence, B3 — the same answer a kernel without
+    /// `BRepProbe` gives).
     fn measure_mesh_deviation(
         &self,
         handle: GeometryHandleId,
@@ -1496,8 +1495,8 @@ impl reify_ir::BRepProbe for OcctKernelHandle {
         OcctKernelHandle::measure_mesh_deviation(self, handle, mesh)
     }
 
-    /// Task 4744 (mesh-morph β): override the honest-absence trait default with
-    /// the real channel-routed projection. Forwards `[f64; 3]` to the inherent
+    /// Task 4744 (mesh-morph β): the channel-routed projection. Forwards
+    /// `[f64; 3]` to the inherent
     /// `OcctKernelHandle::closest_point_on_shape(handle, px, py, pz)` (which
     /// routes to OCCT's BRepExtrema). This is the cycle-free projection seam:
     /// `reify-mesh-morph` reaches it through `&dyn GeometryKernel` without
@@ -1512,8 +1511,7 @@ impl reify_ir::BRepProbe for OcctKernelHandle {
 }
 
 impl reify_ir::BatchQuery for OcctKernelHandle {
-    /// Override the trait default with a real channel-routed batched
-    /// implementation. Delegates to the inherent `query_many` (which
+    /// Channel-routed batch; delegates to the inherent `query_many` (which
     /// only needs `&self`).
     fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
         OcctKernelHandle::query_many(self, queries)
@@ -1521,9 +1519,8 @@ impl reify_ir::BatchQuery for OcctKernelHandle {
 }
 
 impl reify_ir::OptionedExport for OcctKernelHandle {
-    /// Override the trait default with a real channel-routed implementation
-    /// so OCCT actually selects the STEP schema. Delegates to the inherent
-    /// `export_with_options` (which only needs `&self`).
+    /// Channel-routed, so OCCT actually selects the STEP schema; delegates to
+    /// the inherent `export_with_options` (which only needs `&self`).
     fn export_with_options(
         &self,
         handle: GeometryHandleId,

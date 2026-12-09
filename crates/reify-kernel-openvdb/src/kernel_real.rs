@@ -944,7 +944,7 @@ impl reify_ir::Voxelization for OpenVdbKernel {
     /// Densify the registered SDF grid into a flat f64 buffer and lower it to
     /// a [`SampledField`] via the shared `lower_to_sampled` pipeline.
     ///
-    /// Moved from `impl OpenVdbKernel` into this trait override so the Engine
+    /// Moved from `impl OpenVdbKernel` into a trait method so the Engine
     /// can dispatch through `Box<dyn GeometryKernel>` (realization-read-api.md
     /// §3.3 δ, D4 reuse — verbatim body, no parallel path).
     ///
@@ -1171,14 +1171,18 @@ mod surface_execute_tests {
             surfaced.indices.len()
         );
     }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::OpenVdbKernel;
+    use reify_ir::KernelCapability;
+    use reify_test_support::kernel_capabilities::{
+        assert_served_capabilities_match_source, served_capabilities,
+    };
 
     #[test]
     fn openvdb_serves_exactly_the_capabilities_it_overrides() {
-        use reify_ir::KernelCapability;
-        use reify_test_support::kernel_capabilities::{
-            assert_served_capabilities_match_source, served_capabilities,
-        };
-
         let mut k = OpenVdbKernel::new();
         assert_served_capabilities_match_source(
             &mut k,

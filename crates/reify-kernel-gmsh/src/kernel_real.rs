@@ -479,9 +479,9 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     ///
     /// Returns the stored clone for a handle previously minted by
     /// [`Self::store_volume_mesh`], or `Err(QueryError::InvalidHandle(handle))`
-    /// for any handle this kernel never stored. Unlike the other trait methods
-    /// (which uniformly error via `TRAIT_DISPATCH_MSG`), this is a real,
-    /// store-backed accessor — the one trait method gmsh genuinely services.
+    /// for any handle this kernel never stored. Unlike gmsh's four core
+    /// `GeometryKernel` methods (which uniformly error via
+    /// `TRAIT_DISPATCH_MSG`), this is a real, store-backed accessor.
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         let store = self
             .volume_mesh_store
@@ -555,8 +555,8 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     }
 
     /// Attributed VolumeMesh-meshing trait method (task 4092 — FEA face-selector
-    /// boundary conditions). The gmsh override of the additive default-Err
-    /// [`GeometryKernel::mesh_surface_to_volume_attributed`].
+    /// boundary conditions): surface→volume meshing that also returns the
+    /// face-entity [`reify_ir::BoundaryAssociation`].
     ///
     /// Builds an [`EntityAttribution`](crate::EntityAttribution) from the raw
     /// `face_anchors` (FACES ONLY — the FEA face-selector use case supplies face
@@ -571,8 +571,8 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     /// Gated additionally on `feature = "mesh-morph"` (the producer it wraps is
     /// `#[cfg(all(has_gmsh, feature = "mesh-morph"))]`; `kernel_real.rs` is
     /// already `#[cfg(has_gmsh)]`). Without the feature the `cfg(not)` arm
-    /// below answers the trait default's
-    /// [`reify_ir::unsupported_attributed_volume_meshing`] error, so the
+    /// below answers [`reify_ir::unsupported_attributed_volume_meshing`], the
+    /// same error a kernel without `VolumeMeshing` gives, so the
     /// realization edge degrades to the plain
     /// [`Self::mesh_surface_to_volume`] path (boundary `None`).
     ///
@@ -609,7 +609,7 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     /// next tick's `MorphSource::source_mesh`, but `decide_morph_or_remesh`
     /// (`reify-eval`'s `morph_producer`) remeshes unless that source carries a
     /// task-4092 `BoundaryAssociation` — which only this branch attaches, so in
-    /// practice this override is the morph arm's sole source supplier.
+    /// practice this method is the morph arm's sole source supplier.
     /// `reify-mesh-morph` judges the MORPHED mesh against ABSOLUTE quality
     /// floors, so a source that varies run-to-run makes the morph-or-remesh
     /// verdict depend on thread scheduling rather than on the geometry. One

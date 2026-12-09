@@ -1050,10 +1050,10 @@ impl reify_ir::MeshIngest for ManifoldKernel {
 }
 
 impl reify_ir::OptionedExport for ManifoldKernel {
-    /// Override [`GeometryKernel::export_with_options`] for the 3MF arm:
-    /// threads `options.color` and `include_*` flags into [`write_3mf`] and
-    /// maps [`ThreeMfWarning::NoMaterials`] → [`ExportWarning::ThreeMfNoMaterials`].
-    /// All other formats delegate to [`export`](Self::export).
+    /// The 3MF arm threads `options.color` and `include_*` flags into
+    /// [`write_3mf`] and maps [`ThreeMfWarning::NoMaterials`] →
+    /// [`ExportWarning::ThreeMfNoMaterials`]. All other formats delegate to
+    /// [`export`](GeometryKernel::export) and report no warnings.
     fn export_with_options(
         &self,
         handle: GeometryHandleId,
