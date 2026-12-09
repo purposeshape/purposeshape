@@ -1360,7 +1360,7 @@ fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
 /// (a repo cannot have zero swept tracked files), so burning the debt down to
 /// zero can never make the floor fire. Rationale:
 /// `docs/prds/reify-audit-ptodo-detector.md` §6.6.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanStats {
     /// Swept, non-allowlisted tracked paths that were read successfully.
     pub files_scanned: usize,

@@ -238,6 +238,15 @@ fn status_lanes_not_run_breadcrumb(token: &str) -> String {
     )
 }
 
+/// The breadcrumb for one status-reading row whose query against an open
+/// census failed. No status lane reports a failed query today.
+fn status_query_failed_breadcrumb(token: &str, cause: &str) -> String {
+    format!(
+        "reify-audit: {token}: a task-status query failed — {cause}; its findings \
+         are NOT a clean bill of health"
+    )
+}
+
 /// Report one row's [`Degradation`]. Only a missing census is refused under
 /// `require_tasks_db`, as the rendered `Err`; every other reason is one
 /// stderr breadcrumb, because the statuses were there to read.
@@ -256,6 +265,10 @@ fn report_status_degradation(
         }
         Some(Degradation::LanesNotRun) => {
             eprintln!("{}", status_lanes_not_run_breadcrumb(token));
+            Ok(())
+        }
+        Some(Degradation::QueryFailed { cause }) => {
+            eprintln!("{}", status_query_failed_breadcrumb(token, cause));
             Ok(())
         }
         None => Ok(()),
@@ -1004,7 +1017,7 @@ fn dispatch<'d>(
         let degradation = tasks_db_degraded(
             detector.reads_tasks_db,
             ctx.status_source(),
-            output.tasks_db,
+            &output.tasks_db,
         );
         report_status_degradation(detector.token, degradation, require_tasks_db)?;
         findings.extend(output.findings);

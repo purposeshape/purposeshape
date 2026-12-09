@@ -9,11 +9,11 @@
 //! [`StatusSource::Unavailable`] with the cause. A lane never opens a status
 //! source of its own. P5 reads task-completion events the same way, through
 //! the run's one [`RunsDb`], opened read-only and schema-probed before any
-//! detector runs. Whether a status-reading detector's run is degraded, and
-//! WHY, is decided by one rule, [`tasks_db_degraded`], from the row's
-//! declaration, the handle and the detector's own [`DbUse`] report. Only its
-//! [`Degradation::SourceUnavailable`] reason means "task statuses
-//! unavailable".
+//! detector runs. Whether a reading detector's run is degraded, and WHY, is
+//! decided by one rule, [`degraded`], from the row's declaration, the handle
+//! and the detector's own [`DbUse`] report; [`tasks_db_degraded`] and
+//! [`runs_db_degraded`] are its two entry points. Only a status source's
+//! [`Degradation::SourceUnavailable`] means "task statuses unavailable".
 //!
 //! The inverse lane and PDCHECK also share everything except the question they
 //! ask of a task's metadata: which tasks to consider, what "this path still
@@ -144,6 +144,7 @@ impl RunsDb {
 
     /// A handle over an already-open connection, probed as [`RunsDb::open`]
     /// probes a file; `path` names it in the cause.
+    // G-allow: test-facing constructor; integration tests hand it a seeded in-memory runs.db, production opens through RunsDb::open
     pub fn from_connection(path: impl Into<PathBuf>, conn: rusqlite::Connection) -> RunsDb {
         RunsDb::with_state(path.into(), probed(conn))
     }
@@ -184,42 +185,74 @@ fn probed(conn: rusqlite::Connection) -> Result<rusqlite::Connection, String> {
     }
 }
 
-/// A detector's own report of whether its run read task statuses.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A detector's own report of how its run used a run-level handle (the
+/// status source or runs.db).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum DbUse {
+    /// The detector's lanes did not run against the open handle.
     #[default]
     NotRead,
+    /// The detector's lanes ran against the open handle.
     Read,
+    /// A query against the open handle failed mid-run; `cause` says why.
+    Failed { cause: String },
 }
 
-/// Why a status-reading detector row is not backed by the run's census.
+/// Why a reading detector row is not backed by the run's handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Degradation<'s> {
-    /// The run had no census; `cause` is the source's own.
+    /// The run had no usable handle; `cause` is the handle's own.
     SourceUnavailable { cause: &'s str },
-    /// The census was open, but the detector reports its status lanes did not
-    /// read it, e.g. the dispatcher could not enumerate the tree and recorded
-    /// the detector unexamined.
+    /// The handle was open, but the detector reports its lanes did not read
+    /// it, e.g. the dispatcher could not enumerate the tree and recorded the
+    /// detector unexamined.
     LanesNotRun,
+    /// The handle was open, but a query against it failed; `cause` is the
+    /// query's.
+    QueryFailed { cause: &'s str },
 }
 
-/// The single degradation rule, naming WHY a row is not status-backed: a row
-/// that declares it reads task statuses is [`Degradation::SourceUnavailable`]
-/// when the run had no census, and otherwise [`Degradation::LanesNotRun`] when
-/// the detector reports it did not read the census. A row that reads no
-/// statuses, or read an open census, is `None`.
-pub fn tasks_db_degraded(
-    reads_tasks_db: bool,
-    source: &StatusSource,
-    used: DbUse,
-) -> Option<Degradation<'_>> {
-    if !reads_tasks_db {
+/// The single degradation rule, naming WHY a row is not backed by a run-level
+/// handle: a row that declares it reads the handle is
+/// [`Degradation::SourceUnavailable`] when the handle is unusable, whatever
+/// the detector reports; otherwise [`Degradation::LanesNotRun`] when the
+/// detector did not read it and [`Degradation::QueryFailed`] when a query
+/// against it failed. A row that reads no handle, or read an open one, is
+/// `None`.
+pub fn degraded<'s>(
+    reads: bool,
+    unavailable_cause: Option<&'s str>,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    if !reads {
         return None;
     }
-    if let Some(cause) = source.unavailable_cause() {
+    if let Some(cause) = unavailable_cause {
         return Some(Degradation::SourceUnavailable { cause });
     }
-    (used != DbUse::Read).then_some(Degradation::LanesNotRun)
+    match used {
+        DbUse::Read => None,
+        DbUse::NotRead => Some(Degradation::LanesNotRun),
+        DbUse::Failed { cause } => Some(Degradation::QueryFailed { cause }),
+    }
+}
+
+/// [`degraded`] for a row reading task statuses.
+pub fn tasks_db_degraded<'s>(
+    reads_tasks_db: bool,
+    source: &'s StatusSource,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    degraded(reads_tasks_db, source.unavailable_cause(), used)
+}
+
+/// [`degraded`] for a row reading runs.db.
+pub fn runs_db_degraded<'s>(
+    reads_runs_db: bool,
+    runs_db: &'s RunsDb,
+    used: &'s DbUse,
+) -> Option<Degradation<'s>> {
+    degraded(reads_runs_db, runs_db.unavailable_cause(), used)
 }
 
 /// Membership test shared by both lanes: `true` when `path` (trailing-slash-

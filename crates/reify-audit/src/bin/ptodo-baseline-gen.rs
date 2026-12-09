@@ -151,7 +151,7 @@ fn main() -> ExitCode {
     let ctx = AuditContext::new(root, &conn, &git, &jc).with_status_source(status_source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
-    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), stats.tasks_db).is_some() {
+    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), &stats.tasks_db).is_some() {
         "absent"
     } else {
         "present"
