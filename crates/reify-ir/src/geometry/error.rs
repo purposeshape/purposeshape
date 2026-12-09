@@ -129,9 +129,8 @@ pub enum KernelFault {
     CorruptHandle(GeometryHandleId),
     /// A geometry-kernel contract was violated, in either direction: the
     /// kernel refused its input, or it returned a value outside its contract
-    /// (e.g. an unrecognised shape kind). `From<FfiFault>` maps an `FfiFault`
-    /// of kind `Contract` to this once #9306 lands. Not to be
-    /// confused with
+    /// (e.g. an unrecognised shape kind). The OCCT kernel's `From<FfiFault>`
+    /// maps a fault of kind `Contract` here. Not to be confused with
     /// [`MeshContractViolation`](GeometryError::MeshContractViolation), where
     /// a kernel-emitted mesh breaks reify's own mesh contract.
     ContractViolation {

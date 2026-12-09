@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use reify_ir::{ExportError, GeometryError, KernelFault, QueryError, TessError};
+
 use crate::ffi::ffi::FfiFaultTag;
 
 /// The head the rendered text puts before the op of a Native or Internal fault.
@@ -91,10 +93,51 @@ impl fmt::Display for FfiFault {
     }
 }
 
+/// The one FFI-fault class policy: a Contract fault is a `ContractViolation`
+/// (its op dropped, since user text renders from the detail); a Native or
+/// Internal fault is a `KernelFailure` keeping the decoded op, empty when the
+/// throw carried no envelope.
+impl From<FfiFault> for KernelFault {
+    fn from(fault: FfiFault) -> Self {
+        match fault.kind {
+            FfiFaultKind::Contract => KernelFault::ContractViolation {
+                detail: fault.detail,
+            },
+            FfiFaultKind::Native | FfiFaultKind::Internal => KernelFault::KernelFailure {
+                op: fault.op.unwrap_or_default(),
+                detail: fault.detail,
+            },
+        }
+    }
+}
+
+impl From<FfiFault> for GeometryError {
+    fn from(fault: FfiFault) -> Self {
+        KernelFault::from(fault).into()
+    }
+}
+
+impl From<FfiFault> for QueryError {
+    fn from(fault: FfiFault) -> Self {
+        KernelFault::from(fault).into()
+    }
+}
+
+impl From<FfiFault> for ExportError {
+    fn from(fault: FfiFault) -> Self {
+        KernelFault::from(fault).into()
+    }
+}
+
+impl From<FfiFault> for TessError {
+    fn from(fault: FfiFault) -> Self {
+        KernelFault::from(fault).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::{ExportError, GeometryError, KernelFault, QueryError, TessError};
 
     /// `text` behind `tag`'s one wire byte, as `throw_fault` lays it out.
     fn tagged(tag: FfiFaultTag, text: &str) -> String {
@@ -174,7 +217,10 @@ mod tests {
     }
 
     fn contract_fault() -> FfiFault {
-        decode(&tagged(FfiFaultTag::Contract, "make_box: width must be positive"))
+        decode(&tagged(
+            FfiFaultTag::Contract,
+            "make_box: width must be positive",
+        ))
     }
 
     fn native_fault() -> FfiFault {
@@ -185,7 +231,10 @@ mod tests {
     }
 
     fn internal_fault() -> FfiFault {
-        decode(&tagged(FfiFaultTag::Internal, "OCCT make_box: unexpected: a: b"))
+        decode(&tagged(
+            FfiFaultTag::Internal,
+            "OCCT make_box: unexpected: a: b",
+        ))
     }
 
     const UNENVELOPED_WHAT: &str = "make_box: no tag byte";
