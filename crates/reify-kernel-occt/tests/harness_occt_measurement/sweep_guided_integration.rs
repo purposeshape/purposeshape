@@ -271,10 +271,11 @@ fn sweep_guided_accepts_circle_face_profile() {
 /// answers "OCCT make_pipe_shell: Wrong usage of punctual sections" (measured)
 /// when every section is a point. That is an OCCT constraint on the sweep, not
 /// a Reify contract violation, and the assertions below pin exactly that
-/// distinction: the diagnostic must keep the "OCCT <op>: " framing and must NOT
-/// be the "unsupported profile shape type 'Vertex'" rejection the helper would
-/// raise if the vertex arm regressed. An `Ok` is accepted too — a future OCCT
-/// that lifts the punctual-section restriction is not a regression here.
+/// distinction: the error must be a `KernelFailure` of `make_pipe_shell`, and
+/// must NOT be a `ContractViolation` — the Reify-authored "unsupported profile
+/// shape type 'Vertex'" rejection the helper would raise if the vertex arm
+/// regressed. An `Ok` is accepted too — a future OCCT that lifts the
+/// punctual-section restriction is not a regression here.
 ///
 /// The building half of the vertex arm is covered by
 /// `loft_guided_accepts_vertex_section`, which pairs a vertex tip with a face
@@ -292,22 +293,16 @@ fn sweep_guided_vertex_profile_clears_the_section_contract() {
         guide,
     }) {
         Ok(_) => {}
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                !msg.contains("unsupported profile shape type"),
-                "a vertex profile must clear section_profile_to_wire's type \
-                 contract — it is one of the two kinds BRepFill_Section stores; \
-                 got the unsupported-type rejection: {msg}"
-            );
-            assert!(
-                msg.starts_with("OCCT "),
-                "a vertex profile may only fail INSIDE OCCT (a punctual-section \
-                 sweep is degenerate), which wrap_occt_call frames as \
-                 \"OCCT <op>: …\"; a Reify-authored \"<op>: …\" diagnostic here \
-                 would mean the vertex arm regressed to a rejection: {msg}"
-            );
-        }
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { op, .. }) if op == "make_pipe_shell" => {}
+        Err(GeometryError::ContractViolation { detail }) => panic!(
+            "a vertex profile must clear section_profile_to_wire's type contract — it \
+             is one of the two kinds BRepFill_Section stores; got a Reify-authored \
+             rejection, so the vertex arm regressed: {detail}"
+        ),
+        Err(other) => panic!(
+            "a vertex profile may only fail INSIDE OCCT (a punctual-section sweep is \
+             degenerate), as a KernelFailure of make_pipe_shell; got {other:?}"
+        ),
     }
 }
 

@@ -178,30 +178,26 @@ fn assert_volume_near(kernel: &OcctKernel, id: GeometryHandleId, expected: f64, 
     );
 }
 
-/// Assert `result` is `Err(GeometryError::OperationFailed(msg))` naming the
-/// input as `empty` and naming the argument role the guard reports
-/// (`role_word`, e.g. "profile"), so a designer reading it knows WHICH of their
-/// arguments collapsed.
+/// Assert `result` is the guard's `Err(GeometryError::ContractViolation)`
+/// whose detail names the argument role the guard reports (`role_word`, e.g.
+/// "profile"), so a designer reading it knows WHICH of their arguments
+/// collapsed.
 ///
-/// Substring matching is deliberately loose so re-wording the diagnostic does
-/// not make these tests brittle. Generic over the `Ok` type so one assertion
+/// The role word is the one substring kept: no structured field says which
+/// argument was empty. Generic over the `Ok` type so one assertion
 /// covers `execute(..)` (a `GeometryHandle`) and the with-history entry points
 /// (a `(GeometryHandle, …Records)` pair).
 fn assert_empty_input_rejected<T>(result: Result<T, GeometryError>, role_word: &str) {
     match result {
-        Err(GeometryError::OperationFailed(msg)) => {
+        Err(GeometryError::ContractViolation { detail }) => {
             assert!(
-                msg.contains("empty"),
-                "expected a message naming the input as empty, got: {msg}"
-            );
-            assert!(
-                msg.contains(role_word),
-                "expected a message naming '{role_word}', got: {msg}"
+                detail.contains(role_word),
+                "expected a detail naming '{role_word}', got: {detail}"
             );
         }
-        Ok(_) => panic!("expected OperationFailed for an empty '{role_word}', got Ok"),
+        Ok(_) => panic!("expected ContractViolation for an empty '{role_word}', got Ok"),
         Err(other) => {
-            panic!("expected OperationFailed for an empty '{role_word}', got {other:?}")
+            panic!("expected ContractViolation for an empty '{role_word}', got {other:?}")
         }
     }
 }
