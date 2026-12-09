@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 
 use reify_eval_core::Kind;
 
-use super::dependence::{Seeds, Trace, depended};
+use super::dependence::{Seeds, Trace, declaration_depended, depended};
 use super::design::{Key, ModelPath, PartType, ToyKind};
 use super::edited_snapshot::EditedSnapshot;
 use super::expected::Expect;
@@ -138,7 +138,8 @@ fn openers(trial: &Trial, opener: &ModelPath) -> BTreeSet<ModelPath> {
 /// The shapes `reads` of `trial` reached.
 fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
     let trace = trial.reference();
-    let own = depended(trace, &trial.own_seeds());
+    let own_seeds = trial.own_seeds();
+    let own = depended(trace, &own_seeds);
     let reaching: Vec<_> = trial
         .supposing()
         .map(|(place, outcome)| {
@@ -151,7 +152,8 @@ fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
         .collect();
     let mut shapes = BTreeSet::new();
     for read in reads {
-        for ancestor in ancestors(&read.place).filter(|ancestor| own.contains(ancestor)) {
+        let on_trial = |node: &ModelPath| work_depended(trace, &own, &own_seeds, node);
+        for ancestor in ancestors(&read.place).filter(on_trial) {
             match trial.answer(&ancestor).and_then(|answered| answered.node) {
                 Some(ToyKind::Collection) => shapes.insert(Shape::EditedTrialCountOnTrial),
                 Some(ToyKind::Guard) => shapes.insert(Shape::EditedTrialGuardOnTrial),
@@ -171,6 +173,23 @@ fn shapes(trial: &Trial, reads: &[Read]) -> BTreeSet<Shape> {
         }
     }
     shapes
+}
+
+/// Whether the work of the node at `node` read what depended on the trial,
+/// `own` being what depended on it from `seeds`: a collection's count, a
+/// guard's condition. Its declaration having depended is not enough.
+fn work_depended<T: Trace>(
+    trace: &T,
+    own: &BTreeSet<ModelPath>,
+    seeds: &Seeds,
+    node: &ModelPath,
+) -> bool {
+    trace
+        .places_reached(node)
+        .any(|place| own.contains(place) || seeds.openers.contains(place))
+        || trace
+            .read_through(node)
+            .any(|declarer| declaration_depended(trace, own, seeds, declarer))
 }
 
 /// The paths above `path`, its parent first.
@@ -566,6 +585,37 @@ mod tests {
         assert_eq!(
             absent.shapes, below_absent,
             "f is supposed false: g/x is supposed below the guard it makes absent"
+        );
+    }
+
+    #[test]
+    fn a_collection_of_a_constant_count_under_a_guard_on_trial_has_no_count_on_trial() {
+        let held = members([(step("list"), collection(constant(int(2)), input("elem")))]);
+        let element = declarer([step("g"), step("list"), index(0)]);
+        let design = r(
+            [
+                ("f", cell([input("f0")])),
+                ("g", guard(read(&["f"]), "g.m")),
+                ("p", probe(input("problem"), [read(&["f"])], [element])),
+            ],
+            [
+                (named("f0"), int(0)),
+                (named("g.m"), held),
+                (named("elem"), declaration(cell([constant(int(1))]))),
+                trying([vec![Part::Flag(true)]], 1),
+            ],
+        );
+        let [compared]: [Compared; 1] = compared_per_trial(&design)
+            .try_into()
+            .unwrap_or_else(|_| panic!("one trial"));
+        assert_eq!(indices(&compared), [0]);
+        assert_eq!(
+            compared.shapes,
+            BTreeSet::from([
+                Shape::EditedTrialGuardOnTrial,
+                Shape::EditedTrialSupposedOtherType
+            ]),
+            "only the guard's declaration of g/list depended, not its count"
         );
     }
 
