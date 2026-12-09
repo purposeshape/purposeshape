@@ -501,3 +501,25 @@ fn scenario_s10() {
         "`m`'s solve never reads `note`, so `Asm`'s is not run for it"
     );
 }
+
+/// A `param`'s default that writes a constructor `auto` reads it at its
+/// owner's `/auto[site]` also where it runs as the false side of a guarded
+/// braces assignment: `h`'s `p` is made with the 3 mm its owner decides.
+#[test]
+fn a_guarded_braces_default_reads_its_constructor_auto_at_its_owner() {
+    const SOURCE: &str = "structure def Plate { param t : Length }\nstructure def Holder { param p \
+                          : Plate = Plate(t: auto)   let pt = p.t }\nstructure def Asm { param on \
+                          : Bool = false   sub h : Holder { p = Plate(t: 2mm) where on } }\n";
+    let solving = candidates(&[("Asm.h/auto[p#0.t]", &[mm(3.0)])]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Asm",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Asm.h/auto[p#0.t]", HostAnswer::Value(mm(3.0))),
+            ("Asm.h.pt", HostAnswer::Value(mm(3.0))),
+        ],
+    );
+}
