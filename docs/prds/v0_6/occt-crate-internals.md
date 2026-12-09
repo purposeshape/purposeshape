@@ -1,6 +1,18 @@
 # PRD — OCCT crate internals: one op lowering, ShapeStore, ReprPolicy, one channel request, typed history buffers
 
-**Status:** draft for lead ruling (pass 1 of 2), program `review-all-reify-20261010`, stream **S11** (wave 1, agent mode, size M, risk medium). Program contract: `plans/review-all-program-reify-20261012.md` (§Streams row S11, §Resolved decisions "Uncontested block"). Approach **B + H-lite** (§5): contracts plus two-way boundary tests on the two seams that matter (the persistent-naming history transport and the result-repr policy); bare B elsewhere. gap-fill 2026-10-16: κ #9300, λ1 #9304, λ2 #9306, μ #9305.
+**Status:** **SHIPPED** — all decomposition leaves (α #8648, β #8659, γ1 #8652, γ2 #8666, ζ #8669, ε #8682, ι #8684, θ #8672, δ #8676, κ #9300, λ1 #9304, μ #9305, λ2 #9306) **landed**; ω #8688 is this close. Originally authored as: draft for lead ruling (pass 1 of 2), program `review-all-reify-20261010`, stream **S11** (wave 1, agent mode, size M, risk medium). Program contract: `plans/review-all-program-reify-20261012.md` (§Streams row S11, §Resolved decisions "Uncontested block"). Approach **B + H-lite** (§5): contracts plus two-way boundary tests on the two seams that matter (the persistent-naming history transport and the result-repr policy); bare B elsewhere. gap-fill 2026-10-16: κ #9300, λ1 #9304, λ2 #9306, μ #9305. Shipped-status recorded 2026-12-09.
+
+**The body below is the AS-AUTHORED design record.** The §1 behaviour probes, the §2 findings table with its counts, the §6 pre-condition task list, the §8 decomposition metadata, §10's open questions and the two amendment sections are dated 2026-10-12 to 2026-10-20 *pre-implementation* measurements, retained as provenance for why the decomposition was shaped as it was — they are not current statements of fact. Their present-tense gap descriptions ("stamps `Solid`", "30 request variants", "37 flat accessors", "10,013-line test module") describe the crate **before this PRD's own leaves closed those gaps**.
+
+**Which half of this document is live.**
+
+- **LIVE — maintained, must stay true: §3** (the target module structure and its module DAG), **§4** (resolved design decisions), **§5** (contracts and boundary tests) and **§9** (out of scope).
+- **AS-AUTHORED RECORD — §1, §2, §6, §7, §8, §10, §11, and both amendment sections** ("Gap-fill amendments (2026-10-16)", "Retro-critic sitting amendments (2026-10-20)"). Code anchors were verified against main `8e6ffcac9d` (2026-10-12) and have since drifted. Cite-by-symbol; re-locate lines at implementation time.
+
+**Do not "refresh" the as-authored half.** It is a snapshot, and retroactively editing it destroys its value as a record.
+
+**Leaf rows cite task IDs, never task status.** Status is queryable from the task record and would rot here; the ID is immutable.
+
 **Invariants:** none of the eight promoted invariants is owned by S11. Every leaf that extracts a shared primitive ships its adoption-ratchet row (INV candidate 5, repo-wide; §4 D9). Leaf ε touches INV-GEO-3's OCCT arm under Q2.
 **Code anchors** verified against main `8e6ffcac9d` (2026-10-12). `git diff a030ee7528..8e6ffcac9d -- crates/reify-kernel-occt crates/reify-ir/src crates/reify-eval/src/engine_build.rs crates/reify-eval/src/topology_selectors.rs crates/reify-test-support` is empty, so every finding anchor in the record still holds. Main moves fast: cite by symbol, re-locate lines at implementation time.
 
