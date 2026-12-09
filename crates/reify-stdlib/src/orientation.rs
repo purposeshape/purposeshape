@@ -886,7 +886,10 @@ fn direction_arg_diagnostic<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use super::{elementary_rotation_quat, normalize_quaternion, orientation_from_basis, quat_mul};
+    use super::{
+        ORIENTATION_DISPATCH_NAMES, elementary_rotation_quat, eval_orientation,
+        normalize_quaternion, orientation_from_basis, quat_mul,
+    };
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
@@ -3571,5 +3574,23 @@ mod tests {
             "the transform_exp ANGULAR arm must carry the same code as its \
              already-converged linear sibling"
         );
+    }
+
+    #[test]
+    fn eval_orientation_evaluates_exactly_its_dispatch_list() {
+        for &name in ORIENTATION_DISPATCH_NAMES {
+            assert!(
+                eval_orientation(name, &[]).is_some(),
+                "ORIENTATION_DISPATCH_NAMES carries {name:?} but eval_orientation \
+                 has no arm for it"
+            );
+        }
+        for name in ["frame3", "transform_log", "dir", "not_a_builtin", ""] {
+            assert!(
+                eval_orientation(name, &[]).is_none(),
+                "eval_orientation must decline {name:?}: it is not on \
+                 ORIENTATION_DISPATCH_NAMES"
+            );
+        }
     }
 }
