@@ -1026,6 +1026,9 @@ scripts/reify_audit_findings.py    tests/infra/test_reify_audit_pdoccover.sh
 # to either selects its wrapper.
 scripts/escalation_mcp.py    tests/infra/test_await_merge_landing.sh
 tests/infra/stub_escalation_mcp.py    tests/infra/test_await_merge_landing.sh
+# The predone-hook deploy suite builds a StubEscalationServer too, to assert
+# its --no-escalate install files nothing, so a stub edit selects it as well.
+tests/infra/stub_escalation_mcp.py    tests/infra/test_deploy_reify_audit_predone_hook.sh
 # Task 6347: the sweep's systemd --user deployment (units, installer, and the
 # shared installer library it introduces) is pinned by a .py suite behind a
 # thin .sh wrapper, same pair shape.
