@@ -2,7 +2,11 @@
 //! snapshots in the model of `sequences::design`. A family's first edit is
 //! the one the requests and budgets alphabets offer.
 
-use super::family::{Demand, Design, Edit, Family};
+use std::collections::{BTreeMap, BTreeSet};
+
+use reify_eval_core::Kind;
+
+use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, Sort};
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
     declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
@@ -16,6 +20,22 @@ fn top(members_of_top: Val) -> Inputs {
         (root("top"), declaration(scope("top.members"))),
         (named("top.members"), members_of_top),
     ])
+}
+
+/// The rules R0 to R5.
+const R0_TO_R5: [Rule; 6] = [Rule::R0, Rule::R1, Rule::R2, Rule::R3, Rule::R4, Rule::R5];
+
+fn asserting(rules: &[Rule]) -> BTreeSet<Rule> {
+    rules.iter().copied().collect()
+}
+
+/// The members `names` of the root, cells that may run together as `sort`.
+fn cells_together(sort: Sort, names: &[&str]) -> OneComputation {
+    OneComputation {
+        paths: names.iter().map(|name| member(name)).collect(),
+        kind: crate::toy::Cell::ID,
+        sort,
+    }
 }
 
 fn member(name: &str) -> ModelPath {
@@ -83,6 +103,9 @@ pub fn two_cells_one_reading_the_other() -> Family {
         ],
         compared: compared(&["x", "y"]),
         design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -106,6 +129,9 @@ pub fn two_cells_apart() -> Family {
         ],
         compared: compared(&["x", "y"]),
         design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -131,6 +157,9 @@ pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
         demands: vec![demand("[x]", &["x"]), demand("[d]", &["d"])],
         compared: compared(&["q0", "q", "d", "x"]),
         design: Design::Plain,
+        one_computation: vec![cells_together(Sort::Twins, &["q0", "q"])],
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -152,6 +181,9 @@ pub fn a_measure_over_a_shape() -> Family {
         demands: vec![demand("[m]", &["m"]), demand("[]", &[])],
         compared: compared(&["s", "m"]),
         design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -195,6 +227,9 @@ pub fn a_cell_past_a_depth_setting() -> Family {
         demands: vec![demand("[q]", &["q"])],
         compared,
         design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5]),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -222,6 +257,9 @@ pub fn a_cell_an_edit_leaves_as_it_was() -> Family {
         demands: vec![demand("[y]", &["y"]), demand("[x]", &["x"])],
         compared: compared(&["x", "y"]),
         design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -302,6 +340,9 @@ pub fn a_picker_leaving_a_costly_arm() -> Family {
         ],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), arm(1)]),
         design: Design::Plain,
+        one_computation: vec![cells_together(Sort::Passers, &["r", "ri"])],
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -320,6 +361,9 @@ pub fn a_picker_leaving_an_arm_over_a_shape() -> Family {
         demands: vec![demand("[r]", &["r"])],
         compared: compared_with_arms(&["f", "arms", "r", "ri"], &[arm(0), the_box_path, arm(1)]),
         design: Design::PlainWithADeepBranch,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R0, Rule::R2, Rule::R3, Rule::R5]),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -364,6 +408,9 @@ pub fn a_picker_beside_a_held_shape() -> Family {
         ],
         compared: compared_with_arms(&["f", "arms", "r", "sc", "sc2", "s"], &[arm(0), arm(1)]),
         design: Design::Plain,
+        one_computation: vec![cells_together(Sort::Twins, &["sc", "sc2"])],
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -425,6 +472,9 @@ pub fn a_call_declaring_its_child() -> Family {
         ],
         compared,
         design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -473,6 +523,7 @@ pub fn a_solve_its_solved_part_and_a_probe() -> Family {
         (named("k"), int(-1)),
         (named("v0"), int(5)),
     ]);
+    let (k_is_minus_2, u_is_1) = (EditId(0), EditId(1));
     Family {
         name: "a solve, its solved part, and a probe",
         inputs: design,
@@ -484,6 +535,9 @@ pub fn a_solve_its_solved_part_and_a_probe() -> Family {
         ],
         compared: compared(&["s", "t", "c", "v", "pv", "w", "probe"]),
         design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R2, Rule::R3, Rule::R5, Rule::R7]),
+        solve_runs: BTreeMap::from([(k_is_minus_2, 1), (u_is_1, 0)]),
     }
 }
 
@@ -516,6 +570,9 @@ pub fn a_ring_that_an_input_opens() -> Family {
         ],
         compared: compared(&["p", "q", "r"]),
         design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
     }
 }
 

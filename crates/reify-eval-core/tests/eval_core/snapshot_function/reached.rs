@@ -10,7 +10,7 @@ use std::fmt;
 use reify_eval_core::{Failure, Path};
 
 use super::driver::{Driver, Index, Opened, Played, Told};
-use super::family::SnapshotNo;
+use super::family::{Rule, SnapshotNo};
 use super::meaning::Meaning;
 use super::moves::{Move, On, RequestNo, Step};
 use crate::probe::Log;
@@ -79,10 +79,46 @@ pub enum Count {
     RingEnteredAtTheEarlierPath,
     /// The same, where it was told it at the later one.
     RingEnteredAtTheLaterPath,
+    /// Sessions R4 judged in which some kind's results were filed.
+    ExactSession,
+    /// Of those, each whose demands were held on two snapshots or more.
+    ExactSessionOverTwoSnapshots,
+    /// Sessions R4 judged with two requests, each with a path untold,
+    /// live after a step that left sections running, the boxes fresh
+    /// evaluations of each alone file outnumbering those the session filed.
+    OneRunForTwoDemands,
+    /// The same, with the two requests on different snapshots.
+    OneRunForTwoDemandsOnTwoSnapshots,
+    /// Runs straight after an `Open` from idle that made an index that
+    /// did not inherit, in which its request was told a path while no body
+    /// of that path's kind started over the two steps.
+    FoundAgainWithoutInheriting,
+    /// Steps with a cause after which a body had been dropped.
+    DroppedForACause,
+    /// Of those, each after which a body was alive.
+    DroppedForACauseOthersKept,
+    /// Turns, waits and runs entered quiet, which R5 judged.
+    QuietTurn,
+    /// Of those, each that returned that sections are running.
+    QuietTurnWithSectionsRunning,
+    /// Sessions in which more bodies of a kind that may run together
+    /// completed than results of it are filed.
+    RanTogether,
+    /// Sessions in which R1 found something filed that no fresh
+    /// evaluation of a held demand files.
+    ExcessCounted,
+    /// Sessions in which more boxes of a side were made than stretches of
+    /// need for it were opened (R6).
+    BoxMadeTwiceInOneNeed,
+    /// Steps R7 judged with the number 0 over which a cell body started.
+    SolveNotRunAgain,
+    /// `Open`s that inherited from a source that itself inherited, in
+    /// sessions R4 judged.
+    TickFromAnInheritingSource,
 }
 
 impl Count {
-    pub const ALL: [Count; 24] = [
+    pub const ALL: [Count; 38] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -107,6 +143,20 @@ impl Count {
         Count::LogToldWithNoBodyRun,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::RanTogether,
+        Count::ExcessCounted,
+        Count::BoxMadeTwiceInOneNeed,
+        Count::SolveNotRunAgain,
+        Count::TickFromAnInheritingSource,
     ];
 }
 
@@ -150,6 +200,22 @@ impl fmt::Display for Count {
             Count::RingEnteredAtTheLaterPath => {
                 "a ring told \"cycle\" to two requests, the first opened told it at the later path"
             }
+            Count::ExactSession => "for R4, an exact session",
+            Count::ExactSessionOverTwoSnapshots => "for R4, an exact session over two snapshots",
+            Count::OneRunForTwoDemands => "one run for two demands",
+            Count::OneRunForTwoDemandsOnTwoSnapshots => "one run for two demands on two snapshots",
+            Count::FoundAgainWithoutInheriting => "a filed result found again without inheriting",
+            Count::DroppedForACause => "a run dropped for a cause",
+            Count::DroppedForACauseOthersKept => "a run dropped for a cause while another was kept",
+            Count::QuietTurn => "for R5, a turn entered quiet",
+            Count::QuietTurnWithSectionsRunning => {
+                "for R5, a turn entered quiet with sections running"
+            }
+            Count::RanTogether => "ran together",
+            Count::ExcessCounted => "for R1, an excess counted",
+            Count::BoxMadeTwiceInOneNeed => "for R6, a box made twice in one stretch of need",
+            Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
+            Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
         })
     }
 }
@@ -179,11 +245,27 @@ struct Most {
     session: Vec<String>,
 }
 
-/// The counts of a walk, and the most each measure reached.
+/// How often a rule of the run checks was judged, and how often it found
+/// a fault: only where the family does not assert it, since a fault of an
+/// asserted rule ends the walk.
+#[derive(Debug, Default, Clone, Copy)]
+struct Judged {
+    judged: u64,
+    failed: u64,
+}
+
+/// The counts of a walk, the most each measure reached, how each rule of
+/// the run checks fared, and the most boxes of one side made past its
+/// stretches of need (R6), with the first session that reached it.
 #[derive(Debug, Default)]
 pub struct Reached {
     counts: BTreeMap<Count, u64>,
     most: BTreeMap<Measure, Most>,
+    rules: BTreeMap<Rule, Judged>,
+    /// For each rule counted and not asserted, the first fault it found
+    /// and the session, in words, in which it found it.
+    first_counted: BTreeMap<Rule, (String, Vec<String>)>,
+    boxes_past_need: Option<(i64, Vec<String>)>,
 }
 
 impl Reached {
@@ -203,6 +285,40 @@ impl Reached {
     pub fn unreached(&self) -> Vec<Count> {
         let all = Count::ALL.into_iter();
         all.filter(|count| self.of(*count) == 0).collect()
+    }
+
+    /// Notes that `rule` was judged, and whether it found a fault.
+    pub fn judged(&mut self, rule: Rule, failed: bool) {
+        let judged = self.rules.entry(rule).or_default();
+        judged.judged += 1;
+        judged.failed += u64::from(failed);
+    }
+
+    /// Notes `fault`, found by `rule` where it is counted and not
+    /// asserted, at the last step of the session `session` gives in
+    /// words, where it is the rule's first.
+    pub fn counted_fault(
+        &mut self,
+        rule: Rule,
+        fault: impl FnOnce() -> String,
+        session: impl FnOnce() -> Vec<String>,
+    ) {
+        self.first_counted
+            .entry(rule)
+            .or_insert_with(|| (fault(), session()));
+    }
+
+    /// Notes that a session, which `session` gives in words, made `past`
+    /// more boxes of one side than stretches of need for it were opened,
+    /// where that is more than any session before.
+    pub fn boxes_past_need(&mut self, past: i64, session: impl FnOnce() -> Vec<String>) {
+        if self
+            .boxes_past_need
+            .as_ref()
+            .is_none_or(|(most, _)| past > *most)
+        {
+            self.boxes_past_need = Some((past, session()));
+        }
     }
 
     /// Notes that a step P8 judged, of bound `bound`, in the session
@@ -242,6 +358,30 @@ impl fmt::Display for Reached {
                 f,
                 "\nthe most {measure} on a step P8 judged: {measured}, beside a bound of \
                  {bound} paths, first in the session"
+            )?;
+            for (at, step) in session.iter().enumerate() {
+                write!(f, "\n  {}. {step}", at + 1)?;
+            }
+        }
+        if !self.rules.is_empty() {
+            let rules = Rule::ALL.map(|rule| {
+                let Judged { judged, failed } = self.rules.get(&rule).copied().unwrap_or_default();
+                format!("{rule:?} judged {judged}, failed {failed}")
+            });
+            write!(f, "\nthe run checks: {}", rules.join("; "))?;
+        }
+        for (rule, (fault, session)) in &self.first_counted {
+            write!(f, "\n{rule:?}, counted, first failed in the session")?;
+            for (at, step) in session.iter().enumerate() {
+                write!(f, "\n  {}. {step}", at + 1)?;
+            }
+            write!(f, "\n  at step {}, {fault}", session.len())?;
+        }
+        if let Some((past, session)) = &self.boxes_past_need {
+            write!(
+                f,
+                "\nthe most boxes of one side made past the stretches of need opened for it \
+                 (R6): {past}, first in the session"
             )?;
             for (at, step) in session.iter().enumerate() {
                 write!(f, "\n  {}. {step}", at + 1)?;

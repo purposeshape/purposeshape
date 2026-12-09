@@ -16,5 +16,6 @@ mod judge;
 mod meaning;
 mod moves;
 mod reached;
+mod runs;
 mod sessions;
 mod work;

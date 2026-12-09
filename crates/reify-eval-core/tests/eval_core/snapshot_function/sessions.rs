@@ -1,9 +1,9 @@
 //! A walk: every session of a setup followed by 0 to N
 //! offered moves, shortest first, each played on a core of its own and
-//! closed by the probe, every step judged (P1 to P6, and the work checks)
-//! and counted, and each session's moves held against what they showed
-//! when its prefix was walked (P0). The first mismatch ends the walk, so it
-//! is one of the shortest.
+//! closed by the probe, every step judged (P1 to P6, the work checks and
+//! the run checks) and counted, and each session's moves held against what
+//! they showed when its prefix was walked (P0). The first mismatch ends the
+//! walk, so it is one of the shortest.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,7 @@ use super::judge::{Fault, Mismatch, judged, replayed};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 use crate::toy;
 
@@ -77,6 +78,7 @@ fn walked(walk: &Walk, kinds: Kinds) -> Result<Reached, Box<Mismatch>> {
         walk,
         kinds,
         meaning: Meaning::default(),
+        oracle: Oracle::default(),
         reached: Reached::default(),
         replays: Replays::default(),
     };
@@ -111,6 +113,7 @@ struct Walker<'w> {
     walk: &'w Walk,
     kinds: Kinds,
     meaning: Meaning,
+    oracle: Oracle,
     reached: Reached,
     replays: Replays,
 }
@@ -140,7 +143,7 @@ impl Walker<'_> {
             shown.push(played.shown());
         }
         let offered = session.driver.offered(alphabet);
-        session.close(&mut self.meaning, &mut self.reached)?;
+        session.close(&mut self.meaning, &mut self.oracle, &mut self.reached)?;
         self.reached.add(Count::Sessions, 1);
         let moved = u64::try_from(moves.len()).expect("a count fits u64");
         self.reached.add(Count::Moves, moved);
@@ -165,6 +168,7 @@ struct Session<'f> {
     driver: Driver<'f>,
     census: Census,
     work: WorkCheck,
+    runs: RunsCheck,
     steps: Vec<Step>,
     /// How many of the steps are the session's moves; those after are the
     /// closing probe's.
@@ -181,6 +185,7 @@ impl<'f> Session<'f> {
             driver,
             census: Census::default(),
             work: WorkCheck::default(),
+            runs: RunsCheck::default(),
             steps: Vec::new(),
             moves,
         }
@@ -200,6 +205,10 @@ impl<'f> Session<'f> {
             .work
             .step(&played, &self.driver, meaning, reached, &self.steps);
         worked.map_err(|fault| self.mismatch(fault))?;
+        let ran = self
+            .runs
+            .step(&played, &self.driver, meaning, reached, &self.steps);
+        ran.map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -209,15 +218,25 @@ impl<'f> Session<'f> {
     }
 
     /// The closing probe (P6): the core run to rest, where the work checks
-    /// judge the boxes made; on each snapshot the host still holds, in the
-    /// order made, a request for every compared path, run to rest; every
-    /// request ended; the core drained.
-    fn close(&mut self, meaning: &mut Meaning, reached: &mut Reached) -> Result<(), Box<Mismatch>> {
+    /// judge the boxes made and the run checks what ran and was filed; on
+    /// each snapshot the host still holds, in the order made, a request for
+    /// every compared path, run to rest; every request ended; the core
+    /// drained.
+    fn close(
+        &mut self,
+        meaning: &mut Meaning,
+        oracle: &mut Oracle,
+        reached: &mut Reached,
+    ) -> Result<(), Box<Mismatch>> {
         self.play(Step::Move(Move::Run), meaning, reached)?;
         let boxes = self
             .work
             .at_rest_before_the_probe(&self.driver, meaning, reached);
         boxes.map_err(|fault| self.mismatch(fault))?;
+        let ran =
+            self.runs
+                .at_rest_before_the_probe(&self.driver, meaning, oracle, reached, &self.steps);
+        ran.map_err(|fault| self.mismatch(fault))?;
         for snapshot in self.driver.held() {
             self.play(Step::Probe(snapshot), meaning, reached)?;
             self.play(Step::Move(Move::Run), meaning, reached)?;

@@ -5,14 +5,14 @@
 //! judged alike (P6). P0, the same moves showing the same events when
 //! replayed, compares two records of one move. A failure is a `Mismatch`,
 //! which reads without the code; the faults the work checks find
-//! (`work`) are among its faults.
+//! (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
-use reify_eval_core::{Path, RequestError};
+use reify_eval_core::{KindId, Path, RequestError};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
-use super::family::{Asks, Family, SnapshotNo, shown};
+use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
 use crate::sequences::seen::Seen;
@@ -37,6 +37,8 @@ pub enum Check {
     WorkFollowsTheChange,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
+    /// A rule of the run checks.
+    Runs(Rule),
 }
 
 impl fmt::Display for Check {
@@ -61,6 +63,30 @@ impl fmt::Display for Check {
                 "nothing read changed, nothing done: work was done where nothing the demand \
                  reaches changed"
             }
+            Check::Runs(Rule::R0) => {
+                "R0, a fresh evaluation runs a body for each node the reference works out, one \
+                 per computation: it does not"
+            }
+            Check::Runs(Rule::R1) => {
+                "R1, nothing is filed that no fresh evaluation of a held demand files: something \
+                 is"
+            }
+            Check::Runs(Rule::R2) => {
+                "R2, every body that completes files a result of its own: one does not"
+            }
+            Check::Runs(Rule::R3) => {
+                "R3, no run is lost while the host has taken no demand away: one is"
+            }
+            Check::Runs(Rule::R4) => {
+                "R4, exactly the bodies fresh evaluations need, each once: the bodies differ"
+            }
+            Check::Runs(Rule::R5) => {
+                "R5, nothing wanted, nothing done: work is done or kept where nothing is wanted"
+            }
+            Check::Runs(Rule::R6) => {
+                "R6, a box is made once per stretch of need: one is made again within one"
+            }
+            Check::Runs(Rule::R7) => "R7, a solve runs as often as its family says: it does not",
         })
     }
 }
@@ -136,6 +162,64 @@ pub enum Fault {
         request: RequestNo,
         spent: toy::Work,
     },
+    FreshUnlikeTheReference {
+        on: SnapshotNo,
+        asked: &'static str,
+        kind: KindId,
+        started: u64,
+        filed: u64,
+        worked_out: u64,
+    },
+    FiledPastFresh {
+        kind: KindId,
+        on_the_session_s_store: u64,
+        on_an_empty_store: u64,
+    },
+    CompletedWithoutFiling {
+        kind: KindId,
+        completed: u64,
+        filed: u64,
+    },
+    RunLost {
+        kind: KindId,
+        started: u64,
+        completed: u64,
+        alive: u64,
+        dropped: u64,
+    },
+    NotTheBodiesNeeded {
+        kind: KindId,
+        started: u64,
+        completed: u64,
+        filed: u64,
+        fresh: u64,
+    },
+    WorkWhileQuiet(QuietWork),
+    BoxMadeAgainInOneNeed {
+        side: i64,
+        made: u64,
+        intervals: u64,
+    },
+    SolveRunsUnlikeSaid {
+        edit: &'static str,
+        said: u64,
+        started: u64,
+    },
+}
+
+/// What a quiet core did (R5): kept a body alive, or worked over a turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuietWork {
+    Alive {
+        kind: KindId,
+        alive: u64,
+    },
+    Spent {
+        started: u64,
+        sections: u64,
+        resolved: u64,
+        lookups: u64,
+    },
 }
 
 impl Fault {
@@ -156,6 +240,14 @@ impl Fault {
             Fault::UnneededBox { .. } => Check::NoBoxForALeftReader,
             Fault::PastTheBound { .. } => Check::WorkFollowsTheChange,
             Fault::WorkWhereNothingChanged { .. } => Check::NothingChangedNothingDone,
+            Fault::FreshUnlikeTheReference { .. } => Check::Runs(Rule::R0),
+            Fault::FiledPastFresh { .. } => Check::Runs(Rule::R1),
+            Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
+            Fault::RunLost { .. } => Check::Runs(Rule::R3),
+            Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
+            Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
+            Fault::BoxMadeAgainInOneNeed { .. } => Check::Runs(Rule::R6),
+            Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
         }
     }
 }
@@ -273,6 +365,100 @@ impl fmt::Display for Fault {
                 spent.resolved,
                 spent.runs(),
                 spent.lookups
+            ),
+            Fault::FreshUnlikeTheReference {
+                on,
+                asked,
+                kind,
+                started,
+                filed,
+                worked_out,
+            } => write!(
+                f,
+                "R0: a cold core asked {asked} on {on} started {started} {} bodies and filed \
+                 {filed} {} results, where the reference works out {worked_out} {} nodes, one \
+                 per computation",
+                kind.0, kind.0, kind.0
+            ),
+            Fault::FiledPastFresh {
+                kind,
+                on_the_session_s_store,
+                on_an_empty_store,
+            } => write!(
+                f,
+                "R1: fresh evaluations of the held demands on a copy of the session's store \
+                 leave {on_the_session_s_store} {} results filed, where on an empty store they \
+                 file {on_an_empty_store}",
+                kind.0
+            ),
+            Fault::CompletedWithoutFiling {
+                kind,
+                completed,
+                filed,
+            } => write!(
+                f,
+                "R2: {completed} {} bodies completed and {filed} {} results are filed",
+                kind.0, kind.0
+            ),
+            Fault::RunLost {
+                kind,
+                started,
+                completed,
+                alive,
+                dropped,
+            } => write!(
+                f,
+                "R3: with no demand taken away, {dropped} {} bodies were dropped: {started} \
+                 started, {completed} completed, {alive} alive",
+                kind.0
+            ),
+            Fault::NotTheBodiesNeeded {
+                kind,
+                started,
+                completed,
+                filed,
+                fresh,
+            } => write!(
+                f,
+                "R4: with no demand taken away, {started} {} bodies started, {completed} \
+                 completed and {filed} results are filed, where fresh evaluations of the held \
+                 demands file {fresh}",
+                kind.0
+            ),
+            Fault::WorkWhileQuiet(QuietWork::Alive { kind, alive }) => write!(
+                f,
+                "R5: every live request is told all it demands and no confirmation can be \
+                 going, and {alive} {} bodies are alive",
+                kind.0
+            ),
+            Fault::WorkWhileQuiet(QuietWork::Spent {
+                started,
+                sections,
+                resolved,
+                lookups,
+            }) => write!(
+                f,
+                "R5: entered with every live request told all it demands and no confirmation \
+                 going, the step started {started} bodies and {sections} sections, resolved \
+                 {resolved} paths and probed the store {lookups} times"
+            ),
+            Fault::BoxMadeAgainInOneNeed {
+                side,
+                made,
+                intervals,
+            } => write!(
+                f,
+                "R6: {made} boxes of side {side} were made over {intervals} stretches in which \
+                 a live request needed one"
+            ),
+            Fault::SolveRunsUnlikeSaid {
+                edit,
+                said,
+                started,
+            } => write!(
+                f,
+                "R7: asked again on a snapshot the edit {edit} made, from rest, {started} solve \
+                 bodies started, where the family says {said}"
             ),
         }
     }

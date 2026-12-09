@@ -655,7 +655,8 @@ impl<'f> Driver<'f> {
         }
     }
 
-    fn counts(&self) -> Counts {
+    /// What the core has done so far.
+    pub fn counts(&self) -> Counts {
         Counts {
             work: toy::Work::of(&self.core, &kinds_counted()),
             sections: self.core.counters().sections(),
@@ -799,6 +800,8 @@ impl<'f> Driver<'f> {
 }
 
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use super::{Driver, HeldDemand, Index, Played};
     use crate::sequences::design::{
         Inputs, declaration, input, inputs, int, members, named, path, root, scope, shape, step,
@@ -941,6 +944,9 @@ mod tests {
             }],
             compared: vec![s],
             design: Design::Plain,
+            one_computation: Vec::new(),
+            asserted: BTreeSet::new(),
+            solve_runs: BTreeMap::new(),
         }
     }
 

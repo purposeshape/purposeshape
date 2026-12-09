@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use reify_eval_core::{Budget, Demand, Store};
 
-use super::driver::{Driver, kinds_counted, with_probe};
+use super::driver::{Driver, HeldDemand, kinds_counted, with_probe};
 use crate::sequences::design::{Inputs, ModelPath, to_core};
 use crate::toy::{self, Filed, Plain};
 
@@ -22,13 +22,17 @@ pub struct HeldPair {
 /// Each demand `driver`'s session held before its closing probe, in the
 /// order first held.
 pub fn held_by(driver: &Driver) -> Vec<HeldPair> {
-    let family = driver.family();
     let held = driver.held_demands().iter();
-    let pairs = held.map(|held| HeldPair {
+    held.map(|held| pair_of(driver, *held)).collect()
+}
+
+/// `held`, a demand of `driver`'s session, as its snapshot's inputs and
+/// its paths.
+pub fn pair_of(driver: &Driver, held: HeldDemand) -> HeldPair {
+    HeldPair {
         inputs: driver.inputs(held.on).clone(),
-        demand: family.paths(held.asks).to_vec(),
-    });
-    pairs.collect()
+        demand: driver.family().paths(held.asks).to_vec(),
+    }
 }
 
 /// What a core did answering a list of held demands: the results of each
