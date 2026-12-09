@@ -29,6 +29,7 @@ pub struct Oracle {
 /// One kind's bodies, at a moment of a logged session.
 #[derive(Debug, Clone, Copy)]
 struct KindRuns {
+    kind: KindId,
     started: u64,
     completed: u64,
     alive: u64,
@@ -43,6 +44,7 @@ impl KindRuns {
         // body dropped before its first poll too; the log's own does not.
         let dropped = started - logged.completed - logged.alive();
         Self {
+            kind,
             started,
             completed: logged.completed,
             alive: logged.alive(),
@@ -388,6 +390,145 @@ struct Rest {
     fresh: Answered,
 }
 
+impl Rest {
+    fn of(&self, kind: KindId) -> KindAtRest {
+        KindAtRest {
+            runs: KindRuns::of(&self.counts, kind),
+            filed: self.filed.of(kind),
+            fresh: self.fresh.filed.of(kind),
+        }
+    }
+}
+
+/// One kind at the rest: its bodies, the results of it the session's
+/// store holds, and those fresh evaluations of the held demands file.
+#[derive(Debug, Clone, Copy)]
+struct KindAtRest {
+    runs: KindRuns,
+    filed: u64,
+    fresh: u64,
+}
+
+/// One kind, as a cold core answering one held demand did it, beside the
+/// nodes of it the reference works out, one per computation (R0).
+#[derive(Debug, Clone, Copy)]
+struct ColdKind {
+    kind: KindId,
+    started: u64,
+    filed: u64,
+    worked_out: u64,
+}
+
+/// R0: a cold core asked `asked` on `on` filed one result per node the
+/// reference works out, and, where the kind is not exempt, started one
+/// body per result.
+fn unlike_the_reference(
+    on: SnapshotNo,
+    asked: &'static str,
+    cold: ColdKind,
+    exempt: bool,
+) -> Option<Fault> {
+    let ColdKind {
+        kind,
+        started,
+        filed,
+        worked_out,
+    } = cold;
+    let starts_differ = !exempt && started != filed;
+    (filed != worked_out || starts_differ).then_some(Fault::FreshUnlikeTheReference {
+        on,
+        asked,
+        kind,
+        started,
+        filed,
+        worked_out,
+    })
+}
+
+/// R1: fresh evaluations of the held demands file as many results of
+/// `kind` on the session's store as on an empty one; shapes are left out.
+fn filed_past_fresh(
+    kind: KindId,
+    on_the_session_s_store: u64,
+    on_an_empty_store: u64,
+) -> Option<Fault> {
+    let excess = kind != Shape::ID && on_the_session_s_store != on_an_empty_store;
+    excess.then_some(Fault::FiledPastFresh {
+        kind,
+        on_the_session_s_store,
+        on_an_empty_store,
+    })
+}
+
+/// R2: a kind not exempt has as many results filed as bodies completed.
+fn completed_without_filing(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
+    let KindAtRest { runs, filed, .. } = at_rest;
+    let differs = !exempt && runs.completed != filed;
+    differs.then_some(Fault::CompletedWithoutFiling {
+        kind: runs.kind,
+        completed: runs.completed,
+        filed,
+    })
+}
+
+/// R3: no body of the kind was dropped.
+fn run_lost(runs: KindRuns) -> Option<Fault> {
+    (runs.dropped > 0).then_some(Fault::RunLost {
+        kind: runs.kind,
+        started: runs.started,
+        completed: runs.completed,
+        alive: runs.alive,
+        dropped: runs.dropped,
+    })
+}
+
+/// R4: a kind not exempt started, completed and filed alike, and every
+/// kind filed what fresh evaluations of the held demands file.
+fn not_the_bodies_needed(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
+    let KindAtRest { runs, filed, fresh } = at_rest;
+    let each_once = exempt || (runs.started == runs.completed && runs.completed == filed);
+    (!each_once || filed != fresh).then_some(Fault::NotTheBodiesNeeded {
+        kind: runs.kind,
+        started: runs.started,
+        completed: runs.completed,
+        filed,
+        fresh,
+    })
+}
+
+/// R5, clause (i): no body of the kind is alive.
+fn alive_while_quiet(runs: KindRuns) -> Option<Fault> {
+    (runs.alive > 0).then_some(Fault::WorkWhileQuiet(QuietWork::Alive {
+        kind: runs.kind,
+        alive: runs.alive,
+    }))
+}
+
+/// R5, clause (ii): over a turn, a wait or a run entered quiet, `spent`
+/// started no body or section, resolved no path and probed no store.
+fn spent_while_quiet(spent: &Counts) -> Option<Fault> {
+    let work = &spent.work;
+    let did = work.runs() > 0 || spent.sections > 0 || work.resolved > 0 || work.lookups > 0;
+    did.then(|| {
+        Fault::WorkWhileQuiet(QuietWork::Spent {
+            started: work.runs(),
+            sections: spent.sections,
+            resolved: work.resolved,
+            lookups: work.lookups,
+        })
+    })
+}
+
+/// R7: as many solve bodies started after the edit `edit` as its family
+/// says.
+fn solve_runs_unlike_said(edit: &'static str, said: u64, started: u64) -> Option<Fault> {
+    (started != said).then_some(Fault::SolveRunsUnlikeSaid {
+        edit,
+        said,
+        started,
+    })
+}
+
 impl Need {
     /// Follows the stretches of need through `played`: each opens at a
     /// turn, wait or run during which a live request needs a box of its
@@ -426,34 +567,68 @@ impl Need {
     /// need opened for it.
     fn judged(&self, judging: &mut Judging) -> Result<(), Fault> {
         let sides = judging.driver.watch().sides_in_order();
-        let mut made: BTreeMap<i64, (i64, u64)> = BTreeMap::new();
-        for side in sides {
-            made.entry(side.pow(3)).or_insert((side, 0)).1 += 1;
-        }
-        let volumes: BTreeSet<i64> = made.keys().chain(self.opened.keys()).copied().collect();
-        let past = volumes.iter().map(|volume| {
-            let (side, made) = made.get(volume).copied().unwrap_or((0, 0));
-            let intervals = self.opened.get(volume).copied().unwrap_or(0);
-            let past = i64::try_from(made).expect("a count fits i64")
-                - i64::try_from(intervals).expect("a count fits i64");
-            (past, side, made, intervals)
-        });
-        let Some((most, side, made, intervals)) = past.max() else {
+        let Some(most) = most_past_need(&sides, &self.opened) else {
             return Ok(());
         };
         let (family, steps) = (judging.family, judging.steps);
         let session = || in_words(family, steps).steps;
-        judging.reached.boxes_past_need(most, session);
+        judging.reached.boxes_past_need(most.past, session);
+        let fault = box_made_again(most);
         judging
             .reached
-            .add_if(Count::BoxMadeTwiceInOneNeed, most > 0);
-        let fault = (most > 0).then_some(Fault::BoxMadeAgainInOneNeed {
+            .add_if(Count::BoxMadeTwiceInOneNeed, fault.is_some());
+        judging.verdict(Rule::R6, fault)
+    }
+}
+
+/// The boxes of one side made against the stretches of need opened for
+/// its volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PastNeed {
+    /// Boxes made less stretches opened.
+    past: i64,
+    side: i64,
+    made: u64,
+    intervals: u64,
+}
+
+/// Of the boxes made with `sides`, in order, the side made most often
+/// past the stretches of need `opened` for its volume; none where no box
+/// was made and no stretch opened.
+fn most_past_need(sides: &[i64], opened: &BTreeMap<i64, u64>) -> Option<PastNeed> {
+    let mut made: BTreeMap<i64, (i64, u64)> = BTreeMap::new();
+    for side in sides {
+        made.entry(side.pow(3)).or_insert((*side, 0)).1 += 1;
+    }
+    let volumes: BTreeSet<i64> = made.keys().chain(opened.keys()).copied().collect();
+    let past = volumes.iter().map(|volume| {
+        let (side, made) = made.get(volume).copied().unwrap_or((0, 0));
+        let intervals = opened.get(volume).copied().unwrap_or(0);
+        let past = i64::try_from(made).expect("a count fits i64")
+            - i64::try_from(intervals).expect("a count fits i64");
+        PastNeed {
+            past,
             side,
             made,
             intervals,
-        });
-        judging.verdict(Rule::R6, fault)
-    }
+        }
+    });
+    past.max()
+}
+
+/// R6: no side's boxes outnumber the stretches of need opened for it.
+fn box_made_again(most: PastNeed) -> Option<Fault> {
+    let PastNeed {
+        past,
+        side,
+        made,
+        intervals,
+    } = most;
+    (past > 0).then_some(Fault::BoxMadeAgainInOneNeed {
+        side,
+        made,
+        intervals,
+    })
 }
 
 /// One session's steps judged on a driver, counted into a walk's counts.
@@ -535,18 +710,15 @@ impl<'a, 'f> Judging<'a, 'f> {
                 u64::try_from(further).expect("a count fits u64");
         }
         let family = self.family;
+        let asked = family.asked(held.asks);
         let fault = self.first_fault(|kind| {
-            let (filed, started) = (cold.filed.of(*kind), cold.started.runs_of(*kind));
-            let worked_out = worked_out.get(kind).copied().unwrap_or(0);
-            let starts_differ = !family.exempts(*kind) && started != filed;
-            (filed != worked_out || starts_differ).then_some(Fault::FreshUnlikeTheReference {
-                on: held.on,
-                asked: family.asked(held.asks),
+            let cold = ColdKind {
                 kind: *kind,
-                started,
-                filed,
-                worked_out,
-            })
+                started: cold.started.runs_of(*kind),
+                filed: cold.filed.of(*kind),
+                worked_out: worked_out.get(kind).copied().unwrap_or(0),
+            };
+            unlike_the_reference(held.on, asked, cold, family.exempts(*kind))
         });
         self.verdict(Rule::R0, fault)
     }
@@ -569,12 +741,7 @@ impl<'a, 'f> Judging<'a, 'f> {
                 self.first_fault(|kind| {
                     let on_the_session_s_store = on_the_store.filed.of(*kind);
                     let on_an_empty_store = at_rest.fresh.filed.of(*kind);
-                    let excess = *kind != Shape::ID && on_the_session_s_store != on_an_empty_store;
-                    excess.then_some(Fault::FiledPastFresh {
-                        kind: *kind,
-                        on_the_session_s_store,
-                        on_an_empty_store,
-                    })
+                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store)
                 })
             }
         };
@@ -587,14 +754,8 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
-            let runs = KindRuns::of(&at_rest.counts, *kind);
-            let filed = at_rest.filed.of(*kind);
-            let differs = !family.exempts(*kind) && runs.completed != filed;
-            differs.then_some(Fault::CompletedWithoutFiling {
-                kind: *kind,
-                completed: runs.completed,
-                filed,
-            })
+            let kind_at_rest = at_rest.of(*kind);
+            completed_without_filing(kind_at_rest, family.exempts(*kind))
         });
         self.verdict(Rule::R2, fault)
     }
@@ -605,17 +766,8 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn exactly_the_bodies_needed(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
-            let runs = KindRuns::of(&at_rest.counts, *kind);
-            let (filed, fresh) = (at_rest.filed.of(*kind), at_rest.fresh.filed.of(*kind));
-            let each_once = family.exempts(*kind)
-                || (runs.started == runs.completed && runs.completed == filed);
-            (!each_once || filed != fresh).then_some(Fault::NotTheBodiesNeeded {
-                kind: *kind,
-                started: runs.started,
-                completed: runs.completed,
-                filed,
-                fresh,
-            })
+            let kind_at_rest = at_rest.of(*kind);
+            not_the_bodies_needed(kind_at_rest, family.exempts(*kind))
         });
         self.verdict(Rule::R4, fault)
     }
@@ -650,16 +802,7 @@ impl<'a, 'f> Judging<'a, 'f> {
         if caused {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| {
-            let runs = KindRuns::of(&played.after, *kind);
-            (runs.dropped > 0).then_some(Fault::RunLost {
-                kind: *kind,
-                started: runs.started,
-                completed: runs.completed,
-                alive: runs.alive,
-                dropped: runs.dropped,
-            })
-        });
+        let fault = self.first_fault(|kind| run_lost(KindRuns::of(&played.after, *kind)));
         self.verdict(Rule::R3, fault)
     }
 
@@ -668,34 +811,17 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
         let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
         if entered && turning {
-            let spent = played.after.since(&played.before);
             let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
             self.reached.add(Count::QuietTurn, 1);
             self.reached
                 .add_if(Count::QuietTurnWithSectionsRunning, running);
-            let work = &spent.work;
-            let did =
-                work.runs() > 0 || spent.sections > 0 || work.resolved > 0 || work.lookups > 0;
-            let fault = did.then(|| {
-                Fault::WorkWhileQuiet(QuietWork::Spent {
-                    started: work.runs(),
-                    sections: spent.sections,
-                    resolved: work.resolved,
-                    lookups: work.lookups,
-                })
-            });
+            let fault = spent_while_quiet(&played.after.since(&played.before));
             self.verdict(Rule::R5, fault)?;
         }
         if !left {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| {
-            let alive = KindRuns::of(&played.after, *kind).alive;
-            (alive > 0).then_some(Fault::WorkWhileQuiet(QuietWork::Alive {
-                kind: *kind,
-                alive,
-            }))
-        });
+        let fault = self.first_fault(|kind| alive_while_quiet(KindRuns::of(&played.after, *kind)));
         self.verdict(Rule::R5, fault)
     }
 
@@ -714,11 +840,217 @@ impl<'a, 'f> Judging<'a, 'f> {
         let cells = spent.runs_of(Cell::ID);
         self.reached
             .add_if(Count::SolveNotRunAgain, asked.said == 0 && cells > 0);
-        let fault = (started != asked.said).then(|| Fault::SolveRunsUnlikeSaid {
-            edit: self.family.edit(asked.edit).label,
-            said: asked.said,
-            started,
-        });
+        let edit = self.family.edit(asked.edit).label;
+        let fault = solve_runs_unlike_said(edit, asked.said, started);
         self.verdict(Rule::R7, fault)
+    }
+}
+
+mod tests {
+    use std::collections::BTreeMap;
+
+    use reify_eval_core::{Kind, KindId};
+
+    use super::{
+        ColdKind, KindAtRest, KindRuns, PastNeed, alive_while_quiet, box_made_again,
+        completed_without_filing, filed_past_fresh, most_past_need, not_the_bodies_needed,
+        run_lost, solve_runs_unlike_said, spent_while_quiet, unlike_the_reference,
+    };
+    use crate::snapshot_function::driver::Counts;
+    use crate::snapshot_function::family::{Rule, SnapshotNo};
+    use crate::snapshot_function::judge::{Check, Fault, QuietWork};
+    use crate::toy::{Cell, Shape};
+
+    /// Asserts that `found` is `expected`, a fault of `rule`.
+    fn assert_breaks(rule: Rule, found: Option<Fault>, expected: Fault) {
+        assert_eq!(expected.check(), Check::Runs(rule), "{expected}");
+        assert_eq!(found, Some(expected));
+    }
+
+    fn runs(kind: KindId, started: u64, completed: u64, alive: u64) -> KindRuns {
+        KindRuns {
+            kind,
+            started,
+            completed,
+            alive,
+            dropped: started - completed - alive,
+        }
+    }
+
+    #[test]
+    fn a_cold_core_starting_more_cell_bodies_than_it_files_breaks_r0_unless_cell_is_exempt() {
+        let cold = ColdKind {
+            kind: Cell::ID,
+            started: 3,
+            filed: 2,
+            worked_out: 2,
+        };
+        let on = SnapshotNo(1);
+        let expected = Fault::FreshUnlikeTheReference {
+            on,
+            asked: "[y]",
+            kind: Cell::ID,
+            started: 3,
+            filed: 2,
+            worked_out: 2,
+        };
+        assert_breaks(
+            Rule::R0,
+            unlike_the_reference(on, "[y]", cold, false),
+            expected,
+        );
+        assert_eq!(unlike_the_reference(on, "[y]", cold, true), None);
+        let filed_past = ColdKind { filed: 3, ..cold };
+        let exempt = unlike_the_reference(on, "[y]", filed_past, true);
+        assert!(
+            matches!(
+                exempt,
+                Some(Fault::FreshUnlikeTheReference { filed: 3, .. })
+            ),
+            "an exempt kind still files one result per node worked out: {exempt:?}"
+        );
+    }
+
+    #[test]
+    fn a_cell_filed_on_the_session_s_store_past_what_an_empty_one_files_breaks_r1() {
+        let expected = Fault::FiledPastFresh {
+            kind: Cell::ID,
+            on_the_session_s_store: 3,
+            on_an_empty_store: 2,
+        };
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2), expected);
+        assert_eq!(
+            filed_past_fresh(Shape::ID, 3, 2),
+            None,
+            "shapes are left out"
+        );
+    }
+
+    #[test]
+    fn three_cell_bodies_completed_against_two_results_break_r2_unless_cell_is_exempt() {
+        let at_rest = KindAtRest {
+            runs: runs(Cell::ID, 3, 3, 0),
+            filed: 2,
+            fresh: 2,
+        };
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Cell::ID,
+            completed: 3,
+            filed: 2,
+        };
+        assert_breaks(Rule::R2, completed_without_filing(at_rest, false), expected);
+        assert_eq!(completed_without_filing(at_rest, true), None);
+    }
+
+    #[test]
+    fn a_shape_body_started_and_neither_completed_nor_alive_breaks_r3() {
+        let expected = Fault::RunLost {
+            kind: Shape::ID,
+            started: 2,
+            completed: 1,
+            alive: 0,
+            dropped: 1,
+        };
+        assert_breaks(Rule::R3, run_lost(runs(Shape::ID, 2, 1, 0)), expected);
+        assert_eq!(run_lost(runs(Shape::ID, 2, 1, 1)), None);
+    }
+
+    #[test]
+    fn a_shape_filed_past_what_fresh_evaluations_file_breaks_r4_even_where_exempt() {
+        let at_rest = KindAtRest {
+            runs: runs(Shape::ID, 2, 2, 0),
+            filed: 2,
+            fresh: 1,
+        };
+        let expected = Fault::NotTheBodiesNeeded {
+            kind: Shape::ID,
+            started: 2,
+            completed: 2,
+            filed: 2,
+            fresh: 1,
+        };
+        assert_breaks(
+            Rule::R4,
+            not_the_bodies_needed(at_rest, false),
+            expected.clone(),
+        );
+        assert_breaks(Rule::R4, not_the_bodies_needed(at_rest, true), expected);
+        let exact = KindAtRest {
+            fresh: 2,
+            ..at_rest
+        };
+        assert_eq!(not_the_bodies_needed(exact, false), None);
+    }
+
+    #[test]
+    fn a_shape_body_alive_after_a_step_that_leaves_the_core_quiet_breaks_r5_i() {
+        let expected = Fault::WorkWhileQuiet(QuietWork::Alive {
+            kind: Shape::ID,
+            alive: 1,
+        });
+        assert_breaks(
+            Rule::R5,
+            alive_while_quiet(runs(Shape::ID, 1, 0, 1)),
+            expected,
+        );
+        assert_eq!(alive_while_quiet(runs(Shape::ID, 1, 1, 0)), None);
+    }
+
+    #[test]
+    fn a_section_started_over_a_turn_entered_quiet_breaks_r5_ii() {
+        let mut spent = Counts {
+            sections: 1,
+            ..Counts::default()
+        };
+        spent.work.lookups = 2;
+        let expected = Fault::WorkWhileQuiet(QuietWork::Spent {
+            started: 0,
+            sections: 1,
+            resolved: 0,
+            lookups: 2,
+        });
+        assert_breaks(Rule::R5, spent_while_quiet(&spent), expected);
+        let mut touched = Counts::default();
+        touched.work.touched = 4;
+        assert_eq!(spent_while_quiet(&touched), None, "entries touched pass");
+    }
+
+    #[test]
+    fn two_boxes_of_one_side_in_one_stretch_of_need_break_r6_and_one_in_none_does_too() {
+        let one_stretch = BTreeMap::from([(8, 1)]);
+        let twice = most_past_need(&[2, 2], &one_stretch);
+        let past = PastNeed {
+            past: 1,
+            side: 2,
+            made: 2,
+            intervals: 1,
+        };
+        assert_eq!(twice, Some(past));
+        let expected = Fault::BoxMadeAgainInOneNeed {
+            side: 2,
+            made: 2,
+            intervals: 1,
+        };
+        assert_breaks(Rule::R6, box_made_again(past), expected);
+        let unneeded = most_past_need(&[2, 3], &one_stretch).expect("boxes were made");
+        let expected = Fault::BoxMadeAgainInOneNeed {
+            side: 3,
+            made: 1,
+            intervals: 0,
+        };
+        assert_breaks(Rule::R6, box_made_again(unneeded), expected);
+        let once = most_past_need(&[2], &one_stretch).expect("a box was made");
+        assert_eq!(box_made_again(once), None);
+    }
+
+    #[test]
+    fn a_solve_body_started_where_the_family_says_none_breaks_r7() {
+        let expected = Fault::SolveRunsUnlikeSaid {
+            edit: "a := 2",
+            said: 0,
+            started: 1,
+        };
+        assert_breaks(Rule::R7, solve_runs_unlike_said("a := 2", 0, 1), expected);
+        assert_eq!(solve_runs_unlike_said("k := -2", 1, 1), None);
     }
 }
