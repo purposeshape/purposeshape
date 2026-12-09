@@ -7,28 +7,42 @@
 //! each solver states what that means for its boundary conditions
 //! (esc-8683-2): the elastic cantilever treats it as a support it does not
 //! realize, modal refuses it with the quiet `Failed`.
+//!
+//! A `PointSupport` is placed by a typed point, never a `target`
+//! (coordinate-target-fea D1), so it decodes to a [`PointTarget`] and borrows
+//! neither face support kind.
 
-use reify_ir::Value;
+use reify_ir::{StructureInstanceData, Value};
 use reify_solver_elastic::SupportKind;
 
-use super::{DecodeFailure, InputDecodeError, Target, decode_target, structure_fields};
+use super::{
+    DecodeFailure, InputDecodeError, Target, decode_target, read_point3, required_field,
+    required_value, structure_fields,
+};
+use crate::arg_acceptance::length_spec;
+use crate::compute_targets::point_support::PointTarget;
 
 /// The trait every support conforms to: the path of a support whose kind is
 /// not known.
 const SUPPORT: &str = "Support";
 
-/// The declared field that places a support.
+/// The declared field that places a face support.
 const TARGET_FIELD: &str = "target";
 
-/// The stdlib structure that declares each support kind: the one statement
-/// of that fact.
+/// The stdlib structure that declares each face support kind: the one
+/// statement of that fact.
 const SUPPORT_KINDS: [(&str, SupportKind); 2] = [
     ("FixedSupport", SupportKind::Fixed),
     ("PinnedSupport", SupportKind::Pinned),
 ];
 
-const SUPPORT_STRUCTURES: [&str; SUPPORT_KINDS.len()] = {
-    let mut names = [""; SUPPORT_KINDS.len()];
+/// The stdlib structure of a coordinate-addressed support.
+const POINT_SUPPORT: &str = "PointSupport";
+
+/// Every support structure the decoder knows: the face kinds, then
+/// [`POINT_SUPPORT`].
+const SUPPORT_STRUCTURES: [&str; SUPPORT_KINDS.len() + 1] = {
+    let mut names = [POINT_SUPPORT; SUPPORT_KINDS.len() + 1];
     let mut i = 0;
     while i < SUPPORT_KINDS.len() {
         names[i] = SUPPORT_KINDS[i].0;
@@ -37,14 +51,14 @@ const SUPPORT_STRUCTURES: [&str; SUPPORT_KINDS.len()] = {
     names
 };
 
-/// One declared support: what it constrains and where.
+/// One declared face support: what it constrains and where.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SupportSpec {
+pub(crate) struct FaceSupportSpec {
     pub kind: SupportKind,
     pub target: Target,
 }
 
-impl SupportSpec {
+impl FaceSupportSpec {
     /// The quiet `Unresolved` failure at this support's `target`, for a
     /// solver that refuses a support whose place is not known yet.
     pub(crate) fn unresolved_target(&self) -> InputDecodeError {
@@ -54,6 +68,32 @@ impl SupportSpec {
             DecodeFailure::Unresolved,
         )
     }
+}
+
+/// One declared support, of either placement.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SupportSpec {
+    Face(FaceSupportSpec),
+    Point(PointTarget),
+}
+
+/// A decoded supports list split by placement, each half in list order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct PartitionedSupports {
+    pub faces: Vec<FaceSupportSpec>,
+    pub points: Vec<PointTarget>,
+}
+
+/// `specs` split into its face and point supports, each in list order.
+pub(crate) fn partition_supports(specs: Vec<SupportSpec>) -> PartitionedSupports {
+    let mut partitioned = PartitionedSupports::default();
+    for spec in specs {
+        match spec {
+            SupportSpec::Face(face) => partitioned.faces.push(face),
+            SupportSpec::Point(point) => partitioned.points.push(point),
+        }
+    }
+    partitioned
 }
 
 /// The positional `supports` input, one [`SupportSpec`] per item in order.
@@ -85,6 +125,9 @@ pub(crate) fn support_structure_name(kind: SupportKind) -> &'static str {
 
 fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
     let data = structure_fields(item, SUPPORT)?;
+    if data.type_name == POINT_SUPPORT {
+        return decode_point_support(data).map(SupportSpec::Point);
+    }
     let (structure, kind) = SUPPORT_KINDS
         .iter()
         .find(|(structure, _)| *structure == data.type_name)
@@ -99,9 +142,38 @@ fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
                 },
             )
         })?;
-    Ok(SupportSpec {
+    Ok(SupportSpec::Face(FaceSupportSpec {
         kind,
         target: decode_target(data, structure, TARGET_FIELD)?,
+    }))
+}
+
+/// A `PointSupport`: `at` a finite `Point3<Length>`, `radius` a finite,
+/// non-negative `Length`. The stdlib declares no radius constraint (a
+/// template constraint checks only the template default), so the refusal
+/// of a negative radius lives here.
+fn decode_point_support(data: &StructureInstanceData) -> Result<PointTarget, InputDecodeError> {
+    const AT: &str = "at";
+    const RADIUS: &str = "radius";
+    let at = read_point3(
+        required_value(data, POINT_SUPPORT, AT)?,
+        POINT_SUPPORT,
+        Some(AT),
+        &length_spec(),
+    )?;
+    let radius = required_field(data, POINT_SUPPORT, RADIUS, &length_spec())?;
+    if !(radius.is_finite() && radius >= 0.0) {
+        return Err(InputDecodeError::wrong_shape(
+            POINT_SUPPORT,
+            Some(RADIUS),
+            "a non-negative finite Length",
+            radius.to_string(),
+        ));
+    }
+    Ok(PointTarget {
+        at,
+        radius,
+        span: data.source_span(),
     })
 }
 

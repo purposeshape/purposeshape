@@ -222,10 +222,10 @@ use super::shell_solve::{
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed, ElasticOptions,
-    ExecutionParams, GravitySpec, InputDecodeError, LoadPath, LoadSpec, PointLoadSpec,
-    PressureDirection, PressureLoadSpec, ShellRouteParams, SupportSpec, Target, decode_loads,
-    decode_supports, material_density, read_component, read_positional, required_field,
-    structure_fields, support_structure_name,
+    ExecutionParams, FaceSupportSpec, GravitySpec, InputDecodeError, LoadPath, LoadSpec,
+    PartitionedSupports, PointLoadSpec, PressureDirection, PressureLoadSpec, ShellRouteParams,
+    Target, decode_loads, decode_supports, material_density, partition_supports, read_component,
+    read_positional, required_field, structure_fields, support_structure_name,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -362,7 +362,7 @@ const SYNTHETIC_CLAMP_FACE: &str = "root";
 ///
 /// A name read, NOT topology selector resolution. Interim name read;
 /// Bmig2-consume (#5313, PRD D9) replaces it with node-set resolution.
-fn any_support_targets(supports: &[SupportSpec], face: &str) -> bool {
+fn any_support_targets(supports: &[FaceSupportSpec], face: &str) -> bool {
     supports
         .iter()
         .any(|support| matches!(&support.target, Target::Named(name) if name == face))
@@ -375,7 +375,7 @@ fn any_support_targets(supports: &[SupportSpec], face: &str) -> bool {
 /// there is dropped too, since the clamp also fixes the rotations it leaves
 /// free.
 fn shell_dropped_support_warnings(
-    supports: &[SupportSpec],
+    supports: &[FaceSupportSpec],
 ) -> impl Iterator<Item = Diagnostic> + '_ {
     supports
         .iter()
@@ -621,7 +621,10 @@ pub fn solve_elastic_static_trampoline(
         body_force,
         diagnostics: load_diagnostics,
     } = collect_loads(loads, density);
-    let supports: &[SupportSpec] = &gate_or_fail!(decode_supports(&value_inputs[5]));
+    let supports = gate_or_fail!(decode_supports(&value_inputs[5]));
+    let support_count = supports.len();
+    let PartitionedSupports { faces, .. } = partition_supports(supports);
+    let faces: &[FaceSupportSpec] = &faces;
 
     // ── (3b) Shell-route dispatch (task 3594/δ) ──────────────────────────────
     //
@@ -717,14 +720,14 @@ pub fn solve_elastic_static_trampoline(
     // for support_count>0 is out of scope (task #4090); mirrors the
     // NoLoads/ThinBody advisories above, which likewise emit no
     // structured_detail.
-    if supports.is_empty() {
+    if support_count == 0 {
         let failure = FeaFailure::UnderConstrained { support_count: 0 };
         route_diagnostics.push(fea_diagnostic_to_core(&failure, None));
         if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
-    } else if !any_support_targets(supports, SYNTHETIC_CLAMP_FACE) {
-        let failure = FeaFailure::UnderConstrained { support_count: supports.len() };
+    } else if !any_support_targets(faces, SYNTHETIC_CLAMP_FACE) {
+        let failure = FeaFailure::UnderConstrained { support_count };
         let span = first_instance_source_span(&value_inputs[5]);
         route_diagnostics.push(fea_diagnostic_to_core(&failure, span));
     }
@@ -881,7 +884,7 @@ pub fn solve_elastic_static_trampoline(
             )));
         }
         // Retired by #9119, which refuses these supports before routing.
-        route_diagnostics.extend(shell_dropped_support_warnings(supports));
+        route_diagnostics.extend(shell_dropped_support_warnings(faces));
         let shell_tip_force = -tip_force[2];
         let (channels, mid_field, max_von_mises, converged, iterations) =
             super::shell_solve::solve_shell_static(length, width, height, iso, shell_tip_force);
@@ -1008,7 +1011,7 @@ pub fn solve_elastic_static_trampoline(
     // (production today — the dormant activation seam), `bc_override` is `None`
     // and the coordinate path runs unchanged (byte-identical, backward compatible).
     let bc_override = if let Some(h) = realized_handle {
-        let (clamp, load, bc_diags) = loads_supports_to_bc_node_sets(h, loads, supports);
+        let (clamp, load, bc_diags) = loads_supports_to_bc_node_sets(h, loads, faces);
         // A present target that matched no boundary node is a genuinely
         // unsatisfiable BC (FeaFailure::SelectorNoMatch, Error severity). Surface
         // it and Fail — never silently apply an empty boundary condition (task
@@ -1985,7 +1988,7 @@ pub(crate) fn has_usable_realized_solver_mesh(
 pub(crate) fn loads_supports_to_bc_node_sets(
     realized: &RealizationReadHandle,
     loads: &[LoadSpec],
-    supports: &[SupportSpec],
+    supports: &[FaceSupportSpec],
 ) -> (Option<Vec<u32>>, Option<Vec<u32>>, Vec<Diagnostic>) {
     let boundary = realized.boundary();
     let mut diagnostics = Vec::new();
@@ -2001,7 +2004,7 @@ pub(crate) fn loads_supports_to_bc_node_sets(
 /// The resolved face handles of every support whose target the build
 /// resolved, each labelled by the structure that declared it.
 fn resolved_support_targets(
-    supports: &[SupportSpec],
+    supports: &[FaceSupportSpec],
 ) -> Vec<(&'static str, Vec<GeometryHandleId>)> {
     supports
         .iter()
@@ -4897,12 +4900,10 @@ mod tests {
         )
     }
 
-    /// `supports`, decoded as the trampoline decodes `value_inputs[5]`.
-    fn decoded_supports(
-        supports: &Value,
-    ) -> Vec<crate::compute_targets::stdlib_inputs::SupportSpec> {
-        crate::compute_targets::stdlib_inputs::decode_supports(supports)
-            .expect("these supports decode")
+    /// The face supports of `supports`, decoded and partitioned as the
+    /// trampoline decodes `value_inputs[5]`.
+    fn decoded_supports(supports: &Value) -> Vec<FaceSupportSpec> {
+        partition_supports(decode_supports(supports).expect("these supports decode")).faces
     }
 
     fn decoded_loads(loads: &Value) -> Vec<LoadSpec> {

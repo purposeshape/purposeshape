@@ -59,9 +59,10 @@ use crate::compute_targets::modal_result::{
 };
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
-    DampingKind, DecodeFailure, DecodeStdlibInput, InputDecodeError, MechanismModalOptions,
-    ModalOptions, SupportSpec, Target, positional, read_direction, read_list, read_positional,
-    required_direction, required_field, required_value, structure_fields, support_structure_name,
+    DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
+    MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
+    positional, read_direction, read_list, read_positional, required_direction, required_field,
+    required_value, structure_fields, support_structure_name,
 };
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -1488,7 +1489,8 @@ pub(crate) fn run_modal_analysis(
     let mesh = build_beam_mesh(length, width, height);
 
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
-    let supports = match support_targets(&options.boundary_conditions) {
+    let PartitionedSupports { faces, .. } = partition_supports(options.boundary_conditions);
+    let supports = match support_targets(&faces) {
         Ok(supports) => supports,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
@@ -4039,7 +4041,7 @@ fn face_realization(kind: SupportKind, target: &str, company: &FaceCompany) -> F
 /// The declared kind is what the author WROTE; what it constrains on a face
 /// is [`FaceRealization`], decided by [`face_realization`].
 fn support_targets(
-    supports: &[SupportSpec],
+    supports: &[FaceSupportSpec],
 ) -> Result<Vec<(SupportKind, String)>, InputDecodeError> {
     let mut targets = Vec::new();
     for support in supports {
@@ -6902,9 +6904,8 @@ mod tests {
         supports: Vec<Value>,
     ) -> Result<Vec<(SupportKind, String)>, crate::compute_targets::stdlib_inputs::InputDecodeError>
     {
-        support_targets(&crate::compute_targets::stdlib_inputs::decode_supports(
-            &Value::List(supports),
-        )?)
+        use crate::compute_targets::stdlib_inputs::{decode_supports, partition_supports};
+        support_targets(&partition_supports(decode_supports(&Value::List(supports))?).faces)
     }
 
     /// A typed `target` the interim name read cannot realize — here the
