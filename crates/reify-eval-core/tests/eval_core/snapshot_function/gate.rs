@@ -530,6 +530,7 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::BoundOfNothing,
     ];
     GateWalk::new(walk, &required)
@@ -590,6 +591,7 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
     ];
@@ -623,6 +625,65 @@ fn the_measure_requests_walk_replaces_and_ends_against_a_running_section() {
     let ended = [Move::End { request: first }, open(On::Held(FIRST), m)];
     assert!(walk_of.enumerates(&[&running[..], &replaced].concat()));
     assert!(walk_of.enumerates(&[&running[..], &ended].concat()));
+}
+
+/// After a request for [m] given a turn, which leaves s's section running,
+/// and a request for [m] on the edit of u, whose lookup of s meets the run
+/// of that box on the snapshot it was edited from: up to three more moves,
+/// as in the measure requests walk. The next turn or run joins the run in
+/// flight; after it, the joined run's own request ended while the joiner
+/// waits on it, the joiner's demand replaced, or a further edit.
+pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
+    let family = a_measure_over_a_shape();
+    let m = family.demand_labelled("[m]");
+    let on_u = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let alphabet = Alphabet {
+        edits: family.edit_ids().collect(),
+        ..Alphabet::requests(&family)
+    };
+    let walk = Walk {
+        alphabet,
+        family,
+        setup: vec![open(On::Held(FIRST), m), Move::Turn, open(on_u, m)],
+        longest: 3,
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::RunInFlightJoined,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_joined() {
+    a_measure_over_a_shape_joined().walked();
+}
+
+/// After the join, the joined run's own request ended while the joiner
+/// waits on it; and the joiner's demand replaced by nothing, then the run's
+/// own request ended.
+#[test]
+fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner_s_demand() {
+    let walk_of = a_measure_over_a_shape_joined().walk;
+    let nothing = walk_of.family.demand_labelled("[]");
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let (starter, joiner) = (RequestNo(0), RequestNo(1));
+    let ended = [Move::Turn, Move::End { request: starter }, Move::Wait];
+    let replaced = [
+        Move::Turn,
+        Move::Replace {
+            request: joiner,
+            demand: nothing,
+        },
+        Move::End { request: starter },
+    ];
+    assert!(walk_of.enumerates(&after(&ended)));
+    assert!(walk_of.enumerates(&after(&replaced)));
 }
 
 /// Edits in a row from the latest snapshot, each request for [q]: the depth
