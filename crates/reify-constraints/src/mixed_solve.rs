@@ -210,7 +210,7 @@ struct Walk {
 /// A witness is an accepted leaf; a failed or undecided inner solve rejects
 /// the leaf, so it is pruning evidence and does not count toward `cap`. A
 /// search CP-SAT refuses to start answers with its own `SolveResult`.
-fn walk(
+fn enumerate_residual_leaves(
     problem: &ResolutionProblem,
     split: &MixedSplit,
     dispatch: Option<&dyn ComputeDispatch>,
@@ -271,7 +271,7 @@ fn solve_with_budget(
     let mut inner = |residual: &ResolutionProblem| {
         LeafOutcome::from_solve(DimensionalSolver.solve_with_dispatch(residual, dispatch))
     };
-    match walk(problem, split, dispatch, 2, node_budget, &mut inner) {
+    match enumerate_residual_leaves(problem, split, dispatch, 2, node_budget, &mut inner) {
         Ok(walk) => verdict(problem, split, walk, node_budget),
         Err(refused) => refused,
     }
@@ -307,7 +307,7 @@ fn solve_ranked_with_budget(
     let mut inner = |residual: &ResolutionProblem| {
         LeafOutcome::from_ranked(DimensionalSolver.solve_ranked_with_dispatch(residual, dispatch))
     };
-    let walk = match walk(
+    let walk = match enumerate_residual_leaves(
         problem,
         split,
         dispatch,
@@ -661,8 +661,9 @@ mod tests {
     }
 
     /// The up = false leaf is made infeasible by a second EQUALITY rather than
-    /// a bound: DimensionalSolver reports an equality beside any inequality as
-    /// unsatisfied (residual 5e-7, the centrality-penalty offset).
+    /// a bound because, until #6678 lands, DimensionalSolver reports an
+    /// equality beside any inequality as unsatisfied (residual 5e-7, the
+    /// centrality-penalty offset).
     #[test]
     fn a_single_feasible_leaf_with_a_determined_residual_is_unique() {
         let p = up_t(
