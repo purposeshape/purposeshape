@@ -1,7 +1,9 @@
 //! The dangling-handle taxonomy on `OpenVdbKernel` beyond the shared contract
 //! probe (PRD L6): Surface's grid and ApplyTransform's target, tessellate,
 //! and query and export over several kinds each report a never-minted id as
-//! the target enum's invalid-handle variant carrying that id.
+//! the target enum's invalid-handle variant carrying that id. A LIVE mesh
+//! handle passed where a voxel grid is required is `OperationFailed`, never
+//! the dangling variant.
 
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryKernel, GeometryOp, GeometryQuery,
@@ -72,4 +74,22 @@ fn query_and_export_on_a_dangling_handle_report_invalid_handle() {
         }
     }
     assert!(buf.is_empty(), "a rejected export must write nothing");
+}
+
+#[test]
+fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid_reference() {
+    let mut kernel = OpenVdbKernel::new();
+    let mesh_id = GeometryKernel::register_mesh_handle(
+        &mut kernel,
+        &reify_test_support::mesh_fixtures::unit_cube_mesh(),
+    )
+    .expect("unit cube registers")
+    .id;
+
+    let result = GeometryKernel::realize_mesh_from_voxel(&kernel, mesh_id, 0.0, false);
+    assert!(
+        matches!(result, Err(GeometryError::OperationFailed(_))),
+        "realize_mesh_from_voxel({mesh_id:?}): a registered mesh is a live handle of the \
+         wrong kind, not a dangling one, so expected OperationFailed, got {result:?}"
+    );
 }
