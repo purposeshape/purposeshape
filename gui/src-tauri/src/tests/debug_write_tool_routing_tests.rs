@@ -700,18 +700,25 @@ fn write_tool_bypasses(source: &str) -> Vec<Bypass> {
     bypasses
 }
 
-/// Reads the real `debug_server.rs` this gate is asserted against.
+/// Reads the real debug-MCP source this gate is asserted against: `debug_server.rs`
+/// (the handlers and dispatch arms) then `debug_protocol.rs` (the registry and the
+/// seams), concatenated.
 ///
 /// Located from the run-time package dir, so a seeded warm lane reads its own
 /// checkout's copy (esc-4906-57).
 fn debug_server_source() -> String {
-    let path = reify_test_support::test_package::manifest_dir().join("src/debug_server.rs");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!(
-            "failed to read {} for the INV-GUI-2 gate: {e}",
-            path.display()
-        )
-    })
+    let src = reify_test_support::test_package::manifest_dir().join("src");
+    ["debug_server.rs", "debug_protocol.rs"]
+        .map(|file| {
+            let path = src.join(file);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "failed to read {} for the INV-GUI-2 gate: {e}",
+                    path.display()
+                )
+            })
+        })
+        .join("\n")
 }
 
 /// The break-glass env knob, named ONCE so no branch and no message can drift
@@ -749,7 +756,7 @@ fn sweep_outcome(source: &str, bypass_env: Option<&str>) -> SweepOutcome {
     ))
     .chain(bypasses.iter().map(|b| {
         format!(
-            "  {} -> {} ({:?}) in gui/src-tauri/src/debug_server.rs",
+            "  {} -> {} ({:?}) in gui/src-tauri/src/{{debug_server,debug_protocol}}.rs",
             b.tool, b.handler, b.kind
         )
     }))
@@ -884,15 +891,16 @@ fn compliant_fixtures_in_both_seam_shapes_are_clean() {
     assert_eq!(write_tool_bypasses(COMPLIANT_SOURCE), vec![]);
 }
 
-/// THE gate: the mechanized corpus sweep against the real `debug_server.rs`.
+/// THE gate: the mechanized corpus sweep against the real `debug_server.rs` and
+/// `debug_protocol.rs`.
 #[test]
 fn every_debug_write_tool_routes_through_the_delta_choke_point() {
     let source = debug_server_source();
 
     // NON-VACUITY FLOOR — checked first so a moved file, a stopped parser, or
-    // the write-tool cluster moving to its own module (weighed under
-    // `debug_server.rs`'s "WHY THE CLUSTER LIVES IN THIS FILE" note) reds
-    // instead of passing vacuously.
+    // the write-tool cluster moving to a module this gate does not read (see
+    // `debug_protocol.rs`'s "WHERE THE CLUSTER'S TWINS LIVE" note) reds instead
+    // of passing vacuously.
     //
     // Anchored on the REGISTRY, not the arms, which is what makes the headroom
     // sound: a broken arm parser empties the arms while the registry still
@@ -903,7 +911,8 @@ fn every_debug_write_tool_routes_through_the_delta_choke_point() {
     let advertised = registry_tool_names(&strip_comments(&source));
     assert!(
         advertised.len() >= 3,
-        "ToolDef-registry scan of debug_server.rs found only {} `reify_*` tool(s) (expected \
+        "ToolDef-registry scan of debug_server.rs + debug_protocol.rs found only {} `reify_*` \
+         tool(s) (expected \
          >= 3) — the checker may be reading the wrong file, the registry parser may have \
          stopped matching, or the write tools may have moved to another module",
         advertised.len()
@@ -1055,7 +1064,7 @@ fn every_refresh_baseline_seam_actually_refreshes() {
     let seams = seam_fns(&code);
     assert!(
         seams.len() >= 3,
-        "seam scan of debug_server.rs found only {} `*_and_refresh_baseline` fn(s) \
+        "seam scan of debug_protocol.rs found only {} `*_and_refresh_baseline` fn(s) \
          (expected >= 3) — the seam family may have been renamed, or the fn-signature \
          parser may have stopped matching: {seams:?}",
         seams.len()
@@ -1132,7 +1141,8 @@ fn every_anchor_this_module_cites_still_exists() {
     assert_eq!(
         missing,
         Vec::<&str>::new(),
-        "this module's prose cites top-level fn(s) `debug_server.rs` no longer defines — \
+        "this module's prose cites top-level fn(s) neither `debug_server.rs` nor \
+         `debug_protocol.rs` defines any more — \
          re-point the prose at whatever replaced them (or `FnIndex` has stopped resolving)"
     );
 }

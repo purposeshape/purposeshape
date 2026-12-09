@@ -10,8 +10,8 @@
 //!
 //! `REIFY_REBUILD_COST_DESIGN=<workspace-relative .ri>` measures another design.
 //!
-//! A child of `debug_server::tests` so it builds only under the `gui` feature,
-//! which is what links the OCCT kernel. It reaches public items only.
+//! In the gated `debug_server_tests` because it needs the OCCT kernel, which
+//! only the `gui` feature links. It reaches public items only.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_ir::ExportFormat;
 
 use crate::commands::save_file_impl;
-use crate::debug_server::{
+use crate::debug_protocol::{
     reify_export_on_engine_and_refresh_baseline, reify_save_file_on_engine_and_refresh_baseline,
     write_tool_frontend_payload,
 };

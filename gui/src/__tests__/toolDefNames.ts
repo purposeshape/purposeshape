@@ -110,9 +110,12 @@ export function analyzeToolDefs(rustSource: string): ToolDefExtraction {
 }
 
 /**
- * Read gui/src-tauri/src/debug_server.rs via the shared `readTauriSrc`, which
- * owns the one path computation (see ./tauriSource.ts).
+ * Read the debug-MCP server's Rust source, which spans two files: the gated
+ * gui/src-tauri/src/debug_server.rs (HTTP transport, `dispatch_tool`) and the
+ * ungated debug_protocol.rs (`tool_defs()`, `dispatch_stateless_tool`).  Both
+ * go through the shared `readTauriSrc`, which owns the one path computation
+ * (see ./tauriSource.ts).
  */
 export function readDebugServerSource(): string {
-  return readTauriSrc('debug_server.rs');
+  return readTauriSrc('debug_server.rs') + '\n' + readTauriSrc('debug_protocol.rs');
 }

@@ -90,11 +90,6 @@ fn resolve_unknown_id_returns_err() {
 /// The `source` parameter is what lets one test build TWO states that differ by
 /// a single parameter and compare them — the constraint-flip test at the end of
 /// this file — without a second construction site drifting from this one.
-///
-/// `gui`-gated with its consumers below: `debug_server` is itself behind
-/// `#[cfg(feature = "gui")]`, so these ride verify.sh's `--features gui`
-/// TEST-EXECUTION pass.
-#[cfg(feature = "gui")]
 fn boundary_gui_state_from(source: &str) -> crate::types::GuiState {
     use reify_constraints::SimpleConstraintChecker;
     use reify_test_support::MockGeometryKernel;
@@ -111,7 +106,6 @@ fn boundary_gui_state_from(source: &str) -> crate::types::GuiState {
 
 /// The default fixture state — `bracket_source()` through
 /// [`boundary_gui_state_from`].
-#[cfg(feature = "gui")]
 fn boundary_gui_state() -> crate::types::GuiState {
     boundary_gui_state_from(reify_test_support::bracket_source())
 }
@@ -130,7 +124,6 @@ fn boundary_gui_state() -> crate::types::GuiState {
 /// test in this file runs into: `create_request` has not inserted the pending
 /// entry yet when the spawned task first fires. The id is deterministically 1 on
 /// a fresh transport.
-#[cfg(feature = "gui")]
 async fn round_trip_write_tool_payload(payload: &serde_json::Value) -> serde_json::Value {
     let raw = serde_json::to_string(payload).expect("payload must serialize");
 
@@ -176,7 +169,6 @@ async fn round_trip_write_tool_payload(payload: &serde_json::Value) -> serde_jso
 /// (serialize → transport → deserialize) rather than on the serializer alone,
 /// because the failure this guards against is a payload that is well-formed
 /// in-process and lossy at the wire.
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn write_tool_frontend_payload_survives_the_transport() {
     let gui_state = boundary_gui_state();
@@ -185,7 +177,7 @@ async fn write_tool_frontend_payload_survives_the_transport() {
         "the fixture must carry values, or the round-trip below proves nothing"
     );
 
-    let payload = crate::debug_server::write_tool_frontend_payload(
+    let payload = crate::debug_protocol::write_tool_frontend_payload(
         &gui_state,
         Some(("/tmp/part.ri", "// new text")),
     )
@@ -222,12 +214,11 @@ async fn write_tool_frontend_payload_survives_the_transport() {
 /// not a `null` one. The frontend handler distinguishes the two, and the
 /// pure-state write tools (`reify_save_file`, `reify_export`) plus the
 /// re-expressed `fea_case_frontend_payload` all ride this arm.
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn write_tool_frontend_payload_omits_file_when_absent() {
     let gui_state = boundary_gui_state();
 
-    let payload = crate::debug_server::write_tool_frontend_payload(&gui_state, None)
+    let payload = crate::debug_protocol::write_tool_frontend_payload(&gui_state, None)
         .expect("write_tool_frontend_payload must return Ok");
 
     let obj = payload.as_object().expect("payload must be a JSON object");
@@ -257,7 +248,6 @@ async fn write_tool_frontend_payload_omits_file_when_absent() {
 /// refused push that reads as success leaves `last_state` ahead of the
 /// frontend (bug #7) while the AI client is told the write landed
 /// (task #5097 δ, review finding).
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn frontend_error_envelope_is_refused_after_the_transport() {
     let transport = Arc::new(DebugTransport::new());
@@ -285,7 +275,7 @@ async fn frontend_error_envelope_is_refused_after_the_transport() {
     // handler that ignored it would answer `success: true`.
     assert_eq!(reply["error"], "unknown command: apply_gui_state");
 
-    let err = crate::debug_server::frontend_ok(reply, "apply_gui_state")
+    let err = crate::debug_protocol::frontend_ok(reply, "apply_gui_state")
         .expect_err("an {error} reply must be refused, not read as a landed push");
     assert_eq!(
         err,
@@ -294,7 +284,7 @@ async fn frontend_error_envelope_is_refused_after_the_transport() {
 
     // A real `apply_gui_state` reply — the frontend handler returns an empty
     // object — survives the same path untouched.
-    let ok = crate::debug_server::frontend_ok(serde_json::json!({}), "apply_gui_state")
+    let ok = crate::debug_protocol::frontend_ok(serde_json::json!({}), "apply_gui_state")
         .expect("a successful push must not be refused");
     assert_eq!(ok, serde_json::json!({}));
 }
@@ -314,7 +304,6 @@ async fn frontend_error_envelope_is_refused_after_the_transport() {
 /// `constraint thickness < width / 4` reads 5 < 20 at the default width and
 /// 5 < 5 once narrowed, so ONE parameter edit moves exactly one constraint. No
 /// GUI, no live engine, no printer.
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn write_tool_payload_carries_a_flipped_constraint_status() {
     use reify_ir::Satisfaction;
@@ -385,7 +374,7 @@ async fn write_tool_payload_carries_a_flipped_constraint_status() {
     );
 
     // ── The payload round trip: serialize → DebugTransport → deserialize ──
-    let payload = crate::debug_server::write_tool_frontend_payload(
+    let payload = crate::debug_protocol::write_tool_frontend_payload(
         &after,
         Some(("/tmp/bracket.ri", narrowed_source.as_str())),
     )

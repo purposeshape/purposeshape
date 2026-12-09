@@ -81,7 +81,6 @@ fn mcp_tool_context_export_writes_a_3mf_export() {
     assert_written(&path);
 }
 
-#[cfg(feature = "gui")]
 #[tokio::test]
 async fn reify_export_tool_writes_a_3mf_export() {
     const DESIGN_SOURCE: &str = r#"structure def Part {
@@ -106,7 +105,7 @@ async fn reify_export_tool_writes_a_3mf_export() {
     let last_state = std::sync::Mutex::new(Some(s0));
     let target = canonical.with_extension("3mf");
 
-    crate::debug_server::reify_export_on_engine_and_refresh_baseline(
+    crate::debug_protocol::reify_export_on_engine_and_refresh_baseline(
         &engine,
         &last_state,
         "3mf",
