@@ -5,6 +5,7 @@ mod adapter;
 mod argument_unknowns;
 mod arguments_verdict;
 mod as_value;
+mod auto_sites;
 mod cause;
 mod cell;
 mod cell_result;

@@ -4,16 +4,18 @@
 //! collection's entry. The instance of the sub holds them as a constant, so
 //! its cells follow its arguments. An argument written `auto` is an unknown
 //! of the writer, named by the site that member and the parameter make
-//! ([`WrittenArguments::unknown_site`]). Arguments with no `auto` keep no
-//! member, so the instances of equal subs stay equal in content (contract
-//! 5.3).
+//! ([`WrittenArguments::unknown_site`]), as is an `auto` one writes as a
+//! constructor call's argument ([`WrittenArgument::Unit`]). Arguments
+//! with no `auto` keep no member, so the instances of equal subs stay equal
+//! in content (contract 5.3).
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathKey, PathName};
+use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{Argument, ArgumentScope, Guard, UnitId};
 
+use crate::auto_sites::AutosAt;
 use crate::content::{content_of, hash_arguments};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,24 +37,27 @@ pub(crate) struct WrittenFor {
 impl WrittenFor {
     /// The site of the unknown an `auto` written here for `parameter` is.
     pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
-        AutoSite::new(
-            AutoAnchor::Member {
-                name: self.member.clone(),
-                key: self.key.clone(),
-            },
-            vec![AutoSiteSegment::Argument(parameter.clone())],
-        )
-        .expect("an auto site of one segment")
+        self.autos_at(parameter)
+            .whole_argument()
+            .expect("an argument's own site")
+    }
+
+    /// Where the unknowns the argument for `parameter` written here writes
+    /// are named.
+    pub(crate) fn autos_at(&self, parameter: &PathName) -> AutosAt {
+        AutosAt::of_argument(&self.member, self.key.as_ref(), parameter)
     }
 }
 
 /// What was written for one parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WrittenArgument {
-    /// The unit `unit`, written in `written_in`.
+    /// The unit `unit`, written in `written_in`, the constructor `auto`s it
+    /// writes named at `autos_at`, where it writes any.
     Unit {
         written_in: ArgumentScope,
         unit: UnitId,
+        autos_at: Option<AutosAt>,
     },
     /// A braces assignment of the unit `unit`, under the braces guard
     /// `guard`, which has a unit.
@@ -80,7 +85,7 @@ impl WrittenArguments {
             writer,
             written_for: arguments
                 .iter()
-                .any(|argument| argument.unknown)
+                .any(|argument| argument.unknown || !argument.constructor_autos.is_empty())
                 .then_some(written_for),
             arguments,
         }
@@ -97,6 +102,19 @@ impl WrittenArguments {
             .as_ref()
             .expect("arguments with one written `auto` keep the member written for")
             .unknown_site(parameter)
+    }
+
+    /// Where the constructor `auto`s `argument`, one of these, writes are
+    /// named, where it writes any.
+    fn autos_at(&self, argument: &Argument) -> Option<AutosAt> {
+        if argument.constructor_autos.is_empty() {
+            return None;
+        }
+        let written_for = self
+            .written_for
+            .as_ref()
+            .expect("arguments writing a constructor `auto` keep the member written for");
+        Some(written_for.autos_at(&argument.parameter))
     }
 
     pub(crate) fn writer(&self) -> &DefinitionName {
@@ -128,6 +146,7 @@ impl WrittenArguments {
             (Some(unit), None) => WrittenArgument::Unit {
                 written_in: last.written,
                 unit,
+                autos_at: self.autos_at(last),
             },
             (Some(unit), Some(guard)) => WrittenArgument::Guarded { guard, unit },
             (None, guard) => WrittenArgument::NoUnit { guard },

@@ -16,6 +16,7 @@ use reify_eval_core::{Cx, Ref, Step};
 use reify_eval_source::Unit;
 
 use super::rounds::{Next, Rounds, UnitEnd};
+use crate::auto_sites::AutosAt;
 use crate::core_seam::{self, Declared};
 use crate::declarations::{self, MadeList};
 use crate::failure::{InstanceFailure, Unbuilt};
@@ -32,9 +33,11 @@ pub(crate) enum Ended {
     Failed(InstanceFailure),
 }
 
-pub(crate) async fn run(cx: &Cx, unit: &Unit) -> Ended {
+/// Drives `unit`, the constructor `auto`s it writes named at `autos_at`
+/// where it writes any, to its end.
+pub(crate) async fn run(cx: &Cx, unit: &Unit, autos_at: Option<&AutosAt>) -> Ended {
     let mut made = Vec::new();
-    let ended = to_the_end(cx, unit, &mut made).await;
+    let ended = to_the_end(cx, unit, autos_at, &mut made).await;
     if !made.is_empty() {
         let list = MadeList(made);
         core_seam::declare::<MadeList>(cx, step_map::made_list(), declarations::made_list(&list))
@@ -45,8 +48,13 @@ pub(crate) async fn run(cx: &Cx, unit: &Unit) -> Ended {
 
 /// Drives the unit's rounds to their end, adding the step of each instance
 /// they make to `made`, in the order made.
-async fn to_the_end(cx: &Cx, unit: &Unit, made: &mut Vec<Step>) -> Ended {
-    let mut rounds = Rounds::new(unit);
+async fn to_the_end(
+    cx: &Cx,
+    unit: &Unit,
+    autos_at: Option<&AutosAt>,
+    made: &mut Vec<Step>,
+) -> Ended {
+    let mut rounds = Rounds::new(unit, autos_at);
     loop {
         match rounds.next() {
             Next::Need(need) => {

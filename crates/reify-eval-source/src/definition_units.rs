@@ -1,13 +1,15 @@
 //! The second pass of the lowering. Once every definition's table of the
 //! program exists, each definition's compiled units are finished into its
 //! units of source: their references typed against the tables, and their
-//! content computed; and what it uses is recorded. Then what each table's
-//! constraints can read is recorded ([`can_read`]).
+//! content computed; and what it uses is recorded. Then the constructor
+//! `auto`s with an anchor are recorded ([`auto_anchors`]), and what each
+//! table's constraints can read ([`can_read`]).
 
 use std::collections::HashMap;
 
 use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 
+use crate::auto_anchors;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, LoweredDefinition};
@@ -84,7 +86,8 @@ pub(crate) fn finish<'p, 'm>(
             marks,
         })
         .collect();
-    can_read::record(&mut definitions, stdlib);
+    let anchored = auto_anchors::record(&mut definitions);
+    can_read::record(&mut definitions, &anchored, stdlib);
     definitions
 }
 
@@ -135,7 +138,7 @@ fn finished<'m>(
         index.modules,
         functions,
     );
-    let sites = ConstructorSites::new(&compiled.instance_requests, constructs);
+    let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
     Unit {
         content: walked.content,
         references,

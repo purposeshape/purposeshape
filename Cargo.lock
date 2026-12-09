@@ -4584,6 +4584,7 @@ dependencies = [
  "reify-ast",
  "reify-compiler",
  "reify-core",
+ "reify-expr",
  "reify-ir",
  "reify-syntax",
  "tempfile",
