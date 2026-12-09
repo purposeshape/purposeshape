@@ -90,6 +90,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -125,6 +126,7 @@ pub(crate) fn two_cells_one_reading_the_other_four_snapshots_deep() -> GateWalk 
         Count::StaleAnswerPossible,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -173,6 +175,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -206,6 +209,9 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -261,6 +267,17 @@ pub(crate) fn a_picker_leaving_a_costly_arm_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::RanTogether,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -322,6 +339,11 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::CarelessBoxPossible,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
     ];
     GateWalk::new(walk, &required)
 }
@@ -364,6 +386,12 @@ pub(crate) fn a_picker_beside_a_held_shape_after_a_held_edit() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::DroppedForACause,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -426,6 +454,7 @@ pub(crate) fn two_cells_one_reading_the_other_branching() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -480,6 +509,11 @@ pub(crate) fn a_reader_deferred_behind_an_earlier_read_as_a_chain() -> GateWalk 
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -531,6 +565,16 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -592,6 +636,16 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -646,6 +700,7 @@ pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
         Count::EditOntoIndexedSnapshot,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -704,6 +759,11 @@ pub(crate) fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundBelowDownstream,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -753,6 +813,7 @@ pub(crate) fn a_call_declaring_its_child_as_a_chain() -> GateWalk {
         Count::EditOntoIndexedSnapshot,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -814,6 +875,7 @@ pub(crate) fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::LogWithReadsThatDependedAndDidNot,
         Count::LogToldWithNoBodyRun,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -877,6 +939,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -910,6 +973,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
