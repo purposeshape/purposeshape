@@ -1,0 +1,298 @@
+//! The leaf refusal policy at the public seam (docs/prds/v0_6/syntax-lowering-contract.md
+//! §6.2, D3, D4): a faulty LEAF is lowered first, so a precise inner diagnostic survives, and
+//! is then refused, so its AST never disagrees with its source. Only when the inner pass was
+//! silent does the leaf speak for itself, as `invalid <label>: <bounded excerpt>` located at
+//! its first fault. A CONTAINER (structure, trait, guarded block, …) is never refused whole:
+//! its faulty members are.
+//!
+//! INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md). Sources are
+//! inlined, a fixture is named by its stem only, and every offset is derived from the source.
+
+use reify_ast::{Declaration, MemberDecl, ParseError, ParsedModule};
+use reify_core::ModulePath;
+
+fn parse(source: &str) -> ParsedModule {
+    reify_syntax::parse(source, ModulePath::single("leaf_refusal_test"))
+}
+
+/// The module's only error, which must start with `prefix`; a failure names every error.
+#[track_caller]
+fn sole_error_starting_with<'m>(module: &'m ParsedModule, prefix: &str) -> &'m ParseError {
+    let errors = &module.errors;
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error, got: {errors:?}"
+    );
+    let error = &errors[0];
+    assert!(
+        error.message.starts_with(prefix),
+        "expected an error starting with {prefix:?}, got: {errors:?}"
+    );
+    error
+}
+
+/// The byte offset of `needle` in `source`, plus `delta`.
+#[track_caller]
+fn offset_of(source: &str, needle: &str, delta: usize) -> usize {
+    source
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
+        + delta
+}
+
+#[track_caller]
+fn assert_starts_at(error: &ParseError, offset: usize) {
+    assert_eq!(
+        error.span.start as usize, offset,
+        "expected the diagnostic to start at byte {offset}, got: {error:?}"
+    );
+}
+
+#[track_caller]
+fn structure<'m>(module: &'m ParsedModule, name: &str) -> &'m reify_ast::StructureDef {
+    module
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Structure(s) if s.name == name => Some(s),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no structure {name} in {:?}", module.declarations))
+}
+
+fn member_names(members: &[MemberDecl]) -> Vec<String> {
+    members
+        .iter()
+        .map(|m| match m {
+            MemberDecl::Param(p) => format!("param {}", p.name),
+            MemberDecl::Let(l) => format!("let {}", l.name),
+            MemberDecl::Sub(s) => format!("sub {}", s.name),
+            MemberDecl::Fn(f) => format!("fn {}", f.name),
+            MemberDecl::GuardedGroup(_) => "guarded group".to_string(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn slc_annotation_arg_fault_is_refused_at_the_missing_operand() {
+    let source = "@foo(1 +)\nstructure S { param a : Real = 1 }\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid annotation: ");
+    assert_eq!(error.message, "invalid annotation: @foo(1 +)");
+    let missing_operand = offset_of(source, "+)", 1);
+    assert_starts_at(error, missing_operand);
+    assert_eq!(
+        error.span.end as usize, missing_operand,
+        "zero-width: {error:?}"
+    );
+    assert!(structure(&module, "S").annotations.is_empty());
+}
+
+#[test]
+fn top_level_annotation_with_an_empty_argument_is_refused() {
+    let source = "@foo(1,, 2)\nstructure S { param x: Real }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid annotation: ");
+    assert_eq!(error.message, "invalid annotation: @foo(1,, 2)");
+    assert_starts_at(error, offset_of(source, ",,", 0));
+    assert!(structure(&module, "S").annotations.is_empty());
+}
+
+#[test]
+fn top_level_pragma_with_an_empty_argument_is_refused() {
+    let source = "#version(0.1,,)\nimport a.b";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid pragma: ");
+    assert_eq!(error.message, "invalid pragma: #version(0.1,,)");
+    assert_starts_at(error, offset_of(source, ",,", 0));
+    assert!(module.pragmas.is_empty(), "{:?}", module.pragmas);
+    assert!(
+        module
+            .declarations
+            .iter()
+            .any(|d| matches!(d, Declaration::Import(i) if i.path == "a.b")),
+        "{:?}",
+        module.declarations
+    );
+}
+
+/// A refused `#cfg` no longer gates the import it precedes: the import is kept unconditional,
+/// and the error itself gates compilation (#8081).
+#[test]
+fn faulty_cfg_pragma_is_refused_and_gates_no_import() {
+    let source = "#cfg(0.1,,)\nimport a.b";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid pragma: ");
+    assert_eq!(error.message, "invalid pragma: #cfg(0.1,,)");
+    assert_starts_at(error, offset_of(source, ",,", 0));
+    let import = module
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Import(i) => Some(i),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no import in {:?}", module.declarations));
+    assert!(
+        import.cfg_predicates.is_empty(),
+        "{:?}",
+        import.cfg_predicates
+    );
+}
+
+#[test]
+fn structure_body_annotation_fault_is_refused_and_the_member_kept() {
+    let source = "structure S {\n  @foo(1 +)\n  param x: Real = 1\n}\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid annotation: ");
+    assert_eq!(error.message, "invalid annotation: @foo(1 +)");
+    assert_starts_at(error, offset_of(source, "+)", 1));
+    match structure(&module, "S").members.as_slice() {
+        [MemberDecl::Param(x)] => {
+            assert_eq!(x.name, "x");
+            assert!(x.annotations.is_empty(), "{:?}", x.annotations);
+        }
+        other => panic!("expected only param x, got {:?}", member_names(other)),
+    }
+}
+
+#[test]
+fn structure_body_pragma_fault_is_refused_and_the_member_kept() {
+    let source = "structure S {\n  #frob(0.1,,)\n  param x: Real = 1\n}\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid pragma: ");
+    assert_eq!(error.message, "invalid pragma: #frob(0.1,,)");
+    assert_starts_at(error, offset_of(source, ",,", 0));
+    let s = structure(&module, "S");
+    assert!(s.pragmas.is_empty(), "{:?}", s.pragmas);
+    assert_eq!(member_names(&s.members), ["param x"]);
+}
+
+#[test]
+fn trait_body_annotation_fault_is_refused_and_the_fn_kept() {
+    let source = "trait T {\n  @foo(1 +)\n  fn f(self) -> Real\n}\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid annotation: ");
+    assert_eq!(error.message, "invalid annotation: @foo(1 +)");
+    assert_starts_at(error, offset_of(source, "+)", 1));
+    let t = module
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Trait(t) => Some(t),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no trait in {:?}", module.declarations));
+    match t.members.as_slice() {
+        [MemberDecl::Fn(f)] => {
+            assert_eq!(f.name, "f");
+            assert!(f.annotations.is_empty(), "{:?}", f.annotations);
+        }
+        other => panic!("expected only fn f, got {:?}", member_names(other)),
+    }
+}
+
+#[test]
+fn faulty_enum_is_refused_whole() {
+    let source = "enum E { A { f: } B }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid enum declaration: ");
+    assert_starts_at(error, offset_of(source, "{ f:", 0));
+    assert!(
+        !module
+            .declarations
+            .iter()
+            .any(|d| matches!(d, Declaration::Enum(_))),
+        "{:?}",
+        module.declarations
+    );
+}
+
+#[test]
+fn slc_field_analytical_fault_is_refused_at_the_missing_operand() {
+    let source = "field def F : Length -> Real { source = analytical { 1 + } }\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid field definition: ");
+    assert_starts_at(error, offset_of(source, "+ }", 1));
+}
+
+/// A guarded block is a container: it is lowered rather than refused whole, so its own ERROR
+/// arm reports the junk and its well-formed members survive.
+#[test]
+fn guarded_block_is_lowered_as_a_container() {
+    let source = "structure S {\n  param x: Real = 1\n  where x > 0 {\n    let a = 1\n    ) (\n      ] [\n    let b = 2\n  }\n}\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "syntax error in guarded block");
+    assert_eq!(error.message, "syntax error in guarded block");
+    assert_starts_at(error, offset_of(source, ") ", 0));
+    let group = structure(&module, "S")
+        .members
+        .iter()
+        .find_map(|m| match m {
+            MemberDecl::GuardedGroup(g) => Some(g),
+            _ => None,
+        })
+        .expect("S keeps its guarded group");
+    assert_eq!(member_names(&group.members), ["let a", "let b"]);
+}
+
+/// A sub is a leaf: its faulty specialization body refuses the whole sub, while the body's
+/// own member diagnostic (run first) locates the fault.
+#[test]
+fn faulty_sub_is_refused_whole_and_its_body_member_located() {
+    let source = "structure M { param p: Real = 1 }\nstructure S { sub motor : M { let y = } }";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid let: ");
+    assert_eq!(error.message, "invalid let: let y =");
+    assert_starts_at(error, offset_of(source, "let y =", "let y =".len()));
+    let s = structure(&module, "S");
+    assert!(
+        !s.members
+            .iter()
+            .any(|m| matches!(m, MemberDecl::Sub(sub) if sub.name == "motor")),
+        "{:?}",
+        member_names(&s.members)
+    );
+}
+
+#[test]
+fn faulty_member_let_is_refused_and_its_structure_kept() {
+    let source = "structure S {\n  param x: Real = 1\n  let y =\n}\n";
+    let module = parse(source);
+    let error = sole_error_starting_with(&module, "invalid let: ");
+    assert_eq!(error.message, "invalid let: let y =");
+    assert_starts_at(error, offset_of(source, "let y =", "let y =".len()));
+    assert_eq!(member_names(&structure(&module, "S").members), ["param x"]);
+}
+
+#[test]
+fn function_body_faults_keep_their_inner_message() {
+    let missing_value = "fn f(x: Int) -> Int { let y = ; x }";
+    let module = parse(missing_value);
+    let error = sole_error_starting_with(&module, "invalid let binding in function body");
+    assert_eq!(error.message, "invalid let binding in function body");
+    assert_starts_at(error, offset_of(missing_value, "let y =", "let y =".len()));
+
+    let t9 = "structure T {\n  fn f(i: Int) -> Real {\n    let x0 = 1\n    x0 * 2\n  }\n}\n";
+    let t9_module = parse(t9);
+    assert!(
+        t9_module.errors.iter().any(|e| e
+            .message
+            .contains("missing ';' after `let` binding in function body")),
+        "{:?}",
+        t9_module.errors
+    );
+
+    for module in [&module, &t9_module] {
+        assert!(
+            !module
+                .errors
+                .iter()
+                .any(|e| e.message.starts_with("invalid function definition")),
+            "{:?}",
+            module.errors
+        );
+    }
+}
