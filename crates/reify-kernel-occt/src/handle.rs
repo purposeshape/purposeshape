@@ -439,9 +439,8 @@ impl OcctKernelHandle {
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
         let bytes = self.call("export", move |kernel| export_bytes(kernel, handle, format))??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))
+        writer.write_all(&bytes)?;
+        Ok(())
     }
 
     /// Export a geometry handle honoring [`ExportOptions`] (the STEP schema),
@@ -469,9 +468,7 @@ impl OcctKernelHandle {
                 .export_with_options(handle, format, &options, &mut buf)
                 .map(|warnings| (buf, warnings))
         })??;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| ExportError::IoError(e.to_string()))?;
+        writer.write_all(&bytes)?;
         Ok(warnings)
     }
 

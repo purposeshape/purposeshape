@@ -1291,30 +1291,23 @@ impl OcctKernel {
                 // process-global schema into this one. AP214 never falls back,
                 // so `ap242_fell_back` is unread here.
                 let result = ffi::ffi::export_step(shape, StepSchema::default().as_str())
-                    .map_err(FfiFault::from)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                writer
-                    .write_all(result.content.as_bytes())
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                    .map_err(FfiFault::from)?;
+                writer.write_all(result.content.as_bytes())?;
+                Ok(())
             }
             ExportFormat::Stl => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                write_stl_binary(&mesh, writer)
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                write_stl_binary(&mesh, writer)?;
+                Ok(())
             }
             ExportFormat::ThreeMF => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
                 // default() → include_materials/include_colors both false → no warnings.
                 // Warnings are intentionally discarded: export() has no warning channel.
                 // Task δ wires include_materials/include_colors via occurrence params
                 // and surfaces W_3MF_NO_MATERIALS as a build diagnostic.
-                write_3mf(&mesh, ThreeMfOptions::default(), writer)
-                    .map(|_warnings| ())
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                write_3mf(&mesh, ThreeMfOptions::default(), writer)?;
+                Ok(())
             }
             ExportFormat::Obj => Err(ExportError::FormatError(format!(
                 "unsupported export format: {:?}",
@@ -1341,11 +1334,8 @@ impl OcctKernel {
         match format {
             ExportFormat::Step => {
                 let result = ffi::ffi::export_step(shape, options.step_schema.as_str())
-                    .map_err(FfiFault::from)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                writer
-                    .write_all(result.content.as_bytes())
-                    .map_err(|e| ExportError::IoError(e.to_string()))?;
+                    .map_err(FfiFault::from)?;
+                writer.write_all(result.content.as_bytes())?;
                 Ok(if result.ap242_fell_back {
                     vec![ExportWarning::StepAp242Fallback]
                 } else {
@@ -1356,20 +1346,16 @@ impl OcctKernel {
             // Tessellate via the same tolerance as export(), call write_3mf with the
             // full options, and map ThreeMfWarning::NoMaterials→ExportWarning::ThreeMfNoMaterials.
             ExportFormat::ThreeMF => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                let thr_warnings =
-                    write_3mf(
-                        &mesh,
-                        ThreeMfOptions {
-                            color: options.color,
-                            include_materials: options.include_materials,
-                            include_colors: options.include_colors,
-                        },
-                        writer,
-                    )
-                    .map_err(|e| ExportError::IoError(e.to_string()))?;
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let thr_warnings = write_3mf(
+                    &mesh,
+                    ThreeMfOptions {
+                        color: options.color,
+                        include_materials: options.include_materials,
+                        include_colors: options.include_colors,
+                    },
+                    writer,
+                )?;
                 Ok(thr_warnings
                     .into_iter()
                     .map(|w| match w {
@@ -1397,8 +1383,8 @@ impl OcctKernel {
         tolerance: f64,
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
-        let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
-            .map_err(FfiFault::from)?;
+        let raw =
+            ffi::ffi::tessellate_shape_with_topology(shape, tolerance).map_err(FfiFault::from)?;
         topological_weld::tessellated_body(raw)
     }
 
@@ -1465,11 +1451,12 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — the guard REFUSED the export (the
+    /// - `ExportError::Kernel(_)` — the guard REFUSED the export (the
     ///   interesting case), Transfer did not return `IFSelect_RetDone`, or the
-    ///   fault could not be injected into this fixture. All surface with the
-    ///   production `"export_step: "` attribution, so a test asserting
-    ///   refusal text is asserting exactly what a user would see.
+    ///   fault could not be injected into this fixture. All surface through the
+    ///   production fault classification — a refusal or a failed Transfer as
+    ///   `KernelFault::ContractViolation` — so a test asserting the refusal is
+    ///   asserting exactly what a user would see.
     #[doc(hidden)]
     pub fn export_step_with_injected_fault_for_test(
         &self,
@@ -1488,8 +1475,8 @@ impl OcctKernel {
     /// the enum itself, in `cpp/occt_wrapper.cpp`.
     ///
     /// WHY BOTH EXIST. The refusing hook is the only place the production
-    /// behaviour is observable — a guard violation must surface as
-    /// `ExportError::FormatError` with Reify's own attribution. But on that
+    /// behaviour is observable — a guard violation must surface as Reify's
+    /// own `KernelFault::ContractViolation`. But on that
     /// path the audit counts are reachable only as digits inside an English
     /// sentence, so every negative test had to scan the message for them. This
     /// one hands the same numbers back as `u32` fields; a test uses both and
@@ -1502,7 +1489,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — Transfer did not return
+    /// - `ExportError::Kernel(_)` — Transfer did not return
     ///   `IFSelect_RetDone` (the disposition governs only the INV-AD-4
     ///   finding), or the fault could not be injected into this fixture. The
     ///   latter is a fixture defect rather than a finding about the model, so
