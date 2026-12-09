@@ -9,6 +9,7 @@
 //! filter names it. What it covers:
 //! .claude/skills/eval-core-trial-truth/SKILL.md.
 
+use crate::trial_truth::extents::{probe_wider, solve_wider};
 use crate::trial_truth::families::call::a_call_declaring_a_child;
 use crate::trial_truth::families::cells::cells_over_the_unknowns;
 use crate::trial_truth::families::count::a_count_on_trial;
@@ -22,8 +23,7 @@ use crate::trial_truth::gate::{
     CELLS_AS_A_SOLVE_FAMILY, COUNT_AS_A_PROBE_FAMILY, COUNT_AS_A_SOLVE_FAMILY,
     FAILURE_AS_A_PROBE_FAMILY, FAILURE_AS_A_SOLVE_FAMILY, GUARD_AS_A_PROBE_FAMILY,
     GUARD_AS_A_SOLVE_FAMILY, INSTANCE_AS_A_PROBE_FAMILY, INSTANCE_AS_A_SOLVE_FAMILY,
-    OPENER_MET_AS_A_PROBE_FAMILY, SHAPE_AS_A_PROBE_FAMILY, SHAPE_AS_A_SOLVE_FAMILY, probe_wider,
-    solve_wider, walked,
+    OPENER_MET_AS_A_PROBE_FAMILY, SHAPE_AS_A_PROBE_FAMILY, SHAPE_AS_A_SOLVE_FAMILY, walked,
 };
 use crate::trial_truth::reached::Count;
 use crate::trial_truth::template::{Family, KindOfFamily};

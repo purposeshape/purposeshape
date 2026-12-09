@@ -20,6 +20,7 @@
 //! walks the templates further, by hand. What it covers, its bounds and how
 //! to read a failure: .claude/skills/eval-core-trial-truth/SKILL.md.
 
+pub(crate) mod extents;
 pub(crate) mod families;
 mod fixed;
 pub(crate) mod gate;
@@ -31,6 +32,7 @@ mod problem;
 pub(crate) mod reached;
 mod reading;
 mod route;
+mod shown_to_fail;
 mod solve_judge;
 pub(crate) mod template;
 mod walk;

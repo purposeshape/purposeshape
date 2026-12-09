@@ -20,10 +20,10 @@ It complements three checks that are already there. The random-sequence test (`s
 ## Run it
 
 ```
-cargo test -p reify-eval-core --test eval_core trial_truth::gate -- --nocapture
+cargo test -p reify-eval-core --test eval_core trial_truth:: -- --nocapture
 ```
 
-Twenty-eight tests: eighteen walks and ten wrong kinds. About 9,500 cases, 45,000 trials and 350,000 reads judged, 322,000 of them against an edited snapshot; 3,900 solves that decide and 1,200 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds, and between 70 seconds and 4 minutes of wall time on 32 cores at load averages above 200 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
+Twenty-eight tests: eighteen walks and ten wrong kinds. The filter also runs the seventeen unit tests of the check's own pieces. About 9,500 cases, 45,000 trials and 350,000 reads judged, 322,000 of them against an edited snapshot; 3,900 solves that decide and 1,200 where no candidate holds. After the build, in the dev profile, a passing run took about 150 CPU-seconds, and between 70 seconds and 4 minutes of wall time on 32 cores at load averages above 200 (2026-12-09). `cargo` is the trampoline on PATH (see `CLAUDE.md`, "Canonical build path"). `--nocapture` prints one line per walk with what it reached. A walk that fails keeps the first failure of each check and goes on, so one run shows every check a change breaks.
 
 To run one walk, give its test's name, for example `trial_truth::gate::a_solve_s_trials_over_a_guard_on_trial_are_the_truth_about_the_decided_design`.
 
@@ -119,7 +119,7 @@ Four families are a few designs each, with no holes worth a template or no log t
 | a ring at the opener (`fixed/ring.rs`; the toy solve) | a constraint reads `s` itself; a constraint reads a part the problem does not suppose | the solve answers "cycle" (contract 7.7), every part is blocked, nothing is decided, and every answer told equals the reference's, on four routes |
 | an unassigned unknown (`fixed/unassigned.rs`) | a cell over the slot; a guard on it; a collection counted by it; an opener of the check's own (`openers.rs::SupposingAny`) that supposes absent, a failure, and an int as a control | K1 on every read, against an edited snapshot made by hand with `constant::constant_absent` and `constant_failure`, and K2. No reference, so no K3 or K4. Contract 8: "A solver that assigns unknowns one at a time gives the unassigned ones an outcome that says so" |
 
-**What the gate plays** (`gate.rs`; the extents are data), per template family and kind of family:
+**What the gate plays** (`extents.rs`; the extents are data), per template family and kind of family:
 
 1. every filling, each single slot on trial, each substitution alone, every read in order, cold;
 2. every filling, every set of slots on trial: the whole domain in order with the reads in order, reversed and twice; the whole domain reversed, and with each candidate twice, with the reads in order; cold;
@@ -171,7 +171,7 @@ The second command's probe prints nothing until the merge is on main, and `git d
 
 ## Shown to fail
 
-**In the tree.** Ten tests of `gate.rs` run a walk on a core with a wrong kind in a right kind's place, and assert the check and the grade it fails:
+**In the tree.** Ten tests of `shown_to_fail.rs` run a walk on a core with a wrong kind in a right kind's place, and assert the check and the grade it fails:
 
 | Wrong kind, in the core under test only | Fails |
 |---|---|
