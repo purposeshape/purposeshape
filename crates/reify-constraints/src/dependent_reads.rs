@@ -14,14 +14,20 @@ use reify_core::ValueCellId;
 use reify_ir::{AutoParam, CompiledExpr, CompiledExprKind};
 use std::collections::{HashMap, HashSet};
 
-/// Collect all ValueCellIds referenced in an expression tree.
+/// Collect the `ValueRef` ids that occur anywhere in an expression tree.
 ///
-/// `ValueRef` ids ONLY. Not `CompiledExpr::collect_value_refs`, which also
-/// collects `CrossSubGeometryRef` ids and would change which refs count.
+/// Two rules, stated here once:
+/// - `ValueRef` ids ONLY: a `CrossSubGeometryRef` id is not collected.
+/// - It DESCENDS into `Lambda` bodies (via `CompiledExpr::walk`), so a lambda
+///   contributes the refs its body reads, not just its captures.
 ///
-/// Delegates child traversal to `CompiledExpr::walk` — when new
-/// `CompiledExprKind` variants are added, only `walk()` needs updating.
-pub(crate) fn collect_value_refs(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
+/// `CompiledExpr::collect_value_refs` differs on both: it also collects
+/// `CrossSubGeometryRef` ids and reports a `Lambda`'s captures without
+/// visiting its body.
+///
+/// Child traversal is `CompiledExpr::walk`'s — when new `CompiledExprKind`
+/// variants are added, only `walk()` needs updating.
+pub(crate) fn value_ref_ids_through_lambdas(expr: &CompiledExpr, out: &mut HashSet<ValueCellId>) {
     expr.walk(&mut |node| {
         if let CompiledExprKind::ValueRef(id) = &node.kind {
             out.insert(id.clone());
@@ -152,7 +158,7 @@ pub(crate) fn dependent_cell_auto_reads(
     let mut child_cells: Vec<Vec<usize>> = Vec::with_capacity(n);
     for (_id, expr) in dependent_cells {
         let mut refs = HashSet::new();
-        collect_value_refs(expr, &mut refs);
+        value_ref_ids_through_lambdas(expr, &mut refs);
 
         let mut autos = HashSet::new();
         let mut children = Vec::new();
@@ -360,7 +366,7 @@ mod tests {
     fn collect_refs_from_value_ref() {
         let expr = CompiledExpr::value_ref(ValueCellId::new("Part", "x"), Type::length());
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 1);
         assert!(refs.contains(&ValueCellId::new("Part", "x")));
     }
@@ -371,7 +377,7 @@ mod tests {
         let right = CompiledExpr::value_ref(ValueCellId::new("P", "b"), Type::length());
         let expr = CompiledExpr::binop(BinOp::Gt, left, right, Type::Bool);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert_eq!(refs.len(), 2);
     }
 
@@ -379,7 +385,7 @@ mod tests {
     fn collect_refs_from_literal_is_empty() {
         let expr = CompiledExpr::literal(Value::Int(42), Type::Int);
         let mut refs = HashSet::new();
-        collect_value_refs(&expr, &mut refs);
+        value_ref_ids_through_lambdas(&expr, &mut refs);
         assert!(refs.is_empty());
     }
 
