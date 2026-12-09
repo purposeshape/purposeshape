@@ -496,7 +496,9 @@ impl GeometryKernel for FidgetKernel {
     /// problem isn't the handle, it's the unsupported op) and wasteful
     /// (the lookup adds cost for no diagnostic value). When the
     /// SDF→Mesh meshing follow-up lands and queries become available,
-    /// the handle-validity check moves to the front of this method.
+    /// the handle-validity check moves to the front of this method, and
+    /// `tests/kernel_contract.rs` moves from `fixture = none` to a fixture
+    /// whose handle the probe query answers on.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         Err(unsupported_query(query, KernelId::Fidget))
     }
@@ -532,22 +534,6 @@ impl GeometryKernel for FidgetKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Trait-conformance pin: `FidgetKernel` must be `Send + Sync` and
-    /// upcastable to `Box<dyn GeometryKernel>` (the dyn-safe trait surface
-    /// `KernelRegistration::factory` returns).
-    ///
-    /// Replaces the `assert_stub_kernel_errors!(FidgetKernel::new, "Fidget")`
-    /// macro invocation: that macro asserted every op returns `Err`, which
-    /// is exactly what the wired-in implementation contradicts (Sphere/Box
-    /// and the SDF Booleans now succeed).
-    #[test]
-    fn fidget_kernel_is_send_sync_and_object_safe() {
-        fn assert_send_sync<T: Send + Sync>(_: &T) {}
-        let kernel = FidgetKernel::new();
-        assert_send_sync(&kernel);
-        let _boxed: Box<dyn GeometryKernel> = Box::new(FidgetKernel::new());
-    }
 
     /// Pins the contract that `execute(GeometryOp::Sphere { radius })`
     /// returns a fresh handle with `repr: None`.

@@ -1281,21 +1281,6 @@ impl KernelAttributeHook for ManifoldKernel {
 mod tests {
     use super::*;
 
-    /// Pins the keepable structural property that the macro
-    /// `reify_test_support::assert_stub_kernel_errors!` was previously
-    /// generating: `ManifoldKernel` is `Send + Sync` and round-trips through a
-    /// `Box<dyn GeometryKernel>` upcast. The macro's other generated tests
-    /// (which pinned "every method returns Err with substring 'Manifold'") are
-    /// intentionally NOT preserved here — they directly contradict the
-    /// post-FFI contract where Union/Difference/Intersection succeed on valid
-    /// handles.
-    #[test]
-    fn manifold_kernel_implements_geometry_kernel_trait() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<ManifoldKernel>();
-        let _boxed: Box<dyn reify_ir::GeometryKernel> = Box::new(ManifoldKernel::new());
-    }
-
     // The `unit_cube_mesh` helper used by the boolean-op tests below
     // lives in [`crate::test_fixtures`] so the same fixture is shared by
     // the cross-crate integration tests under `tests/` (avoids drift).

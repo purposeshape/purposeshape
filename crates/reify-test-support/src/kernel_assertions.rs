@@ -45,24 +45,21 @@ mod self_tests;
 ///   extract_determinism}`.
 ///
 ///   ```ignore
-///   use reify_ir::GeometryKernel as _; // method-call syntax in the fixture
-///
-///   reify_test_support::assert_kernel_contract!(
-///       core;
+///   reify_test_support::assert_kernel_contract!(core;
 ///       ManifoldKernel::new,
-///       fixture = |k| k.ingest_mesh(&reify_test_support::mesh_fixtures::unit_cube_mesh()),
+///       fixture = |k| reify_ir::GeometryKernel::ingest_mesh(k, &reify_test_support::mesh_fixtures::unit_cube_mesh()),
 ///       probe = reify_ir::GeometryQuery::SurfaceArea,
 ///   );
 ///   ```
 ///
 /// - `core; $factory, fixture = none, probe = $probe` — the core for a
-///   kernel that cannot mint a handle: the probe and extract checks run on
+///   kernel that answers no probe query on any handle it can mint, a kernel
+///   that mints none included: the probe and extract checks run on
 ///   [`DANGLING_HANDLE`](crate::kernel_assertions::core::DANGLING_HANDLE),
 ///   and no fixture-answers-probe test is generated.
 ///
 ///   ```ignore
-///   reify_test_support::assert_kernel_contract!(
-///       core;
+///   reify_test_support::assert_kernel_contract!(core;
 ///       GmshKernel::new,
 ///       fixture = none,
 ///       probe = reify_ir::GeometryQuery::Volume,
@@ -97,8 +94,7 @@ mod self_tests;
 ///   extract_determinism, dangling_reference_taxonomy, extract_succeeds}`.
 ///
 ///   ```ignore
-///   reify_test_support::assert_kernel_contract!(
-///       real;
+///   reify_test_support::assert_kernel_contract!(real;
 ///       OcctKernelHandle::spawn,
 ///       valid_op = reify_ir::GeometryOp::Box {
 ///           size_x: Value::Real(10.0),
