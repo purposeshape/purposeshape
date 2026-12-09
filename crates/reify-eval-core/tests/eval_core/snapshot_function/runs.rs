@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_eval_core::{Kind, KindId, Turn};
 
 use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
-use super::family::{Asks, EditId, Family, Rule, SnapshotNo};
+use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
 use super::fresh::{Answered, Fresh, HeldPair, held_by, pair_of};
 use super::judge::{Fault, QuietWork};
 use super::meaning::Meaning;
@@ -120,11 +120,13 @@ struct SolveAsked {
     before: toy::Work,
 }
 
-/// An `Open` from idle on an index that did not inherit: its request, and
-/// the body runs before it.
+/// An `Open` from idle on an index that did not inherit: its request, the
+/// body runs before it, and, where the family has a joining group of
+/// solves, the solve results filed before it.
 struct Uninherited {
     request: RequestNo,
     before: toy::Work,
+    solves_filed: Option<u64>,
 }
 
 /// The stretches of need of each box (R6), by volume.
@@ -168,7 +170,7 @@ impl RunsCheck {
         self.two_demands(played, driver);
         let solve_asked = self.solve_asked.take();
         judging.solve_asked_again(solve_asked, played)?;
-        self.found_again(played, &mut judging);
+        self.ran_after_an_uninherited_open(played, &mut judging);
         self.opened(played, &mut judging);
         self.known_idle = driver.known_idle();
         self.settled = driver.settled();
@@ -276,35 +278,17 @@ impl RunsCheck {
         }
     }
 
-    /// Counts a run straight after an `Open` from idle that made an index
-    /// that did not inherit, in which its request was told a path while no
-    /// body of that path's kind started.
-    fn found_again(&mut self, played: &Played, judging: &mut Judging) {
+    /// Counts what a run straight after an `Open` from idle that made an
+    /// index that did not inherit reached.
+    fn ran_after_an_uninherited_open(&mut self, played: &Played, judging: &mut Judging) {
         let Some(opened) = self.uninherited.take() else {
             return;
         };
         if played.step != Step::Move(Move::Run) {
             return;
         }
-        let (driver, family) = (judging.driver, judging.family);
-        let live = driver.request(opened.request);
-        let demand = family.paths(live.asks);
-        let nodes = judging
-            .meaning
-            .nodes_answered(driver.inputs(live.on), demand);
-        let found = played.told.iter().any(|told| match told {
-            Told::Answered { request, path, .. } if *request == opened.request => {
-                let model = family.demanded(live.asks, path);
-                let kind = model.and_then(|model| nodes.get(model));
-                kind.is_some_and(|kind| {
-                    played.after.work.runs_of(*kind) == opened.before.runs_of(*kind)
-                })
-            }
-            _ => false,
-        });
-        judging
-            .reached
-            .add_if(Count::FoundAgainWithoutInheriting, found);
+        found_again(&opened, played, judging);
+        joined_at_records(&opened, played, judging);
     }
 
     /// Notes what an `Open` in `played` starts: R7's judgment at the next
@@ -320,9 +304,15 @@ impl RunsCheck {
             self.ticks_from_an_inheriting_source += 1;
         }
         if opened.inherited_from.is_none() && opened.index != Index::Open && self.known_idle {
+            let solves_joining = judging
+                .family
+                .one_computation()
+                .iter()
+                .any(|group| group.sort == Sort::Joining && group.kind == Solve::ID);
             self.uninherited = Some(Uninherited {
                 request: opened.request,
                 before: played.before.work.clone(),
+                solves_filed: solves_joining.then(|| driver.filed().of(Solve::ID)),
             });
         }
         let On::Edited { from, edit } = on else {
@@ -364,21 +354,78 @@ impl RunsCheck {
             Count::TickFromAnInheritingSource,
             self.ticks_from_an_inheriting_source,
         );
-        let (mut one_run, mut on_two) = (false, false);
+        let (mut one_run, mut on_two, mut under_a_trial) = (false, false, false);
         for pair in &self.two_demands {
             let alone = pair.map(|held| {
                 let alone = pair_of(judging.driver, held);
-                oracle.fresh.cold(&[alone]).filed.of(Shape::ID)
+                let answered = oracle.fresh.cold(&[alone]);
+                (
+                    answered.filed.of(Shape::ID),
+                    answered.started.runs_of(Solve::ID) > 0,
+                )
             });
-            if alone.iter().sum::<u64>() > at_rest.filed.of(Shape::ID) {
+            let boxes: u64 = alone.iter().map(|(boxes, _)| boxes).sum();
+            if boxes > at_rest.filed.of(Shape::ID) {
                 one_run = true;
                 on_two |= pair[0].on != pair[1].on;
+                under_a_trial |= alone[0].1 != alone[1].1;
             }
         }
         let reached = &mut *judging.reached;
         reached.add_if(Count::OneRunForTwoDemands, one_run);
         reached.add_if(Count::OneRunForTwoDemandsOnTwoSnapshots, on_two);
+        reached.add_if(Count::OneRunForTwoDemandsOneUnderATrial, under_a_trial);
     }
+}
+
+/// Counts a run, straight after an `Open` from idle that made an index
+/// that did not inherit, in which its request was told a path while no
+/// body of that path's kind started.
+fn found_again(opened: &Uninherited, played: &Played, judging: &mut Judging) {
+    let (driver, family) = (judging.driver, judging.family);
+    let live = driver.request(opened.request);
+    let demand = family.paths(live.asks);
+    let nodes = judging
+        .meaning
+        .nodes_answered(driver.inputs(live.on), demand);
+    let found = played.told.iter().any(|told| match told {
+        Told::Answered { request, path, .. } if *request == opened.request => {
+            let model = family.demanded(live.asks, path);
+            let kind = model.and_then(|model| nodes.get(model));
+            kind.is_some_and(|kind| {
+                played.after.work.runs_of(*kind) == opened.before.runs_of(*kind)
+            })
+        }
+        _ => false,
+    });
+    judging
+        .reached
+        .add_if(Count::FoundAgainWithoutInheriting, found);
+}
+
+/// Counts a run, straight after such an `Open` made with a solve's result
+/// filed, whose request reached two nodes of one joining group of solves,
+/// and over which one solve body started: the second lookup found no
+/// record that applied, and joined the first's run.
+fn joined_at_records(opened: &Uninherited, played: &Played, judging: &mut Judging) {
+    let Some(filed_before) = opened.solves_filed else {
+        return;
+    };
+    let (driver, family) = (judging.driver, judging.family);
+    let live = driver.request(opened.request);
+    let demand = family.paths(live.asks);
+    let nodes = judging
+        .meaning
+        .nodes_answered(driver.inputs(live.on), demand);
+    let two_reached = family.one_computation().iter().any(|group| {
+        let reached = group.paths.iter().filter(|path| nodes.contains_key(*path));
+        group.sort == Sort::Joining && group.kind == Solve::ID && reached.count() >= 2
+    });
+    let started = played.after.work.runs_of(Solve::ID) - opened.before.runs_of(Solve::ID);
+    judging.reached.add_if(
+        Count::SolveJoinedAtFailedRecords,
+        filed_before > 0 && two_reached && started == 1,
+    );
 }
 
 /// Whether `played` took demand away.

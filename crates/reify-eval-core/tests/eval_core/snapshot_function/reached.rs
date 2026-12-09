@@ -89,6 +89,9 @@ pub enum Count {
     OneRunForTwoDemands,
     /// The same, with the two requests on different snapshots.
     OneRunForTwoDemandsOnTwoSnapshots,
+    /// The same, where a fresh evaluation of one of the two alone starts a
+    /// solve body and of the other none: one made the box under a trial.
+    OneRunForTwoDemandsOneUnderATrial,
     /// Runs straight after an `Open` from idle that made an index that
     /// did not inherit, in which its request was told a path while no body
     /// of that path's kind started over the two steps.
@@ -112,13 +115,18 @@ pub enum Count {
     BoxMadeTwiceInOneNeed,
     /// Steps R7 judged with the number 0 over which a cell body started.
     SolveNotRunAgain,
+    /// Runs straight after an `Open` from idle that made an index that did
+    /// not inherit, with a solve's result filed before it, whose request
+    /// reached two nodes of one joining group of solves, over which one
+    /// solve body started.
+    SolveJoinedAtFailedRecords,
     /// `Open`s that inherited from a source that itself inherited, in
     /// sessions R4 judged.
     TickFromAnInheritingSource,
 }
 
 impl Count {
-    pub const ALL: [Count; 38] = [
+    pub const ALL: [Count; 40] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -147,6 +155,7 @@ impl Count {
         Count::ExactSessionOverTwoSnapshots,
         Count::OneRunForTwoDemands,
         Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::OneRunForTwoDemandsOneUnderATrial,
         Count::FoundAgainWithoutInheriting,
         Count::DroppedForACause,
         Count::DroppedForACauseOthersKept,
@@ -156,6 +165,7 @@ impl Count {
         Count::ExcessCounted,
         Count::BoxMadeTwiceInOneNeed,
         Count::SolveNotRunAgain,
+        Count::SolveJoinedAtFailedRecords,
         Count::TickFromAnInheritingSource,
     ];
 }
@@ -204,6 +214,9 @@ impl fmt::Display for Count {
             Count::ExactSessionOverTwoSnapshots => "for R4, an exact session over two snapshots",
             Count::OneRunForTwoDemands => "one run for two demands",
             Count::OneRunForTwoDemandsOnTwoSnapshots => "one run for two demands on two snapshots",
+            Count::OneRunForTwoDemandsOneUnderATrial => {
+                "one run for two demands, one under a trial"
+            }
             Count::FoundAgainWithoutInheriting => "a filed result found again without inheriting",
             Count::DroppedForACause => "a run dropped for a cause",
             Count::DroppedForACauseOthersKept => "a run dropped for a cause while another was kept",
@@ -215,6 +228,7 @@ impl fmt::Display for Count {
             Count::ExcessCounted => "for R1, an excess counted",
             Count::BoxMadeTwiceInOneNeed => "for R6, a box made twice in one stretch of need",
             Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
+            Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
         })
     }
