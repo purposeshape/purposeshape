@@ -213,8 +213,9 @@ assert "gui-feature pass index is between the semaphore ACQUIRE and RELEASE mark
 # -- (b8): no -E filterset narrowing the suite ---------------------------------
 # Running the whole `-p reify-gui --features gui` suite is what makes ALL
 # gui-gated code execute (gui_feature_tests, gui_tests, the gui-gated #[test]
-# fns in event_bus_tests.rs / claude_bridge.rs, and the wholly gui-gated
-# debug_server / event_bus modules).  An enumerated name filter would silently
+# fns in event_bus_tests.rs / claude_bridge.rs, debug_server_tests, and the
+# gui-gated debug_server (its axum/DebugBridge half) and event_bus modules;
+# debug_protocol is not gui-gated).  An enumerated name filter would silently
 # drift away from that set.
 echo ""
 echo "--- (b8): the gui-feature pass carries no -E filterset ---"
