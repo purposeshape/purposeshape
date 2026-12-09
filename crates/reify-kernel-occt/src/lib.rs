@@ -153,7 +153,6 @@ pub fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPo
     ffi::ffi::revolve_synthesis_post_sort_for_test(input)
 }
 mod floor_constants;
-pub use floor_constants::RUST_GUARD_MARKER;
 pub mod register;
 pub mod tessellate_options;
 pub use tessellate_options::TessellateOptions;
@@ -381,9 +380,11 @@ impl OcctKernel {
     /// multiple instances of the same source solid into a single
     /// `MANIFOLD_SOLID_BREP`.  Source handles remain valid after the call.
     ///
-    /// Returns `Err(GeometryError::OperationFailed)` when:
-    /// - `handles` is empty, or
-    /// - any handle is unknown.
+    /// Errors:
+    /// - an empty `handles` is `OperationFailed`;
+    /// - an unknown handle is `InvalidReference`, a corrupt one `CorruptHandle`;
+    /// - a failing OCCT compound build is its typed fault (`ContractViolation` /
+    ///   `KernelFailure`).
     pub fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
@@ -402,10 +403,11 @@ impl OcctKernel {
     /// volume), disjoint inputs come back as a watertight multi-solid.  Source
     /// handles remain valid after the call.
     ///
-    /// Returns `Err(GeometryError::OperationFailed)` when:
-    /// - `handles` is empty, or
-    /// - any handle is unknown, or
-    /// - the underlying OCCT fuse fails.
+    /// Errors:
+    /// - an empty `handles` is `OperationFailed`;
+    /// - an unknown handle is `InvalidReference`, a corrupt one `CorruptHandle`;
+    /// - a failing OCCT fuse is its typed fault (`ContractViolation` /
+    ///   `KernelFailure`).
     pub fn fuse_all(
         &mut self,
         handles: &[GeometryHandleId],
@@ -424,7 +426,7 @@ impl OcctKernel {
     /// any tolerance/exclusion semantics on top.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// Part of the kinematic-constraints FFI (docs/prds/kinematic-constraints.md
     /// task 7). Wrapped by task 2531's stdlib `interferes`/`interferes_with`.
@@ -443,7 +445,7 @@ impl OcctKernel {
     /// Face-touching pairs count as interfering — matches `shapes_intersect` semantics.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     pub fn interferes_with_transform(
         &self,
         a: GeometryHandleId,
@@ -458,7 +460,7 @@ impl OcctKernel {
     /// Returns `Ok(distance)` — 0.0 for overlapping shapes.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// Part of the kinematic-constraints FFI (docs/prds/kinematic-constraints.md
     /// task 7). Wrapped by task 2531's stdlib `min_clearance`.
@@ -477,7 +479,7 @@ impl OcctKernel {
     /// `min_clearance(translate_rotate(a, t), b)` within floating-point tolerance.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     pub fn distance_with_transform(
         &self,
         a: GeometryHandleId,
@@ -502,10 +504,10 @@ impl OcctKernel {
     /// # Errors
     /// - `GeometryError::InvalidReference(handle)` if `handle` is unknown to
     ///   this kernel.
-    /// - `GeometryError::OperationFailed(msg)` if the quaternion stored in `t`
-    ///   is not a unit quaternion (|q|² outside [1−1e-6, 1+1e-6]) — the message
-    ///   contains "quaternion". Any other OCCT failure is also surfaced via
-    ///   `OperationFailed`.
+    /// - `GeometryError::KernelFailure` if the quaternion stored in `t` is not
+    ///   a unit quaternion (|q|² outside [1−1e-6, 1+1e-6]) — the detail
+    ///   contains "quaternion" — and `ContractViolation` / `KernelFailure` for
+    ///   any other OCCT failure.
     pub fn apply_transform_to_handle(
         &mut self,
         handle: GeometryHandleId,
@@ -552,7 +554,7 @@ impl OcctKernel {
     /// the shell boundary rather than coinciding with the query point.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(...))` if the OCCT call fails.
+    /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
     ///
     /// The return type is `[f64; 3]` rather than the FFI-internal `Point3`
     /// struct: `Point3` is a cxx-bridge type internal to the FFI, so the
@@ -577,7 +579,7 @@ impl OcctKernel {
     /// consumed by `OcctProjector::vertex_position` in `projector_impl.rs`.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is
-    /// unknown; `Err(QueryError::QueryFailed(...))` if the shape is not a
+    /// unknown; `Err(QueryError::Kernel(_))` if the shape is not a
     /// `TopoDS_Vertex` or the OCCT call fails. Return type is `[f64; 3]` for
     /// the same reason as `closest_point_on_shape`.
     pub fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
@@ -599,15 +601,15 @@ impl OcctKernel {
     /// is still geometrically meaningful.
     ///
     /// Both handles must name `BRepKind::Face` shapes — the `TopAbs_FACE`
-    /// check is performed on the C++ side so errors flow through
-    /// `QueryFailed(e.to_string())` with a recognizable prefix.
+    /// check is performed on the C++ side, so a non-face surfaces as a
+    /// `QueryError::Kernel` fault.
     ///
     /// Returns radians in `[0, π]`.
     ///
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if either handle is unknown.
-    /// - `QueryError::QueryFailed` — if either shape is not a face, has no
+    /// - `QueryError::Kernel` — if either shape is not a face, has no
     ///   underlying surface, yields a degenerate normal, or any OCCT call fails.
     pub fn surface_angle(
         &self,
@@ -631,7 +633,7 @@ impl OcctKernel {
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
     /// - `QueryError::NonFiniteParameter` — if `(u, v)` contains NaN or ±Inf.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, yields a degenerate normal, or any OCCT call
     ///   fails.
     pub fn surface_normal_at(
@@ -660,7 +662,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, projection
+    /// - `QueryError::Kernel` — if the shape is not a face, projection
     ///   fails, the surface yields a degenerate normal, or any OCCT call fails.
     pub fn surface_normal_at_point(
         &self,
@@ -690,7 +692,7 @@ impl OcctKernel {
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
     /// - `QueryError::NonFiniteParameter` — if `(u, v)` contains NaN or ±Inf.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, curvature is undefined at `(u, v)`, or any OCCT
     ///   call fails.
     pub fn curvature_at(
@@ -715,7 +717,7 @@ impl OcctKernel {
     /// full circle in the XY plane OCCT returns κ > 0.
     ///
     /// Returns `Err(QueryError::InvalidHandle)` if `handle` is unknown.
-    /// Returns `Err(QueryError::QueryFailed)` if the shape is not an edge, has
+    /// Returns `Err(QueryError::Kernel(_))` if the shape is not an edge, has
     /// no underlying curve, projection fails, or the tangent is undefined.
     pub fn curve_curvature_at(
         &self,
@@ -750,7 +752,7 @@ impl OcctKernel {
     /// (returns `true` only when `dist.Value()` is exactly 0).
     ///
     /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-    /// Negative or NaN values map to `Err(QueryError::QueryFailed(_))` rather than
+    /// Negative or NaN values map to `Err(QueryError::Kernel(_))` rather than
     /// silently producing misleading results.
     ///
     /// **Naming caveat:** The name `point_on_shape` implies surface membership, but
@@ -760,7 +762,7 @@ impl OcctKernel {
     /// surface-only membership is tracked in escalation esc-2829-6 / parent task 2324.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if `handle` is unknown, or
-    /// `Err(QueryError::QueryFailed(_))` if the OCCT computation fails.
+    /// `Err(QueryError::Kernel(_))` if the OCCT computation fails.
     pub fn point_on_shape(
         &self,
         handle: GeometryHandleId,
@@ -784,10 +786,10 @@ impl OcctKernel {
     /// default confusion threshold.
     ///
     /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-    /// Negative or NaN values map to `Err(QueryError::QueryFailed(_))`.
+    /// Negative or NaN values map to `Err(QueryError::Kernel(_))`.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if `handle` is unknown, or
-    /// `Err(QueryError::QueryFailed(_))` if the OCCT computation fails.
+    /// `Err(QueryError::Kernel(_))` if the OCCT computation fails.
     pub fn contains(
         &self,
         handle: GeometryHandleId,
@@ -811,7 +813,7 @@ impl OcctKernel {
     /// (= 8 per PRD §5.2) so that constant remains the single authoritative source.
     ///
     /// Returns `Err(QueryError::InvalidHandle(_))` if either handle is unknown.
-    /// Returns `Err(QueryError::QueryFailed(_))` if `tolerance` is non-finite
+    /// Returns `Err(QueryError::Kernel(_))` if `tolerance` is non-finite
     /// or negative, or if the OCCT computation fails.
     pub fn geo_equiv(
         &self,
@@ -838,8 +840,8 @@ impl OcctKernel {
     /// topology attributes onto the result handles.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2590, step-14). Cut and
     /// Common siblings land in task 8 per docs/prds/v0_2/persistent-naming-v2.md.
@@ -860,8 +862,8 @@ impl OcctKernel {
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2656, step-2).
     pub fn boolean_cut_with_history(
@@ -881,8 +883,8 @@ impl OcctKernel {
     /// so an empty or multi-body result is `BRepKind::Compound`, not `Solid`.
     ///
     /// Returns `Err(GeometryError::InvalidReference(_))` if either handle
-    /// is unknown to this kernel, or `Err(GeometryError::OperationFailed(_))`
-    /// if the OCCT call fails.
+    /// is unknown to this kernel, or the OCCT call's typed fault
+    /// (`ContractViolation` / `KernelFailure`) if it fails.
     ///
     /// Part of v0.2 persistent-naming-v2 (task 2656, step-4).
     pub fn boolean_common_with_history(
@@ -973,7 +975,8 @@ impl OcctKernel {
     ///   rejected rather than silently shelling all faces).
     /// - `OperationFailed` if any handle in `faces` is not a member of
     ///   `target`'s canonical face enumeration (foreign-face guard).
-    /// - `OperationFailed` if the underlying OCCT operation fails.
+    /// - `ContractViolation` / `KernelFailure` if the underlying OCCT operation
+    ///   fails.
     pub fn shell_solid_faces(
         &mut self,
         target: GeometryHandleId,
@@ -1289,30 +1292,23 @@ impl OcctKernel {
                 // process-global schema into this one. AP214 never falls back,
                 // so `ap242_fell_back` is unread here.
                 let result = ffi::ffi::export_step(shape, StepSchema::default().as_str())
-                    .map_err(FfiFault::from)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                writer
-                    .write_all(result.content.as_bytes())
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                    .map_err(FfiFault::from)?;
+                writer.write_all(result.content.as_bytes())?;
+                Ok(())
             }
             ExportFormat::Stl => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                write_stl_binary(&mesh, writer)
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                write_stl_binary(&mesh, writer)?;
+                Ok(())
             }
             ExportFormat::ThreeMF => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
                 // default() → include_materials/include_colors both false → no warnings.
                 // Warnings are intentionally discarded: export() has no warning channel.
                 // Task δ wires include_materials/include_colors via occurrence params
                 // and surfaces W_3MF_NO_MATERIALS as a build diagnostic.
-                write_3mf(&mesh, ThreeMfOptions::default(), writer)
-                    .map(|_warnings| ())
-                    .map_err(|e| ExportError::IoError(e.to_string()))
+                write_3mf(&mesh, ThreeMfOptions::default(), writer)?;
+                Ok(())
             }
             ExportFormat::Obj => Err(ExportError::FormatError(format!(
                 "unsupported export format: {:?}",
@@ -1339,11 +1335,8 @@ impl OcctKernel {
         match format {
             ExportFormat::Step => {
                 let result = ffi::ffi::export_step(shape, options.step_schema.as_str())
-                    .map_err(FfiFault::from)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                writer
-                    .write_all(result.content.as_bytes())
-                    .map_err(|e| ExportError::IoError(e.to_string()))?;
+                    .map_err(FfiFault::from)?;
+                writer.write_all(result.content.as_bytes())?;
                 Ok(if result.ap242_fell_back {
                     vec![ExportWarning::StepAp242Fallback]
                 } else {
@@ -1354,20 +1347,16 @@ impl OcctKernel {
             // Tessellate via the same tolerance as export(), call write_3mf with the
             // full options, and map ThreeMfWarning::NoMaterials→ExportWarning::ThreeMfNoMaterials.
             ExportFormat::ThreeMF => {
-                let mesh = self
-                    .tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)
-                    .map_err(|e| ExportError::FormatError(e.to_string()))?;
-                let thr_warnings =
-                    write_3mf(
-                        &mesh,
-                        ThreeMfOptions {
-                            color: options.color,
-                            include_materials: options.include_materials,
-                            include_colors: options.include_colors,
-                        },
-                        writer,
-                    )
-                    .map_err(|e| ExportError::IoError(e.to_string()))?;
+                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let thr_warnings = write_3mf(
+                    &mesh,
+                    ThreeMfOptions {
+                        color: options.color,
+                        include_materials: options.include_materials,
+                        include_colors: options.include_colors,
+                    },
+                    writer,
+                )?;
                 Ok(thr_warnings
                     .into_iter()
                     .map(|w| match w {
@@ -1395,9 +1384,8 @@ impl OcctKernel {
         tolerance: f64,
     ) -> Result<reify_ir::TessellatedBody, GeometryError> {
         let shape = self.store.get(handle)?;
-        let raw = ffi::ffi::tessellate_shape_with_topology(shape, tolerance)
-            .map_err(FfiFault::from)
-            .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+        let raw =
+            ffi::ffi::tessellate_shape_with_topology(shape, tolerance).map_err(FfiFault::from)?;
         topological_weld::tessellated_body(raw)
     }
 
@@ -1408,7 +1396,7 @@ impl OcctKernel {
     /// `ShapeStore::get` (returns `QueryError::InvalidHandle` on miss),
     /// builds a [`ffi::ffi::TessResult`] from the mesh (normals unused by the
     /// metric), then calls the FFI, mapping any error to
-    /// `QueryError::QueryFailed`.
+    /// `QueryError::Kernel`.
     ///
     /// See [`ffi::ffi::measure_mesh_deviation`] for the sampling algorithm.
     ///
@@ -1464,11 +1452,12 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — the guard REFUSED the export (the
+    /// - `ExportError::Kernel(_)` — the guard REFUSED the export (the
     ///   interesting case), Transfer did not return `IFSelect_RetDone`, or the
-    ///   fault could not be injected into this fixture. All surface with the
-    ///   production `"export_step: "` attribution, so a test asserting
-    ///   refusal text is asserting exactly what a user would see.
+    ///   fault could not be injected into this fixture. All surface through the
+    ///   production fault classification — a refusal or a failed Transfer as
+    ///   `KernelFault::ContractViolation` — so a test asserting the refusal is
+    ///   asserting exactly what a user would see.
     #[doc(hidden)]
     pub fn export_step_with_injected_fault_for_test(
         &self,
@@ -1487,8 +1476,8 @@ impl OcctKernel {
     /// the enum itself, in `cpp/occt_wrapper.cpp`.
     ///
     /// WHY BOTH EXIST. The refusing hook is the only place the production
-    /// behaviour is observable — a guard violation must surface as
-    /// `ExportError::FormatError` with Reify's own attribution. But on that
+    /// behaviour is observable — a guard violation must surface as Reify's
+    /// own `KernelFault::ContractViolation`. But on that
     /// path the audit counts are reachable only as digits inside an English
     /// sentence, so every negative test had to scan the message for them. This
     /// one hands the same numbers back as `u32` fields; a test uses both and
@@ -1501,7 +1490,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::FormatError` — Transfer did not return
+    /// - `ExportError::Kernel(_)` — Transfer did not return
     ///   `IFSelect_RetDone` (the disposition governs only the INV-AD-4
     ///   finding), or the fault could not be injected into this fixture. The
     ///   latter is a fixture defect rather than a finding about the model, so
@@ -1531,7 +1520,7 @@ impl OcctKernel {
     /// # Errors
     ///
     /// - `QueryError::InvalidHandle` — if the handle is unknown.
-    /// - `QueryError::QueryFailed` — if the shape is not a face, has no
+    /// - `QueryError::Kernel` — if the shape is not a face, has no
     ///   underlying surface, or yields a degenerate normal.
     pub fn face_outward_unit_normal_for_test(
         &self,
@@ -1791,38 +1780,30 @@ impl OcctKernel {
 #[cfg(all(test, has_occt))]
 mod tests {
     use super::*;
-    use crate::floor_constants::RUST_GUARD_MARKER;
+    use reify_ir::KernelFault;
 
-    /// The `OperationFailed` cause `ShapeStore::get` reports for a corrupted handle.
-    fn store_get_cause(kernel: &OcctKernel, h: GeometryHandleId) -> String {
-        match kernel.store.get(h) {
-            Err(GeometryError::OperationFailed(msg)) => msg,
-            Err(other) => panic!("store.get({h:?}): expected OperationFailed, got {other:?}"),
-            Ok(_) => panic!("store.get({h:?}): expected OperationFailed, got Ok"),
-        }
-    }
-
-    /// One handle of each corrupted-but-present kind — IsNull topology and a
-    /// null `UniquePtr` — paired with the cause `ShapeStore::get` reports for it.
-    fn corrupted_handles(kernel: &mut OcctKernel) -> Vec<(GeometryHandleId, String)> {
+    /// One handle of each corrupted-but-present kind: IsNull topology and a
+    /// null `UniquePtr`.
+    fn corrupted_handles(kernel: &mut OcctKernel) -> [GeometryHandleId; 2] {
         let null_topology = kernel.store_null_topology_for_test();
         let null_pointer = GeometryHandleId(4000);
         kernel.store.insert_null_for_test(null_pointer.0, BRepKind::Solid);
         [null_topology, null_pointer]
-            .into_iter()
-            .map(|h| (h, store_get_cause(kernel, h)))
-            .collect()
     }
 
-    fn assert_query_cause<T: std::fmt::Debug>(r: Result<T, QueryError>, cause: &str, what: &str) {
+    fn assert_query_cause<T: std::fmt::Debug>(
+        r: Result<T, QueryError>,
+        h: GeometryHandleId,
+        what: &str,
+    ) {
         match r {
-            Err(QueryError::QueryFailed(m)) if m == cause => {}
-            other => panic!("{what}: expected QueryFailed({cause:?}), got {other:?}"),
+            Err(QueryError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
+            other => panic!("{what}: expected Kernel(CorruptHandle({h:?})), got {other:?}"),
         }
     }
 
-    /// Both corrupted-handle kinds report `ShapeStore::get`'s cause through the
-    /// query entry points, not `InvalidHandle`.
+    /// Both corrupted-handle kinds report `ShapeStore::get`'s `CorruptHandle`
+    /// through the query entry points, not `InvalidHandle`.
     #[test]
     fn queries_on_a_corrupted_handle_report_the_cause() {
         let mut kernel = OcctKernel::new();
@@ -1834,25 +1815,21 @@ mod tests {
             })
             .expect("Box creation must succeed")
             .id;
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             assert_query_cause(
                 kernel.query(&GeometryQuery::Volume(h)),
-                &cause,
+                h,
                 &format!("Volume({h:?})"),
             );
             assert_query_cause(
                 kernel.volume_measurement(h),
-                &cause,
+                h,
                 &format!("volume_measurement({h:?})"),
             );
-            assert_query_cause(
-                kernel.extract_edges(h),
-                &cause,
-                &format!("extract_edges({h:?})"),
-            );
+            assert_query_cause(kernel.extract_edges(h), h, &format!("extract_edges({h:?})"));
             assert_query_cause(
                 kernel.shapes_intersect(good_box, h),
-                &cause,
+                h,
                 &format!("shapes_intersect(box, {h:?})"),
             );
         }
@@ -1861,12 +1838,12 @@ mod tests {
     fn assert_export_cause<T: std::fmt::Debug>(
         r: Result<T, ExportError>,
         written: &[u8],
-        cause: &str,
+        h: GeometryHandleId,
         what: &str,
     ) {
         match r {
-            Err(ExportError::FormatError(m)) if m == cause => {}
-            other => panic!("{what}: expected FormatError({cause:?}), got {other:?}"),
+            Err(ExportError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
+            other => panic!("{what}: expected Kernel(CorruptHandle({h:?})), got {other:?}"),
         }
         assert!(
             written.is_empty(),
@@ -1876,30 +1853,31 @@ mod tests {
     }
 
     /// Export, tessellation and mesh-deviation of either corrupted-handle kind
-    /// report `ShapeStore::get`'s cause, through both export entry points and for
-    /// every format — not `InvalidHandle`, which means the id is unknown.
+    /// report `ShapeStore::get`'s `CorruptHandle`, through both export entry
+    /// points and for every format — not `InvalidHandle`, which means the id is
+    /// unknown.
     #[test]
     fn export_and_tessellate_of_a_corrupted_handle_report_the_cause_not_invalid_handle() {
         let mut kernel = OcctKernel::new();
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             for format in [ExportFormat::Step, ExportFormat::Stl, ExportFormat::ThreeMF] {
                 let mut buf = Vec::new();
                 let r = kernel.export(h, format, &mut buf);
-                assert_export_cause(r, &buf, &cause, &format!("export({h:?}, {format:?})"));
+                assert_export_cause(r, &buf, h, &format!("export({h:?}, {format:?})"));
 
                 let mut buf = Vec::new();
                 let r = kernel.export_with_options(h, format, &ExportOptions::default(), &mut buf);
                 assert_export_cause(
                     r,
                     &buf,
-                    &cause,
+                    h,
                     &format!("export_with_options({h:?}, {format:?})"),
                 );
             }
             match kernel.tessellate(h, 0.1) {
-                Err(TessError::TessellationFailed(m)) if m == cause => {}
+                Err(TessError::Kernel(f)) if f == KernelFault::CorruptHandle(h) => {}
                 other => panic!(
-                    "tessellate({h:?}): expected TessellationFailed({cause:?}), got {other:?}"
+                    "tessellate({h:?}): expected Kernel(CorruptHandle({h:?})), got {other:?}"
                 ),
             }
             let empty_mesh = Mesh {
@@ -1909,15 +1887,15 @@ mod tests {
             };
             assert_query_cause(
                 kernel.measure_mesh_deviation(h, &empty_mesh),
-                &cause,
+                h,
                 &format!("measure_mesh_deviation({h:?})"),
             );
         }
     }
 
     /// `execute_split` reports exactly what `ShapeStore::get` found: an unknown
-    /// target is `InvalidReference`, a corrupted one its `OperationFailed`
-    /// cause — never a corrupted handle mislabelled as unknown.
+    /// target is `InvalidReference`, a corrupted one `CorruptHandle` — never a
+    /// corrupted handle mislabelled as unknown.
     #[test]
     fn execute_split_reports_the_store_lookup_cause() {
         let split = |target| GeometryOp::Split {
@@ -1932,12 +1910,12 @@ mod tests {
             other => panic!("unknown target: expected InvalidReference(999), got {other:?}"),
         }
 
-        for (h, cause) in corrupted_handles(&mut kernel) {
+        for h in corrupted_handles(&mut kernel) {
             match kernel.execute_split(&split(h)) {
-                Err(GeometryError::OperationFailed(m)) if m == cause => {}
-                other => panic!(
-                    "execute_split({h:?}): expected OperationFailed({cause:?}), got {other:?}"
-                ),
+                Err(GeometryError::CorruptHandle(id)) if id == h => {}
+                other => {
+                    panic!("execute_split({h:?}): expected CorruptHandle({h:?}), got {other:?}")
+                }
             }
         }
     }
@@ -1947,16 +1925,14 @@ mod tests {
     #[test]
     fn rust_guard_above_floor_does_not_fire() {
         // Exercises the above-floor case via `OcctKernel::execute`:
-        //   dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ — the `[rust-guard]` marker must NOT
-        //   appear in any error. `Ok` is not required: CPP_LINE_WIRE_MIN_LENGTH_SQ is 100×
-        //   above the Rust floor, so the C++ layer still rejects this input; an
-        //   `OperationFailed` without the marker is acceptable.
-        // See `floor_constants::tests::below_floor_rejects_with_rust_guard_marker` and
+        //   dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ — the Rust guard's
+        //   `ContractViolation` must NOT be the error. `Ok` is not required:
+        //   CPP_LINE_WIRE_MIN_LENGTH_SQ is 100× above the Rust floor, so the C++ layer
+        //   still rejects this input with a plain runtime_error, which `wrap_occt_call`
+        //   envelopes as an Internal fault of op "make_line_wire" → `KernelFailure`.
+        // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
-
-        // Above-floor case: dist_sq = 1.1 × RUST_LINE_WIRE_MIN_LENGTH_SQ.
-        // The Rust guard must NOT fire; any error here is from the C++ layer.
         let above_dx = (1.1 * crate::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
         debug_assert!(
             above_dx * above_dx > crate::RUST_LINE_WIRE_MIN_LENGTH_SQ,
@@ -1972,18 +1948,12 @@ mod tests {
             z2: 0.0,
         });
         match above_result {
-            Err(GeometryError::OperationFailed(msg)) => {
-                assert!(
-                    !msg.contains(RUST_GUARD_MARKER),
-                    "above-floor case must not fire the Rust guard; marker '[rust-guard]' must \
-                     be absent in error (C++ rejection expected here), got: {msg:?}. This \
-                     indicates the Rust guard was widened to fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
-                );
-            }
-            Ok(_) => { /* stronger than needed but acceptable */ }
-            Err(other) => panic!(
-                "above-floor case should be Ok or OperationFailed, got {:?}",
-                other
+            Ok(_) => {}
+            Err(GeometryError::KernelFailure { ref op, .. }) if op == "make_line_wire" => {}
+            other => panic!(
+                "above-floor case: expected Ok or the C++ floor's KernelFailure \
+                 {{ op: \"make_line_wire\" }}, got: {other:?}. A ContractViolation means \
+                 the Rust guard was widened to fire above RUST_LINE_WIRE_MIN_LENGTH_SQ."
             ),
         }
     }

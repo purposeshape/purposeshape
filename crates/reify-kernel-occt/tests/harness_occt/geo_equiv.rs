@@ -28,11 +28,11 @@
 //! - box(10,10,10) vs cylinder(5,10), tol=1e-6 → Ok(false) [topology
 //!   mismatch: 6 faces vs 3 faces].
 //! - Unknown handle → `Err(QueryError::InvalidHandle)`.
-//! - Negative tolerance → `Err(QueryError::QueryFailed)`.
+//! - Negative tolerance → `Err(QueryError::Kernel(ContractViolation))`.
 
 #![cfg(has_occt)]
 
-use reify_ir::{GeometryHandleId, GeometryOp, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryOp, KernelFault, QueryError, Value};
 use reify_kernel_occt::OcctKernel;
 
 // ---------------------------------------------------------------------------
@@ -183,20 +183,20 @@ fn geo_equiv_invalid_handle_returns_err() {
     }
 }
 
-/// Negative tolerance → `Err(QueryError::QueryFailed)` (tolerance precondition).
+/// Negative tolerance → `Err(QueryError::Kernel(ContractViolation))` (tolerance precondition).
 #[test]
 fn geo_equiv_negative_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, -1e-6) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for negative tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for negative tolerance, got {:?}",
             other
         ),
     }
 }
 
-/// NaN tolerance → `Err(QueryError::QueryFailed)` (isfinite precondition).
+/// NaN tolerance → `Err(QueryError::Kernel(ContractViolation))` (isfinite precondition).
 ///
 /// Pins the `std::isfinite` half of the precondition guard alongside the
 /// existing negative-tolerance test.
@@ -204,15 +204,15 @@ fn geo_equiv_negative_tolerance_returns_err() {
 fn geo_equiv_nan_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, f64::NAN) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for NaN tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for NaN tolerance, got {:?}",
             other
         ),
     }
 }
 
-/// Zero tolerance → `Err(QueryError::QueryFailed)` (must be strictly positive).
+/// Zero tolerance → `Err(QueryError::Kernel(ContractViolation))` (must be strictly positive).
 ///
 /// With tol_sq == 0 the comparison `pa.SquareDistance(pb) >= tol_sq` would always
 /// be true (0 >= 0), so even identical shapes would return false.  The precondition
@@ -221,9 +221,9 @@ fn geo_equiv_nan_tolerance_returns_err() {
 fn geo_equiv_zero_tolerance_returns_err() {
     let (kernel, box_id, cyl_id) = box_and_cylinder_kernel();
     match kernel.geo_equiv(box_id, cyl_id, 0.0) {
-        Err(QueryError::QueryFailed(_)) => {}
+        Err(QueryError::Kernel(KernelFault::ContractViolation { .. })) => {}
         other => panic!(
-            "expected Err(QueryFailed) for zero tolerance, got {:?}",
+            "expected the C++ guard's Kernel(ContractViolation) for zero tolerance, got {:?}",
             other
         ),
     }

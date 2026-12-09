@@ -1376,7 +1376,8 @@ pub mod ffi {
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
         /// Negative or NaN values cause the C++ implementation to throw a
-        /// `std::runtime_error`, which maps to `Err(QueryError::QueryFailed(_))` at the
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
         /// Rust call site rather than silently returning a misleading `false`.
         fn point_on_shape(
             shape: &OcctShape,
@@ -1392,8 +1393,10 @@ pub mod ffi {
         /// returns `true` when `State() == TopAbs_IN || State() == TopAbs_ON`.
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-        /// Negative or NaN values cause the C++ implementation to throw, which maps to
-        /// `Err(QueryError::QueryFailed(_))` at the Rust call site.
+        /// Negative or NaN values cause the C++ implementation to throw a
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
+        /// Rust call site.
         fn contains_solid(
             shape: &OcctShape,
             px: f64,
@@ -1410,8 +1413,10 @@ pub mod ffi {
         /// Hausdorff distance is deferred to v0.4 per PRD §5.1 + Open Question §10.
         ///
         /// **Tolerance precondition:** `tolerance` must be a non-negative finite `f64`.
-        /// Negative or NaN values cause the C++ implementation to throw, which maps to
-        /// `Err(QueryError::QueryFailed(_))` at the Rust call site.
+        /// Negative or NaN values cause the C++ implementation to throw a
+        /// `ContractViolation`, which maps to
+        /// `Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))` at the
+        /// Rust call site.
         fn geo_equiv_topo_sample(
             a: &OcctShape,
             b: &OcctShape,

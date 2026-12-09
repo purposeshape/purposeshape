@@ -33,24 +33,18 @@
 #[allow(dead_code)]
 pub(crate) const RUST_LINE_WIRE_MIN_LENGTH_SQ: f64 = 1e-12;
 
-/// Stable marker prefix included in every `OperationFailed` message emitted by
-/// [`line_segment_rust_guard`]. Tests assert on this token rather than on
-/// C++-layer phrasing, isolating Rust-guard assertions from C++ rewording.
-// `build.rs` includes this file via `#[path]` and sees this as dead; allow that.
-#[allow(dead_code)]
-pub const RUST_GUARD_MARKER: &str = "[rust-guard]";
-
 /// Rust-layer length guard for `make_line_wire`.
 ///
-/// Returns `Err(message)` prefixed with [`RUST_GUARD_MARKER`] when
-/// `dx²+dy²+dz² < RUST_LINE_WIRE_MIN_LENGTH_SQ`, otherwise `Ok(())`.
+/// Returns `Err(detail)` when `dx²+dy²+dz² < RUST_LINE_WIRE_MIN_LENGTH_SQ`,
+/// otherwise `Ok(())`.
 ///
-/// The `String` error is wrapped into `GeometryError::OperationFailed` by the
-/// caller in `lib.rs`. Returning `String` here keeps this file free of external
-/// crate references so that `build.rs` (which includes this file via `#[path]`)
-/// can compile it without `reify_types` as a build-dependency.
+/// The caller wraps the `String` detail as `GeometryError::ContractViolation`,
+/// which tells this guard apart from the C++ floor's `KernelFailure`. Returning
+/// `String` here keeps this file free of external crate references so that
+/// `build.rs` (which includes this file via `#[path]`) can compile it without
+/// `reify_ir` as a build-dependency.
 ///
-/// Called by the `GeometryOp::LineSegment` arm in `lib.rs` before the FFI call.
+/// Called by the `GeometryOp::LineSegment` arm in `execute.rs` before the FFI call.
 /// Factored out here so non-OCCT unit tests can exercise the guard directly
 /// without constructing an `OcctKernel`.
 // `build.rs` includes this file via `#[path]` and does not call this fn;
@@ -59,9 +53,7 @@ pub const RUST_GUARD_MARKER: &str = "[rust-guard]";
 pub(crate) fn line_segment_rust_guard(dx: f64, dy: f64, dz: f64) -> Result<(), String> {
     let dist_sq = dx * dx + dy * dy + dz * dz;
     if dist_sq < RUST_LINE_WIRE_MIN_LENGTH_SQ {
-        return Err(format!(
-            "{RUST_GUARD_MARKER} line_segment endpoints are coincident (zero length)"
-        ));
+        return Err("line_segment endpoints are coincident (zero length)".to_owned());
     }
     Ok(())
 }
@@ -92,7 +84,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn below_floor_rejects_with_rust_guard_marker() {
+    fn below_floor_rejects() {
         // Derive a below-floor dx so that dist_sq = dx² < RUST_LINE_WIRE_MIN_LENGTH_SQ.
         // Using 0.9 × floor gives a 10% margin that survives fp round-trip.
         let below_dx = (0.9 * RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
@@ -102,18 +94,11 @@ mod tests {
         );
 
         let result = line_segment_rust_guard(below_dx, 0.0, 0.0);
-        match result {
-            Err(msg) => {
-                assert!(
-                    msg.contains(RUST_GUARD_MARKER),
-                    "below-floor rejection must contain the '[rust-guard]' marker, got: {msg:?}"
-                );
-            }
-            Ok(()) => panic!(
-                "below-floor case (dist_sq = 0.9 × RUST_LINE_WIRE_MIN_LENGTH_SQ) \
-                 should return Err, got Ok"
-            ),
-        }
+        assert!(
+            result.is_err(),
+            "below-floor case (dist_sq = 0.9 × RUST_LINE_WIRE_MIN_LENGTH_SQ) \
+             should return Err, got Ok"
+        );
     }
 
     #[test]
