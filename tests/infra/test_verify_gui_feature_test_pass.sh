@@ -183,26 +183,15 @@ assert "gui-feature pass carries trailing ' 9<&-' (FD-close for children)" \
 # the only mechanism that applies them.  A gui-feature pass without it runs
 # UNCAPPED, and a --features gui build links tauri + webkit2gtk + OCCT inside
 # the held semaphore slot — exactly the RSS wave the slot exists to bound.
-#
-# Genuinely runner-specific (cargo test has no --config-file), so it is guarded
-# in the skip-OUTSIDE-assert form of test_occt_gated_scope.sh's PLAN_HAS_NEXTEST
-# guard — an in-body `exit 0` would increment PASS while checking nothing.
 echo ""
 echo "--- (b5): the nextest arm carries --config-file with a non-empty path ---"
-PLAN_HAS_NEXTEST="$(printf '%s\n' "$TEST_PLAN_SEGS" | grep -c 'cargo nextest run' || true)"
-if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then
-    assert "gui-feature nextest pass carries '--config-file'" \
-        bash -c 'printf "%s\n" "$GUI_PASS" | grep -qF -- "--config-file"'
-    # Non-empty ARGUMENT, not merely the flag: an unpopulated ${_cfg_path}
-    # renders as a bare `--config-file ` and would satisfy a flag-only grep
-    # while silently degrading the pass to an uncapped run.
-    assert "gui-feature nextest pass's --config-file argument is non-empty" \
-        bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE -- "--config-file [^[:space:];&|]+"'
-else
-    echo "  SKIP: (b5) --config-file — the plan has no 'cargo nextest run' line on"
-    echo "        this host (nextest=0) and the cargo-test fallback has no"
-    echo "        --config-file, so the property is genuinely runner-specific."
-fi
+assert "gui-feature nextest pass carries '--config-file'" \
+    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qF -- "--config-file"'
+# Non-empty ARGUMENT, not merely the flag: an unpopulated ${_cfg_path}
+# renders as a bare `--config-file ` and would satisfy a flag-only grep
+# while silently degrading the pass to an uncapped run.
+assert "gui-feature nextest pass's --config-file argument is non-empty" \
+    bash -c 'printf "%s\n" "$GUI_PASS" | grep -qE -- "--config-file [^[:space:];&|]+"'
 
 # -- (b7): emitted INSIDE the semaphore bracket --------------------------------
 # verify.sh's comment above `add "@@SEMAPHORE_ACQUIRE@@"` in add_test_passes
@@ -616,8 +605,8 @@ assert "b15: a COMPUTED-EMPTY closure on --scope staged does NOT emit the gui-fe
     test "$IN_STAGED" -eq 0
 
 # -- (b12): --test-threads reaches the gui-feature pass ------------------------
-# `verify.sh --test-threads=N` caps test-execution parallelism.  The cargo-test
-# fallback arm always honoured it; the nextest arm did not, so an explicit
+# `verify.sh --test-threads=N` caps test-execution parallelism.  The gui-feature
+# nextest pass once ignored it, so an explicit
 # --test-threads capped every workspace pass but left THIS pass — a tauri +
 # webkit2gtk + OCCT link inside the held semaphore slot — uncapped.
 echo ""
@@ -631,18 +620,9 @@ export TT_GUI_PASS
 assert "gui-feature pass carries --test-threads=3 when verify.sh is given --test-threads=3" \
     bash -c 'printf "%s\n" "$TT_GUI_PASS" | grep -qF -- "--test-threads=3"'
 
-# Default (flag unset) must stay byte-identical to before this amendment.  On
-# the nextest arm that means NO --test-threads fragment at all; the cargo-test
-# fallback arm always emits `-- --test-threads=1` (its OCCT serialization
-# guard), so the assertion is genuinely runner-specific and is guarded in the
-# skip-OUTSIDE-assert form (test_occt_gated_scope.sh's PLAN_HAS_NEXTEST guard).
-if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then
-    assert "gui-feature nextest pass carries NO --test-threads fragment when the flag is unset" \
-        bash -c '[ -n "$GUI_PASS" ] && ! printf "%s\n" "$GUI_PASS" | grep -qF -- "--test-threads"'
-else
-    echo "  SKIP: (b12) default-shape — the cargo-test fallback arm always carries"
-    echo "        '-- --test-threads=1' (its OCCT serialization guard), so 'no"
-    echo "        --test-threads by default' is a nextest-arm-only property."
-fi
+# Default (flag unset) must stay byte-identical to before this amendment:
+# NO --test-threads fragment at all.
+assert "gui-feature nextest pass carries NO --test-threads fragment when the flag is unset" \
+    bash -c '[ -n "$GUI_PASS" ] && ! printf "%s\n" "$GUI_PASS" | grep -qF -- "--test-threads"'
 
 test_summary

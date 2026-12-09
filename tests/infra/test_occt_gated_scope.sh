@@ -252,22 +252,7 @@ assert "workspace nextest pass is wrapped in 'timeout --kill-after=60 [0-9]+m'" 
 # (the step-3 mechanism) is a NO-OP for nextest test-groups — it overrides CARGO
 # config, not nextest's own test-groups (verified on nextest 0.9.136).  That form
 # must not be re-shipped; see regression guard below.
-#
-# Guard: plan-shape assertions are only meaningful when the plan actually uses
-# cargo nextest run.  When NEXTEST=0 the plan uses cargo test (no --config-file
-# support), so skip the plan-shape checks (vacuous pass).
-#
-# GUARD FORM MATTERS (task 5604 amendment).  The skip is expressed OUTSIDE the
-# assert (`if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then assert ...; else echo SKIP; fi`)
-# rather than as an early `exit 0` INSIDE the assert body.  test_helpers.sh:42
-# counts any zero-exit checker as a PASS, so an in-body `exit 0` guard still
-# increments PASS while checking nothing — invisible to S7's pass floor in
-# test_verify_nextest_absent_suites.sh, which is the mechanism meant to catch
-# exactly this.  The outside form makes the skip VISIBLE as a count of 57 rather
-# than 58 on a nextest-less host, so a future guard that silently swallows
-# coverage trips the floor.  Copy this shape, not an in-body `exit 0`.
 # ---------------------------------------------------------------------------
-PLAN_HAS_NEXTEST="$(printf '%s\n' "$TEST_PLAN_SEGS" | grep -c 'cargo nextest run' || true)"
 GEN_CFG="$REPO_ROOT/scripts/gen-nextest-config.sh"
 
 echo ""
@@ -276,26 +261,13 @@ echo "--- Tests 9–12 (task 4503/γ): --config-file plan assertions for env-dri
 # Test 9 (plan-shape): every cargo nextest run line carries --config-file <path>
 # where the path contains the 'reify-nextest-occt' prefix.  In --print-plan mode
 # (used here) this is the static placeholder; in execute mode it is the real temp path.
-#
-# Genuinely nextest-only: `cargo test` has no --config-file, so this cannot be
-# fixed by widening the grep the way task 5604 fixed its siblings.  Guarded in
-# the skip-outside-assert form per the note above — this is the ONE assert
-# behind S7's 57-nextest-less / 58-ambient delta.
-if [ "$PLAN_HAS_NEXTEST" -gt 0 ]; then
-    assert "every 'cargo nextest run' plan line carries '--config-file' with 'reify-nextest-occt' path" \
-        bash -c "
-            bad=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" \
-                | grep 'cargo nextest run' \
-                | grep -v -- '--config-file.*reify-nextest-occt' || true)
-            [ -z \"\$bad\" ]
-        "
-else
-    echo "  SKIP: Test 9 (--config-file / reify-nextest-occt) — the plan has no"
-    echo "        'cargo nextest run' line on this host (nextest=0) and cargo test"
-    echo "        has no --config-file, so the property is genuinely runner-specific."
-    echo "        S7's floor in test_verify_nextest_absent_suites.sh is pinned at 57"
-    echo "        (= 58 ambient minus this assert) to account for exactly this skip."
-fi
+assert "every 'cargo nextest run' plan line carries '--config-file' with 'reify-nextest-occt' path" \
+    bash -c "
+        bad=\$(printf '%s\n' \"\$TEST_PLAN_SEGS\" \
+            | grep 'cargo nextest run' \
+            | grep -v -- '--config-file.*reify-nextest-occt' || true)
+        [ -z \"\$bad\" ]
+    "
 
 # Regression guard: NO cargo nextest run line may carry the broken Cargo-config form.
 # cargo --config overrides CARGO configuration only; test-groups is a nextest config
