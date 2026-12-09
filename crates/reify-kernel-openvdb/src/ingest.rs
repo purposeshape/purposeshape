@@ -210,7 +210,7 @@ pub enum IngestError {
         /// Index of the offending axis (0 = outermost).
         axis: usize,
     },
-    /// Returned by [`read_vdb_file`] (cfg(has_openvdb) mode) when the
+    /// Returned by [`read_vdb_file`] when the
     /// underlying `openvdb::io::File` layer fails — file not found, wrong
     /// grid type, missing grid name, etc.
     ///
@@ -365,7 +365,6 @@ pub struct IngestOutcome {
 /// - `interpolation = Linear` — `meshToLevelSet`-built grids do not write
 ///   interpolation metadata; the correct interpolation for a continuous SDF
 ///   is linear (box-sampler).
-#[cfg(has_openvdb)]
 pub(crate) fn build_realized_grid_source(
     voxel_sizes: [f64; 3],
     bbox_min: [f64; 3],
@@ -686,7 +685,6 @@ fn resolve_value_si_scale(
 /// `OpenVdbKernel` — still register the built-in grid types in OpenVDB's
 /// I/O dispatch table. Without this, `gridPtrCast<FloatGrid>` returns null
 /// and the read path emits a misleading "is not a FloatGrid" error.
-#[cfg(has_openvdb)]
 pub fn read_vdb_file(
     path: &str,
     grid_name: &str,

@@ -3,8 +3,6 @@
 //! normal (inward when negative) and sharp edges stay sharp, so each offset
 //! volume matches its closed form. All lengths are SI metres.
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};

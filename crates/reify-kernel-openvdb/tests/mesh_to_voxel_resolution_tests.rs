@@ -17,8 +17,7 @@
 //!
 //! # Shape
 //!
-//! The real-FFI assertions are `cfg(has_openvdb)`; assertions that are pure
-//! Rust arithmetic carry no gate.
+//! Some assertions drive the real FFI; others are pure Rust arithmetic.
 
 use reify_ir::{GeometryError, GeometryKernel, VoxelResolution};
 use reify_kernel_openvdb::{
@@ -47,10 +46,9 @@ fn ingest_mesh_at_resolution_honest_floor_matches_ingest_mesh() {
          ingest_mesh={plain:?}, ingest_mesh_at_resolution={requested:?}"
     );
 
-    #[cfg(has_openvdb)]
     assert!(
         requested.is_ok(),
-        "HonestFloor on a valid closed plate must succeed under cfg(has_openvdb); got {requested:?}"
+        "HonestFloor on a valid closed plate must succeed; got {requested:?}"
     );
 
 }
@@ -71,7 +69,6 @@ fn ingest_mesh_at_resolution_honest_floor_matches_ingest_mesh() {
 /// The tolerance is method error, not a fudge: `sample_sdf_at` trilinearly
 /// interpolates a distance function with a kink at the medial surface, and that
 /// interpolant errs toward zero by at most one voxel — hence `|v − (−0.5)| ≤ h`.
-#[cfg(has_openvdb)]
 #[test]
 fn min_feature_request_resolves_the_thin_plate_interior() {
     let plate = plate_100x100x1();
@@ -101,7 +98,6 @@ fn min_feature_request_resolves_the_thin_plate_interior() {
 /// `MinFeature(1.0)` gives h = 0.25 against `HonestFloor`'s 1.5625 — a strictly
 /// finer discretisation of the same body, so strictly more active voxels.
 /// Strict inequality only; no tuned ratio.
-#[cfg(has_openvdb)]
 #[test]
 fn min_feature_request_produces_a_strictly_finer_grid_than_honest_floor() {
     let plate = plate_100x100x1();
@@ -165,7 +161,6 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
     };
 
     // The kernel's message must carry the guard's diagnostic through verbatim.
-    #[cfg(has_openvdb)]
     {
         assert!(
             msg.contains("0.001"),
@@ -224,7 +219,6 @@ fn invalid_resolution_requests_are_rejected() {
         };
 
         // The kernel carries the guard's diagnostic through verbatim.
-        #[cfg(has_openvdb)]
         assert!(
             msg.contains(variant_name),
             "the diagnostic must name the offending request variant; got {msg:?}"
@@ -266,7 +260,6 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
         panic!("expected Err(OperationFailed) for a too-coarse request; got {got:?}");
     };
 
-    #[cfg(has_openvdb)]
     assert!(
         msg.contains('4') && msg.contains("extent"),
         "the diagnostic must name the requested size and the extent it overshot; got {msg:?}"
@@ -298,7 +291,7 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
 /// number rather than two that happen to coincide.
 ///
 /// Pure Rust throughout: `for_resolution`'s guard is arithmetic over the
-/// bounding box, so this needs no `cfg(has_openvdb)` gate.
+/// bounding box.
 #[test]
 fn the_prd_thickness_over_three_voxel_size_is_refused_on_a_plate() {
     let plate = plate_100x100x1();

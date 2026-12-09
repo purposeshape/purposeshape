@@ -15,8 +15,6 @@
 //! BREP-level `BRepBndLib` query (which would pad the box and bypass the
 //! TopLoc_Location application path).
 
-#![cfg(has_occt)]
-
 use std::f64::consts::PI;
 
 use reify_kernel_occt::{OcctKernel, Transform3};

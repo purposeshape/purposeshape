@@ -33,22 +33,13 @@
 //! `crate::common` use here fails to build. See `harness_occt_measurement.rs`'s header for the
 //! other side of the seam and why the consumers were the side that moved.
 //!
-//! cfg retention: every module here carries a crate-level `#![cfg(has_occt)]` unless named
-//! otherwise in this paragraph; 3 carry `#![cfg(all(has_occt, feature = "test-fixtures"))]`
-//! (conformance_integration, curve_curvature_integration,
-//! step_document_integration), and 1 carries
-//! `#![cfg(all(has_occt, feature = "mesh-morph"))]` (projector_impl). These inner attributes
-//! are retained VERBATIM on the moved submodules rather than hoisted to an outer `#[cfg]` on
-//! the `mod` declarations below — an inner `#![cfg(...)]` on a `#[path]`-loaded submodule
-//! compiles correctly in every cfg state and preserves the `<file>::<test>` module path, so
-//! hoisting would have bought nothing while costing error-prone body edits. The remaining 4
-//! files (dispatcher_integration, inline_pattern_ratchet, inventory_registration,
-//! warm_startable_registration) carry no crate-level cfg and compile/run without OCCT today.
-//! Accordingly THIS harness root is deliberately NOT `#![cfg(has_occt)]`-gated — gating it
-//! would drop those 4 modules' tests whenever `has_occt` is unset, a regression. Three of them
-//! stayed here through the #7466 split, and inline_pattern_ratchet is a pure source lint, so
-//! that reasoning is unchanged by either. Each module's own retained inner attribute reproduces
-//! the exact pre-consolidation compile matrix.
+//! cfg retention: only the feature-gated members carry a crate-level cfg. 3 carry
+//! `#![cfg(feature = "test-fixtures")]` (conformance_integration, curve_curvature_integration,
+//! step_document_integration), and 1 carries `#![cfg(feature = "mesh-morph")]`
+//! (projector_impl). These inner attributes stay on the submodules rather than being hoisted
+//! to an outer `#[cfg]` on the `mod` declarations below — an inner `#![cfg(...)]` on a
+//! `#[path]`-loaded submodule preserves the `<file>::<test>` module path. This harness root
+//! is ungated.
 
 #[path = "harness_occt/apply_transform_integration.rs"]
 mod apply_transform_integration;

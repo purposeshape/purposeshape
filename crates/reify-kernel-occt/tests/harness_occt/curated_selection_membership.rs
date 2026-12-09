@@ -8,8 +8,6 @@
 //! it rejects. `chamfer_asymmetric_edges_with_history` reads an empty
 //! selection as every edge, so it must agree with the explicit all-edge one.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 

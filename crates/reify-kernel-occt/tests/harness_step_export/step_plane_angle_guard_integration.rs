@@ -53,7 +53,7 @@
 //! file-wide `contains(".RADIAN.")` grep passes and an association walk must
 //! fail.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use reify_ir::{ExportError, GeometryHandleId, GeometryOp, KernelFault, Value};
 use reify_kernel_occt::{OcctKernel, StepGuardFault, StepGuardProbeResult};
