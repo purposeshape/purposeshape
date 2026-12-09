@@ -771,8 +771,8 @@ mod tests {
         }
     }
 
-    /// `query` and `export` each return the shared reify-ir rejection naming
-    /// the query or export format and the fidget kernel.
+    /// On a LIVE handle, `query` and `export` each return the shared reify-ir
+    /// rejection naming the query or export format and the fidget kernel.
     ///
     /// `tessellate` is no longer in this test: per PRD §8 task κ, the
     /// formerly-stubbed error path was replaced by real meshing via
@@ -781,10 +781,16 @@ mod tests {
     /// pins the `InvalidHandle` path.
     #[test]
     fn fidget_kernel_query_and_export_return_the_shared_rejection() {
-        let kernel = FidgetKernel::new();
+        let mut kernel = FidgetKernel::new();
+        let live = kernel
+            .execute(&GeometryOp::Sphere {
+                radius: Value::Real(1.0),
+            })
+            .expect("Sphere execution must succeed on FidgetKernel")
+            .id;
 
         // (a) query
-        let query = GeometryQuery::Volume(GeometryHandleId(1));
+        let query = GeometryQuery::Volume(live);
         let QueryError::QueryFailed(want) = reify_ir::unsupported_query(&query, KernelId::Fidget)
         else {
             panic!("the shared query rejection must be QueryFailed");
@@ -801,31 +807,56 @@ mod tests {
             panic!("the shared export rejection must be FormatError");
         };
         let mut sink: Vec<u8> = Vec::new();
-        match kernel.export(GeometryHandleId(1), ExportFormat::Step, &mut sink) {
+        match kernel.export(live, ExportFormat::Step, &mut sink) {
             Err(ExportError::FormatError(got)) => assert_eq!(got, want),
             other => panic!("expected FormatError, got {other:?}"),
         }
         assert!(sink.is_empty(), "a rejected export must write nothing");
     }
 
-    /// `evaluate_sdf_at` on an unknown handle must surface
-    /// `QueryError::QueryFailed` (not `QueryError::InvalidHandle` — the
-    /// trait's existing query path uses `QueryFailed` for invalid lookups,
-    /// staying within the established error vocabulary). The test name
-    /// mirrors the actual error variant so a future reader grepping for
-    /// `QueryFailed` finds this pin directly.
+    /// A never-minted handle is named before the kind is refused (PRD L6):
+    /// `query` and `export` report `InvalidHandle` carrying that id.
     #[test]
-    fn fidget_kernel_evaluate_sdf_at_unknown_handle_returns_query_failed() {
+    fn fidget_kernel_query_and_export_on_a_dangling_handle_report_invalid_handle() {
+        let kernel = FidgetKernel::new();
+        let d = GeometryHandleId(999);
+
+        for query in [
+            GeometryQuery::Volume(d),
+            GeometryQuery::BoundingBox(d),
+            GeometryQuery::Distance { from: d, to: d },
+        ] {
+            match kernel.query(&query) {
+                Err(QueryError::InvalidHandle(id)) => {
+                    assert_eq!(id, d, "{}", query.kind_name())
+                }
+                other => panic!(
+                    "{}: expected InvalidHandle({d:?}), got {other:?}",
+                    query.kind_name()
+                ),
+            }
+        }
+
+        let mut sink: Vec<u8> = Vec::new();
+        for format in [ExportFormat::Step, ExportFormat::Stl] {
+            match kernel.export(d, format, &mut sink) {
+                Err(ExportError::InvalidHandle(id)) => assert_eq!(id, d, "{format:?}"),
+                other => panic!("{format:?}: expected InvalidHandle({d:?}), got {other:?}"),
+            }
+        }
+        assert!(sink.is_empty(), "a rejected export must write nothing");
+    }
+
+    /// `evaluate_sdf_at` on an unknown handle reports `InvalidHandle`, as the trait query path does.
+    #[test]
+    fn fidget_kernel_evaluate_sdf_at_unknown_handle_returns_invalid_handle() {
         let kernel = FidgetKernel::new();
         let err = kernel
             .evaluate_sdf_at(GeometryHandleId(999), 0.0, 0.0, 0.0)
             .expect_err("unknown handle must error");
         match err {
-            QueryError::QueryFailed(msg) => {
-                assert!(msg.contains("invalid"), "{msg:?}");
-                assert!(msg.contains("999"), "{msg:?}");
-            }
-            other => panic!("expected QueryFailed, got {other:?}"),
+            QueryError::InvalidHandle(id) => assert_eq!(id, GeometryHandleId(999)),
+            other => panic!("expected InvalidHandle, got {other:?}"),
         }
     }
 
