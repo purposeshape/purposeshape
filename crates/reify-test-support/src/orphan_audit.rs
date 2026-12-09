@@ -40,8 +40,8 @@ enum OrphanAudit {
     /// empty stdout. Carries the [`SkipNote`] [`run_orphan_audit`] prints.
     ExcludedScope(SkipNote),
     /// The environment cannot satisfy the script's prerequisites (missing
-    /// `python3`/`git`, the script itself absent, or `repo_root` not inside a
-    /// git work tree). Carries the [`SkipNote`] [`run_orphan_audit`] prints.
+    /// `python3`/`git`, or `repo_root` not inside a git work tree). Carries
+    /// the [`SkipNote`] [`run_orphan_audit`] prints.
     EnvUnavailable(SkipNote),
 }
 
@@ -225,15 +225,13 @@ enum ChildRepoRootFailure {
 /// without touching the real repo or the real script location. Mirrors why
 /// [`build_audit_command`] was split out one layer down.
 fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAudit {
-    // Graceful skip: check the script itself exists. (Moved here from
-    // run_orphan_audit_detailed in task 5698 step 6 so this seam is
-    // self-contained when called directly with a script path that caller
-    // never probed — see missing_script_is_env_unavailable.)
+    // Hard failure, never a skip: see missing_script_panics_naming_the_path.
     if !script.exists() {
-        return OrphanAudit::EnvUnavailable(SkipNote::new(
-            scope,
-            format!("scripts/audit-orphan-producers.sh not found at {script:?}"),
-        ));
+        panic!(
+            "scripts/audit-orphan-producers.sh not found at {script:?} for scope {scope:?}. \
+             The script is tracked in the repo, so its absence means it was moved or \
+             renamed or the repo root resolved wrongly — never an environment condition."
+        );
     }
 
     // Repo-root premise probe (task 5698 step 6): assert that a child spawned
@@ -423,7 +421,7 @@ fn resolve_script_and_root() -> (PathBuf, PathBuf) {
 ///
 /// Every REAL invocation of the audit goes through [`run_orphan_audit`],
 /// which wraps this same command with the graceful-skip protocol
-/// (`python3`/`git` presence, script-on-disk, `repo_root`-is-a-git-work-tree,
+/// (`python3`/`git` presence, `repo_root`-is-a-git-work-tree,
 /// `EXCLUDE_CRATES` membership), the repo-root premise probe, and the
 /// empty-stdout hard failure. Spawning this command directly buys none of
 /// those — it is for a caller that needs the command ITSELF, unexecuted, to
@@ -442,7 +440,6 @@ pub fn audit_command(scope: &str) -> Command {
 /// environment cannot satisfy the script's prerequisites:
 /// - `python3` is absent from `PATH`
 /// - `git` is absent from `PATH`
-/// - `scripts/audit-orphan-producers.sh` does not exist on disk
 /// - **As of task 5698**: the resolved `repo_root` is not inside a git work
 ///   tree at all (e.g. a source tarball with no `.git`) — genuinely
 ///   environmental, unlike the DIFFERENT-work-tree case below.
@@ -459,6 +456,9 @@ pub fn audit_command(scope: &str) -> Command {
 ///
 /// # Panics
 ///
+/// - When `scripts/audit-orphan-producers.sh` does not exist on disk. The
+///   script is tracked, so its absence is a move, a rename or a wrong root,
+///   never an environmental condition.
 /// - On a spawn error, or malformed JSON output — both always indicate a bug
 ///   in the audit script or its invocation, never an environmental
 ///   condition.
@@ -513,9 +513,9 @@ fn run_orphan_audit_detailed(scope: &str) -> OrphanAudit {
         Err(e) => panic!("unexpected error probing git: {e}"),
     }
 
-    // The script-existence check now lives in run_orphan_audit_at itself
-    // (task 5698 step 6), so that seam is self-contained when called
-    // directly — see missing_script_is_env_unavailable.
+    // The script-existence check lives in run_orphan_audit_at itself, so that
+    // seam is self-contained when called directly — see
+    // missing_script_panics_naming_the_path.
     run_orphan_audit_at(&script, &repo_root, scope)
 }
 
@@ -799,14 +799,10 @@ mod tests {
     #[test]
     fn repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip() {
         let (script, _) = resolve_script_and_root();
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "resolved audit script {script:?} not found on disk"
+        );
 
         let dir = crate::temp_dirs::prefixed_tempdir("orphan-audit-no-git-root-");
         let result = run_orphan_audit_at(&script, dir.path(), "crates/reify-audit/src");
@@ -1243,7 +1239,7 @@ mod tests {
     #[test]
     fn run_orphan_audit_on_self_scope_returns_well_formed_envelope() {
         let Some(json) = run_orphan_audit("crates/reify-audit/src") else {
-            // python3 / git / script absent — skip gracefully
+            // python3 / git absent — skip gracefully
             return;
         };
 
@@ -1322,29 +1318,15 @@ mod tests {
     /// PASSES on arrival: this pins an existing property of
     /// [`resolve_script_and_root`] at its new home rather than driving new
     /// behaviour — the relocation is the point, not a fresh RED.
-    ///
-    /// The script's absence is a graceful skip, not a hard assertion: this
-    /// module treats "the script does not exist on disk" as environmentally
-    /// legitimate everywhere else (a packaged crate or a source tarball with
-    /// no `scripts/` tree) — see [`run_orphan_audit_at`]'s missing-script
-    /// `EnvUnavailable` branch and `missing_script_is_env_unavailable` above.
-    /// Hard-asserting here would turn that same environmental condition into
-    /// a red unit test instead. The hard assertions this test exists for —
-    /// that a root resolving an EXISTING script also holds both crates'
-    /// manifests — only make sense once the script is confirmed present.
     #[test]
     fn audit_command_names_an_existing_script_under_a_root_holding_both_crates() {
         let cmd = audit_command("crates/reify-audit/src");
 
         let script = Path::new(cmd.get_program());
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 audit_command_names_an_existing_script_under_a_root_holding_both_crates \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "audit_command's resolved script {script:?} not found on disk"
+        );
 
         let root = cmd
             .get_current_dir()
