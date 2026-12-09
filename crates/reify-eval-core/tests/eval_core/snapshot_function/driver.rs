@@ -396,6 +396,13 @@ impl<'f> Driver<'f> {
         self.pace.known_idle
     }
 
+    /// Whether the host knows the core idle and every live request has
+    /// been told all it demands.
+    pub fn settled(&self) -> bool {
+        let mut live = self.live();
+        self.known_idle() && live.all(|live| self.answered_in_full(live.request))
+    }
+
     /// Makes `step` and records what it showed.
     pub fn play(&mut self, step: Step) -> Played {
         let before = self.counts();

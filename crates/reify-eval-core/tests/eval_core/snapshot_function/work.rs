@@ -27,7 +27,7 @@
 
 use std::collections::BTreeSet;
 
-use super::driver::{Counts, Driver, HeldDemand, Played};
+use super::driver::{Driver, HeldDemand, Played};
 use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
 use super::meaning::Meaning;
@@ -35,6 +35,7 @@ use super::moves::{Move, RequestNo, Step, in_words};
 use super::reached::{Count, Measure, Reached};
 use crate::sequences::design::ModelPath;
 use crate::sequences::seen::Seen;
+use crate::toy;
 
 /// One session's work checks, given each step as it is played.
 #[derive(Default)]
@@ -50,7 +51,7 @@ pub struct WorkCheck {
 
 /// An `Open` that inherited: its request and what it asked, the snapshot
 /// it is on and the one it inherited from, what the live requests there
-/// demanded, and the core's counters before it.
+/// demanded, and the core's work before it.
 #[derive(Clone)]
 struct Inherited {
     request: RequestNo,
@@ -58,7 +59,7 @@ struct Inherited {
     on: SnapshotNo,
     from: SnapshotNo,
     kept_by: BTreeSet<ModelPath>,
-    before: Counts,
+    before: toy::Work,
 }
 
 impl WorkCheck {
@@ -93,9 +94,7 @@ impl WorkCheck {
             }
             self.inherited.push(inherited);
         }
-        let mut live = driver.live();
-        let all_told = live.all(|live| driver.answered_in_full(live.request));
-        self.settled = driver.known_idle() && all_told;
+        self.settled = driver.settled();
         judged
     }
 
@@ -157,7 +156,7 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         on: opened.on,
         from,
         kept_by: kept_by.cloned().collect(),
-        before: played.before.clone(),
+        before: played.before.work.clone(),
     })
 }
 
@@ -185,7 +184,7 @@ impl Judging<'_, '_> {
         self.reached
             .add_if(Count::BoundBelowDownstream, bound < downstream);
         self.reached.add_if(Count::BoundOfNothing, bound == 0);
-        let spent = run.after.work.since(&opened.before.work);
+        let spent = run.after.work.since(&opened.before);
         let measures = [
             (Measure::IndexEntriesTouched, spent.touched),
             (Measure::StoreLookups, spent.lookups),
