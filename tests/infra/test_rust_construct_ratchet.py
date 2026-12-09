@@ -296,6 +296,16 @@ class LexerRuns(TempRoot):
             self.assertEqual(runs("awk"), 0)
         self.assertEqual([result.count for result in results], [0, 0])
 
+    def test_consecutive_evaluations_source_the_lexer_lib_at_most_once(self):
+        self.write("src/a.rs", rust_fn("    needle();", '    let s = "alpha_x";'))
+        rows = (demo_row(r"\bneedle\(", "src/*.rs", row_id="code"),
+                demo_row('"alpha_', "src/*.rs", view=rcr.View.STARTS_IN_CODE, row_id="alpha"))
+        with counted_runs("bash", "awk") as runs:
+            rcr.evaluate(rows, self.root)
+            rcr.evaluate(rows, self.root)
+            self.assertLessEqual(runs("bash"), 1)
+            self.assertGreater(runs("awk"), 0)
+
     def test_a_dangling_test_gate_does_not_hide_the_next_files_code(self):
         self.write("src/a.rs", rust_fn("    other();") + "#[cfg(test)]\n")
         self.write("src/b.rs", "mod helpers {\n    fn f() {\n        needle();\n    }\n}\n")
