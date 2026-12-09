@@ -54,6 +54,14 @@ export interface SolverProgressState {
   coarseReached: boolean;
 }
 
+/** A tick this long after the solve window's first tick reveals the overlay:
+ * it proves the solve is still running. */
+const SOLVER_PROGRESS_REVEAL_MS = 1000;
+
+function isActiveSolvePhase(phase: EvaluationStatus['phase']): boolean {
+  return phase === 'evaluating' || phase === 'resolving';
+}
+
 /** State for an auto-resolve loop (param x = auto optimisation). */
 export interface AutoResolveLoopState {
   active: boolean;
@@ -266,21 +274,18 @@ export function createEngineStore(options?: EngineStoreOptions) {
   }
 
   function resetSolverProgress() {
-    if (debounceHandle !== null) {
-      clearTimeout(debounceHandle);
-      debounceHandle = null;
-    }
+    solveWindowStartedAt = null;
     setState('solverProgress', { latest: null, trace: [], visible: false, coarseReached: false });
   }
 
   function setEvalStatus(status: EvaluationStatus) {
+    const wasActive = isActiveSolvePhase(state.evalStatus.phase);
     setState('evalStatus', status);
-    // Reset solver progress on any phase that is not an active solve phase.
-    // EvaluationStatus.phase is currently 'idle' | 'evaluating' | 'resolving';
-    // the active-solve phases are 'evaluating' and 'resolving'. Using a negative
-    // guard (rather than === 'idle') means any future terminal phase added to the
-    // union will automatically trigger a reset without needing a code change here.
-    if (status.phase !== 'evaluating' && status.phase !== 'resolving') {
+    // Reset solver progress on any phase that is not an active solve phase, and
+    // on entering one, so every evaluation starts a fresh solve window. Testing
+    // for the active phases (rather than === 'idle') means any future terminal
+    // phase added to the union triggers a reset without a code change here.
+    if (!isActiveSolvePhase(status.phase) || !wasActive) {
       resetSolverProgress();
     }
   }
@@ -423,7 +428,8 @@ export function createEngineStore(options?: EngineStoreOptions) {
     setState('autoResolve', 'active', false);
   }
 
-  let debounceHandle: ReturnType<typeof setTimeout> | null = null;
+  // When the current solve window's first tick arrived; null before it.
+  let solveWindowStartedAt: number | null = null;
 
   // Maximum trace entries stored for the convergence chart. Matches the chart
   // pixel width (200px) so we never hold more history than is renderable, and
@@ -442,11 +448,14 @@ export function createEngineStore(options?: EngineStoreOptions) {
         s.solverProgress.coarseReached = true;
       }
     }));
-    if (debounceHandle === null && !state.solverProgress.visible) {
-      debounceHandle = setTimeout(() => {
-        setState('solverProgress', 'visible', true);
-        debounceHandle = null;
-      }, 1000);
+    const now = Date.now();
+    if (solveWindowStartedAt === null) {
+      solveWindowStartedAt = now;
+    } else if (
+      !state.solverProgress.visible &&
+      now - solveWindowStartedAt >= SOLVER_PROGRESS_REVEAL_MS
+    ) {
+      setState('solverProgress', 'visible', true);
     }
   }
 
@@ -601,8 +610,8 @@ export function createEngineStore(options?: EngineStoreOptions) {
     }
 
     return () => {
-      // Clear any pending debounce timer first so it cannot fire after teardown
-      // and call setState on a disposed store.
+      // Hide the overlay and close the solve window: no listener will deliver
+      // the idle status that would otherwise do it.
       resetSolverProgress();
       for (const unlisten of unlisteners) {
         unlisten();
