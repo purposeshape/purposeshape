@@ -8,13 +8,15 @@ tests/infra/run-all-ledger-paths-lib.sh owns where the flaky ledger and the
 content-skip state live:
   - run_all_flaky_ledger_path <anchor> <repo-root>
   - run_all_skip_state_path <anchor>
+  - run_all_ledgers_main_checkout_unresolved <anchor>, which succeeds only
+    when the knob below is on and no main checkout resolves
 An explicit non-empty REIFY_RUN_ALL_FLAKY_LEDGER / REIFY_RUN_ALL_SKIP_STATE
 wins. Otherwise REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 puts both under
 <main checkout of the anchor>/data/verify-logs/. Otherwise the flaky ledger
 falls back to <repo-root>/data/verify-logs/ and the skip state is empty, which
 keeps the content-skip engine inert.
 
-The suite drives those two functions through `bash -c 'source <lib>; ...'`
+The suite drives those functions through `bash -c 'source <lib>; ...'`
 against a main checkout under <base>/home/verify/src/reify and a linked
 worktree of it, the layout of a remote verify host. It never runs run_all.sh.
 
@@ -103,10 +105,10 @@ class LedgerPaths(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def call(self, function, *args, **knobs):
+    def run_lib(self, function, *args, **knobs):
         env = base_env(self.base)
         env.update(knobs)
-        proc = subprocess.run(
+        return subprocess.run(
             ["bash", "-c", 'source "$1"; shift; "$@"', "_", str(LIB), function, *map(str, args)],
             env=env,
             capture_output=True,
@@ -114,8 +116,14 @@ class LedgerPaths(unittest.TestCase):
             timeout=HANG_GUARD_S,
             check=False,
         )
+
+    def call(self, function, *args, **knobs):
+        proc = self.run_lib(function, *args, **knobs)
         self.assertEqual(proc.returncode, 0, f"{function} rc: stderr={proc.stderr!r}")
         return proc.stdout.rstrip("\n")
+
+    def unresolved(self, anchor, **knobs):
+        return self.run_lib("run_all_ledgers_main_checkout_unresolved", anchor, **knobs).returncode == 0
 
     def skip_state(self, anchor, **knobs):
         return self.call("run_all_skip_state_path", anchor, **knobs)
@@ -159,6 +167,35 @@ class LedgerPaths(unittest.TestCase):
     def test_knob_on_with_a_non_git_anchor_falls_back(self):
         self.assertEqual(self.skip_state(self.plain, **{KNOB: "1"}), "")
         self.assertEqual(self.flaky(self.plain, self.plain, **{KNOB: "1"}), self.plain_flaky)
+
+    def test_unresolved_only_when_the_knob_is_on_and_nothing_resolves(self):
+        self.assertTrue(self.unresolved(self.plain, **{KNOB: "1"}))
+        self.assertFalse(self.unresolved(self.linked / "tests" / "infra", **{KNOB: "1"}))
+        self.assertFalse(self.unresolved(self.plain))
+        self.assertFalse(self.unresolved(self.plain, **{KNOB: "0"}))
+
+    def test_sourcing_without_lib_main_checkout_fails_but_keeps_the_caller_alive(self):
+        orphan_infra = self.base / "orphan" / "tests" / "infra"
+        orphan_infra.mkdir(parents=True)
+        orphan_lib = orphan_infra / LIB.name
+        orphan_lib.write_text(LIB.read_text())
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$1"; echo "source-rc=$?"; declare -F run_all_skip_state_path || echo undefined',
+                "_",
+                str(orphan_lib),
+            ],
+            env=base_env(self.base),
+            capture_output=True,
+            text=True,
+            timeout=HANG_GUARD_S,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
+        self.assertEqual(proc.stdout.split(), ["source-rc=1", "undefined"])
+        self.assertIn("lib_main_checkout.sh", proc.stderr)
 
 
 if __name__ == "__main__":

@@ -8,10 +8,11 @@
 # byte-identical (git tree compare) to its last-executed-green main sha, so
 # an unchanged member is not re-run every merge. Ships PRODUCTION-INERT:
 # active ONLY when REIFY_RUN_ALL_CONTENT_SKIP=1 AND the inbound role is
-# `merge` AND REIFY_RUN_ALL_SKIP_STATE names a state file. Every fixture here
-# constructs its own hermetic git repo + closures manifest + state ledger and
-# drives run_all.sh with those three keys set; no fixture ever touches real
-# repo state.
+# `merge` AND a state path resolves (an explicit REIFY_RUN_ALL_SKIP_STATE or
+# REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1; run-all-ledger-paths-lib.sh). Every
+# fixture here constructs its own hermetic git repo + closures manifest + state
+# ledger and drives run_all.sh with those three keys set; no fixture ever
+# touches real repo state.
 #
 # All ENGINE facets (SKIP/RUN decision lines, backstop, fail-open storm-escape,
 # inert gating, state-ledger update) live in this one file — one `pool` row in
@@ -708,6 +709,8 @@ assert "S9: verify_env carries no explicit REIFY_RUN_ALL_FLAKY_LEDGER path" \
 #   /home/verify/src/reify (a remote verify host's layout) keeps its state in
 #   <that main checkout>/data/verify-logs/, so the second run finds it and the
 #   third skips. With the knob off and no explicit path the engine stays inert.
+#   With the knob on and no main checkout to resolve, a merge run says so in a
+#   WARNING and runs the full pool; a task run stays silent.
 #   The empty FLAKY_LEDGER / MAIN_CHECKOUT assignments defeat ambient values an
 #   outer verify may ship.
 # ===========================================================================
@@ -779,6 +782,33 @@ assert "S10 off: no RUN decision line" out_lacks "$RUN_OUT" "RUN ("
 assert "S10 off: no SKIP decision line" out_lacks "$RUN_OUT" "SKIP ("
 assert "S10 off: no state is written in the main checkout" \
     test ! -e "$S10OFF_MAIN_REAL/data/verify-logs/run-all-skip-state.json"
+
+echo ""
+echo "--- Section 10 (task 11421): knob on, no main checkout resolves ⇒ WARNING, full run ---"
+
+S10NOGIT_DIR="$(mktemp -d)"; _TMPDIRS+=("$S10NOGIT_DIR")
+S10NOGIT_DIR="$(cd "$S10NOGIT_DIR" && pwd -P)"
+S10NOGIT_INFRA="$S10NOGIT_DIR/plain"
+mkdir -p "$S10NOGIT_INFRA"
+mk_member "$S10NOGIT_INFRA" test_alpha.sh 0
+S10NOGIT_CLOSURES="$S10NOGIT_DIR/_meta_closures.manifest"
+printf 'test_alpha.sh alpha_dep.txt\n' > "$S10NOGIT_CLOSURES"
+# The ceiling keeps git from finding a repo that encloses TMPDIR.
+RUN_SKIP_ENV=(REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 REIFY_RUN_ALL_FLAKY_LEDGER= \
+    REIFY_MAIN_CHECKOUT= GIT_CEILING_DIRECTORIES="$S10NOGIT_DIR" HOME="$S10NOGIT_DIR")
+S10NOGIT_WARNING="WARNING: run_all.sh content-skip: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 but no main checkout resolves from '$S10NOGIT_INFRA'"
+
+run_skip "" "$S10NOGIT_CLOSURES" "$S10NOGIT_INFRA"
+assert "S10 unresolved: run_all.sh exits 0" test "$RUN_RC" -eq 0
+assert "S10 unresolved: a WARNING names the knob and INFRA_DIR" \
+    out_has "$RUN_OUT" "$S10NOGIT_WARNING"
+assert "S10 unresolved: the member is executed" \
+    out_has "$RUN_OUT" "--- Running: test_alpha.sh ---"
+assert "S10 unresolved: no SKIP decision line" out_lacks "$RUN_OUT" "SKIP ("
+
+run_skip "" "$S10NOGIT_CLOSURES" "$S10NOGIT_INFRA" task
+assert "S10 unresolved, role=task: no WARNING" \
+    out_lacks "$RUN_OUT" "no main checkout resolves"
 RUN_SKIP_ENV=()
 
 test_summary

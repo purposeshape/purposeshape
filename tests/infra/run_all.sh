@@ -1562,7 +1562,8 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 #   AND a state path resolves (run-all-ledger-paths-lib.sh)
 # hold. So every existing run_all invocation / fixture (none set these) is a
 # silent no-op, and activation is left to sibling task 5276 wiring the durable
-# state path. Integrated in the POOL path only (the merge tier runs the pool);
+# state path. The one LOUD miss: both keys hold but
+# REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 resolved no state path. Integrated in the POOL path only (the merge tier runs the pool);
 # legacy/H9 paths and the background role never skip.
 # ===========================================================================
 _RA_SKIP_KEPT=()                 # result: the members the engine keeps, in input order
@@ -1678,10 +1679,17 @@ _ra_skip_engine() {
     _RA_SKIP_MAPPED=()
     _RA_SKIP_EXEC_MAPPED=()
 
-    # Two-key + state-path inert gate. Any miss ⇒ silent no-op (feature off).
+    # Two-key + state-path inert gate. Any miss ⇒ silent no-op (feature off),
+    # except a state path the ledgers knob asked for and could not resolve:
+    # that misconfigured host runs the full pool LOUDLY, every merge verify.
     [ "${REIFY_RUN_ALL_CONTENT_SKIP:-}" = "1" ] || return 0
     [ "$_role" = "merge" ] || return 0
-    [ -n "$_RA_SKIP_STATE" ] || return 0
+    if [ -z "$_RA_SKIP_STATE" ]; then
+        if run_all_ledgers_main_checkout_unresolved "$_infra_dir"; then
+            echo "WARNING: run_all.sh content-skip: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 but no main checkout resolves from '$_infra_dir' — no state path, running full pool (no skips this run); flaky ledger at '$_RA_FLAKY_LEDGER'"
+        fi
+        return 0
+    fi
     _RA_SKIP_ACTIVE=1
 
     _RA_SKIP_TOPLEVEL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-toplevel 2>/dev/null || true)"
