@@ -49,7 +49,8 @@
 use std::str::FromStr;
 
 use reify_core::{
-    AutoSite, DefinitionName, InstancePath, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, InstancePath, PathElement, PathKey,
+    PathName, PathStep,
 };
 use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
@@ -181,6 +182,38 @@ pub(crate) fn test_candidates() -> Step {
 /// instance that wrote it, keyed by the site's rule-F text.
 pub(crate) fn auto(site: &AutoSite) -> Step {
     Step::new(AUTO, StepKey::Name(site_text(site).into()))
+}
+
+/// The steps, below the instance that declares the unknown at `site`, of
+/// the instance the constructor call holding that unknown makes: the
+/// anchor's member, and its element where the anchor is a keyed entry; the
+/// argument the call is written in, where it is one; then the call's
+/// chain. None for an `auto` written as a whole argument, which no call
+/// holds, or anchored at a `connect`.
+pub(crate) fn made_by(site: &AutoSite) -> Option<Vec<Step>> {
+    let AutoAnchor::Member { name, key } = site.anchor() else {
+        return None;
+    };
+    let (argument, chain) = match site.segments() {
+        [AutoSiteSegment::Chain(chain), AutoSiteSegment::Argument(_)] => (None, chain),
+        [
+            AutoSiteSegment::Argument(argument),
+            AutoSiteSegment::Chain(chain),
+            AutoSiteSegment::Argument(_),
+        ] => (Some(argument), chain),
+        _ => return None,
+    };
+    let anchor = key
+        .iter()
+        .map(|key| element(&PathElement::Key(key.clone())));
+    Some(
+        [member(name)]
+            .into_iter()
+            .chain(anchor)
+            .chain(argument.map(member))
+            .chain([made(chain.indices())])
+            .collect(),
+    )
 }
 
 /// The site the unknown `step` is the step of; none for a step of another
