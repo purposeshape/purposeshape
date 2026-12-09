@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,9 @@ use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, Type, ValueCellId};
 #[cfg(feature = "containment-doubles")]
 use reify_expr::ContainmentQuery;
 use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
+
+mod handle_ledger;
+use handle_ledger::HandleLedger;
 
 /// Create an empty `ResolutionProblem` with all fields set to empty/default values.
 pub fn empty_problem() -> ResolutionProblem {
@@ -892,7 +895,10 @@ pub fn minimal_valid_mesh(with_normals: bool) -> Mesh {
 
 /// Mock geometry kernel that tracks operations and returns dummy handles.
 pub struct MockGeometryKernel {
-    next_id: u64,
+    /// Handle liveness: the mint counter `execute` and `make_compound` draw
+    /// ids from, the seeded and released ids, and the lenient or strict
+    /// policy set by [`MockGeometryKernel::strict_handles`].
+    handles: HandleLedger,
     operations: Arc<Mutex<Vec<GeometryOpRecord>>>,
     /// Tolerance values forwarded to every `tessellate(handle, tol)` call,
     /// in invocation order. Recorded behind an `Arc<Mutex<…>>` so
@@ -945,15 +951,12 @@ pub struct MockGeometryKernel {
     /// can observe the count across the engine ownership boundary after the
     /// mock is moved into `Engine::geometry_kernels`. Read via `reset_count()`.
     reset_calls: Arc<Mutex<usize>>,
-    /// Ids freed by `release`. The mock does not model minting, so every id
-    /// counts as resident until released; `execute` does not check operands.
-    released: HashSet<GeometryHandleId>,
 }
 
 impl MockGeometryKernel {
     pub fn new() -> Self {
         Self {
-            next_id: 1,
+            handles: HandleLedger::new(),
             operations: Arc::new(Mutex::new(Vec::new())),
             tessellate_tolerances: Arc::new(Mutex::new(Vec::new())),
             queries: HashMap::new(),
@@ -965,15 +968,7 @@ impl MockGeometryKernel {
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
             reset_calls: Arc::new(Mutex::new(0)),
-            released: HashSet::new(),
         }
-    }
-
-    fn resident(&self, id: GeometryHandleId) -> Result<(), GeometryError> {
-        if self.released.contains(&id) {
-            return Err(GeometryError::InvalidReference(id));
-        }
-        Ok(())
     }
 
     /// Number of `GeometryKernel::reset()` calls this mock has received
@@ -993,6 +988,17 @@ impl MockGeometryKernel {
     /// no longer exposes. Mirrors `operations_ref()`.
     pub fn reset_calls_ref(&self) -> Arc<Mutex<usize>> {
         self.reset_calls.clone()
+    }
+
+    /// Opt in to strict handle liveness. The default mock treats every
+    /// unreleased id as live, minted or not. A strict mock refuses an id it
+    /// neither minted (through `execute` or `make_compound`) nor seeded, on
+    /// every handle-taking path, with that path's invalid-handle variant
+    /// (`GeometryError::InvalidReference`, or `QueryError` / `ExportError` /
+    /// `TessError::InvalidHandle`).
+    pub fn strict_handles(mut self) -> Self {
+        self.handles.make_strict();
+        self
     }
 
     /// Configure a generic query response for a specific handle (fallback for all query types).
@@ -1217,13 +1223,13 @@ impl MockGeometryKernel {
     ///
     /// # The gate is a handle-ID threshold, not a dispatch counter
     /// The dispatch-flavoured NAME describes the INTENDED usage, and holds
-    /// exactly for handles allocated by `execute` / `make_compound`: `next_id`
-    /// starts at 1 and is bumped by nothing else, so for those handles
-    /// "id > n" is precisely "allocated by the `(n+1)`-th or later dispatch".
-    /// The equivalence does NOT hold for a handle a test invents directly
+    /// exactly for handles allocated by `execute` / `make_compound`: the
+    /// handle ledger's mint counter starts at 1 and is bumped by nothing
+    /// else, so for those handles "id > n" is precisely "allocated by the
+    /// `(n+1)`-th or later dispatch". The equivalence does NOT hold for a handle a test invents directly
     /// (e.g. seeding `GeometryHandleId(5)` having dispatched nothing), nor for
     /// the sub-entity handles handed back by seeded `extract_edges` /
-    /// `extract_faces`, which never allocate via `next_id`. Such handles are
+    /// `extract_faces`, which are never minted by the ledger. Such handles are
     /// still failed whenever their id exceeds `n` — they were simply never
     /// "dispatched", so read the gate mechanically as `handle.0 > n`.
     ///
@@ -1881,14 +1887,14 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn release(&mut self, handle: GeometryHandleId) -> Result<(), GeometryError> {
-        self.resident(handle)?;
-        self.released.insert(handle);
-        Ok(())
+        self.handles.release(handle)
     }
 
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        let id = GeometryHandleId(self.next_id);
-        self.next_id += 1;
+        for parent in op.parents() {
+            self.handles.check(*parent)?;
+        }
+        let id = self.handles.mint();
 
         self.operations.lock().unwrap().push(GeometryOpRecord {
             op: op.clone(),
@@ -1915,7 +1921,7 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-        self.resident(query.primary_handle())?;
+        self.handles.check(query.primary_handle())?;
         // Explicit per-query-type FAILURE seeding (task #6471) takes
         // precedence over everything else — a test that configured this
         // wants the failure enforced, not shadowed by a coincidentally
@@ -1967,7 +1973,7 @@ impl GeometryKernel for MockGeometryKernel {
         }
 
         // Fall back to generic handle-only map, keyed by
-        // `GeometryQuery::primary_handle` (the same handle the resident check
+        // `GeometryQuery::primary_handle` (the same handle the liveness check
         // and the `fail_after_n_dispatches` gate above use).
         let handle_id = query.primary_handle();
 
@@ -1981,7 +1987,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.resident(handle)?;
+        self.handles.check(handle)?;
         match self.extracted_edges.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -1995,7 +2001,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.resident(handle)?;
+        self.handles.check(handle)?;
         match self.extracted_faces.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2009,7 +2015,7 @@ impl GeometryKernel for MockGeometryKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.resident(handle)?;
+        self.handles.check(handle)?;
         match self.extracted_vertices.get(&handle) {
             Some(result) => result.clone(),
             None => Err(QueryError::QueryFailed(format!(
@@ -2025,7 +2031,7 @@ impl GeometryKernel for MockGeometryKernel {
         _format: ExportFormat,
         writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        self.resident(handle)?;
+        self.handles.check(handle)?;
         // Write minimal dummy content
         writer
             .write_all(b"MOCK_EXPORT_DATA")
@@ -2041,8 +2047,7 @@ impl GeometryKernel for MockGeometryKernel {
                 "make_compound: input handle list must not be empty".into(),
             ));
         }
-        let id = GeometryHandleId(self.next_id);
-        self.next_id += 1;
+        let id = self.handles.mint();
         Ok(GeometryHandle {
             id,
             repr: Some(BRepKind::Compound),
@@ -2050,7 +2055,7 @@ impl GeometryKernel for MockGeometryKernel {
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
-        self.resident(handle)?;
+        self.handles.check(handle)?;
         // Task 2874 step-11: record the tolerance forwarded to each
         // `tessellate` call so integration tests can verify the engine's
         // per-stage tolerance-budget pipeline (step-12) routes the demanded
