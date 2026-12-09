@@ -39,6 +39,8 @@ fn benign_meta(task_id: &str, files: Vec<String>) -> TaskMetadata {
         has_old_core_release: false,
         has_deferred_watch: false,
         trigger_met: false,
+        do_not_complete: false,
+        delivered_checks: vec![],
     }
 }
 
@@ -374,6 +376,8 @@ mod tests {
                     has_old_core_release: false,
                     has_deferred_watch: false,
                     trigger_met: false,
+                    do_not_complete: false,
+                    delivered_checks: vec![],
                 },
             );
             let jc = MockJCodemunchOps::new();
@@ -663,6 +667,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
         task_metadata.insert("7002".to_string(), TaskMetadata {
             task_id: "7002".to_string(),
@@ -678,6 +684,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
 
         let jc = MockJCodemunchOps::new();
@@ -1045,6 +1053,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
         task_metadata.insert("8002".to_string(), TaskMetadata {
             task_id: "8002".to_string(),
@@ -1060,6 +1070,8 @@ mod tests {
             has_old_core_release: false,
             has_deferred_watch: false,
             trigger_met: false,
+            do_not_complete: false,
+            delivered_checks: vec![],
         });
 
         let jc = MockJCodemunchOps::new();
@@ -1139,6 +1151,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1230,6 +1244,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
@@ -1332,6 +1348,8 @@ mod tests {
                 has_old_core_release: false,
                 has_deferred_watch: false,
                 trigger_met: false,
+                do_not_complete: false,
+                delivered_checks: vec![],
             },
         );
 
