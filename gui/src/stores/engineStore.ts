@@ -612,7 +612,7 @@ export function createEngineStore(options?: EngineStoreOptions) {
     return () => {
       // Hide the overlay and close the solve window: no listener will deliver
       // the idle status that would otherwise do it.
-      resetSolverProgress();
+
       for (const unlisten of unlisteners) {
         unlisten();
       }
