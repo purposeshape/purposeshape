@@ -11,6 +11,7 @@ use reify_core::DefinitionName;
 use reify_eval_core::{InputKey, Step};
 use reify_eval_source::UnitId;
 
+use crate::auto_sites::AutosAt;
 use crate::declarations::{CellSource, ConstraintSource};
 use crate::step_map;
 use crate::unit_key;
@@ -43,15 +44,25 @@ impl TableSite<'_> {
         unit_key::of(self.owner(), unit)
     }
 
-    /// A cell evaluating its member's own unit `unit`.
-    pub(crate) fn cell(&self, unit: UnitId) -> CellSource {
+    /// A cell evaluating the table's unit `unit`, the constructor `auto`s
+    /// it writes named at `autos_at`, where it writes any: a member's own
+    /// unit names them at [`AutosAt::of_own_unit`], and a guard's at none.
+    ///
+    /// # Panics
+    ///
+    /// Given `autos_at` in braces, where reify-eval-source's `auto_anchors`
+    /// anchors no constructor `auto`.
+    pub(crate) fn cell(&self, unit: UnitId, autos_at: Option<AutosAt>) -> CellSource {
         let unit = self.unit(unit);
         match self {
-            TableSite::Definition(_) => CellSource::Own {
-                unit,
-                autos_at: None,
-            },
-            TableSite::Braces { .. } => CellSource::Braces { unit },
+            TableSite::Definition(_) => CellSource::Own { unit, autos_at },
+            TableSite::Braces { .. } => {
+                assert!(
+                    autos_at.is_none(),
+                    "a braces table anchors no constructor `auto`"
+                );
+                CellSource::Braces { unit }
+            }
         }
     }
 

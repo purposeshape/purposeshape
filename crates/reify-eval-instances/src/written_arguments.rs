@@ -5,7 +5,7 @@
 //! its cells follow its arguments. An argument written `auto` is an unknown
 //! of the writer, named by the site that member and the parameter make
 //! ([`WrittenArguments::unknown_site`]), as is an `auto` one writes as a
-//! constructor call's argument ([`WrittenArguments::autos_at`]). Arguments
+//! constructor call's argument ([`WrittenArgument::Unit`]). Arguments
 //! with no `auto` keep no member, so the instances of equal subs stay equal
 //! in content (contract 5.3).
 
@@ -50,12 +50,14 @@ impl WrittenFor {
 }
 
 /// What was written for one parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WrittenArgument {
-    /// The unit `unit`, written in `written_in`.
+    /// The unit `unit`, written in `written_in`, the constructor `auto`s it
+    /// writes named at `autos_at`, where it writes any.
     Unit {
         written_in: ArgumentScope,
         unit: UnitId,
+        autos_at: Option<AutosAt>,
     },
     /// A braces assignment of the unit `unit`, under the braces guard
     /// `guard`, which has a unit.
@@ -102,25 +104,17 @@ impl WrittenArguments {
             .unknown_site(parameter)
     }
 
-    /// Where the constructor `auto`s the last argument written for
-    /// `parameter` writes are named, where it writes any.
-    ///
-    /// # Panics
-    ///
-    /// If it writes one, and so these arguments keep no member written for.
-    pub(crate) fn autos_at(&self, parameter: &PathName) -> Option<AutosAt> {
-        let last = self
-            .arguments
-            .iter()
-            .rfind(|argument| argument.parameter == *parameter)?;
-        if last.constructor_autos.is_empty() {
+    /// Where the constructor `auto`s `argument`, one of these, writes are
+    /// named, where it writes any.
+    fn autos_at(&self, argument: &Argument) -> Option<AutosAt> {
+        if argument.constructor_autos.is_empty() {
             return None;
         }
         let written_for = self
             .written_for
             .as_ref()
             .expect("arguments writing a constructor `auto` keep the member written for");
-        Some(written_for.autos_at(parameter))
+        Some(written_for.autos_at(&argument.parameter))
     }
 
     pub(crate) fn writer(&self) -> &DefinitionName {
@@ -152,6 +146,7 @@ impl WrittenArguments {
             (Some(unit), None) => WrittenArgument::Unit {
                 written_in: last.written,
                 unit,
+                autos_at: self.autos_at(last),
             },
             (Some(unit), Some(guard)) => WrittenArgument::Guarded { guard, unit },
             (None, guard) => WrittenArgument::NoUnit { guard },

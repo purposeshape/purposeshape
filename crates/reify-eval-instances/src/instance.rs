@@ -109,7 +109,7 @@ use reify_core::{AutoSite, DefinitionName, PathName, PathStep};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::{
     ArgumentScope, CollectionMember, CollectionRoot, DeclaredType, InstanceQuery, KeyedEntry,
-    Member, MemberKind, MemberTable, UnitId,
+    Member, MemberKind, MemberTable,
 };
 
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -893,7 +893,9 @@ fn count_evaluation(
         return Evaluation::Failure(no_kind_supplied(member, true));
     }
     match (member_kinds.recipe(member.kind), member.unit) {
-        (Some(kind), Some(unit)) if kind == kind_ids::CELL => Evaluation::Cell(site.cell(unit)),
+        (Some(kind), Some(unit)) if kind == kind_ids::CELL => {
+            Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member)))
+        }
         _ => Evaluation::Failure(no_kind_supplied(member, false)),
     }
 }
@@ -912,7 +914,7 @@ fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuar
                 return;
             };
             let evaluated_by = match guard.unit {
-                Some(unit) if !placement.in_alternative => Evaluation::Cell(site.cell(unit)),
+                Some(unit) if !placement.in_alternative => Evaluation::Cell(site.cell(unit, None)),
                 None if !placement.in_alternative && site.in_braces() => {
                     Evaluation::Failure(written_with_no_unit())
                 }
@@ -1142,13 +1144,14 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
             guard.index,
             GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
         ),
-        Some(WrittenArgument::Unit { written_in, unit }) => {
+        Some(WrittenArgument::Unit {
+            written_in,
+            unit,
+            autos_at,
+        }) => {
             let unit = unit_key::of(arguments.writer(), unit);
             Evaluation::Cell(match written_in {
-                ArgumentScope::Call => CellSource::Call {
-                    unit,
-                    autos_at: arguments.autos_at(name),
-                },
+                ArgumentScope::Call => CellSource::Call { unit, autos_at },
                 ArgumentScope::Braces => CellSource::Braces { unit },
             })
         }
@@ -1163,10 +1166,10 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
         argument,
         guard: k,
         default: match member.unit {
-            Some(unit) => {
-                let (unit, autos_at) = own_unit(member, unit, scope.site);
-                GuardedDefault::Unit { unit, autos_at }
-            }
+            Some(unit) => GuardedDefault::Unit {
+                unit: scope.site.unit(unit),
+                autos_at: AutosAt::of_own_unit(member),
+            },
             None if member.unknown => GuardedDefault::Decision,
             None => GuardedDefault::Nothing,
         },
@@ -1179,24 +1182,11 @@ fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument
 /// value, the failure naming what has no unit.
 fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
     match member.unit {
-        Some(unit) => Evaluation::Cell(match site {
-            TableSite::Definition(_) => {
-                let (unit, autos_at) = own_unit(member, unit, site);
-                CellSource::Own { unit, autos_at }
-            }
-            TableSite::Braces { .. } => site.cell(unit),
-        }),
+        Some(unit) => Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member))),
         None if member.unknown => Evaluation::Unknown,
         None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
         None => Evaluation::Cell(CellSource::Nothing),
     }
-}
-
-/// `member`'s own unit `unit`, written at `site`, by its key, and where the
-/// constructor `auto`s it writes are named, where it writes any: the one
-/// pairing every evaluation of a member's own unit takes.
-fn own_unit(member: &Member, unit: UnitId, site: TableSite<'_>) -> (InputKey, Option<AutosAt>) {
-    (site.unit(unit), AutosAt::of_own_unit(member))
 }
 
 fn no_kind_supplied(member: &Member, under_guard: bool) -> InstanceFailure {
