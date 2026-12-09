@@ -115,11 +115,11 @@ pub enum Unbuilt {
     /// opened from; whether it is refused too, or keyed by that value, is
     /// the ruling #11459 asks for.
     OpenInSetIteration,
-    /// A constructor's `auto` argument that rule F gives no anchor, so no
-    /// instance declares its unknown: one written in a guard's condition, a
-    /// constraint, an objective, a count, a forall range, braces, a keyed
-    /// entry, an applied constraint definition's argument, or a lambda body
-    /// (reify-eval-source's `auto_anchors`).
+    /// An unknown the member table marks unlisted
+    /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
+    /// cell for it: a `problem` holding one is refused, and a cell reading
+    /// one answers this. A constructor's `auto` argument that rule F gives
+    /// no anchor is one (reify-eval-source's `auto_anchors`).
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve design's (#10610).

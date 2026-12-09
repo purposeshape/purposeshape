@@ -169,8 +169,7 @@ impl<'n> IntoIterator for &'n Names {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UnlistedUnknown {
     /// An `auto` written as a constructor call's argument for `parameter`
-    /// that rule F gives no anchor (`crate::auto_anchors`): one in a guard's
-    /// condition, a constraint, an objective, braces, or a lambda body.
+    /// that rule F gives no anchor (`crate::auto_anchors`).
     ConstructorArgument { parameter: PathName },
     /// An `auto` written as an applied constraint definition's argument for
     /// `parameter`, which is not evaluated.
