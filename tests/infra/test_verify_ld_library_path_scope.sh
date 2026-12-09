@@ -430,7 +430,8 @@ echo "--- Section F: verify.sh's own subprocesses run on the ambient loader path
 # joins PATH, so the exec can never recurse into the wrapper. `bash` and `env`
 # are deliberately NOT shimmed: the probe is invoked through both, and the real
 # PATH stays BEHIND the shim dir because apply_env() sources $HOME/.cargo/env
-# (prior art, read not sourced: tests/infra/nextest_absent_lib.sh:22-53).
+# (prior art: the symlink-farm recipe of the former nextest_absent_lib.sh,
+# task 5602, removed by #11182).
 SHIM_DIR="$(mktemp -d "${TMPDIR:-/tmp}/reify-ld-shim-6392.XXXXXX")"
 # The ONE exit trap for the whole file; Section G's NLP_FIX joins it once made.
 trap 'rm -rf "$SHIM_DIR" ${NLP_FIX:+"$NLP_FIX"}' EXIT INT TERM HUP

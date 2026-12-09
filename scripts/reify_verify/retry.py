@@ -25,7 +25,6 @@ from reify_verify.policy import PROFILE_TABLE, Profile
 
 RETRY_SCOPE_NARROWED = "failed_only"
 REFUSED = "verify.sh: retry refused: "
-NO_NEXTEST_REFUSAL = f"{REFUSED}no nextest — cargo-test fallback has no -E filterset support (full verify)"
 RUN_ALL_SUBSET_MATCHED = re.compile(r"@@REIFY_RUN_ALL_SUBSET_MATCHED=([0-9]+)@@")
 IFS_WORDS = re.compile(r"[^ \t\n]+")
 # bash's [[:space:]] over ASCII, the class its sed extractor and id trimming use.
