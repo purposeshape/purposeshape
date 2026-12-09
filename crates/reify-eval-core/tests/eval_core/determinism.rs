@@ -652,7 +652,7 @@ fn a_trial_reads_the_nondeterministic_result_its_snapshot_shows_before_any_trim(
 
 /// A ticket opaque to the core: its kind gives it no content.
 #[derive(Debug)]
-struct Stub(#[allow(dead_code)] i64);
+struct Stub(i64);
 
 /// Reads the i64 at "x" and answers a stub holding the number of its run
 /// on this thread. It claims its result deterministic, falsely, and gives
