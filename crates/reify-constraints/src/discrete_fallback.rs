@@ -64,6 +64,7 @@ impl ConstraintSolver for DiscreteFirstFallback {
 #[cfg(test)]
 mod tests {
     use super::DiscreteFirstFallback;
+    use crate::mixed_solve::{self, MixedSplit};
     use crate::{CpSatSolver, DimensionalSolver};
     use reify_core::{DiagnosticCode, Type, ValueCellId};
     use reify_ir::{
@@ -284,32 +285,45 @@ mod tests {
         }
     }
 
+    /// Neither whole-problem solver answers this component: CP-SAT cannot
+    /// enumerate `t`, and DimensionalSolver fails on it. The mixed loop
+    /// enumerates `up` and solves `t` per leaf.
     #[test]
-    fn a_mixed_bool_real_component_falls_through_to_dimensional_unchanged() {
+    fn a_mixed_bool_real_component_is_answered_by_the_mixed_loop() {
         let autos = || vec![bool_auto("up"), real_auto("t")];
         let floor = ge(
             real_ref("t"),
             conditional_expr(bool_ref("up"), real(3.0), real(5.0)),
         );
         let ceiling = le(real_ref("t"), real(10.0));
+        let split = || MixedSplit::new(vec![real_auto("t")]);
         let p = problem(autos(), vec![floor.clone(), ceiling.clone()], None);
 
         assert_cpsat_cannot_answer(&p);
-        assert_same_outcome(DiscreteFirstFallback.solve(&p), DimensionalSolver.solve(&p));
+        let dimensional = DimensionalSolver.solve(&p);
+        assert!(
+            !matches!(dimensional, SolveResult::Solved { .. }),
+            "precondition: DimensionalSolver alone does not answer the mixed \
+             component; got {dimensional:?}"
+        );
+        assert_same_outcome(
+            DiscreteFirstFallback.solve(&p),
+            mixed_solve::solve(&p, &split(), None),
+        );
         assert_same_outcome(
             DiscreteFirstFallback.solve_with_dispatch(&p, None),
-            DimensionalSolver.solve(&p),
+            mixed_solve::solve(&p, &split(), None),
         );
 
         let minimise_t = ObjectiveSet::single(ObjectiveSense::Minimize, real_ref("t"));
         let p = problem(autos(), vec![floor, ceiling], Some(minimise_t));
         assert_same_ranked_outcome(
             DiscreteFirstFallback.solve_ranked(&p),
-            DimensionalSolver.solve_ranked(&p),
+            mixed_solve::solve_ranked(&p, &split(), None),
         );
         assert_same_ranked_outcome(
             DiscreteFirstFallback.solve_ranked_with_dispatch(&p, None),
-            DimensionalSolver.solve_ranked(&p),
+            mixed_solve::solve_ranked(&p, &split(), None),
         );
     }
 
@@ -339,11 +353,12 @@ mod tests {
         );
     }
 
-    /// A type-list predicate ("Bool and Int are discrete") would send this
-    /// component to CP-SAT, which cannot enumerate an Int bounded on one side
-    /// only and would turn today's DimensionalSolver answer into a new failure.
+    /// A type-list predicate ("Bool and Int are discrete") would hand this
+    /// whole component to CP-SAT, which cannot enumerate an Int bounded on one
+    /// side only and would fail. Capability decides instead: the Bool is
+    /// enumerated and the Int is solved as the residual.
     #[test]
-    fn a_bool_beside_an_unenumerable_int_falls_through_rather_than_failing_in_cpsat() {
+    fn a_bool_beside_an_unenumerable_int_enumerates_the_bool_and_solves_the_int_as_residual() {
         let int_ref = || value_ref_typed(ENTITY, "n", Type::Int);
         let p = problem(
             vec![bool_auto("flag"), engine_int_auto("n")],
@@ -353,12 +368,22 @@ mod tests {
             ],
             None,
         );
+        let split = || MixedSplit::new(vec![engine_int_auto("n")]);
 
         assert_cpsat_cannot_answer(&p);
-        assert_same_outcome(DiscreteFirstFallback.solve(&p), DimensionalSolver.solve(&p));
+        let solved = DiscreteFirstFallback.solve(&p);
+        match &solved {
+            SolveResult::Solved { values, .. } => assert_eq!(
+                values.get(&vcid(ENTITY, "flag")),
+                Some(&Value::Bool(true)),
+                "the enumerated flag resolves to an exact Bool"
+            ),
+            other => panic!("expected Solved; got {other:?}"),
+        }
+        assert_same_outcome(solved, mixed_solve::solve(&p, &split(), None));
         assert_same_outcome(
             DiscreteFirstFallback.solve_with_dispatch(&p, None),
-            DimensionalSolver.solve(&p),
+            mixed_solve::solve(&p, &split(), None),
         );
     }
 
