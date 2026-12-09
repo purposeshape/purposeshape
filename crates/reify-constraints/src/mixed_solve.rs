@@ -99,11 +99,12 @@ impl ResidualTemplate {
 
 #[cfg(test)]
 mod tests {
-    use super::{MixedSplit, ResidualTemplate};
-    use reify_core::{ConstraintNodeId, Type, ValueCellId};
+    use super::{MixedSplit, ResidualTemplate, aggregate_failure_code, solve, solve_with_budget};
+    use crate::DimensionalSolver;
+    use reify_core::{ConstraintNodeId, DiagnosticCode, Severity, Type, ValueCellId};
     use reify_ir::{
-        AutoParam, BinOp, CompiledExpr, ObjectiveSense, ObjectiveSet, ResolutionProblem, Value,
-        ValueMap,
+        AutoParam, BinOp, CompiledExpr, ConstraintSolver, ObjectiveSense, ObjectiveSet,
+        ResolutionProblem, SolveResult, Value, ValueMap,
     };
     use reify_test_support::{
         binop, cnid, conditional_expr, eq, ge, le, literal, value_ref_typed, vcid,
@@ -127,6 +128,10 @@ mod tests {
 
     fn real_auto(member: &str) -> AutoParam {
         auto(member, Type::dimensionless_scalar(), true)
+    }
+
+    fn strict_real_auto(member: &str) -> AutoParam {
+        auto(member, Type::dimensionless_scalar(), false)
     }
 
     fn bool_ref(member: &str) -> CompiledExpr {
@@ -169,6 +174,48 @@ mod tests {
             functions: Vec::new().into(),
             dependent_cells,
         }
+    }
+
+    /// The `[up: Bool, t: Real]` problem over `constraints`, the shape of the
+    /// PRD's `discrete_mixed.ri`.
+    fn up_t(t: AutoParam, constraints: Vec<CompiledExpr>) -> ResolutionProblem {
+        problem(vec![bool_auto("up"), t], constraints, Vec::new(), None)
+    }
+
+    /// The `Solved` arm's values and `unique` flag, or a panic naming what came
+    /// back instead.
+    fn solved(result: SolveResult) -> (HashMap<ValueCellId, Value>, bool) {
+        match result {
+            SolveResult::Solved { values, unique } => (values, unique),
+            other => panic!("expected SolveResult::Solved; got {other:?}"),
+        }
+    }
+
+    fn up_of(values: &HashMap<ValueCellId, Value>) -> Value {
+        values
+            .get(&vcid(ENTITY, "up"))
+            .unwrap_or_else(|| panic!("no value for up; got {values:?}"))
+            .clone()
+    }
+
+    fn t_of(values: &HashMap<ValueCellId, Value>) -> f64 {
+        values
+            .get(&vcid(ENTITY, "t"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("no numeric value for t; got {values:?}"))
+    }
+
+    /// The model no leaf satisfies: `up` asks for t in [20, 10], `!up` for t in
+    /// [5, 3]. Read whole, each bound is its branch hull ([5, 20] and [3, 10]),
+    /// so nothing refutes the component before the enumeration starts.
+    fn every_leaf_infeasible() -> ResolutionProblem {
+        up_t(
+            real_auto("t"),
+            vec![
+                ge(real_ref("t"), real_if("up", 20.0, 5.0)),
+                le(real_ref("t"), real_if("up", 10.0, 3.0)),
+            ],
+        )
     }
 
     fn leaf(entries: &[(&str, Value)]) -> HashMap<ValueCellId, Value> {
@@ -265,6 +312,197 @@ mod tests {
                 .collect::<Vec<_>>(),
             "the inner solve re-folds every listed cell per trial, so the residual keeps \
              the problem's dependent cells whole",
+        );
+    }
+
+    #[test]
+    fn solve_returns_the_first_feasible_pair_in_enumeration_order() {
+        let p = up_t(
+            real_auto("t"),
+            vec![
+                ge(real_ref("t"), real_if("up", 3.0, 5.0)),
+                le(real_ref("t"), real(10.0)),
+            ],
+        );
+
+        let (values, unique) = solved(solve(&p, &MixedSplit::new(vec![real_auto("t")]), None));
+
+        assert_eq!(
+            up_of(&values),
+            Value::Bool(true),
+            "Bool leaves are tried [true, false], and up = true is feasible, so it is \
+             the first feasible pair",
+        );
+        let t = t_of(&values);
+        assert!(
+            t.is_finite() && (3.0..=10.0).contains(&t),
+            "t must satisfy the up = true leaf's bounds [3, 10]; got {t}",
+        );
+        assert!(
+            !unique,
+            "the up = false leaf is feasible too, so the pair is not unique",
+        );
+    }
+
+    #[test]
+    fn a_single_feasible_leaf_with_a_determined_residual_is_unique() {
+        let p = up_t(
+            strict_real_auto("t"),
+            vec![
+                eq(real_ref("t"), real_if("up", 3.0, 50.0)),
+                le(real_ref("t"), real(10.0)),
+            ],
+        );
+
+        let (values, unique) = solved(solve(
+            &p,
+            &MixedSplit::new(vec![strict_real_auto("t")]),
+            None,
+        ));
+
+        assert_eq!(up_of(&values), Value::Bool(true));
+        let t = t_of(&values);
+        assert!(
+            (t - 3.0).abs() <= 1e-6,
+            "the up = true leaf pins t = 3 exactly; got {t}",
+        );
+        assert!(
+            unique,
+            "the up = false leaf demands t = 50 > 10 and is infeasible, and t = 3 is the \
+             only point of the up = true leaf, so the exhausted walk found exactly one \
+             pair",
+        );
+    }
+
+    #[test]
+    fn an_infeasible_leaf_is_pruned_without_surfacing_its_diagnostics() {
+        let p = up_t(
+            real_auto("t"),
+            vec![
+                ge(real_ref("t"), real_if("up", 20.0, 5.0)),
+                le(real_ref("t"), real(10.0)),
+            ],
+        );
+
+        let (values, _) = solved(solve(&p, &MixedSplit::new(vec![real_auto("t")]), None));
+
+        assert_eq!(
+            up_of(&values),
+            Value::Bool(false),
+            "the up = true leaf (t >= 20, t <= 10) has no residual solution, so the \
+             walk prunes it and answers with the up = false leaf",
+        );
+        let t = t_of(&values);
+        assert!(
+            (5.0..=10.0).contains(&t),
+            "t must satisfy the up = false leaf's bounds [5, 10]; got {t}",
+        );
+    }
+
+    /// The one Error diagnostic's code a pinned leaf's standalone solve reports.
+    fn pinned_leaf_code(up: bool) -> Option<DiagnosticCode> {
+        let whole = every_leaf_infeasible();
+        let mut pinned = problem(
+            vec![real_auto("t")],
+            whole.constraints.into_iter().map(|(_, c)| c).collect(),
+            Vec::new(),
+            None,
+        );
+        pinned
+            .current_values
+            .insert(vcid(ENTITY, "up"), Value::Bool(up));
+        match DimensionalSolver.solve(&pinned) {
+            SolveResult::Infeasible { diagnostics } => {
+                let errors: Vec<_> = diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .collect();
+                assert_eq!(
+                    errors.len(),
+                    1,
+                    "precondition: the pinned up = {up} leaf reports one error; got \
+                     {diagnostics:?}",
+                );
+                errors[0].code
+            }
+            other => panic!("precondition: the pinned up = {up} leaf is infeasible; got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn when_every_leaf_fails_one_aggregate_diagnostic_is_reported() {
+        let leaf_code = pinned_leaf_code(true);
+        assert_eq!(
+            leaf_code,
+            pinned_leaf_code(false),
+            "precondition: both pinned leaves fail with the same code",
+        );
+
+        let result = solve(
+            &every_leaf_infeasible(),
+            &MixedSplit::new(vec![real_auto("t")]),
+            None,
+        );
+
+        match result {
+            SolveResult::Infeasible { diagnostics } => {
+                assert_eq!(
+                    diagnostics.len(),
+                    1,
+                    "per-leaf diagnostics are pruning evidence; only ONE aggregate \
+                     diagnostic is surfaced; got {diagnostics:?}",
+                );
+                assert_eq!(diagnostics[0].severity, Severity::Error);
+                assert_eq!(
+                    diagnostics[0].code, leaf_code,
+                    "every leaf failed with the same code, so the aggregate carries it",
+                );
+            }
+            other => panic!("expected SolveResult::Infeasible; got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_truncated_enumeration_that_found_nothing_reports_no_progress_not_infeasible() {
+        let result = solve_with_budget(
+            &every_leaf_infeasible(),
+            &MixedSplit::new(vec![real_auto("t")]),
+            None,
+            1,
+        );
+
+        assert!(
+            matches!(result, SolveResult::NoProgress { .. }),
+            "a walk stopped by its node budget has not shown the model unsatisfiable, \
+             so it must not report Infeasible; got {result:?}",
+        );
+    }
+
+    #[test]
+    fn aggregate_failure_code_is_the_shared_code_or_unsatisfiable() {
+        assert_eq!(
+            aggregate_failure_code(&[
+                Some(DiagnosticCode::ConstraintNonUnique),
+                Some(DiagnosticCode::ConstraintNonUnique),
+            ]),
+            DiagnosticCode::ConstraintNonUnique,
+            "a code every failing leaf shared is kept, not relabelled",
+        );
+        assert_eq!(
+            aggregate_failure_code(&[
+                Some(DiagnosticCode::ConstraintNonUnique),
+                Some(DiagnosticCode::ConstraintRefuted),
+            ]),
+            DiagnosticCode::ConstraintUnsatisfiable,
+        );
+        assert_eq!(
+            aggregate_failure_code(&[Some(DiagnosticCode::ConstraintRefuted), None]),
+            DiagnosticCode::ConstraintUnsatisfiable,
+            "a leaf with no code shares no code",
+        );
+        assert_eq!(
+            aggregate_failure_code(&[]),
+            DiagnosticCode::ConstraintUnsatisfiable,
         );
     }
 }
