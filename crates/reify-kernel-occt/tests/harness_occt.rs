@@ -25,15 +25,15 @@
 //! the sibling `harness_occt_measurement.rs`, AND TOOK `mod common;` WITH THEM — so this root
 //! no longer declares `mod common;` at all and `tests/common/mod.rs` is charged to that unit
 //! alone (measured here: `external_files = 0`). The seam is mechanical, not
-//! thematic: a test belongs HERE iff it consumes NONE of `tests/common/`, and
+//! thematic: a test belongs HERE only if it consumes NONE of `tests/common/`, and
 //! `grep -rn 'common::' crates/reify-kernel-occt/tests/harness_occt/` must stay empty. The
 //! compiler enforces that direction — with no `mod common;` in this root, a new
 //! `crate::common` use here fails to build. See `harness_occt_measurement.rs`'s header for the
 //! other side of the seam and why the consumers were the side that moved.
 //!
 //! cfg retention: every module here carries a crate-level `#![cfg(has_occt)]` unless named
-//! otherwise in this paragraph; 4 carry `#![cfg(all(has_occt, feature = "test-fixtures"))]`
-//! (boolean_parallel_determinism, conformance_integration, curve_curvature_integration,
+//! otherwise in this paragraph; 3 carry `#![cfg(all(has_occt, feature = "test-fixtures"))]`
+//! (conformance_integration, curve_curvature_integration,
 //! step_document_integration), and 1 carries
 //! `#![cfg(all(has_occt, feature = "mesh-morph"))]` (projector_impl). These inner attributes
 //! are retained VERBATIM on the moved submodules rather than hoisted to an outer `#[cfg]` on
@@ -50,12 +50,6 @@
 
 #[path = "harness_occt/apply_transform_integration.rs"]
 mod apply_transform_integration;
-#[path = "harness_occt/boolean_op_history_integration.rs"]
-mod boolean_op_history_integration;
-#[path = "harness_occt/boolean_parallel_determinism.rs"]
-mod boolean_parallel_determinism;
-#[path = "harness_occt/boolean_single_build_guard.rs"]
-mod boolean_single_build_guard;
 #[path = "harness_occt/conformance_integration.rs"]
 mod conformance_integration;
 #[path = "harness_occt/contains.rs"]
@@ -78,8 +72,6 @@ mod execute_with_history_lowering;
 mod extrude_integration;
 #[path = "harness_occt/extrude_with_history_integration.rs"]
 mod extrude_with_history_integration;
-#[path = "harness_occt/fuse_all_integration.rs"]
-mod fuse_all_integration;
 #[path = "harness_occt/geo_equiv.rs"]
 mod geo_equiv;
 #[path = "harness_occt/gtransform_tessellation_ordering_integration.rs"]
@@ -106,10 +98,6 @@ mod offset_solid_integration;
 mod offset_surface_integration;
 #[path = "harness_occt/op_args_entry_point_parity.rs"]
 mod op_args_entry_point_parity;
-#[path = "harness_occt/pattern_differential_integration.rs"]
-mod pattern_differential_integration;
-#[path = "harness_occt/pattern_single_pass_counter.rs"]
-mod pattern_single_pass_counter;
 #[path = "harness_occt/per_edge_fillet.rs"]
 mod per_edge_fillet;
 #[path = "harness_occt/point_on_shape_integration.rs"]
@@ -124,8 +112,6 @@ mod repr_policy_table;
 mod revolve_with_history_integration;
 #[path = "harness_occt/shell_shape_oob_face_index_integration.rs"]
 mod shell_shape_oob_face_index_integration;
-#[path = "harness_occt/split_integration.rs"]
-mod split_integration;
 #[path = "harness_occt/step_document_integration.rs"]
 mod step_document_integration;
 #[path = "harness_occt/surface_angle_integration.rs"]
